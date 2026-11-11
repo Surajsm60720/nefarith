@@ -9,6 +9,7 @@ import { assertReady, loadConfig } from "./config.ts";
 import { createAnthropic } from "./anthropic.ts";
 import { openDb } from "./db.ts";
 import { parseReply } from "./emotion.ts";
+import { createSpeechCache } from "./speech-cache.ts";
 import { createVoice, getSpeechError } from "./voice.ts";
 
 const cfg = loadConfig();
@@ -17,8 +18,13 @@ assertReady(cfg);
 const db = openDb(cfg);
 const anthropic = createAnthropic(cfg);
 const voice = createVoice(cfg);
+const speechCache = createSpeechCache();
 const characterNote = readFileSync(cfg.characterPath, "utf8");
 const webRoot = relative(process.cwd(), cfg.webDir) || "src/web";
+
+function prepareSpeech(messageId: string, text: string): void {
+  speechCache.prepare(messageId, text, (input) => voice.speak(input));
+}
 
 const app = new Hono();
 
@@ -138,6 +144,7 @@ app.post("/api/threads/:id/messages", async (c) => {
           };
           db.addMessage(assistant);
           db.touchThread(thread.id, assistant.created_at);
+          prepareSpeech(assistant.id, assistant.content);
           writes.push(
             stream.writeSSE({
               event: "done",
@@ -171,12 +178,30 @@ app.post("/api/threads/:id/messages", async (c) => {
         created_at: new Date().toISOString(),
       };
       db.addMessage(assistant);
+      prepareSpeech(assistant.id, assistant.content);
       await stream.writeSSE({
         event: "done",
         data: JSON.stringify(assistant),
       });
     }
   });
+});
+
+app.get("/api/messages/:id/speech", (c) => {
+  const message = db.getMessage(c.req.param("id"));
+  if (!message || message.role !== "assistant") {
+    return c.json({ error: "Assistant message not found" }, 404);
+  }
+  return c.json({ messageId: message.id, ...speechCache.status(message.id) });
+});
+
+app.post("/api/messages/:id/prepare-speech", (c) => {
+  const message = db.getMessage(c.req.param("id"));
+  if (!message || message.role !== "assistant") {
+    return c.json({ error: "Assistant message not found" }, 404);
+  }
+  prepareSpeech(message.id, message.content);
+  return c.json({ messageId: message.id, ...speechCache.status(message.id) });
 });
 
 app.post("/api/threads/:id/speak", async (c) => {
@@ -194,13 +219,16 @@ app.post("/api/threads/:id/speak", async (c) => {
   }
 
   try {
-    const spoken = await voice.speak(message.content);
+    const spoken = await speechCache.getOrSpeak(message.id, message.content, (input) =>
+      voice.speak(input),
+    );
     const bytes = new Uint8Array(spoken.audio);
     return c.body(bytes, 200, {
       "Content-Type": spoken.contentType,
       "X-Nef-Speech-Ms": String(spoken.wallMs),
       "X-Nef-Message-Id": message.id,
       "X-Nef-Voice-Id": spoken.voiceId,
+      "X-Nef-Speech-Cache": spoken.cache,
       "Cache-Control": "no-store",
     });
   } catch (error) {

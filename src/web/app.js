@@ -16,6 +16,10 @@ const els = {
 let activeId = localStorage.getItem("nef.activeThread");
 /** @type {string | null} */
 let lastAssistantId = null;
+/** @type {"idle" | "pending" | "ready" | "error"} */
+let speechStatus = "idle";
+/** @type {ReturnType<typeof setInterval> | null} */
+let speechPoll = null;
 let streaming = false;
 let speaking = false;
 /** @type {AudioContext | null} */
@@ -60,6 +64,51 @@ function setSayEnabled(enabled) {
   els.sayThat.disabled = !enabled || streaming || speaking;
 }
 
+function stopSpeechPoll() {
+  if (speechPoll) {
+    clearInterval(speechPoll);
+    speechPoll = null;
+  }
+}
+
+function speechLabel() {
+  if (speechStatus === "pending") return "Preparing voice…";
+  if (speechStatus === "ready") return "Voice ready";
+  if (speechStatus === "error") return "Voice prep failed — Say that will retry";
+  return "";
+}
+
+async function refreshSpeechStatus(messageId, { announce = true } = {}) {
+  if (!messageId) return;
+  try {
+    const data = await api(`/api/messages/${messageId}/speech`);
+    speechStatus = data.status || "idle";
+    if (announce && !speaking && !streaming) {
+      const label = speechLabel();
+      if (label) setStatus(label, speechStatus === "error");
+    }
+    if (speechStatus === "ready" || speechStatus === "error") {
+      stopSpeechPoll();
+    }
+  } catch {
+    // keep last known status
+  }
+}
+
+function watchSpeech(messageId) {
+  stopSpeechPoll();
+  lastAssistantId = messageId;
+  speechStatus = "pending";
+  if (!speaking && !streaming) setStatus("Preparing voice…");
+  void api(`/api/messages/${messageId}/prepare-speech`, { method: "POST", body: "{}" }).catch(
+    () => {},
+  );
+  void refreshSpeechStatus(messageId);
+  speechPoll = setInterval(() => {
+    void refreshSpeechStatus(messageId);
+  }, 1000);
+}
+
 function renderThreads(threads) {
   els.list.innerHTML = "";
   for (const thread of threads) {
@@ -85,8 +134,14 @@ function escapeHtml(value) {
 function renderMessages(messages) {
   els.messages.innerHTML = "";
   const assistants = messages.filter((m) => m.role === "assistant");
-  lastAssistantId = assistants.length ? assistants[assistants.length - 1].id : null;
+  const newest = assistants.length ? assistants[assistants.length - 1] : null;
+  lastAssistantId = newest ? newest.id : null;
   setSayEnabled(Boolean(lastAssistantId));
+  if (newest) watchSpeech(newest.id);
+  else {
+    stopSpeechPoll();
+    speechStatus = "idle";
+  }
   if (!messages.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
@@ -259,7 +314,7 @@ els.form.addEventListener("submit", async (event) => {
           els.messages.appendChild(bubbleFor(payload));
           lastAssistantId = payload.id;
           setSayEnabled(true);
-          setStatus("");
+          watchSpeech(payload.id);
         } else if (eventName === "error") {
           throw new Error(payload.error || "Model error");
         }
@@ -329,7 +384,12 @@ els.sayThat.addEventListener("click", async () => {
   if (!activeId || !lastAssistantId || streaming || speaking) return;
   speaking = true;
   setSayEnabled(false);
-  setStatus("Speaking… this can take tens of seconds on this Mac.");
+  const waitStarted = Date.now();
+  setStatus(
+    speechStatus === "ready"
+      ? "Playing…"
+      : "Finishing voice… usually a few more seconds.",
+  );
 
   try {
     const ctx = await unlockAudioContext();
@@ -343,12 +403,25 @@ els.sayThat.addEventListener("click", async () => {
       throw new Error(body.error || `Speech failed (${res.status})`);
     }
     const wallMs = Number(res.headers.get("X-Nef-Speech-Ms") || 0);
+    const cache = res.headers.get("X-Nef-Speech-Cache") || "miss";
+    const waitMs = Date.now() - waitStarted;
     const bytes = await res.arrayBuffer();
     const buffer = await ctx.decodeAudioData(bytes.slice(0));
-    const seconds = (wallMs / 1000).toFixed(1);
-    setStatus(`Spoken in ${seconds}s on this Mac. Playing…`);
+    speechStatus = "ready";
+    stopSpeechPoll();
+    const synth = (wallMs / 1000).toFixed(1);
+    const waited = (waitMs / 1000).toFixed(1);
+    setStatus(
+      cache === "hit"
+        ? `Playing cached voice (synth ${synth}s, wait ${waited}s).`
+        : `Playing… synth ${synth}s, wait ${waited}s.`,
+    );
     await playAudioBuffer(ctx, buffer);
-    setStatus(`Spoken in ${seconds}s on this Mac.`);
+    setStatus(
+      cache === "hit"
+        ? `Played from cache. Synth was ${synth}s; click wait ${waited}s.`
+        : `Spoken in ${synth}s on this Mac.`,
+    );
   } catch (error) {
     const name = error && typeof error === "object" ? error.name : "";
     if (name === "NotAllowedError") {

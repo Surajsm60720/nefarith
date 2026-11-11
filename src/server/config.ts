@@ -15,6 +15,7 @@ export type Config = {
   voiceStudioBaseUrl: string;
   voiceStudioVoiceId: string;
   voiceStudioApiKey: string;
+  voiceStudioNumStep: number;
   characterPath: string;
   dataDir: string;
   dbPath: string;
@@ -36,6 +37,11 @@ export function loadConfig(): Config {
       process.env.VOICESTUDIO_API_KEY?.trim() ||
       process.env.OMNIVOICE_API_KEY?.trim() ||
       "",
+    // VoiceStudio default is 16 (~20s here). 8 measured ~6–7s for "Ready."
+    voiceStudioNumStep: Math.min(
+      128,
+      Math.max(1, Number(process.env.VOICESTUDIO_NUM_STEP || 8) || 8),
+    ),
     characterPath: resolve(root, "character/nefarith.md"),
     dataDir,
     dbPath: resolve(dataDir, "nefarith.sqlite"),

@@ -98,6 +98,7 @@ export function createVoice(cfg: Config) {
             voice: voiceId,
             input,
             response_format: "wav",
+            num_step: cfg.voiceStudioNumStep,
           }),
         });
       } catch (error) {
