@@ -1,0 +1,272 @@
+const els = {
+  list: document.getElementById("thread-list"),
+  messages: document.getElementById("messages"),
+  title: document.getElementById("thread-title"),
+  longSession: document.getElementById("long-session"),
+  form: document.getElementById("composer"),
+  prompt: document.getElementById("prompt"),
+  send: document.getElementById("send"),
+  status: document.getElementById("status"),
+  health: document.getElementById("health"),
+  newThread: document.getElementById("new-thread"),
+};
+
+/** @type {string | null} */
+let activeId = localStorage.getItem("nef.activeThread");
+let streaming = false;
+
+function setStatus(text, isError = false) {
+  els.status.textContent = text || "";
+  els.status.classList.toggle("error", Boolean(isError));
+}
+
+async function api(path, options) {
+  const res = await fetch(path, {
+    headers: { "content-type": "application/json", ...(options?.headers || {}) },
+    ...options,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Request failed (${res.status})`);
+  }
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+async function refreshHealth() {
+  try {
+    const data = await api("/api/health");
+    const modelOk = data.model?.ok;
+    els.health.textContent = modelOk
+      ? `Model: ${data.model.detail}`
+      : `Model: ${data.model?.detail || "unreachable"}`;
+    els.health.className = `health ${modelOk ? "ok" : "bad"}`;
+  } catch (error) {
+    els.health.textContent = error instanceof Error ? error.message : String(error);
+    els.health.className = "health bad";
+  }
+}
+
+function renderThreads(threads) {
+  els.list.innerHTML = "";
+  for (const thread of threads) {
+    const li = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `thread-item${thread.id === activeId ? " active" : ""}`;
+    button.innerHTML = `<span>${escapeHtml(thread.title)}</span>`;
+    button.addEventListener("click", () => selectThread(thread.id));
+    li.appendChild(button);
+    els.list.appendChild(li);
+  }
+}
+
+function escapeHtml(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function renderMessages(messages) {
+  els.messages.innerHTML = "";
+  if (!messages.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Start a conversation. Nef keeps this thread for reload.";
+    els.messages.appendChild(empty);
+    return;
+  }
+  for (const message of messages) {
+    els.messages.appendChild(bubbleFor(message));
+  }
+  els.messages.scrollTop = els.messages.scrollHeight;
+}
+
+function bubbleFor(message) {
+  const div = document.createElement("div");
+  div.className = `bubble ${message.role}`;
+  div.dataset.id = message.id;
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  if (message.role === "assistant") {
+    const bits = ["Nef"];
+    if (message.emotion && message.emotion !== "default") bits.push(message.emotion);
+    if (message.model) bits.push(message.model.replace(/^claude-/, ""));
+    meta.textContent = bits.join(" · ");
+  } else {
+    meta.textContent = "You";
+  }
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = message.content;
+  div.append(meta, body);
+  return div;
+}
+
+async function loadThreads() {
+  const data = await api("/api/threads");
+  if (!data.threads.length) {
+    const created = await api("/api/threads", {
+      method: "POST",
+      body: JSON.stringify({ title: "New chat" }),
+    });
+    activeId = created.thread.id;
+    localStorage.setItem("nef.activeThread", activeId);
+    renderThreads([created.thread]);
+    await loadActive();
+    return;
+  }
+  if (!activeId || !data.threads.some((t) => t.id === activeId)) {
+    activeId = data.threads[0].id;
+    localStorage.setItem("nef.activeThread", activeId);
+  }
+  renderThreads(data.threads);
+  await loadActive();
+}
+
+async function loadActive() {
+  if (!activeId) return;
+  const data = await api(`/api/threads/${activeId}`);
+  els.title.textContent = data.thread.title;
+  els.longSession.checked = Boolean(data.thread.long_session);
+  renderMessages(data.messages);
+}
+
+async function selectThread(id) {
+  if (streaming) return;
+  activeId = id;
+  localStorage.setItem("nef.activeThread", id);
+  await loadThreads();
+}
+
+els.newThread.addEventListener("click", async () => {
+  if (streaming) return;
+  const created = await api("/api/threads", {
+    method: "POST",
+    body: JSON.stringify({ title: "New chat" }),
+  });
+  activeId = created.thread.id;
+  localStorage.setItem("nef.activeThread", activeId);
+  await loadThreads();
+  els.prompt.focus();
+});
+
+els.longSession.addEventListener("change", async () => {
+  if (!activeId) return;
+  try {
+    await api(`/api/threads/${activeId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ longSession: els.longSession.checked }),
+    });
+    setStatus(
+      els.longSession.checked
+        ? "Long session on — next turns use Sonnet."
+        : "Long session off — next turns use Haiku.",
+    );
+  } catch (error) {
+    els.longSession.checked = !els.longSession.checked;
+    setStatus(error instanceof Error ? error.message : String(error), true);
+  }
+});
+
+els.form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!activeId || streaming) return;
+  const content = els.prompt.value.trim();
+  if (!content) return;
+
+  streaming = true;
+  els.send.disabled = true;
+  els.prompt.value = "";
+  setStatus("Thinking…");
+
+  const empty = els.messages.querySelector(".empty");
+  if (empty) empty.remove();
+
+  try {
+    const res = await fetch(`/api/threads/${activeId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content }),
+    });
+    if (!res.ok || !res.body) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `Request failed (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    /** @type {HTMLElement | null} */
+    let liveBubble = null;
+    let liveBody = null;
+    let raw = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const chunk of chunks) {
+        const lines = chunk.split("\n");
+        let eventName = "message";
+        let dataLine = "";
+        for (const line of lines) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine);
+        if (eventName === "user") {
+          els.messages.appendChild(bubbleFor(payload));
+        } else if (eventName === "delta") {
+          if (!liveBubble) {
+            liveBubble = bubbleFor({
+              id: "live",
+              role: "assistant",
+              content: "",
+              emotion: "default",
+              model: null,
+            });
+            liveBody = liveBubble.querySelector(".body");
+            els.messages.appendChild(liveBubble);
+          }
+          raw += payload.text;
+          if (liveBody) liveBody.textContent = stripEmotion(raw);
+          els.messages.scrollTop = els.messages.scrollHeight;
+        } else if (eventName === "done") {
+          if (liveBubble) liveBubble.remove();
+          els.messages.appendChild(bubbleFor(payload));
+          setStatus("");
+        } else if (eventName === "error") {
+          throw new Error(payload.error || "Model error");
+        }
+      }
+    }
+    await loadThreads();
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    streaming = false;
+    els.send.disabled = false;
+    els.prompt.focus();
+  }
+});
+
+els.prompt.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    els.form.requestSubmit();
+  }
+});
+
+function stripEmotion(text) {
+  return text.replace(/\[emotion:(default|quiet|bright|concerned)\]/i, "").replace(/^\s+/, "");
+}
+
+await refreshHealth();
+await loadThreads();
+els.prompt.focus();

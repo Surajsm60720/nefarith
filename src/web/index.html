@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nefarith</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="rail" aria-label="Threads">
+        <div class="rail-head">
+          <p class="brand">Nefarith</p>
+          <button type="button" id="new-thread" class="ghost">New</button>
+        </div>
+        <ul id="thread-list" class="thread-list"></ul>
+        <p id="health" class="health" aria-live="polite">Checking…</p>
+      </aside>
+
+      <main class="stage">
+        <header class="stage-head">
+          <div>
+            <h1 id="thread-title">New chat</h1>
+            <p class="hint">Type freely. Speech comes later, on request.</p>
+          </div>
+          <label class="session-switch">
+            <input type="checkbox" id="long-session" />
+            <span>Long session</span>
+          </label>
+        </header>
+
+        <section id="messages" class="messages" aria-live="polite"></section>
+
+        <form id="composer" class="composer">
+          <label class="sr-only" for="prompt">Message</label>
+          <textarea
+            id="prompt"
+            name="prompt"
+            rows="2"
+            placeholder="Ask Nef…"
+            required
+          ></textarea>
+          <button type="submit" id="send">Send</button>
+        </form>
+        <p id="status" class="status" role="status"></p>
+      </main>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
