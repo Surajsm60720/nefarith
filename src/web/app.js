@@ -18,8 +18,10 @@ let activeId = localStorage.getItem("nef.activeThread");
 let lastAssistantId = null;
 let streaming = false;
 let speaking = false;
-/** @type {HTMLAudioElement | null} */
-let currentAudio = null;
+/** @type {AudioContext | null} */
+let audioCtx = null;
+/** @type {AudioBufferSourceNode | null} */
+let currentSource = null;
 
 function setStatus(text, isError = false) {
   els.status.textContent = text || "";
@@ -274,18 +276,63 @@ els.form.addEventListener("submit", async (event) => {
   }
 });
 
+async function unlockAudioContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error("This browser cannot play audio here.");
+  if (!audioCtx || audioCtx.state === "closed") {
+    audioCtx = new AC();
+  }
+  if (audioCtx.state === "suspended") {
+    await audioCtx.resume();
+  }
+  // Spend the click gesture immediately so a long VoiceStudio wait still plays.
+  const silence = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
+  const tick = audioCtx.createBufferSource();
+  tick.buffer = silence;
+  tick.connect(audioCtx.destination);
+  tick.start(0);
+  return audioCtx;
+}
+
+function stopCurrentSpeech() {
+  if (currentSource) {
+    try {
+      currentSource.stop();
+    } catch {
+      // already stopped
+    }
+    currentSource.disconnect();
+    currentSource = null;
+  }
+}
+
+function playAudioBuffer(ctx, buffer) {
+  return new Promise((resolve, reject) => {
+    stopCurrentSpeech();
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    currentSource = source;
+    source.onended = () => {
+      if (currentSource === source) currentSource = null;
+      resolve();
+    };
+    try {
+      source.start(0);
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
 els.sayThat.addEventListener("click", async () => {
   if (!activeId || !lastAssistantId || streaming || speaking) return;
   speaking = true;
   setSayEnabled(false);
   setStatus("Speaking… this can take tens of seconds on this Mac.");
 
-  if (currentAudio) {
-    currentAudio.pause();
-    currentAudio = null;
-  }
-
   try {
+    const ctx = await unlockAudioContext();
     const res = await fetch(`/api/threads/${activeId}/speak`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -296,23 +343,19 @@ els.sayThat.addEventListener("click", async () => {
       throw new Error(body.error || `Speech failed (${res.status})`);
     }
     const wallMs = Number(res.headers.get("X-Nef-Speech-Ms") || 0);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    currentAudio = audio;
-    audio.addEventListener(
-      "ended",
-      () => {
-        URL.revokeObjectURL(url);
-        if (currentAudio === audio) currentAudio = null;
-      },
-      { once: true },
-    );
-    await audio.play();
+    const bytes = await res.arrayBuffer();
+    const buffer = await ctx.decodeAudioData(bytes.slice(0));
     const seconds = (wallMs / 1000).toFixed(1);
+    setStatus(`Spoken in ${seconds}s on this Mac. Playing…`);
+    await playAudioBuffer(ctx, buffer);
     setStatus(`Spoken in ${seconds}s on this Mac.`);
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : String(error), true);
+    const name = error && typeof error === "object" ? error.name : "";
+    if (name === "NotAllowedError") {
+      setStatus("Browser blocked playback. Click Say that once more.", true);
+    } else {
+      setStatus(error instanceof Error ? error.message : String(error), true);
+    }
   } finally {
     speaking = false;
     setSayEnabled(Boolean(lastAssistantId));
