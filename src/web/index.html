@@ -27,7 +27,7 @@
         <header class="stage-head">
           <div>
             <h1 id="thread-title">New chat</h1>
-            <p class="hint">Type freely. Speech comes later, on request.</p>
+            <p class="hint">Text shows first. Use Say that when you want to hear the last answer.</p>
           </div>
           <label class="session-switch">
             <input type="checkbox" id="long-session" />
@@ -46,7 +46,12 @@
             placeholder="Ask Nef…"
             required
           ></textarea>
-          <button type="submit" id="send">Send</button>
+          <div class="composer-actions">
+            <button type="button" id="say-that" class="ghost say-that" disabled>
+              Say that
+            </button>
+            <button type="submit" id="send">Send</button>
+          </div>
         </form>
         <p id="status" class="status" role="status"></p>
       </main>

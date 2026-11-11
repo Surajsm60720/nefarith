@@ -111,6 +111,27 @@ export function openDb(cfg: Config) {
         .all(threadId) as Message[];
     },
 
+    getMessage(id: string): Message | undefined {
+      return db
+        .prepare(
+          `SELECT id, thread_id, role, content, emotion, model, created_at
+           FROM messages WHERE id = ?`,
+        )
+        .get(id) as Message | undefined;
+    },
+
+    lastAssistantMessage(threadId: string): Message | undefined {
+      return db
+        .prepare(
+          `SELECT id, thread_id, role, content, emotion, model, created_at
+           FROM messages
+           WHERE thread_id = ? AND role = 'assistant'
+           ORDER BY created_at DESC
+           LIMIT 1`,
+        )
+        .get(threadId) as Message | undefined;
+    },
+
     addMessage(message: Message): void {
       db.prepare(
         `INSERT INTO messages (id, thread_id, role, content, emotion, model, created_at)

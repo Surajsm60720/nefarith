@@ -6,6 +6,7 @@ const els = {
   form: document.getElementById("composer"),
   prompt: document.getElementById("prompt"),
   send: document.getElementById("send"),
+  sayThat: document.getElementById("say-that"),
   status: document.getElementById("status"),
   health: document.getElementById("health"),
   newThread: document.getElementById("new-thread"),
@@ -13,7 +14,12 @@ const els = {
 
 /** @type {string | null} */
 let activeId = localStorage.getItem("nef.activeThread");
+/** @type {string | null} */
+let lastAssistantId = null;
 let streaming = false;
+let speaking = false;
+/** @type {HTMLAudioElement | null} */
+let currentAudio = null;
 
 function setStatus(text, isError = false) {
   els.status.textContent = text || "";
@@ -37,14 +43,19 @@ async function refreshHealth() {
   try {
     const data = await api("/api/health");
     const modelOk = data.model?.ok;
-    els.health.textContent = modelOk
-      ? `Model: ${data.model.detail}`
-      : `Model: ${data.model?.detail || "unreachable"}`;
-    els.health.className = `health ${modelOk ? "ok" : "bad"}`;
+    const voiceOk = data.voice?.ok;
+    const modelLine = `Model: ${data.model?.detail || "unreachable"}`;
+    const voiceLine = `Voice: ${data.voice?.detail || "unreachable"}`;
+    els.health.textContent = `${modelLine} · ${voiceLine}`;
+    els.health.className = `health ${modelOk && voiceOk ? "ok" : "bad"}`;
   } catch (error) {
     els.health.textContent = error instanceof Error ? error.message : String(error);
     els.health.className = "health bad";
   }
+}
+
+function setSayEnabled(enabled) {
+  els.sayThat.disabled = !enabled || streaming || speaking;
 }
 
 function renderThreads(threads) {
@@ -71,6 +82,9 @@ function escapeHtml(value) {
 
 function renderMessages(messages) {
   els.messages.innerHTML = "";
+  const assistants = messages.filter((m) => m.role === "assistant");
+  lastAssistantId = assistants.length ? assistants[assistants.length - 1].id : null;
+  setSayEnabled(Boolean(lastAssistantId));
   if (!messages.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
@@ -179,6 +193,7 @@ els.form.addEventListener("submit", async (event) => {
 
   streaming = true;
   els.send.disabled = true;
+  setSayEnabled(false);
   els.prompt.value = "";
   setStatus("Thinking…");
 
@@ -240,6 +255,8 @@ els.form.addEventListener("submit", async (event) => {
         } else if (eventName === "done") {
           if (liveBubble) liveBubble.remove();
           els.messages.appendChild(bubbleFor(payload));
+          lastAssistantId = payload.id;
+          setSayEnabled(true);
           setStatus("");
         } else if (eventName === "error") {
           throw new Error(payload.error || "Model error");
@@ -252,7 +269,53 @@ els.form.addEventListener("submit", async (event) => {
   } finally {
     streaming = false;
     els.send.disabled = false;
+    setSayEnabled(Boolean(lastAssistantId));
     els.prompt.focus();
+  }
+});
+
+els.sayThat.addEventListener("click", async () => {
+  if (!activeId || !lastAssistantId || streaming || speaking) return;
+  speaking = true;
+  setSayEnabled(false);
+  setStatus("Speaking… this can take tens of seconds on this Mac.");
+
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
+
+  try {
+    const res = await fetch(`/api/threads/${activeId}/speak`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messageId: lastAssistantId }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || `Speech failed (${res.status})`);
+    }
+    const wallMs = Number(res.headers.get("X-Nef-Speech-Ms") || 0);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    currentAudio = audio;
+    audio.addEventListener(
+      "ended",
+      () => {
+        URL.revokeObjectURL(url);
+        if (currentAudio === audio) currentAudio = null;
+      },
+      { once: true },
+    );
+    await audio.play();
+    const seconds = (wallMs / 1000).toFixed(1);
+    setStatus(`Spoken in ${seconds}s on this Mac.`);
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    speaking = false;
+    setSayEnabled(Boolean(lastAssistantId));
   }
 });
 

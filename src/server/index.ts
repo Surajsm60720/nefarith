@@ -9,26 +9,28 @@ import { assertReady, loadConfig } from "./config.ts";
 import { createAnthropic } from "./anthropic.ts";
 import { openDb } from "./db.ts";
 import { parseReply } from "./emotion.ts";
+import { createVoice, getSpeechError } from "./voice.ts";
 
 const cfg = loadConfig();
 assertReady(cfg);
 
 const db = openDb(cfg);
 const anthropic = createAnthropic(cfg);
+const voice = createVoice(cfg);
 const characterNote = readFileSync(cfg.characterPath, "utf8");
 const webRoot = relative(process.cwd(), cfg.webDir) || "src/web";
 
 const app = new Hono();
 
 app.get("/api/health", async (c) => {
-  const model = await anthropic.health();
+  const [model, voiceHealth] = await Promise.all([
+    anthropic.health(),
+    voice.health(),
+  ]);
   return c.json({
     ok: true,
     model,
-    voice: {
-      ok: true,
-      detail: "not required for text; VoiceStudio checked in a later step",
-    },
+    voice: voiceHealth,
   });
 });
 
@@ -175,6 +177,39 @@ app.post("/api/threads/:id/messages", async (c) => {
       });
     }
   });
+});
+
+app.post("/api/threads/:id/speak", async (c) => {
+  const thread = db.getThread(c.req.param("id"));
+  if (!thread) return c.json({ error: "Thread not found" }, 404);
+
+  const body = await c.req.json().catch(() => ({}));
+  const messageId = typeof body.messageId === "string" ? body.messageId : "";
+  const message = messageId
+    ? db.getMessage(messageId)
+    : db.lastAssistantMessage(thread.id);
+
+  if (!message || message.thread_id !== thread.id || message.role !== "assistant") {
+    return c.json({ error: "No assistant reply to say yet" }, 404);
+  }
+
+  try {
+    const spoken = await voice.speak(message.content);
+    const bytes = new Uint8Array(spoken.audio);
+    return c.body(bytes, 200, {
+      "Content-Type": spoken.contentType,
+      "X-Nef-Speech-Ms": String(spoken.wallMs),
+      "X-Nef-Message-Id": message.id,
+      "X-Nef-Voice-Id": spoken.voiceId,
+      "Cache-Control": "no-store",
+    });
+  } catch (error) {
+    const mapped = getSpeechError(error);
+    const status = [400, 502, 503, 500].includes(mapped.status)
+      ? (mapped.status as 400 | 502 | 503 | 500)
+      : 502;
+    return c.json({ error: mapped.message }, status);
+  }
 });
 
 app.use("/*", serveStatic({ root: webRoot }));

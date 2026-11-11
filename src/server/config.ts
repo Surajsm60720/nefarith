@@ -12,6 +12,9 @@ export type Config = {
   anthropicApiKey: string;
   modelFast: string;
   modelDeep: string;
+  voiceStudioBaseUrl: string;
+  voiceStudioVoiceId: string;
+  voiceStudioApiKey: string;
   characterPath: string;
   dataDir: string;
   dbPath: string;
@@ -26,6 +29,13 @@ export function loadConfig(): Config {
     anthropicApiKey: process.env.ANTHROPIC_API_KEY?.trim() ?? "",
     modelFast: process.env.NEF_MODEL_FAST?.trim() || "claude-haiku-5-5",
     modelDeep: process.env.NEF_MODEL_DEEP?.trim() || "claude-sonnet-5-5",
+    voiceStudioBaseUrl:
+      process.env.VOICESTUDIO_BASE_URL?.trim() || "http://127.0.0.1:3900/v1",
+    voiceStudioVoiceId: process.env.VOICESTUDIO_VOICE_ID?.trim() || "22a1d915",
+    voiceStudioApiKey:
+      process.env.VOICESTUDIO_API_KEY?.trim() ||
+      process.env.OMNIVOICE_API_KEY?.trim() ||
+      "",
     characterPath: resolve(root, "character/nefarith.md"),
     dataDir,
     dbPath: resolve(dataDir, "nefarith.sqlite"),

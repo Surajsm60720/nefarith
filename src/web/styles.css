@@ -255,6 +255,23 @@ body {
   padding-top: 10px;
 }
 
+.composer-actions {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.say-that {
+  border-radius: 14px;
+  padding: 0.85rem 1rem;
+  font-weight: 600;
+}
+
+.say-that:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .composer textarea {
   width: 100%;
   resize: vertical;
