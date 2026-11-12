@@ -340,7 +340,7 @@ async function unlockAudioContext() {
   if (audioCtx.state === "suspended") {
     await audioCtx.resume();
   }
-  // Spend the click gesture immediately so a long VoiceStudio wait still plays.
+  // Spend the click gesture immediately so playback still works after network wait.
   const silence = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
   const tick = audioCtx.createBufferSource();
   tick.buffer = silence;

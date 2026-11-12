@@ -1,6 +1,6 @@
 # Nefarith build reference
 
-Status: decisions and measurements as of 11 November 2026. No application code exists yet.
+Status: decisions and measurements as of 12 November 2026. Step 1 (text) and step 2 (speech-on-request) exist. Local VoiceStudio was removed after measured synthesis stayed in the multi-second to tens-of-seconds range on this Mac.
 
 Use this file at the start of a build session. It is the source of truth for what Nefarith is, what was already decided, and what to build first. Do not re-litigate the hardware, the voice engine, or the choice of base unless a new measurement contradicts a number below.
 
@@ -8,7 +8,7 @@ The assistant's name is **Nefarith**. The short name is **Nef**.
 
 ## What this is
 
-Nefarith is a personal assistant that runs as a private hub on this MacBook Air. She thinks with an Anthropic API key, speaks by calling VoiceStudio, and shows one web page on this Mac and later on a phone. Mail, search, music, reminders, and chat apps are connectors behind that conversation. A later assistant is another character note, another voice profile, and an optional 3D model on the same hub.
+Nefarith is a personal assistant that runs as a private hub on this MacBook Air. She thinks with an Anthropic API key, speaks through a cloud TTS slot (ElevenLabs first), and shows one web page on this Mac and later on a phone. Mail, search, music, reminders, and chat apps are connectors behind that conversation. A later assistant is another character note, another voice profile, and an optional 3D model on the same hub.
 
 OpenAmika and AIRI are references for behavior. They are not the codebase. Do not clone them to start. Do not copy Amika's character, prompts, voice weights, art, or Live2D model. Those assets are personal-use licensed to MekaHime, not a blank kit.
 
@@ -20,13 +20,13 @@ OpenAmika and AIRI are references for behavior. They are not the codebase. Do no
 | Where it runs | This MacBook Air is the hub. The phone and other computers are clients. |
 | Thinking | Anthropic API, direct. Haiku 5.5 for ordinary turns. Sonnet 5.5 only when a thread is marked as a long session. Opus is off the default path. |
 | OpenRouter | Optional later, as a second provider. Not required to start. |
-| Voice | VoiceStudio already installed. Profile `22a1d915`, display name "My voice". Speak the finished answer when asked. Keep clarifying questions on screen. |
-| Hearing | The smaller model already downloaded (Parakeet) when speech is also loaded. Leave faster-whisper large-v3 off during a spoken reply. |
+| Voice | Cloud TTS. ElevenLabs Flash (`eleven_flash_v2_5`) with the owner's Instant Voice Clone. Target: about 5 s or less from finished text to first usable audio on this Mac. Speak the finished answer when asked. Keep clarifying questions on screen. Local VoiceStudio / OmniVoice is retired on this machine. |
+| Hearing | Prefer the browser / OS dictation the owner already uses. A hub STT slot can come later; do not load a heavy local ASR stack beside speech. |
 | Memory | SQLite. Full-text search first. Embeddings only after the notes folder outgrows that. |
 | Personality | A markdown character note the owner edits. |
 | Knowledge | A folder of markdown notes, searched when a turn needs them. |
 | Face | Later. A VRM the owner provides. A few expression names, not Amika's 69 acted clips. |
-| Language of the hub | TypeScript. One language for the server and the page. VoiceStudio already owns the speech models, so the hub does not need a Python ML stack. |
+| Language of the hub | TypeScript. One language for the server and the page. Cloud APIs own LLM and TTS compute, so the hub does not need a Python ML stack. |
 | Secrets | API keys and OAuth tokens stay on this Mac, outside git. The owner supplies the Anthropic key at runtime. Do not ask them to paste it into chat. |
 
 ## This machine
@@ -38,57 +38,43 @@ Measured 11 November 2026. Do not record the serial number or hardware UUID in d
 | Model | MacBook Air, identifier Mac15,12 |
 | Chip | Apple M3, 8 CPU cores (4 performance, 4 efficiency) |
 | GPU | 10-core, Metal |
-| Memory | 24 GB unified, shared by the system, VoiceStudio, and Nef |
-| Disk free | About 107 GB |
+| Memory | 24 GB unified, shared by the system and Nef |
+| Disk free | About 93 GB free on 12 November 2026 after VoiceStudio removal |
 | Cooling | Fanless. Sustained local inference throttles. |
 | Always on | No. The lid sleeps. Scheduled jobs run when the Mac wakes, and Nef says they were late. |
 
-What fits in 24 GB: macOS, VoiceStudio's speech model, the web page, a small database, and a cloud model doing the thinking.
+What fits in 24 GB: macOS, the hub, the web page, a small database, and cloud calls for thinking and speech.
 
-What does not fit, if it must happen in the same moment as speech: a 30B-class local model, a vision model, and VoiceStudio together. Local deep analysis wants about 64 GB of unified memory beside the voice, and about 96 GB if a 70B model and vision stay loaded. Until then, reading happens in the cloud. This Mac retrieves the relevant notes and sends those pages.
+What does not fit as a same-moment local stack: a 30B-class model plus local TTS plus vision. Until RAM grows, LLM and TTS stay in the cloud. This Mac holds keys, notes, SQLite, and connectors.
 
-Disk for the current voice install is about 13 GB: 3.8 GB under Application Support for VoiceStudio (including a 1.9 GB virtualenv and a 1.8 GB uv cache) and 9.2 GB of Hugging Face weights. Keep about 40 GB free for Nef, notes, and an avatar. Each extra VoiceStudio profile is a few megabytes.
+## Voice: local attempt, then cloud
 
-## VoiceStudio as it exists today
+### Why VoiceStudio was retired
 
-Version **0.5.7**. Health check on 11 November 2026 returned `status: ok`, `device: mps`.
+Measured on this Mac with OmniVoice / VoiceStudio 0.5.7 (11–12 November 2026):
+
+| Clip | Setting | Wall time |
+| --- | --- | --- |
+| "Ready." | default `num_step` 16 | about 20–27 s |
+| "Ready." | `num_step` 8 | about 6.7–17.6 s (high variance) |
+| "Ready." | `num_step` 4 | about 4.0 s |
+
+Owner target is about **5 s or less** for voice turnaround, with headroom for longer answers. Local synthesis used too much unified memory and wall time for that. VoiceStudio app data, Hugging Face weights, and the installer DMG were removed. Port `3900` is free. `omnirush.app` is unrelated and stayed.
+
+### Cloud TTS slot (current decision)
 
 | Fact | Value |
 | --- | --- |
-| Service | `http://127.0.0.1:3900` |
-| OpenAI-style base | `http://127.0.0.1:3900/v1` |
-| Speech route | `POST /v1/audio/speech` |
-| Voice list | `GET /v1/audio/voices` |
-| Profiles | `GET /profiles` |
-| Local auth | Any non-empty bearer token, unless the owner has set `OMNIVOICE_API_KEY` |
-| Model name for the active engine | `tts-1` |
-| Active engine | `omnivoice` (`k2-fsa/OmniVoice`, about 3.0 GB) |
-| Owner's voice | id `22a1d915`, name `My voice`, kind `clone` |
-| Demo voice | id `demo0001`, name `Demo Voice` |
-| Own-voice flag | `verified_own_voice` was 0. Local speech already works. Record the ownership statement in VoiceStudio before Nef speaks as the owner to other people. |
-| Text limit | 4,096 characters per request |
-| Output | 24 kHz. `wav` and `pcm` need no extra encoder. |
-| Workers | One speech generation at a time on this Mac |
-| Idle | The speech process is reaped after about 300 seconds. The next line pays a few seconds to load weights again. |
+| Provider | ElevenLabs |
+| Default model | `eleven_flash_v2_5` (low-latency Flash family; ~100 ms class server-side medians published by ElevenLabs, excluding network) |
+| Auth | `ELEVENLABS_API_KEY` on this Mac only |
+| Voice | `ELEVENLABS_VOICE_ID` — Instant Voice Clone of the owner |
+| Hub route | Same as before: prepare after a reply, "Say that" plays; text never waits on speech |
+| Fallback later | OpenAI TTS or Cartesia as a second speech slot if needed |
 
-Other weights already on disk: faster-whisper large-v3 (2.9 GB, loaded on the CPU at int8), NLLB translation (2.3 GB), Parakeet TDT v3 (640 MB, the dictation engine), Whisper Tiny (245 MB).
+Do not put the ElevenLabs key or the clone sample audio in git, logs, or chat. Clone the voice in the ElevenLabs UI; Nef only stores the voice id.
 
-### Measured speed
-
-Two requests for the single word "Ready." in profile `22a1d915`, then deleted:
-
-| Run | Wall time | Audio produced |
-| --- | --- | --- |
-| 1 | 26.9 s | 0.75 s |
-| 2 | 19.4 s | 1.52 s |
-
-The owner's earlier generations, already in VoiceStudio's log that day, spent 31.0 s and 62.3 s inside synthesis. An 18-second reference clip took 18.2 s to transcribe with faster-whisper large-v3 on the CPU.
-
-Treat spoken output as tens of seconds per clip. Streaming does not remove that compute. Design the product around it: show the text immediately, and speak when the owner asks to hear the result.
-
-Profile data lives under `~/Library/Application Support/OmniVoice/`. The reference wav for the owner's voice is `voices/22a1d915.wav`. Do not copy that file into the repo, logs, or chat.
-
-A backup of a profile is `POST /marketplace/export/{id}`, which returns an `.omnivoice` bundle. Nef still calls the running server. She does not load the bundle herself.
+Design for the 5 s budget: show text immediately, prepare speech in the background, stream audio when the API allows, keep replies short by default.
 
 ## Language model and cost
 
@@ -124,7 +110,7 @@ These are behaviors. Implement them in Nef. Do not import the projects.
 - Risky tool calls wait for a yes.
 - For an action that can run in the background, answer the owner first and deliver the tool result as a follow-up.
 - For a question whose answer is the tool result, wait for the tool, then answer.
-- A health line for each dependency: model API, VoiceStudio, microphone.
+- A health line for each dependency: model API, speech API, microphone.
 - Other devices join over a private network. Tailscale is the intended one.
 - Her Windows installer, CUDA speech stack, OpenRouter-only brain, Chinese character prompt, and licensed body stay hers. She does not run on this Mac. Her brain accepts OpenRouter or Ollama, not a raw Anthropic key.
 
@@ -132,7 +118,7 @@ These are behaviors. Implement them in Nef. Do not import the projects.
 
 - A web page is the client, so this Mac and a phone can share it.
 - Chat providers are slots. Anthropic is a first-class one: key in settings, base URL `https://api.anthropic.com/v1/`.
-- Speech is a slot. An OpenAI-compatible speech API is enough, which is what VoiceStudio exposes.
+- Speech is a slot. A cloud TTS API with a voice id is enough; ElevenLabs is the first implementation.
 - The face is a file the owner supplies (VRM, or later Live2D). Emotion markers move blendshapes. Lip sync follows the audio and is separate from emotion.
 - AIRI's emotion marker looks like `<|ACT {"emotion":"happy","intensity":0.7}|>`. Nef can use a simpler token. The idea is a parseable tag, removed before display and before speech.
 - AIRI's long-term memory was unfinished in the manual. Do not wait on it. Build Nef's memory.
@@ -153,10 +139,11 @@ Nefarith hub on this Mac
         |-- tool runners (search, mail, music, system)
         |
         +--> Anthropic API          (Haiku or Sonnet)
-        +--> VoiceStudio :3900      (speech, and later hearing)
+        +--> ElevenLabs API         (speech; streaming later)
+        +--> browser / OS           (mic dictation for now)
 ```
 
-The browser holds the microphone and the speaker when the owner is on the phone. The hub holds the keys. A client never receives the Anthropic key or the VoiceStudio token.
+The browser holds the microphone and the speaker when the owner is on the phone. The hub holds the keys. A client never receives the Anthropic key or the ElevenLabs key.
 
 One process can start as a single Node server that also serves the page. Split a connector into its own process only when it needs a long-lived socket (a Discord or Telegram bot).
 
@@ -172,7 +159,7 @@ nefarith/
   data/                 sqlite, gitignored
 ```
 
-Do not create this tree until the owner asks to start building. This document is the only file that should exist before that.
+The tree now exists. Keep this file updated when a decision changes.
 
 ### Configuration
 
@@ -183,11 +170,12 @@ Environment, not source:
 | `ANTHROPIC_API_KEY` | Owner's Claude key |
 | `NEF_MODEL_FAST` | Haiku 5.5 id |
 | `NEF_MODEL_DEEP` | Sonnet 5.5 id |
-| `VOICESTUDIO_BASE_URL` | `http://127.0.0.1:3900/v1` |
-| `VOICESTUDIO_VOICE_ID` | `22a1d915` |
+| `ELEVENLABS_API_KEY` | Owner's ElevenLabs key |
+| `ELEVENLABS_VOICE_ID` | Instant Voice Clone id |
+| `ELEVENLABS_MODEL_ID` | Default `eleven_flash_v2_5` |
 | `NEF_DEVICE_TOKEN` | Secret the phone must present |
 
-More voice profiles, when they exist, are a map from an emotion name to a VoiceStudio profile id. One entry is enough to ship: `default -> 22a1d915`.
+More voice profiles, when they exist, are a map from an emotion name to an ElevenLabs voice id. One entry is enough to ship: `default ->` the owner's clone.
 
 ## Personality, voice, and face
 
@@ -200,9 +188,9 @@ On each turn the hub builds the prompt from:
 3. The recent messages of this thread.
 4. The tool result, when a tool just returned.
 
-The model writes the reply with an optional emotion tag on a sentence, for example a quiet or bright delivery. The hub strips the tag. The page shows the words. If the owner asked to hear it, the hub sends the words to VoiceStudio with the profile id for that tag, or the default profile when the tag has no recording.
+The model writes the reply with an optional emotion tag on a sentence, for example a quiet or bright delivery. The hub strips the tag. The page shows the words. If the owner asked to hear it, the hub sends the words to ElevenLabs with the voice id for that tag, or the default clone when the tag has no separate voice.
 
-Start with one profile. Add a second only after the owner records another take in VoiceStudio and says what it is for. Do not invent acted stutters. OpenAmika's whisper, shy, and fear colors are clips of her voice. Nef gets those colors only if the owner records them.
+Start with one clone. Add a second only after the owner creates another ElevenLabs voice and says what it is for. Do not invent acted stutters. OpenAmika's whisper, shy, and fear colors are clips of her voice. Nef gets those colors only if the owner records them.
 
 The face, when it exists, reads the same tag and sets a blendshape. Mouth shapes follow the audio level. The mesh does not think, hear, or see. A camera frame, later, goes to a cloud vision call and comes back as a description in the prompt. Ship the conversation before the mesh.
 
@@ -217,11 +205,11 @@ Two timings:
 - The answer **is** the tool result (mail, search, "what did I save about this"). Run the tool, then reply.
 - The action can proceed while the owner reads (play a playlist, set a reminder). Reply first, run the tool, then send a short follow-up if something failed.
 
-Show tokens on screen as they arrive. Speech is a separate action, "say that", on the finished text. Speak one sentence at a time only after the owner has asked for voice as the default. Until VoiceStudio is faster, sentence-at-a-time still costs tens of seconds per sentence.
+Show tokens on screen as they arrive. Speech is a separate action, "say that", on the finished text. After cloud TTS is proven under about 5 s, sentence-at-a-time streaming can become the default spoken mode.
 
 Every tool declares whether it needs confirmation. Sending mail, deleting, paying, and changing the system need a yes. Reading mail, searching the web, and searching notes do not.
 
-Health, on the page: Anthropic reachable, VoiceStudio `/health` ok, last speech error if any.
+Health, on the page: Anthropic reachable, ElevenLabs reachable, last speech error if any.
 
 ## Memory
 
@@ -266,13 +254,13 @@ Each step ends with something the owner can use. Do not start a step until the p
 
 Hub plus page. The owner types. Haiku answers from the character note. The thread is stored. A control marks the thread as a long session and the next turns use Sonnet.
 
-Exit: a reply appears, a reload shows the thread, the key is not in the repo, and a missing VoiceStudio server does not block text.
+Exit: a reply appears, a reload shows the thread, the key is not in the repo, and a missing speech provider does not block text.
 
 ### 2. Speech on request
 
-A "Say that" control sends the last answer to VoiceStudio with voice `22a1d915`. Failures show VoiceStudio's error, including "app not running".
+A "Say that" control sends the last answer to ElevenLabs with `ELEVENLABS_VOICE_ID`. Failures show the provider error, including a missing key or voice id.
 
-Exit: one spoken answer in the owner's clone, text still visible immediately, and a timed note of how long that clip took on this Mac.
+Exit: one spoken answer in the owner's cloud clone, text still visible immediately, synthesis usually under about 5 s for a short line, and a timed note of how long that clip took on this Mac.
 
 ### 3. Memory and reminders
 
@@ -331,14 +319,14 @@ In that first session:
 - Write a `.env.example` with the variable names and empty values. The real `.env` is gitignored.
 - After the last code change, run the project's typecheck and a focused test or a manual scripted request against the local server. Report the exact commands.
 
-Leave VoiceStudio, mail, bots, and the 3D model out of that session.
+Leave mail, bots, and the 3D model out of early sessions.
 
 ## What not to do
 
 - Do not clone OpenAmika, AIRI, or Amica as the starting tree.
 - Do not copy Amika's prompt, voice, or Live2D files.
 - Do not put the Anthropic key, OAuth tokens, or voice reference wav in git, logs, or chat.
-- Do not call a local 30B model beside VoiceStudio and expect a fast answer.
+- Do not bring local TTS back unless a new measurement on this Mac beats the 5 s target.
 - Do not speak every sentence by default.
 - Do not log into WhatsApp, or into Discord as the owner's user.
 - Do not build steps 3 through 9 in the same session as step 1.
@@ -350,7 +338,8 @@ These do not block step 1.
 - The words of `character/nefarith.md`, beyond the thin default.
 - Whether the first music app is Apple Music or Spotify.
 - Which Gmail account, and whether Microsoft mail is actually in use.
-- Extra VoiceStudio takes, if more than one delivery is wanted.
+- An ElevenLabs Instant Voice Clone, and its voice id in `.env`.
+- Whether Flash quality is enough, or a slower higher-quality ElevenLabs model is wanted for long sessions only.
 - A VRM, when the face step starts.
 - Whether a future assistant has a different name and voice, or only a different note.
 
@@ -358,9 +347,8 @@ These do not block step 1.
 
 Read 11 November 2026, on this machine unless noted.
 
-- VoiceStudio 0.5.7 local API, `/health`, `/profiles`, and two timed speech calls. Clips deleted.
-- `~/Library/Application Support/OmniVoice/omnivoice.log` for the 31 s and 62 s synthesis lines and the 18 s transcription.
-- Hugging Face cache sizes and VoiceStudio Application Support size.
+- VoiceStudio 0.5.7 local measurements on 11–12 November 2026, then uninstall and leftover cleanup (DMG removed; Application Support and HF weights already gone).
+- ElevenLabs public latency docs for Flash / Turbo families (server-side medians; network not included).
 - Anthropic API pricing: https://platform.claude.com/docs/en/about-claude/pricing
 - OpenAmika README: https://github.com/zeekk0/OpenAmika
 - Amika voice and Live2D card: https://huggingface.co/MekaHime/MekaHime_Amika

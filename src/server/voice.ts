@@ -20,11 +20,6 @@ export type SpeechError = {
   message: string;
 };
 
-function originFromBase(baseUrl: string): string {
-  const url = new URL(baseUrl);
-  return `${url.protocol}//${url.host}`;
-}
-
 function mapNetworkError(error: unknown): SpeechError {
   const code =
     error && typeof error === "object" && "cause" in error
@@ -40,65 +35,78 @@ function mapNetworkError(error: unknown): SpeechError {
   ) {
     return {
       status: 503,
-      message: "VoiceStudio app not running",
+      message: "ElevenLabs unreachable",
     };
   }
-  return { status: 502, message: `VoiceStudio unreachable: ${message}` };
+  return { status: 502, message: `ElevenLabs unreachable: ${message}` };
 }
 
 export function createVoice(cfg: Config) {
-  const speechUrl = new URL("audio/speech", cfg.voiceStudioBaseUrl.endsWith("/")
-    ? cfg.voiceStudioBaseUrl
-    : `${cfg.voiceStudioBaseUrl}/`).toString();
-  const healthUrl = `${originFromBase(cfg.voiceStudioBaseUrl)}/health`;
-  const token = cfg.voiceStudioApiKey || "nefarith";
+  const base = cfg.elevenLabsBaseUrl.replace(/\/$/, "");
 
   return {
     async health(): Promise<VoiceHealth> {
+      if (!cfg.elevenLabsApiKey) {
+        return { ok: false, detail: "ELEVENLABS_API_KEY is not set" };
+      }
+      if (!cfg.elevenLabsVoiceId) {
+        return { ok: false, detail: "ELEVENLABS_VOICE_ID is not set" };
+      }
       try {
-        const res = await fetch(healthUrl, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(3000),
+        const res = await fetch(`${base}/v1/user`, {
+          headers: { "xi-api-key": cfg.elevenLabsApiKey },
+          signal: AbortSignal.timeout(5000),
         });
         if (!res.ok) {
-          return { ok: false, detail: `VoiceStudio health ${res.status}` };
+          const detail = await res.text().catch(() => "");
+          return {
+            ok: false,
+            detail: detail.trim().slice(0, 180) || `ElevenLabs health ${res.status}`,
+          };
         }
-        const body = (await res.json()) as { status?: string; device?: string };
-        if (body.status !== "ok") {
-          return { ok: false, detail: `VoiceStudio status: ${body.status ?? "unknown"}` };
-        }
-        return {
-          ok: true,
-          detail: body.device ? `ok (${body.device})` : "ok",
-        };
+        return { ok: true, detail: `ok (${cfg.elevenLabsModelId})` };
       } catch (error) {
         return { ok: false, detail: mapNetworkError(error).message };
       }
     },
 
-    async speak(text: string, voiceId = cfg.voiceStudioVoiceId): Promise<SpeechResult> {
+    async speak(text: string, voiceId = cfg.elevenLabsVoiceId): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
         throw Object.assign(new Error("Nothing to say"), {
           speech: { status: 400, message: "Nothing to say" } satisfies SpeechError,
         });
       }
+      if (!cfg.elevenLabsApiKey) {
+        throw Object.assign(new Error("ELEVENLABS_API_KEY is not set"), {
+          speech: {
+            status: 503,
+            message: "ELEVENLABS_API_KEY is not set",
+          } satisfies SpeechError,
+        });
+      }
+      if (!voiceId) {
+        throw Object.assign(new Error("ELEVENLABS_VOICE_ID is not set"), {
+          speech: {
+            status: 503,
+            message: "ELEVENLABS_VOICE_ID is not set",
+          } satisfies SpeechError,
+        });
+      }
 
       const started = performance.now();
       let res: Response;
       try {
-        res = await fetch(speechUrl, {
+        res = await fetch(`${base}/v1/text-to-speech/${encodeURIComponent(voiceId)}`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${token}`,
+            "xi-api-key": cfg.elevenLabsApiKey,
             "content-type": "application/json",
+            accept: "audio/mpeg",
           },
           body: JSON.stringify({
-            model: "tts-1",
-            voice: voiceId,
-            input,
-            response_format: "wav",
-            num_step: cfg.voiceStudioNumStep,
+            text: input,
+            model_id: cfg.elevenLabsModelId,
           }),
         });
       } catch (error) {
@@ -109,24 +117,30 @@ export function createVoice(cfg: Config) {
       const wallMs = Math.round(performance.now() - started);
       if (!res.ok) {
         const detail = await res.text().catch(() => "");
-        let message = `VoiceStudio error (${res.status})`;
+        let message = `ElevenLabs error (${res.status})`;
         try {
-          const json = JSON.parse(detail) as { error?: { message?: string } | string; detail?: string };
-          if (typeof json.error === "string") message = json.error;
-          else if (json.error && typeof json.error === "object" && json.error.message) {
-            message = json.error.message;
-          } else if (json.detail) message = json.detail;
+          const json = JSON.parse(detail) as {
+            detail?: { message?: string } | string;
+            message?: string;
+          };
+          if (typeof json.detail === "string") message = json.detail;
+          else if (json.detail && typeof json.detail === "object" && json.detail.message) {
+            message = json.detail.message;
+          } else if (json.message) message = json.message;
         } catch {
           if (detail.trim()) message = detail.trim().slice(0, 300);
         }
-        const mapped: SpeechError = { status: res.status >= 400 ? res.status : 502, message };
+        const mapped: SpeechError = {
+          status: res.status >= 400 ? res.status : 502,
+          message,
+        };
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
 
       const audio = Buffer.from(await res.arrayBuffer());
       return {
         audio,
-        contentType: res.headers.get("content-type") || "audio/wav",
+        contentType: res.headers.get("content-type") || "audio/mpeg",
         wallMs,
         voiceId,
         chars: input.length,

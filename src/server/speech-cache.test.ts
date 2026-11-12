@@ -8,7 +8,7 @@ function fakeResult(wallMs: number): SpeechResult {
     audio: Buffer.from("wav"),
     contentType: "audio/wav",
     wallMs,
-    voiceId: "22a1d915",
+    voiceId: "voice_test",
     chars: 5,
   };
 }

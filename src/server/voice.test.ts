@@ -3,13 +3,13 @@ import { describe, it } from "node:test";
 import { getSpeechError } from "./voice.ts";
 
 describe("getSpeechError", () => {
-  it("preserves VoiceStudio app-not-running mapping", () => {
-    const error = Object.assign(new Error("VoiceStudio app not running"), {
-      speech: { status: 503, message: "VoiceStudio app not running" },
+  it("preserves ElevenLabs unreachable mapping", () => {
+    const error = Object.assign(new Error("ElevenLabs unreachable"), {
+      speech: { status: 503, message: "ElevenLabs unreachable" },
     });
     assert.deepEqual(getSpeechError(error), {
       status: 503,
-      message: "VoiceStudio app not running",
+      message: "ElevenLabs unreachable",
     });
   });
 
