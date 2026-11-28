@@ -1,0 +1,625 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import fastifyStatic from "@fastify/static";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import { z } from "zod";
+import {
+  isAgentId,
+  isVoiceLocale,
+  listAgents,
+  normalizeVoiceLocale,
+  parseHandoffDirective,
+  requireAgent,
+  speechCacheKey,
+  stripHandoffFromSentences,
+  systemPromptFor,
+  voiceFor,
+  type AgentId,
+  type AgentRecord,
+  type VoiceLocale,
+} from "./agents.ts";
+import type { Config } from "./config.ts";
+import { presenceFor } from "./clock.ts";
+import type { Db, Message } from "./db.ts";
+import { parseReply } from "./emotion.ts";
+import { createSpeechReader, type SpokenSentence } from "./sentences.ts";
+import type { createSpeechCache } from "./speech-cache.ts";
+import { getSpeechError } from "./voice.ts";
+import type { createAnthropic } from "./anthropic.ts";
+import type { createVoice } from "./voice.ts";
+import {
+  estimateLlmUsd,
+  printUsage,
+  summarizeDaily,
+  type UsageEventInput,
+  type UsageKind,
+} from "./usage.ts";
+
+const threadBody = z.object({ title: z.string().optional() });
+const sessionBody = z
+  .object({
+    longSession: z.boolean().optional(),
+    voiceLocale: z.enum(["en", "jp"]).optional(),
+  })
+  .refine((value) => value.longSession !== undefined || value.voiceLocale !== undefined, {
+    message: "longSession or voiceLocale required",
+  });
+const handoffBody = z.object({
+  agentId: z.string().trim().min(1),
+  reason: z.string().trim().max(200).optional(),
+});
+const messageBody = z.object({ content: z.string().trim().min(1).max(20_000) });
+const speakBody = z.object({
+  messageId: z.string().optional(),
+  voiceLocale: z.enum(["en", "jp"]).optional(),
+});
+const usageQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  kind: z.enum(["llm", "tts", "handoff", "stt", "error", "info"]).optional(),
+});
+
+type Deps = {
+  cfg: Config;
+  db: Db;
+  anthropic: ReturnType<typeof createAnthropic>;
+  voice: ReturnType<typeof createVoice>;
+  speechCache: ReturnType<typeof createSpeechCache>;
+  agents: Map<AgentId, AgentRecord>;
+};
+
+function forClient(message: Message) {
+  let sentences: SpokenSentence[] | null = null;
+  if (message.sentences) {
+    try {
+      const parsed = JSON.parse(message.sentences) as unknown;
+      if (Array.isArray(parsed)) sentences = parsed as SpokenSentence[];
+    } catch {
+      sentences = null;
+    }
+  }
+  return { ...message, sentences };
+}
+
+function hubPresence() {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const cue = presenceFor(new Date(), zone);
+  return { slot: cue.slot, emotion: cue.emotion, line: cue.line };
+}
+
+function writeSse(reply: FastifyReply, event: string, data: unknown) {
+  if (reply.raw.writableEnded || reply.raw.destroyed) return;
+  reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+export async function createApp(deps: Deps): Promise<FastifyInstance> {
+  const { cfg, db, anthropic, voice, speechCache, agents } = deps;
+  const app = Fastify({ logger: false });
+
+  function activeAgentFor(threadAgentId: string): AgentRecord {
+    try {
+      return requireAgent(agents, threadAgentId);
+    } catch {
+      return requireAgent(agents, "nef");
+    }
+  }
+
+  function agentForMessage(message: Message): AgentRecord {
+    if (message.agent_id && isAgentId(message.agent_id)) {
+      return activeAgentFor(message.agent_id);
+    }
+    return requireAgent(agents, "nef");
+  }
+
+  function localeForThread(thread: { voice_locale?: string | null }): VoiceLocale {
+    return normalizeVoiceLocale(thread.voice_locale);
+  }
+
+  function prepareSpeech(
+    messageId: string,
+    text: string,
+    agent: AgentRecord,
+    locale: VoiceLocale,
+  ): void {
+    const profile = voiceFor(agent, locale);
+    speechCache.prepare(speechCacheKey(messageId, profile), text, (input) =>
+      voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed),
+    );
+  }
+
+  function logUsage(
+    partial: Omit<UsageEventInput, "id" | "created_at" | "ok"> & { ok?: boolean },
+  ): UsageEventInput {
+    const event: UsageEventInput = {
+      id: randomUUID(),
+      created_at: new Date().toISOString(),
+      kind: partial.kind,
+      thread_id: partial.thread_id,
+      message_id: partial.message_id,
+      agent_id: partial.agent_id,
+      provider: partial.provider,
+      model: partial.model,
+      ok: partial.ok === false ? 0 : 1,
+      latency_ms: partial.latency_ms,
+      ttft_ms: partial.ttft_ms,
+      input_tokens: partial.input_tokens,
+      output_tokens: partial.output_tokens,
+      chars: partial.chars,
+      detail: partial.detail,
+      meta: partial.meta,
+    };
+    db.addUsageEvent(event);
+    printUsage(event);
+    return event;
+  }
+
+  app.get("/api/health", async () => {
+    const [model, voiceHealth] = await Promise.all([anthropic.health(), voice.health()]);
+    return {
+      ok: true,
+      model,
+      voice: voiceHealth,
+      presence: hubPresence(),
+      agents: listAgents(agents).map((agent) => agent.id),
+    };
+  });
+
+  app.get("/api/agents", async () => {
+    return { agents: listAgents(agents) };
+  });
+
+  app.get("/api/usage/events", async (request) => {
+    const parsed = usageQuery.safeParse(request.query ?? {});
+    const limit = parsed.success ? parsed.data.limit : 100;
+    const kind = (parsed.success ? parsed.data.kind : undefined) as UsageKind | undefined;
+    const events = db.listUsageEvents({ limit, kind: kind ?? null });
+    return {
+      events: events.map((event) => ({
+        ...event,
+        estimatedUsd: estimateLlmUsd(event.model, event.input_tokens, event.output_tokens),
+      })),
+    };
+  });
+
+  app.get("/api/usage/daily", async () => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    const events = db.listUsageEvents({ limit: 500, since: start.toISOString() });
+    return {
+      day: start.toISOString().slice(0, 10),
+      summary: summarizeDaily(events),
+      events: events.slice(0, 80).map((event) => ({
+        ...event,
+        estimatedUsd: estimateLlmUsd(event.model, event.input_tokens, event.output_tokens),
+      })),
+    };
+  });
+
+  app.get("/api/threads", async () => {
+    return { threads: db.listThreads() };
+  });
+
+  app.post("/api/threads", async (request, reply) => {
+    const parsed = threadBody.safeParse(request.body ?? {});
+    const rawTitle = parsed.success ? parsed.data.title?.trim() : "";
+    const title = rawTitle ? rawTitle.slice(0, 80) : "New chat";
+    const now = new Date().toISOString();
+    const thread = db.createThread(randomUUID(), title, now, "nef");
+    return reply.code(201).send({ thread });
+  });
+
+  app.get("/api/threads/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const thread = db.getThread(id);
+    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    return { thread, messages: db.listMessages(thread.id).map(forClient) };
+  });
+
+  app.patch("/api/threads/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const thread = db.getThread(id);
+    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    const parsed = sessionBody.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "longSession or voiceLocale required" });
+    }
+    const now = new Date().toISOString();
+    let updated = thread;
+    if (parsed.data.longSession !== undefined) {
+      updated = db.setLongSession(thread.id, parsed.data.longSession, now) ?? updated;
+    }
+    if (parsed.data.voiceLocale !== undefined) {
+      updated = db.setVoiceLocale(thread.id, parsed.data.voiceLocale, now) ?? updated;
+    }
+    return { thread: updated };
+  });
+
+  app.post("/api/threads/:id/handoff", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const thread = db.getThread(id);
+    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    const parsed = handoffBody.safeParse(request.body ?? {});
+    if (!parsed.success || !isAgentId(parsed.data.agentId)) {
+      return reply.code(400).send({ error: "agentId must be a known companion" });
+    }
+    const agent = requireAgent(agents, parsed.data.agentId);
+    const fromAgent = thread.active_agent_id;
+    const updated = db.setActiveAgent(thread.id, agent.id, new Date().toISOString());
+    const reason = parsed.data.reason ?? "owner cast strip";
+    logUsage({
+      kind: "handoff",
+      thread_id: thread.id,
+      message_id: null,
+      agent_id: agent.id,
+      provider: "hub",
+      model: null,
+      latency_ms: null,
+      ttft_ms: null,
+      input_tokens: null,
+      output_tokens: null,
+      chars: null,
+      detail: `${fromAgent} → ${agent.id}: ${reason}`,
+      meta: JSON.stringify({ from: fromAgent, to: agent.id, source: "owner" }),
+    });
+    return {
+      thread: updated,
+      agent: {
+        id: agent.id,
+        displayName: agent.displayName,
+        shortName: agent.shortName,
+        accent: agent.accent,
+        file: agent.vrmFile,
+      },
+      reason: parsed.data.reason ?? null,
+    };
+  });
+
+  app.post("/api/threads/:id/messages", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const thread = db.getThread(id);
+    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+
+    const parsed = messageBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "content required" });
+    const content = parsed.data.content;
+    const agent = activeAgentFor(thread.active_agent_id);
+
+    const now = new Date().toISOString();
+    const userMessage: Message = {
+      id: randomUUID(),
+      thread_id: thread.id,
+      role: "user",
+      content,
+      emotion: null,
+      model: null,
+      sentences: null,
+      agent_id: null,
+      created_at: now,
+    };
+    db.addMessage(userMessage);
+
+    const existing = db.listMessages(thread.id);
+    if (existing.filter((message) => message.role === "user").length === 1) {
+      const title = content.slice(0, 48) + (content.length > 48 ? "…" : "");
+      db.touchThread(thread.id, now, title);
+    } else {
+      db.touchThread(thread.id, now);
+    }
+
+    const history = db.listMessages(thread.id);
+    const useDeep = Boolean(thread.long_session) || agent.modelTier === "deep";
+    const voiceLocale = localeForThread(thread);
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+    });
+
+    let assembled = "";
+    let finished = false;
+    const reader = createSpeechReader();
+
+    const emitStep = (step: ReturnType<typeof reader.push>) => {
+      if (step.displayDelta) writeSse(reply, "delta", { text: step.displayDelta });
+      for (const sentence of step.sentences) writeSse(reply, "sentence", sentence);
+    };
+
+    const persistAssistant = (
+      rawText: string,
+      allSentences: SpokenSentence[],
+      model: string,
+      timing?: {
+        latencyMs: number | null;
+        ttftMs: number | null;
+        inputTokens: number | null;
+        outputTokens: number | null;
+        ok?: boolean;
+        errorDetail?: string;
+      },
+    ) => {
+      const { cleanText, action } = parseHandoffDirective(rawText);
+      const sentences = stripHandoffFromSentences(allSentences, action);
+      const emotion = sentences.at(-1)?.emotion ?? parseReply(cleanText).emotion;
+      let nextAgentId = agent.id;
+      if (action?.type === "summon") nextAgentId = action.agentId;
+      if (action?.type === "hand_back") nextAgentId = "nef";
+      if (nextAgentId !== thread.active_agent_id) {
+        db.setActiveAgent(thread.id, nextAgentId, new Date().toISOString());
+        logUsage({
+          kind: "handoff",
+          thread_id: thread.id,
+          message_id: null,
+          agent_id: nextAgentId,
+          provider: "model",
+          model,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail:
+            action?.type === "summon"
+              ? `${agent.id} → ${nextAgentId}: ${action.reason}`
+              : `${agent.id} → nef: ${action?.reason ?? "hand_back"}`,
+          meta: JSON.stringify({ from: agent.id, to: nextAgentId, source: "model", action }),
+        });
+      }
+      const assistant: Message = {
+        id: randomUUID(),
+        thread_id: thread.id,
+        role: "assistant",
+        content: cleanText,
+        emotion,
+        model,
+        sentences: JSON.stringify(sentences),
+        agent_id: agent.id,
+        created_at: new Date().toISOString(),
+      };
+      db.addMessage(assistant);
+      db.touchThread(thread.id, assistant.created_at);
+      prepareSpeech(assistant.id, assistant.content, agent, voiceLocale);
+      const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens);
+      logUsage({
+        kind: timing?.ok === false ? "error" : "llm",
+        thread_id: thread.id,
+        message_id: assistant.id,
+        agent_id: agent.id,
+        provider: "anthropic",
+        model,
+        ok: timing?.ok !== false,
+        latency_ms: timing?.latencyMs ?? null,
+        ttft_ms: timing?.ttftMs ?? null,
+        input_tokens: timing?.inputTokens ?? null,
+        output_tokens: timing?.outputTokens ?? null,
+        chars: cleanText.length,
+        detail:
+          timing?.errorDetail ||
+          `reply ${cleanText.length} chars` + (est != null ? ` ~$${est.toFixed(5)}` : ""),
+        meta: JSON.stringify({
+          emotion,
+          handoff: action,
+          estimatedUsd: est,
+        }),
+      });
+      const updated = db.getThread(thread.id);
+      writeSse(reply, "done", {
+        ...forClient(assistant),
+        handoff: action,
+        activeAgentId: updated?.active_agent_id ?? nextAgentId,
+        usage: {
+          latencyMs: timing?.latencyMs ?? null,
+          ttftMs: timing?.ttftMs ?? null,
+          inputTokens: timing?.inputTokens ?? null,
+          outputTokens: timing?.outputTokens ?? null,
+          estimatedUsd: est,
+        },
+      });
+    };
+
+    try {
+      writeSse(reply, "user", userMessage);
+      writeSse(reply, "agent", {
+        id: agent.id,
+        displayName: agent.displayName,
+        shortName: agent.shortName,
+      });
+      await anthropic.streamReply({
+        system: systemPromptFor(agent, voiceLocale),
+        history,
+        longSession: useDeep,
+        handlers: {
+          onText: (delta) => {
+            assembled += delta;
+            emitStep(reader.push(delta));
+          },
+          onDone: ({ model, latencyMs, ttftMs, inputTokens, outputTokens }) => {
+            finished = true;
+            const final = reader.finish();
+            emitStep(final);
+            persistAssistant(final.text, final.allSentences, model, {
+              latencyMs,
+              ttftMs,
+              inputTokens,
+              outputTokens,
+            });
+          },
+          onError: (error, timing) => {
+            finished = true;
+            logUsage({
+              kind: "error",
+              thread_id: thread.id,
+              message_id: null,
+              agent_id: agent.id,
+              provider: "anthropic",
+              model: useDeep ? cfg.modelDeep : cfg.modelFast,
+              ok: false,
+              latency_ms: timing?.latencyMs ?? null,
+              ttft_ms: timing?.ttftMs ?? null,
+              input_tokens: null,
+              output_tokens: null,
+              chars: null,
+              detail: error.message,
+              meta: null,
+            });
+            writeSse(reply, "error", { error: error.message });
+          },
+        },
+      });
+
+      if (!finished && assembled) {
+        const fallback = parseReply(assembled);
+        persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logUsage({
+        kind: "error",
+        thread_id: thread.id,
+        message_id: null,
+        agent_id: agent.id,
+        provider: "hub",
+        model: null,
+        ok: false,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: null,
+        detail: message,
+        meta: null,
+      });
+      writeSse(reply, "error", { error: message });
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
+  });
+
+  app.get("/api/messages/:id/speech", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const message = db.getMessage(id);
+    if (!message || message.role !== "assistant") {
+      return reply.code(404).send({ error: "Assistant message not found" });
+    }
+    const thread = db.getThread(message.thread_id);
+    const locale = localeForThread(thread ?? { voice_locale: "en" });
+    const profile = voiceFor(agentForMessage(message), locale);
+    const key = speechCacheKey(message.id, profile);
+    return { messageId: message.id, locale, voiceId: profile.voiceId, ...speechCache.status(key) };
+  });
+
+  app.post("/api/messages/:id/prepare-speech", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const message = db.getMessage(id);
+    if (!message || message.role !== "assistant") {
+      return reply.code(404).send({ error: "Assistant message not found" });
+    }
+    const thread = db.getThread(message.thread_id);
+    const locale = localeForThread(thread ?? { voice_locale: "en" });
+    const agent = agentForMessage(message);
+    const profile = voiceFor(agent, locale);
+    prepareSpeech(message.id, message.content, agent, locale);
+    return {
+      messageId: message.id,
+      locale,
+      voiceId: profile.voiceId,
+      ...speechCache.status(speechCacheKey(message.id, profile)),
+    };
+  });
+
+  app.post("/api/threads/:id/speak", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const thread = db.getThread(id);
+    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+
+    const parsed = speakBody.safeParse(request.body ?? {});
+    const messageId = parsed.success ? parsed.data.messageId ?? "" : "";
+    const message = messageId ? db.getMessage(messageId) : db.lastAssistantMessage(thread.id);
+    if (!message || message.thread_id !== thread.id || message.role !== "assistant") {
+      return reply.code(404).send({ error: "No assistant reply to say yet" });
+    }
+
+    const locale =
+      parsed.success && parsed.data.voiceLocale && isVoiceLocale(parsed.data.voiceLocale)
+        ? parsed.data.voiceLocale
+        : localeForThread(thread);
+    const speaker = agentForMessage(message);
+    const profile = voiceFor(speaker, locale);
+    try {
+      const spoken = await speechCache.getOrSpeak(
+        speechCacheKey(message.id, profile),
+        message.content,
+        (input) => voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed),
+      );
+      logUsage({
+        kind: "tts",
+        thread_id: thread.id,
+        message_id: message.id,
+        agent_id: speaker.id,
+        provider: cfg.speech,
+        model: spoken.voiceId,
+        latency_ms: spoken.wallMs,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: spoken.chars,
+        detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${locale} speed=${profile.speed}`,
+        meta: JSON.stringify({
+          cache: spoken.cache,
+          contentType: spoken.contentType,
+          locale,
+          speed: profile.speed,
+        }),
+      });
+      return reply
+        .header("content-type", spoken.contentType)
+        .header("x-nef-speech-ms", String(spoken.wallMs))
+        .header("x-nef-message-id", message.id)
+        .header("x-nef-voice-id", spoken.voiceId)
+        .header("x-nef-agent-id", speaker.id)
+        .header("x-nef-voice-locale", locale)
+        .header("x-nef-voice-speed", String(profile.speed))
+        .header("x-nef-speech-cache", spoken.cache)
+        .header("cache-control", "no-store")
+        .send(spoken.audio);
+    } catch (error) {
+      const mapped = getSpeechError(error);
+      logUsage({
+        kind: "error",
+        thread_id: thread.id,
+        message_id: message.id,
+        agent_id: speaker.id,
+        provider: cfg.speech,
+        model: profile.voiceId,
+        ok: false,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: message.content.length,
+        detail: mapped.message,
+        meta: JSON.stringify({ status: mapped.status, locale, speed: profile.speed }),
+      });
+      const status = [400, 502, 503, 500].includes(mapped.status) ? mapped.status : 502;
+      return reply.code(status).send({ error: mapped.message });
+    }
+  });
+
+  if (existsSync(cfg.vrmDir)) {
+    await app.register(fastifyStatic, {
+      root: cfg.vrmDir,
+      prefix: "/vrm/",
+      decorateReply: false,
+      setHeaders(reply) {
+        reply.header("cache-control", "no-store");
+      },
+    });
+  }
+
+  if (existsSync(resolve(cfg.webDir, "index.html"))) {
+    await app.register(fastifyStatic, { root: cfg.webDir });
+  }
+
+  return app;
+}

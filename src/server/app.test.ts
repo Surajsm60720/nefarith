@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import { loadAgents } from "./agents.ts";
+import { createApp } from "./app.ts";
+import { createAnthropic } from "./anthropic.ts";
+import { loadConfig } from "./config.ts";
+import { openDb, type Db } from "./db.ts";
+import { createSpeechCache } from "./speech-cache.ts";
+import { createVoice } from "./voice.ts";
+import type { FastifyInstance } from "fastify";
+
+describe("fastify routes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-app-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  const agents = loadAgents(cfg.root);
+  let db: Db;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    app = await createApp({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg),
+      voice: createVoice(cfg),
+      speechCache: createSpeechCache(),
+      agents,
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("lists the cast registry", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/agents" });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as { agents: Array<{ id: string; shortName: string }> };
+    assert.ok(body.agents.some((agent) => agent.id === "capella" && agent.shortName === "Ellie"));
+  });
+
+  it("records handoffs in usage events and daily summary", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/threads",
+      payload: { title: "Usage" },
+    });
+    const id = created.json().thread.id as string;
+    const handoff = await app.inject({
+      method: "POST",
+      url: `/api/threads/${id}/handoff`,
+      payload: { agentId: "sonora", reason: "speed" },
+    });
+    assert.equal(handoff.statusCode, 200);
+
+    const events = await app.inject({ method: "GET", url: "/api/usage/events?kind=handoff&limit=20" });
+    assert.equal(events.statusCode, 200);
+    const list = events.json().events as Array<{ kind: string; detail: string | null }>;
+    assert.ok(list.some((event) => event.kind === "handoff" && (event.detail || "").includes("sonora")));
+
+    const daily = await app.inject({ method: "GET", url: "/api/usage/daily" });
+    assert.equal(daily.statusCode, 200);
+    assert.ok(daily.json().summary.handoffs >= 1);
+  });
+
+  it("serves the cast VRM manifest", async () => {
+    const res = await app.inject({ method: "GET", url: "/vrm/manifest.json" });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as { agents?: Array<{ id: string }> };
+    assert.ok(Array.isArray(body.agents));
+    assert.ok(body.agents?.some((agent) => agent.id === "nef"));
+  });
+
+  it("speaks with the message agent voice after the thread hands off", async () => {
+    const spoken: Array<{ voiceId?: string; lang?: string; speed?: number }> = [];
+    const mockVoice = {
+      health: async () => ({ ok: true, detail: "mock" }),
+      speak: async (text: string, voiceId?: string, langCode?: string, speed?: number) => {
+        spoken.push({ voiceId, lang: langCode, speed });
+        return {
+          audio: Buffer.from("RIFFmock"),
+          contentType: "audio/wav",
+          wallMs: 42,
+          voiceId: voiceId || "missing",
+          chars: text.length,
+        };
+      },
+    };
+    const mockApp = await createApp({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg),
+      voice: mockVoice as ReturnType<typeof createVoice>,
+      speechCache: createSpeechCache(),
+      agents,
+    });
+
+    const created = await mockApp.inject({
+      method: "POST",
+      url: "/api/threads",
+      payload: { title: "Voice handoff" },
+    });
+    const threadId = created.json().thread.id as string;
+    await mockApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/handoff`,
+      payload: { agentId: "capella", reason: "task" },
+    });
+
+    const messageId = "msg-capella-voice";
+    const now = new Date().toISOString();
+    db.addMessage({
+      id: messageId,
+      thread_id: threadId,
+      role: "assistant",
+      content: "Fine. I'll take the checklist.",
+      emotion: "default",
+      model: "test",
+      sentences: JSON.stringify([{ text: "Fine. I'll take the checklist.", emotion: "default" }]),
+      agent_id: "capella",
+      created_at: now,
+    });
+
+    // Active agent moves on; Say that must still use Capella's voice.
+    await mockApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/handoff`,
+      payload: { agentId: "nef", reason: "done" },
+    });
+
+    const res = await mockApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/speak`,
+      payload: { messageId },
+    });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["x-nef-voice-id"], "af_sky");
+    assert.equal(res.headers["x-nef-agent-id"], "capella");
+    assert.deepEqual(spoken.at(-1), { voiceId: "af_sky", lang: "a", speed: 1.14 });
+
+    const jp = await mockApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/speak`,
+      payload: { messageId, voiceLocale: "jp" },
+    });
+    assert.equal(jp.statusCode, 200);
+    assert.equal(jp.headers["x-nef-voice-id"], "jf_nezumi");
+    assert.equal(jp.headers["x-nef-voice-locale"], "jp");
+    assert.deepEqual(spoken.at(-1), { voiceId: "jf_nezumi", lang: "j", speed: 1.14 });
+
+    await mockApp.close();
+  });
+
+  it("creates a thread, hands off, and rejects an empty message", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/threads",
+      payload: { title: "Demo" },
+    });
+    assert.equal(created.statusCode, 201);
+    const thread = created.json().thread as { id: string; active_agent_id: string };
+    assert.equal(thread.active_agent_id, "nef");
+    const id = thread.id;
+
+    const handoff = await app.inject({
+      method: "POST",
+      url: `/api/threads/${id}/handoff`,
+      payload: { agentId: "capella", reason: "task time" },
+    });
+    assert.equal(handoff.statusCode, 200);
+    assert.equal(handoff.json().thread.active_agent_id, "capella");
+    assert.equal(handoff.json().agent.shortName, "Ellie");
+
+    const badHandoff = await app.inject({
+      method: "POST",
+      url: `/api/threads/${id}/handoff`,
+      payload: { agentId: "paimon" },
+    });
+    assert.equal(badHandoff.statusCode, 400);
+
+    const missing = await app.inject({
+      method: "POST",
+      url: `/api/threads/${id}/messages`,
+      payload: { content: "   " },
+    });
+    assert.equal(missing.statusCode, 400);
+
+    const session = await app.inject({
+      method: "PATCH",
+      url: `/api/threads/${id}`,
+      payload: { longSession: "yes" },
+    });
+    assert.equal(session.statusCode, 400);
+  });
+});

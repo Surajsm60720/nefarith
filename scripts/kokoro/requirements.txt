@@ -1,0 +1,14 @@
+# Local Kokoro TTS for Nefarith (mlx).
+mlx-audio[tts]
+misaki[en]
+misaki[ja]
+soundfile
+num2words
+spacy
+espeakng-loader
+fugashi
+unidic
+pyopenjtalk
+
+# After install, download the UniDic MeCab dictionary once:
+#   ./venv/bin/python -m unidic download

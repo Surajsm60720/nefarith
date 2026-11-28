@@ -2,11 +2,22 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
+import type { SpokenSentence } from "./sentences.ts";
+import { buildModelMessages } from "./turn.ts";
 
 export type StreamHandlers = {
   onText: (delta: string) => void;
-  onDone: (result: { text: string; emotion: string; model: string }) => void;
-  onError: (error: Error) => void;
+  onDone: (result: {
+    text: string;
+    emotion: string;
+    model: string;
+    sentences: SpokenSentence[];
+    latencyMs: number;
+    ttftMs: number | null;
+    inputTokens: number | null;
+    outputTokens: number | null;
+  }) => void;
+  onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
 };
 
 export function createAnthropic(cfg: Config) {
@@ -38,12 +49,12 @@ export function createAnthropic(cfg: Config) {
       }
 
       const model = args.longSession ? cfg.modelDeep : cfg.modelFast;
-      const messages = args.history.map((m) => ({
-        role: m.role as "user" | "assistant",
-        content: m.content,
-      }));
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const messages = buildModelMessages(args.history, new Date(), zone);
 
       let raw = "";
+      let ttftMs: number | null = null;
+      const started = performance.now();
       try {
         const stream = client.messages.stream({
           model,
@@ -53,20 +64,32 @@ export function createAnthropic(cfg: Config) {
         });
 
         stream.on("text", (delta) => {
+          if (ttftMs == null) ttftMs = Math.round(performance.now() - started);
           raw += delta;
           args.handlers.onText(delta);
         });
 
-        await stream.finalMessage();
+        const final = await stream.finalMessage();
+        const latencyMs = Math.round(performance.now() - started);
         const parsed = parseReply(raw);
+        const usage = final.usage as { input_tokens?: number; output_tokens?: number } | undefined;
         args.handlers.onDone({
           text: parsed.text,
           emotion: parsed.emotion,
           model,
+          sentences: parsed.sentences,
+          latencyMs,
+          ttftMs,
+          inputTokens: usage?.input_tokens ?? null,
+          outputTokens: usage?.output_tokens ?? null,
         });
       } catch (error) {
         args.handlers.onError(
           error instanceof Error ? error : new Error(String(error)),
+          {
+            latencyMs: Math.round(performance.now() - started),
+            ttftMs,
+          },
         );
       }
     },

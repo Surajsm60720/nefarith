@@ -1,0 +1,257 @@
+# Nefarith v1 architecture
+
+Status: **locked for implementation** as of 28 November 2026.  
+Companion to `BUILD-REFERENCE.md`. When these conflict on cast, face, providers, or platforms, **this file wins for v1**. Hardware limits, secrets rules, and connector boundaries in BUILD-REFERENCE still apply.
+
+Do not start implementation sessions by re-opening these decisions unless a measurement on this Mac contradicts a number below.
+
+---
+
+## What v1 is
+
+A private companion hub on this MacBook Air with a **cast of five agents**. The owner talks to whoever is **on stage**. Agents hand off into the UI so the owner can speak to them directly. One web client serves this Mac and, later, iPhone Safari on the tailnet. Thinking and speech are provider slots (local for testing, cloud when the owner opts in). Usage is metered so spend is visible before any paid commitment.
+
+---
+
+## What v1 is not
+
+- Native App Store macOS or iOS apps (Safari / browser clients only)
+- Five models loaded at once, or free-for-all group chat
+- Ripped or extracted meshes, textures, or audio from commercial games
+- Local production TTS (VoiceStudio already failed the ~5 s budget on this Mac)
+- Full mail / Discord / Telegram / music / VRM polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works
+- Silent archival of every turn into long-term memory
+
+---
+
+## Platforms
+
+| Surface | Role in v1 |
+| --- | --- |
+| **Hub** | Fastify on this Mac. Keys, SQLite, character notes, agent registry, providers, speech prep. |
+| **Web client** | Vite + React page. Chat, presence / VRM stage, handoff UI, Say that. |
+| **macOS** | Same page in a desktop browser against `127.0.0.1` (or local hostname). Not a separate Cocoa app. |
+| **iOS** | Same page in Mobile Safari over Tailscale with `NEF_DEVICE_TOKEN` (after the phone step). Not a separate Swift app. |
+
+One client codebase. Responsive layout must work on desktop and phone viewports from the start of the cast UI work. Measure load, handoff, and animation on Mac Safari/Chrome first; re-check iOS Safari before calling the face step done.
+
+---
+
+## Cast and task lanes
+
+| Id | Name | Lane | Enters the stage when | Model tier |
+| --- | --- | --- | --- | --- |
+| `nef` | Nefarith (Nef) | Daily chat, routing, done-checks, risky-action confirms | Default; returns after specialists finish | `fast` |
+| `yuri` | Yuri | Careful review, multi-process help, soft handoffs | Plan needs a second look; another agent asks for care | `fast` or `deep` if reviewing a long plan |
+| `capella` | Capella (Ellie) | Concrete task execution; friendship thaw over repeated use | Owner has a defined job to finish | `fast` |
+| `amethyst` | Amethyst (Amy) | Hard / multi-step / high-stakes work | Job is deep, long, or must not fail casually | `deep` |
+| `sonora` | Sonora (Sunny) | Fast first pass, drafts, momentum, asking for help | Speed matters more than depth | `fast` |
+
+Personality lives in `character/<id>.md`. Capability tags on the registry drive routing, not vibes alone.
+
+**Shared tools (hub modules, not per-agent stacks):** notes search, explicit remember, reminders, web search (when that step lands), confirm-gated system actions. Who speaks ≠ who owns a separate tool runtime.
+
+**Capella friendship:** a small integer on the owner profile in SQLite. Successful assigned tasks and direct conversations increment it within a daily cap. Prompt/voice tone gets slightly warmer at thresholds. No dark-pattern guilt; the owner can reset it.
+
+---
+
+## Conversation model
+
+- One **thread** = one continuous transcript.
+- Each thread has **`active_agent_id`** (who receives the next user message).
+- Every assistant message stores **`agent_id`** (who spoke) plus existing emotion / sentences / model fields.
+- **Default:** new threads open on Nef.
+- **Direct talk:** while Capella (etc.) is active, the owner talks to that agent’s character note and voice.
+- **Handoff in:** current agent (or owner by name) summons another → UI swaps stage → new agent greets briefly → `active_agent_id` updates.
+- **Handoff out:** `hand_back` to Nef, or `summon` another specialist.
+- **One active speaker** for the input box in v1. No parallel chorus replies.
+
+### Handoff protocol (structured, not free chat)
+
+Agents may emit a single machine action the hub parses and strips before display, for example:
+
+- `summon <agent_id> <short reason>`
+- `hand_back <short reason>`
+
+The hub validates the target, switches `active_agent_id`, loads that character + voice + VRM, and may run one short intro turn. Specialists do not quietly answer in Nef’s voice.
+
+Owner shortcuts: naming an agent (“Capella, take this”) is an explicit summon with the same hub path.
+
+---
+
+## Memory
+
+Three stores, aligned with BUILD-REFERENCE:
+
+| Store | Role |
+| --- | --- |
+| Thread messages | Full chat, speaker-tagged |
+| Memories | Explicit “remember” / confirmed facts in SQLite + FTS |
+| Notes | Owner markdown under `notes/`, FTS when a turn needs them |
+
+Optional **`memory/master.md`**: a short curated digest the owner or Nef maintains. It is **not** the live write surface for five agents. No concurrent multi-agent append to one “brain” file.
+
+Retrieval: small FTS cap into the active agent’s turn. Embeddings only after FTS fails in real use.
+
+---
+
+## Thinking providers
+
+Provider is a **slot**. v1 supports:
+
+| Provider | When |
+| --- | --- |
+| **Ollama (local)** | Default for cast / handoff / personality testing on this Mac |
+| **Anthropic** | When the owner enables cloud; Haiku = `fast`, Sonnet = `deep` / long-session |
+
+**Local guidance for this 24GB Air (re-measure; don’t trust blog M4 numbers blindly):**
+
+| Tier | Starting point | Notes |
+| --- | --- | --- |
+| `fast` | One ~7–9B Q4 model (e.g. Qwen3.5 9B class) | All agents share this weights file; only prompts differ |
+| `deep` | Same model with long-session, or a larger model only when the Air is otherwise idle | Do not keep 27B+ resident beside browser + five VRM experiments |
+
+One local brain loaded at a time. Five personalities ≠ five simultaneous model loads.
+
+### Usage meter (required in v1)
+
+Every turn logs: agent, provider, model, input tokens, output tokens, latency, speak seconds if any. A simple daily summary estimates Anthropic + ElevenLabs cost from published rates even when the turn was local (“would have cost”). This is how the owner learns day-to-day spend **before** committing to paid cloud.
+
+---
+
+## Voice
+
+| Rule | Decision |
+| --- | --- |
+| Slot | Per-agent `voiceId` (+ provider). Speak-on-request only. |
+| Language | Japanese-capable voices; speak call sets language appropriately. Policy: agents may reply in the owner’s language; spoken JP when the line is JP or the agent’s note prefers it. |
+| Production path | Cloud TTS slot (ElevenLabs Flash first), after audition. |
+| Local TTS | Optional audition only. Not the production path on this Mac. |
+| Emotion | Existing four tags may later bias style; v1 can use one voice id per agent. |
+
+Audition: same five scripted lines per candidate voice; lock one id into the registry.
+
+---
+
+## Face and motion (VRM)
+
+| Rule | Decision |
+| --- | --- |
+| Format | VRM 0.x / 1.x via Three.js + `@pixiv/three-vrm` in the web client |
+| Loading | **Only the active agent’s VRM is loaded.** On handoff, dispose the previous mesh, load the next. |
+| Expressions | Map `default`, `quiet`, `bright`, `concerned` → VRM expression proxies |
+| Lips | From Say-that audio level (same amp path as today’s presence mark) |
+| Idle | Light breath / sway |
+| Thinking | Simple loop; no second model |
+| Fallback | Presence mark with agent label/color until a VRM is assigned |
+
+### Asset policy (non-negotiable)
+
+**Do not use meshes, textures, skeletons, or audio ripped or extracted from Genshin Impact, Honkai: Star Rail, Wuthering Waves, or any other commercial game.** Those assets are copyrighted. Putting them in this repo, serving them from the hub, or shipping them in a client is out of scope and not an allowed “test shortcut.”
+
+Allowed stand-ins for early web / Mac / iOS load and handoff tests:
+
+- Owner-made VRoid Studio exports
+- Explicitly redistributable sample VRMs (e.g. VRoid Hub models with a license that allows this private use, or upstream VRM samples)
+- Temporary primitive / presence-mark-only agents with no mesh
+
+Place files under `assets/vrm/<agent_id>.vrm` (gitignored binaries). Commit only license notes and paths, not stolen packs.
+
+---
+
+## Agent registry
+
+Canonical config (TypeScript module or `agents/registry.json` — pick one in the first implementation session and keep a single source):
+
+```text
+id, displayName, shortName,
+characterPath,           # character/<id>.md
+voice: { provider, voiceId, language },
+vrmPath | null,
+modelTier: fast | deep,
+capabilities: string[],  # routing tags
+personality summary      # one line for Nef’s router context
+```
+
+Boot loads all character notes into memory; runtime swaps system prompt from `active_agent_id`.
+
+---
+
+## Hub API shape (additive)
+
+Keep existing thread + SSE message routes. Extend:
+
+- Thread includes `active_agent_id`
+- Messages include `agent_id` for assistants
+- `POST /api/threads/:id/handoff` `{ agentId, reason? }` for owner-driven swaps
+- Health includes Ollama / Anthropic / speech / active agent
+- `GET /api/usage/daily` for the meter
+- Speak uses the **speaking message’s** agent voice (or active agent)
+
+---
+
+## UI composition (cast page)
+
+First useful cast viewport:
+
+- Stage: active companion (VRM or presence mark)
+- Transcript with speaker labels
+- Composer bound to active agent
+- Compact cast strip: who is available; tap/name to summon
+- Status: thinking / speaking / handoff
+- Say that, Sample (multi-agent sample scripts later)
+
+No dashboard of five chatting panels in v1.
+
+---
+
+## v1 build order
+
+Each step ends with something usable. Do not parallelize the whole list.
+
+Owner preference (28 Nov 2026): **VRM stage and responsive cast UI first**, then registry/brain.
+
+1. **VRM stage + cast strip** (web / Mac browser / iOS Safari one client): load/dispose one mesh, emotion + lip amp, mark fallback, `/vrm` assets. ✓
+2. **Registry + character notes** for five agents. ✓
+3. **Active agent on threads** + speaker on messages + owner handoff API. ✓
+4. **Summon / hand_back** parsing in the model path. ✓ (intro line optional polish later)
+5. **Usage meter** + daily summary + Logs UI. ✓
+6. **Ollama provider slot**; one shared local `fast` model for all agents.
+7. **Per-agent voice ids** on Say that (cloud or mocked); audition workflow documented in registry comments.
+8. **Memory step** from BUILD-REFERENCE (remember + FTS) so handoffs share durable facts.
+9. Then resume BUILD-REFERENCE connectors (search, news, …) with cast-aware confirmations.
+
+Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel checks.
+
+---
+
+## Exit check for “v1 cast loop done”
+
+- Owner can chat with Nef, hand off to Capella, talk to Capella directly, hand back.
+- Transcript shows who spoke; stage matches active agent.
+- Local Ollama path works without cloud keys.
+- Daily usage summary shows tokens (and speak seconds when used).
+- At least two **licensed** VRMs (or one VRM + mark fallback) survive load → handoff → dispose on Mac browser without crashing; iOS Safari checked once Tailscale page works.
+- No commercial game assets in the tree.
+
+---
+
+## Open owner choices (do not block coding the registry)
+
+- Exact Ollama model tags after a short bake-off on this M3 Air
+- Five voice ids after audition
+- Five VRM files (licensed) or staggered (Nef + Capella first)
+- Whether spoken default language is JP or follows the typed language turn-by-turn
+- When to enable Anthropic billing and ElevenLabs paid tier
+
+---
+
+## Decision log
+
+| Date | Decision |
+| --- | --- |
+| 28 Nov 2026 | Five-agent cast; direct talk to active agent; star handoffs not free mesh debate |
+| 28 Nov 2026 | Web client only for Mac + iOS; hub stays on this Mac |
+| 28 Nov 2026 | Ollama for test brain; Anthropic/ElevenLabs opt-in; usage meter required |
+| 28 Nov 2026 | One VRM loaded at a time; four emotions + audio lips |
+| 28 Nov 2026 | Commercial game rips (Genshin, Star Rail, Wuthering Waves, etc.) forbidden as test assets |

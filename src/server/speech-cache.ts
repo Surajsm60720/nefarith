@@ -37,16 +37,21 @@ export function createSpeechCache() {
       return;
     }
     const startedAt = Date.now();
-    const promise = speak(text)
+    const promise = Promise.resolve()
+      .then(() => speak(text))
       .then((result) => {
         entries.set(messageId, { status: "ready", result });
         return result;
       })
-      .catch((error) => {
+      .catch((error: unknown) => {
         const mapped = getSpeechError(error);
         entries.set(messageId, { status: "error", message: mapped.message });
         throw error;
       });
+    // Page load prepares in the background. Swallow that observer so a missing
+    // key rejects the promise without taking down the process. Callers that
+    // await getOrSpeak still see the rejection.
+    promise.catch(() => {});
     entries.set(messageId, { status: "pending", promise, startedAt });
   }
 

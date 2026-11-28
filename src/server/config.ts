@@ -16,10 +16,17 @@ export type Config = {
   elevenLabsVoiceId: string;
   elevenLabsModelId: string;
   elevenLabsBaseUrl: string;
+  speech: "elevenlabs" | "phonon" | "zonos" | "kokoro";
+  phononUrl: string;
+  zonosUrl: string;
+  zonosVoice: string;
+  kokoroUrl: string;
+  kokoroModel: string;
   characterPath: string;
   dataDir: string;
   dbPath: string;
   webDir: string;
+  vrmDir: string;
 };
 
 export function loadConfig(): Config {
@@ -36,15 +43,34 @@ export function loadConfig(): Config {
       process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_flash_v2_5",
     elevenLabsBaseUrl:
       process.env.ELEVENLABS_BASE_URL?.trim() || "https://api.elevenlabs.io",
+    speech: (() => {
+      const value = process.env.NEF_SPEECH?.trim();
+      if (value === "phonon" || value === "zonos" || value === "kokoro") return value;
+      return "elevenlabs";
+    })(),
+    phononUrl: process.env.NEF_PHONON_URL?.trim() || "http://127.0.0.1:8791",
+    zonosUrl: process.env.NEF_ZONOS_URL?.trim() || "http://127.0.0.1:1919",
+    zonosVoice: process.env.NEF_ZONOS_VOICE?.trim() || "AmericanFemale",
+    kokoroUrl: process.env.NEF_KOKORO_URL?.trim() || "http://127.0.0.1:8792",
+    kokoroModel: process.env.NEF_KOKORO_MODEL?.trim() || "mlx-community/Kokoro-82M-bf16",
     characterPath: resolve(root, "character/nefarith.md"),
     dataDir,
     dbPath: resolve(dataDir, "nefarith.sqlite"),
-    webDir: resolve(root, "src/web"),
+    webDir: resolve(root, "dist/web"),
+    vrmDir: resolve(root, "assets/vrm"),
   };
 }
 
 export function assertReady(cfg: Config): void {
-  if (!existsSync(cfg.characterPath)) {
-    throw new Error(`Character note missing: ${cfg.characterPath}`);
+  const required = [
+    "nefarith.md",
+    "yuri.md",
+    "capella.md",
+    "amethyst.md",
+    "sonora.md",
+  ];
+  for (const file of required) {
+    const path = resolve(cfg.root, "character", file);
+    if (!existsSync(path)) throw new Error(`Character note missing: ${path}`);
   }
 }

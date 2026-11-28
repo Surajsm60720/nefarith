@@ -1,0 +1,238 @@
+"""Keep Kokoro loaded and serve OpenAI-shaped speech for the Nefarith hub."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+# Versioned code lives here; HF cache + wav clips live under tmp/kokoro.
+CODE_ROOT = Path(__file__).resolve().parent
+ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
+ROOT.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
+os.environ.setdefault("HF_HUB_CACHE", str(ROOT / "hf-home" / "hub"))
+
+from mlx_audio.tts.utils import load_model  # noqa: E402
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))
+MODEL_ID = os.environ.get("NEF_KOKORO_MODEL", "mlx-community/Kokoro-82M-bf16")
+LIMIT = 4096
+DEFAULT_VOICE = "af_heart"
+DEFAULT_LANG = "a"
+DEFAULT_SPEED = 1.0
+
+# Cast map used by the listen page and e2e script.
+CAST = [
+    {
+        "id": "nef",
+        "name": "Nefarith",
+        "voice": "af_heart",
+        "lang": "a",
+        "speed": 0.94,
+        "line": "I'm here. Tell me what you need, and I'll keep us on track.",
+        "jp_voice": "jf_alpha",
+        "jp_line": "大丈夫。何が必要か教えて。私がまとめるから。",
+    },
+    {
+        "id": "yuri",
+        "name": "Yuri",
+        "voice": "bf_emma",
+        "lang": "b",
+        "speed": 0.86,
+        "line": "Let me look this over carefully before anyone rushes ahead.",
+        "jp_voice": "jf_tebukuro",
+        "jp_line": "急がなくていい。私が先にきちんと確認するわ。",
+    },
+    {
+        "id": "capella",
+        "name": "Capella",
+        "voice": "af_sky",
+        "lang": "a",
+        "speed": 1.14,
+        "line": "Fine. Give me the checklist and I'll finish it.",
+        "jp_voice": "jf_nezumi",
+        "jp_line": "べ、別にあんたのためじゃないけど。チェックリスト出して。",
+    },
+    {
+        "id": "amethyst",
+        "name": "Amethyst",
+        "voice": "af_river",
+        "lang": "a",
+        "speed": 0.84,
+        "line": "I can take the hard part. I won't let this slip.",
+        "jp_voice": "jf_gongitsune",
+        "jp_line": "難しいところ、私がやる。落とさないから。",
+    },
+    {
+        "id": "sonora",
+        "name": "Sonora",
+        "voice": "af_aoede",
+        "lang": "a",
+        "speed": 1.18,
+        "line": "Quick pass coming up — want me to draft something now?",
+        "jp_voice": "jf_alpha",
+        "jp_line": "さっと下書きするね！今やる？",
+    },
+]
+
+print(f"Loading {MODEL_ID}…", flush=True)
+model = load_model(MODEL_ID)
+SAMPLE_RATE = int(getattr(model, "sample_rate", None) or 24000)
+lock = threading.Lock()
+print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
+
+
+def clamp_speed(value: object) -> float:
+    try:
+        speed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return DEFAULT_SPEED
+    return max(0.5, min(2.0, speed))
+
+
+def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED) -> np.ndarray:
+    chunks: list[np.ndarray] = []
+    with lock:
+        for result in model.generate(text=text, voice=voice, lang_code=lang, speed=speed):
+            audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+            chunks.append(audio)
+    if not chunks:
+        raise RuntimeError("Kokoro produced no audio")
+    return np.concatenate(chunks)
+
+
+def wav_bytes(samples: np.ndarray) -> bytes:
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(SAMPLE_RATE)
+        handle.writeframes(pcm)
+    return buf.getvalue()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args) -> None:
+        print(f"{self.address_string()} {fmt % args}", flush=True)
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("content-type", content_type)
+        self.send_header("content-length", str(len(body)))
+        self.send_header("cache-control", "no-store")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict) -> None:
+        self._send(status, json.dumps(payload).encode(), "application/json")
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path in ("/health", "/v1/models"):
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "model": MODEL_ID,
+                    "sample_rate": SAMPLE_RATE,
+                    "default_voice": DEFAULT_VOICE,
+                    "data": [{"id": MODEL_ID, "object": "model"}],
+                },
+            )
+            return
+        if path == "/voices":
+            self._json(200, {"default": DEFAULT_VOICE, "cast": CAST})
+            return
+        if path in ("/", "/index.html"):
+            self._send(200, (CODE_ROOT / "listen.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path.startswith("/out/") and path.endswith(".wav"):
+            file = ROOT / "out" / Path(path).name
+            if not file.is_file():
+                self._json(404, {"error": "Clip not found"})
+                return
+            self._send(200, file.read_bytes(), "audio/wav")
+            return
+        self._json(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path not in ("/v1/audio/speech", "/speak"):
+            self._json(404, {"error": "Not found"})
+            return
+        length = int(self.headers.get("content-length") or "0")
+        if length <= 0 or length > 200_000:
+            self._json(400, {"error": "Nothing to say"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeError):
+            self._json(400, {"error": "Nothing to say"})
+            return
+
+        text = str(payload.get("input") or payload.get("text") or "").strip()[:LIMIT]
+        voice = str(payload.get("voice") or DEFAULT_VOICE).strip()
+        lang = str(payload.get("lang_code") or payload.get("lang") or DEFAULT_LANG).strip() or DEFAULT_LANG
+        speed = clamp_speed(payload.get("speed", DEFAULT_SPEED))
+        if not text:
+            self._json(400, {"error": "Nothing to say"})
+            return
+
+        started = time.perf_counter()
+        try:
+            audio = synth(text, voice=voice, lang=lang, speed=speed)
+            body = wav_bytes(audio)
+        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            self._json(500, {"error": str(exc)})
+            return
+        wall_ms = str(round((time.perf_counter() - started) * 1000))
+        self._send(
+            200,
+            body,
+            "audio/wav",
+            {
+                "x-kokoro-ms": wall_ms,
+                "x-kokoro-voice": voice,
+                "x-kokoro-lang": lang,
+                "x-kokoro-speed": f"{speed:.2f}",
+            },
+        )
+
+
+def write_cast_clips() -> None:
+    out = ROOT / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    for agent in CAST:
+        samples = synth(agent["line"], voice=agent["voice"], lang=agent["lang"], speed=float(agent["speed"]))
+        (out / f"{agent['id']}.wav").write_bytes(wav_bytes(samples))
+        print(f"wrote {agent['id']}.wav voice={agent['voice']} speed={agent['speed']}", flush=True)
+        jp_samples = synth(
+            agent["jp_line"],
+            voice=agent["jp_voice"],
+            lang="j",
+            speed=float(agent["speed"]),
+        )
+        (out / f"{agent['id']}-jp.wav").write_bytes(wav_bytes(jp_samples))
+        print(f"wrote {agent['id']}-jp.wav voice={agent['jp_voice']} speed={agent['speed']}", flush=True)
+
+
+if __name__ == "__main__":
+    if os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
+        write_cast_clips()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"Kokoro listen page on http://{HOST}:{PORT}", flush=True)
+    server.serve_forever()

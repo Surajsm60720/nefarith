@@ -1,14 +1,14 @@
 # Nefarith build reference
 
-Status: decisions and measurements as of 12 November 2026. Step 1 (text) and step 2 (speech-on-request) exist. Local VoiceStudio was removed after measured synthesis stayed in the multi-second to tens-of-seconds range on this Mac.
+Status: decisions and measurements as of 12 November 2026; **cast / v1 product shape locked 28 November 2026 in `V1-ARCHITECTURE.md`**. Step 1 (text) and step 2 (speech-on-request) exist. Local VoiceStudio was removed after measured synthesis stayed in the multi-second to tens-of-seconds range on this Mac.
 
-Use this file at the start of a build session. It is the source of truth for what Nefarith is, what was already decided, and what to build first. Do not re-litigate the hardware, the voice engine, or the choice of base unless a new measurement contradicts a number below.
+Use this file at the start of a build session for hardware, connectors, and early build order. For the five-agent cast, active-agent UI, local Ollama test path, usage meter, and VRM rules, read **`V1-ARCHITECTURE.md` first** — it wins on those topics for v1. Do not re-litigate the hardware, the retired local TTS path, or the choice of base unless a new measurement contradicts a number below.
 
-The assistant's name is **Nefarith**. The short name is **Nef**.
+The lead assistant's name is **Nefarith**. The short name is **Nef**. She is one of five companions; see `V1-ARCHITECTURE.md`.
 
 ## What this is
 
-Nefarith is a personal assistant that runs as a private hub on this MacBook Air. She thinks with an Anthropic API key, speaks through a cloud TTS slot (ElevenLabs first), and shows one web page on this Mac and later on a phone. Mail, search, music, reminders, and chat apps are connectors behind that conversation. A later assistant is another character note, another voice profile, and an optional 3D model on the same hub.
+Nefarith is a personal companion hub on this MacBook Air. A cast of five agents shares one web client: the owner talks to whoever is on stage. Thinking and speech are provider slots (local Ollama for testing; Anthropic and ElevenLabs when the owner opts in). Mail, search, music, reminders, and chat apps are connectors behind that conversation. Each companion has a character note, a voice profile, and an optional VRM on the same hub.
 
 OpenAmika and AIRI are references for behavior. They are not the codebase. Do not clone them to start. Do not copy Amika's character, prompts, voice weights, art, or Live2D model. Those assets are personal-use licensed to MekaHime, not a blank kit.
 
@@ -18,16 +18,17 @@ OpenAmika and AIRI are references for behavior. They are not the codebase. Do no
 | --- | --- |
 | Base | A new program. Patterns from both projects, none of their code as the foundation. |
 | Where it runs | This MacBook Air is the hub. The phone and other computers are clients. |
-| Thinking | Anthropic API, direct. Haiku 5.5 for ordinary turns. Sonnet 5.5 only when a thread is marked as a long session. Opus is off the default path. |
+| Thinking | Provider slot. Ollama local for cast testing; Anthropic when enabled. Haiku 5.5 = fast tier; Sonnet 5.5 = deep / long session. Opus off the default path. Details in `V1-ARCHITECTURE.md`. |
 | OpenRouter | Optional later, as a second provider. Not required to start. |
-| Voice | Cloud TTS. ElevenLabs Flash (`eleven_flash_v2_5`) with the owner's Instant Voice Clone. Target: about 5 s or less from finished text to first usable audio on this Mac. Speak the finished answer when asked. Keep clarifying questions on screen. Local VoiceStudio / OmniVoice is retired on this machine. |
+| Voice | Per-agent voice id. Cloud TTS slot (ElevenLabs Flash first) after audition. Target: about 5 s or less from finished text to first usable audio on this Mac. Speak on request. Local VoiceStudio / OmniVoice is retired as production TTS on this machine. |
 | Hearing | Prefer the browser / OS dictation the owner already uses. A hub STT slot can come later; do not load a heavy local ASR stack beside speech. |
-| Memory | SQLite. Full-text search first. Embeddings only after the notes folder outgrows that. |
-| Personality | A markdown character note the owner edits. |
+| Memory | SQLite. Full-text search first. Embeddings only after the notes folder outgrows that. Optional curated `memory/master.md` digest — not a multi-writer brain file. |
+| Personality | One markdown character note per agent under `character/`. |
 | Knowledge | A folder of markdown notes, searched when a turn needs them. |
-| Face | Later. A VRM the owner provides. A few expression names, not Amika's 69 acted clips. |
-| Language of the hub | TypeScript. One language for the server and the page. Cloud APIs own LLM and TTS compute, so the hub does not need a Python ML stack. |
-| Secrets | API keys and OAuth tokens stay on this Mac, outside git. The owner supplies the Anthropic key at runtime. Do not ask them to paste it into chat. |
+| Face | VRM in the web client; only the active agent's model loaded. Four emotion names drive expressions; lips follow audio. Licensed / owner-made VRMs only — no commercial game rips. See `V1-ARCHITECTURE.md`. |
+| Cast | Five agents; active agent on the thread; owner talks directly to whoever is on stage. Handoffs via summon / hand_back. |
+| Language of the hub | TypeScript. Fastify for the hub, Vite and React for the page. Cloud optional; Ollama allowed for local test brains. No Python ML stack required on the hub. |
+| Secrets | API keys and OAuth tokens stay on this Mac, outside git. The owner supplies keys at runtime. Do not ask them to paste secrets into chat. |
 
 ## This machine
 
@@ -124,28 +125,39 @@ These are behaviors. Implement them in Nef. Do not import the projects.
 - AIRI's long-term memory was unfinished in the manual. Do not wait on it. Build Nef's memory.
 - Discord and Telegram are separate bots that talk to the hub. They are not the hub itself.
 
+**From GLDRoger/companion** (private, read 16 November 2026). Patterns only. Juno's persona, prompts, and mesh stay hers.
+
+- One emotion on each spoken sentence, stripped before the page and before speech. Nef keeps four names: `default`, `quiet`, `bright`, `concerned`. The same Haiku or Sonnet stream writes them. There is no reflex model and no second provider.
+- The page shows a presence mark that follows the sentence emotion. It stands in until the owner supplies a VRM. It is not a downloaded body.
+- While Say that plays, the mark keeps time with the clip by sentence length, and its size follows the audio level.
+- The clock (morning, afternoon, evening, night) is a line on the mark and a `[context]` note on the latest user message only, so the character note stays a stable system prompt.
+- Sample plays a scripted turn in the browser. It does not call the model, write a thread, or spend speech credits.
+- The running stack follows that repo's tools: Fastify, Vite, React, Zod, and Vitest. The model stays a direct Anthropic key. Speech stays ElevenLabs, and only when asked.
+- Left in that repo on purpose: Gemini Live, OpenRouter, a second reflex model, JSON history, relationship stages, and the proactive coach.
+
 **From semperai/amica**, only to avoid a name mix-up: that older browser project does load a VRM and a voice file on a Mac. It is not OpenAmika, and it is not the base.
 
 ## Architecture
 
 ```
-Phone or this Mac's browser
+Phone or this Mac's browser (one web client; active agent on stage)
         |
         |  HTTPS on the private network, device token
         v
 Nefarith hub on this Mac
-        |-- character note + notes folder
-        |-- SQLite: threads, memories, reminders, jobs
+        |-- agent registry + character/*.md + optional assets/vrm
+        |-- notes folder
+        |-- SQLite: threads (active_agent), messages (agent_id), memories, reminders, usage
         |-- tool runners (search, mail, music, system)
         |
-        +--> Anthropic API          (Haiku or Sonnet)
-        +--> ElevenLabs API         (speech; streaming later)
+        +--> Ollama (local test) or Anthropic (Haiku / Sonnet)
+        +--> ElevenLabs API         (speech; per-agent voice; streaming later)
         +--> browser / OS           (mic dictation for now)
 ```
 
 The browser holds the microphone and the speaker when the owner is on the phone. The hub holds the keys. A client never receives the Anthropic key or the ElevenLabs key.
 
-One process can start as a single Node server that also serves the page. Split a connector into its own process only when it needs a long-lived socket (a Discord or Telegram bot).
+The hub is Fastify. The page is Vite and React, the same shape of stack as the companion repo, without its OpenRouter or Gemini Live path. `npm run dev` runs both: the page on port 5173 proxies `/api` to the hub. After `npm run build`, `npm start` serves that page from the hub. Split a connector into its own process only when it needs a long-lived socket (a Discord or Telegram bot).
 
 ### Suggested layout, once a session is allowed to create files
 
@@ -154,8 +166,8 @@ nefarith/
   BUILD-REFERENCE.md    this file
   character/nefarith.md the personality note
   notes/                owner knowledge, markdown, gitignored if private
-  src/server/           hub
-  src/web/              the page
+  src/server/           Fastify hub
+  web/                  Vite + React page
   data/                 sqlite, gitignored
 ```
 
@@ -192,7 +204,7 @@ The model writes the reply with an optional emotion tag on a sentence, for examp
 
 Start with one clone. Add a second only after the owner creates another ElevenLabs voice and says what it is for. Do not invent acted stutters. OpenAmika's whisper, shy, and fear colors are clips of her voice. Nef gets those colors only if the owner records them.
 
-The face, when it exists, reads the same tag and sets a blendshape. Mouth shapes follow the audio level. The mesh does not think, hear, or see. A camera frame, later, goes to a cloud vision call and comes back as a description in the prompt. Ship the conversation before the mesh.
+The face, when it exists, reads the same tag and sets a blendshape. Mouth shapes follow the audio level. The mesh does not think, hear, or see. Until that VRM is supplied, the page mark is the face: color and motion follow the sentence emotion, and Say that drives the level from the audio. A camera frame, later, goes to a cloud vision call and comes back as a description in the prompt.
 
 Expression names to allow on day one, even with no 3D model yet: `default`, `quiet`, `bright`, `concerned`. Unknown tags fall back to `default`.
 
@@ -244,7 +256,7 @@ Build these in the order in the next section. Each one is a module with a token 
 | Phone | The same page over Tailscale, with `NEF_DEVICE_TOKEN` | Microphone and speaker are the phone's. The Mac must be awake. An in-app ring comes after the page works. A call to the real mobile number needs a carrier and a faster voice. |
 | WhatsApp | None | No personal-inbox API. Unofficial clients break WhatsApp's rules. Do not build one. |
 | Vision | A cloud vision call, later | The 3D face does not see. |
-| Second assistant | Another character note, voice id, optional VRM | Same hub, same tools, separate threads and memories |
+| Cast (five agents) | Character notes, voice ids, optional VRMs | Same hub and tools; one thread with `active_agent_id`; see `V1-ARCHITECTURE.md` |
 
 ## Build order
 
@@ -326,10 +338,11 @@ Leave mail, bots, and the 3D model out of early sessions.
 - Do not clone OpenAmika, AIRI, or Amica as the starting tree.
 - Do not copy Amika's prompt, voice, or Live2D files.
 - Do not put the Anthropic key, OAuth tokens, or voice reference wav in git, logs, or chat.
-- Do not bring local TTS back unless a new measurement on this Mac beats the 5 s target.
+- Do not bring local production TTS back unless a new measurement on this Mac beats the 5 s target.
 - Do not speak every sentence by default.
 - Do not log into WhatsApp, or into Discord as the owner's user.
 - Do not build steps 3 through 9 in the same session as step 1.
+- Do not import ripped 3D or audio assets from commercial games (Genshin, Star Rail, Wuthering Waves, etc.). Use licensed or owner-made VRMs only — see `V1-ARCHITECTURE.md`.
 
 ## Open items for the owner
 
@@ -338,10 +351,8 @@ These do not block step 1.
 - The words of `character/nefarith.md`, beyond the thin default.
 - Whether the first music app is Apple Music or Spotify.
 - Which Gmail account, and whether Microsoft mail is actually in use.
-- An ElevenLabs Instant Voice Clone, and its voice id in `.env`.
 - Whether Flash quality is enough, or a slower higher-quality ElevenLabs model is wanted for long sessions only.
-- A VRM, when the face step starts.
-- Whether a future assistant has a different name and voice, or only a different note.
+- Cast, Ollama bake-off, per-agent voice audition, and licensed VRMs: open owner choices in `V1-ARCHITECTURE.md`.
 
 ## Sources
 

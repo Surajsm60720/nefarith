@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { getSpeechError } from "./voice.ts";
+import { describe, it } from "vitest";
+import { loadConfig } from "./config.ts";
+import { createVoice, getSpeechError } from "./voice.ts";
 
 describe("getSpeechError", () => {
   it("preserves ElevenLabs unreachable mapping", () => {
@@ -18,5 +19,38 @@ describe("getSpeechError", () => {
       status: 500,
       message: "boom",
     });
+  });
+
+  it("reports when the local voice server is down", async () => {
+    const cfg = {
+      ...loadConfig(),
+      speech: "phonon" as const,
+      phononUrl: "http://127.0.0.1:59997",
+    };
+    const health = await createVoice(cfg).health();
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /Phonon/);
+  });
+
+  it("reports when Zonos is down", async () => {
+    const cfg = {
+      ...loadConfig(),
+      speech: "zonos" as const,
+      zonosUrl: "http://127.0.0.1:59998",
+    };
+    const health = await createVoice(cfg).health();
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /Zonos/);
+  });
+
+  it("reports when Kokoro is down", async () => {
+    const cfg = {
+      ...loadConfig(),
+      speech: "kokoro" as const,
+      kokoroUrl: "http://127.0.0.1:59999",
+    };
+    const health = await createVoice(cfg).health();
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /Kokoro/);
   });
 });

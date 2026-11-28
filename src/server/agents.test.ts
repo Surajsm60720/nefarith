@@ -1,0 +1,64 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import {
+  loadAgents,
+  parseHandoffDirective,
+  speechCacheKey,
+  systemPromptFor,
+  voiceFor,
+} from "./agents.ts";
+import { loadConfig } from "./config.ts";
+
+describe("cast voices", () => {
+  it("assigns distinct EN and JP Kokoro profiles with speeds", () => {
+    const agents = loadAgents(loadConfig().root);
+    const enVoices = [...agents.values()].map((agent) => voiceFor(agent, "en").voiceId);
+    const jpVoices = [...agents.values()].map((agent) => voiceFor(agent, "jp").voiceId);
+    assert.equal(new Set(enVoices).size, enVoices.length);
+    assert.equal(agents.get("nef")?.voices.en.voiceId, "af_heart");
+    assert.equal(agents.get("yuri")?.voices.en.voiceId, "bf_emma");
+    assert.equal(agents.get("yuri")?.voices.en.voiceLang, "b");
+    assert.equal(agents.get("capella")?.voices.en.voiceId, "af_sky");
+    assert.equal(agents.get("amethyst")?.voices.en.voiceId, "af_river");
+    assert.equal(agents.get("sonora")?.voices.en.voiceId, "af_aoede");
+    assert.ok(jpVoices.every((voice) => voice.startsWith("jf_")));
+    assert.equal(agents.get("nef")?.voices.jp.voiceLang, "j");
+    assert.ok(voiceFor(agents.get("yuri")!, "en").speed < 1);
+    assert.ok(voiceFor(agents.get("sonora")!, "en").speed > 1);
+    assert.equal(
+      speechCacheKey("m1", voiceFor(agents.get("nef")!, "jp")),
+      "m1:jf_alpha:j:0.94",
+    );
+  });
+
+  it("adds a Japanese reply hint when locale is jp", () => {
+    const agents = loadAgents(loadConfig().root);
+    const nef = agents.get("nef")!;
+    assert.equal(systemPromptFor(nef, "en"), nef.note);
+    assert.match(systemPromptFor(nef, "jp"), /日本語/);
+  });
+});
+
+describe("parseHandoffDirective", () => {
+  it("strips a trailing summon line", () => {
+    const parsed = parseHandoffDirective("I'll pass this over.\nsummon capella checklist work");
+    assert.equal(parsed.cleanText, "I'll pass this over.");
+    assert.deepEqual(parsed.action, {
+      type: "summon",
+      agentId: "capella",
+      reason: "checklist work",
+    });
+  });
+
+  it("strips a trailing hand_back line", () => {
+    const parsed = parseHandoffDirective("Done for now.\nhand_back back to daily chat");
+    assert.equal(parsed.cleanText, "Done for now.");
+    assert.deepEqual(parsed.action, { type: "hand_back", reason: "back to daily chat" });
+  });
+
+  it("leaves ordinary replies alone", () => {
+    const parsed = parseHandoffDirective("Hello there.");
+    assert.equal(parsed.cleanText, "Hello there.");
+    assert.equal(parsed.action, null);
+  });
+});

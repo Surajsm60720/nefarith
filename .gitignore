@@ -6,3 +6,8 @@ notes/**
 *.log
 .DS_Store
 dist/
+tmp/
+assets/vrm/**
+!assets/vrm/.gitkeep
+!assets/vrm/README.md
+!assets/vrm/manifest.json

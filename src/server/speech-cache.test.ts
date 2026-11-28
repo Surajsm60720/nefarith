@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it } from "vitest";
 import { createSpeechCache } from "./speech-cache.ts";
 import type { SpeechResult } from "./voice.ts";
 
@@ -33,6 +33,21 @@ describe("speech cache", () => {
     const second = await cache.getOrSpeak("m1", "Ready.", speak);
     assert.equal(second.cache, "hit");
     assert.equal(calls, 1);
+  });
+
+  it("keeps a synchronous provider failure inside the cache", async () => {
+    const cache = createSpeechCache();
+    const speak = () => {
+      throw Object.assign(new Error("ELEVENLABS_API_KEY is not set"), {
+        speech: { status: 503, message: "ELEVENLABS_API_KEY is not set" },
+      });
+    };
+    assert.doesNotThrow(() => cache.prepare("m3", "Hello.", speak));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const state = cache.status("m3");
+    assert.equal(state.status, "error");
+    assert.equal(state.error, "ELEVENLABS_API_KEY is not set");
+    await assert.rejects(() => cache.getOrSpeak("m3", "Hello.", speak), /ELEVENLABS_API_KEY is not set/);
   });
 
   it("starts synthesis on a cache miss", async () => {
