@@ -21,28 +21,6 @@ describe("getSpeechError", () => {
     });
   });
 
-  it("reports when the local voice server is down", async () => {
-    const cfg = {
-      ...loadConfig(),
-      speech: "phonon" as const,
-      phononUrl: "http://127.0.0.1:59997",
-    };
-    const health = await createVoice(cfg).health();
-    assert.equal(health.ok, false);
-    assert.match(health.detail, /Phonon/);
-  });
-
-  it("reports when Zonos is down", async () => {
-    const cfg = {
-      ...loadConfig(),
-      speech: "zonos" as const,
-      zonosUrl: "http://127.0.0.1:59998",
-    };
-    const health = await createVoice(cfg).health();
-    assert.equal(health.ok, false);
-    assert.match(health.detail, /Zonos/);
-  });
-
   it("reports when Kokoro is down", async () => {
     const cfg = {
       ...loadConfig(),
@@ -52,5 +30,17 @@ describe("getSpeechError", () => {
     const health = await createVoice(cfg).health();
     assert.equal(health.ok, false);
     assert.match(health.detail, /Kokoro/);
+  });
+
+  it("reports when ElevenLabs is not configured", async () => {
+    const cfg = {
+      ...loadConfig(),
+      speech: "elevenlabs" as const,
+      elevenLabsApiKey: "",
+      elevenLabsVoiceId: "",
+    };
+    const health = await createVoice(cfg).health();
+    assert.equal(health.ok, false);
+    assert.match(health.detail, /ELEVENLABS_API_KEY/);
   });
 });

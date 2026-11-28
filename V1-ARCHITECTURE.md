@@ -18,7 +18,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 - Native App Store macOS or iOS apps (Safari / browser clients only)
 - Five models loaded at once, or free-for-all group chat
 - Ripped or extracted meshes, textures, or audio from commercial games
-- Local production TTS (VoiceStudio already failed the ~5 s budget on this Mac)
+- Heavy local production TTS stacks beyond the current Kokoro audition server
 - Full mail / Discord / Telegram / music / VRM polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works
 - Silent archival of every turn into long-term memory
 
@@ -123,13 +123,13 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 
 | Rule | Decision |
 | --- | --- |
-| Slot | Per-agent `voiceId` (+ provider). Speak-on-request only. |
-| Language | Japanese-capable voices; speak call sets language appropriately. Policy: agents may reply in the owner’s language; spoken JP when the line is JP or the agent’s note prefers it. |
-| Production path | Cloud TTS slot (ElevenLabs Flash first), after audition. |
-| Local TTS | Optional audition only. Not the production path on this Mac. |
-| Emotion | Existing four tags may later bias style; v1 can use one voice id per agent. |
+| Slot | Per-agent EN + JP Kokoro profiles (`voiceId`, `voiceLang`, `speed`). Speak-on-request only. |
+| Locale | Thread `voice_locale` (`en` \| `jp`). UI toggle. JP replies in Japanese; handoff directives stay English. |
+| Local TTS | Kokoro MLX server (`scripts/kokoro/`) — default for cast audition on this Mac. |
+| Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
+| Emotion | Four tags may later bias style; v1 uses one profile per agent per locale. |
 
-Audition: same five scripted lines per candidate voice; lock one id into the registry.
+Profiles live in `src/server/agents.ts`. Weights stay under `tmp/` (gitignored).
 
 ---
 
@@ -236,13 +236,12 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 
 ---
 
-## Open owner choices (do not block coding the registry)
+## Open owner choices (do not block coding)
 
 - Exact Ollama model tags after a short bake-off on this M3 Air
-- Five voice ids after audition
-- Five VRM files (licensed) or staggered (Nef + Capella first)
-- Whether spoken default language is JP or follows the typed language turn-by-turn
-- When to enable Anthropic billing and ElevenLabs paid tier
+- Five licensed VRM files (or staggered: Nef + Capella first)
+- When to enable ElevenLabs paid tier vs staying on Kokoro
+- Phone / Tailscale + `NEF_DEVICE_TOKEN` enforcement
 
 ---
 
@@ -252,6 +251,8 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 | --- | --- |
 | 28 Nov 2026 | Five-agent cast; direct talk to active agent; star handoffs not free mesh debate |
 | 28 Nov 2026 | Web client only for Mac + iOS; hub stays on this Mac |
-| 28 Nov 2026 | Ollama for test brain; Anthropic/ElevenLabs opt-in; usage meter required |
+| 28 Nov 2026 | Anthropic for chat; Kokoro local TTS default; ElevenLabs opt-in; usage meter required |
+| 28 Nov 2026 | EN \| JP locale toggle; per-agent Kokoro speeds |
 | 28 Nov 2026 | One VRM loaded at a time; four emotions + audio lips |
 | 28 Nov 2026 | Commercial game rips (Genshin, Star Rail, Wuthering Waves, etc.) forbidden as test assets |
+| 28 Nov 2026 | Retired Phonon / Zonos / VoiceStudio paths removed from the repo |

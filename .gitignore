@@ -1,12 +1,49 @@
+# Dependencies & build
 node_modules/
-data/
+dist/
+
+# Secrets & local runtime (never commit)
 .env
-notes/**
-!notes/.gitkeep
+.env.*
+!.env.example
+data/**
+!data/.gitkeep
+*.sqlite
+*.sqlite-*
 *.log
 .DS_Store
-dist/
+
+# Scratch, caches, local TTS runtime
 tmp/
+**/hf-home/
+**/.cache/
+.venv/
+venv/
+
+# Model weights & audio/mesh binaries (download or place locally)
+*.safetensors
+*.gguf
+*.ggml
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.pkl
+*.npz
+*.bin
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.vrm
+
+# Private owner notes (keep the folder)
+notes/**
+!notes/.gitkeep
+
+# VRM folder keeps manifest only; binaries stay local
 assets/vrm/**
 !assets/vrm/.gitkeep
 !assets/vrm/README.md
