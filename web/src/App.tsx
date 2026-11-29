@@ -644,7 +644,8 @@ export default function App() {
       if (token !== speechToken.current) return;
       if (player.sounding) {
         const level = reduced ? 0 : player.level();
-        showPresence({ state: "speaking", emotion: mood, line: "Speaking…", amp: level, mouth: player.mouth(level) });
+        const mouth = reduced ? undefined : player.mouth();
+        showPresence({ state: "speaking", emotion: mood, line: "Speaking…", amp: level, mouth });
       }
       frame = requestAnimationFrame(tick);
     };

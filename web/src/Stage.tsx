@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import type { CastAgent } from "./cast.ts";
 import { isMostlyJapanese } from "./text.ts";
+import type { Visemes } from "./visemes.ts";
 import type { StageStatus } from "./VrmStage.tsx";
 
 const VrmStage = lazy(async () => {
@@ -13,8 +14,8 @@ export type PresenceState = {
   emotion: string;
   line: string;
   amp: number;
-  /** Vowel shape for lip sync while speaking. */
-  mouth?: { aa: number; ee: number; oh: number };
+  /** How open the mouth is and which vowel shape, for lip sync while speaking. */
+  mouth?: { open: number; shape: Visemes };
 };
 
 type Props = {

@@ -6,10 +6,11 @@ import type { CastAgent } from "./cast.ts";
 import { vrmUrl } from "./cast.ts";
 import { expressionForEmotion } from "./expressions.ts";
 import { approach, blinkWeight, moodPosture, nextBlinkIn, profileFor } from "./motion.ts";
+import type { Visemes } from "./visemes.ts";
 
 export type StageStatus = "empty" | "loading" | "ready" | "missing" | "error";
 
-type Mouth = { aa: number; ee: number; oh: number };
+type Mouth = { open: number; shape: Visemes };
 
 type Props = {
   agent: CastAgent;
@@ -179,6 +180,11 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
       weights[name] = next;
       return next;
     };
+    let jaw = 0;
+    const smoothJaw = (target: number, dt: number) => {
+      jaw = approach(jaw, target, target > jaw ? 38 : 16, dt);
+      return jaw;
+    };
     let blinkAt = 1 + Math.random() * 2;
     let lastBlink = -10;
     let glanceUntil = 0;
@@ -253,13 +259,14 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
         const happy = weights.happy ?? 0;
         expr.setValue("blink", blinkWeight(t, lastBlink) * (1 - happy * 0.6));
 
-        // Lip sync: vowel shapes from the voice; closed when silent.
-        const talking = state === "speaking";
-        expr.setValue("aa", smooth("aa", talking ? (shape?.aa ?? level) : 0, 22, dt));
-        expr.setValue("ee", smooth("ee", talking ? (shape?.ee ?? 0) : 0, 22, dt));
-        expr.setValue("ih", smooth("ih", talking ? (shape?.ee ?? 0) * 0.5 : 0, 22, dt));
-        expr.setValue("oh", smooth("oh", talking ? (shape?.oh ?? 0) : 0, 22, dt));
-        expr.setValue("ou", smooth("ou", talking ? (shape?.oh ?? 0) * 0.5 : 0, 22, dt));
+        // Lip sync: the jaw opens fast and closes a little slower, like a real
+        // mouth; the vowel shape (spread, round, open) blends underneath.
+        const talking = state === "speaking" && shape;
+        const open = smoothJaw(talking ? Math.min(1, shape.open * 1.15) : 0, dt);
+        for (const name of ["aa", "ih", "ou", "ee", "oh"] as const) {
+          const target = talking ? shape.shape[name] * open : 0;
+          expr.setValue(name, smooth(name, target, 26, dt));
+        }
       }
 
       current.update(dt);
