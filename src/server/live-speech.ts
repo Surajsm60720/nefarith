@@ -1,21 +1,79 @@
 import type { Emotion } from "./sentences.ts";
-import type { SpeechResult } from "./voice.ts";
+import type { StreamResult, StreamStart } from "./voice.ts";
 
-export type Clip = SpeechResult & { emotion: Emotion; text: string };
+/**
+ * Renders one clip, streaming audio as the model produces it: `onStart` once
+ * with the format, then `onChunk` per piece.
+ */
+export type RenderClip = (
+  text: string,
+  emotion: Emotion,
+  onStart: (start: StreamStart) => void,
+  onChunk: (chunk: Buffer) => void,
+) => Promise<StreamResult>;
 
-/** A clip that failed to render; the page skips it and keeps going. */
-export type FailedClip = { failed: true; error: string };
+/** A clip of a reply: audio grows while it renders; readers follow along. */
+export class LiveClip {
+  readonly chunks: Buffer[] = [];
+  format: StreamStart | null = null;
+  done = false;
+  error: string | null = null;
+  result: StreamResult | null = null;
+  private listeners = new Set<() => void>();
 
-export type RenderClip = (text: string, emotion: Emotion) => Promise<SpeechResult>;
+  constructor(
+    readonly text: string,
+    readonly emotion: Emotion,
+  ) {}
 
-/** First clip is short so the voice starts fast; later ones are longer so it flows. */
-const FIRST_CLIP_CHARS = 12;
-const CLIP_CHARS = 90;
+  /** Wake every reader; they re-check state. */
+  notify() {
+    for (const listener of [...this.listeners]) listener();
+  }
+
+  /** Resolves on the next change (new audio, format, end, or failure). */
+  changed(): Promise<void> {
+    return new Promise((resolve) => {
+      const once = () => {
+        this.listeners.delete(once);
+        resolve();
+      };
+      this.listeners.add(once);
+    });
+  }
+}
+
+/**
+ * Clip sizing. With streaming, a clip's audio starts ~0.6s after its render
+ * begins whatever its length, so length doesn't cause gaps; each new clip only
+ * costs that startup once. The first clip is short so the voice starts fast;
+ * later ones are bigger so there are fewer boundaries.
+ */
+const FIRST_CLIP_CHARS = 40;
+const CLIP_CHARS = 160;
+const MAX_CLIP_CHARS = 240;
 const KEEP_SESSIONS = 40;
 const WAIT_MS = 90_000;
 
+/**
+ * Split `text` so the head is at most about `limit` characters, at a clause
+ * boundary (comma, semicolon, dash). Returns null when no good split exists.
+ */
+export function splitAtClause(text: string, limit: number): [string, string] | null {
+  if (text.length <= limit * 1.3) return null;
+  const window = text.slice(0, Math.round(limit * 1.3));
+  const cut = Math.max(
+    window.lastIndexOf(", "),
+    window.lastIndexOf("; "),
+    window.lastIndexOf(" — "),
+    window.lastIndexOf("、"),
+  );
+  if (cut < FIRST_CLIP_CHARS * 0.75) return null;
+  return [text.slice(0, cut + 1).trim(), text.slice(cut + 1).trim()];
+}
+
 type Session = {
-  clips: Promise<Clip | FailedClip>[];
+  clips: LiveClip[];
   done: boolean;
   wake: () => void;
   changed: Promise<void>;
@@ -25,7 +83,7 @@ type Session = {
 /**
  * Speech that renders while a reply streams. The hub pushes sentences as they
  * arrive; they are grouped into clips and rendered one at a time, in order.
- * The page fetches clip 0, 1, 2… and plays each as soon as it is ready.
+ * The page reads clip 0, 1, 2… and plays audio as soon as it exists.
  */
 export function createLiveSpeech() {
   const sessions = new Map<string, Session>();
@@ -57,8 +115,8 @@ export function createLiveSpeech() {
   }
 
   return {
-    /** Start a session. `render` turns one clip of text into audio. */
-    start(id: string, render: RenderClip, onClip?: (clip: Clip) => void) {
+    /** Start a session. `render` streams one clip of text as audio. */
+    start(id: string, render: RenderClip, onClip?: (clip: LiveClip) => void) {
       const session = newSession();
       sessions.set(id, session);
       evict();
@@ -71,20 +129,32 @@ export function createLiveSpeech() {
         const emotion = pendingEmotion;
         pending = "";
         if (!text) return;
-        // Render strictly in order: the voice server does one clip at a time anyway.
-        const clip = chain.then(async () => {
-          try {
-            const result = await render(text, emotion);
-            const done: Clip = { ...result, emotion, text };
-            onClip?.(done);
-            return done;
-          } catch (error) {
-            return { failed: true as const, error: error instanceof Error ? error.message : String(error) };
-          }
-        });
-        chain = clip;
+        const clip = new LiveClip(text, emotion);
         session.clips.push(clip);
         notify(session);
+        // Render strictly in order: the voice server does one clip at a time anyway.
+        chain = chain.then(async () => {
+          try {
+            clip.result = await render(
+              text,
+              emotion,
+              (start) => {
+                clip.format = start;
+                clip.notify();
+              },
+              (chunk) => {
+                clip.chunks.push(chunk);
+                clip.notify();
+              },
+            );
+            onClip?.(clip);
+          } catch (error) {
+            clip.error = error instanceof Error ? error.message : String(error);
+          } finally {
+            clip.done = true;
+            clip.notify();
+          }
+        });
       };
 
       return {
@@ -92,6 +162,15 @@ export function createLiveSpeech() {
           if (!pending) pendingEmotion = sentence.emotion;
           pending = pending ? `${pending} ${sentence.text}` : sentence.text;
           const limit = session.clips.length === 0 ? FIRST_CLIP_CHARS : CLIP_CHARS;
+          // A very long sentence is cut at a clause so a clip stays bounded.
+          const split = splitAtClause(pending, Math.min(limit * 1.5, MAX_CLIP_CHARS));
+          if (split) {
+            pending = split[0];
+            flush();
+            pending = split[1];
+            pendingEmotion = sentence.emotion;
+            return;
+          }
           if (pending.length >= limit) flush();
         },
         finish() {
@@ -112,7 +191,7 @@ export function createLiveSpeech() {
     },
 
     /** Clip `index`, waiting for it to be queued; null once the reply has no more. */
-    async get(id: string, index: number): Promise<Clip | FailedClip | null | undefined> {
+    async get(id: string, index: number): Promise<LiveClip | null | undefined> {
       const session = sessions.get(aliases.get(id) ?? id);
       if (!session) return undefined;
       const deadline = Date.now() + WAIT_MS;
@@ -122,9 +201,30 @@ export function createLiveSpeech() {
         if (left <= 0) return null;
         await Promise.race([session.changed, new Promise((resolve) => setTimeout(resolve, left))]);
       }
-      return session.clips[index];
+      return session.clips[index] ?? null;
     },
   };
 }
 
 export type LiveSpeech = ReturnType<typeof createLiveSpeech>;
+
+/** Wait until the clip's format is known (first audio) or it ends. */
+export async function clipReady(clip: LiveClip): Promise<void> {
+  while (!clip.format && !clip.done) await clip.changed();
+}
+
+/**
+ * Follow a clip from its first piece to its end, yielding audio as it
+ * arrives. Throws if the clip fails before producing any audio.
+ */
+export async function* followClip(clip: LiveClip): AsyncGenerator<Buffer> {
+  let sent = 0;
+  for (;;) {
+    while (sent < clip.chunks.length) yield clip.chunks[sent++]!;
+    if (clip.done) {
+      if (clip.error && sent === 0) throw new Error(clip.error);
+      return;
+    }
+    await clip.changed();
+  }
+}

@@ -16,6 +16,11 @@ export type SpeechResult = {
   chars: number;
 };
 
+/** Format details of a streamed clip, known once its first audio arrives. */
+export type StreamStart = { contentType: string; sampleRate: number | null };
+
+export type StreamResult = { wallMs: number; voiceId: string; chars: number };
+
 export type SpeechError = {
   status: number;
   message: string;
@@ -144,6 +149,71 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         chars: input.length,
       };
     },
+
+    /**
+     * Stream raw PCM as the model renders it. `onStart` fires once with the
+     * format, then `onChunk` for each piece of audio, in order.
+     */
+    async speakStream(
+      text: string,
+      voiceId: string,
+      langCode: string,
+      speed: number,
+      segments: SpeechSegment[] | undefined,
+      design: VoiceDesignRef | undefined,
+      onStart: (start: StreamStart) => void,
+      onChunk: (chunk: Buffer) => void,
+    ): Promise<StreamResult> {
+      const input = text.trim().slice(0, TEXT_LIMIT);
+      if (!input) {
+        throw Object.assign(new Error("Nothing to say"), {
+          speech: { status: 400, message: "Nothing to say" } satisfies SpeechError,
+        });
+      }
+      const started = performance.now();
+      let res: Response;
+      try {
+        res = await fetch(`${base}/v1/audio/stream`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: cfg.kokoroModel,
+            input,
+            voice: voiceId || defaultVoice,
+            lang_code: langCode || defaultLang,
+            speed: Number.isFinite(speed) ? Math.min(2, Math.max(0.5, speed)) : 1,
+            engine,
+            ...(segments?.length ? { segments } : {}),
+            ...(engine === "qwen" && design ? { design } : {}),
+          }),
+          signal: AbortSignal.timeout(180_000),
+        });
+      } catch (error) {
+        const mapped = kokoroUnreachable(error);
+        throw Object.assign(new Error(mapped.message), { speech: mapped });
+      }
+      if (!res.ok || !res.body) {
+        const detail = await res.text().catch(() => "");
+        const mapped: SpeechError = { status: res.status >= 400 ? res.status : 502, message: detail.slice(0, 300) || `Voice error (${res.status})` };
+        throw Object.assign(new Error(mapped.message), { speech: mapped });
+      }
+      const used = res.headers.get("x-speech-engine");
+      onStart({
+        contentType: res.headers.get("content-type") || "audio/pcm",
+        sampleRate: Number(res.headers.get("x-sample-rate")) || 24000,
+      });
+      const reader = res.body.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value?.length) onChunk(Buffer.from(value));
+      }
+      return {
+        wallMs: Math.round(performance.now() - started),
+        voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
+        chars: input.length,
+      };
+    },
   };
 }
 
@@ -260,6 +330,23 @@ export function createVoice(cfg: Config) {
         voiceId,
         chars: input.length,
       };
+    },
+
+    /** ElevenLabs returns a whole MP3; hand it over as one piece. */
+    async speakStream(
+      text: string,
+      voiceId: string,
+      langCode: string,
+      speed: number,
+      segments: SpeechSegment[] | undefined,
+      design: VoiceDesignRef | undefined,
+      onStart: (start: StreamStart) => void,
+      onChunk: (chunk: Buffer) => void,
+    ): Promise<StreamResult> {
+      const result = await this.speak(text, voiceId, langCode, speed, segments, design);
+      onStart({ contentType: result.contentType, sampleRate: null });
+      onChunk(result.audio);
+      return { wallMs: result.wallMs, voiceId: result.voiceId, chars: result.chars };
     },
   };
 }

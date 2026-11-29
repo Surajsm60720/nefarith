@@ -101,7 +101,8 @@ print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
 QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
 # Replies are cloned from one designed reference per character, so a voice
 # never changes mid-reply or between replies.
-QWEN_CLONE_ID = os.environ.get("NEF_QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit")
+# 4-bit: about 25% faster per second of audio than 8-bit, same voice match (measured 29 Nov 2026).
+QWEN_CLONE_ID = os.environ.get("NEF_QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit")
 VOICES_DIR = ROOT.parent / "voices"
 REF_TEXT = (
     "Okay, I'm here and I'm listening. Tell me what happened today, "
@@ -120,21 +121,41 @@ qwen_status = "off" if os.environ.get("NEF_QWEN", "1") == "0" else "loading"
 
 
 def load_qwen() -> None:
-    global qwen, qwen_status
+    """Load the clone model that speaks every reply. VoiceDesign loads only when
+    a new character voice must be designed, then is released (it is ~2 GB and
+    the saved references make it unnecessary day to day)."""
+    global qwen_clone, qwen_status
     try:
-        loaded = load_model(QWEN_ID)
         clone = load_model(QWEN_CLONE_ID)
-        with lock:
-            # Warm-up so the first real request doesn't pay compile time.
-            list(loaded.generate_voice_design(text="Hi.", language="English", instruct="A calm woman."))
-        global qwen_clone
         qwen_clone = clone
-        qwen = loaded
         qwen_status = "ready"
-        print(f"Qwen3-TTS ready ({QWEN_ID})", flush=True)
+        print(f"Qwen3-TTS ready (clone {QWEN_CLONE_ID})", flush=True)
     except Exception as exc:  # noqa: BLE001 — keep Kokoro serving if Qwen can't load
         qwen_status = f"failed: {exc}"
         print(f"Qwen3-TTS unavailable, using Kokoro: {exc}", flush=True)
+
+
+def designer():
+    """Load VoiceDesign for a one-off reference design. Caller releases it."""
+    global qwen
+    if qwen is None:
+        print(f"Loading {QWEN_ID} to design a voice…", flush=True)
+        qwen = load_model(QWEN_ID)
+    return qwen
+
+
+def release_designer() -> None:
+    global qwen
+    if qwen is None:
+        return
+    import gc
+
+    import mlx.core as mx
+
+    qwen = None
+    gc.collect()
+    mx.clear_cache()
+    print("Released VoiceDesign", flush=True)
 
 
 if qwen_status == "loading":
@@ -157,22 +178,6 @@ def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED) -> np.
             chunks.append(audio)
     if not chunks:
         raise RuntimeError("Kokoro produced no audio")
-    return np.concatenate(chunks)
-
-
-def synth_qwen(text: str, instruct: str, lang: str) -> np.ndarray:
-    import mlx.core as mx
-
-    language = "Japanese" if lang == "j" else "English"
-    chunks: list[np.ndarray] = []
-    with lock:
-        mx.random.seed(QWEN_SEED)
-        for result in qwen.generate_voice_design(  # type: ignore[union-attr]
-            text=text, instruct=instruct, language=language, temperature=QWEN_TEMPERATURE
-        ):
-            chunks.append(np.asarray(result.audio, dtype=np.float32).reshape(-1))
-    if not chunks:
-        raise RuntimeError("Qwen3-TTS produced no audio")
     return np.concatenate(chunks)
 
 
@@ -214,12 +219,13 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
         return path
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
     best: tuple[float, float, np.ndarray] | None = None  # (score, f0, audio); lower score wins
+    design_model = designer()
     for seed in REF_SEEDS:
         with lock:
             mx.random.seed(seed)
             audio = np.concatenate([
                 np.asarray(r.audio, dtype=np.float32).reshape(-1)
-                for r in qwen.generate_voice_design(  # type: ignore[union-attr]
+                for r in design_model.generate_voice_design(
                     text=REF_TEXT, instruct=description, language="English", temperature=QWEN_TEMPERATURE
                 )
             ])
@@ -234,6 +240,7 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     assert best is not None
     print(f"voice {safe_key}: chose {best[1]:.0f} Hz (target {target_hz:.0f})", flush=True)
     path.write_bytes(wav_bytes(best[2]))
+    release_designer()
     return path
 
 
@@ -254,16 +261,65 @@ def synth_clone(text: str, ref: Path, lang: str) -> np.ndarray:
     return np.concatenate(chunks)
 
 
+STREAM_INTERVAL_S = float(os.environ.get("NEF_QWEN_STREAM_INTERVAL", "0.4"))
+
+
+def stream_audio(
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None
+):
+    """Yield float32 audio pieces as the model produces them, plus the engine used.
+
+    Qwen streams roughly every STREAM_INTERVAL_S of audio, so playback can
+    start long before a clip finishes rendering. Kokoro yields per mood run.
+    The model lock is held for the whole clip so clips stay in order.
+    """
+    if engine == "qwen" and qwen_clone is not None and design:
+        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
+        if not text:
+            raise RuntimeError("Nothing to say")
+        try:
+            target = float(design.get("pitchHz") or 0)
+        except (TypeError, ValueError):
+            target = 0.0
+        ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
+        with lock:
+            for result in qwen_clone.generate(
+                text=text,
+                ref_audio=str(ref),
+                ref_text=REF_TEXT,
+                lang_code="japanese" if lang == "j" else "english",
+                split_pattern="",
+                stream=True,
+                streaming_interval=STREAM_INTERVAL_S,
+            ):
+                yield np.asarray(result.audio, dtype=np.float32).reshape(-1), "qwen"
+        return
+    gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
+    first = True
+    for segment in segments:
+        text = str(segment.get("text") or "").strip()[:LIMIT]
+        if not text:
+            continue
+        if not first:
+            yield gap, "kokoro"
+        first = False
+        yield synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))), "kokoro"
+
+
+def pcm16(samples: np.ndarray) -> bytes:
+    return (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
 def synth_segments(
     segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None = None
 ) -> tuple[np.ndarray, str]:
     """Render a reply. Returns audio and the engine used.
 
-    With a voice design, the whole reply is cloned from that character's
-    reference in one pass. Otherwise each mood run renders on its own
-    (Kokoro varies pace per run) and the runs are joined.
+    With a voice design and Qwen loaded, the text is cloned from that
+    character's reference in one pass. Otherwise Kokoro renders each mood run
+    at its own pace and the runs are joined.
     """
-    if engine == "qwen" and qwen is not None and qwen_clone is not None and design:
+    if engine == "qwen" and qwen_clone is not None and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
             raise RuntimeError("Nothing to say")
@@ -273,22 +329,18 @@ def synth_segments(
             target = 0.0
         ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
         return synth_clone(text, ref, lang), "qwen"
-    use_qwen = engine == "qwen" and qwen is not None
+    # Kokoro: each mood run at its own pace, joined with a short pause.
     gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
     parts: list[np.ndarray] = []
     for segment in segments:
         text = str(segment.get("text") or "").strip()[:LIMIT]
         if not text:
             continue
-        instruct = str(segment.get("instruct") or "").strip()
-        if use_qwen and instruct:
-            parts.append(synth_qwen(text, instruct, lang))
-        else:
-            parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))))
+        parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))))
         parts.append(gap)
     if not parts:
         raise RuntimeError("Nothing to say")
-    return np.concatenate(parts[:-1]), ("qwen" if use_qwen else "kokoro")
+    return np.concatenate(parts[:-1]), "kokoro"
 
 
 def wav_bytes(samples: np.ndarray) -> bytes:
@@ -304,6 +356,41 @@ def wav_bytes(samples: np.ndarray) -> bytes:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def _stream(self, segments, engine, voice, lang, speed, design) -> None:
+        """Raw 16-bit mono PCM, sent in HTTP chunks as the model produces it."""
+        pieces = stream_audio(segments, engine, voice, lang, speed, design)
+        try:
+            first, used = next(pieces)
+        except StopIteration:
+            self._json(500, {"error": "No audio"})
+            return
+        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            self._json(500, {"error": str(exc)})
+            return
+        self.send_response(200)
+        self.send_header("content-type", "audio/pcm")
+        self.send_header("x-sample-rate", str(SAMPLE_RATE))
+        self.send_header("x-speech-engine", used)
+        self.send_header("transfer-encoding", "chunked")
+        self.send_header("cache-control", "no-store")
+        self.end_headers()
+
+        def write(samples: np.ndarray) -> None:
+            data = pcm16(samples)
+            if data:
+                self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+
+        try:
+            write(first)
+            for samples, _ in pieces:
+                write(samples)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            # The hub stopped listening (owner interrupted); finish quietly.
+            pieces.close()
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"{self.address_string()} {fmt % args}", flush=True)
@@ -354,7 +441,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
-        if path not in ("/v1/audio/speech", "/speak"):
+        if path not in ("/v1/audio/speech", "/speak", "/v1/audio/stream"):
             self._json(404, {"error": "Not found"})
             return
         length = int(self.headers.get("content-length") or "0")
@@ -380,9 +467,13 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(segments, list) or not segments:
             segments = [{"text": text, "speed": speed}]
 
+        design = payload.get("design") if isinstance(payload.get("design"), dict) else None
+        if path == "/v1/audio/stream":
+            self._stream(segments, engine, voice, lang, speed, design)
+            return
+
         started = time.perf_counter()
         try:
-            design = payload.get("design") if isinstance(payload.get("design"), dict) else None
             audio, used = synth_segments(
                 segments, engine=engine, voice=voice, lang=lang, speed=speed, design=design
             )

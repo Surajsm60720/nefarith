@@ -95,9 +95,20 @@ describe("summon intro", () => {
       anthropic: scripted(replies, []),
       voice: {
         health: async () => ({ ok: true, detail: "test" }),
-        speak: async (text: string) => {
+        speakStream: async (
+          text: string,
+          _voiceId: string,
+          _lang: string,
+          _speed: number,
+          _segments: unknown,
+          _design: unknown,
+          onStart: (start: { contentType: string; sampleRate: number | null }) => void,
+          onChunk: (chunk: Buffer) => void,
+        ) => {
           spoken.push(text);
-          return { audio: Buffer.from(text), contentType: "audio/wav", wallMs: 1, voiceId: "test", chars: text.length };
+          onStart({ contentType: "audio/pcm", sampleRate: 24000 });
+          onChunk(Buffer.from(text));
+          return { wallMs: 1, voiceId: "test", chars: text.length };
         },
       } as unknown as ReturnType<typeof createVoice>,
       speechCache: createSpeechCache(),

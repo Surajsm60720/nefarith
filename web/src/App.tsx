@@ -15,6 +15,7 @@ import type { StageStatus } from "./VrmStage.tsx";
 
 import { Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
+import { StreamPlayer } from "./streamPlayer.ts";
 
 type Role = "user" | "assistant";
 
@@ -128,6 +129,7 @@ export default function App() {
   /** Live clips play one reply after another; bumping the token cancels the queue. */
   const speechQueue = useRef<Promise<void>>(Promise.resolve());
   const speechToken = useRef(0);
+  const playerRef = useRef<StreamPlayer | null>(null);
   const sampleToken = useRef(0);
   const activeIdRef = useRef(activeId);
   const statusRef = useRef("");
@@ -613,6 +615,8 @@ export default function App() {
   /** Stop whatever is speaking and drop queued replies. */
   function stopAllSpeech() {
     speechToken.current += 1;
+    playerRef.current?.stop();
+    playerRef.current = null;
     setCaption("");
     setReplayingId(null);
     speechQueue.current = Promise.resolve();
@@ -627,33 +631,48 @@ export default function App() {
    */
   async function playLive(id: string, agentId: string | null, token: number): Promise<boolean> {
     const ctx = await unlockAudio();
-    const fetchClip = (index: number) => fetch(`/api/speech/${id}/${index}`, { cache: "no-store" });
-    let next = fetchClip(0);
-    let played = false;
-    for (let index = 0; ; index += 1) {
-      const res = await next;
-      if (token !== speechToken.current) return true;
-      if (res.status === 404) return played;
-      if (res.status === 204) break;
-      next = fetchClip(index + 1);
-      if (!res.ok) continue; // one clip failed; keep going
-      const emotion = res.headers.get("X-Nef-Emotion") || "default";
-      const clipText = res.headers.get("X-Nef-Clip-Text");
-      const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
-      if (token !== speechToken.current) return true;
-      if (!played) {
-        played = true;
-        setSpeaking(true);
-        if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
+    if (token !== speechToken.current) return true;
+    const player = new StreamPlayer(ctx);
+    playerRef.current = player;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let played = false; // audio was scheduled
+    let lit = false; // the speaker's token and state are showing
+    let mood = "default";
+    let frame = 0;
+    // Lip sync and mood from what is actually sounding, every frame.
+    const tick = () => {
+      if (token !== speechToken.current) return;
+      if (player.sounding) {
+        showPresence({ state: "speaking", emotion: mood, line: "Speaking…", amp: reduced ? 0 : player.level() });
       }
-      if (clipText) {
-        try {
-          setCaption(decodeURIComponent(clipText));
-        } catch {
-          setCaption("");
-        }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    try {
+      for (let index = 0; ; index += 1) {
+        const outcome = await player.playClip(`/api/speech/${id}/${index}`, (at, meta) => {
+          // Switch the dialogue line and mood exactly when this clip starts sounding.
+          const wait = Math.max(0, (at - ctx.currentTime) * 1000);
+          window.setTimeout(() => {
+            if (token !== speechToken.current) return;
+            mood = meta.emotion;
+            setCaption(meta.text);
+            if (!lit) {
+              lit = true;
+              setSpeaking(true);
+              if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
+            }
+          }, wait);
+          played = true;
+        });
+        if (token !== speechToken.current || outcome === "stopped") return true;
+        if (outcome === "missing") return played;
+        if (outcome === "end") break;
+        // "failed": skip that clip and keep going.
       }
-      await playBuffer(ctx, buffer, [{ emotion }], { holdAfter: true });
+      await player.finished();
+    } finally {
+      cancelAnimationFrame(frame);
     }
     if (token === speechToken.current && played) {
       setCaption("");

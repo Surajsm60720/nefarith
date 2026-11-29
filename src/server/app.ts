@@ -29,7 +29,7 @@ import { designFor, segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { syncNotes } from "./notes.ts";
 import { addressedAgents } from "./address.ts";
-import { createLiveSpeech } from "./live-speech.ts";
+import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import {
   FRIENDSHIP_DAILY_CAP,
   friendshipLevel,
@@ -40,7 +40,7 @@ import {
 } from "./turn-context.ts";
 import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
-import { getSpeechError } from "./voice.ts";
+import { getSpeechError, type StreamStart } from "./voice.ts";
 import type { createAnthropic } from "./anthropic.ts";
 import type { createVoice } from "./voice.ts";
 import {
@@ -159,6 +159,17 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}`,
       speak: (input: string) =>
         voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent)),
+      stream: (input: string, onStart: (start: StreamStart) => void, onChunk: (chunk: Buffer) => void) =>
+        voice.speakStream(
+          input,
+          profile.voiceId,
+          profile.voiceLang,
+          profile.speed,
+          segments,
+          designFor(agent),
+          onStart,
+          onChunk,
+        ),
     };
   }
 
@@ -409,13 +420,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       const live = speakLive
         ? liveSpeech.start(
             speechId,
-            (text, emotion) => {
+            (text, emotion, onStart, onChunk) => {
               const job = speechJob(
                 { id: speechId, content: text, sentences: JSON.stringify([{ text, emotion }]) },
                 speaker,
                 voiceLocale,
               );
-              return job.speak(text);
+              return job.stream(text, onStart, onChunk);
             },
             (clip) =>
               logUsage({
@@ -424,13 +435,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
                 message_id: null,
                 agent_id: speaker.id,
                 provider: cfg.speech,
-                model: clip.voiceId,
-                latency_ms: clip.wallMs,
+                model: clip.result?.voiceId ?? null,
+                latency_ms: clip.result?.wallMs ?? null,
                 ttft_ms: null,
                 input_tokens: null,
                 output_tokens: null,
-                chars: clip.chars,
-                detail: `live clip voice=${clip.voiceId} ${clip.emotion}`,
+                chars: clip.text.length,
+                detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${clip.emotion}`,
                 meta: JSON.stringify({ speechId, live: true }),
               }),
           )
@@ -726,7 +737,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
   });
 
-  /** One live clip of a reply; 204 once the reply has no more. Waits for clips still rendering. */
+  /**
+   * One live clip of a reply, streamed as it renders: raw 16-bit PCM
+   * (audio/pcm, rate in x-nef-sample-rate) or a whole file for cloud voices.
+   * 204 once the reply has no more clips.
+   */
   app.get("/api/speech/:id/:index", async (request, reply) => {
     const { id, index } = request.params as { id: string; index: string };
     const n = Number(index);
@@ -734,16 +749,29 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const clip = await liveSpeech.get(id, n);
     if (clip === undefined) return reply.code(404).send({ error: "No live speech for this reply" });
     if (clip === null) return reply.code(204).send();
-    if ("failed" in clip) return reply.code(502).header("x-nef-clip-failed", "1").send({ error: clip.error });
-    return reply
-      .header("content-type", clip.contentType)
-      .header("cache-control", "no-store")
-      .header("x-nef-emotion", clip.emotion)
+    await clipReady(clip);
+    if (!clip.format) {
+      return reply.code(502).header("x-nef-clip-failed", "1").send({ error: clip.error ?? "Voice failed" });
+    }
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": clip.format.contentType,
+      "cache-control": "no-store",
+      "x-nef-sample-rate": String(clip.format.sampleRate ?? ""),
+      "x-nef-emotion": clip.emotion,
       // Shown as the dialogue line while this clip plays; encoded for Japanese.
-      .header("x-nef-clip-text", encodeURIComponent(clip.text))
-      .header("x-nef-speech-ms", String(clip.wallMs))
-      .header("x-nef-voice-id", clip.voiceId)
-      .send(clip.audio);
+      "x-nef-clip-text": encodeURIComponent(clip.text),
+    });
+    try {
+      for await (const chunk of followClip(clip)) {
+        if (reply.raw.destroyed) break;
+        reply.raw.write(chunk);
+      }
+    } catch {
+      // The clip failed part-way; end what was sent.
+    } finally {
+      if (!reply.raw.writableEnded) reply.raw.end();
+    }
   });
 
   app.get("/api/memories", async () => ({ memories: db.memory.list() }));

@@ -123,12 +123,12 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 
 | Rule | Decision |
 | --- | --- |
-| Slot | Per-agent voice. Replies speak live while they stream (Voice on/off toggle); each sentence group renders in order and the page plays clip n while n+1 renders. Play on any line replays it. |
+| Slot | Per-agent voice. Replies speak live while they stream (Voice on/off toggle). Sentences are grouped into clips (first ~40 chars, then ~160); each clip streams raw PCM from the speech server as Qwen renders it (`/v1/audio/stream`, ~0.4s pieces) through the hub (`/api/speech/:id/:n`) to a gapless Web Audio scheduler (`web/src/streamPlayer.ts`). Measured 29 Nov 2026: first voice 1.5-2s after send, zero silence over 152s of speech. Play replays the same clips. |
 | Locale | Thread `voice_locale` (`en` \| `jp`) plus the owner's own language: writing in Japanese gets a Japanese reply. A per-turn note next to the owner's message sets the language. The voice follows the reply text. |
 | Local TTS | Kokoro MLX server (`scripts/kokoro/`) — default for cast audition on this Mac. |
 | Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
 | Emotion | Sentence tags drive the face. Kokoro varies pace per mood. Qwen renders the whole reply in one locked voice (mood instructions changed the speaker mid-reply, so they are off). |
-| Voice identity | Each agent's description is designed once into `tmp/voices/<id>-<hash>.wav`, picked from six candidates by closest median pitch to `design.pitchHz` (never below 165 Hz), then every reply is cloned from it with Qwen3-TTS Base 0.6B. |
+| Voice identity | Each agent's description is designed once into `tmp/voices/<id>-<hash>.wav`, picked from six candidates by closest median pitch to `design.pitchHz` (never below 165 Hz), then every reply is cloned from it with Qwen3-TTS Base 0.6B 4-bit (25% faster than 8-bit, same voice match). VoiceDesign loads only to design a new reference, then is released, to keep memory low on the 24 GB Air. |
 | Qwen3-TTS | VoiceDesign 1.7B 6-bit via mlx-audio, measured 0.59 real-time factor on this Air. Descriptions and moods live in `agents.ts` (`design`). |
 
 Profiles live in `src/server/agents.ts`. Weights stay under `tmp/` (gitignored).
