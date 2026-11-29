@@ -3,7 +3,7 @@ import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
 import type { SpokenSentence } from "./sentences.ts";
-import { buildModelMessages } from "./turn.ts";
+import { buildModelMessages, type TurnSpeaker } from "./turn.ts";
 
 export type StreamHandlers = {
   onText: (delta: string) => void;
@@ -41,6 +41,7 @@ export function createAnthropic(cfg: Config) {
       system: string;
       history: Message[];
       longSession: boolean;
+      speaker?: TurnSpeaker;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -50,7 +51,7 @@ export function createAnthropic(cfg: Config) {
 
       const model = args.longSession ? cfg.modelDeep : cfg.modelFast;
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      const messages = buildModelMessages(args.history, new Date(), zone);
+      const messages = buildModelMessages(args.history, new Date(), zone, args.speaker);
 
       let raw = "";
       let ttftMs: number | null = null;

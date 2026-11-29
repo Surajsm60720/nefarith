@@ -34,8 +34,23 @@ describe("cast voices", () => {
   it("adds a Japanese reply hint when locale is jp", () => {
     const agents = loadAgents(loadConfig().root);
     const nef = agents.get("nef")!;
-    assert.equal(systemPromptFor(nef, "en"), nef.note);
-    assert.match(systemPromptFor(nef, "jp"), /日本語/);
+    assert.ok(systemPromptFor(nef, "en", agents).startsWith(nef.note.trim()));
+    assert.doesNotMatch(systemPromptFor(nef, "en", agents), /日本語/);
+    assert.match(systemPromptFor(nef, "jp", agents), /日本語/);
+  });
+
+  it("keeps protocol out of persona notes and lists the rest of the cast", () => {
+    const agents = loadAgents(loadConfig().root);
+    for (const agent of agents.values()) {
+      assert.doesNotMatch(agent.note, /summon|\[emotion:/);
+      const prompt = systemPromptFor(agent, "en", agents);
+      assert.doesNotMatch(prompt, new RegExp("- `" + agent.id + "` —"));
+      for (const other of agents.values()) {
+        if (other.id !== agent.id) assert.match(prompt, new RegExp("`" + other.id + "` —"));
+      }
+    }
+    assert.doesNotMatch(systemPromptFor(agents.get("nef")!, "en", agents), /hand_back/);
+    assert.match(systemPromptFor(agents.get("capella")!, "en", agents), /hand_back/);
   });
 });
 

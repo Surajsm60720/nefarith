@@ -25,7 +25,7 @@ describe("day slot", () => {
     assert.equal(afternoon.slot, "afternoon");
     assert.equal(evening.slot, "evening");
     assert.equal(night.slot, "night");
-    assert.match(morning.modelNote, /Do not mention this clock/);
+    assert.match(morning.modelNote, /^Local time Thursday 10:00 am \(morning\)/);
     assert.notEqual(morning.line, morning.modelNote);
   });
 });
@@ -44,8 +44,24 @@ describe("buildModelMessages", () => {
     );
     assert.equal(history[2]?.content, "Now.");
     assert.equal(built[0]?.content, "Earlier.");
-    assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] Local morning/);
+    assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] Local time .*\(morning\)/);
     assert.equal(built[1]?.content, "Noted.");
+  });
+
+  it("tags replies from other companions with their name", () => {
+    const built = buildModelMessages(
+      [
+        { role: "user", content: "Hi." },
+        { role: "assistant", content: "Capella, yours.", agent_id: "nef" },
+        { role: "assistant", content: "Fine.", agent_id: "capella" },
+        { role: "user", content: "Go." },
+      ],
+      new Date("2026-01-15T04:30:00.000Z"),
+      "Asia/Kolkata",
+      { id: "capella", names: { nef: "Nef", capella: "Ellie" } },
+    );
+    assert.equal(built[1]?.content, "[Nef] Capella, yours.");
+    assert.equal(built[2]?.content, "Fine.");
   });
 
   it("does not invent a clock note when the turn has no user message", () => {

@@ -9,32 +9,38 @@ export type PresenceCue = {
   modelNote: string;
 };
 
-const CUES: Record<DaySlot, Omit<PresenceCue, "slot">> = {
+const CUES: Record<DaySlot, { emotion: Emotion; line: string; mood: string }> = {
   morning: {
     emotion: "quiet",
     line: "Morning. I'll keep this short.",
-    modelNote:
-      "Local morning on this Mac. Keep the reply short unless the owner asks for depth. Do not mention this clock.",
+    mood: "",
   },
   afternoon: {
     emotion: "default",
     line: "Afternoon. I'm here.",
-    modelNote:
-      "Local afternoon on this Mac. Answer plainly. Do not mention this clock.",
+    mood: "",
   },
   evening: {
     emotion: "quiet",
     line: "Evening. I'll keep it light.",
-    modelNote:
-      "Local evening on this Mac. Keep it light unless the owner asks for depth. Do not mention this clock.",
+    mood: "",
   },
   night: {
     emotion: "quiet",
     line: "Night. I'll stay quiet unless you ask.",
-    modelNote:
-      "Local night on this Mac. Stay quiet unless the owner asks for more. Do not mention this clock.",
+    mood: "It's late; the owner may be tired.",
   },
 };
+
+function localTime(now: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    weekday: "long",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(now);
+}
 
 export function hourInTimeZone(now: Date, timeZone: string): number {
   const hour = new Intl.DateTimeFormat("en-US", {
@@ -58,7 +64,13 @@ export function daySlot(hour: number): DaySlot {
 
 export function presenceFor(now: Date, timeZone: string): PresenceCue {
   const slot = daySlot(hourInTimeZone(now, timeZone));
-  return { slot, ...CUES[slot] };
+  const cue = CUES[slot];
+  return {
+    slot,
+    emotion: cue.emotion,
+    line: cue.line,
+    modelNote: `Local time ${localTime(now, timeZone)} (${slot}).${cue.mood ? ` ${cue.mood}` : ""} Bring the time up only if it matters to what the owner said.`,
+  };
 }
 
 export function withClockNote<T extends { role: "user" | "assistant"; content: string }>(

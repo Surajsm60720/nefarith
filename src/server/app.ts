@@ -426,9 +426,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         shortName: agent.shortName,
       });
       await anthropic.streamReply({
-        system: systemPromptFor(agent, voiceLocale),
+        system: systemPromptFor(agent, voiceLocale, agents),
         history,
         longSession: useDeep,
+        speaker: {
+          id: agent.id,
+          names: Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName])),
+        },
         handlers: {
           onText: (delta) => {
             assembled += delta;

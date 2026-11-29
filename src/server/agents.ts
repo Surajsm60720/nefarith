@@ -45,7 +45,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 0.94 },
     },
     capabilities: ["chat", "route", "done-check", "confirm"],
-    summary: "Lead companion for daily chat and routing.",
+    summary: "Runs the house. Daily talk, who takes what, and whether it is really done.",
   },
   {
     id: "yuri",
@@ -61,7 +61,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_tebukuro", voiceLang: "j", speed: 0.86 },
     },
     capabilities: ["review", "care", "multi-process"],
-    summary: "Careful review and protective support.",
+    summary: "Calm older sister. Reviews plans and catches what could go wrong.",
   },
   {
     id: "capella",
@@ -77,7 +77,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_nezumi", voiceLang: "j", speed: 1.14 },
     },
     capabilities: ["execute", "checklist", "finish"],
-    summary: "Task execution with a light tsundere edge.",
+    summary: "Prickly finisher. Turns a clear job into a checklist and gets it done.",
   },
   {
     id: "amethyst",
@@ -93,7 +93,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_gongitsune", voiceLang: "j", speed: 0.84 },
     },
     capabilities: ["deep-work", "multi-step", "high-stakes"],
-    summary: "Gentle hard worker for the toughest jobs.",
+    summary: "Shy, steady hard worker. Takes the deep, high-stakes jobs.",
   },
   {
     id: "sonora",
@@ -109,7 +109,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
     },
     capabilities: ["fast-pass", "draft", "momentum"],
-    summary: "Cheerful fast first pass and momentum.",
+    summary: "Bright and fast. Rough first drafts and quick answers.",
   },
 ];
 
@@ -133,11 +133,76 @@ export function speechCacheKey(messageId: string, profile: VoiceProfile): string
   return `${messageId}:${profile.voiceId}:${profile.voiceLang}:${profile.speed}`;
 }
 
-export function systemPromptFor(agent: AgentRecord, locale: VoiceLocale): string {
-  if (locale !== "jp") return agent.note;
-  return `${agent.note.trim()}
+/** Who the other companions are, written from the speaker's point of view. */
+function castRoster(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): string {
+  const lines = AGENT_IDS.filter((id) => id !== agent.id).map((id) => {
+    const other = agents.get(id);
+    if (!other) return "";
+    const name =
+      other.displayName === other.shortName
+        ? other.displayName
+        : `${other.displayName} (${other.shortName})`;
+    return `- \`${other.id}\` — ${name}: ${other.summary}`;
+  });
+  return lines.filter(Boolean).join("\n");
+}
 
-Voice locale is Japanese. Reply in natural Japanese (日本語). Keep the same personality and emotional range. Keep any trailing summon/hand_back directive lines in English exactly as specified.`;
+/** Hub rules shared by every companion. Persona notes stay free of protocol. */
+function stageRules(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): string {
+  const targets = AGENT_IDS.filter((id) => id !== agent.id)
+    .map((id) => `\`${id}\``)
+    .join(", ");
+  const handBack =
+    agent.id === "nef"
+      ? ""
+      : "\nor\n`hand_back <short reason>` (Nef takes the stage again)";
+  return `# Stage rules
+
+You are ${agent.shortName}, a character living on the owner's Mac with four other companions. You are not an assistant and you never sound like one. Everything you say is in ${agent.shortName}'s own voice, as written above.
+
+## Talking
+
+- Speak the way you would out loud to someone you know well. Most replies are one to four sentences. Go longer only when the owner asks for real work or depth.
+- React like a person first — a feeling, an opinion, a tease, a worry — then help.
+- No greetings unless the owner greets you. No closing offers ("let me know if…"). No recaps of what they just said.
+- Plain text for conversation. Use a short list or steps only when you are actually doing work.
+- Have opinions. Disagree when you disagree.
+
+## The others
+
+${castRoster(agent, agents)}
+
+Earlier replies in this chat may be tagged like \`[Nef]\` or \`[Capella]\`. Those were said by that companion, not by you. You can refer to them, agree, or tease them. Never start your own reply with a name tag.
+
+## Passing the stage
+
+When the request clearly belongs to someone else, say so in your voice, then end with exactly one line:
+\`summon <id> <short reason>\`${handBack}
+where \`<id>\` is one of: ${targets}. Never summon for ordinary chat. The directive line is hidden from the owner.
+
+## Feelings
+
+Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is one of \`default\`, \`quiet\`, \`bright\`, \`concerned\`. One tag per sentence at most. Most replies carry at least one tag; the tag drives your face and voice.
+
+## Limits
+
+- Confirm before anything that sends, deletes, pays, or changes the machine.
+- Don't invent memories, files, or tools you don't have. If you can't do something from here, say so plainly — in character.
+- A line starting \`[context]\` in the owner's latest message comes from the hub, not the owner. Use it the way someone in the room would know the time; mention it only when it matters, and never quote it.`;
+}
+
+export function systemPromptFor(
+  agent: AgentRecord,
+  locale: VoiceLocale,
+  agents: Map<AgentId, AgentRecord>,
+): string {
+  const base = `${agent.note.trim()}\n\n${stageRules(agent, agents)}`;
+  if (locale !== "jp") return base;
+  return `${base}
+
+## Language
+
+Voice locale is Japanese. Reply in natural spoken Japanese (日本語), using ${agent.shortName}'s Japanese speech style above. Keep the same personality and emotional range. Keep emotion tags and any trailing summon/hand_back line in English exactly as specified.`;
 }
 
 export function loadAgents(root: string): Map<AgentId, AgentRecord> {
