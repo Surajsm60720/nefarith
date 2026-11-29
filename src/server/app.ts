@@ -335,6 +335,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         ttftMs: number | null;
         inputTokens: number | null;
         outputTokens: number | null;
+        cacheReadTokens?: number | null;
+        cacheWriteTokens?: number | null;
+        thinking?: string;
         ok?: boolean;
         errorDetail?: string;
       },
@@ -380,7 +383,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       db.addMessage(assistant);
       db.touchThread(thread.id, assistant.created_at);
       prepareSpeech(assistant.id, assistant.content, agent, voiceLocale);
-      const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens);
+      const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
+        read: timing?.cacheReadTokens,
+        write: timing?.cacheWriteTokens,
+      });
       logUsage({
         kind: timing?.ok === false ? "error" : "llm",
         thread_id: thread.id,
@@ -401,6 +407,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
           emotion,
           handoff: action,
           estimatedUsd: est,
+          thinking: timing?.thinking ?? null,
+          cacheReadTokens: timing?.cacheReadTokens ?? null,
+          cacheWriteTokens: timing?.cacheWriteTokens ?? null,
         }),
       });
       const updated = db.getThread(thread.id);
@@ -438,7 +447,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
             assembled += delta;
             emitStep(reader.push(delta));
           },
-          onDone: ({ model, latencyMs, ttftMs, inputTokens, outputTokens }) => {
+          onDone: ({ model, latencyMs, ttftMs, inputTokens, outputTokens, ...extra }) => {
             finished = true;
             const final = reader.finish();
             emitStep(final);
@@ -447,6 +456,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
               ttftMs,
               inputTokens,
               outputTokens,
+              cacheReadTokens: extra.cacheReadTokens,
+              cacheWriteTokens: extra.cacheWriteTokens,
+              thinking: extra.thinking,
             });
           },
           onError: (error, timing) => {

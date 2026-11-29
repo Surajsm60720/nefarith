@@ -37,13 +37,16 @@ export function estimateLlmUsd(
   model: string | null | undefined,
   inputTokens: number | null | undefined,
   outputTokens: number | null | undefined,
+  cache?: { read?: number | null; write?: number | null },
 ): number | null {
   if (!model) return null;
   const rates = MODEL_RATES[model] ?? null;
   if (!rates) return null;
   const input = inputTokens ?? 0;
   const output = outputTokens ?? 0;
-  return (input * rates.input + output * rates.output) / 1_000_000;
+  // Published multipliers: cache writes 1.25x input, cache reads 0.1x input.
+  const cached = (cache?.write ?? 0) * 1.25 + (cache?.read ?? 0) * 0.1;
+  return ((input + cached) * rates.input + output * rates.output) / 1_000_000;
 }
 
 export function formatUsageLine(event: UsageEventInput): string {

@@ -31,7 +31,7 @@ describe("day slot", () => {
 });
 
 describe("buildModelMessages", () => {
-  it("adds the clock only to the latest user message", () => {
+  it("notes each user message with its own send time and leaves replies alone", () => {
     const history = [
       { role: "user" as const, content: "Earlier." },
       { role: "assistant" as const, content: "Noted." },
@@ -43,7 +43,7 @@ describe("buildModelMessages", () => {
       "Asia/Kolkata",
     );
     assert.equal(history[2]?.content, "Now.");
-    assert.equal(built[0]?.content, "Earlier.");
+    assert.match(built[0]?.content ?? "", /^Earlier\.\n\n\[context\] Local time /);
     assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] Local time .*\(morning\)/);
     assert.equal(built[1]?.content, "Noted.");
   });
@@ -70,5 +70,19 @@ describe("buildModelMessages", () => {
       "Local morning.",
     );
     assert.equal(built[0]?.content, "Hello.");
+  });
+});
+
+describe("time notes", () => {
+  it("keeps an older message's note identical across turns", () => {
+    const first = { role: "user" as const, content: "Hi.", created_at: "2026-01-15T16:30:00.000Z" };
+    const a = buildModelMessages([first], new Date("2026-01-15T16:31:00.000Z"), "Asia/Kolkata");
+    const b = buildModelMessages(
+      [first, { role: "assistant", content: "Late one." }, { role: "user", content: "Yeah." }],
+      new Date("2026-01-15T18:00:00.000Z"),
+      "Asia/Kolkata",
+    );
+    assert.equal(a[0]?.content, b[0]?.content);
+    assert.match(a[0]?.content ?? "", /\(night\)\. It's late/);
   });
 });

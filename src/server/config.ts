@@ -10,6 +10,7 @@ export type Config = {
   root: string;
   port: number;
   anthropicApiKey: string;
+  anthropicBaseUrl: string;
   modelFast: string;
   modelDeep: string;
   elevenLabsApiKey: string;
@@ -32,6 +33,10 @@ export function loadConfig(): Config {
     root,
     port: Number(process.env.NEF_PORT || 8787),
     anthropicApiKey: process.env.ANTHROPIC_API_KEY?.trim() ?? "",
+    anthropicBaseUrl:
+      process.env.NEF_ANTHROPIC_BASE_URL?.trim() ||
+      process.env.ANTHROPIC_BASE_URL?.trim() ||
+      "https://api.anthropic.com",
     modelFast: process.env.NEF_MODEL_FAST?.trim() || "claude-haiku-5-5",
     modelDeep: process.env.NEF_MODEL_DEEP?.trim() || "claude-sonnet-5-5",
     elevenLabsApiKey: process.env.ELEVENLABS_API_KEY?.trim() ?? "",

@@ -73,6 +73,25 @@ export function presenceFor(now: Date, timeZone: string): PresenceCue {
   };
 }
 
+/**
+ * Tag every user message with the local time it was sent. Older messages keep
+ * the same note on every turn, so the prompt prefix stays stable for caching,
+ * and the speaker can tell when the owner has been away.
+ */
+export function withTimeNotes<
+  T extends { role: "user" | "assistant"; content: string; created_at?: string | null },
+>(messages: T[], now: Date, timeZone: string): T[] {
+  return messages.map((message) => {
+    if (message.role !== "user") return { ...message };
+    const sent = message.created_at ? new Date(message.created_at) : now;
+    const when = Number.isNaN(sent.getTime()) ? now : sent;
+    return {
+      ...message,
+      content: `${message.content}\n\n[context] ${presenceFor(when, timeZone).modelNote}`,
+    };
+  });
+}
+
 export function withClockNote<T extends { role: "user" | "assistant"; content: string }>(
   messages: T[],
   note: string,

@@ -5,6 +5,31 @@ import { parseReply } from "./emotion.ts";
 import type { SpokenSentence } from "./sentences.ts";
 import { buildModelMessages, type TurnSpeaker } from "./turn.ts";
 
+export type ThinkingPlan =
+  | { mode: "off" }
+  | { mode: "light" }
+  | { mode: "full" };
+
+/**
+ * Casual chat skips thinking: measured on Haiku 5.5 it cut time to first words
+ * from 2.7s to 0.9s with no loss of character. Fast agents think a little when
+ * the owner sends real work; deep agents and long sessions think fully.
+ */
+export function planThinking(args: { deep: boolean; latestUserText: string }): ThinkingPlan {
+  if (args.deep) return { mode: "full" };
+  const text = args.latestUserText;
+  const looksLikeWork =
+    text.length > 400 || text.includes("```") || text.split("\n").length > 6;
+  return looksLikeWork ? { mode: "light" } : { mode: "off" };
+}
+
+/** Request fields for a plan. Passed through because SDK 0.71 predates them. */
+function thinkingFields(plan: ThinkingPlan): Record<string, unknown> {
+  if (plan.mode === "off") return { thinking: { type: "disabled" } };
+  if (plan.mode === "light") return { output_config: { effort: "low" } };
+  return {};
+}
+
 export type StreamHandlers = {
   onText: (delta: string) => void;
   onDone: (result: {
@@ -16,12 +41,28 @@ export type StreamHandlers = {
     ttftMs: number | null;
     inputTokens: number | null;
     outputTokens: number | null;
+    cacheReadTokens: number | null;
+    cacheWriteTokens: number | null;
+    thinking: ThinkingPlan["mode"];
   }) => void;
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
 };
 
+/** Gateways in front of the API may add their own cache markers; only mark direct calls. */
+export function marksOwnCache(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).host === "api.anthropic.com";
+  } catch {
+    return false;
+  }
+}
+
 export function createAnthropic(cfg: Config) {
-  const client = new Anthropic({ apiKey: cfg.anthropicApiKey || "missing-key" });
+  const ownCache = marksOwnCache(cfg.anthropicBaseUrl);
+  const client = new Anthropic({
+    apiKey: cfg.anthropicApiKey || "missing-key",
+    baseURL: cfg.anthropicBaseUrl,
+  });
 
   return {
     async health(): Promise<{ ok: boolean; detail: string }> {
@@ -50,6 +91,11 @@ export function createAnthropic(cfg: Config) {
       }
 
       const model = args.longSession ? cfg.modelDeep : cfg.modelFast;
+      const latestUser = [...args.history].reverse().find((m) => m.role === "user");
+      const plan = planThinking({
+        deep: args.longSession,
+        latestUserText: latestUser?.content ?? "",
+      });
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const messages = buildModelMessages(args.history, new Date(), zone, args.speaker);
 
@@ -57,12 +103,18 @@ export function createAnthropic(cfg: Config) {
       let ttftMs: number | null = null;
       const started = performance.now();
       try {
+        // Cache the per-agent system prompt and, via the top-level marker, the
+        // conversation so far. Both stay byte-stable between turns.
         const stream = client.messages.stream({
           model,
-          max_tokens: 2048,
-          system: args.system,
+          max_tokens: plan.mode === "full" ? 16000 : 4096,
+          system: ownCache
+            ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
+            : args.system,
           messages,
-        });
+          ...(ownCache ? { cache_control: { type: "ephemeral" } } : {}),
+          ...thinkingFields(plan),
+        } as Parameters<typeof client.messages.stream>[0]);
 
         stream.on("text", (delta) => {
           if (ttftMs == null) ttftMs = Math.round(performance.now() - started);
@@ -73,7 +125,14 @@ export function createAnthropic(cfg: Config) {
         const final = await stream.finalMessage();
         const latencyMs = Math.round(performance.now() - started);
         const parsed = parseReply(raw);
-        const usage = final.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+        const usage = final.usage as
+          | {
+              input_tokens?: number;
+              output_tokens?: number;
+              cache_read_input_tokens?: number | null;
+              cache_creation_input_tokens?: number | null;
+            }
+          | undefined;
         args.handlers.onDone({
           text: parsed.text,
           emotion: parsed.emotion,
@@ -83,6 +142,9 @@ export function createAnthropic(cfg: Config) {
           ttftMs,
           inputTokens: usage?.input_tokens ?? null,
           outputTokens: usage?.output_tokens ?? null,
+          cacheReadTokens: usage?.cache_read_input_tokens ?? null,
+          cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+          thinking: plan.mode,
         });
       } catch (error) {
         args.handlers.onError(

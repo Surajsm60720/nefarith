@@ -1,4 +1,4 @@
-import { presenceFor, withClockNote } from "./clock.ts";
+import { withTimeNotes } from "./clock.ts";
 import { toModelHistory } from "./sentences.ts";
 
 type TurnMessage = {
@@ -6,6 +6,7 @@ type TurnMessage = {
   content: string;
   sentences?: string | null;
   agent_id?: string | null;
+  created_at?: string | null;
 };
 
 export type TurnSpeaker = {
@@ -26,7 +27,6 @@ export function buildModelMessages(
   timeZone: string,
   speaker?: TurnSpeaker,
 ) {
-  const note = presenceFor(now, timeZone).modelNote;
   const converted = toModelHistory(history).map((message, index) => {
     const agentId = history[index]?.agent_id;
     if (!speaker || message.role !== "assistant" || !agentId || agentId === speaker.id) {
@@ -35,5 +35,10 @@ export function buildModelMessages(
     const name = speaker.names[agentId] ?? agentId;
     return { ...message, content: `[${name}] ${message.content}` };
   });
-  return withClockNote(converted, note);
+  const timed = withTimeNotes(
+    converted.map((message, index) => ({ ...message, created_at: history[index]?.created_at })),
+    now,
+    timeZone,
+  );
+  return timed.map(({ role, content }) => ({ role, content }));
 }
