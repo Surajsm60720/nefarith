@@ -429,7 +429,7 @@ DESIGNS = {
     "nef": {
         "palette": [("HairBack", "#17171B"), ("_Hair_", "#1B1B20"), ("EyeIris", "#3E8C8A"), ("FaceBrow", "#1A1A1E"), ("Shoes", "#18181A")],
         "paint": [("Tops", gilded)],
-        "extras": [nef_crown],
+        "extras": [],  # crown removed at the owner's request; nef_crown() kept for reuse
     },
     # Yuri: built in VRoid after a reference look (braids, ruffled blouse and corset, layered skirt,
     # garter thigh-highs), made hers: plum hair with a centre part, VRoid's plum-and-silver dress,
