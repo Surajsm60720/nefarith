@@ -48,3 +48,6 @@ assets/vrm/**
 !assets/vrm/.gitkeep
 !assets/vrm/README.md
 !assets/vrm/manifest.json
+
+# Python bytecode from the VRM scripts
+__pycache__/
