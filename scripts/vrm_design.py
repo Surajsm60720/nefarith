@@ -42,8 +42,8 @@ def save(image: Image.Image) -> bytes:
 
 def gold_ramp(lightness: np.ndarray) -> np.ndarray:
     """Map 0..1 lightness to a gold ramp: deep antique gold in shadow, pale gold in light."""
-    dark = np.array([0.42, 0.29, 0.07])
-    mid = np.array([0.80, 0.62, 0.22])
+    dark = np.array([0.36, 0.24, 0.05])
+    mid = np.array([0.76, 0.56, 0.17])
     light = np.array([0.99, 0.90, 0.58])
     t = np.clip(lightness, 0, 1)[..., None]
     low = dark + (mid - dark) * np.clip(t * 2, 0, 1)
@@ -59,50 +59,15 @@ def gilded_black(png: bytes) -> Image.Image:
     lightness = rgb.mean(-1)
     white = (lightness > 0.55) & (alpha[..., 0] > 0.05)
     # Whites land in the middle of the ramp: rich gold, with the brightest folds catching light.
-    gold = gold_ramp((lightness - 0.55) / 0.45 * 0.55 + 0.22)
-    fabric = rgb * np.array([1.02, 0.98, 0.92])  # a touch warmer than blue-black
+    gold = gold_ramp((lightness - 0.55) / 0.45 * 0.75 + 0.08)  # wider ramp: deep antique folds, bright edges
+    fabric = rgb * np.array([0.62, 0.6, 0.6])  # VRoid's "black" is mid-grey: take it down to near black
     out = np.where(white[..., None], gold, fabric)
     return Image.fromarray((np.concatenate([out, alpha], -1) * 255).round().astype(np.uint8), "RGBA")
 
 
-def gold_line(draw: ImageDraw.ImageDraw, x0: float, x1: float, y: float, width: float, size: int) -> None:
-    """A gold band with a bright centre line and dark edges, like a stitched trim."""
-    s = size
-    draw.rectangle([x0 * s, (y - width) * s, x1 * s, (y + width) * s], fill=(122, 88, 22, 255))
-    draw.rectangle([x0 * s, (y - width * 0.6) * s, x1 * s, (y + width * 0.6) * s], fill=(212, 170, 66, 255))
-    draw.rectangle([x0 * s, (y - width * 0.15) * s, x1 * s, (y + width * 0.15) * s], fill=(250, 226, 140, 255))
-
-
-def diamonds(draw: ImageDraw.ImageDraw, x0: float, x1: float, y: float, h: float, step: float, size: int) -> None:
-    """A row of small gold diamonds (a simple heraldic motif)."""
-    s = size
-    x = x0 + step / 2
-    while x < x1:
-        pts = [(x * s, (y - h) * s), ((x + h * 0.6) * s, y * s), (x * s, (y + h) * s), ((x - h * 0.6) * s, y * s)]
-        draw.polygon(pts, fill=(200, 158, 58, 255))
-        inner = [(x * s, (y - h * 0.45) * s), ((x + h * 0.27) * s, y * s), (x * s, (y + h * 0.45) * s), ((x - h * 0.27) * s, y * s)]
-        draw.polygon(inner, fill=(250, 224, 130, 255))
-        x += step
-
-
-def nef_gown(png: bytes) -> bytes:
-    """Black gown with gold collar, cuffs, buttons, lace; gold waist seam and a heraldic hem band.
-    Coordinates follow VRoid's long-coat/one-piece layout (fractions of the 2048 texture)."""
-    image = gilded_black(png)
-    size = image.size[0]
-    draw = ImageDraw.Draw(image)
-    skirt = (0.197, 0.803)  # skirt and bodice span across the texture
-    gold_line(draw, *skirt, 0.458, 0.0045, size)  # waist seam
-    gold_line(draw, *skirt, 0.935, 0.007, size)  # hem band above the lace
-    diamonds(draw, *skirt, 0.905, 0.012, 0.03, size)  # motif row above the band
-    gold_line(draw, *skirt, 0.882, 0.0025, size)  # fine line above the motif
-    # Gold piping either side of the buttons, from the collar to the waist.
-    for x in (0.472, 0.528):
-        draw.rectangle([(x - 0.0022) * size, 0.27 * size, (x + 0.0022) * size, 0.455 * size], fill=(212, 170, 66, 255))
-    # Gold bands where the sleeves meet the cuffs.
-    for x in (0.103, 0.897):
-        draw.rectangle([(x - 0.004) * size, 0.005 * size, (x + 0.004) * size, 0.2 * size], fill=(212, 170, 66, 255))
-    return save(image)
+def gilded(png: bytes) -> bytes:
+    """Black fabric with every white detail (frills, jabot, cuffs, hem lace) turned to gold."""
+    return save(gilded_black(png))
 
 
 def ramp(t: np.ndarray, dark, mid, light) -> np.ndarray:
@@ -207,8 +172,8 @@ def crown_geometry(radius: float = 0.052, band: float = 0.018, points: int = 8, 
         bead = 0.0055 if k % 2 == 0 else 0.004
         gold += octahedron(tip + np.array([0, bead * 0.8, 0]), bead)
     # Front gem: a faceted citrine set into the band's front, bulging outward.
-    front = np.array([0, band * 0.55, radius * 1.06])
-    gem += octahedron(front, 0.016, stretch=(0.8, 1.15, 0.55))
+    front = np.array([0, band * 0.85, radius * 1.08])  # high on the band, so it clears the hair
+    gem += octahedron(front, 0.019, stretch=(0.8, 1.15, 0.55))
     return gold, gem
 
 
@@ -260,8 +225,9 @@ def nef_crown(doc: dict, views: list[bytes]) -> None:
     top = hair_top(doc)
     # Sit on the crown of the head: a little below the hair's highest point, slightly back,
     # tipped back a few degrees the way a crown is worn.
-    target = np.array([head_pos[0], top - 0.04, head_pos[2] + 0.004])
-    gold, gem = crown_geometry(radius=0.062, band=0.024, peak=0.034)
+    # Her hime cut is tall at rest and settles under spring bones; sit the band ~5 cm below its rest top.
+    target = np.array([head_pos[0], top - 0.05, head_pos[2] + 0.004])
+    gold, gem = crown_geometry(radius=0.062, band=0.026, peak=0.044)
     add_rigid_mesh(doc, views, head, target - head_pos, rotation_x=-0.3,
                    parts=[("Crown_Gold", gold, GOLD), ("Crown_Citrine", gem, CITRINE)])
     print(f"  crown on head node {head}, {len(gold) + len(gem)} triangles, top of hair at {top:.3f} m")
@@ -462,7 +428,7 @@ def sonora_headphones(doc: dict, views: list[bytes]) -> None:
 DESIGNS = {
     "nef": {
         "palette": [("HairBack", "#17171B"), ("_Hair_", "#1B1B20"), ("EyeIris", "#3E8C8A"), ("FaceBrow", "#1A1A1E"), ("Shoes", "#18181A")],
-        "paint": [("Tops", nef_gown)],
+        "paint": [("Tops", gilded)],
         "extras": [nef_crown],
     },
     # Yuri: built in VRoid after a reference look (braids, ruffled blouse and corset, layered skirt,

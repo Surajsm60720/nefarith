@@ -7,7 +7,7 @@ Design recipes for VRoid Studio, written from each character note. They describe
 | | Height | Silhouette | Main colour (matches her stage light) |
 |---|---|---|---|
 | Yuri | 170 cm (tallest) | Centre-parted long hair with braids, fuller figure, bell sleeves | Plum |
-| Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
+| Nef | 165 cm | Black hime cut, crown, black-and-gold frilled dress | Black and gold, teal eyes |
 | Ellie | 158 cm | Long cherry hair, black hairband, ivory party dress | Wine red |
 | Amy | 155 cm | Long dark hair, heavy bangs, frilled blouse, full skirt | Amethyst |
 | Sunny | 152 cm (smallest) | Shoulder-length hair, headphones, cropped jacket | Amber |
@@ -20,14 +20,15 @@ Set height with **Body → Height** until the preview's ruler shows the number. 
 
 *The queen of the house. She orchestrates everyone else, and looks it.*
 
-Built and exported from VRoid, then finished by `npm run vrm:design -- nef` (`scripts/vrm_design.py`):
+Built in VRoid after a reference look (long straight hair with a blunt fringe, frilled jabot, puff sleeves, full skirt, boots), rebuilt from VRoid presets rather than copied, then finished by `npm run vrm:design -- nef`:
 
-- **Hair:** long, layered, side-swept bangs, true black `#16161A`.
-- **Face:** VRoid's half-lidded face set — composed, a little unimpressed. Irises teal `#3E8C8A`, her one colour accent.
-- **Gown:** VRoid's long black dress (one-piece on the long-coat base), Volume 25, Cuff Flare 60 (bell sleeves), Hem Flare 45 (A-line). The script turns every white detail (collar, cuffs, buttons, lace hem) to antique gold, adds gold piping either side of the buttons, a gold waist seam, and a heraldic hem: gold band, a row of gold diamonds, and a fine line above.
-- **Crown:** generated in code and attached to her head bone — a small gold band with eight alternating points and beads, tipped back slightly, with a faceted **citrine** at the front.
+- **Hair:** long and straight, blunt hime fringe with side locks. True black `#16161A` (script: `#17171B`/`#1B1B20`).
+- **Face:** composed (Eye Size Y −0.15, Outer Eye Slant +0.15). Irises teal `#3E8C8A`, her one colour accent.
+- **Dress:** VRoid's black frilled dress set (jabot, puff sleeves, cuffs, lace hem). The script takes the grey fabric to near black and turns every white detail gold. Black tights, boots recoloured black.
+- **Crown:** generated in code and attached to her head bone: a gold band with eight alternating points and beads, and a faceted **citrine** set high at the front. It sits ~5 cm below the hair's rest top, because the hair settles under spring bones.
+- **Body:** 164.5 cm (Fem Height −0.07).
 - **Stage light:** stays teal.
-- **Polygons:** ~43k (export reductions: hair smoothness 30, hair 40, body 50, outfit 40, face 0).
+- **Previous version:** the gown-and-crown queen is kept as `assets/vrm/source/nef.queen-v1.vrm`. That recipe was the `nef_gown` painter in git history (commit 2eed353).
 
 ## Yuri
 
