@@ -382,6 +382,39 @@ def sonora_jacket(png: bytes) -> bytes:
     return save(Image.fromarray((np.concatenate([out, alpha], -1) * 255).round().astype(np.uint8), "RGBA"))
 
 
+def dye(dark: str, mid: str, light: str, low: float = 0.08, high: float = 0.45):
+    """Painter that re-dyes a dark fabric onto a colour ramp, keeping its shading (lightness low..high → ramp)."""
+    def painter(png: bytes) -> bytes:
+        image = load(png)
+        data = np.asarray(image).astype(np.float32) / 255
+        rgb, alpha = data[..., :3], data[..., 3:]
+        t = (rgb.mean(-1) - low) / (high - low)
+        out = ramp(t, dark, mid, light)
+        return save(Image.fromarray((np.concatenate([out, alpha], -1) * 255).round().astype(np.uint8), "RGBA"))
+    return painter
+
+
+AMETHYST = {"pbrMetallicRoughness": {"baseColorFactor": [0.62, 0.45, 0.95, 1], "metallicFactor": 0.0, "roughnessFactor": 0.1},
+            "emissiveFactor": [0.22, 0.12, 0.4]}
+
+
+def amethyst_clip(doc: dict, views: list[bytes]) -> None:
+    """Her name on her hair: a faceted amethyst clip at her left temple, sitting on the hair surface."""
+    head = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["head"]["node"]
+    head_pos = node_world_positions(doc)[head]
+    top = hair_top(doc)
+    centre = np.array([head_pos[0], head_pos[1] + (top - head_pos[1]) * 0.45, head_pos[2] + 0.01])
+    direction = np.array([0.82, 0.32, 0.47])  # her left (+x), a little up and forward
+    direction /= np.linalg.norm(direction)
+    reach = furthest_hit(hair_triangles(doc, views), centre, direction)
+    spot = centre + direction * ((reach if reach == reach else 0.1) + 0.016)  # clear of hair that settles outward
+    gem = octahedron(spot, 0.014, stretch=(0.7, 1.3, 0.5))
+    gem += octahedron(spot + np.array([0.0, -0.026, 0.004]), 0.009, stretch=(0.7, 1.2, 0.5))
+    add_rigid_mesh(doc, views, head, np.zeros(3), rotation_x=0.0, name="HairClip",
+                   parts=[("HairClip_Amethyst", [tuple(p - head_pos for p in tri) for tri in gem], AMETHYST)])
+    print(f"  amethyst clip at {np.round(spot, 3)}")
+
+
 def cylinder_x(centre: np.ndarray, radius: float, x0: float, x1: float, segments: int = 24):
     """A closed cylinder along x from centre.x+x0 to centre.x+x1 (flat-shaded triangles)."""
     tris = []
@@ -437,6 +470,15 @@ DESIGNS = {
     # 170 cm with a fuller figure. Export with Default materials: atlasing shares the iris texture with the face.
     "yuri": {
         "palette": [("EyeIris", "#8A73B0"), ("FaceBrow", "#3E2A40")],
+    },
+    # Amy: built in VRoid after a reference look (long dark hair with heavy bangs, white frilled blouse,
+    # full ruffled skirt), made hers: indigo-black hair, amethyst skirt and bows, amethyst clip, 155 cm.
+    "amethyst": {
+        "palette": [("EyeIris", "#8B6FD1"), ("FaceBrow", "#2A2440")],
+        "paint": [("002_03_Tops_01_CLOTH_01", dye("#1E1640", "#4A3A8A", "#8A76C8")),
+                  ("002_03_Tops_01_CLOTH_03", dye("#2A1F55", "#6A55B0", "#A994E6")),
+                  ("Accessory_Tie", dye("#2A1F55", "#6A55B0", "#A994E6"))],
+        "extras": [amethyst_clip],
     },
     # Sunny: built in VRoid after a reference look (open cropped jacket, crop top, shorts, knee socks,
     # sneakers, headphones), made hers: honey-orange hair, amber-and-cream jacket, amber eyes, 152 cm.

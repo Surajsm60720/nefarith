@@ -9,7 +9,7 @@ Design recipes for VRoid Studio, written from each character note. They describe
 | Yuri | 170 cm (tallest) | Centre-parted long hair with braids, fuller figure, bell sleeves | Plum |
 | Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
 | Ellie | 158 cm | Long cherry hair, black hairband, ivory party dress | Wine red |
-| Amy | 155 cm | Heavy bangs, oversized sweater | Amethyst |
+| Amy | 155 cm | Long dark hair, heavy bangs, frilled blouse, full skirt | Amethyst |
 | Sunny | 152 cm (smallest) | Shoulder-length hair, headphones, cropped jacket | Amber |
 
 Set height with **Body → Height** until the preview's ruler shows the number. Keep head size at default for everyone so they stand together naturally.
@@ -60,13 +60,14 @@ Built in VRoid after a reference look (long hair, upright ahoge, hairband, party
 
 *Shy, kind, the hardest worker. Soft-spoken until the work takes over.*
 
-- **Face:** large, gentle, slightly drooping eyes; eyebrows soft and a little raised (worried). Small mouth.
-- **Eyes:** iris `#8B6FD1` (amethyst), large soft highlight.
-- **Hair:** long, with heavy straight bangs that reach the eyebrows (she half-hides behind them); a hime-style side lock on each side. Base `#2A2440` (indigo-black), highlight `#5C4C8E`.
-- **Body:** 155 cm, default build.
-- **Outfit:** oversized sweater `#4A3A8A` with sleeves covering half her hands, collared shirt underneath `#EEEAF6`, long skirt `#2F2A45`, simple flats.
-- **Accent:** one amethyst hair clip `#8B6FD1` holding back a strand on one side.
-- **Why:** heavy bangs and sleeves-over-hands are classic shy cues; the neat collar underneath says "careful, thorough". The clip is her name.
+Built in VRoid after a reference look (long dark hair, heavy bangs, white frilled blouse, full ruffled skirt), rebuilt from VRoid presets rather than copied, then finished by `npm run vrm:design -- amethyst`:
+
+- **Hair:** long and straight with a heavy fringe that reaches her eyes. She half-hides behind it, but her eyes still read on stage. Indigo-black `#2A2440`, highlight `#5C4C8E`.
+- **Face:** soft, gently drooping eyes (Eye Size Y 0.25, Outer Eye Slant −0.55, Inner −0.4). Irises amethyst `#8B6FD1` (script).
+- **Outfit:** VRoid's white frilled blouse and ruffled skirt set. The script dyes the skirt deep amethyst and the collar and skirt bows a lighter amethyst. White frilled socks, black shoes.
+- **Clip:** generated in code: a faceted amethyst clip at her left temple, lifted clear of the hair. Her name, worn on her hair.
+- **Body:** 155.4 cm (Fem Height −0.245).
+- **Export:** Materials **Default** (21, over the 16 guideline: atlasing would merge the iris into the face). File 13.2 MB.
 
 ## Sunny — Sonora
 
