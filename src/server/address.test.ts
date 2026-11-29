@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { addressedAgent } from "./address.ts";
+
+describe("addressedAgent", () => {
+  const cases: [string, string, string | null][] = [
+    // From the owner's real session
+    ["yo capella you are being summoned by your friend here lol", "sonora", "capella"],
+    ["hahaha classic ellie, but i am hurt by your words in the morning itself T_T, amy pleaes hear me out", "capella", "amethyst"],
+    ["i wanted to see the snappiness of the software and for that we need the usain bolt of the team so Sonora, you up??", "amethyst", "sonora"],
+    ["nothing much, can you summon yuri for me please", "nef", "yuri"],
+    ["what do you think, Yuri?", "nef", "yuri"],
+    ["Amy", "nef", "amethyst"],
+    ["hey sunny can you draft a tweet", "nef", "sonora"],
+    ["let me talk to nef", "capella", "nef"],
+    // Not addressed
+    ["thanks ellie, you were great today", "capella", null],
+    ["i think capella would be good for this", "nef", null],
+    ["Ellie's checklist was perfect", "nef", null],
+    ["damn thats so nice of you", "amethyst", null],
+    ["my friend amy is visiting", "nef", null],
+  ];
+  for (const [text, current, expected] of cases) {
+    it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
+      assert.equal(addressedAgent(text, current as never), expected);
+    });
+  }
+});

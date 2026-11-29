@@ -133,3 +133,11 @@ describe("glued sentences", () => {
     assert.equal(parseReply("Open file.TXT now.").sentences.length, 1);
   });
 });
+
+describe("stage directions", () => {
+  it("drops narrated actions but keeps bold", async () => {
+    const { parseReply } = await import("./sentences.ts");
+    assert.equal(parseReply("*Yuri turns, a little surprised.* Oh, you called me, love.").text, "Oh, you called me, love.");
+    assert.equal(parseReply("Step one is **back up first**. Then go.").text, "Step one is **back up first**. Then go.");
+  });
+});

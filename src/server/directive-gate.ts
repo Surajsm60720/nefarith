@@ -18,9 +18,14 @@ function mayBeDirective(line: string): boolean {
  * so the owner never sees or hears them. `finish` drops them if they really
  * were directives; `raw` keeps everything for parsing.
  */
+const CAST_NAMES = "nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny";
+const LEAD_TAG = new RegExp(`^\\s*\\[(?:${CAST_NAMES})(?: said)?\\]\\s*`, "i");
+const LEAD_TAG_PARTIAL = /^\s*\[[a-z ]{0,16}$/i;
+
 export function createDirectiveGate() {
   let raw = "";
   let forwarded = 0;
+  let leadChecked = false;
 
   /** Offset where the trailing directive block starts, or -1 if there is none. */
   function blockStart(): { offset: number; complete: boolean } | null {
@@ -35,6 +40,19 @@ export function createDirectiveGate() {
   }
 
   function release(final: boolean): string {
+    // A reply must never open with a cast name tag ("[Ellie] …"). Hold the
+    // opening bracket until we know, then skip the tag if it is one.
+    if (!leadChecked) {
+      const tag = LEAD_TAG.exec(raw);
+      if (tag) {
+        forwarded = tag[0].length;
+        leadChecked = true;
+      } else if (LEAD_TAG_PARTIAL.test(raw) && !final) {
+        return "";
+      } else if (raw.trim()) {
+        leadChecked = true;
+      }
+    }
     const block = blockStart();
     let upto = raw.length;
     // Hold the block and the newline before it while it could still be one.

@@ -28,7 +28,16 @@ import { parseReply } from "./emotion.ts";
 import { designFor, segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { syncNotes } from "./notes.ts";
-import { FRIENDSHIP_DAILY_CAP, friendshipLevel, localDay, turnContext } from "./turn-context.ts";
+import { addressedAgent } from "./address.ts";
+import { createLiveSpeech } from "./live-speech.ts";
+import {
+  FRIENDSHIP_DAILY_CAP,
+  friendshipLevel,
+  isMostlyJapanese,
+  localDay,
+  replyLanguage,
+  turnContext,
+} from "./turn-context.ts";
 import { createSpeechReader, type SpokenSentence } from "./sentences.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
@@ -55,7 +64,11 @@ const handoffBody = z.object({
   agentId: z.string().trim().min(1),
   reason: z.string().trim().max(200).optional(),
 });
-const messageBody = z.object({ content: z.string().trim().min(1).max(20_000) });
+const messageBody = z.object({
+  content: z.string().trim().min(1).max(20_000),
+  /** Speak the reply while it streams. */
+  speak: z.boolean().optional(),
+});
 const memoryBody = z.object({ content: z.string().trim().min(1).max(500) });
 
 const speakBody = z.object({
@@ -104,6 +117,7 @@ function writeSse(reply: FastifyReply, event: string, data: unknown) {
 
 export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const { cfg, db, anthropic, voice, speechCache, agents } = deps;
+  const liveSpeech = createLiveSpeech();
   const app = Fastify({ logger: false });
 
   function activeAgentFor(threadAgentId: string): AgentRecord {
@@ -125,12 +139,18 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return normalizeVoiceLocale(thread.voice_locale);
   }
 
-  /** Speech for one reply: the speaker's voice, with each sentence's mood. */
-  function speechJob(message: Pick<Message, "id" | "content" | "sentences">, agent: AgentRecord, locale: VoiceLocale) {
+  /**
+   * Speech for one reply: the speaker's voice, with each sentence's mood.
+   * The spoken language follows the reply text, not the toggle, so an English
+   * reply never goes to a Japanese voice.
+   */
+  function speechJob(message: Pick<Message, "id" | "content" | "sentences">, agent: AgentRecord, _locale: VoiceLocale) {
+    const locale: VoiceLocale = isMostlyJapanese(message.content) ? "jp" : "en";
     const profile = voiceFor(agent, locale);
     const segments = segmentsFor(agent, locale, profile, message.content, message.sentences);
     return {
       profile,
+      locale,
       // A changed voice description must not replay audio cached for the old one.
       key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}`,
       speak: (input: string) =>
@@ -302,7 +322,29 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const parsed = messageBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "content required" });
     const content = parsed.data.content;
-    const agent = activeAgentFor(thread.active_agent_id);
+    const speakLive = parsed.data.speak === true;
+    const previousAgent = activeAgentFor(thread.active_agent_id);
+    // Calling a companion by name brings her on stage before she answers.
+    const calledId = addressedAgent(content, previousAgent.id);
+    const agent = calledId ? requireAgent(agents, calledId) : previousAgent;
+    if (calledId) {
+      db.setActiveAgent(thread.id, calledId, new Date().toISOString());
+      logUsage({
+        kind: "handoff",
+        thread_id: thread.id,
+        message_id: null,
+        agent_id: calledId,
+        provider: "owner",
+        model: null,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: null,
+        detail: `${previousAgent.id} → ${calledId}: called by name`,
+        meta: JSON.stringify({ from: previousAgent.id, to: calledId, source: "owner-name" }),
+      });
+    }
 
     const now = new Date().toISOString();
     const userMessage: Message = {
@@ -339,7 +381,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     /** One model turn by `speaker`. Resolves to the handoff it asked for, if any. */
     const runTurn = async (
       speaker: AgentRecord,
-      arrival?: { from: AgentRecord; reason: string },
+      arrival?: { from: AgentRecord; reason: string; calledByOwner?: boolean },
     ): Promise<HandoffAction | null> => {
       const history = db.listMessages(thread.id);
       const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
@@ -348,10 +390,44 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       let turnAction: HandoffAction | null = null;
       const reader = createSpeechReader();
       const gate = createDirectiveGate();
+      const speechId = randomUUID();
+      // Each finished sentence goes to the voice while the rest is still streaming.
+      const live = speakLive
+        ? liveSpeech.start(
+            speechId,
+            (text, emotion) => {
+              const job = speechJob(
+                { id: speechId, content: text, sentences: JSON.stringify([{ text, emotion }]) },
+                speaker,
+                voiceLocale,
+              );
+              return job.speak(text);
+            },
+            (clip) =>
+              logUsage({
+                kind: "tts",
+                thread_id: thread.id,
+                message_id: null,
+                agent_id: speaker.id,
+                provider: cfg.speech,
+                model: clip.voiceId,
+                latency_ms: clip.wallMs,
+                ttft_ms: null,
+                input_tokens: null,
+                output_tokens: null,
+                chars: clip.chars,
+                detail: `live clip voice=${clip.voiceId} ${clip.emotion}`,
+                meta: JSON.stringify({ speechId, live: true }),
+              }),
+          )
+        : null;
 
       const emitStep = (step: ReturnType<typeof reader.push>) => {
         if (step.displayDelta) writeSse(reply, "delta", { text: step.displayDelta });
-        for (const sentence of step.sentences) writeSse(reply, "sentence", sentence);
+        for (const sentence of step.sentences) {
+          writeSse(reply, "sentence", sentence);
+          live?.push(sentence);
+        }
       };
 
       const persistAssistant = (
@@ -419,7 +495,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         };
         db.addMessage(assistant);
         db.touchThread(thread.id, assistant.created_at);
-        prepareSpeech(assistant, speaker, voiceLocale);
+        live?.finish();
+        if (live) liveSpeech.alias(assistant.id, speechId);
+        // Live clips already cover this reply; don't render it a second time.
+        else prepareSpeech(assistant, speaker, voiceLocale);
         const remembered = parsed.remember.map((fact) =>
           db.memory.add({
             content: fact,
@@ -496,6 +575,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         displayName: speaker.displayName,
         shortName: speaker.shortName,
         arriving: Boolean(arrival),
+        speechId: live ? speechId : null,
       });
       const recallText = content;
       try {
@@ -505,7 +585,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       }
       const trailing = turnContext({
         speakerId: speaker.id,
-        arrival: arrival ? arrivalNote(arrival.from, arrival.reason) : undefined,
+        language: replyLanguage(voiceLocale, content),
+        arrival: arrival ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner) : undefined,
         memories: db.memory.recall(recallText),
         notes: db.memory.notes.search(recallText),
         friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
@@ -557,6 +638,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
               meta: null,
             });
             writeSse(reply, "error", { error: error.message });
+            live?.finish();
           },
         },
       });
@@ -565,12 +647,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         const fallback = parseReply(parseHandoffDirective(assembled).cleanText);
         persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
       }
+      live?.finish();
       return turnAction;
     };
 
     try {
       writeSse(reply, "user", userMessage);
-      const action = await runTurn(agent);
+      const action = await runTurn(
+        agent,
+        calledId ? { from: previousAgent, reason: "called by name", calledByOwner: true } : undefined,
+      );
       // Capella warms up when the owner talks to her or hands her a job.
       if (agent.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) {
         const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -603,6 +689,24 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     } finally {
       if (!reply.raw.writableEnded) reply.raw.end();
     }
+  });
+
+  /** One live clip of a reply; 204 once the reply has no more. Waits for clips still rendering. */
+  app.get("/api/speech/:id/:index", async (request, reply) => {
+    const { id, index } = request.params as { id: string; index: string };
+    const n = Number(index);
+    if (!Number.isInteger(n) || n < 0) return reply.code(400).send({ error: "Bad clip index" });
+    const clip = await liveSpeech.get(id, n);
+    if (clip === undefined) return reply.code(404).send({ error: "No live speech for this reply" });
+    if (clip === null) return reply.code(204).send();
+    if ("failed" in clip) return reply.code(502).header("x-nef-clip-failed", "1").send({ error: clip.error });
+    return reply
+      .header("content-type", clip.contentType)
+      .header("cache-control", "no-store")
+      .header("x-nef-emotion", clip.emotion)
+      .header("x-nef-speech-ms", String(clip.wallMs))
+      .header("x-nef-voice-id", clip.voiceId)
+      .send(clip.audio);
   });
 
   app.get("/api/memories", async () => ({ memories: db.memory.list() }));
@@ -704,11 +808,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         input_tokens: null,
         output_tokens: null,
         chars: spoken.chars,
-        detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${locale} speed=${profile.speed}`,
+        detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${job.locale} speed=${profile.speed}`,
         meta: JSON.stringify({
           cache: spoken.cache,
           contentType: spoken.contentType,
-          locale,
+          locale: job.locale,
           speed: profile.speed,
         }),
       });
@@ -718,7 +822,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         .header("x-nef-message-id", message.id)
         .header("x-nef-voice-id", spoken.voiceId)
         .header("x-nef-agent-id", speaker.id)
-        .header("x-nef-voice-locale", locale)
+        .header("x-nef-voice-locale", job.locale)
         .header("x-nef-voice-speed", String(profile.speed))
         .header("x-nef-speech-cache", spoken.cache)
         .header("cache-control", "no-store")

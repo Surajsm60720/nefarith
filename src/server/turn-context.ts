@@ -44,8 +44,21 @@ export function localDay(now: Date, timeZone: string): string {
  * house remembers, matching note snippets, and Capella's friendship tone.
  * Sent last so the cached prefix before it stays stable.
  */
+/** True when text is mostly Japanese (kana/kanji outnumber Latin letters). */
+export function isMostlyJapanese(text: string): boolean {
+  const jp = (text.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu) ?? []).length;
+  const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+  return jp > 0 && jp >= latin / 3;
+}
+
+/** Reply language: the JP toggle, or the owner writing in Japanese. */
+export function replyLanguage(locale: "en" | "jp", ownerText: string): "en" | "jp" {
+  return locale === "jp" || isMostlyJapanese(ownerText) ? "jp" : "en";
+}
+
 export function turnContext(args: {
   speakerId: string;
+  language?: "en" | "jp";
   arrival?: string;
   memories: Memory[];
   notes: NoteChunk[];
@@ -58,6 +71,12 @@ export function turnContext(args: {
   if (args.speakerId === "capella" && args.friendshipPoints != null) {
     const level = friendshipLevel(args.friendshipPoints);
     lines.push(`[context] Your friendship with the owner: ${level.name}. ${level.line}`);
+  }
+  // Sits next to the owner's message so it outweighs a history in the other language.
+  if (args.language === "jp") {
+    lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep emotion tags and any summon/hand_back/remember lines in English.");
+  } else if (args.language === "en") {
+    lines.push("[context] Reply in English this turn.");
   }
   return lines.length ? lines.join("\n") : undefined;
 }

@@ -160,8 +160,11 @@ function withStarts(sentences: SpokenSentence[]): SpokenSentence[] {
   });
 }
 
+/** "*Yuri turns, smiling.*" — narrated actions get read aloud, so they are dropped. Bold (**x**) stays. */
+const STAGE_DIRECTION = /(?<![*\w])\*(?!\*)[^*\n]{2,240}?\*(?![*\w])\s*/g;
+
 export function parseSpeech(raw: string, final: boolean): ParsedReply {
-  const visible = holdPartialTag(raw, final);
+  const visible = holdPartialTag(raw, final).replace(STAGE_DIRECTION, "");
   const segments = segmentVisible(visible);
   const chars: WeightedChar[] = [];
   for (const segment of segments) {

@@ -143,10 +143,31 @@ describe("fastify routes", () => {
     assert.equal(res.headers["x-nef-agent-id"], "capella");
     assert.deepEqual(spoken.at(-1), { voiceId: "af_sky", lang: "a", speed: 1.14 });
 
-    const jp = await mockApp.inject({
+    // The JP toggle never sends English text to a Japanese voice.
+    const jpToggle = await mockApp.inject({
       method: "POST",
       url: `/api/threads/${threadId}/speak`,
       payload: { messageId, voiceLocale: "jp" },
+    });
+    assert.equal(jpToggle.statusCode, 200);
+    assert.equal(jpToggle.headers["x-nef-voice-id"], "af_sky");
+    assert.equal(jpToggle.headers["x-nef-voice-locale"], "en");
+
+    db.addMessage({
+      id: "msg-capella-jp",
+      thread_id: threadId,
+      role: "assistant",
+      content: "べ、別にあんたのためじゃないし。",
+      emotion: "default",
+      model: "test",
+      sentences: null,
+      agent_id: "capella",
+      created_at: new Date().toISOString(),
+    });
+    const jp = await mockApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/speak`,
+      payload: { messageId: "msg-capella-jp" },
     });
     assert.equal(jp.statusCode, 200);
     assert.equal(jp.headers["x-nef-voice-id"], "jf_nezumi");

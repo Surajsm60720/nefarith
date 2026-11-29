@@ -48,7 +48,7 @@ describe("buildModelMessages", () => {
     assert.equal(built[1]?.content, "Noted.");
   });
 
-  it("tags replies from other companions with their name", () => {
+  it("moves other companions' replies to the user side as quoted speech", () => {
     const built = buildModelMessages(
       [
         { role: "user", content: "Hi." },
@@ -60,8 +60,8 @@ describe("buildModelMessages", () => {
       "Asia/Kolkata",
       { id: "capella", names: { nef: "Nef", capella: "Ellie" } },
     );
-    assert.equal(built[1]?.content, "[Nef] Capella, yours.");
-    assert.equal(built[2]?.content, "Fine.");
+    assert.deepEqual(built[1], { role: "user", content: "[Nef said] Capella, yours." });
+    assert.deepEqual(built[2], { role: "assistant", content: "Fine." });
   });
 
   it("does not invent a clock note when the turn has no user message", () => {

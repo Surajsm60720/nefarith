@@ -84,6 +84,49 @@ describe("summon intro", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("speaks the reply and the intro as live clips, without the summon line", async () => {
+    const replies = ["That's a real job. Ellie, yours.\nsummon capella renaming files", "Hmph. Fine. Which folder?"];
+    const voiceDir = mkdtempSync(join(tmpdir(), "nef-live-"));
+    const liveDb = openDb({ ...cfg, dataDir: voiceDir, dbPath: join(voiceDir, "t.sqlite") });
+    const spoken: string[] = [];
+    const liveApp = await createApp({
+      cfg: { ...cfg, dataDir: voiceDir, notesDir: join(voiceDir, "notes") },
+      db: liveDb,
+      anthropic: scripted(replies, []),
+      voice: {
+        health: async () => ({ ok: true, detail: "test" }),
+        speak: async (text: string) => {
+          spoken.push(text);
+          return { audio: Buffer.from(text), contentType: "audio/wav", wallMs: 1, voiceId: "test", chars: text.length };
+        },
+      } as unknown as ReturnType<typeof createVoice>,
+      speechCache: createSpeechCache(),
+      agents,
+    });
+    const threadId = (await liveApp.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id;
+    const res = await liveApp.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/messages`,
+      payload: { content: "rename my screenshots", speak: true },
+    });
+    const ids = events(res.body).filter((e) => e.name === "agent").map((e) => e.data.speechId as string);
+    assert.equal(ids.length, 2);
+    const heard: string[] = [];
+    for (const id of ids) {
+      for (let i = 0; ; i += 1) {
+        const clip = await liveApp.inject({ method: "GET", url: `/api/speech/${id}/${i}` });
+        if (clip.statusCode === 204) break;
+        assert.equal(clip.statusCode, 200);
+        heard.push(clip.body);
+      }
+    }
+    assert.equal(heard.join(" "), "That's a real job. Ellie, yours. Hmph. Fine. Which folder?");
+    assert.ok(!spoken.some((text) => /summon/.test(text)));
+    await liveApp.close();
+    liveDb.close();
+    rmSync(voiceDir, { recursive: true, force: true });
+  });
+
   it("lets the summoned companion speak once, in the same stream", async () => {
     const created = await app.inject({ method: "POST", url: "/api/threads", payload: {} });
     const threadId = created.json().thread.id as string;

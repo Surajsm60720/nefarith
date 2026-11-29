@@ -48,3 +48,14 @@ describe("turn context", () => {
     assert.equal(friendshipLevel(60).next, null);
   });
 });
+
+describe("reply language", () => {
+  it("follows the toggle or the owner's Japanese", async () => {
+    const { replyLanguage, isMostlyJapanese } = await import("./turn-context.ts");
+    assert.equal(replyLanguage("jp", "how you doing"), "jp");
+    assert.equal(replyLanguage("en", "元気？"), "jp");
+    assert.equal(replyLanguage("en", "hello"), "en");
+    assert.equal(isMostlyJapanese("えっ、あの…ありがとうございます。"), true);
+    assert.equal(isMostlyJapanese("Okay, 了解 then"), false);
+  });
+});

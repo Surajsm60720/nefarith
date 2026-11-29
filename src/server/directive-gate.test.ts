@@ -47,3 +47,14 @@ describe("directive gate with several directives", () => {
     assert.equal(run(["Okay.\nremember this\nNo wait."]).shown, "Okay.\nremember this\nNo wait.");
   });
 });
+
+describe("lead name tags", () => {
+  it("drops a cast name tag at the start, even when split", () => {
+    assert.equal(run(["[El", "lie] Summoned, huh."]).shown, "Summoned, huh.");
+    assert.equal(run(["[Nef said] Mm."]).shown, "Mm.");
+  });
+  it("keeps emotion tags and other brackets", () => {
+    assert.equal(run(["[emotion:bright] Hi."]).shown, "[emotion:bright] Hi.");
+    assert.equal(run(["[1] first"]).shown, "[1] first");
+  });
+});

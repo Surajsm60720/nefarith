@@ -264,7 +264,7 @@ You are ${agent.shortName}, a character living on the owner's Mac with four othe
 
 ${castRoster(agent, agents)}
 
-Earlier replies in this chat may be tagged like \`[Nef]\` or \`[Capella]\`. Those were said by that companion, not by you. You can refer to them, agree, or tease them. Never start your own reply with a name tag.
+Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never write a name tag.
 
 ## Passing the stage
 
@@ -299,8 +299,11 @@ Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are
 - Lines starting \`[context]\` in owner messages come from the hub, not the owner: the local time each message was sent. Use them the way someone in the room would know the time — notice a late night or a long gap — but mention time only when it matters, and never quote the line.`;
 }
 
-/** Hub note for the arriving companion's first line after a summon. */
-export function arrivalNote(from: AgentRecord, reason: string): string {
+/** Hub note for the arriving companion's first line. */
+export function arrivalNote(from: AgentRecord, reason: string, calledByOwner = false): string {
+  if (calledByOwner) {
+    return `The owner just called you by name, so you're on stage now (${from.shortName} was before you). Answer the owner yourself, in your own voice — you are not ${from.shortName}.`;
+  }
   return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }
 

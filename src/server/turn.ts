@@ -12,14 +12,17 @@ type TurnMessage = {
 export type TurnSpeaker = {
   /** Agent answering this turn. */
   id: string;
-  /** Display tag for every agent id, e.g. { nef: "Nef" }. */
+  /** Display name for every agent id, e.g. { nef: "Nef" }. */
   names: Record<string, string>;
 };
 
 /**
  * Prompt messages for one turn. The stored history is not modified.
- * Replies from other companions are tagged with their name so the speaker
- * does not mistake them for its own words.
+ *
+ * Only the speaker's own replies are sent as assistant turns. Other
+ * companions' replies go on the user side as quoted speech ("[Nef said] …"),
+ * so the model never sees name-tagged lines in its own voice and never learns
+ * to write them — that is what made companions answer as each other.
  */
 export function buildModelMessages(
   history: TurnMessage[],
@@ -27,18 +30,17 @@ export function buildModelMessages(
   timeZone: string,
   speaker?: TurnSpeaker,
 ) {
-  const converted = toModelHistory(history).map((message, index) => {
+  const flattened = toModelHistory(history).map((message, index) => ({
+    ...message,
+    created_at: history[index]?.created_at,
+  }));
+  const timed = withTimeNotes(flattened, now, timeZone);
+  return timed.map((message, index) => {
     const agentId = history[index]?.agent_id;
     if (!speaker || message.role !== "assistant" || !agentId || agentId === speaker.id) {
-      return message;
+      return { role: message.role, content: message.content };
     }
     const name = speaker.names[agentId] ?? agentId;
-    return { ...message, content: `[${name}] ${message.content}` };
+    return { role: "user" as const, content: `[${name} said] ${message.content}` };
   });
-  const timed = withTimeNotes(
-    converted.map((message, index) => ({ ...message, created_at: history[index]?.created_at })),
-    now,
-    timeZone,
-  );
-  return timed.map(({ role, content }) => ({ role, content }));
 }

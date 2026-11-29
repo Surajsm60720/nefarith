@@ -110,6 +110,13 @@ export default function App() {
   });
   /** Who is currently being heard — may differ from activeAgentId after a handoff. */
   const [speakingAgentId, setSpeakingAgentId] = useState<CastAgentId | null>(null);
+  const [voiceOn, setVoiceOn] = useState(() => {
+    try {
+      return localStorage.getItem("nef.voice") !== "off";
+    } catch {
+      return true;
+    }
+  });
   const [stageDetail, setStageDetail] = useState("Stage ready");
   const [presence, setPresence] = useState<PresenceState>({
     state: "idle",
@@ -132,6 +139,9 @@ export default function App() {
   const audioCtx = useRef<AudioContext | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const frameRef = useRef<number | null>(null);
+  /** Live clips play one reply after another; bumping the token cancels the queue. */
+  const speechQueue = useRef<Promise<void>>(Promise.resolve());
+  const speechToken = useRef(0);
   const sampleToken = useRef(0);
   const activeIdRef = useRef(activeId);
   const statusRef = useRef("");
@@ -424,9 +434,13 @@ export default function App() {
   async function send(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
-    if (!activeId || streaming || speaking || !content) return;
+    if (!activeId || streaming || !content) return;
     stopSample();
-    stopCurrentSpeech();
+    stopAllSpeech();
+    if (voiceOn) {
+      // Unlock sound inside the click/Enter so autoplay is allowed later.
+      void unlockAudio().catch(() => undefined);
+    }
     setStreaming(true);
     setDraft("");
     setStatusText("Thinking…");
@@ -439,7 +453,7 @@ export default function App() {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, speak: voiceOn }),
       });
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => ({}));
@@ -466,8 +480,14 @@ export default function App() {
           if (eventName === "user") {
             setMessages((current) => [...current.filter((message) => !message.sample), payload]);
           } else if (eventName === "agent") {
-            const arriving = payload as { id?: string; shortName?: string; arriving?: boolean };
+            const arriving = payload as {
+              id?: string;
+              shortName?: string;
+              arriving?: boolean;
+              speechId?: string | null;
+            };
             if (arriving.id) liveAgentId = arriving.id;
+            if (arriving.speechId) queueLive(arriving.speechId, arriving.id ?? null);
             raw = "";
             liveSentences = [];
             if (arriving.arriving && arriving.id) {
@@ -574,7 +594,12 @@ export default function App() {
     return audioCtx.current;
   }
 
-  function playBuffer(ctx: AudioContext, buffer: AudioBuffer, sentences: PacedSentence[]) {
+  function playBuffer(
+    ctx: AudioContext,
+    buffer: AudioBuffer,
+    sentences: PacedSentence[],
+    opts: { holdAfter?: boolean } = {},
+  ) {
     return new Promise<void>((resolve, reject) => {
       stopCurrentSpeech();
       const source = ctx.createBufferSource();
@@ -608,6 +633,11 @@ export default function App() {
       source.onended = () => {
         if (sourceRef.current === source) sourceRef.current = null;
         stopSpeechFrame();
+        // Between live clips, stay in the speaking pose instead of flashing idle.
+        if (opts.holdAfter) {
+          resolve();
+          return;
+        }
         showPresence({
           state: "idle",
           emotion: sentences.at(-1)?.emotion || clock.current.emotion,
@@ -625,6 +655,78 @@ export default function App() {
     });
   }
 
+  /** Stop whatever is speaking and drop queued replies. */
+  function stopAllSpeech() {
+    speechToken.current += 1;
+    speechQueue.current = Promise.resolve();
+    stopCurrentSpeech();
+    setSpeaking(false);
+    setSpeakingAgentId(null);
+  }
+
+  /**
+   * Play a reply's live clips in order, fetching the next while the current
+   * one plays. Returns false if the hub has no live clips for this id.
+   */
+  async function playLive(id: string, agentId: string | null, token: number): Promise<boolean> {
+    const ctx = await unlockAudio();
+    const fetchClip = (index: number) => fetch(`/api/speech/${id}/${index}`, { cache: "no-store" });
+    let next = fetchClip(0);
+    let played = false;
+    for (let index = 0; ; index += 1) {
+      const res = await next;
+      if (token !== speechToken.current) return true;
+      if (res.status === 404) return played;
+      if (res.status === 204) break;
+      next = fetchClip(index + 1);
+      if (!res.ok) continue; // one clip failed; keep going
+      const emotion = res.headers.get("X-Nef-Emotion") || "default";
+      const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+      if (token !== speechToken.current) return true;
+      if (!played) {
+        played = true;
+        setSpeaking(true);
+        if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
+      }
+      await playBuffer(ctx, buffer, [{ emotion }], { holdAfter: true });
+    }
+    if (token === speechToken.current && played) {
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+      setSpeaking(false);
+      setSpeakingAgentId(null);
+      setLogsTick((tick) => tick + 1);
+    }
+    return played;
+  }
+
+  /** Queue a reply's live speech behind anything already speaking. */
+  function queueLive(id: string, agentId: string | null) {
+    const token = speechToken.current;
+    speechQueue.current = speechQueue.current
+      .then(() => playLive(id, agentId, token))
+      .then(
+        () => undefined,
+        (error) => {
+          const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+          setStatusText(
+            name === "NotAllowedError" ? "The browser blocked sound. Click anywhere, then send again." : String(error),
+            true,
+          );
+        },
+      );
+  }
+
+  function toggleVoice() {
+    const next = !voiceOn;
+    setVoiceOn(next);
+    try {
+      localStorage.setItem("nef.voice", next ? "on" : "off");
+    } catch {
+      // Remembering is a convenience only.
+    }
+    if (!next) stopAllSpeech();
+  }
+
   async function sayThat() {
     const threadId = activeId;
     const messageId = lastAssistantId.current;
@@ -639,6 +741,18 @@ export default function App() {
     }
     const waitStarted = Date.now();
     setStatusText("Finishing voice…");
+    // Replies spoken live keep their clips; replay those instead of rendering again.
+    stopAllSpeech();
+    const token = speechToken.current;
+    setSpeaking(true);
+    try {
+      if (await playLive(messageId, prior?.agent_id ?? null, token)) {
+        setStatusText("");
+        return;
+      }
+    } catch {
+      // Fall back to the whole-reply path below.
+    }
     try {
       const ctx = await unlockAudio();
       const res = await fetch(`/api/threads/${threadId}/speak`, {
@@ -810,6 +924,14 @@ export default function App() {
             <p className="hint">{title}. Text first. Say that plays the voice.</p>
           </div>
           <div className="stage-controls">
+            <button
+              type="button"
+              className={`voice-toggle${voiceOn ? " on" : ""}`}
+              aria-pressed={voiceOn}
+              onClick={toggleVoice}
+            >
+              {voiceOn ? "Voice on" : "Voice off"}
+            </button>
             <div className="locale-switch" role="group" aria-label="Voice language">
               <button
                 type="button"
@@ -958,7 +1080,7 @@ export default function App() {
             <button type="button" className="ghost say-that" onClick={() => void sayThat()} disabled={!canSay}>
               Say that
             </button>
-            <button type="submit" id="send" disabled={streaming || speaking}>
+            <button type="submit" id="send" disabled={streaming}>
               Send
             </button>
           </div>
