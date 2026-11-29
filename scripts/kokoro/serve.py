@@ -99,11 +99,23 @@ lock = threading.Lock()
 print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
 
 QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
+# Replies are cloned from one designed reference per character, so a voice
+# never changes mid-reply or between replies.
+QWEN_CLONE_ID = os.environ.get("NEF_QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-8bit")
+VOICES_DIR = ROOT.parent / "voices"
+REF_TEXT = (
+    "Okay, I'm here and I'm listening. Tell me what happened today, "
+    "and we'll work out the next step together."
+)
+# Median pitch below this reads as a male voice; the cast is all women.
+MIN_REF_F0_HZ = float(os.environ.get("NEF_QWEN_MIN_F0", "165"))
+REF_SEEDS = [7, 11, 23, 42, 99, 123]
 QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
 # A fixed seed per render keeps a designed voice from drifting between lines.
 QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
 SEGMENT_GAP_S = 0.18
 qwen = None
+qwen_clone = None
 qwen_status = "off" if os.environ.get("NEF_QWEN", "1") == "0" else "loading"
 
 
@@ -111,9 +123,12 @@ def load_qwen() -> None:
     global qwen, qwen_status
     try:
         loaded = load_model(QWEN_ID)
+        clone = load_model(QWEN_CLONE_ID)
         with lock:
             # Warm-up so the first real request doesn't pay compile time.
             list(loaded.generate_voice_design(text="Hi.", language="English", instruct="A calm woman."))
+        global qwen_clone
+        qwen_clone = clone
         qwen = loaded
         qwen_status = "ready"
         print(f"Qwen3-TTS ready ({QWEN_ID})", flush=True)
@@ -161,10 +176,103 @@ def synth_qwen(text: str, instruct: str, lang: str) -> np.ndarray:
     return np.concatenate(chunks)
 
 
+def median_f0(audio: np.ndarray, rate: int = 24000) -> float:
+    """Median pitch of voiced frames, by autocorrelation. 0 if nothing is voiced."""
+    frame, hop = int(rate * 0.04), int(rate * 0.01)
+    lo, hi = int(rate / 400), int(rate / 70)
+    level = np.sqrt(np.mean(audio**2)) if audio.size else 0.0
+    pitches: list[float] = []
+    for start in range(0, max(0, audio.size - frame), hop):
+        x = audio[start : start + frame]
+        if np.sqrt(np.mean(x**2)) < 0.5 * level:
+            continue
+        x = x - x.mean()
+        corr = np.correlate(x, x, mode="full")[frame - 1 :]
+        if corr[0] <= 0:
+            continue
+        lag = lo + int(np.argmax(corr[lo:hi]))
+        if corr[lag] / corr[0] > 0.45:
+            pitches.append(rate / lag)
+    return float(np.median(pitches)) if pitches else 0.0
+
+
+def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
+    """Design (once) and return the reference clip for a character's voice.
+
+    With a target pitch, every seed is tried and the candidate closest to the
+    target wins, which keeps the cast's voices apart. Without one, the first
+    candidate above MIN_REF_F0_HZ wins.
+    """
+    import hashlib
+
+    import mlx.core as mx
+
+    digest = hashlib.sha1(f"{description}|{target_hz:.0f}".encode()).hexdigest()[:10]
+    safe_key = "".join(ch for ch in key if ch.isalnum() or ch in "-_")[:40] or "voice"
+    path = VOICES_DIR / f"{safe_key}-{digest}.wav"
+    if path.is_file():
+        return path
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    best: tuple[float, float, np.ndarray] | None = None  # (score, f0, audio); lower score wins
+    for seed in REF_SEEDS:
+        with lock:
+            mx.random.seed(seed)
+            audio = np.concatenate([
+                np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                for r in qwen.generate_voice_design(  # type: ignore[union-attr]
+                    text=REF_TEXT, instruct=description, language="English", temperature=QWEN_TEMPERATURE
+                )
+            ])
+        f0 = median_f0(audio, SAMPLE_RATE)
+        print(f"voice {safe_key}: seed {seed} median pitch {f0:.0f} Hz", flush=True)
+        too_low = f0 < MIN_REF_F0_HZ
+        score = (1000.0 if too_low else 0.0) + (abs(f0 - target_hz) if target_hz else -f0)
+        if best is None or score < best[0]:
+            best = (score, f0, audio)
+        if not target_hz and not too_low:
+            break
+    assert best is not None
+    print(f"voice {safe_key}: chose {best[1]:.0f} Hz (target {target_hz:.0f})", flush=True)
+    path.write_bytes(wav_bytes(best[2]))
+    return path
+
+
+def synth_clone(text: str, ref: Path, lang: str) -> np.ndarray:
+    with lock:
+        chunks = [
+            np.asarray(r.audio, dtype=np.float32).reshape(-1)
+            for r in qwen_clone.generate(  # type: ignore[union-attr]
+                text=text,
+                ref_audio=str(ref),
+                ref_text=REF_TEXT,
+                lang_code="japanese" if lang == "j" else "english",
+                split_pattern="",
+            )
+        ]
+    if not chunks:
+        raise RuntimeError("Qwen3-TTS produced no audio")
+    return np.concatenate(chunks)
+
+
 def synth_segments(
-    segments: list[dict], engine: str, voice: str, lang: str, speed: float
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None = None
 ) -> tuple[np.ndarray, str]:
-    """Render each mood run and join them. Returns audio and the engine used."""
+    """Render a reply. Returns audio and the engine used.
+
+    With a voice design, the whole reply is cloned from that character's
+    reference in one pass. Otherwise each mood run renders on its own
+    (Kokoro varies pace per run) and the runs are joined.
+    """
+    if engine == "qwen" and qwen is not None and qwen_clone is not None and design:
+        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
+        if not text:
+            raise RuntimeError("Nothing to say")
+        try:
+            target = float(design.get("pitchHz") or 0)
+        except (TypeError, ValueError):
+            target = 0.0
+        ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
+        return synth_clone(text, ref, lang), "qwen"
     use_qwen = engine == "qwen" and qwen is not None
     gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
     parts: list[np.ndarray] = []
@@ -274,7 +382,10 @@ class Handler(BaseHTTPRequestHandler):
 
         started = time.perf_counter()
         try:
-            audio, used = synth_segments(segments, engine=engine, voice=voice, lang=lang, speed=speed)
+            design = payload.get("design") if isinstance(payload.get("design"), dict) else None
+            audio, used = synth_segments(
+                segments, engine=engine, voice=voice, lang=lang, speed=speed, design=design
+            )
             body = wav_bytes(audio)
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})

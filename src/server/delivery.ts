@@ -18,6 +18,13 @@ const KOKORO_MOOD_SPEED: Record<Emotion, number> = {
   concerned: 0.95,
 };
 
+/** Identifies a character's voice for the speech server's reference clip. */
+export type VoiceDesignRef = { key: string; description: string; pitchHz: number };
+
+export function designFor(agent: AgentRecord): VoiceDesignRef {
+  return { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz };
+}
+
 export function instructFor(agent: AgentRecord, locale: VoiceLocale, emotion: Emotion): string {
   const mood = emotion === "default" ? "" : ` ${agent.design.moods[emotion]}`;
   const language = locale === "jp" ? " Speaking natural Japanese." : "";

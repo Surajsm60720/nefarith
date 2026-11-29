@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import fastifyStatic from "@fastify/static";
@@ -25,7 +25,7 @@ import type { Config } from "./config.ts";
 import { presenceFor } from "./clock.ts";
 import type { Db, Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
-import { segmentsFor } from "./delivery.ts";
+import { designFor, segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { syncNotes } from "./notes.ts";
 import { FRIENDSHIP_DAILY_CAP, friendshipLevel, localDay, turnContext } from "./turn-context.ts";
@@ -131,9 +131,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const segments = segmentsFor(agent, locale, profile, message.content, message.sentences);
     return {
       profile,
-      key: speechCacheKey(message.id, profile, cfg.speech),
+      // A changed voice description must not replay audio cached for the old one.
+      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}`,
       speak: (input: string) =>
-        voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments),
+        voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent)),
     };
   }
 

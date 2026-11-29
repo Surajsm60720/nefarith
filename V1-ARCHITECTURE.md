@@ -127,7 +127,8 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 | Locale | Thread `voice_locale` (`en` \| `jp`). UI toggle. JP replies in Japanese; handoff directives stay English. |
 | Local TTS | Kokoro MLX server (`scripts/kokoro/`) — default for cast audition on this Mac. |
 | Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
-| Emotion | Sentence tags drive delivery: Qwen3-TTS gets the agent's voice description plus a per-agent mood phrase; Kokoro varies pace. |
+| Emotion | Sentence tags drive the face. Kokoro varies pace per mood. Qwen renders the whole reply in one locked voice (mood instructions changed the speaker mid-reply, so they are off). |
+| Voice identity | Each agent's description is designed once into `tmp/voices/<id>-<hash>.wav`, picked from six candidates by closest median pitch to `design.pitchHz` (never below 165 Hz), then every reply is cloned from it with Qwen3-TTS Base 0.6B. |
 | Qwen3-TTS | VoiceDesign 1.7B 6-bit via mlx-audio, measured 0.59 real-time factor on this Air. Descriptions and moods live in `agents.ts` (`design`). |
 
 Profiles live in `src/server/agents.ts`. Weights stay under `tmp/` (gitignored).

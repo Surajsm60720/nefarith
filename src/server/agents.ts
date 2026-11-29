@@ -21,6 +21,8 @@ export type VoiceMood = "quiet" | "bright" | "concerned";
 /** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */
 export type VoiceDesign = {
   base: string;
+  /** Median pitch the reference voice should land near; spreads the cast apart. */
+  pitchHz: number;
   moods: Record<VoiceMood, string>;
 };
 
@@ -58,7 +60,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 0.94 },
     },
     design: {
-      base: "A woman in her mid-twenties with a deep, low alto voice, raspy and gravelly, American. Relaxed drawl, laid-back and dry, unhurried.",
+      pitchHz: 195,
+      base: "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. Relaxed, laid-back and dry, unhurried.",
       moods: {
         quiet: "Low and soft, half-murmured.",
         bright: "Amused, with a smile in her voice.",
@@ -88,7 +91,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_tebukuro", voiceLang: "j", speed: 0.86 },
     },
     design: {
-      base: "A woman around thirty with a soft, round, gentle mezzo-soprano voice and a refined British accent. Light and airy tone, motherly, calm and reassuring.",
+      pitchHz: 230,
+      base: "A woman around thirty with a clear, bright, elegant voice and a crisp, precise British accent. Composed and articulate, gentle and reassuring.",
       moods: {
         quiet: "Very gentle and soothing, close to a whisper.",
         bright: "Warm and pleased, a light laugh in her voice.",
@@ -118,6 +122,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_nezumi", voiceLang: "j", speed: 1.14 },
     },
     design: {
+      pitchHz: 270,
       base: "A young woman around nineteen with a bright, nasal, tense voice with a sharp edge. Fast, clipped and impatient, a little irritated.",
       moods: {
         quiet: "Quieter and embarrassed, mumbling a little.",
@@ -148,6 +153,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_gongitsune", voiceLang: "j", speed: 0.84 },
     },
     design: {
+      pitchHz: 245,
       base: "A shy young woman around twenty with a small, very soft, breathy voice, almost whispering. Slow, hesitant, gentle and kind.",
       moods: {
         quiet: "Very soft and timid, hesitant.",
@@ -178,6 +184,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
     },
     design: {
+      pitchHz: 300,
       base: "A cheerful girl around eighteen with a very high-pitched, light, sing-song voice. Bouncy, playful and quick, giggly, smiling while she talks.",
       moods: {
         quiet: "Softer and kinder, slowing down.",

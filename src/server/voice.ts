@@ -1,5 +1,5 @@
 import type { Config } from "./config.ts";
-import type { SpeechSegment } from "./delivery.ts";
+import type { SpeechSegment, VoiceDesignRef } from "./delivery.ts";
 
 const TEXT_LIMIT = 4096;
 
@@ -85,6 +85,7 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
       langCode = defaultLang,
       speed = 1,
       segments?: SpeechSegment[],
+      design?: VoiceDesignRef,
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
@@ -108,6 +109,7 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
             response_format: "wav",
             engine,
             ...(segments?.length ? { segments } : {}),
+            ...(engine === "qwen" && design ? { design } : {}),
           }),
           // Qwen renders slower than Kokoro; long replies need the headroom.
           signal: AbortSignal.timeout(engine === "qwen" ? 180_000 : 60_000),
@@ -182,6 +184,7 @@ export function createVoice(cfg: Config) {
       _langCode?: string,
       _speed?: number,
       _segments?: SpeechSegment[],
+      _design?: VoiceDesignRef,
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
