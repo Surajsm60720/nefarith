@@ -1,4 +1,5 @@
 import type { Config } from "./config.ts";
+import type { SpeechSegment } from "./delivery.ts";
 
 const TEXT_LIMIT = 4096;
 
@@ -49,7 +50,8 @@ function kokoroUnreachable(error: unknown): SpeechError {
   return { status: 502, message: `Kokoro unreachable: ${message}` };
 }
 
-function createKokoroVoice(cfg: Config) {
+/** The local speech server (scripts/kokoro/serve.py) runs Kokoro and, when loaded, Qwen3-TTS. */
+function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
   const base = cfg.kokoroUrl.replace(/\/$/, "");
   const defaultVoice = "af_heart";
   const defaultLang = "a";
@@ -59,6 +61,12 @@ function createKokoroVoice(cfg: Config) {
       try {
         const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
         if (!res.ok) return { ok: false, detail: `Kokoro health ${res.status}` };
+        const body = (await res.json().catch(() => ({}))) as { qwen?: string };
+        if (engine === "qwen") {
+          return body.qwen === "ready"
+            ? { ok: true, detail: "ok (qwen3-tts voice design)" }
+            : { ok: true, detail: `ok (kokoro; qwen ${body.qwen ?? "not loaded"})` };
+        }
         return { ok: true, detail: `ok (kokoro, ${cfg.kokoroModel})` };
       } catch (error) {
         try {
@@ -76,6 +84,7 @@ function createKokoroVoice(cfg: Config) {
       voiceId = defaultVoice,
       langCode = defaultLang,
       speed = 1,
+      segments?: SpeechSegment[],
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
@@ -97,8 +106,11 @@ function createKokoroVoice(cfg: Config) {
             lang_code: langCode || defaultLang,
             speed: rate,
             response_format: "wav",
+            engine,
+            ...(segments?.length ? { segments } : {}),
           }),
-          signal: AbortSignal.timeout(60_000),
+          // Qwen renders slower than Kokoro; long replies need the headroom.
+          signal: AbortSignal.timeout(engine === "qwen" ? 180_000 : 60_000),
         });
       } catch (error) {
         const mapped = kokoroUnreachable(error);
@@ -121,11 +133,12 @@ function createKokoroVoice(cfg: Config) {
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       const audio = Buffer.from(await res.arrayBuffer());
+      const used = res.headers.get("x-speech-engine");
       return {
         audio,
         contentType: res.headers.get("content-type") || "audio/wav",
         wallMs,
-        voiceId: voiceId || defaultVoice,
+        voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
         chars: input.length,
       };
     },
@@ -133,7 +146,7 @@ function createKokoroVoice(cfg: Config) {
 }
 
 export function createVoice(cfg: Config) {
-  if (cfg.speech === "kokoro") return createKokoroVoice(cfg);
+  if (cfg.speech === "kokoro" || cfg.speech === "qwen") return createLocalVoice(cfg, cfg.speech);
 
   const base = cfg.elevenLabsBaseUrl.replace(/\/$/, "");
 
@@ -168,6 +181,7 @@ export function createVoice(cfg: Config) {
       voiceId = cfg.elevenLabsVoiceId,
       _langCode?: string,
       _speed?: number,
+      _segments?: SpeechSegment[],
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {

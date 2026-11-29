@@ -16,6 +16,14 @@ export type VoiceProfile = {
   speed: number;
 };
 
+export type VoiceMood = "quiet" | "bright" | "concerned";
+
+/** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */
+export type VoiceDesign = {
+  base: string;
+  moods: Record<VoiceMood, string>;
+};
+
 export type AgentRecord = {
   id: AgentId;
   displayName: string;
@@ -25,6 +33,7 @@ export type AgentRecord = {
   characterPath: string;
   modelTier: AgentModelTier;
   voices: Record<VoiceLocale, VoiceProfile>;
+  design: VoiceDesign;
   capabilities: string[];
   summary: string;
   note: string;
@@ -44,6 +53,14 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       en: { voiceId: "af_heart", voiceLang: "a", speed: 0.94 },
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 0.94 },
     },
+    design: {
+      base: "A young woman in her mid-twenties with a low, relaxed, slightly husky voice. Casual and calm with dry warmth, unhurried.",
+      moods: {
+        quiet: "Low and soft, half-murmured.",
+        bright: "Amused, with a smile in her voice.",
+        concerned: "Serious and firm, slower and flat.",
+      },
+    },
     capabilities: ["chat", "route", "done-check", "confirm"],
     summary: "Runs the house. Daily talk, who takes what, and whether it is really done.",
   },
@@ -59,6 +76,14 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       // Mature British warmth — slower, careful older-sister lane.
       en: { voiceId: "bf_emma", voiceLang: "b", speed: 0.86 },
       jp: { voiceId: "jf_tebukuro", voiceLang: "j", speed: 0.86 },
+    },
+    design: {
+      base: "A mature woman around thirty with a warm, smooth alto voice and a soft British accent. Calm, confident and reassuring, like a caring older sister.",
+      moods: {
+        quiet: "Very gentle and soothing, close to a whisper.",
+        bright: "Warm and pleased, a light laugh in her voice.",
+        concerned: "Calm but serious, slow and careful.",
+      },
     },
     capabilities: ["review", "care", "multi-process"],
     summary: "Calm older sister. Reviews plans and catches what could go wrong.",
@@ -76,6 +101,14 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       en: { voiceId: "af_sky", voiceLang: "a", speed: 1.14 },
       jp: { voiceId: "jf_nezumi", voiceLang: "j", speed: 1.14 },
     },
+    design: {
+      base: "A young woman around nineteen with a crisp, bright, slightly sharp voice. Brisk, clipped and a little prickly.",
+      moods: {
+        quiet: "Quieter and embarrassed, mumbling a little.",
+        bright: "Flustered and pleased, trying to hide it.",
+        concerned: "Sharp and impatient, firm.",
+      },
+    },
     capabilities: ["execute", "checklist", "finish"],
     summary: "Prickly finisher. Turns a clear job into a checklist and gets it done.",
   },
@@ -92,6 +125,14 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       en: { voiceId: "af_river", voiceLang: "a", speed: 0.84 },
       jp: { voiceId: "jf_gongitsune", voiceLang: "j", speed: 0.84 },
     },
+    design: {
+      base: "A shy young woman around twenty with a soft, gentle, slightly breathy voice. Quiet, hesitant and kind.",
+      moods: {
+        quiet: "Very soft and timid, hesitant.",
+        bright: "Shyly happy, a little breathless.",
+        concerned: "Anxious and earnest, careful.",
+      },
+    },
     capabilities: ["deep-work", "multi-step", "high-stakes"],
     summary: "Shy, steady hard worker. Takes the deep, high-stakes jobs.",
   },
@@ -107,6 +148,14 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       // Bright and upbeat — aoede reads more playful than stock nova.
       en: { voiceId: "af_aoede", voiceLang: "a", speed: 1.18 },
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
+    },
+    design: {
+      base: "A cheerful girl around eighteen with a high, bubbly, energetic voice. Fast and playful, smiling while she talks.",
+      moods: {
+        quiet: "Softer and kinder, slowing down.",
+        bright: "Excited and bouncy, fast.",
+        concerned: "Worried and a little flustered, quick.",
+      },
     },
     capabilities: ["fast-pass", "draft", "momentum"],
     summary: "Bright and fast. Rough first drafts and quick answers.",
@@ -129,8 +178,9 @@ export function voiceFor(agent: AgentRecord, locale: VoiceLocale): VoiceProfile 
   return agent.voices[locale];
 }
 
-export function speechCacheKey(messageId: string, profile: VoiceProfile): string {
-  return `${messageId}:${profile.voiceId}:${profile.voiceLang}:${profile.speed}`;
+export function speechCacheKey(messageId: string, profile: VoiceProfile, engine = "kokoro"): string {
+  const base = `${messageId}:${profile.voiceId}:${profile.voiceLang}:${profile.speed}`;
+  return engine === "kokoro" ? base : `${base}:${engine}`;
 }
 
 /** Who the other companions are, written from the speaker's point of view. */
@@ -190,6 +240,13 @@ Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is o
 - Confirm before anything that sends, deletes, pays, or changes the machine.
 - Don't invent memories, files, or tools you don't have. If you can't do something from here, say so plainly — in character.
 - Lines starting \`[context]\` in owner messages come from the hub, not the owner: the local time each message was sent. Use them the way someone in the room would know the time — notice a late night or a long gap — but mention time only when it matters, and never quote the line.`;
+}
+
+/** Added to the arriving companion's prompt for her first line after a summon. */
+export function arrivalNote(from: AgentRecord, reason: string): string {
+  return `## Arriving
+
+${from.shortName} just brought you on stage (${reason}). You're walking in now. Greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Do not hand the stage back in this reply.`;
 }
 
 export function systemPromptFor(

@@ -1,4 +1,10 @@
-"""Keep Kokoro loaded and serve OpenAI-shaped speech for the Nefarith hub."""
+"""Keep Kokoro (and, when available, Qwen3-TTS VoiceDesign) loaded and serve
+OpenAI-shaped speech for the Nefarith hub.
+
+Requests may carry `segments`: [{text, speed, instruct}]. Each segment is one
+mood run of a reply. Kokoro uses `speed`; Qwen uses `instruct`, a plain-language
+voice description plus mood. Segments are joined with a short pause.
+"""
 
 from __future__ import annotations
 
@@ -87,8 +93,37 @@ CAST = [
 print(f"Loading {MODEL_ID}…", flush=True)
 model = load_model(MODEL_ID)
 SAMPLE_RATE = int(getattr(model, "sample_rate", None) or 24000)
+# One lock for every model: MLX shares the GPU, and one render at a time keeps
+# memory flat on a 24 GB Air.
 lock = threading.Lock()
 print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
+
+QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
+QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
+# A fixed seed per render keeps a designed voice from drifting between lines.
+QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
+SEGMENT_GAP_S = 0.18
+qwen = None
+qwen_status = "off" if os.environ.get("NEF_QWEN", "1") == "0" else "loading"
+
+
+def load_qwen() -> None:
+    global qwen, qwen_status
+    try:
+        loaded = load_model(QWEN_ID)
+        with lock:
+            # Warm-up so the first real request doesn't pay compile time.
+            list(loaded.generate_voice_design(text="Hi.", language="English", instruct="A calm woman."))
+        qwen = loaded
+        qwen_status = "ready"
+        print(f"Qwen3-TTS ready ({QWEN_ID})", flush=True)
+    except Exception as exc:  # noqa: BLE001 — keep Kokoro serving if Qwen can't load
+        qwen_status = f"failed: {exc}"
+        print(f"Qwen3-TTS unavailable, using Kokoro: {exc}", flush=True)
+
+
+if qwen_status == "loading":
+    threading.Thread(target=load_qwen, daemon=True).start()
 
 
 def clamp_speed(value: object) -> float:
@@ -108,6 +143,44 @@ def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED) -> np.
     if not chunks:
         raise RuntimeError("Kokoro produced no audio")
     return np.concatenate(chunks)
+
+
+def synth_qwen(text: str, instruct: str, lang: str) -> np.ndarray:
+    import mlx.core as mx
+
+    language = "Japanese" if lang == "j" else "English"
+    chunks: list[np.ndarray] = []
+    with lock:
+        mx.random.seed(QWEN_SEED)
+        for result in qwen.generate_voice_design(  # type: ignore[union-attr]
+            text=text, instruct=instruct, language=language, temperature=QWEN_TEMPERATURE
+        ):
+            chunks.append(np.asarray(result.audio, dtype=np.float32).reshape(-1))
+    if not chunks:
+        raise RuntimeError("Qwen3-TTS produced no audio")
+    return np.concatenate(chunks)
+
+
+def synth_segments(
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float
+) -> tuple[np.ndarray, str]:
+    """Render each mood run and join them. Returns audio and the engine used."""
+    use_qwen = engine == "qwen" and qwen is not None
+    gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
+    parts: list[np.ndarray] = []
+    for segment in segments:
+        text = str(segment.get("text") or "").strip()[:LIMIT]
+        if not text:
+            continue
+        instruct = str(segment.get("instruct") or "").strip()
+        if use_qwen and instruct:
+            parts.append(synth_qwen(text, instruct, lang))
+        else:
+            parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))))
+        parts.append(gap)
+    if not parts:
+        raise RuntimeError("Nothing to say")
+    return np.concatenate(parts[:-1]), ("qwen" if use_qwen else "kokoro")
 
 
 def wav_bytes(samples: np.ndarray) -> bytes:
@@ -150,6 +223,8 @@ class Handler(BaseHTTPRequestHandler):
                     "model": MODEL_ID,
                     "sample_rate": SAMPLE_RATE,
                     "default_voice": DEFAULT_VOICE,
+                    "qwen": qwen_status,
+                    "qwen_model": QWEN_ID,
                     "data": [{"id": MODEL_ID, "object": "model"}],
                 },
             )
@@ -192,9 +267,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "Nothing to say"})
             return
 
+        engine = str(payload.get("engine") or "kokoro").strip()
+        segments = payload.get("segments")
+        if not isinstance(segments, list) or not segments:
+            segments = [{"text": text, "speed": speed}]
+
         started = time.perf_counter()
         try:
-            audio = synth(text, voice=voice, lang=lang, speed=speed)
+            audio, used = synth_segments(segments, engine=engine, voice=voice, lang=lang, speed=speed)
             body = wav_bytes(audio)
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
@@ -209,6 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                 "x-kokoro-voice": voice,
                 "x-kokoro-lang": lang,
                 "x-kokoro-speed": f"{speed:.2f}",
+                "x-speech-engine": used,
             },
         )
 

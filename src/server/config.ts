@@ -17,7 +17,7 @@ export type Config = {
   elevenLabsVoiceId: string;
   elevenLabsModelId: string;
   elevenLabsBaseUrl: string;
-  speech: "kokoro" | "elevenlabs";
+  speech: "kokoro" | "qwen" | "elevenlabs";
   kokoroUrl: string;
   kokoroModel: string;
   characterPath: string;
@@ -26,6 +26,13 @@ export type Config = {
   webDir: string;
   vrmDir: string;
 };
+
+function speechSlot(value: string | undefined): Config["speech"] {
+  const slot = value?.trim();
+  if (slot === "elevenlabs" || slot === "kokoro") return slot;
+  // Qwen3-TTS runs in the same local server as Kokoro and falls back to it.
+  return "qwen";
+}
 
 export function loadConfig(): Config {
   const dataDir = resolve(root, "data");
@@ -45,7 +52,7 @@ export function loadConfig(): Config {
       process.env.ELEVENLABS_MODEL_ID?.trim() || "eleven_flash_v2_5",
     elevenLabsBaseUrl:
       process.env.ELEVENLABS_BASE_URL?.trim() || "https://api.elevenlabs.io",
-    speech: process.env.NEF_SPEECH?.trim() === "elevenlabs" ? "elevenlabs" : "kokoro",
+    speech: speechSlot(process.env.NEF_SPEECH),
     kokoroUrl: process.env.NEF_KOKORO_URL?.trim() || "http://127.0.0.1:8792",
     kokoroModel: process.env.NEF_KOKORO_MODEL?.trim() || "mlx-community/Kokoro-82M-bf16",
     characterPath: resolve(root, "character/nefarith.md"),

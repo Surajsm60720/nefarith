@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { createDirectiveGate } from "./directive-gate.ts";
+
+function run(chunks: string[]) {
+  const gate = createDirectiveGate();
+  let shown = "";
+  for (const chunk of chunks) shown += gate.push(chunk);
+  shown += gate.finish();
+  return { shown, raw: gate.raw() };
+}
+
+describe("directive gate", () => {
+  it("never shows a trailing summon line, even split across chunks", () => {
+    const { shown, raw } = run(["That's a real job.", " Ellie, yours.\nsum", "mon capella", " renaming files"]);
+    assert.equal(shown, "That's a real job. Ellie, yours.");
+    assert.match(raw, /\nsummon capella renaming files$/);
+  });
+
+  it("drops hand_back lines", () => {
+    assert.equal(run(["Done.\nhand_back back to chat"]).shown, "Done.");
+  });
+
+  it("releases a line that only looked like a directive", () => {
+    assert.equal(run(["Okay.\nsum", "mer is nice."]).shown, "Okay.\nsummer is nice.");
+    assert.equal(run(["Okay.\nsummon"]).shown, "Okay.\nsummon");
+  });
+
+  it("hides a reply that is only a directive", () => {
+    assert.equal(run(["summon yuri needs a second look"]).shown, "");
+  });
+
+  it("passes ordinary text straight through", () => {
+    const gate = createDirectiveGate();
+    assert.equal(gate.push("Hi there. "), "Hi there. ");
+    assert.equal(gate.push("Bye."), "Bye.");
+  });
+});

@@ -413,6 +413,8 @@ export default function App() {
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
     let raw = "";
     let liveSentences: PacedSentence[] = [];
+    // A summon can bring a second speaker into the same stream.
+    let liveAgentId: string = activeAgentId;
     try {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
@@ -443,6 +445,16 @@ export default function App() {
           const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
           if (eventName === "user") {
             setMessages((current) => [...current.filter((message) => !message.sample), payload]);
+          } else if (eventName === "agent") {
+            const arriving = payload as { id?: string; shortName?: string; arriving?: boolean };
+            if (arriving.id) liveAgentId = arriving.id;
+            raw = "";
+            liveSentences = [];
+            if (arriving.arriving && arriving.id) {
+              applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
+              setStatusText(`${arriving.shortName ?? arriving.id} is coming in…`);
+              showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+            }
           } else if (eventName === "delta") {
             raw += payload.text || "";
             const shown = raw;
@@ -457,7 +469,7 @@ export default function App() {
                   emotion: "default",
                   model: null,
                   sentences: null,
-                  agent_id: activeAgentId,
+                  agent_id: liveAgentId,
                 },
               ];
             });
