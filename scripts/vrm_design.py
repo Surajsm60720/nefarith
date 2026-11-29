@@ -105,6 +105,35 @@ def nef_gown(png: bytes) -> bytes:
     return save(image)
 
 
+def ramp(t: np.ndarray, dark, mid, light) -> np.ndarray:
+    """Three-stop colour ramp over 0..1 (hex stops)."""
+    stops = [np.array([int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]) for h in (dark, mid, light)]
+    t = np.clip(t, 0, 1)[..., None]
+    low = stops[0] + (stops[1] - stops[0]) * np.clip(t * 2, 0, 1)
+    high = stops[1] + (stops[2] - stops[1]) * np.clip(t * 2 - 1, 0, 1)
+    return np.where(t < 0.5, low, high)
+
+
+def capella_dress(png: bytes) -> bytes:
+    """VRoid's pink party dress, re-dyed: ivory fabric, cherry-wine waistband and hem band, wine roses
+    along the hem. Bands are found by row (fractions of the texture) on the dress layout."""
+    image = load(png)
+    data = np.asarray(image).astype(np.float32) / 255
+    rgb, alpha = data[..., :3], data[..., 3:]
+    h = rgb.shape[0]
+    y = (np.arange(h) / h)[:, None]
+    lightness = rgb.mean(-1)
+    redness = rgb[..., 0] - rgb[..., 1]
+    # Ivory: keep each pixel's shading relative to the pale pink it was (lightness ≈ 0.876).
+    ivory = np.clip(np.array([0.975, 0.945, 0.895]) * (lightness / 0.876)[..., None], 0, 1)
+    bands = ((y > 0.488) & (y < 0.530)) | ((y > 0.916) & (y < 0.950))
+    wine = ramp((lightness - 0.55) / 0.33, "#3E0F1A", "#7A2236", "#B0485C")
+    roses = (y > 0.893) & (y < 0.920) & (redness < 0.06) & (lightness > 0.85)
+    out = np.where(bands[..., None], wine, ivory)
+    out = np.where(roses[..., None], ramp(np.full_like(lightness, 0.5), "#5A1828", "#8A2A40", "#B0485C"), out)
+    return save(Image.fromarray((np.concatenate([out, alpha], -1) * 255).round().astype(np.uint8), "RGBA"))
+
+
 # ---------- geometry helpers ----------
 
 def node_world_positions(doc: dict) -> dict[int, np.ndarray]:
@@ -191,10 +220,11 @@ def octahedron(c: np.ndarray, r: float, stretch=(1.0, 1.0, 1.0)):
     return [(py, pz, px), (py, nx, pz), (py, nz, nx), (py, px, nz), (ny, px, pz), (ny, pz, nx), (ny, nx, nz), (ny, nz, px)]
 
 
-def add_rigid_mesh(doc: dict, views: list[bytes], parent_node: int, local: np.ndarray, rotation_x: float, parts: list[tuple[str, list, dict]]) -> None:
+def add_rigid_mesh(doc: dict, views: list[bytes], parent_node: int, local: np.ndarray, rotation_x: float,
+                   parts: list[tuple[str, list, dict]], name: str = "Crown") -> None:
     """Append a mesh (one primitive per material) as a child node of `parent_node`."""
     primitives = []
-    for name, triangles, material in parts:
+    for part, triangles, material in parts:
         pos, nor, idx = faceted(triangles)
         accessors = []
         for data, kind, ctype in ((pos, "VEC3", 5126), (nor, "VEC3", 5126), (idx, "SCALAR", 5125)):
@@ -207,12 +237,12 @@ def add_rigid_mesh(doc: dict, views: list[bytes], parent_node: int, local: np.nd
                 acc["max"] = pos.max(0).tolist()
             doc["accessors"].append(acc)
             accessors.append(len(doc["accessors"]) - 1)
-        doc["materials"].append({"name": name, **material})
+        doc["materials"].append({"name": part, **material})
         primitives.append({"attributes": {"POSITION": accessors[0], "NORMAL": accessors[1]}, "indices": accessors[2],
                            "material": len(doc["materials"]) - 1})
-    doc["meshes"].append({"name": "Crown", "primitives": primitives})
+    doc["meshes"].append({"name": name, "primitives": primitives})
     half = rotation_x / 2
-    doc["nodes"].append({"name": "Crown", "mesh": len(doc["meshes"]) - 1, "translation": local.tolist(),
+    doc["nodes"].append({"name": name, "mesh": len(doc["meshes"]) - 1, "translation": local.tolist(),
                          "rotation": [math.sin(half), 0, 0, math.cos(half)]})
     doc["nodes"][parent_node].setdefault("children", []).append(len(doc["nodes"]) - 1)
 
@@ -237,6 +267,101 @@ def nef_crown(doc: dict, views: list[bytes]) -> None:
     print(f"  crown on head node {head}, {len(gold) + len(gem)} triangles, top of hair at {top:.3f} m")
 
 
+def vertex_positions(doc: dict, views: list[bytes], accessor: int) -> np.ndarray:
+    acc = doc["accessors"][accessor]
+    stride = doc["bufferViews"][acc["bufferView"]].get("byteStride", 12)
+    raw = np.frombuffer(views[acc["bufferView"]], dtype=np.uint8)
+    start = acc.get("byteOffset", 0)
+    rows = raw[start: start + stride * (acc["count"] - 1) + 12]
+    return np.lib.stride_tricks.as_strided(rows.view(np.float32), shape=(acc["count"], 3), strides=(stride, 4)).copy()
+
+
+def hair_triangles(doc: dict, views: list[bytes]) -> np.ndarray:
+    """Every hair triangle in rest pose, shape (n, 3, 3)."""
+    hair_materials = {i for i, m in enumerate(doc["materials"]) if "HAIR" in m.get("name", "")}
+    parts = []
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            if prim.get("material") not in hair_materials:
+                continue
+            acc = doc["accessors"][prim["indices"]]
+            dtype = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32}[acc["componentType"]]
+            idx = np.frombuffer(views[acc["bufferView"]], dtype=dtype, count=acc["count"], offset=acc.get("byteOffset", 0))
+            parts.append(vertex_positions(doc, views, prim["attributes"]["POSITION"])[idx.reshape(-1, 3)])
+    return np.concatenate(parts)
+
+
+def furthest_hit(tris: np.ndarray, origin: np.ndarray, direction: np.ndarray) -> float:
+    """Distance to the furthest triangle a ray crosses (Möller–Trumbore over all triangles), or nan."""
+    a, e1, e2 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
+    p = np.cross(direction, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12
+    inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+    t_vec = origin - a
+    u = np.einsum("ij,ij->i", t_vec, p) * inv
+    q = np.cross(t_vec, e1)
+    v = (q @ direction) * inv
+    dist = np.einsum("ij,ij->i", e2, q) * inv
+    hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (dist > 0)
+    return float(dist[hit].max()) if hit.any() else float("nan")
+
+
+def headband_geometry(hair: np.ndarray, centre: np.ndarray, tilt: float, width: float = 0.011,
+                      thickness: float = 0.0035, lift: float = 0.004, top_lift: float = 0.014, span: float = 1.72, steps: int = 61):
+    """A hairband that hugs the hair: in a plane through `centre` (tilted `tilt` rad toward her front),
+    cast rays from ear to ear against the hair triangles, and lay a strip just outside the furthest hit
+    across the band's width. Stray strands (an ahoge) are ignored by a median over neighbouring rays."""
+    x_axis = np.array([1.0, 0.0, 0.0])
+    up = np.array([0.0, math.cos(tilt), math.sin(tilt)])
+    normal = np.cross(x_axis, up)
+    # Only triangles near the band's plane can be hit; that keeps the ray tests cheap.
+    near = hair[np.abs((hair.mean(1) - centre) @ normal) < 0.06]
+    thetas = np.linspace(-span, span, steps)
+    radius = np.array([np.nanmax([furthest_hit(near, centre + normal * o, math.sin(t) * x_axis + math.cos(t) * up)
+                                  for o in (-width, 0.0, width)] + [np.nan]) for t in thetas])
+    radius = np.where(np.isnan(radius), np.nanmedian(radius), radius)
+    k = 4  # median over 9 rays removes thin spikes like an ahoge
+    padded = np.pad(radius, k, mode="edge")
+    radius = np.array([np.median(padded[i:i + 2 * k + 1]) for i in range(steps)])
+    radius = np.convolve(np.pad(radius, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    outer, inner = [], []
+    for t, r in zip(thetas, radius):
+        d = math.sin(t) * x_axis + math.cos(t) * up
+        # Spring bones let the fringe settle outward at runtime, most of all on top: lift more there.
+        clear = lift + top_lift * math.cos(t) ** 2
+        o = centre + d * (r + clear + thickness)
+        i = centre + d * (r + clear)
+        outer.append((o - normal * width, o + normal * width))
+        inner.append((i - normal * width, i + normal * width))
+    tris = []
+    for s in range(steps - 1):
+        (a0, a1), (b0, b1) = outer[s], outer[s + 1]
+        (c0, c1), (e0, e1) = inner[s], inner[s + 1]
+        tris += [(a0, b0, b1), (a0, b1, a1)]  # outside face
+        tris += [(c0, e1, e0), (c0, c1, e1)]  # inside face
+        tris += [(a1, b1, e1), (a1, e1, c1)]  # front edge
+        tris += [(a0, c0, e0), (a0, e0, b0)]  # back edge
+    for (o0, o1), (i0, i1) in ((outer[0], inner[0]), (outer[-1], inner[-1])):
+        tris += [(o0, o1, i1), (o0, i1, i0)]  # end caps
+    return tris
+
+
+SATIN_BLACK = {"pbrMetallicRoughness": {"baseColorFactor": [0.05, 0.04, 0.045, 1], "metallicFactor": 0.1, "roughnessFactor": 0.38},
+               "doubleSided": True}
+
+
+def capella_headband(doc: dict, views: list[bytes]) -> None:
+    head = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["head"]["node"]
+    head_pos = node_world_positions(doc)[head]
+    top = hair_top(doc)
+    centre = np.array([head_pos[0], head_pos[1] + (top - head_pos[1]) * 0.42, head_pos[2] + 0.005])
+    band = headband_geometry(hair_triangles(doc, views), centre, tilt=0.7)
+    add_rigid_mesh(doc, views, head, np.zeros(3), rotation_x=0.0,
+                   parts=[("Headband_Satin", [tuple(p - head_pos for p in tri) for tri in band], SATIN_BLACK)], name="Headband")
+    print(f"  headband on head node {head}, {len(band)} triangles")
+
+
 # ---------- per-companion recipes ----------
 
 DESIGNS = {
@@ -244,6 +369,13 @@ DESIGNS = {
         "palette": [("HairBack", "#17171B"), ("_Hair_", "#1B1B20"), ("EyeIris", "#3E8C8A"), ("FaceBrow", "#1A1A1E"), ("Shoes", "#18181A")],
         "paint": [("Tops", nef_gown)],
         "extras": [nef_crown],
+    },
+    # Ellie: built in VRoid after a reference look (long hair, upright ahoge, party dress, strap shoes),
+    # then made hers: cherry hair (set in VRoid), ivory dress with wine trim, green eyes, black hairband.
+    "capella": {
+        "palette": [("EyeIris", "#4E9E4A"), ("FaceBrow", "#5A1E2A"), ("Shoes", "#6E1E2E")],
+        "paint": [("Tops", capella_dress)],
+        "extras": [capella_headband],
     },
 }
 
@@ -281,6 +413,36 @@ def main() -> None:
 
     for extra in design.get("extras", []):
         extra(doc, views)
+
+    # Body skin is mostly under clothes: half resolution is invisible on stage and saves ~3 MB.
+    def texture_indices(node) -> set[int]:
+        if isinstance(node, dict):
+            found = {node["index"]} if isinstance(node.get("index"), int) else set()
+            return found.union(*(texture_indices(v) for v in node.values()))
+        if isinstance(node, list):
+            return set().union(*(texture_indices(v) for v in node))
+        return set()
+
+    halved = set()
+    for material in doc["materials"]:
+        if "Body_00_SKIN" in material.get("name", ""):
+            for t in texture_indices(material):
+                view = doc["images"][doc["textures"][t]["source"]]["bufferView"]
+                if view in halved:
+                    continue
+                img = Image.open(io.BytesIO(views[view]))
+                if img.width > 1024:
+                    views[view] = save(img.resize((img.width // 2, img.height // 2), Image.LANCZOS))
+                halved.add(view)
+
+    # The export's 1024px thumbnail is never shown on stage: a 256px one saves ~1.5 MB.
+    for image in doc.get("images", []):
+        if image.get("name") == "Thumbnail":
+            thumb = Image.open(io.BytesIO(views[image["bufferView"]])).convert("RGB")
+            thumb.thumbnail((256, 256))
+            views[image["bufferView"]] = save(thumb)
+            image["mimeType"] = "image/png"
+    doc["extensions"]["VRMC_vrm"]["meta"]["authors"] = ["nefarith"]
 
     target = VRM_DIR / f"{agent}.vrm"
     write_glb(target, doc, views)

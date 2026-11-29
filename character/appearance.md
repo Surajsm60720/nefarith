@@ -8,7 +8,7 @@ Design recipes for VRoid Studio, written from each character note. They describe
 |---|---|---|---|
 | Yuri | 170 cm (tallest) | Long hair over one shoulder, long skirt | Plum |
 | Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
-| Ellie | 158 cm | High twin tails, fitted jacket | Wine red |
+| Ellie | 158 cm | Long cherry hair, black hairband, ivory party dress | Wine red |
 | Amy | 155 cm | Heavy bangs, oversized sweater | Amethyst |
 | Sunny | 152 cm (smallest) | Short bob, side clip, headphones | Amber |
 
@@ -45,13 +45,15 @@ Built and exported from VRoid, then finished by `npm run vrm:design -- nef` (`sc
 
 *Prickly finisher. Tsundere, brisk, secretly delighted to get a real task.*
 
-- **Face:** sharp, upturned eyes (tsurime); eyebrows angled slightly inward so she looks a little cross by default. Small mouth; a slight pout reads well.
-- **Eyes:** iris `#C2453F` (warm red), bright, crisp highlight.
-- **Hair:** high twin tails with neat short bangs; tie the tails with black ribbons. Base `#8F2A3A` (deep cherry), highlight `#C25365`.
-- **Body:** 158 cm, slim, default proportions.
-- **Outfit:** fitted cropped jacket `#3A1E24` with sleeves pushed up, white shirt `#F4EFEF`, pleated skirt or shorts `#8A3A4A`, black ankle boots. Neat, practical, ready to work.
-- **Accent:** black ribbons; a small clip-on pen or badge on the jacket (the checklist girl).
-- **Why:** twin tails and tsurime eyes are the instantly readable tsundere silhouette; the pushed-up sleeves say "give me the actual task".
+Built in VRoid after a reference look (long hair, upright ahoge, hairband, party dress, strap shoes), rebuilt from VRoid presets rather than copied, then made hers by `npm run vrm:design -- capella`:
+
+- **Hair:** long, layered fringe; ahoge loop on top. Cherry `#9A2B3E`, highlight `#D9687A` (set in VRoid).
+- **Face:** VRoid default with the outer eye corners lifted (Outer Eye Slant −0.35), so she reads a touch sharper. Irises green `#4E9E4A`, a deliberate contrast with the red; brows wine-brown `#5A1E2A`.
+- **Dress:** VRoid's pink party dress (Dresses preset), re-dyed by the script: ivory fabric, cherry-wine waistband and hem band, wine roses along the hem.
+- **Hairband:** generated in code: black satin, laid along the hair surface by casting rays against the hair triangles, lifted most on top where the fringe settles outward at runtime.
+- **Shoes:** strap shoes, wine `#6E1E2E`.
+- **Body:** 158 cm (Fem Height −0.378).
+- **Polygons:** ~34.7k, no export reduction needed.
 
 ## Amy — Amethyst
 
