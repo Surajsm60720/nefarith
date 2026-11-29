@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   agentById,
   isCastAgentId,
@@ -13,10 +13,8 @@ import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 import type { StageStatus } from "./VrmStage.tsx";
 
-const VrmStage = lazy(async () => {
-  const mod = await import("./VrmStage.tsx");
-  return { default: mod.VrmStage };
-});
+import { Script } from "./Script.tsx";
+import { Stage, type PresenceState } from "./Stage.tsx";
 
 type Role = "user" | "assistant";
 
@@ -41,18 +39,6 @@ type Thread = {
   voice_locale?: string;
 };
 
-type PresenceState = {
-  state: "idle" | "thinking" | "speaking" | "sample";
-  emotion: string;
-  line: string;
-  amp: number;
-};
-
-const SAMPLE: PacedSentence[] = [
-  { emotion: "quiet", text: "I'm here." },
-  { emotion: "default", text: "Ask in the box. The answer stays on the page." },
-  { emotion: "bright", text: "Say that when you want to hear it." },
-];
 
 async function api(path: string, options?: RequestInit) {
   const res = await fetch(path, {
@@ -81,10 +67,6 @@ function readSentences(message: { sentences?: unknown }): PacedSentence[] {
   return [];
 }
 
-function wait(ms: number) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 export default function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("nef.activeThread"));
@@ -110,6 +92,9 @@ export default function App() {
   });
   /** Who is currently being heard — may differ from activeAgentId after a handoff. */
   const [speakingAgentId, setSpeakingAgentId] = useState<CastAgentId | null>(null);
+  /** The line being spoken right now, from the live clip. */
+  const [caption, setCaption] = useState("");
+  const [replayingId, setReplayingId] = useState<string | null>(null);
   const [voiceOn, setVoiceOn] = useState(() => {
     try {
       return localStorage.getItem("nef.voice") !== "off";
@@ -117,7 +102,6 @@ export default function App() {
       return true;
     }
   });
-  const [stageDetail, setStageDetail] = useState("Stage ready");
   const [presence, setPresence] = useState<PresenceState>({
     state: "idle",
     emotion: "default",
@@ -167,7 +151,7 @@ export default function App() {
     return clock.current.lines?.[stageAgentRef.current] ?? clock.current.line;
   }
 
-  function applyActiveAgent(id: string | null | undefined, detail?: string) {
+  function applyActiveAgent(id: string | null | undefined, _detail?: string) {
     if (!id || !isCastAgentId(id)) return;
     stageAgentRef.current = id;
     setActiveAgentId(id);
@@ -175,12 +159,9 @@ export default function App() {
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
     }
     localStorage.setItem("nef.activeAgent", id);
-    if (detail) setStageDetail(detail);
   }
 
   async function selectAgent(id: CastAgentId) {
-    const agent = manifest ? agentById(manifest, id) : null;
-    if (agent) setStageDetail(`Summoning ${agent.shortName}…`);
     applyActiveAgent(id);
     if (!activeId) return;
     try {
@@ -196,7 +177,6 @@ export default function App() {
   }
 
   function onStageStatus(next: StageStatus, detail: string) {
-    setStageDetail(detail);
     if (next === "error") setStatusText(detail, true);
   }
 
@@ -279,36 +259,13 @@ export default function App() {
     };
   }, []);
 
+  // Track the newest reply for Play; speech itself is live or rendered on demand.
   useEffect(() => {
-    if (streaming || speaking || messages.some((message) => message.sample)) return;
     const newest = [...messages].reverse().find((message) => message.role === "assistant" && message.id !== "live");
     if (!newest) return;
     lastAssistantId.current = newest.id;
     lastSentences.current = readSentences(newest);
-    let stop = false;
-    const look = async () => {
-      try {
-        await api(`/api/messages/${newest.id}/prepare-speech`, { method: "POST", body: "{}" });
-        const data = await api(`/api/messages/${newest.id}/speech`);
-        if (stop || presenceMode.current === "speaking" || presenceMode.current === "sample") return;
-        const quiet = ["", "Thinking…", "Preparing voice…", "Voice ready"];
-        if (!quiet.includes(statusRef.current)) return;
-        if (data.status === "pending") setStatusText("Preparing voice…");
-        else if (data.status === "ready" && statusRef.current !== "Voice ready") setStatusText("Voice ready");
-        else if (data.status === "error") {
-          setStatusText(data.error || "Voice prep failed. Say that will retry.", true);
-        }
-      } catch {
-        // The next Say that still speaks from the saved reply.
-      }
-    };
-    void look();
-    const timer = window.setInterval(() => void look(), 1000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [messages, streaming, speaking, voiceLocale]);
+  }, [messages]);
 
   async function openThread(id: string, gone = false) {
     const data = await api(`/api/threads/${id}`);
@@ -404,7 +361,7 @@ export default function App() {
         method: "PATCH",
         body: JSON.stringify({ longSession: checked }),
       });
-      setStatusText(checked ? "Long session on. Next turns use Sonnet." : "Long session off. Next turns use Haiku.");
+      setStatusText(checked ? "Long session on for this chat." : "Long session off.");
     } catch (error) {
       setLongSession(!checked);
       setStatusText(error instanceof Error ? error.message : String(error), true);
@@ -420,11 +377,7 @@ export default function App() {
         method: "PATCH",
         body: JSON.stringify({ voiceLocale: next }),
       });
-      setStatusText(
-        next === "jp"
-          ? "Japanese voices on. New replies speak Japanese; Say that uses JP presets."
-          : "English voices on. New replies speak English; Say that uses EN presets.",
-      );
+      setStatusText(next === "jp" ? "Replies in Japanese now." : "Replies in English now.");
     } catch (error) {
       setVoiceLocale(previous);
       setStatusText(error instanceof Error ? error.message : String(error), true);
@@ -443,7 +396,7 @@ export default function App() {
     }
     setStreaming(true);
     setDraft("");
-    setStatusText("Thinking…");
+    setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
     let raw = "";
     let liveSentences: PacedSentence[] = [];
@@ -492,7 +445,6 @@ export default function App() {
             liveSentences = [];
             if (arriving.arriving && arriving.id) {
               applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
-              setStatusText(`${arriving.shortName ?? arriving.id} is coming in…`);
               showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
             }
           } else if (eventName === "delta") {
@@ -531,11 +483,6 @@ export default function App() {
                 donePayload.activeAgentId,
                 `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
               );
-            }
-            const usage = (payload as { usage?: { latencyMs?: number | null; ttftMs?: number | null } }).usage;
-            if (usage?.latencyMs != null) {
-              const ttft = usage.ttftMs != null ? ` · ttft ${(usage.ttftMs / 1000).toFixed(2)}s` : "";
-              setStatusText(`Reply in ${(usage.latencyMs / 1000).toFixed(2)}s${ttft}`);
             }
             setLogsTick((tick) => tick + 1);
             const remembered = (payload as { remembered?: { content: string }[] }).remembered ?? [];
@@ -658,6 +605,8 @@ export default function App() {
   /** Stop whatever is speaking and drop queued replies. */
   function stopAllSpeech() {
     speechToken.current += 1;
+    setCaption("");
+    setReplayingId(null);
     speechQueue.current = Promise.resolve();
     stopCurrentSpeech();
     setSpeaking(false);
@@ -681,6 +630,7 @@ export default function App() {
       next = fetchClip(index + 1);
       if (!res.ok) continue; // one clip failed; keep going
       const emotion = res.headers.get("X-Nef-Emotion") || "default";
+      const clipText = res.headers.get("X-Nef-Clip-Text");
       const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
       if (token !== speechToken.current) return true;
       if (!played) {
@@ -688,9 +638,17 @@ export default function App() {
         setSpeaking(true);
         if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
       }
+      if (clipText) {
+        try {
+          setCaption(decodeURIComponent(clipText));
+        } catch {
+          setCaption("");
+        }
+      }
       await playBuffer(ctx, buffer, [{ emotion }], { holdAfter: true });
     }
     if (token === speechToken.current && played) {
+      setCaption("");
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
       setSpeaking(false);
       setSpeakingAgentId(null);
@@ -727,27 +685,28 @@ export default function App() {
     if (!next) stopAllSpeech();
   }
 
-  async function sayThat() {
+  async function sayThat(target?: string) {
     const threadId = activeId;
-    const messageId = lastAssistantId.current;
-    const sentences = [...lastSentences.current];
+    const messageId = target ?? lastAssistantId.current;
+    const chosen = messages.find((message) => message.id === messageId);
+    const sentences = chosen?.sentences?.length ? [...chosen.sentences] : [...lastSentences.current];
     if (!threadId || !messageId || streaming || speaking) return;
     stopSample();
     setSpeaking(true);
     const prior = messages.find((message) => message.id === messageId);
     if (prior?.agent_id && isCastAgentId(prior.agent_id)) {
       setSpeakingAgentId(prior.agent_id);
-      setStageDetail(`Hearing ${shortNameFor(manifest, prior.agent_id)}…`);
     }
-    const waitStarted = Date.now();
-    setStatusText("Finishing voice…");
+    setStatusText("");
     // Replies spoken live keep their clips; replay those instead of rendering again.
     stopAllSpeech();
     const token = speechToken.current;
     setSpeaking(true);
+    setReplayingId(messageId);
     try {
       if (await playLive(messageId, prior?.agent_id ?? null, token)) {
         setStatusText("");
+        setReplayingId(null);
         return;
       }
     } catch {
@@ -764,151 +723,173 @@ export default function App() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `Speech failed (${res.status})`);
       }
-      const wallMs = Number(res.headers.get("X-Nef-Speech-Ms") || 0);
-      const cache = res.headers.get("X-Nef-Speech-Cache") || "miss";
       const spokenAgent = res.headers.get("X-Nef-Agent-Id");
       if (spokenAgent && isCastAgentId(spokenAgent)) {
         setSpeakingAgentId(spokenAgent);
-        setStageDetail(`Hearing ${shortNameFor(manifest, spokenAgent)}…`);
       }
-      const waitMs = Date.now() - waitStarted;
       const bytes = await res.arrayBuffer();
       const buffer = await ctx.decodeAudioData(bytes.slice(0));
-      const synth = (wallMs / 1000).toFixed(1);
-      const waited = (waitMs / 1000).toFixed(1);
-      const who = shortNameFor(manifest, spokenAgent || prior?.agent_id);
-      setStatusText(
-        cache === "hit"
-          ? `Playing ${who} (cached). Synth ${synth}s, wait ${waited}s.`
-          : `Playing ${who}. Synth ${synth}s, wait ${waited}s.`,
-      );
+      setStatusText("");
       await playBuffer(ctx, buffer, sentences);
-      setStatusText(
-        cache === "hit" ? `${who} from cache. Synth was ${synth}s.` : `${who} spoke in ${synth}s on this Mac.`,
-      );
       setLogsTick((tick) => tick + 1);
     } catch (error) {
       const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-      if (name === "NotAllowedError") setStatusText("Browser blocked playback. Click Say that once more.", true);
+      if (name === "NotAllowedError") setStatusText("The browser blocked sound. Press Play again.", true);
       else setStatusText(error instanceof Error ? error.message : String(error), true);
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
       setLogsTick((tick) => tick + 1);
     } finally {
       setSpeakingAgentId(null);
       setSpeaking(false);
+      setReplayingId(null);
     }
   }
 
-  async function playSample() {
-    if (streaming || speaking || presenceMode.current === "sample") return;
-    const token = sampleToken.current + 1;
-    sampleToken.current = token;
-    setMessages((current) => [
-      ...current.filter((message) => !message.sample),
-      { id: "sample-user", role: "user", content: "Show me.", emotion: null, model: null, sentences: null, sample: true },
-      { id: "sample-assistant", role: "assistant", content: "", emotion: "quiet", model: null, sentences: null, sample: true },
-    ]);
-    showPresence({ state: "sample", emotion: "quiet", line: "A sample. Nothing is saved.", amp: 0 });
-    setStatusText("Sample. Nothing is saved.");
-    await wait(320);
-    if (token !== sampleToken.current) return;
-    let shown = "";
-    for (const sentence of SAMPLE) {
-      shown = shown ? `${shown} ${sentence.text}` : sentence.text || "";
-      const emotion = sentence.emotion || "default";
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === "sample-assistant" ? { ...message, content: shown, emotion } : message,
-        ),
-      );
-      showPresence({ state: "sample", emotion, line: "A sample. Nothing is saved.", amp: 0 });
-      await wait(700);
-      if (token !== sampleToken.current) return;
-    }
-    showPresence({ state: "idle", emotion: "bright", line: idleLine(), amp: 0 });
-    setStatusText("Sample finished. Send a message when you want a real reply.");
-  }
-
-  const canSay = Boolean(lastAssistantId.current) && !streaming && !speaking;
-  const markState = presence.state === "sample" ? "idle" : presence.state;
+  const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
+  const cast = manifest?.agents ?? [];
+  const lines = messages.filter((message) => !message.sample);
+  const liveLine = lines.find((message) => message.id === "live");
+  const lastLine = lines.at(-1);
+  const thinkingAgent = streaming && !liveLine ? activeAgent : null;
+  const agentFor = (id: string | null | undefined) =>
+    manifest && id && isCastAgentId(id) ? agentById(manifest, id) : null;
+
+  /** What the dialogue box shows: the clip being spoken, the reply as it streams, or her last line. */
+  function dialogueText(): string {
+    if (caption) return caption;
+    const fromStage =
+      lastLine?.role === "assistant" && (!stageAgent || lastLine.agent_id === stageAgent.id) ? lastLine.content : "";
+    const text = liveLine?.content || (presence.state === "idle" ? fromStage : "");
+    if (text.length <= 260) return text;
+    const cut = text.slice(-260);
+    const start = cut.search(/[.!?。！？]\s/);
+    return `…${start >= 0 ? cut.slice(start + 1).trimStart() : cut}`;
+  }
 
   return (
-    <div className={`shell${railOpen ? " rail-open" : ""}`}>
-      <button
-        type="button"
-        className="rail-toggle"
-        aria-expanded={railOpen}
-        aria-controls="thread-rail"
-        onClick={() => setRailOpen((open) => !open)}
-      >
-        {railOpen ? "Close chats" : "Chats"}
-      </button>
-
-      <aside className="rail" id="thread-rail" aria-label="Sidebar">
-        <div className="rail-head">
-          <p className="brand">Nefarith</p>
-          {railTab === "chats" ? (
-            <button type="button" className="ghost" onClick={() => void createThread()} disabled={streaming || speaking}>
-              New
+    <div
+      className={`house${railOpen ? " menu-open" : ""}`}
+      style={{ ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c" }}
+    >
+      <header className="topbar">
+        <button
+          type="button"
+          className="menu-button"
+          aria-expanded={railOpen}
+          aria-controls="menu"
+          onClick={() => setRailOpen((open) => !open)}
+        >
+          <span className="menu-glyph" aria-hidden="true" />
+          <span className="sr-only">Menu</span>
+        </button>
+        <p className="brand">Nefarith</p>
+        <p className="chat-title" title={title}>
+          {title}
+        </p>
+        <div className="topbar-controls">
+          <button
+            type="button"
+            className={`pill voice-toggle${voiceOn ? " on" : ""}`}
+            aria-pressed={voiceOn}
+            onClick={toggleVoice}
+          >
+            <span className="voice-dot" aria-hidden="true" />
+            <span className="voice-label">{voiceOn ? "Voice on" : "Voice off"}</span>
+          </button>
+          <div className="segmented" role="group" aria-label="Reply language">
+            <button
+              type="button"
+              aria-pressed={voiceLocale === "en"}
+              disabled={streaming}
+              onClick={() => void setLocale("en")}
+            >
+              EN
             </button>
-          ) : null}
+            <button
+              type="button"
+              aria-pressed={voiceLocale === "jp"}
+              disabled={streaming}
+              onClick={() => void setLocale("jp")}
+            >
+              JP
+            </button>
+          </div>
         </div>
-        <div className="rail-tabs" role="tablist" aria-label="Sidebar sections">
-          <button
-            type="button"
-            role="tab"
-            className={`rail-tab${railTab === "chats" ? " active" : ""}`}
-            aria-selected={railTab === "chats"}
-            onClick={() => setRailTab("chats")}
-          >
-            Chats
+      </header>
+
+      <div className="scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
+      <aside className="menu" id="menu" aria-label="Menu" aria-hidden={!railOpen} inert={!railOpen || undefined}>
+        <div className="menu-head">
+          <p className="brand">Nefarith</p>
+          <button type="button" className="pill" onClick={() => setRailOpen(false)}>
+            Close
           </button>
-          <button
-            type="button"
-            role="tab"
-            className={`rail-tab${railTab === "memory" ? " active" : ""}`}
-            aria-selected={railTab === "memory"}
-            onClick={() => {
-              setRailTab("memory");
-              setMemoryTick((tick) => tick + 1);
-            }}
-          >
-            Memory
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className={`rail-tab${railTab === "logs" ? " active" : ""}`}
-            aria-selected={railTab === "logs"}
-            onClick={() => {
-              setRailTab("logs");
-              setLogsTick((tick) => tick + 1);
-            }}
-          >
-            Logs
-          </button>
+        </div>
+        <div className="rail-tabs" role="tablist" aria-label="Menu sections">
+          {(["chats", "memory", "logs"] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              className={`rail-tab${railTab === tab ? " active" : ""}`}
+              aria-selected={railTab === tab}
+              onClick={() => {
+                setRailTab(tab);
+                if (tab === "memory") setMemoryTick((tick) => tick + 1);
+                if (tab === "logs") setLogsTick((tick) => tick + 1);
+              }}
+            >
+              {tab === "chats" ? "Chats" : tab === "memory" ? "Memory" : "Logs"}
+            </button>
+          ))}
         </div>
         {railTab === "chats" ? (
-          <>
+          <div className="chats-panel">
+            <button
+              type="button"
+              className="new-chat"
+              onClick={() => {
+                void createThread();
+                setRailOpen(false);
+              }}
+              disabled={streaming}
+            >
+              New chat
+            </button>
             <ul className="thread-list">
               {threads.map((thread) => (
                 <li key={thread.id}>
                   <button
                     type="button"
                     className={`thread-item${thread.id === activeId ? " active" : ""}`}
-                    onClick={() => void selectThread(thread.id)}
-                    disabled={streaming || speaking}
+                    onClick={() => {
+                      stopAllSpeech();
+                      void selectThread(thread.id);
+                      setRailOpen(false);
+                    }}
+                    disabled={streaming}
                   >
                     <span>{thread.title}</span>
                   </button>
                 </li>
               ))}
             </ul>
+            <label className="setting">
+              <input
+                type="checkbox"
+                checked={longSession}
+                onChange={(event) => void toggleSession(event.target.checked)}
+              />
+              <span>
+                <strong>Long session</strong>
+                <span className="setting-note">Use the deeper model for this chat. Slower, costs more.</span>
+              </span>
+            </label>
             <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
               {health}
             </p>
-          </>
+          </div>
         ) : railTab === "memory" ? (
           <MemoryPanel refreshKey={memoryTick} nameFor={(id) => shortNameFor(manifest, id)} />
         ) : (
@@ -916,178 +897,55 @@ export default function App() {
         )}
       </aside>
 
-      <main className="stage">
-        <header className="stage-head">
-          <div>
-            <p className="cast-kicker">On stage</p>
-            <h1>{stageAgent?.displayName || activeAgent?.displayName || "Nefarith"}</h1>
-            <p className="hint">{title}. Text first. Say that plays the voice.</p>
-          </div>
-          <div className="stage-controls">
-            <button
-              type="button"
-              className={`voice-toggle${voiceOn ? " on" : ""}`}
-              aria-pressed={voiceOn}
-              onClick={toggleVoice}
-            >
-              {voiceOn ? "Voice on" : "Voice off"}
-            </button>
-            <div className="locale-switch" role="group" aria-label="Voice language">
-              <button
-                type="button"
-                className={`locale-btn${voiceLocale === "en" ? " active" : ""}`}
-                aria-pressed={voiceLocale === "en"}
-                disabled={streaming || speaking}
-                onClick={() => void setLocale("en")}
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                className={`locale-btn${voiceLocale === "jp" ? " active" : ""}`}
-                aria-pressed={voiceLocale === "jp"}
-                disabled={streaming || speaking}
-                onClick={() => void setLocale("jp")}
-              >
-                JP
-              </button>
-            </div>
-            <label className="session-switch">
-              <input
-                type="checkbox"
-                checked={longSession}
-                onChange={(event) => void toggleSession(event.target.checked)}
-              />
-              <span>Long session</span>
-            </label>
-          </div>
-        </header>
+      <main className="room">
+        <Stage
+          agent={stageAgent}
+          cast={cast}
+          activeId={activeAgentId}
+          speakingId={speakingAgentId}
+          presence={presence}
+          caption={dialogueText()}
+          onSelect={(id) => {
+            stopAllSpeech();
+            void selectAgent(id);
+          }}
+          onStageStatus={onStageStatus}
+        />
 
-        <div className="stage-body">
-          <section
-            className="presence"
-            data-state={markState}
-            data-emotion={presence.emotion}
-            style={{
-              ["--amp" as string]: presence.amp.toFixed(3),
-              ["--agent-accent" as string]: stageAgent?.accent || activeAgent?.accent || "#0a5c5c",
-            }}
-            aria-live="polite"
-          >
-            <div className="presence-frame">
-              {stageAgent ? (
-                <Suspense
-                  fallback={
-                    <div className="vrm-stage" data-status="loading">
-                      <div className="vrm-fallback">
-                        <div className="presence-mark">
-                          <span className="ring" />
-                          <span className="core" />
-                        </div>
-                        <p className="vrm-fallback-label">Loading stage…</p>
-                      </div>
-                    </div>
-                  }
-                >
-                  <VrmStage
-                    agent={stageAgent}
-                    emotion={presence.emotion}
-                    amp={presence.amp}
-                    activity={presence.state}
-                    onStatus={onStageStatus}
-                  />
-                </Suspense>
-              ) : (
-                <div className="vrm-stage" data-status="loading">
-                  <div className="vrm-fallback">
-                    <div className="presence-mark">
-                      <span className="ring" />
-                      <span className="core" />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-            <div className="presence-copy">
-              <p className="presence-name">{speakerName}</p>
-              <p className="presence-line">{presence.line}</p>
-              <p className="stage-detail">{stageDetail}</p>
-            </div>
-            {manifest && (
-              <div className="cast-strip" role="tablist" aria-label="Companions">
-                {manifest.agents.map((agent) => (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={agent.id === activeAgentId}
-                    className={`cast-chip${agent.id === activeAgentId ? " active" : ""}`}
-                    style={{ ["--chip-accent" as string]: agent.accent }}
-                    onClick={() => selectAgent(agent.id)}
-                  >
-                    {agent.shortName}
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="messages" ref={messagesBox} aria-live="polite">
-            {messages.length === 0 && !streaming ? (
-              <p className="empty">
-                Talk with {speakerName}, or tap another companion to bring them on stage. Drop licensed VRMs into
-                assets/vrm to replace the mark.
-              </p>
-            ) : (
-              messages.map((message) => (
-                <div key={message.id} className={`bubble ${message.role}${message.sample ? " sample" : ""}`}>
-                  <span className="meta">
-                    {message.role === "assistant"
-                      ? [
-                          shortNameFor(manifest, message.agent_id) || speakerName,
-                          message.emotion && message.emotion !== "default" ? message.emotion : "",
-                          message.model?.replace(/^claude-/, ""),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")
-                      : "You"}
-                  </span>
-                  <div className="body">{message.content}</div>
-                </div>
-              ))
-            )}
-          </section>
-        </div>
-
-        <form className="composer" onSubmit={(event) => void send(event)}>
-          <label className="sr-only" htmlFor="prompt">
-            Message
-          </label>
-          <textarea
-            id="prompt"
-            ref={promptRef}
-            rows={2}
-            placeholder={`Ask ${speakerName}…`}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onDraftKey}
-            required
+        <div className="side">
+          <Script
+            ref={messagesBox}
+            lines={lines}
+            agentFor={agentFor}
+            thinkingAgent={thinkingAgent}
+            onStageName={speakerName}
+            replayingId={replayingId}
+            canReplay={canSay}
+            onReplay={(id) => void sayThat(id)}
           />
-          <div className="composer-actions">
-            <button type="button" className="ghost" onClick={() => void playSample()} disabled={streaming || speaking}>
-              Sample
+
+          <form className="composer" onSubmit={(event) => void send(event)}>
+            <label className="sr-only" htmlFor="prompt">
+              Message to {speakerName}
+            </label>
+            <textarea
+              id="prompt"
+              ref={promptRef}
+              rows={1}
+              placeholder={`Talk to ${speakerName}…`}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={onDraftKey}
+              required
+            />
+            <button type="submit" className="send" disabled={streaming || !draft.trim()}>
+              {streaming ? "…" : "Send"}
             </button>
-            <button type="button" className="ghost say-that" onClick={() => void sayThat()} disabled={!canSay}>
-              Say that
-            </button>
-            <button type="submit" id="send" disabled={streaming}>
-              Send
-            </button>
-          </div>
-        </form>
-        <p className={`status${statusError ? " error" : ""}`} role="status">
-          {status}
-        </p>
+          </form>
+          <p className={`status${statusError ? " error" : ""}`} role="status">
+            {status}
+          </p>
+        </div>
       </main>
     </div>
   );

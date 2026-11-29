@@ -38,7 +38,7 @@ import {
   replyLanguage,
   turnContext,
 } from "./turn-context.ts";
-import { createSpeechReader, type SpokenSentence } from "./sentences.ts";
+import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
 import type { createAnthropic } from "./anthropic.ts";
@@ -69,6 +69,9 @@ const messageBody = z.object({
   /** Speak the reply while it streams. */
   speak: z.boolean().optional(),
 });
+/** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
+const LEAD_NAME_TAG = /^\s*\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]\s*/i;
+
 const memoryBody = z.object({ content: z.string().trim().min(1).max(500) });
 
 const speakBody = z.object({
@@ -448,10 +451,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       ) => {
         // The gate kept the directive out of the visible text; read it from the raw stream.
         const parsed = parseHandoffDirective(gate.raw());
-        const cleanText = parseHandoffDirective(visibleText).cleanText;
+        // Keep the reply's own line breaks for reading; fall back to the spoken text.
+        const cleanText =
+          displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || parseHandoffDirective(visibleText).cleanText;
         // A companion can't summon herself; treat that as no handoff.
         const action =
-          parsed.action?.type === "summon" && parsed.action.agentId === speaker.id
+          (parsed.action?.type === "summon" && parsed.action.agentId === speaker.id) ||
+          // The owner just picked this companion; she doesn't walk off in the same breath.
+          (parsed.action?.type === "hand_back" && arrival?.calledByOwner)
             ? null
             : parsed.action;
         turnAction = action;
@@ -704,6 +711,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       .header("content-type", clip.contentType)
       .header("cache-control", "no-store")
       .header("x-nef-emotion", clip.emotion)
+      // Shown as the dialogue line while this clip plays; encoded for Japanese.
+      .header("x-nef-clip-text", encodeURIComponent(clip.text))
       .header("x-nef-speech-ms", String(clip.wallMs))
       .header("x-nef-voice-id", clip.voiceId)
       .send(clip.audio);
@@ -766,7 +775,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const locale = localeForThread(thread ?? { voice_locale: "en" });
     const agent = agentForMessage(message);
     const profile = voiceFor(agent, locale);
-    prepareSpeech(message, agent, locale);
+    // Live clips already exist for replies spoken as they streamed.
+    if (!liveSpeech.has(message.id)) prepareSpeech(message, agent, locale);
     return {
       messageId: message.id,
       locale,

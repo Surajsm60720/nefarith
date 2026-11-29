@@ -81,17 +81,28 @@ export function presenceFor(now: Date, timeZone: string): PresenceCue {
  * the same note on every turn, so the prompt prefix stays stable for caching,
  * and the speaker can tell when the owner has been away.
  */
+/**
+ * Tag every user message with when it was sent: the time, plus the date only
+ * when a new day starts. Older messages keep the same note on every turn, so
+ * the prompt prefix stays stable for caching, and the speaker can tell late
+ * nights and long gaps. (A full date on every line made companions mention the
+ * weekday in nearly every reply.)
+ */
 export function withTimeNotes<
   T extends { role: "user" | "assistant"; content: string; created_at?: string | null },
 >(messages: T[], now: Date, timeZone: string): T[] {
+  let lastDay = "";
   return messages.map((message) => {
     if (message.role !== "user") return { ...message };
     const sent = message.created_at ? new Date(message.created_at) : now;
     const when = Number.isNaN(sent.getTime()) ? now : sent;
-    return {
-      ...message,
-      content: `${message.content}\n\n[context] ${presenceFor(when, timeZone).modelNote}`,
-    };
+    const day = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short", year: "numeric" }).format(when);
+    const time = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when);
+    const slot = presenceFor(when, timeZone).slot;
+    const late = slot === "night" ? " It's late; the owner may be tired." : "";
+    const note = `sent ${time}${day !== lastDay ? `, ${day}` : ""} (${slot}).${late}`;
+    lastDay = day;
+    return { ...message, content: `${message.content}\n\n[context] ${note}` };
   });
 }
 

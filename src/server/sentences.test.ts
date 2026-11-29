@@ -141,3 +141,14 @@ describe("stage directions", () => {
     assert.equal(parseReply("Step one is **back up first**. Then go.").text, "Step one is **back up first**. Then go.");
   });
 });
+
+describe("display text", () => {
+  it("keeps list lines and paragraphs, drops tags and narration", async () => {
+    const { displayText } = await import("./sentences.ts");
+    assert.equal(
+      displayText("[emotion:default] Here's the plan:\n\n1. Find them.\n2. [emotion:concerned] Rename them.\n*Ellie cracks her knuckles.*\nDone."),
+      "Here's the plan:\n\n1. Find them.\n2. Rename them.\nDone.",
+    );
+    assert.equal(displayText("Fine.[emotion:quiet]Thanks."), "Fine. Thanks.");
+  });
+});

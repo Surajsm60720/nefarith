@@ -181,6 +181,25 @@ export function parseSpeech(raw: string, final: boolean): ParsedReply {
   return { emotion, text, sentences };
 }
 
+/**
+ * The reply as the owner should read it: emotion tags and narrated actions
+ * removed, but paragraphs and list lines kept (sentences are joined with
+ * spaces for speech, which flattens a checklist into one paragraph).
+ */
+export function displayText(raw: string): string {
+  return raw
+    .replace(STAGE_DIRECTION, "")
+    .replace(/[ \t]*\[emotion:[a-z]+\][ \t]*/gi, (match, offset: number, whole: string) => {
+      const before = whole[offset - 1];
+      const after = whole[offset + match.length];
+      // Keep one space between words the tag sat between.
+      return before && after && !/\s/.test(before) && !/\s/.test(after) ? " " : "";
+    })
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function parseReply(raw: string): ParsedReply {
   return parseSpeech(raw, true);
 }

@@ -233,18 +233,13 @@ export function VrmStage({ agent, emotion, amp, activity, onStatus }: Props) {
     <div className="vrm-stage" data-status={status} style={{ ["--agent-accent" as string]: agent.accent }}>
       <div className="vrm-canvas" ref={hostRef} aria-hidden="true" />
       {status !== "ready" && (
-        <div className="vrm-fallback">
-          <div className="presence-mark">
-            <span className="ring" />
-            <span className="core" />
-          </div>
-          <p className="vrm-fallback-label">
-            {status === "loading"
-              ? `Loading ${agent.shortName}…`
-              : status === "error"
-                ? "Model failed to load"
-                : `Mark for ${agent.shortName}`}
-          </p>
+        <div className="sigil" aria-hidden={status === "missing"}>
+          <span className="sigil-ring outer" />
+          <span className="sigil-ring inner" />
+          <span className="sigil-letter">{agent.displayName.charAt(0)}</span>
+          {status === "loading" || status === "error" ? (
+            <p className="sigil-note">{status === "loading" ? `${agent.shortName} is getting ready…` : "Her model didn't load."}</p>
+          ) : null}
         </div>
       )}
     </div>

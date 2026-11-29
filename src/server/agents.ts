@@ -272,6 +272,8 @@ When the request belongs to someone else, hand it over in a line or two in your 
 \`summon <id> <short reason>\`${handBack}
 where \`<id>\` is one of: ${targets}. Never summon for ordinary chat. The directive line is hidden from the owner.
 
+The owner chooses who they talk to. If they called you or are chatting with you, stay — a light topic is not a reason to leave. Hand the stage back only when they say they're done with you, ask for someone else, or the job is finished.
+
 ## Feelings
 
 Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is one of \`default\`, \`quiet\`, \`bright\`, \`concerned\`. One tag per sentence at most. Most replies carry at least one tag; the tag drives your face and voice. Write the tag bare — no asterisks, quotes, or markdown around it.
@@ -296,13 +298,13 @@ Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
 - Don't invent memories, files, or tools you don't have. If you can't do something from here, say so plainly — in character.
-- Lines starting \`[context]\` in owner messages come from the hub, not the owner: the local time each message was sent. Use them the way someone in the room would know the time — notice a late night or a long gap — but mention time only when it matters, and never quote the line.`;
+- Lines starting \`[context]\` in owner messages come from the hub, not the owner: when each message was sent. Notice a late night or a long gap the way someone in the room would, but don't mention the day, date, or time unless it matters to what the owner said. Never quote the line.`;
 }
 
 /** Hub note for the arriving companion's first line. */
 export function arrivalNote(from: AgentRecord, reason: string, calledByOwner = false): string {
   if (calledByOwner) {
-    return `The owner just called you by name, so you're on stage now (${from.shortName} was before you). Answer the owner yourself, in your own voice — you are not ${from.shortName}.`;
+    return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;
   }
   return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }

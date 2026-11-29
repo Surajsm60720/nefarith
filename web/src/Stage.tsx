@@ -1,0 +1,97 @@
+import { lazy, Suspense } from "react";
+import type { CastAgent } from "./cast.ts";
+import { isMostlyJapanese } from "./text.ts";
+import type { StageStatus } from "./VrmStage.tsx";
+
+const VrmStage = lazy(async () => {
+  const mod = await import("./VrmStage.tsx");
+  return { default: mod.VrmStage };
+});
+
+export type PresenceState = {
+  state: "idle" | "thinking" | "speaking" | "sample";
+  emotion: string;
+  line: string;
+  amp: number;
+};
+
+type Props = {
+  /** Who the light is on: the speaker, or whoever holds the stage. */
+  agent: CastAgent | null;
+  cast: CastAgent[];
+  activeId: string;
+  speakingId: string | null;
+  presence: PresenceState;
+  /** The line shown in the dialogue box. */
+  caption: string;
+  onSelect: (id: CastAgent["id"]) => void;
+  onStageStatus: (status: StageStatus, detail: string) => void;
+};
+
+
+/** Accent colours are dark; on the night stage they need a lifted tint to glow. */
+function glow(accent: string, amount: number) {
+  return `color-mix(in oklab, ${accent} ${amount}%, white)`;
+}
+
+export function Stage({ agent, cast, activeId, speakingId, presence, caption, onSelect, onStageStatus }: Props) {
+  const state = presence.state === "sample" ? "idle" : presence.state;
+  return (
+    <section
+      className="stage"
+      data-state={state}
+      data-emotion={presence.emotion}
+      style={{ ["--amp" as string]: presence.amp.toFixed(3) }}
+      aria-label="Stage"
+    >
+      <div className="spotlight" aria-hidden="true" />
+      <div className="figure">
+        {agent ? (
+          <Suspense fallback={null}>
+            <VrmStage
+              agent={agent}
+              emotion={presence.emotion}
+              amp={presence.amp}
+              activity={presence.state}
+              onStatus={onStageStatus}
+            />
+          </Suspense>
+        ) : null}
+      </div>
+
+      <div className="dialogue" aria-live="polite">
+        <p className="nameplate">{agent?.shortName ?? "Nef"}</p>
+        <p
+          className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
+          lang={isMostlyJapanese(caption) ? "ja" : undefined}
+        >
+          {caption || (state === "thinking" ? "…" : presence.line)}
+        </p>
+      </div>
+
+      <nav className="cast" aria-label="Companions">
+        {cast.map((member) => {
+          const active = member.id === activeId;
+          const speaking = member.id === speakingId;
+          return (
+            <button
+              key={member.id}
+              type="button"
+              className="token"
+              aria-pressed={active}
+              aria-label={`${member.displayName}${active ? ", on stage" : ""}`}
+              data-speaking={speaking || undefined}
+              style={{ ["--token" as string]: member.accent, ["--token-glow" as string]: glow(member.accent, 55) }}
+              onClick={() => onSelect(member.id)}
+            >
+              <span className="token-sigil" aria-hidden="true">
+                {member.displayName.charAt(0)}
+              </span>
+              <span className="token-name">{member.shortName}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </section>
+  );
+}

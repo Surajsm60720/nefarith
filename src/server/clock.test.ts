@@ -43,8 +43,9 @@ describe("buildModelMessages", () => {
       "Asia/Kolkata",
     );
     assert.equal(history[2]?.content, "Now.");
-    assert.match(built[0]?.content ?? "", /^Earlier\.\n\n\[context\] Local time /);
-    assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] Local time .*\(morning\)/);
+    // Date only on the first message of a day; never the weekday.
+    assert.match(built[0]?.content ?? "", /^Earlier\.\n\n\[context\] sent 10:00 am, 15 Jan 2026 \(morning\)\.$/);
+    assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] sent 10:00 am \(morning\)\.$/);
     assert.equal(built[1]?.content, "Noted.");
   });
 

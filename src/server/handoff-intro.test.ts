@@ -151,6 +151,35 @@ describe("summon intro", () => {
   });
 });
 
+describe("owner's choice sticks", () => {
+  it("ignores a hand_back in the reply of a companion the owner called by name", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-stay-"));
+    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "t.sqlite"), notesDir: join(dir, "notes") };
+    const db = openDb(cfg);
+    const app = await createApp({
+      cfg,
+      db,
+      anthropic: scripted(["Um, it's おはよう.\nhand_back light chat"], []),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache: createSpeechCache(),
+      agents: loadAgents(cfg.root),
+    });
+    const threadId = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id;
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/messages`,
+      payload: { content: "amy, how do you say good morning in japanese?" },
+    });
+    const done = events(res.body).find((e) => e.name === "done")!;
+    assert.equal(done.data.agent_id, "amethyst");
+    assert.equal(done.data.activeAgentId, "amethyst");
+    assert.equal(done.data.handoff, null);
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe("memory and friendship", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-mem-"));
   const cfg = {

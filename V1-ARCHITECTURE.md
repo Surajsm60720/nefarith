@@ -75,7 +75,7 @@ Agents may emit a single machine action the hub parses and strips before display
 
 The hub validates the target, switches `active_agent_id`, loads that character + voice + VRM, and may run one short intro turn. Specialists do not quietly answer in Nef’s voice.
 
-Owner shortcuts: naming an agent (“Capella, take this”) is an explicit summon with the same hub path.
+Owner shortcuts: naming an agent (“Capella, take this”, “amy, please…”, “summon yuri”) brings her on stage before she answers (`src/server/address.ts`). She stays: a hand-back in that reply is ignored. Other agents' lines reach the speaker as quoted speech on the user side (`[Nef said] …`), never as her own turns.
 
 ---
 
@@ -123,8 +123,8 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 
 | Rule | Decision |
 | --- | --- |
-| Slot | Per-agent EN + JP Kokoro profiles (`voiceId`, `voiceLang`, `speed`). Speak-on-request only. |
-| Locale | Thread `voice_locale` (`en` \| `jp`). UI toggle. JP replies in Japanese; handoff directives stay English. |
+| Slot | Per-agent voice. Replies speak live while they stream (Voice on/off toggle); each sentence group renders in order and the page plays clip n while n+1 renders. Play on any line replays it. |
+| Locale | Thread `voice_locale` (`en` \| `jp`) plus the owner's own language: writing in Japanese gets a Japanese reply. A per-turn note next to the owner's message sets the language. The voice follows the reply text. |
 | Local TTS | Kokoro MLX server (`scripts/kokoro/`) — default for cast audition on this Mac. |
 | Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
 | Emotion | Sentence tags drive the face. Kokoro varies pace per mood. Qwen renders the whole reply in one locked voice (mood instructions changed the speaker mid-reply, so they are off). |
@@ -193,6 +193,10 @@ Keep existing thread + SSE message routes. Extend:
 ---
 
 ## UI composition (cast page)
+
+Shipped 29 Nov 2026 as a theatre: a night stage lit in the on-stage agent's colour (fades on handoff), a visual-novel dialogue box showing the line being spoken, five cast tokens (speaker glows), and the script (conversation) beside it on wide screens or below it on phones. Chats, Memory, Logs, and Long session live in a menu drawer. Until VRMs exist, each agent is a lettered sigil that reacts to mood and voice level.
+
+Original v1 brief:
 
 First useful cast viewport:
 
