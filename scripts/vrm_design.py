@@ -370,6 +370,12 @@ DESIGNS = {
         "paint": [("Tops", nef_gown)],
         "extras": [nef_crown],
     },
+    # Yuri: built in VRoid after a reference look (braids, ruffled blouse and corset, layered skirt,
+    # garter thigh-highs), made hers: plum hair with a centre part, VRoid's plum-and-silver dress,
+    # 170 cm with a fuller figure. Export with Default materials: atlasing shares the iris texture with the face.
+    "yuri": {
+        "palette": [("EyeIris", "#8A73B0"), ("FaceBrow", "#3E2A40")],
+    },
     # Ellie: built in VRoid after a reference look (long hair, upright ahoge, party dress, strap shoes),
     # then made hers: cherry hair (set in VRoid), ivory dress with wine trim, green eyes, black hairband.
     "capella": {

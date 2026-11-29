@@ -6,7 +6,7 @@ Design recipes for VRoid Studio, written from each character note. They describe
 
 | | Height | Silhouette | Main colour (matches her stage light) |
 |---|---|---|---|
-| Yuri | 170 cm (tallest) | Long hair over one shoulder, long skirt | Plum |
+| Yuri | 170 cm (tallest) | Centre-parted long hair with braids, fuller figure, bell sleeves | Plum |
 | Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
 | Ellie | 158 cm | Long cherry hair, black hairband, ivory party dress | Wine red |
 | Amy | 155 cm | Heavy bangs, oversized sweater | Amethyst |
@@ -33,13 +33,14 @@ Built and exported from VRoid, then finished by `npm run vrm:design -- nef` (`sc
 
 *The calm older sister. Composed, elegant, reassuring.*
 
-- **Face:** calm, gentle eyes with a slightly narrower, mature shape; soft arched eyebrows. Faint, kind smile at rest.
-- **Eyes:** iris `#8A73B0` (soft violet), gentle highlight.
-- **Hair:** long and straight, gathered into a low loose braid or swept over one shoulder; neat centre or side part. Base `#4A3348` (plum-brown), highlight `#7E6390`.
-- **Body:** 170 cm, slightly longer legs (Body → Leg length a touch up).
-- **Outfit:** soft knit cardigan `#E8E0EC` over a blouse `#F6F2F7`, long pleated skirt `#5A4A7A`, low heels or loafers.
-- **Accent:** thin round glasses (she's the one who reviews plans) — optional but strongly in character. A small hair clip in `#5A4A7A`.
-- **Why:** height and the long skirt give her authority without sharpness; the braid over the shoulder and soft knit keep it warm. Glasses = second look.
+Built in VRoid after a reference look (braids, ruffled blouse and corset, layered skirt, garter thigh-highs), rebuilt from VRoid presets rather than copied, then finished by `npm run vrm:design -- yuri`:
+
+- **Hair:** centre-parted fringe that clears the forehead, long side locks, long back hair ending in two braids. Plum `#5A3A5E`, highlight `#A586B8`.
+- **Face:** soft, slightly narrowed eyes (Eye Size Y −0.45, Outer Eye Slant −0.95). Irises violet `#8A73B0`, brows plum-brown `#3E2A40` (script).
+- **Outfit:** VRoid's plum-and-silver dress set (bell sleeves, white frilled collar, sash, layered skirt), black garter thigh-highs.
+- **Body:** 170.6 cm (Fem Height 0.03, Leg Length 0.15), Chest Size 1.0 (the slider's maximum), Chest Prominence 0.5. She's the older sister.
+- **Export:** Materials **Default** (17). Reducing materials atlases the iris onto the face texture, so the iris recolour would tint her whole face.
+- **Polygons:** ~44k. File 14.4 MB: over the 12 MB budget, but the weight is the dress detail.
 
 ## Ellie — Capella
 
