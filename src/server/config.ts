@@ -25,6 +25,7 @@ export type Config = {
   dbPath: string;
   webDir: string;
   vrmDir: string;
+  notesDir: string;
 };
 
 function speechSlot(value: string | undefined): Config["speech"] {
@@ -60,6 +61,7 @@ export function loadConfig(): Config {
     dbPath: resolve(dataDir, "nefarith.sqlite"),
     webDir: resolve(root, "dist/web"),
     vrmDir: resolve(root, "assets/vrm"),
+    notesDir: resolve(root, "notes"),
   };
 }
 

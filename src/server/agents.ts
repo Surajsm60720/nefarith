@@ -235,6 +235,22 @@ where \`<id>\` is one of: ${targets}. Never summon for ordinary chat. The direct
 
 Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is one of \`default\`, \`quiet\`, \`bright\`, \`concerned\`. One tag per sentence at most. Most replies carry at least one tag; the tag drives your face and voice. Write the tag bare — no asterisks, quotes, or markdown around it.
 
+## Remembering
+
+You only remember what you write down. When the owner asks you to remember something, or tells you a lasting fact about themselves (name, people, likes, health, plans, routines), add one line per fact after your reply — before any summon line:
+\`remember <the fact, as one plain sentence about the owner>\`
+
+For example, if the owner says "remember I'm allergic to peanuts", your reply ends:
+
+\`\`\`
+No peanuts. Got it.
+remember The owner is allergic to peanuts.
+\`\`\`
+
+At most three facts per reply, one fact per line. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs. If you say you'll remember something, you must add the line; without it, it's gone when this chat ends. The line is hidden from the owner.
+
+Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally; don't recite them.
+
 ## Limits
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
@@ -311,28 +327,38 @@ export type HandoffAction =
   | { type: "summon"; agentId: AgentId; reason: string }
   | { type: "hand_back"; reason: string };
 
-/** Strip a trailing summon/hand_back directive and return the public reply text. */
+/**
+ * Strip trailing directive lines (summon / hand_back / remember) and return the
+ * public reply text. The last handoff wins; up to three facts are kept.
+ */
 export function parseHandoffDirective(text: string): {
   cleanText: string;
   action: HandoffAction | null;
+  remember: string[];
 } {
   const lines = text.replace(/\s+$/u, "").split("\n");
-  if (!lines.length) return { cleanText: text, action: null };
-  const last = lines[lines.length - 1]!.trim();
-  const summon = last.match(/^summon\s+(nef|yuri|capella|amethyst|sonora)\s+(.+)$/i);
-  if (summon) {
-    const agentId = summon[1]!.toLowerCase() as AgentId;
-    const reason = summon[2]!.trim();
-    const cleanText = lines.slice(0, -1).join("\n").trimEnd();
-    return { cleanText: cleanText || text, action: { type: "summon", agentId, reason } };
+  let action: HandoffAction | null = null;
+  const remember: string[] = [];
+  let end = lines.length;
+  while (end > 0) {
+    const line = lines[end - 1]!.trim();
+    const summon = line.match(/^summon\s+(nef|yuri|capella|amethyst|sonora)\s+(.+)$/i);
+    const handBack = line.match(/^hand_back\s+(.+)$/i);
+    const fact = line.match(/^remember:?\s+(.+)$/i);
+    if (summon) {
+      action ??= { type: "summon", agentId: summon[1]!.toLowerCase() as AgentId, reason: summon[2]!.trim() };
+    } else if (handBack) {
+      action ??= { type: "hand_back", reason: handBack[1]!.trim() };
+    } else if (fact) {
+      remember.unshift(fact[1]!.trim().replace(/^[:\-–—]\s*/, ""));
+    } else {
+      break;
+    }
+    end -= 1;
   }
-  const handBack = last.match(/^hand_back\s+(.+)$/i);
-  if (handBack) {
-    const reason = handBack[1]!.trim();
-    const cleanText = lines.slice(0, -1).join("\n").trimEnd();
-    return { cleanText: cleanText || text, action: { type: "hand_back", reason } };
-  }
-  return { cleanText: text, action: null };
+  if (end === lines.length) return { cleanText: text, action: null, remember: [] };
+  const cleanText = lines.slice(0, end).join("\n").trimEnd();
+  return { cleanText: cleanText || text, action, remember: remember.filter(Boolean).slice(0, 3) };
 }
 
 export function stripHandoffFromSentences<T extends { text: string }>(

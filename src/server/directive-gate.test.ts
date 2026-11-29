@@ -36,3 +36,14 @@ describe("directive gate", () => {
     assert.equal(gate.push("Bye."), "Bye.");
   });
 });
+
+describe("directive gate with several directives", () => {
+  it("hides remember and summon lines together", () => {
+    const { shown } = run(["Got it, oat milk.\nremem", "ber The owner takes oat milk\nsummon capella grocery list"]);
+    assert.equal(shown, "Got it, oat milk.");
+  });
+
+  it("releases text that follows a directive-looking line", () => {
+    assert.equal(run(["Okay.\nremember this\nNo wait."]).shown, "Okay.\nremember this\nNo wait.");
+  });
+});

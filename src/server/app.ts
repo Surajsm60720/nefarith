@@ -27,6 +27,8 @@ import type { Db, Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
 import { segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
+import { syncNotes } from "./notes.ts";
+import { FRIENDSHIP_DAILY_CAP, friendshipLevel, localDay, turnContext } from "./turn-context.ts";
 import { createSpeechReader, type SpokenSentence } from "./sentences.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
@@ -54,6 +56,8 @@ const handoffBody = z.object({
   reason: z.string().trim().max(200).optional(),
 });
 const messageBody = z.object({ content: z.string().trim().min(1).max(20_000) });
+const memoryBody = z.object({ content: z.string().trim().min(1).max(500) });
+
 const speakBody = z.object({
   messageId: z.string().optional(),
   voiceLocale: z.enum(["en", "jp"]).optional(),
@@ -413,6 +417,31 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         db.addMessage(assistant);
         db.touchThread(thread.id, assistant.created_at);
         prepareSpeech(assistant, speaker, voiceLocale);
+        const remembered = parsed.remember.map((fact) =>
+          db.memory.add({
+            content: fact,
+            agentId: speaker.id,
+            threadId: thread.id,
+            now: assistant.created_at,
+          }),
+        );
+        for (const memory of remembered) {
+          logUsage({
+            kind: "info",
+            thread_id: thread.id,
+            message_id: assistant.id,
+            agent_id: speaker.id,
+            provider: "hub",
+            model: null,
+            latency_ms: null,
+            ttft_ms: null,
+            input_tokens: null,
+            output_tokens: null,
+            chars: memory.content.length,
+            detail: `remembered: ${memory.content}`,
+            meta: JSON.stringify({ memoryId: memory.id }),
+          });
+        }
         const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
           read: timing?.cacheReadTokens,
           write: timing?.cacheWriteTokens,
@@ -447,6 +476,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         writeSse(reply, "done", {
           ...forClient(assistant),
           handoff: action,
+          remembered: remembered.map((memory) => ({ id: memory.id, content: memory.content })),
           activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
           usage: {
             latencyMs: timing?.latencyMs ?? null,
@@ -464,9 +494,22 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         shortName: speaker.shortName,
         arriving: Boolean(arrival),
       });
+      const recallText = content;
+      try {
+        syncNotes(cfg.root, cfg.notesDir, db.memory);
+      } catch (error) {
+        app.log.warn({ err: error }, "notes sync failed");
+      }
+      const trailing = turnContext({
+        speakerId: speaker.id,
+        arrival: arrival ? arrivalNote(arrival.from, arrival.reason) : undefined,
+        memories: db.memory.recall(recallText),
+        notes: db.memory.notes.search(recallText),
+        friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
+      });
       await anthropic.streamReply({
         system: systemPromptFor(speaker, voiceLocale, agents),
-        stageNote: arrival ? arrivalNote(arrival.from, arrival.reason) : undefined,
+        trailingContext: trailing,
         history,
         longSession: useDeep,
         speaker: { id: speaker.id, names },
@@ -525,6 +568,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     try {
       writeSse(reply, "user", userMessage);
       const action = await runTurn(agent);
+      // Capella warms up when the owner talks to her or hands her a job.
+      if (agent.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) {
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+        db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      }
       // The summoned companion walks on and speaks. One intro per owner
       // message, so two companions can't pass the stage back and forth.
       if (action?.type === "summon") {
@@ -552,6 +600,36 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     } finally {
       if (!reply.raw.writableEnded) reply.raw.end();
     }
+  });
+
+  app.get("/api/memories", async () => ({ memories: db.memory.list() }));
+
+  app.post("/api/memories", async (request, reply) => {
+    const parsed = memoryBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "content required" });
+    const memory = db.memory.add({ content: parsed.data.content, agentId: null, now: new Date().toISOString() });
+    return reply.code(201).send({ memory });
+  });
+
+  app.delete("/api/memories/:id", async (request, reply) => {
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isInteger(id) || !db.memory.remove(id)) {
+      return reply.code(404).send({ error: "Memory not found" });
+    }
+    return { ok: true };
+  });
+
+  const friendshipView = () => {
+    const state = db.memory.friendship.get();
+    const level = friendshipLevel(state.points);
+    return { points: state.points, level: level.name, next: level.next, dailyCap: FRIENDSHIP_DAILY_CAP };
+  };
+
+  app.get("/api/friendship", async () => ({ capella: friendshipView() }));
+
+  app.post("/api/friendship/reset", async () => {
+    db.memory.friendship.reset();
+    return { capella: friendshipView() };
   });
 
   app.get("/api/messages/:id/speech", async (request, reply) => {

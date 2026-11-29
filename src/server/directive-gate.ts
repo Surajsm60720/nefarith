@@ -1,31 +1,44 @@
-const DIRECTIVES = ["summon", "hand_back"];
+const DIRECTIVES = ["summon", "hand_back", "remember"];
 
-/** True when `line` is, or could still grow into, a summon/hand_back directive. */
+/** True for a complete directive line. */
+export function isDirective(line: string): boolean {
+  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S|remember:?\s+\S)/i.test(line);
+}
+
+/** True when `line` is, or could still grow into, a directive. */
 function mayBeDirective(line: string): boolean {
   const head = line.trimStart().toLowerCase();
   if (!head) return false;
-  return DIRECTIVES.some(
-    (word) => word.startsWith(head) || head.startsWith(`${word} `) || head === word,
-  );
+  return DIRECTIVES.some((word) => word.startsWith(head) || head.startsWith(`${word} `) || head.startsWith(`${word}:`) || head === word);
 }
 
 /**
- * Sits between the model stream and the speech reader. A trailing line that
- * could be a handoff directive is held back, so the owner never sees or hears
- * it. `finish` drops it if it really was one; the raw text keeps it for parsing.
+ * Sits between the model stream and the speech reader. Trailing lines that are
+ * (or could become) directives — summon, hand_back, remember — are held back,
+ * so the owner never sees or hears them. `finish` drops them if they really
+ * were directives; `raw` keeps everything for parsing.
  */
 export function createDirectiveGate() {
   let raw = "";
   let forwarded = 0;
 
+  /** Offset where the trailing directive block starts, or -1 if there is none. */
+  function blockStart(): { offset: number; complete: boolean } | null {
+    const lines = raw.split("\n");
+    const last = lines.length - 1;
+    if (!mayBeDirective(lines[last] ?? "")) return null;
+    let first = last;
+    while (first > 0 && isDirective(lines[first - 1] ?? "")) first -= 1;
+    const offset = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
+    const complete = lines.slice(first).every(isDirective);
+    return { offset, complete };
+  }
+
   function release(final: boolean): string {
-    const lastBreak = raw.lastIndexOf("\n");
-    const tail = raw.slice(lastBreak + 1);
-    const hold = mayBeDirective(tail);
-    // Hold the line and its newline while it could still be a directive. On
-    // finish, a real directive is dropped; anything else is released.
+    const block = blockStart();
     let upto = raw.length;
-    if (hold && (!final || isDirective(tail))) upto = Math.max(lastBreak, 0);
+    // Hold the block and the newline before it while it could still be one.
+    if (block && (!final || block.complete)) upto = Math.max(block.offset - 1, 0);
     const out = raw.slice(forwarded, Math.max(forwarded, upto));
     forwarded = Math.max(forwarded, upto);
     return out;
@@ -41,8 +54,4 @@ export function createDirectiveGate() {
     },
     raw: () => raw,
   };
-}
-
-function isDirective(line: string): boolean {
-  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S)/i.test(line);
 }

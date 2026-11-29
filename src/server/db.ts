@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
+import { createMemoryStore } from "./memory-store.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
 export type Thread = {
@@ -95,7 +96,11 @@ export function openDb(cfg: Config) {
   db.exec(`UPDATE threads SET active_agent_id = 'nef' WHERE active_agent_id IS NULL OR active_agent_id = ''`);
   db.exec(`UPDATE threads SET voice_locale = 'en' WHERE voice_locale IS NULL OR voice_locale = ''`);
 
+  const memory = createMemoryStore(db);
+
   return {
+    memory,
+
     listThreads(): Thread[] {
       return db
         .prepare(

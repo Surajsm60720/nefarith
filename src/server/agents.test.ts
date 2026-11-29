@@ -58,6 +58,7 @@ describe("parseHandoffDirective", () => {
   it("strips a trailing summon line", () => {
     const parsed = parseHandoffDirective("I'll pass this over.\nsummon capella checklist work");
     assert.equal(parsed.cleanText, "I'll pass this over.");
+    assert.deepEqual(parsed.remember, []);
     assert.deepEqual(parsed.action, {
       type: "summon",
       agentId: "capella",
@@ -69,6 +70,15 @@ describe("parseHandoffDirective", () => {
     const parsed = parseHandoffDirective("Done for now.\nhand_back back to daily chat");
     assert.equal(parsed.cleanText, "Done for now.");
     assert.deepEqual(parsed.action, { type: "hand_back", reason: "back to daily chat" });
+  });
+
+  it("collects remember lines alongside a handoff", () => {
+    const parsed = parseHandoffDirective(
+      "Noted, oat milk.\nremember The owner takes oat milk in coffee.\nremember: The owner hates mornings.\nsummon capella grocery list",
+    );
+    assert.equal(parsed.cleanText, "Noted, oat milk.");
+    assert.deepEqual(parsed.remember, ["The owner takes oat milk in coffee.", "The owner hates mornings."]);
+    assert.equal(parsed.action?.type, "summon");
   });
 
   it("leaves ordinary replies alone", () => {

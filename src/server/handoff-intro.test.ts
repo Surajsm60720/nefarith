@@ -20,7 +20,7 @@ function scripted(replies: string[], systems: string[]): Anthropic {
   return {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
-      systems.push(`${args.system}\n${args.stageNote ?? ""}`);
+      systems.push(`${args.system}\n${args.trailingContext ?? ""}`);
       const raw = replies.shift() ?? "…";
       args.handlers.onText(raw);
       const parsed = parseReply(raw);
@@ -105,5 +105,70 @@ describe("summon intro", () => {
     // The intro's own summon moves the stage but does not chain a third turn.
     assert.equal(systems.length, 2);
     assert.equal(done[1]?.data.activeAgentId, "sonora");
+  });
+});
+
+describe("memory and friendship", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-mem-"));
+  const cfg = {
+    ...loadConfig(),
+    dataDir: dir,
+    dbPath: join(dir, "test.sqlite"),
+    notesDir: join(dir, "notes"),
+  };
+  const agents = loadAgents(cfg.root);
+  const systems: string[] = [];
+  let db: Db;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    app = await createApp({
+      cfg,
+      db,
+      anthropic: scripted(
+        [
+          "Oat milk. Got it, I'll remember.\nremember The owner takes oat milk in coffee.",
+          "Fine. One oat latte, coming up.",
+        ],
+        systems,
+      ),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache: createSpeechCache(),
+      agents,
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("saves a remembered fact, hides the line, and recalls it next turn", async () => {
+    const threadId = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id;
+    await app.inject({ method: "POST", url: `/api/threads/${threadId}/handoff`, payload: { agentId: "capella" } });
+    const first = events(
+      (await app.inject({ method: "POST", url: `/api/threads/${threadId}/messages`, payload: { content: "remember I take oat milk in my coffee" } })).body,
+    );
+    const done = first.find((e) => e.name === "done")!;
+    assert.equal(done.data.content, "Oat milk. Got it, I'll remember.");
+    assert.equal(done.data.remembered[0].content, "The owner takes oat milk in coffee.");
+    assert.ok(!first.some((e) => e.name === "delta" && /remember The/.test(e.data.text)));
+
+    await app.inject({ method: "POST", url: `/api/threads/${threadId}/messages`, payload: { content: "make me a coffee" } });
+    assert.match(systems[1] ?? "", /\[memory\] The owner takes oat milk in coffee\./);
+    assert.match(systems[1] ?? "", /friendship with the owner: guarded/);
+
+    const list = (await app.inject({ method: "GET", url: "/api/memories" })).json().memories;
+    assert.equal(list.length, 1);
+    const friendship = (await app.inject({ method: "GET", url: "/api/friendship" })).json().capella;
+    assert.equal(friendship.points, 2);
+    assert.equal(friendship.next, 10);
+
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/memories/${list[0].id}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/memories/${list[0].id}` })).statusCode, 404);
+    assert.equal((await app.inject({ method: "POST", url: "/api/memories", payload: { content: "" } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "POST", url: "/api/friendship/reset" })).json().capella.points, 0);
   });
 });

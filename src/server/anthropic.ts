@@ -83,8 +83,11 @@ export function createAnthropic(cfg: Config) {
       history: Message[];
       longSession: boolean;
       speaker?: TurnSpeaker;
-      /** Hub note sent as the last user-side line, e.g. when a companion arrives. Not stored. */
-      stageNote?: string;
+      /**
+       * Hub lines sent after the conversation ([context], [memory], [note …]).
+       * Not stored. Also closes the turn on the user side after a summon.
+       */
+      trailingContext?: string;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -102,8 +105,8 @@ export function createAnthropic(cfg: Config) {
       const built = buildModelMessages(args.history, new Date(), zone, args.speaker);
       // The API needs the turn to end on the user side; a summon leaves the
       // previous companion's reply last, so the hub's note closes the turn.
-      const messages = args.stageNote
-        ? [...built, { role: "user" as const, content: `[context] ${args.stageNote}` }]
+      const messages = args.trailingContext
+        ? [...built, { role: "user" as const, content: args.trailingContext }]
         : built;
 
       let raw = "";
