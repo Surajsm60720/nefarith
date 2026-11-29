@@ -54,7 +54,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 0.94 },
     },
     design: {
-      base: "A young woman in her mid-twenties with a low, relaxed, slightly husky voice. Casual and calm with dry warmth, unhurried.",
+      base: "A woman in her mid-twenties with a deep, low alto voice, raspy and gravelly, American. Relaxed drawl, laid-back and dry, unhurried.",
       moods: {
         quiet: "Low and soft, half-murmured.",
         bright: "Amused, with a smile in her voice.",
@@ -78,7 +78,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_tebukuro", voiceLang: "j", speed: 0.86 },
     },
     design: {
-      base: "A mature woman around thirty with a warm, smooth alto voice and a soft British accent. Calm, confident and reassuring, like a caring older sister.",
+      base: "A woman around thirty with a soft, round, gentle mezzo-soprano voice and a refined British accent. Light and airy tone, motherly, calm and reassuring.",
       moods: {
         quiet: "Very gentle and soothing, close to a whisper.",
         bright: "Warm and pleased, a light laugh in her voice.",
@@ -102,7 +102,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_nezumi", voiceLang: "j", speed: 1.14 },
     },
     design: {
-      base: "A young woman around nineteen with a crisp, bright, slightly sharp voice. Brisk, clipped and a little prickly.",
+      base: "A young woman around nineteen with a bright, nasal, tense voice with a sharp edge. Fast, clipped and impatient, a little irritated.",
       moods: {
         quiet: "Quieter and embarrassed, mumbling a little.",
         bright: "Flustered and pleased, trying to hide it.",
@@ -126,7 +126,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_gongitsune", voiceLang: "j", speed: 0.84 },
     },
     design: {
-      base: "A shy young woman around twenty with a soft, gentle, slightly breathy voice. Quiet, hesitant and kind.",
+      base: "A shy young woman around twenty with a small, very soft, breathy voice, almost whispering. Slow, hesitant, gentle and kind.",
       moods: {
         quiet: "Very soft and timid, hesitant.",
         bright: "Shyly happy, a little breathless.",
@@ -150,7 +150,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
     },
     design: {
-      base: "A cheerful girl around eighteen with a high, bubbly, energetic voice. Fast and playful, smiling while she talks.",
+      base: "A cheerful girl around eighteen with a very high-pitched, light, sing-song voice. Bouncy, playful and quick, giggly, smiling while she talks.",
       moods: {
         quiet: "Softer and kinder, slowing down.",
         bright: "Excited and bouncy, fast.",
@@ -227,7 +227,7 @@ Earlier replies in this chat may be tagged like \`[Nef]\` or \`[Capella]\`. Thos
 
 ## Passing the stage
 
-When the request clearly belongs to someone else, say so in your voice, then end with exactly one line:
+When the request belongs to someone else, hand it over in a line or two in your voice — don't start the work or ask their questions for them — then end with exactly one line:
 \`summon <id> <short reason>\`${handBack}
 where \`<id>\` is one of: ${targets}. Never summon for ordinary chat. The directive line is hidden from the owner.
 
@@ -242,11 +242,9 @@ Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is o
 - Lines starting \`[context]\` in owner messages come from the hub, not the owner: the local time each message was sent. Use them the way someone in the room would know the time — notice a late night or a long gap — but mention time only when it matters, and never quote the line.`;
 }
 
-/** Added to the arriving companion's prompt for her first line after a summon. */
+/** Hub note for the arriving companion's first line after a summon. */
 export function arrivalNote(from: AgentRecord, reason: string): string {
-  return `## Arriving
-
-${from.shortName} just brought you on stage (${reason}). You're walking in now. Greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Do not hand the stage back in this reply.`;
+  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }
 
 export function systemPromptFor(

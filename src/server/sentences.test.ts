@@ -108,3 +108,28 @@ describe("toModelHistory", () => {
     );
   });
 });
+
+describe("japanese sentences", () => {
+  it("splits on full-width stops and keeps each sentence's mood", async () => {
+    const { parseReply } = await import("./sentences.ts");
+    const parsed = parseReply("[emotion:quiet] 焦らなくていいのよ。[emotion:bright] まず確認しましょう！「はい。」と言って。");
+    assert.deepEqual(
+      parsed.sentences.map((s) => [s.emotion, s.text]),
+      [
+        ["quiet", "焦らなくていいのよ。"],
+        ["bright", "まず確認しましょう！"],
+        ["bright", "「はい。」と言って。"],
+      ],
+    );
+  });
+});
+
+describe("glued sentences", () => {
+  it("splits a stop glued to the next capitalised word, but not acronyms", async () => {
+    const { parseReply } = await import("./sentences.ts");
+    assert.equal(parseReply("That's three steps, not one.Still need two answers.").sentences.length, 2);
+    assert.equal(parseReply("Taken date?I'd lean that way.").text, "Taken date? I'd lean that way.");
+    assert.equal(parseReply("It ships to the U.S.A today.").sentences.length, 1);
+    assert.equal(parseReply("Open file.TXT now.").sentences.length, 1);
+  });
+});

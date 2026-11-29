@@ -20,7 +20,7 @@ function scripted(replies: string[], systems: string[]): Anthropic {
   return {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
-      systems.push(args.system);
+      systems.push(`${args.system}\n${args.stageNote ?? ""}`);
       const raw = replies.shift() ?? "…";
       args.handlers.onText(raw);
       const parsed = parseReply(raw);
@@ -100,7 +100,8 @@ describe("summon intro", () => {
     assert.equal(done[0]?.data.agent_id, "nef");
     assert.equal(done[1]?.data.agent_id, "capella");
     assert.equal(done[1]?.data.content, "Hmph. Fine. Which folder?");
-    assert.match(systems[1] ?? "", /## Arriving[\s\S]*Nef just brought you on stage \(renaming files\)/);
+    assert.match(systems[1] ?? "", /Nef just brought you on stage \(renaming files\)/);
+    assert.doesNotMatch(systems[0] ?? "", /brought you on stage/);
     // The intro's own summon moves the stage but does not chain a third turn.
     assert.equal(systems.length, 2);
     assert.equal(done[1]?.data.activeAgentId, "sonora");

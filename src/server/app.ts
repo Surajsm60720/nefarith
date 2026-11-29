@@ -465,9 +465,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         arriving: Boolean(arrival),
       });
       await anthropic.streamReply({
-        system: arrival
-          ? `${systemPromptFor(speaker, voiceLocale, agents)}\n\n${arrivalNote(arrival.from, arrival.reason)}`
-          : systemPromptFor(speaker, voiceLocale, agents),
+        system: systemPromptFor(speaker, voiceLocale, agents),
+        stageNote: arrival ? arrivalNote(arrival.from, arrival.reason) : undefined,
         history,
         longSession: useDeep,
         speaker: { id: speaker.id, names },

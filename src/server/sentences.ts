@@ -93,13 +93,23 @@ function takeSentences(
   let i = 0;
   while (i < chars.length) {
     const ch = chars[i]?.ch ?? "";
-    if (ch === "." || ch === "!" || ch === "?") {
+    const fullWidth = ch === "。" || ch === "！" || ch === "？";
+    if (ch === "." || ch === "!" || ch === "?" || fullWidth) {
       const prev = chars[i - 1]?.ch ?? "";
       const next = chars[i + 1]?.ch;
-      const abbrev = ABBR.has(wordBefore(chars, i).toLowerCase());
+      const abbrev = !fullWidth && ABBR.has(wordBefore(chars, i).toLowerCase());
       const decimal = /\d/.test(prev) && next !== undefined && /\d/.test(next);
       const atEnd = next === undefined;
-      const boundary = !abbrev && !decimal && (atEnd ? final : /\s/.test(next));
+      // Japanese full stops end a sentence with no space after them.
+      const closesQuote = next === "」" || next === "』";
+      // "one.Still" — a stop glued to the next capitalised word still ends a sentence.
+      const after = chars[i + 2]?.ch ?? "";
+      const glued =
+        !fullWidth && /[a-z)]/.test(prev) && /[A-Z]/.test(next ?? "") && /[a-z']/.test(after);
+      const boundary =
+        !abbrev &&
+        !decimal &&
+        (atEnd ? final : fullWidth ? !closesQuote : /\s/.test(next) || glued);
       if (boundary) {
         const text = chars
           .slice(start, i + 1)
