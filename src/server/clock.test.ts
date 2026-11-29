@@ -25,7 +25,7 @@ describe("day slot", () => {
     assert.equal(afternoon.slot, "afternoon");
     assert.equal(evening.slot, "evening");
     assert.equal(night.slot, "night");
-    assert.match(morning.modelNote, /^Local time Thursday 10:00 am \(morning\)/);
+    assert.match(morning.modelNote, /^Local time 15 Jan 2026, 10:00 am \(morning\)/);
     assert.notEqual(morning.line, morning.modelNote);
   });
 });

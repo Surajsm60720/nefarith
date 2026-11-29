@@ -29,7 +29,7 @@ describe("getSpeechError", () => {
     };
     const health = await createVoice(cfg).health();
     assert.equal(health.ok, false);
-    assert.match(health.detail, /Kokoro/);
+    assert.match(health.detail, /Voice server|Kokoro/);
   });
 
   it("reports when ElevenLabs is not configured", async () => {

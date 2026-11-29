@@ -66,11 +66,12 @@ npm start
 
 ## Usage
 
-1. Open the page, pick a companion on the cast strip (or stay with Nef).
-2. Send a message — reply streams as text.
-3. Use **EN | JP** for voice locale (JP also asks the model to reply in Japanese).
-4. Click **Say that** when you want speech.
-5. Open **Logs** in the sidebar for LLM / TTS / handoff timing.
+1. Open the page and talk to Nef, or tap a companion on the cast strip. Each one greets you in her own way.
+2. Ask for a job ("rename my screenshots by date"). Nef hands it to whoever fits, and that companion walks on and answers.
+3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Capella's friendship level.
+4. Drop markdown files into `notes/`. The companions search them when your message matches.
+5. **Say that** plays the last reply in the speaker's voice, with each sentence's mood.
+6. **EN | JP** switches reply language and voices. **Logs** shows timing, tokens, and cost.
 
 ## Checks
 

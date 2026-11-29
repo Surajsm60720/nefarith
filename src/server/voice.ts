@@ -45,7 +45,7 @@ function mapNetworkError(error: unknown): SpeechError {
 function kokoroUnreachable(error: unknown): SpeechError {
   const message = error instanceof Error ? error.message : String(error);
   if (/ECONNREFUSED|fetch failed|timed out|TimeoutError/i.test(message)) {
-    return { status: 503, message: "Kokoro is not running" };
+    return { status: 503, message: "Voice server isn't running (scripts/kokoro/serve.py)" };
   }
   return { status: 502, message: `Kokoro unreachable: ${message}` };
 }

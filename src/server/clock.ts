@@ -32,10 +32,13 @@ const CUES: Record<DaySlot, { emotion: Emotion; line: string; mood: string }> = 
   },
 };
 
+/** e.g. "29 Nov 2026, 9:40 pm". No weekday: companions over-mentioned it. */
 function localTime(now: Date, timeZone: string): string {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone,
-    weekday: "long",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
     hour: "numeric",
     minute: "2-digit",
     hour12: true,

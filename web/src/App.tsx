@@ -9,6 +9,7 @@ import {
   type CastManifest,
 } from "./cast.ts";
 import { LogsPanel } from "./LogsPanel.tsx";
+import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 import type { StageStatus } from "./VrmStage.tsx";
 
@@ -99,7 +100,8 @@ export default function App() {
   const [streaming, setStreaming] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [railTab, setRailTab] = useState<"chats" | "logs">("chats");
+  const [railTab, setRailTab] = useState<"chats" | "memory" | "logs">("chats");
+  const [memoryTick, setMemoryTick] = useState(0);
   const [logsTick, setLogsTick] = useState(0);
   const [manifest, setManifest] = useState<CastManifest | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<CastAgentId>(() => {
@@ -116,7 +118,12 @@ export default function App() {
     amp: 0,
   });
 
-  const clock = useRef({ line: "I'm here.", emotion: "default" });
+  const clock = useRef<{ line: string; emotion: string; lines?: Record<string, string> }>({
+    line: "I'm here.",
+    emotion: "default",
+  });
+  /** Who is on stage right now, readable from async handlers without stale closures. */
+  const stageAgentRef = useRef<string>(activeAgentId);
   const presenceMode = useRef(presence.state);
   const lastAssistantId = useRef<string | null>(null);
   const lastSentences = useRef<PacedSentence[]>([]);
@@ -145,9 +152,18 @@ export default function App() {
     setStatusError(isError);
   }
 
+  /** The on-stage companion's own idle line for this time of day. */
+  function idleLine(): string {
+    return clock.current.lines?.[stageAgentRef.current] ?? clock.current.line;
+  }
+
   function applyActiveAgent(id: string | null | undefined, detail?: string) {
     if (!id || !isCastAgentId(id)) return;
+    stageAgentRef.current = id;
     setActiveAgentId(id);
+    if (presenceMode.current === "idle") {
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+    }
     localStorage.setItem("nef.activeAgent", id);
     if (detail) setStageDetail(detail);
   }
@@ -200,9 +216,13 @@ export default function App() {
         setHealth(`Model: ${data.model?.detail || "unreachable"} · Voice: ${data.voice?.detail || "unreachable"}`);
         setHealthOk(modelOk && voiceOk);
         if (data.presence?.line) {
-          clock.current = { line: data.presence.line, emotion: data.presence.emotion || "default" };
+          clock.current = {
+            line: data.presence.line,
+            emotion: data.presence.emotion || "default",
+            lines: data.presence.lines,
+          };
           if (presenceMode.current === "idle") {
-            showPresence({ state: "idle", emotion: clock.current.emotion, line: clock.current.line, amp: 0 });
+            showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
           }
         }
       } catch (error) {
@@ -299,7 +319,7 @@ export default function App() {
       showPresence({
         state: "idle",
         emotion: newest?.emotion || clock.current.emotion,
-        line: clock.current.line,
+        line: idleLine(),
         amp: 0,
       });
     }
@@ -335,7 +355,7 @@ export default function App() {
     sampleToken.current += 1;
     setMessages((current) => current.filter((message) => !message.sample));
     if (presenceMode.current === "sample") {
-      showPresence({ state: "idle", emotion: clock.current.emotion, line: clock.current.line, amp: 0 });
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
     }
   }
 
@@ -498,6 +518,11 @@ export default function App() {
               setStatusText(`Reply in ${(usage.latencyMs / 1000).toFixed(2)}s${ttft}`);
             }
             setLogsTick((tick) => tick + 1);
+            const remembered = (payload as { remembered?: { content: string }[] }).remembered ?? [];
+            if (remembered.length) {
+              setStatusText(`Remembered: ${remembered.map((memory) => memory.content).join(" · ")}`);
+              setMemoryTick((tick) => tick + 1);
+            }
             setMessages((current) => [
               ...current.filter((message) => message.id !== "live"),
               { ...payload, sentences: lastSentences.current },
@@ -505,7 +530,7 @@ export default function App() {
             showPresence({
               state: "idle",
               emotion: payload.emotion || clock.current.emotion,
-              line: clock.current.line,
+              line: idleLine(),
               amp: 0,
             });
           } else if (eventName === "error") {
@@ -517,7 +542,7 @@ export default function App() {
     } catch (error) {
       setMessages((current) => current.filter((message) => message.id !== "live"));
       setStatusText(error instanceof Error ? error.message : String(error), true);
-      showPresence({ state: "idle", emotion: clock.current.emotion, line: clock.current.line, amp: 0 });
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
       try {
         await reloadThreads(activeId);
       } catch {
@@ -586,7 +611,7 @@ export default function App() {
         showPresence({
           state: "idle",
           emotion: sentences.at(-1)?.emotion || clock.current.emotion,
-          line: clock.current.line,
+          line: idleLine(),
           amp: 0,
         });
         resolve();
@@ -652,7 +677,7 @@ export default function App() {
       const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
       if (name === "NotAllowedError") setStatusText("Browser blocked playback. Click Say that once more.", true);
       else setStatusText(error instanceof Error ? error.message : String(error), true);
-      showPresence({ state: "idle", emotion: clock.current.emotion, line: clock.current.line, amp: 0 });
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
       setLogsTick((tick) => tick + 1);
     } finally {
       setSpeakingAgentId(null);
@@ -686,7 +711,7 @@ export default function App() {
       await wait(700);
       if (token !== sampleToken.current) return;
     }
-    showPresence({ state: "idle", emotion: "bright", line: clock.current.line, amp: 0 });
+    showPresence({ state: "idle", emotion: "bright", line: idleLine(), amp: 0 });
     setStatusText("Sample finished. Send a message when you want a real reply.");
   }
 
@@ -728,6 +753,18 @@ export default function App() {
           <button
             type="button"
             role="tab"
+            className={`rail-tab${railTab === "memory" ? " active" : ""}`}
+            aria-selected={railTab === "memory"}
+            onClick={() => {
+              setRailTab("memory");
+              setMemoryTick((tick) => tick + 1);
+            }}
+          >
+            Memory
+          </button>
+          <button
+            type="button"
+            role="tab"
             className={`rail-tab${railTab === "logs" ? " active" : ""}`}
             aria-selected={railTab === "logs"}
             onClick={() => {
@@ -758,6 +795,8 @@ export default function App() {
               {health}
             </p>
           </>
+        ) : railTab === "memory" ? (
+          <MemoryPanel refreshKey={memoryTick} nameFor={(id) => shortNameFor(manifest, id)} />
         ) : (
           <LogsPanel refreshKey={logsTick} />
         )}

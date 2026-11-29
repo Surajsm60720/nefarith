@@ -89,10 +89,12 @@ function forClient(message: Message) {
   return { ...message, sentences };
 }
 
-function hubPresence() {
+function hubPresence(agents: Map<AgentId, AgentRecord>) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const cue = presenceFor(new Date(), zone);
-  return { slot: cue.slot, emotion: cue.emotion, line: cue.line };
+  // Each companion's own idle line for this time of day.
+  const lines = Object.fromEntries([...agents.values()].map((agent) => [agent.id, agent.idleLines[cue.slot]]));
+  return { slot: cue.slot, emotion: cue.emotion, line: cue.line, lines };
 }
 
 function writeSse(reply: FastifyReply, event: string, data: unknown) {
@@ -176,7 +178,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       ok: true,
       model,
       voice: voiceHealth,
-      presence: hubPresence(),
+      presence: hubPresence(agents),
       agents: listAgents(agents).map((agent) => agent.id),
     };
   });

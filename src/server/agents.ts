@@ -24,6 +24,9 @@ export type VoiceDesign = {
   moods: Record<VoiceMood, string>;
 };
 
+/** What the companion says on stage while idle, by local time of day. */
+export type IdleLines = Record<"morning" | "afternoon" | "evening" | "night", string>;
+
 export type AgentRecord = {
   id: AgentId;
   displayName: string;
@@ -34,6 +37,7 @@ export type AgentRecord = {
   modelTier: AgentModelTier;
   voices: Record<VoiceLocale, VoiceProfile>;
   design: VoiceDesign;
+  idleLines: IdleLines;
   capabilities: string[];
   summary: string;
   note: string;
@@ -61,6 +65,12 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         concerned: "Serious and firm, slower and flat.",
       },
     },
+    idleLines: {
+      morning: "Morning. Coffee first, then whatever it is.",
+      afternoon: "Mm. I'm around.",
+      evening: "Evening. Day's nearly done. What's left?",
+      night: "You're up late. I'm here.",
+    },
     capabilities: ["chat", "route", "done-check", "confirm"],
     summary: "Runs the house. Daily talk, who takes what, and whether it is really done.",
   },
@@ -84,6 +94,12 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         bright: "Warm and pleased, a light laugh in her voice.",
         concerned: "Calm but serious, slow and careful.",
       },
+    },
+    idleLines: {
+      morning: "Good morning, love. Take your time.",
+      afternoon: "I'm here whenever you need a second look.",
+      evening: "Evening. Let's not start anything we'll regret.",
+      night: "It's late. Is everything all right?",
     },
     capabilities: ["review", "care", "multi-process"],
     summary: "Calm older sister. Reviews plans and catches what could go wrong.",
@@ -109,6 +125,12 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         concerned: "Sharp and impatient, firm.",
       },
     },
+    idleLines: {
+      morning: "Morning. If there's a list, give it here.",
+      afternoon: "Hmph. I'm free. Not that I was waiting.",
+      evening: "Evening. Anything left to finish?",
+      night: "Still up? …Fine. What is it?",
+    },
     capabilities: ["execute", "checklist", "finish"],
     summary: "Prickly finisher. Turns a clear job into a checklist and gets it done.",
   },
@@ -133,6 +155,12 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         concerned: "Anxious and earnest, careful.",
       },
     },
+    idleLines: {
+      morning: "Oh, good morning. I'm ready when you are.",
+      afternoon: "Um, I'm here. Is there something hard I can help with?",
+      evening: "Good evening. I can take something heavy, if you need.",
+      night: "It's late… are you sure you're okay?",
+    },
     capabilities: ["deep-work", "multi-step", "high-stakes"],
     summary: "Shy, steady hard worker. Takes the deep, high-stakes jobs.",
   },
@@ -156,6 +184,12 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         bright: "Excited and bouncy, fast.",
         concerned: "Worried and a little flustered, quick.",
       },
+    },
+    idleLines: {
+      morning: "Morning morning! What are we starting?",
+      afternoon: "Heyy! Need something fast?",
+      evening: "Evening! Quick win before bed?",
+      night: "Psst. Still awake? Me too!",
     },
     capabilities: ["fast-pass", "draft", "momentum"],
     summary: "Bright and fast. Rough first drafts and quick answers.",
