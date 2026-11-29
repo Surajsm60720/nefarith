@@ -33,11 +33,25 @@ function isPartialEmotionTag(tail: string): boolean {
 
 function holdPartialTag(raw: string, final: boolean): string {
   if (final) return raw;
-  const open = raw.lastIndexOf("[");
-  if (open < 0) return raw;
-  const tail = raw.slice(open);
-  if (!isPartialEmotionTag(tail)) return raw;
-  return raw.slice(0, open);
+  let held = raw;
+  const open = held.lastIndexOf("[");
+  if (open >= 0 && isPartialEmotionTag(held.slice(open))) held = held.slice(0, open);
+  // An unclosed "*" may be a narrated action still arriving ("*She smiles");
+  // hold it until it closes so it is never split into spoken sentences.
+  const star = unclosedStar(held);
+  return star >= 0 ? held.slice(0, star) : held;
+}
+
+/** Index of a single "*" on the last line that has no closing partner yet, or -1. */
+function unclosedStar(text: string): number {
+  const lineStart = text.lastIndexOf("\n") + 1;
+  let open = -1;
+  for (let i = lineStart; i < text.length; i += 1) {
+    if (text[i] !== "*") continue;
+    if (text[i + 1] === "*" || text[i - 1] === "*") continue; // **bold**
+    open = open < 0 ? i : -1;
+  }
+  return open;
 }
 
 function appendSegment(segments: Segment[], emotion: Emotion, text: string): void {
@@ -160,11 +174,20 @@ function withStarts(sentences: SpokenSentence[]): SpokenSentence[] {
   });
 }
 
-/** "*Yuri turns, smiling.*" — narrated actions get read aloud, so they are dropped. Bold (**x**) stays. */
-const STAGE_DIRECTION = /(?<![*\w])\*(?!\*)[^*\n]{2,240}?\*(?![*\w])\s*/g;
+/**
+ * "*Yuri turns, smiling.*" — a narrated action opens a sentence and would be
+ * read aloud, so it is dropped. Emphasis inside a sentence ("when you *stop*
+ * talking") keeps its words and loses only the asterisks. Bold (**x**) stays.
+ */
+const STAGE_DIRECTION = /(^|[.!?。！？…]\s+|\n\s*)\*(?!\*)[^*\n]{2,240}?\*(?![*\w])\s*/g;
+const EMPHASIS = /(?<![*\w])\*(?!\*)([^*\n]{1,120}?)\*(?![*\w])/g;
+
+function stripNarration(text: string): string {
+  return text.replace(STAGE_DIRECTION, "$1").replace(EMPHASIS, "$1");
+}
 
 export function parseSpeech(raw: string, final: boolean): ParsedReply {
-  const visible = holdPartialTag(raw, final).replace(STAGE_DIRECTION, "");
+  const visible = stripNarration(holdPartialTag(raw, final));
   const segments = segmentVisible(visible);
   const chars: WeightedChar[] = [];
   for (const segment of segments) {
@@ -187,8 +210,7 @@ export function parseSpeech(raw: string, final: boolean): ParsedReply {
  * spaces for speech, which flattens a checklist into one paragraph).
  */
 export function displayText(raw: string): string {
-  return raw
-    .replace(STAGE_DIRECTION, "")
+  return stripNarration(raw)
     .replace(/[ \t]*\[emotion:[a-z]+\][ \t]*/gi, (match, offset: number, whole: string) => {
       const before = whole[offset - 1];
       const after = whole[offset + match.length];
@@ -221,14 +243,23 @@ function displayDelta(previous: string, next: string): string {
 
 export function createSpeechReader() {
   let raw = "";
-  let sentSentences = 0;
   let sentText = "";
+  /** How many times each sentence text has been handed out (for speech). */
+  const handedOut = new Map<string, number>();
 
   function step(final: boolean): SpeechStep {
     const parsed = parseSpeech(raw, final);
-    const sentences = parsed.sentences.slice(sentSentences);
+    // Track by content, not position: if later text re-splits earlier
+    // sentences, nothing already spoken is spoken again.
+    const seen = new Map<string, number>();
+    const sentences = parsed.sentences.filter((sentence) => {
+      const count = (seen.get(sentence.text) ?? 0) + 1;
+      seen.set(sentence.text, count);
+      if (count <= (handedOut.get(sentence.text) ?? 0)) return false;
+      handedOut.set(sentence.text, count);
+      return true;
+    });
     const delta = displayDelta(sentText, parsed.text);
-    sentSentences = parsed.sentences.length;
     sentText = parsed.text;
     return {
       displayDelta: delta,

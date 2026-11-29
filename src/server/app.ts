@@ -28,7 +28,7 @@ import { parseReply } from "./emotion.ts";
 import { designFor, segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { syncNotes } from "./notes.ts";
-import { addressedAgent } from "./address.ts";
+import { addressedAgents } from "./address.ts";
 import { createLiveSpeech } from "./live-speech.ts";
 import {
   FRIENDSHIP_DAILY_CAP,
@@ -70,7 +70,8 @@ const messageBody = z.object({
   speak: z.boolean().optional(),
 });
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
-const LEAD_NAME_TAG = /^\s*\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]\s*/i;
+const LEAD_NAME_TAG =
+  /^\s*(?:\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]|#{1,3}\s*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b[^\n]*\n|\*\*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):?\*\*:?|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):)\s*/i;
 
 const memoryBody = z.object({ content: z.string().trim().min(1).max(500) });
 
@@ -327,16 +328,17 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const content = parsed.data.content;
     const speakLive = parsed.data.speak === true;
     const previousAgent = activeAgentFor(thread.active_agent_id);
-    // Calling a companion by name brings her on stage before she answers.
-    const calledId = addressedAgent(content, previousAgent.id);
-    const agent = calledId ? requireAgent(agents, calledId) : previousAgent;
-    if (calledId) {
-      db.setActiveAgent(thread.id, calledId, new Date().toISOString());
+    // Calling companions by name brings them on stage, in the order named.
+    const called = addressedAgents(content).slice(0, 3);
+    const agent = called[0] ? requireAgent(agents, called[0]) : previousAgent;
+    const putOnStage = (from: AgentRecord, to: AgentRecord) => {
+      if (db.getThread(thread.id)?.active_agent_id === to.id) return;
+      db.setActiveAgent(thread.id, to.id, new Date().toISOString());
       logUsage({
         kind: "handoff",
         thread_id: thread.id,
         message_id: null,
-        agent_id: calledId,
+        agent_id: to.id,
         provider: "owner",
         model: null,
         latency_ms: null,
@@ -344,10 +346,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         input_tokens: null,
         output_tokens: null,
         chars: null,
-        detail: `${previousAgent.id} → ${calledId}: called by name`,
-        meta: JSON.stringify({ from: previousAgent.id, to: calledId, source: "owner-name" }),
+        detail: `${from.id} → ${to.id}: called by name`,
+        meta: JSON.stringify({ from: from.id, to: to.id, source: "owner-name" }),
       });
-    }
+    };
+    putOnStage(previousAgent, agent);
 
     const now = new Date().toISOString();
     const userMessage: Message = {
@@ -384,7 +387,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     /** One model turn by `speaker`. Resolves to the handoff it asked for, if any. */
     const runTurn = async (
       speaker: AgentRecord,
-      arrival?: { from: AgentRecord; reason: string; calledByOwner?: boolean },
+      arrival?: {
+        from: AgentRecord;
+        reason: string;
+        calledByOwner?: boolean;
+        /** Everyone the owner asked at once, in order. */
+        together?: string[];
+        /** This speaker answers first among several asked. */
+        first?: boolean;
+      },
     ): Promise<HandoffAction | null> => {
       const history = db.listMessages(thread.id);
       const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
@@ -593,7 +604,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       const trailing = turnContext({
         speakerId: speaker.id,
         language: replyLanguage(voiceLocale, content),
-        arrival: arrival ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner) : undefined,
+        arrival: arrival ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first) : undefined,
         memories: db.memory.recall(recallText),
         notes: db.memory.notes.search(recallText),
         friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
@@ -660,19 +671,36 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
     try {
       writeSse(reply, "user", userMessage);
-      const action = await runTurn(
-        agent,
-        calledId ? { from: previousAgent, reason: "called by name", calledByOwner: true } : undefined,
-      );
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       // Capella warms up when the owner talks to her or hands her a job.
-      if (agent.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) {
-        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-        db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
-      }
-      // The summoned companion walks on and speaks. One intro per owner
-      // message, so two companions can't pass the stage back and forth.
-      if (action?.type === "summon") {
-        await runTurn(requireAgent(agents, action.agentId), { from: agent, reason: action.reason });
+      const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      const names = called.map((id) => requireAgent(agents, id).shortName);
+      const speakers = called.length ? called.map((id) => requireAgent(agents, id)) : [agent];
+      let before = previousAgent;
+      for (const [index, speaker] of speakers.entries()) {
+        if (index > 0) putOnStage(before, speaker);
+        const arrival =
+          index > 0
+            ? { from: before, reason: "asked together", calledByOwner: true, together: names }
+            : speaker.id !== previousAgent.id
+              ? {
+                  from: previousAgent,
+                  reason: "called by name",
+                  calledByOwner: true,
+                  together: names.length > 1 ? names : undefined,
+                  first: names.length > 1,
+                }
+              : names.length > 1
+                ? { from: previousAgent, reason: "asked together", calledByOwner: true, together: names, first: true }
+                : undefined;
+        const action = await runTurn(speaker, arrival);
+        if (speaker.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) warmCapella();
+        // A summoned companion walks on and speaks once, so two companions
+        // can't pass the stage back and forth.
+        if (action?.type === "summon") {
+          await runTurn(requireAgent(agents, action.agentId), { from: speaker, reason: action.reason });
+        }
+        before = speaker;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

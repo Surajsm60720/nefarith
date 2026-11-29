@@ -152,3 +152,25 @@ describe("display text", () => {
     assert.equal(displayText("Fine.[emotion:quiet]Thanks."), "Fine. Thanks.");
   });
 });
+
+describe("streaming never repeats a spoken sentence", () => {
+  it("holds a narrated action that arrives in pieces", async () => {
+    const { createSpeechReader } = await import("./sentences.ts");
+    const raw = "Oh, love. *She smiles softly* That's sweet. [emotion:quiet] Get some rest.";
+    for (let size = 1; size <= 8; size += 1) {
+      const reader = createSpeechReader();
+      const spoken: string[] = [];
+      for (let i = 0; i < raw.length; i += size) spoken.push(...reader.push(raw.slice(i, i + size)).sentences.map((s) => s.text));
+      spoken.push(...reader.finish().sentences.map((s) => s.text));
+      assert.deepEqual(spoken, ["Oh, love.", "That's sweet.", "Get some rest."], `chunk size ${size}`);
+    }
+  });
+});
+
+describe("emphasis inside a sentence", () => {
+  it("keeps emphasised words and drops only narration", async () => {
+    const { parseReply, displayText } = await import("./sentences.ts");
+    assert.equal(parseReply("Start the timer when you *stop speaking*, not when the code notices.").text, "Start the timer when you stop speaking, not when the code notices.");
+    assert.equal(displayText("*Sunny bounces.* Okay! It's *really* fast."), "Okay! It's really fast.");
+  });
+});

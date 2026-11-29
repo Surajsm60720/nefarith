@@ -180,6 +180,37 @@ describe("owner's choice sticks", () => {
   });
 });
 
+describe("asking several companions at once", () => {
+  it("lets each named companion answer in order, the later one adding to the first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-group-"));
+    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "t.sqlite"), notesDir: join(dir, "notes") };
+    const db = openDb(cfg);
+    const notes: string[] = [];
+    const app = await createApp({
+      cfg,
+      db,
+      anthropic: scripted(["Hmph. Time each stage.", "Um, and write the numbers down?"], notes),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache: createSpeechCache(),
+      agents: loadAgents(cfg.root),
+    });
+    const threadId = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id;
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/threads/${threadId}/messages`,
+      payload: { content: "awww thats so nice of you.... ellie, amy anything to add??" },
+    });
+    const done = events(res.body).filter((e) => e.name === "done");
+    assert.deepEqual(done.map((e) => e.data.agent_id), ["capella", "amethyst"]);
+    assert.equal(done.at(-1)?.data.activeAgentId, "amethyst");
+    assert.match(notes[0] ?? "", /You answer first/);
+    assert.match(notes[1] ?? "", /Ellie just answered/);
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe("memory and friendship", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-mem-"));
   const cfg = {

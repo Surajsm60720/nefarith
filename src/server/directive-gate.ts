@@ -19,8 +19,13 @@ function mayBeDirective(line: string): boolean {
  * were directives; `raw` keeps everything for parsing.
  */
 const CAST_NAMES = "nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny";
-const LEAD_TAG = new RegExp(`^\\s*\\[(?:${CAST_NAMES})(?: said)?\\]\\s*`, "i");
-const LEAD_TAG_PARTIAL = /^\s*\[[a-z ]{0,16}$/i;
+/** A reply opening with a name label: "[Ellie] …", "# Capella", "**Sunny:**", "Amy: …". */
+const LEAD_TAG = new RegExp(
+  `^\\s*(?:\\[(?:${CAST_NAMES})(?: said)?\\]|#{1,3}\\s*(?:${CAST_NAMES})\\b[^\\n]*\\n|\\*\\*(?:${CAST_NAMES}):?\\*\\*:?|(?:${CAST_NAMES}):)\\s*`,
+  "i",
+);
+/** Could still become a name label; hold it until it's clear. */
+const LEAD_TAG_PARTIAL = /^\s*(?:\[[a-z ]{0,16}|#{1,3}[^\n]{0,24}|\*\*[a-z:]{0,12}|[a-z]{1,9})$/i;
 
 export function createDirectiveGate() {
   let raw = "";

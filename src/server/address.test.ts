@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { addressedAgent } from "./address.ts";
+import { addressedAgent, addressedAgents } from "./address.ts";
 
 describe("addressedAgent", () => {
   const cases: [string, string, string | null][] = [
@@ -23,6 +23,22 @@ describe("addressedAgent", () => {
   for (const [text, current, expected] of cases) {
     it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
       assert.equal(addressedAgent(text, current as never), expected);
+    });
+  }
+});
+
+describe("addressedAgents", () => {
+  const cases: [string, string[]][] = [
+    ["awww thats so nice of you.... ellie, amy anything to add??", ["capella", "amethyst"]],
+    ["yuri and sunny, thoughts?", ["yuri", "sonora"]],
+    ["hey nef & amy what do you think", ["nef", "amethyst"]],
+    ["amy, please", ["amethyst"]],
+    ["i think capella and amy would be good for this", []],
+    ["thanks for the help", []],
+  ];
+  for (const [text, expected] of cases) {
+    it(`${JSON.stringify(text.slice(0, 50))} → ${expected.join(",") || "none"}`, () => {
+      assert.deepEqual(addressedAgents(text), expected);
     });
   }
 });

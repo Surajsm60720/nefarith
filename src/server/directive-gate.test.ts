@@ -58,3 +58,14 @@ describe("lead name tags", () => {
     assert.equal(run(["[1] first"]).shown, "[1] first");
   });
 });
+
+describe("name labels at the start", () => {
+  it("drops headings and Name: prefixes but keeps a real first word", () => {
+    assert.equal(run(["# Capella\nHmph. Fine."]).shown, "Hmph. Fine.");
+    assert.equal(run(["# Su", "nny\nOoh, okay!"]).shown, "Ooh, okay!");
+    assert.equal(run(["**Amy:** Um, okay."]).shown, "Um, okay.");
+    assert.equal(run(["Sunny: Ooh!"]).shown, "Ooh!");
+    assert.equal(run(["Sure, love."]).shown, "Sure, love.");
+    assert.equal(run(["Amy's right."]).shown, "Amy's right.");
+  });
+});

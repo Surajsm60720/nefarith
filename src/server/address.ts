@@ -16,7 +16,9 @@ const NAMES: Record<string, AgentId> = {
 const NAME = `(${Object.keys(NAMES).join("|")})`;
 /** Words that usually follow a name when someone is talking *to* her. */
 const ADDRESS_FOLLOW =
-  "(?:you|u|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|do|get|hear|listen|wake|i|we|look|check|tell|got|ready|there)\\b";
+  "(?:you|u|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|do|get|hear|listen|wake|i|we|look|check|tell|got|ready|there|any|anything|thoughts|both|y'all|guys|too)\\b";
+/** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy". */
+const NAME_LIST = `${NAME}(?:\\s*(?:,|&|\\+|and|or|n)\\s*${NAME})+`;
 const PATTERNS: RegExp[] = [
   // "summon yuri", "can you get Ellie", "let me talk to Amy", "pass this to sunny"
   new RegExp(
@@ -31,22 +33,44 @@ const PATTERNS: RegExp[] = [
   new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*$`, "gi"),
 ];
 
+/** A list of names being talked to: at a clause start, or followed by a comma or an address word. */
+const LIST_PATTERN = new RegExp(
+  `(?:^|[,.!?;:\\n]\\s*|\\b(?:hey|hi|hello|yo|oi|ok|okay|so|and|oh)\\s+)(${NAME_LIST})(?=\\s*(?:[,!?:]|$|\\s+${ADDRESS_FOLLOW}))`,
+  "gi",
+);
+
 /**
- * The companion the owner is talking to by name in this message, if it is
- * not the one already on stage. Mentions ("Ellie's checklist", "Capella
- * would be good for this") don't count; the latest direct address wins.
+ * Every companion the owner is talking to by name in this message, in the
+ * order they were named. Mentions ("Ellie's checklist", "Capella would be good
+ * for this") don't count.
  */
-export function addressedAgent(text: string, current: AgentId): AgentId | null {
-  let best: { index: number; id: AgentId } | null = null;
+export function addressedAgents(text: string): AgentId[] {
+  const hits: { index: number; id: AgentId }[] = [];
+  const add = (name: string | undefined, index: number) => {
+    const id = name ? NAMES[name.toLowerCase()] : undefined;
+    if (id) hits.push({ index, id });
+  };
   for (const pattern of PATTERNS) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
-      const name = match[1]?.toLowerCase();
-      const id = name ? NAMES[name] : undefined;
-      if (!id) continue;
-      const index = (match.index ?? 0) + match[0].toLowerCase().lastIndexOf(name!);
-      if (!best || index > best.index) best = { index, id };
+      const name = match[1];
+      if (name) add(name, (match.index ?? 0) + match[0].toLowerCase().lastIndexOf(name.toLowerCase()));
     }
   }
-  return best && best.id !== current ? best.id : null;
+  LIST_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(LIST_PATTERN)) {
+    const list = match[1] ?? "";
+    const start = (match.index ?? 0) + match[0].indexOf(list);
+    for (const name of list.matchAll(new RegExp(NAME, "gi"))) add(name[1], start + (name.index ?? 0));
+  }
+  const order: AgentId[] = [];
+  for (const hit of hits.sort((a, b) => a.index - b.index)) if (!order.includes(hit.id)) order.push(hit.id);
+  return order;
+}
+
+/** The single companion to bring on stage, if it is not the one already there (latest address wins). */
+export function addressedAgent(text: string, current: AgentId): AgentId | null {
+  const all = addressedAgents(text);
+  const last = all.at(-1) ?? null;
+  return last && last !== current ? last : null;
 }

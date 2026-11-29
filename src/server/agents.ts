@@ -264,7 +264,7 @@ You are ${agent.shortName}, a character living on the owner's Mac with four othe
 
 ${castRoster(agent, agents)}
 
-Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never write a name tag.
+Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never label your reply with a name — no tags, headings, or \"Name:\" prefixes. Just talk.
 
 ## Passing the stage
 
@@ -302,7 +302,22 @@ Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are
 }
 
 /** Hub note for the arriving companion's first line. */
-export function arrivalNote(from: AgentRecord, reason: string, calledByOwner = false): string {
+export function arrivalNote(
+  from: AgentRecord,
+  reason: string,
+  calledByOwner = false,
+  together?: string[],
+  self?: AgentRecord,
+  first = false,
+): string {
+  if (together && together.length > 1 && self) {
+    const others = together.filter((name) => name !== self.shortName);
+    const order = together.join(", then ");
+    if (first || !others.some((name) => name === from.shortName)) {
+      return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others will speak after you, so keep it to your part. Stay on stage; don't hand back or summon anyone in this reply.`;
+    }
+    return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn: add your own take in your own voice — agree, push back, or add what's missing — without repeating what ${from.shortName} said. Stay on stage; don't hand back or summon anyone in this reply.`;
+  }
   if (calledByOwner) {
     return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;
   }
