@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { z } from "zod";
 import {
+  AGENT_IDS,
   arrivalNote,
   isAgentId,
   isVoiceLocale,
@@ -28,7 +29,7 @@ import { parseReply } from "./emotion.ts";
 import { designFor, segmentsFor } from "./delivery.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { syncNotes } from "./notes.ts";
-import { addressedAgents } from "./address.ts";
+import { addressedAgents, addressesEveryone } from "./address.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import {
   FRIENDSHIP_DAILY_CAP,
@@ -340,7 +341,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const speakLive = parsed.data.speak === true;
     const previousAgent = activeAgentFor(thread.active_agent_id);
     // Calling companions by name brings them on stage, in the order named.
-    const called = addressedAgents(content).slice(0, 3);
+    // Talking to the whole cast brings everyone in, whoever is on stage first.
+    const everyone = addressesEveryone(content);
+    const named = addressedAgents(content);
+    const called = everyone
+      ? [previousAgent.id, ...named, ...AGENT_IDS].filter((id, i, all) => all.indexOf(id) === i)
+      : named.slice(0, 3);
     const agent = called[0] ? requireAgent(agents, called[0]) : previousAgent;
     const putOnStage = (from: AgentRecord, to: AgentRecord) => {
       if (db.getThread(thread.id)?.active_agent_id === to.id) return;

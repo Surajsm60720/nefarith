@@ -313,10 +313,12 @@ export function arrivalNote(
   if (together && together.length > 1 && self) {
     const others = together.filter((name) => name !== self.shortName);
     const order = together.join(", then ");
+    // With the whole cast answering, each keeps it short so it feels like a room, not five speeches.
+    const brief = together.length >= 3 ? " Keep it to a line or two." : "";
     if (first || !others.some((name) => name === from.shortName)) {
-      return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others will speak after you, so keep it to your part. Stay on stage; don't hand back or summon anyone in this reply.`;
+      return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others will speak after you, so keep it to your part.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
     }
-    return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn: add your own take in your own voice — agree, push back, or add what's missing — without repeating what ${from.shortName} said. Stay on stage; don't hand back or summon anyone in this reply.`;
+    return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn: add your own take in your own voice — agree, push back, or add what's missing — without repeating what the others said.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
   }
   if (calledByOwner) {
     return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;

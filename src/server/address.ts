@@ -39,6 +39,18 @@ const LIST_PATTERN = new RegExp(
   "gi",
 );
 
+/** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!". */
+const EVERYONE: RegExp[] = [
+  /\b(?:all of you|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|the (?:whole )?(?:gang|crew|squad|team))\b/i,
+  /\b(?:hey|hi|hello|morning|evening|night|yo|ok|okay|oi|listen)\s+(?:everyone|everybody|all|guys|girls|ladies|team|gang)\b/i,
+  /(?:^|[,.!?;:]\s*)(?:everyone|everybody|guys|girls|ladies)\s*[,!?:]/i,
+  /,\s*(?:everyone|everybody|guys|girls|ladies)\s*[!?.~]*\s*$/i,
+];
+
+export function addressesEveryone(text: string): boolean {
+  return EVERYONE.some((pattern) => pattern.test(text));
+}
+
 /**
  * Every companion the owner is talking to by name in this message, in the
  * order they were named. Mentions ("Ellie's checklist", "Capella would be good
