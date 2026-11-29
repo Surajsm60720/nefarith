@@ -12,6 +12,10 @@ Drop one licensed file per agent:
 
 Binaries are gitignored. `manifest.json` stays in git.
 
+How each one should look, plus VRoid export settings: [`character/appearance.md`](../../character/appearance.md). After exporting, run `npm run vrm:check` to see size, triangles, textures, and missing expressions per model.
+
+Until your own models exist, `nef.vrm` may be pixiv's VRM 1.0 sample avatar (avatar use and modification allowed); replace it with your export.
+
 ## Allowed sources
 
 - VRoid Studio exports you make

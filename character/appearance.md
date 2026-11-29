@@ -1,0 +1,117 @@
+# How the five look
+
+Design recipes for VRoid Studio, written from each character note. They describe what to pick and why; VRoid's preset names change between versions, so pick the closest match. Hex colours go into VRoid's colour fields as written.
+
+**Make the cast read as a set.** Same art style and line weight, but each one must be recognisable from her silhouette and colour alone:
+
+| | Height | Silhouette | Main colour (matches her stage light) |
+|---|---|---|---|
+| Yuri | 170 cm (tallest) | Long hair over one shoulder, long skirt | Plum |
+| Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
+| Ellie | 158 cm | High twin tails, fitted jacket | Wine red |
+| Amy | 155 cm | Heavy bangs, oversized sweater | Amethyst |
+| Sunny | 152 cm (smallest) | Short bob, side clip, headphones | Amber |
+
+Set height with **Body → Height** until the preview's ruler shows the number. Keep head size at default for everyone so they stand together naturally.
+
+---
+
+## Nef — Nefarith
+
+*Runs the house from the sofa. Relaxed, dry, quietly in charge.*
+
+- **Face:** relaxed, slightly heavy-lidded eyes (a "droopy"/tareme shape, but not sleepy). Eyebrows flat and low. Small, closed, neutral mouth: she half-smiles rather than grins.
+- **Eyes:** iris `#3E8C8A` (teal), small soft highlight.
+- **Hair:** long, loose, a little messy; side-swept bangs that fall over one eye slightly. Base `#2C3537` (charcoal), highlight/shading toward `#3F6B6B` so it catches her teal light.
+- **Body:** 165 cm, default build. Skin: default light-warm.
+- **Outfit:** oversized hoodie or long cardigan in `#1F2E30` over a plain tee `#D9E2E1`, slim dark trousers, slip-on shoes. Comfortable, lived-in.
+- **Accent:** one small teal ear stud or a hair tie in `#0A5C5C`.
+- **Why:** the loose hair and oversized layers say "lounging", the flat brows and level gaze say "but paying attention". Teal ties her to her light.
+
+## Yuri
+
+*The calm older sister. Composed, elegant, reassuring.*
+
+- **Face:** calm, gentle eyes with a slightly narrower, mature shape; soft arched eyebrows. Faint, kind smile at rest.
+- **Eyes:** iris `#8A73B0` (soft violet), gentle highlight.
+- **Hair:** long and straight, gathered into a low loose braid or swept over one shoulder; neat centre or side part. Base `#4A3348` (plum-brown), highlight `#7E6390`.
+- **Body:** 170 cm, slightly longer legs (Body → Leg length a touch up).
+- **Outfit:** soft knit cardigan `#E8E0EC` over a blouse `#F6F2F7`, long pleated skirt `#5A4A7A`, low heels or loafers.
+- **Accent:** thin round glasses (she's the one who reviews plans) — optional but strongly in character. A small hair clip in `#5A4A7A`.
+- **Why:** height and the long skirt give her authority without sharpness; the braid over the shoulder and soft knit keep it warm. Glasses = second look.
+
+## Ellie — Capella
+
+*Prickly finisher. Tsundere, brisk, secretly delighted to get a real task.*
+
+- **Face:** sharp, upturned eyes (tsurime); eyebrows angled slightly inward so she looks a little cross by default. Small mouth; a slight pout reads well.
+- **Eyes:** iris `#C2453F` (warm red), bright, crisp highlight.
+- **Hair:** high twin tails with neat short bangs; tie the tails with black ribbons. Base `#8F2A3A` (deep cherry), highlight `#C25365`.
+- **Body:** 158 cm, slim, default proportions.
+- **Outfit:** fitted cropped jacket `#3A1E24` with sleeves pushed up, white shirt `#F4EFEF`, pleated skirt or shorts `#8A3A4A`, black ankle boots. Neat, practical, ready to work.
+- **Accent:** black ribbons; a small clip-on pen or badge on the jacket (the checklist girl).
+- **Why:** twin tails and tsurime eyes are the instantly readable tsundere silhouette; the pushed-up sleeves say "give me the actual task".
+
+## Amy — Amethyst
+
+*Shy, kind, the hardest worker. Soft-spoken until the work takes over.*
+
+- **Face:** large, gentle, slightly drooping eyes; eyebrows soft and a little raised (worried). Small mouth.
+- **Eyes:** iris `#8B6FD1` (amethyst), large soft highlight.
+- **Hair:** long, with heavy straight bangs that reach the eyebrows (she half-hides behind them); a hime-style side lock on each side. Base `#2A2440` (indigo-black), highlight `#5C4C8E`.
+- **Body:** 155 cm, default build.
+- **Outfit:** oversized sweater `#4A3A8A` with sleeves covering half her hands, collared shirt underneath `#EEEAF6`, long skirt `#2F2A45`, simple flats.
+- **Accent:** one amethyst hair clip `#8B6FD1` holding back a strand on one side.
+- **Why:** heavy bangs and sleeves-over-hands are classic shy cues; the neat collar underneath says "careful, thorough". The clip is her name.
+
+## Sunny — Sonora
+
+*Bright, fast, playful. Momentum in a person.*
+
+- **Face:** big round eyes, high eyebrows, open smile at rest (pick a cheerful default mouth).
+- **Eyes:** iris `#E0A030` (golden amber), big sparkly highlight.
+- **Hair:** short bob or chin-length cut with a little volume, one side clipped back. Base `#E89A3C` (honey orange), highlight `#F6C478`.
+- **Body:** 152 cm, slightly larger head-to-body ratio is fine (cuter, younger read) but keep it subtle.
+- **Outfit:** sporty zip-up track jacket `#C47820` over a tee `#FFF4E0`, shorts `#2B2B33`, sneakers with bright laces.
+- **Accent:** headphones resting around her neck (Sonora = sound), and a hair clip shaped like a star or a note.
+- **Why:** short hair, the smallest height, and warm saturated colour make her the energy of the group; headphones tie to her name and her speed.
+
+---
+
+## Export settings (all five)
+
+In VRoid Studio: **Camera/Exporter → Export → VRM 1.0**.
+
+| Setting | Use | Why |
+|---|---|---|
+| VRM version | **1.0** | Better expressions and look-at on the stage |
+| Reduce polygons | until the count shows **≤ 40,000** | Loads fast, iPhone included |
+| Texture atlas resolution | **2048** | Sharp enough for a portrait, small file |
+| Reduce materials | **on** (≤ 16) | Fewer draw calls |
+| Delete transparent meshes / unused bones | **on** | Smaller file |
+| Expressions | leave **all on** | The stage uses blink, happy, relaxed, sad, aa, ee, ih, oh, ou |
+| Title / author | her name / you | Shows in `npm run vrm:check` |
+
+Save each export as `assets/vrm/<id>.vrm`: `nef.vrm`, `yuri.vrm`, `capella.vrm`, `amethyst.vrm`, `sonora.vrm`. Then run:
+
+```
+npm run vrm:check
+```
+
+It reports size, triangles, textures, and missing expressions for each one, with what to change on export if something is over budget.
+
+Keep the `.vroid` project files too (save them next to the exports, e.g. `assets/vrm/source/`). They stay out of git and let you adjust a look later without starting over.
+
+## What to tune, and where
+
+| If she… | Change | Where |
+|---|---|---|
+| looks too stiff / too bouncy | `energy`, `tempo` | `web/src/motion.ts` → her profile |
+| holds her head wrong for her personality | `chin` (+ up, − down), `headTilt` | `web/src/motion.ts` |
+| arms too wide or too close | `armsOut`, `elbowBend` | `web/src/motion.ts` |
+| blinks too much / too little | `blinkEvery` (seconds) | `web/src/motion.ts` |
+| stares too hard / looks away too much | `glance` (0 = steady) | `web/src/motion.ts` |
+| her smile/sadness is too strong | the expression slider in **VRoid → Face → Expressions** before export | VRoid |
+| her mouth barely moves when talking | strengthen **aa / ee / oh** shapes in VRoid's expression editor | VRoid |
+| her light colour clashes with her outfit | `accent` | `src/server/agents.ts` and `assets/vrm/manifest.json` |
+| she's framed too close or too far | `top` / `bottom` margins in `frameShot` | `web/src/VrmStage.tsx` |

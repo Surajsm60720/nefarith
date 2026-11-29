@@ -10,7 +10,8 @@
     "build": "vite build",
     "start": "tsx src/server/index.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "vrm:check": "node scripts/vrm-check.mjs"
   },
   "engines": {
     "node": ">=24"
