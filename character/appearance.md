@@ -10,7 +10,7 @@ Design recipes for VRoid Studio, written from each character note. They describe
 | Nef | 165 cm | Loose long hair, oversized hoodie | Teal |
 | Ellie | 158 cm | Long cherry hair, black hairband, ivory party dress | Wine red |
 | Amy | 155 cm | Heavy bangs, oversized sweater | Amethyst |
-| Sunny | 152 cm (smallest) | Short bob, side clip, headphones | Amber |
+| Sunny | 152 cm (smallest) | Shoulder-length hair, headphones, cropped jacket | Amber |
 
 Set height with **Body → Height** until the preview's ruler shows the number. Keep head size at default for everyone so they stand together naturally.
 
@@ -72,13 +72,14 @@ Built in VRoid after a reference look (long hair, upright ahoge, hairband, party
 
 *Bright, fast, playful. Momentum in a person.*
 
-- **Face:** big round eyes, high eyebrows, open smile at rest (pick a cheerful default mouth).
-- **Eyes:** iris `#E0A030` (golden amber), big sparkly highlight.
-- **Hair:** short bob or chin-length cut with a little volume, one side clipped back. Base `#E89A3C` (honey orange), highlight `#F6C478`.
-- **Body:** 152 cm, slightly larger head-to-body ratio is fine (cuter, younger read) but keep it subtle.
-- **Outfit:** sporty zip-up track jacket `#C47820` over a tee `#FFF4E0`, shorts `#2B2B33`, sneakers with bright laces.
-- **Accent:** headphones resting around her neck (Sonora = sound), and a hair clip shaped like a star or a note.
-- **Why:** short hair, the smallest height, and warm saturated colour make her the energy of the group; headphones tie to her name and her speed.
+Built in VRoid after a reference look (open cropped jacket, crop top, shorts, knee socks, sneakers, headphones), rebuilt from VRoid presets rather than copied, then finished by `npm run vrm:design -- sonora`:
+
+- **Hair:** shoulder-length with long side locks and a side-swept full fringe. Honey orange `#E89A3C`, highlight `#F6C478`.
+- **Face:** big, open eyes (Eye Size X 0.1, Eye Size Y 0.15, slants eased). Irises amber `#E0A030`, brows `#9A5A20` (script).
+- **Outfit:** VRoid's colour-block cropped jacket, re-dyed by the script: peach → cream, salmon panels → amber, mint trim → orange. Black shorts, grey knee socks, black-and-teal sneakers.
+- **Headphones:** generated in code: a white band laid along the hair from ear to ear (same ray-cast as Ellie's hairband) and amber cups with dark cushions. Sonora = sound.
+- **Body:** 152.5 cm (Fem Height −0.26), default proportions.
+- **Polygons:** ~46k. File 12.4 MB, mostly mesh and expression data rather than textures.
 
 ---
 

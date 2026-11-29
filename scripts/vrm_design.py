@@ -362,6 +362,68 @@ def capella_headband(doc: dict, views: list[bytes]) -> None:
     print(f"  headband on head node {head}, {len(band)} triangles")
 
 
+def sonora_jacket(png: bytes) -> bytes:
+    """VRoid's colour-block cropped jacket in Sunny's colours: peach body → cream, salmon panels →
+    amber, mint trim → orange. Greys and whites stay. Shading is kept through each pixel's lightness."""
+    image = load(png)
+    data = np.asarray(image).astype(np.float32) / 255
+    rgb, alpha = data[..., :3], data[..., 3:]
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    lightness = rgb.mean(-1)
+    spread = rgb.max(-1) - rgb.min(-1)
+    salmon = (spread > 0.12) & (r - g > 0.18)
+    mint = (spread > 0.08) & (g > r + 0.04)
+    peach = (spread > 0.08) & ~salmon & ~mint
+    out = rgb.copy()
+    cream = np.clip(np.array([1.0, 0.965, 0.9]) * (lightness / 0.86)[..., None], 0, 1)
+    out = np.where(peach[..., None], cream, out)
+    out = np.where(salmon[..., None], ramp((lightness - 0.45) / 0.4, "#8A4A08", "#E0A030", "#F8D27A"), out)
+    out = np.where(mint[..., None], ramp((lightness - 0.45) / 0.4, "#7A3A08", "#E07820", "#F6A85A"), out)
+    return save(Image.fromarray((np.concatenate([out, alpha], -1) * 255).round().astype(np.uint8), "RGBA"))
+
+
+def cylinder_x(centre: np.ndarray, radius: float, x0: float, x1: float, segments: int = 24):
+    """A closed cylinder along x from centre.x+x0 to centre.x+x1 (flat-shaded triangles)."""
+    tris = []
+    ring = [np.array([0.0, radius * math.cos(2 * math.pi * i / segments), radius * math.sin(2 * math.pi * i / segments)])
+            for i in range(segments)]
+    a, b = centre + [x0, 0, 0], centre + [x1, 0, 0]
+    for i in range(segments):
+        p, q = ring[i], ring[(i + 1) % segments]
+        tris += [(a + p, b + p, b + q), (a + p, b + q, a + q)]  # wall
+        tris += [(b, b + q, b + p) if x1 > x0 else (b, b + p, b + q)]  # outer cap
+        tris += [(a, a + p, a + q) if x1 > x0 else (a, a + q, a + p)]  # inner cap
+    return tris
+
+
+HP_WHITE = {"pbrMetallicRoughness": {"baseColorFactor": [0.93, 0.92, 0.9, 1], "metallicFactor": 0.0, "roughnessFactor": 0.35},
+            "doubleSided": True}
+HP_AMBER = {"pbrMetallicRoughness": {"baseColorFactor": [0.95, 0.58, 0.12, 1], "metallicFactor": 0.1, "roughnessFactor": 0.3},
+            "emissiveFactor": [0.18, 0.08, 0.0]}
+HP_CUSHION = {"pbrMetallicRoughness": {"baseColorFactor": [0.12, 0.11, 0.11, 1], "metallicFactor": 0.0, "roughnessFactor": 0.7}}
+
+
+def sonora_headphones(doc: dict, views: list[bytes]) -> None:
+    """Over-ear headphones: a band that hugs the hair from ear to ear, an amber cup on each end."""
+    head = doc["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"]["head"]["node"]
+    head_pos = node_world_positions(doc)[head]
+    centre = np.array([head_pos[0], head_pos[1] + 0.05, head_pos[2] - 0.005])
+    band = headband_geometry(hair_triangles(doc, views), centre, tilt=-0.08, width=0.012, thickness=0.006,
+                             lift=0.003, top_lift=0.008, span=1.5)
+    verts = np.array([p for tri in band for p in tri])
+    cups, cushions = [], []
+    for side in (-1, 1):
+        end = verts[(np.sign(verts[:, 0]) == side) & (np.abs(verts[:, 0]) > np.abs(verts[:, 0]).max() * 0.97)].mean(0)
+        end[1] -= 0.012  # cups sit a little below where the band stops
+        cushions += cylinder_x(end, 0.036, -side * 0.008, side * 0.004)
+        cups += cylinder_x(end, 0.032, side * 0.004, side * 0.022)
+    local = lambda tris: [tuple(p - head_pos for p in tri) for tri in tris]  # noqa: E731
+    add_rigid_mesh(doc, views, head, np.zeros(3), rotation_x=0.0, name="Headphones",
+                   parts=[("Headphones_Band", local(band), HP_WHITE), ("Headphones_Cups", local(cups), HP_AMBER),
+                          ("Headphones_Cushions", local(cushions), HP_CUSHION)])
+    print(f"  headphones on head node {head}, {len(band) + len(cups) + len(cushions)} triangles")
+
+
 # ---------- per-companion recipes ----------
 
 DESIGNS = {
@@ -375,6 +437,13 @@ DESIGNS = {
     # 170 cm with a fuller figure. Export with Default materials: atlasing shares the iris texture with the face.
     "yuri": {
         "palette": [("EyeIris", "#8A73B0"), ("FaceBrow", "#3E2A40")],
+    },
+    # Sunny: built in VRoid after a reference look (open cropped jacket, crop top, shorts, knee socks,
+    # sneakers, headphones), made hers: honey-orange hair, amber-and-cream jacket, amber eyes, 152 cm.
+    "sonora": {
+        "palette": [("EyeIris", "#E0A030"), ("FaceBrow", "#9A5A20")],
+        "paint": [("007_03_Tops_01_CLOTH_01", sonora_jacket)],
+        "extras": [sonora_headphones],
     },
     # Ellie: built in VRoid after a reference look (long hair, upright ahoge, party dress, strap shoes),
     # then made hers: cherry hair (set in VRoid), ivory dress with wine trim, green eyes, black hairband.
