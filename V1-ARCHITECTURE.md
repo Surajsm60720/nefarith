@@ -127,7 +127,8 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 | Locale | Thread `voice_locale` (`en` \| `jp`). UI toggle. JP replies in Japanese; handoff directives stay English. |
 | Local TTS | Kokoro MLX server (`scripts/kokoro/`) — default for cast audition on this Mac. |
 | Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
-| Emotion | Four tags may later bias style; v1 uses one profile per agent per locale. |
+| Emotion | Sentence tags drive delivery: Qwen3-TTS gets the agent's voice description plus a per-agent mood phrase; Kokoro varies pace. |
+| Qwen3-TTS | VoiceDesign 1.7B 6-bit via mlx-audio, measured 0.59 real-time factor on this Air. Descriptions and moods live in `agents.ts` (`design`). |
 
 Profiles live in `src/server/agents.ts`. Weights stay under `tmp/` (gitignored).
 
@@ -214,7 +215,7 @@ Owner preference (28 Nov 2026): **VRM stage and responsive cast UI first**, then
 1. **VRM stage + cast strip** (web / Mac browser / iOS Safari one client): load/dispose one mesh, emotion + lip amp, mark fallback, `/vrm` assets. ✓
 2. **Registry + character notes** for five agents. ✓
 3. **Active agent on threads** + speaker on messages + owner handoff API. ✓
-4. **Summon / hand_back** parsing in the model path. ✓ (intro line optional polish later)
+4. **Summon / hand_back** parsing in the model path, with a one-turn intro by the arriving agent. ✓
 5. **Usage meter** + daily summary + Logs UI. ✓
 6. **Ollama provider slot**; one shared local `fast` model for all agents.
 7. **Per-agent voice ids** on Say that (cloud or mocked); audition workflow documented in registry comments.
@@ -256,3 +257,6 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 | 28 Nov 2026 | One VRM loaded at a time; four emotions + audio lips |
 | 28 Nov 2026 | Commercial game rips (Genshin, Star Rail, Wuthering Waves, etc.) forbidden as test assets |
 | 28 Nov 2026 | Retired Phonon / Zonos / VoiceStudio paths removed from the repo |
+| 29 Nov 2026 | Persona notes hold character only; hub appends shared stage rules and cast roster |
+| 29 Nov 2026 | Thinking off for casual chat on fast agents, low effort for work-shaped messages, full for deep agents |
+| 29 Nov 2026 | Qwen3-TTS VoiceDesign is the default local voice, Kokoro the fallback |

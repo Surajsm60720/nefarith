@@ -38,7 +38,9 @@ Copy `.env.example` → `.env`. Keys used today:
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude |
 | `NEF_MODEL_FAST` / `NEF_MODEL_DEEP` | Haiku / Sonnet ids |
-| `NEF_SPEECH` | `kokoro` (default) or `elevenlabs` |
+| `NEF_SPEECH` | `qwen` (default, falls back to Kokoro), `kokoro`, or `elevenlabs` |
+| `NEF_QWEN`, `NEF_QWEN_MODEL`, `NEF_QWEN_SEED`, `NEF_QWEN_TEMPERATURE` | Speech-server Qwen controls (`NEF_QWEN=0` disables) |
+| `NEF_ANTHROPIC_BASE_URL` | Optional gateway; falls back to `ANTHROPIC_BASE_URL` |
 | `NEF_KOKORO_URL` / `NEF_KOKORO_MODEL` | Local TTS |
 | `ELEVENLABS_*` | Only when using cloud speech |
 | `NEF_PORT` | Hub port (default `8787`) |

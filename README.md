@@ -10,7 +10,8 @@ You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`
 | --- | --- |
 | Fastify hub (`src/server`) | Threads, agents, Anthropic chat, speech prep, usage logs, SQLite |
 | Vite + React (`web/`) | Stage, cast strip, chat, Logs |
-| Kokoro (local, optional) | Per-agent EN/JP TTS on this Mac |
+| Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
+| Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
 | ElevenLabs (optional) | Cloud TTS when you set `NEF_SPEECH=elevenlabs` |
 | VRM (`assets/vrm/`) | Optional faces — licensed / owner-made only |
 
@@ -30,7 +31,7 @@ cp .env.example .env
 npm install
 ```
 
-### Local Kokoro voices (recommended)
+### Local voices (recommended)
 
 Weights and the Python venv stay under `tmp/` (gitignored). Do not commit model files.
 
@@ -44,6 +45,8 @@ NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python tmp/kokoro/serve.py
 ```
 
 `tmp/kokoro/serve.py` launches the versioned server in `scripts/kokoro/serve.py`. Default listen URL: `http://127.0.0.1:8792`.
+
+The same server loads Qwen3-TTS VoiceDesign (`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit`, about 1.6 GB, downloaded into `tmp/` on first run) in the background. Until it is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
 
 ### Run the hub
 
