@@ -290,6 +290,15 @@ button {
 .vrm-canvas {
   position: absolute;
   inset: 0;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 600ms ease, transform 800ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* She steps into the light once her model is ready. */
+.vrm-stage[data-status="ready"] .vrm-canvas {
+  opacity: 1;
+  transform: none;
 }
 
 .vrm-canvas canvas {
@@ -1000,6 +1009,7 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .house,
   .spotlight,
+  .vrm-canvas,
   .sigil-ring,
   .sigil-letter,
   .menu,

@@ -21,9 +21,3 @@ export function expressionForEmotion(emotion: string): VRMExpressionPresetName |
       return null;
   }
 }
-
-/** Mouth-open weight from speak amplitude (0–1). */
-export function mouthWeight(amp: number): number {
-  if (!Number.isFinite(amp) || amp <= 0) return 0;
-  return Math.min(1, Math.max(0, amp) * 1.35);
-}

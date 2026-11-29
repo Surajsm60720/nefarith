@@ -1,3 +1,6 @@
+/** Mouth shape weights 0..1 for lip sync: open (aa), wide (ee), round (oh). */
+export type MouthShape = { aa: number; ee: number; oh: number };
+
 /** What a clip is: its line (for the dialogue box) and mood (for the face). */
 export type ClipMeta = { text: string; emotion: string };
 
@@ -11,6 +14,7 @@ export type ClipOutcome = "played" | "end" | "missing" | "failed" | "stopped";
 export class StreamPlayer {
   private readonly analyser: AnalyserNode;
   private readonly levels: Uint8Array<ArrayBuffer>;
+  private readonly spectrum: Uint8Array<ArrayBuffer>;
   private readonly sources = new Set<AudioBufferSourceNode>();
   private readonly abort = new AbortController();
   private nextStart = 0;
@@ -20,6 +24,7 @@ export class StreamPlayer {
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 512;
     this.levels = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+    this.spectrum = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
     this.analyser.connect(ctx.destination);
   }
 
@@ -42,6 +47,35 @@ export class StreamPlayer {
       sum += centered * centered;
     }
     return Math.min(1, Math.sqrt(sum / this.levels.length) * 4);
+  }
+
+  /**
+   * Rough vowel shape from where the voice's energy sits: low formants read
+   * as round (oh/ou), high ones as wide (ee/ih), the middle as open (aa).
+   */
+  mouth(level: number): MouthShape {
+    if (level < 0.02) return { aa: 0, ee: 0, oh: 0 };
+    this.analyser.getByteFrequencyData(this.spectrum);
+    const hz = this.ctx.sampleRate / 2 / this.spectrum.length;
+    const band = (lo: number, hi: number) => {
+      let sum = 0;
+      let n = 0;
+      for (let i = Math.floor(lo / hz); i <= Math.min(this.spectrum.length - 1, Math.ceil(hi / hz)); i += 1) {
+        sum += this.spectrum[i] ?? 0;
+        n += 1;
+      }
+      return n ? sum / n : 0;
+    };
+    const low = band(250, 700);
+    const mid = band(700, 1600);
+    const high = band(1800, 3500);
+    const total = low + mid + high || 1;
+    const open = Math.min(1, level * 1.4);
+    return {
+      aa: open * (mid / total) * 1.6,
+      ee: open * (high / total) * 1.8,
+      oh: open * (low / total) * 1.3,
+    };
   }
 
   private schedule(buffer: AudioBuffer): number {

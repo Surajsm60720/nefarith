@@ -13,6 +13,8 @@ export type PresenceState = {
   emotion: string;
   line: string;
   amp: number;
+  /** Vowel shape for lip sync while speaking. */
+  mouth?: { aa: number; ee: number; oh: number };
 };
 
 type Props = {
@@ -54,6 +56,7 @@ export function Stage({ agent, cast, activeId, speakingId, presence, caption, an
               agent={agent}
               emotion={presence.emotion}
               amp={presence.amp}
+              mouth={presence.mouth}
               activity={presence.state}
               onStatus={onStageStatus}
             />
