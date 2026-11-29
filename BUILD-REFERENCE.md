@@ -21,6 +21,8 @@ A personal companion hub on a Mac. Five agents share one web client; the owner t
 
 Retired local experiments (VoiceStudio, Phonon, Zonos) are **not** in the tree. Do not reintroduce them without a new measurement that beats Kokoro on this Mac.
 
+**Under evaluation (owner-approved 29 Nov 2026): Qwen3-TTS VoiceDesign via mlx-audio.** Measured 0.59 real-time factor on this Air, with per-line mood instructions Kokoro can't do. Its weights live in `tmp/kokoro/hf-home/` and bench files in `tmp/voicebench/`. **Agents must not delete these.** Kokoro remains the fallback.
+
 ## This machine (context)
 
 MacBook Air M3, 24 GB unified memory. Fanless — sustained local inference throttles. Do not record serial numbers or hardware UUIDs in docs or commits.
