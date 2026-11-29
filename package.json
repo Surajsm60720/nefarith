@@ -11,7 +11,8 @@
     "start": "tsx src/server/index.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
-    "vrm:check": "node scripts/vrm-check.mjs"
+    "vrm:check": "node scripts/vrm-check.mjs",
+    "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py"
   },
   "engines": {
     "node": ">=24"
