@@ -18,15 +18,16 @@ Set height with **Body → Height** until the preview's ruler shows the number. 
 
 ## Nef — Nefarith
 
-*Runs the house from the sofa. Relaxed, dry, quietly in charge.*
+*The queen of the house. She orchestrates everyone else, and looks it.*
 
-- **Face:** relaxed, slightly heavy-lidded eyes (a "droopy"/tareme shape, but not sleepy). Eyebrows flat and low. Small, closed, neutral mouth: she half-smiles rather than grins.
-- **Eyes:** iris `#3E8C8A` (teal), small soft highlight.
-- **Hair:** long, loose, a little messy; side-swept bangs that fall over one eye slightly. Base `#2C3537` (charcoal), highlight/shading toward `#3F6B6B` so it catches her teal light.
-- **Body:** 165 cm, default build. Skin: default light-warm.
-- **Outfit:** oversized hoodie or long cardigan in `#1F2E30` over a plain tee `#D9E2E1`, slim dark trousers, slip-on shoes. Comfortable, lived-in.
-- **Accent:** one small teal ear stud or a hair tie in `#0A5C5C`.
-- **Why:** the loose hair and oversized layers say "lounging", the flat brows and level gaze say "but paying attention". Teal ties her to her light.
+Built and exported from VRoid, then finished by `npm run vrm:design -- nef` (`scripts/vrm_design.py`):
+
+- **Hair:** long, layered, side-swept bangs, true black `#16161A`.
+- **Face:** VRoid's half-lidded face set — composed, a little unimpressed. Irises teal `#3E8C8A`, her one colour accent.
+- **Gown:** VRoid's long black dress (one-piece on the long-coat base), Volume 25, Cuff Flare 60 (bell sleeves), Hem Flare 45 (A-line). The script turns every white detail (collar, cuffs, buttons, lace hem) to antique gold, adds gold piping either side of the buttons, a gold waist seam, and a heraldic hem: gold band, a row of gold diamonds, and a fine line above.
+- **Crown:** generated in code and attached to her head bone — a small gold band with eight alternating points and beads, tipped back slightly, with a faceted **citrine** at the front.
+- **Stage light:** stays teal.
+- **Polygons:** ~43k (export reductions: hair smoothness 30, hair 40, body 50, outfit 40, face 0).
 
 ## Yuri
 

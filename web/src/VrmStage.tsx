@@ -112,8 +112,8 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
       const hips = target.humanoid?.getNormalizedBoneNode("hips");
       const headY = head ? head.getWorldPosition(new THREE.Vector3()).y : 1.4;
       const hipsY = hips ? hips.getWorldPosition(new THREE.Vector3()).y : 0.9;
-      // Room above the head bone for hair, down to just below the hips.
-      const top = headY + (headY - hipsY) * 0.55;
+      // Room above the head bone for hair (and a crown or hat), down to just below the hips.
+      const top = headY + (headY - hipsY) * 0.68;
       const bottom = hipsY - (headY - hipsY) * 0.18;
       const span = top - bottom;
       const centerY = (top + bottom) / 2;

@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
     "vrm:check": "node scripts/vrm-check.mjs",
-    "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py"
+    "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py",
+    "vrm:design": "tmp/kokoro/venv/bin/python -I scripts/vrm_design.py"
   },
   "engines": {
     "node": ">=24"
