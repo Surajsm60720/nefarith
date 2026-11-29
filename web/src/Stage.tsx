@@ -24,6 +24,8 @@ type Props = {
   presence: PresenceState;
   /** The line shown in the dialogue box. */
   caption: string;
+  /** Announce the line to screen readers (spoken lines only, not streaming text). */
+  announce: boolean;
   onSelect: (id: CastAgent["id"]) => void;
   onStageStatus: (status: StageStatus, detail: string) => void;
 };
@@ -34,7 +36,7 @@ function glow(accent: string, amount: number) {
   return `color-mix(in oklab, ${accent} ${amount}%, white)`;
 }
 
-export function Stage({ agent, cast, activeId, speakingId, presence, caption, onSelect, onStageStatus }: Props) {
+export function Stage({ agent, cast, activeId, speakingId, presence, caption, announce, onSelect, onStageStatus }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   return (
     <section
@@ -59,7 +61,7 @@ export function Stage({ agent, cast, activeId, speakingId, presence, caption, on
         ) : null}
       </div>
 
-      <div className="dialogue" aria-live="polite">
+      <div className="dialogue" aria-live={announce ? "polite" : "off"}>
         <p className="nameplate">{agent?.shortName ?? "Nef"}</p>
         <p
           className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}

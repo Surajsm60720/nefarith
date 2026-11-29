@@ -281,9 +281,10 @@ button {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 220px;
+  min-height: 0;
   display: grid;
   place-items: center;
+  overflow: hidden;
 }
 
 .vrm-canvas {
@@ -443,8 +444,11 @@ button {
 
 .cast {
   display: flex;
-  justify-content: center;
+  justify-content: safe center;
   gap: 6px;
+  /* Room inside the scroll box so glows and focus rings aren't clipped. */
+  padding: 10px 8px 6px;
+  margin: -10px -8px -6px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -529,6 +533,9 @@ button {
 .script {
   min-height: 0;
   overflow-y: auto;
+  /* Lines fade out under the panel's rounded top instead of being cut by it. */
+  mask-image: linear-gradient(to bottom, transparent 0, black 18px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 18px);
   padding: 22px 22px 10px;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
@@ -552,7 +559,8 @@ button {
 
 .script-lines {
   list-style: none;
-  margin: 0;
+  max-width: 68ch;
+  margin: 0 auto;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -955,6 +963,40 @@ button {
   }
 }
 
+/* Touch screens get full-size targets. */
+@media (pointer: coarse) {
+  .pill,
+  .segmented button,
+  .replay,
+  .rail-tab {
+    min-height: 44px;
+  }
+
+  .segmented button {
+    min-width: 46px;
+  }
+
+  .voice-toggle {
+    min-width: 44px;
+  }
+
+  .segmented {
+    padding: 2px;
+  }
+}
+
+/* Short screens (landscape phones): give the script room. */
+@media (max-height: 520px) and (max-width: 900px) {
+  .stage {
+    height: 62dvh;
+  }
+
+  .dialogue-line {
+    min-height: 1.5em;
+    max-height: 3em;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .house,
   .spotlight,
@@ -967,11 +1009,11 @@ button {
 
   .sigil,
   .sigil-letter,
-  .sigil-ring.inner,
-  .token[data-speaking] .token-sigil,
-  .line.live .line-text::after,
+  .sigil-ring,
+  .token-sigil,
+  .line-text::after,
   .dots span {
-    animation: none;
+    animation: none !important;
   }
 
   .sigil-ring,

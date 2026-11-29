@@ -95,6 +95,7 @@ export default function App() {
   /** The line being spoken right now, from the live clip. */
   const [caption, setCaption] = useState("");
   const [replayingId, setReplayingId] = useState<string | null>(null);
+  const voiceOnRef = useRef(true);
   const [voiceOn, setVoiceOn] = useState(() => {
     try {
       return localStorage.getItem("nef.voice") !== "off";
@@ -102,6 +103,7 @@ export default function App() {
       return true;
     }
   });
+  voiceOnRef.current = voiceOn;
   const [presence, setPresence] = useState<PresenceState>({
     state: "idle",
     emotion: "default",
@@ -327,9 +329,9 @@ export default function App() {
   }
 
   async function selectThread(id: string) {
-    if (streaming || speaking) return;
+    if (streaming) return;
     stopSample();
-    stopCurrentSpeech();
+    stopAllSpeech();
     setStatusText("");
     localStorage.setItem("nef.activeThread", id);
     setActiveId(id);
@@ -338,8 +340,9 @@ export default function App() {
   }
 
   async function createThread() {
-    if (streaming || speaking) return;
+    if (streaming) return;
     stopSample();
+    stopAllSpeech();
     setStatusText("");
     const created = await api("/api/threads", {
       method: "POST",
@@ -369,7 +372,7 @@ export default function App() {
   }
 
   async function setLocale(next: VoiceLocale) {
-    if (!activeId || next === voiceLocale || streaming || speaking) return;
+    if (!activeId || next === voiceLocale || streaming) return;
     const previous = voiceLocale;
     setVoiceLocale(next);
     try {
@@ -578,7 +581,12 @@ export default function App() {
         frameRef.current = requestAnimationFrame(tick);
       };
       source.onended = () => {
-        if (sourceRef.current === source) sourceRef.current = null;
+        // Stopped on purpose (stopCurrentSpeech already cleared the ref): leave newer state alone.
+        if (sourceRef.current !== source) {
+          resolve();
+          return;
+        }
+        sourceRef.current = null;
         stopSpeechFrame();
         // Between live clips, stay in the speaking pose instead of flashing idle.
         if (opts.holdAfter) {
@@ -657,17 +665,33 @@ export default function App() {
     return played;
   }
 
+  /** Put the stage back to rest after speech ends or fails. */
+  function resetSpeech() {
+    setCaption("");
+    setSpeaking(false);
+    setSpeakingAgentId(null);
+    setReplayingId(null);
+    showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+  }
+
   /** Queue a reply's live speech behind anything already speaking. */
   function queueLive(id: string, agentId: string | null) {
+    // Voice may have been turned off after this reply was requested.
+    if (!voiceOnRef.current) return;
     const token = speechToken.current;
     speechQueue.current = speechQueue.current
       .then(() => playLive(id, agentId, token))
       .then(
         () => undefined,
         (error) => {
+          if (token === speechToken.current) resetSpeech();
           const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
           setStatusText(
-            name === "NotAllowedError" ? "The browser blocked sound. Click anywhere, then send again." : String(error),
+            name === "NotAllowedError"
+              ? "The browser blocked sound. Click anywhere, then send again."
+              : error instanceof Error
+                ? error.message
+                : String(error),
             true,
           );
         },
@@ -676,6 +700,7 @@ export default function App() {
 
   function toggleVoice() {
     const next = !voiceOn;
+    voiceOnRef.current = next;
     setVoiceOn(next);
     try {
       localStorage.setItem("nef.voice", next ? "on" : "off");
@@ -688,21 +713,17 @@ export default function App() {
   async function sayThat(target?: string) {
     const threadId = activeId;
     const messageId = target ?? lastAssistantId.current;
-    const chosen = messages.find((message) => message.id === messageId);
-    const sentences = chosen?.sentences?.length ? [...chosen.sentences] : [...lastSentences.current];
+    const prior = messages.find((message) => message.id === messageId);
+    const sentences = prior?.sentences?.length ? [...prior.sentences] : [...lastSentences.current];
     if (!threadId || !messageId || streaming || speaking) return;
     stopSample();
-    setSpeaking(true);
-    const prior = messages.find((message) => message.id === messageId);
-    if (prior?.agent_id && isCastAgentId(prior.agent_id)) {
-      setSpeakingAgentId(prior.agent_id);
-    }
-    setStatusText("");
     // Replies spoken live keep their clips; replay those instead of rendering again.
     stopAllSpeech();
     const token = speechToken.current;
+    setStatusText("");
     setSpeaking(true);
     setReplayingId(messageId);
+    if (prior?.agent_id && isCastAgentId(prior.agent_id)) setSpeakingAgentId(prior.agent_id);
     try {
       if (await playLive(messageId, prior?.agent_id ?? null, token)) {
         setStatusText("");
@@ -712,6 +733,7 @@ export default function App() {
     } catch {
       // Fall back to the whole-reply path below.
     }
+    if (token !== speechToken.current) return;
     try {
       const ctx = await unlockAudio();
       const res = await fetch(`/api/threads/${threadId}/speak`, {
@@ -729,6 +751,8 @@ export default function App() {
       }
       const bytes = await res.arrayBuffer();
       const buffer = await ctx.decodeAudioData(bytes.slice(0));
+      // The owner moved on (sent, switched, or turned voice off) while this loaded.
+      if (token !== speechToken.current) return;
       setStatusText("");
       await playBuffer(ctx, buffer, sentences);
       setLogsTick((tick) => tick + 1);
@@ -739,11 +763,33 @@ export default function App() {
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
       setLogsTick((tick) => tick + 1);
     } finally {
-      setSpeakingAgentId(null);
-      setSpeaking(false);
-      setReplayingId(null);
+      if (token === speechToken.current) {
+        setSpeakingAgentId(null);
+        setSpeaking(false);
+        setReplayingId(null);
+      }
     }
   }
+
+  // The drawer takes focus when it opens and gives it back to the menu button when it closes.
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLElement>(null);
+  const menuWasOpen = useRef(false);
+  useEffect(() => {
+    if (railOpen) {
+      menuRef.current?.querySelector<HTMLElement>("button:not([disabled])")?.focus();
+      const onKey = (event: globalThis.KeyboardEvent) => {
+        if (event.key === "Escape") setRailOpen(false);
+      };
+      window.addEventListener("keydown", onKey);
+      menuWasOpen.current = true;
+      return () => window.removeEventListener("keydown", onKey);
+    }
+    if (menuWasOpen.current) {
+      menuWasOpen.current = false;
+      menuButtonRef.current?.focus();
+    }
+  }, [railOpen]);
 
   const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
@@ -772,8 +818,9 @@ export default function App() {
       className={`house${railOpen ? " menu-open" : ""}`}
       style={{ ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c" }}
     >
-      <header className="topbar">
+      <header className="topbar" inert={railOpen || undefined}>
         <button
+          ref={menuButtonRef}
           type="button"
           className="menu-button"
           aria-expanded={railOpen}
@@ -819,7 +866,14 @@ export default function App() {
       </header>
 
       <div className="scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
-      <aside className="menu" id="menu" aria-label="Menu" aria-hidden={!railOpen} inert={!railOpen || undefined}>
+      <aside
+        ref={menuRef}
+        className="menu"
+        id="menu"
+        aria-label="Menu"
+        aria-hidden={!railOpen}
+        inert={!railOpen || undefined}
+      >
         <div className="menu-head">
           <p className="brand">Nefarith</p>
           <button type="button" className="pill" onClick={() => setRailOpen(false)}>
@@ -832,6 +886,8 @@ export default function App() {
               key={tab}
               type="button"
               role="tab"
+              id={`menu-tab-${tab}`}
+              aria-controls="menu-panel"
               className={`rail-tab${railTab === tab ? " active" : ""}`}
               aria-selected={railTab === tab}
               onClick={() => {
@@ -844,6 +900,7 @@ export default function App() {
             </button>
           ))}
         </div>
+        <div className="menu-panel" id="menu-panel" role="tabpanel" aria-labelledby={`menu-tab-${railTab}`}>
         {railTab === "chats" ? (
           <div className="chats-panel">
             <button
@@ -895,9 +952,10 @@ export default function App() {
         ) : (
           <LogsPanel refreshKey={logsTick} />
         )}
+        </div>
       </aside>
 
-      <main className="room">
+      <main className="room" inert={railOpen || undefined}>
         <Stage
           agent={stageAgent}
           cast={cast}
@@ -905,6 +963,7 @@ export default function App() {
           speakingId={speakingAgentId}
           presence={presence}
           caption={dialogueText()}
+          announce={Boolean(caption)}
           onSelect={(id) => {
             stopAllSpeech();
             void selectAgent(id);
@@ -934,7 +993,15 @@ export default function App() {
               rows={1}
               placeholder={`Talk to ${speakerName}…`}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                // iOS Safari and Firefox lack field-sizing: grow by hand.
+                const area = event.target;
+                if (!CSS.supports("field-sizing", "content")) {
+                  area.style.height = "auto";
+                  area.style.height = `${Math.min(area.scrollHeight, 144)}px`;
+                }
+              }}
               onKeyDown={onDraftKey}
               required
             />

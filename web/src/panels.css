@@ -9,6 +9,7 @@
 
 .rail-tab,
 .logs-filter {
+  min-height: 36px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
