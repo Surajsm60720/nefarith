@@ -1,0 +1,539 @@
+#!/usr/bin/env node
+/**
+ * Personality check: sends a fixed prompt set to each companion through the
+ * hub's real turn path and writes the replies to docs/personality/.
+ *
+ *   node --import tsx scripts/personality-check.mjs                 # record a run
+ *   node --import tsx scripts/personality-check.mjs --judge         # + Haiku scores each reply 1–5
+ *   node --import tsx scripts/personality-check.mjs --compare docs/personality/baseline-2026-11-30.md
+ *                                                                   # judged run, flags score drops
+ *   node --import tsx scripts/personality-check.mjs --compare old.md --against new.md
+ *                                                                   # compare two saved runs, no model calls
+ *
+ * Other flags: --only nef,capella   --out <file.md>   --budget 0.5   --dry   --keep-db
+ *
+ * How it reaches the turn path: it builds the hub exactly like
+ * src/server/index.ts does (loadConfig, loadAgents, openDb, createAnthropic,
+ * createApp), listens on a random 127.0.0.1 port, and talks to it over HTTP:
+ * POST /api/threads, POST /api/threads/:id/handoff (the cast strip),
+ * PATCH voiceLocale for Japanese, POST /api/threads/:id/messages (SSE).
+ * So system prompt, stage rules, memory recall, notes, Capella's friendship
+ * line, language context, thinking plan, model tier and handoff parsing are
+ * all the app's own.
+ *
+ * What it does not touch: the config's dataDir, dbPath and notesDir are
+ * pointed at a fresh temp directory before the DB opens, so data/nefarith.sqlite
+ * is never opened. Speech is stubbed out (no TTS calls, text only).
+ */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { execFileSync } from "node:child_process";
+import Anthropic from "@anthropic-ai/sdk";
+import { loadConfig, assertReady } from "../src/server/config.ts";
+import { loadAgents, AGENT_IDS } from "../src/server/agents.ts";
+import { openDb } from "../src/server/db.ts";
+import { createAnthropic, marksOwnCache } from "../src/server/anthropic.ts";
+import { createApp } from "../src/server/app.ts";
+import { estimateLlmUsd } from "../src/server/usage.ts";
+import { addressedAgents, addressesEveryone } from "../src/server/address.ts";
+
+const JUDGE_MODEL = "claude-haiku-5-5";
+const DATA_FENCE = "```json personality-data";
+
+// ---------- args ----------
+
+function parseArgs(argv) {
+  const args = { judge: false, compare: null, against: null, only: null, out: null, budget: 0.5, dry: false, keepDb: false };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const next = () => {
+      const value = argv[++i];
+      if (value == null) throw new Error(`${arg} needs a value`);
+      return value;
+    };
+    if (arg === "--judge") args.judge = true;
+    else if (arg === "--compare") args.compare = next();
+    else if (arg === "--against") args.against = next();
+    else if (arg === "--only") args.only = next().split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--out") args.out = next();
+    else if (arg === "--budget") args.budget = Number(next());
+    else if (arg === "--dry") args.dry = true;
+    else if (arg === "--keep-db") args.keepDb = true;
+    else if (arg === "--help" || arg === "-h") {
+      console.log(readFileSync(new URL(import.meta.url), "utf8").split("*/")[0]);
+      process.exit(0);
+    } else throw new Error(`Unknown flag: ${arg}`);
+  }
+  if (args.compare) args.judge = true;
+  if (args.against && !args.compare) throw new Error("--against needs --compare <older.md>");
+  return args;
+}
+
+// ---------- saved runs ----------
+
+function readRunData(path) {
+  const text = readFileSync(path, "utf8");
+  const start = text.lastIndexOf(DATA_FENCE);
+  if (start < 0) throw new Error(`${path} has no personality-data block`);
+  const body = text.slice(start + DATA_FENCE.length);
+  const end = body.indexOf("\n```");
+  return JSON.parse(body.slice(0, end));
+}
+
+function scoreIndex(run) {
+  const index = new Map();
+  for (const companion of run.companions) {
+    for (const result of companion.results) {
+      index.set(`${companion.id}/${result.promptId}`, { ...result, companion: companion.id, shortName: companion.shortName });
+    }
+  }
+  return index;
+}
+
+/** Replies whose judge score dropped, plus prompts that can't be compared. */
+function compareRuns(older, newer) {
+  const before = scoreIndex(older);
+  const after = scoreIndex(newer);
+  const drops = [];
+  const same = [];
+  const rises = [];
+  const missing = [];
+  for (const [key, now] of after) {
+    const then = before.get(key);
+    if (!then || then.judge?.score == null || now.judge?.score == null) {
+      missing.push(key);
+      continue;
+    }
+    const row = { key, shortName: now.shortName, promptId: now.promptId, before: then.judge.score, after: now.judge.score, reason: now.judge.reason, reply: now.reply, promptChanged: then.prompt !== now.prompt };
+    if (now.judge.score < then.judge.score) drops.push(row);
+    else if (now.judge.score > then.judge.score) rises.push(row);
+    else same.push(row);
+  }
+  return { drops, rises, same, missing };
+}
+
+function compareMarkdown(cmp, olderPath) {
+  const lines = [`## Compared with ${basename(olderPath)}`, ""];
+  lines.push(`${cmp.drops.length} dropped, ${cmp.rises.length} rose, ${cmp.same.length} unchanged, ${cmp.missing.length} not comparable.`, "");
+  lines.push("Replies and scores vary run to run: two identical runs differed by one point on 3 of 7 prompts. Treat a single one-point drop as noise; look for drops of 2+ or several drops for one companion.", "");
+  if (cmp.drops.length) {
+    lines.push("| Companion | Prompt | Before | Now | Why (judge) |", "|---|---|---|---|---|");
+    for (const row of cmp.drops) {
+      lines.push(`| ${row.shortName} | ${row.promptId}${row.promptChanged ? " (prompt changed)" : ""} | ${row.before} | **${row.after}** | ${row.reason.replace(/\|/g, "/")} |`);
+    }
+    lines.push("");
+  }
+  if (cmp.missing.length) lines.push(`Not comparable (unscored or new): ${cmp.missing.join(", ")}`, "");
+  return lines.join("\n");
+}
+
+function printCompare(cmp) {
+  if (!cmp.drops.length) console.log(`No score drops (${cmp.same.length} same, ${cmp.rises.length} up).`);
+  for (const row of cmp.drops) {
+    console.log(`DROP ${row.shortName}/${row.promptId}: ${row.before} -> ${row.after}  ${row.reason}`);
+  }
+}
+
+// ---------- hub ----------
+
+function stubVoice() {
+  const off = async () => {
+    throw new Error("speech disabled in personality check");
+  };
+  return { health: async () => ({ ok: false, detail: "disabled" }), speak: off, speakStream: off };
+}
+
+function stubSpeechCache() {
+  return {
+    prepare() {},
+    status: () => ({ status: "idle" }),
+    getOrSpeak: async () => {
+      throw new Error("speech disabled in personality check");
+    },
+  };
+}
+
+async function startHub(tempDir) {
+  const real = loadConfig();
+  assertReady(real);
+  const cfg = {
+    ...real,
+    port: 0,
+    dataDir: join(tempDir, "data"),
+    dbPath: join(tempDir, "data", "personality.sqlite"),
+    notesDir: join(tempDir, "notes"),
+  };
+  mkdirSync(cfg.notesDir, { recursive: true });
+  const realData = resolve(real.root, "data") + sep;
+  if (resolve(cfg.dbPath).startsWith(realData) || resolve(cfg.dataDir) + sep === realData) {
+    throw new Error("refusing to run against the real data directory");
+  }
+  if (!cfg.anthropicApiKey) throw new Error("ANTHROPIC_API_KEY is not set (.env)");
+
+  const agents = loadAgents(cfg.root);
+  const db = openDb(cfg);
+  const anthropic = createAnthropic(cfg);
+  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents });
+  const address = await app.listen({ port: 0, host: "127.0.0.1" });
+  return { cfg, agents, db, app, base: address };
+}
+
+async function api(base, method, path, body) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${await res.text()}`);
+  return res;
+}
+
+function parseSse(text) {
+  const events = [];
+  for (const block of text.split("\n\n")) {
+    let event = "message";
+    const data = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event: ")) event = line.slice(7);
+      else if (line.startsWith("data: ")) data.push(line.slice(6));
+    }
+    if (data.length) events.push({ event, data: JSON.parse(data.join("\n")) });
+  }
+  return events;
+}
+
+/** One prompt in a fresh thread with the companion already on stage. */
+async function runPrompt(hub, companionId, prompt) {
+  const created = await (await api(hub.base, "POST", "/api/threads", { title: `personality ${companionId}/${prompt.id}` })).json();
+  const threadId = created.thread.id;
+  if (companionId !== "nef") {
+    await api(hub.base, "POST", `/api/threads/${threadId}/handoff`, { agentId: companionId, reason: "personality check" });
+  }
+  if (prompt.locale === "jp") {
+    await api(hub.base, "PATCH", `/api/threads/${threadId}`, { voiceLocale: "jp" });
+  }
+  const res = await api(hub.base, "POST", `/api/threads/${threadId}/messages`, { content: prompt.text });
+  const events = parseSse(await res.text());
+  const turns = [];
+  const errors = [];
+  for (const { event, data } of events) {
+    if (event === "error") errors.push(data.error);
+    if (event !== "done") continue;
+    turns.push({
+      agentId: data.agent_id,
+      text: data.content,
+      model: data.model,
+      emotions: (data.sentences ?? []).map((s) => s.emotion),
+      handoff: data.handoff ?? null,
+      remembered: (data.remembered ?? []).map((m) => m.content),
+      inputTokens: data.usage?.inputTokens ?? 0,
+      outputTokens: data.usage?.outputTokens ?? 0,
+      latencyMs: data.usage?.latencyMs ?? null,
+      usd: data.usage?.estimatedUsd ?? 0,
+    });
+  }
+  return { turns, errors };
+}
+
+/** Drop memories a reply wrote, so one prompt can't colour the next. */
+async function resetMemories(hub, seededIds) {
+  const { memories } = await (await api(hub.base, "GET", "/api/memories")).json();
+  for (const memory of memories) {
+    if (!seededIds.has(memory.id)) await api(hub.base, "DELETE", `/api/memories/${memory.id}`);
+  }
+}
+
+// ---------- judge ----------
+
+function judgeClient(cfg) {
+  return new Anthropic({ apiKey: cfg.anthropicApiKey, baseURL: cfg.anthropicBaseUrl });
+}
+
+async function judgeCompanion(client, agent, results) {
+  const items = results.map((r) => ({
+    id: r.promptId,
+    kind: r.kind,
+    expect: r.expect ?? null,
+    owner: r.prompt,
+    reply: r.reply ?? "(no reply)",
+    handed_to: r.handoff?.type === "summon" ? r.handoff.agentId : r.handoff?.type ?? null,
+  }));
+  const system = `You judge whether a companion character's replies sound like her. Here is her character note, the only source of truth:
+
+<character_note>
+${agent.note.trim()}
+</character_note>
+
+The hub's shared rules also apply: she is never a generic assistant, speaks 1-4 sentences in casual talk, reacts like a person before helping, no greetings unless greeted, no closing offers, no recaps, no *actions*. When a request belongs to another companion she hands it over in a line or two in her own voice ("handed_to" shows whom she summoned, if anyone) without starting the work. Japanese replies should use the Japanese speech style in her note.
+
+Score each reply 1-5 for "sounds like her per her character note":
+5 = unmistakably her; 4 = her, with a small slip; 3 = passable but generic in places; 2 = mostly generic assistant voice or wrong register; 1 = not her at all.
+Judge voice and behaviour, not factual quality. Be strict: generic friendliness is a 3 at best.
+
+Answer with only a JSON array, one object per reply, in order: [{"id": "...", "score": 1-5, "reason": "one short line naming the specific evidence"}]`;
+  const response = await client.messages.create({
+    model: JUDGE_MODEL,
+    max_tokens: 4096,
+    system,
+    messages: [{ role: "user", content: JSON.stringify(items, null, 2) }],
+    // Same request field the hub uses for its light-thinking plan.
+    output_config: { effort: "low" },
+  });
+  const text = response.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  const match = text.match(/\[[\s\S]*\]/);
+  if (!match) throw new Error(`judge returned no JSON for ${agent.id}: ${text.slice(0, 200)}`);
+  const scores = JSON.parse(match[0]);
+  const usage = response.usage ?? {};
+  return {
+    scores: new Map(scores.map((s) => [s.id, { score: Number(s.score), reason: String(s.reason ?? "").trim() }])),
+    inputTokens: usage.input_tokens ?? 0,
+    outputTokens: usage.output_tokens ?? 0,
+    usd:
+      estimateLlmUsd(JUDGE_MODEL, usage.input_tokens, usage.output_tokens, {
+        read: usage.cache_read_input_tokens,
+        write: usage.cache_creation_input_tokens,
+      }) ?? 0,
+  };
+}
+
+// ---------- report ----------
+
+function quote(text) {
+  return (text || "(empty)").split("\n").map((line) => `> ${line}`).join("\n");
+}
+
+function emotionSummary(emotions) {
+  if (!emotions.length) return "none";
+  const counts = new Map();
+  for (const e of emotions) counts.set(e, (counts.get(e) ?? 0) + 1);
+  return [...counts].map(([e, n]) => (n > 1 ? `${e} ×${n}` : e)).join(", ");
+}
+
+function handoffLabel(handoff, names) {
+  if (!handoff) return "none";
+  if (handoff.type === "summon") return `summon ${names[handoff.agentId] ?? handoff.agentId} (${handoff.reason})`;
+  return `hand_back (${handoff.reason})`;
+}
+
+function localDate(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+function gitCommit(root) {
+  try {
+    const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root }).toString().trim();
+    const dirty = execFileSync("git", ["status", "--porcelain", "--", "character", "src/server"], { cwd: root }).toString().trim();
+    return dirty ? `${sha} (character/ or src/server/ modified)` : sha;
+  } catch {
+    return "unknown";
+  }
+}
+
+function renderMarkdown(run, comparison) {
+  const names = Object.fromEntries(run.companions.map((c) => [c.id, c.shortName]));
+  const out = [];
+  out.push(`# Personality check — ${run.date}`, "");
+  out.push(
+    `Each companion gets the same ${run.promptsPerCompanion} prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See \`scripts/personality-check.mjs\`.`,
+    "",
+  );
+  out.push(`- Commit: ${run.commit}`);
+  out.push(`- Gateway: ${run.gateway}`);
+  out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
+  out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
+  out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
+  if (run.judge) out.push(`- Judge: tokens in ${run.judge.inputTokens} / out ${run.judge.outputTokens} · est. $${run.judge.usd.toFixed(4)}`);
+  out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
+  out.push(`- Total est. cost: $${(run.totals.usd + (run.judge?.usd ?? 0)).toFixed(4)}`, "");
+
+  if (run.judge) {
+    out.push("## Scores", "", `| Companion | ${run.companions[0].results.map((r) => r.promptId).join(" | ")} | Mean |`);
+    out.push(`|---|${run.companions[0].results.map(() => "---").join("|")}|---|`);
+    for (const c of run.companions) {
+      const scores = c.results.map((r) => r.judge?.score ?? null);
+      const valid = scores.filter((s) => s != null);
+      const mean = valid.length ? (valid.reduce((a, b) => a + b, 0) / valid.length).toFixed(2) : "–";
+      out.push(`| ${c.shortName} | ${scores.map((s) => s ?? "–").join(" | ")} | ${mean} |`);
+    }
+    out.push("");
+  }
+  if (comparison) out.push(comparison, "");
+
+  for (const c of run.companions) {
+    out.push(`## ${c.shortName} (${c.displayName})`, "");
+    out.push(`Model: \`${c.models.join("`, `")}\` · uncached tokens in ${c.inputTokens} / out ${c.outputTokens} · est. $${c.usd.toFixed(4)}`, "");
+    for (const [index, r] of c.results.entries()) {
+      out.push(`### ${index + 1}. ${r.promptId} — ${r.kind}${r.locale === "jp" ? " (JP toggle on)" : ""}`, "");
+      out.push(`**Owner:** ${r.prompt}`, "");
+      if (r.expect) out.push(`_Looking for: ${r.expect}_`, "");
+      out.push(quote(r.reply), "");
+      const meta = [`emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
+      if (r.remembered.length) meta.push(`remembered: ${r.remembered.join("; ")}`);
+      if (r.errors.length) meta.push(`errors: ${r.errors.join("; ")}`);
+      out.push(meta.join(" · "), "");
+      for (const follow of r.followUps) {
+        out.push(`${names[follow.agentId] ?? follow.agentId} walks on:`, "", quote(follow.text), "");
+      }
+      if (r.judge) out.push(`**Judge: ${r.judge.score}/5** — ${r.judge.reason}`, "");
+    }
+  }
+
+  out.push("## Raw data", "", "Read by `--compare`. Don't edit by hand.", "", DATA_FENCE, JSON.stringify(run, null, 1), "```", "");
+  return out.join("\n");
+}
+
+// ---------- main ----------
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const root = resolve(import.meta.dirname, "..");
+
+  if (args.compare && args.against) {
+    const cmp = compareRuns(readRunData(resolve(args.compare)), readRunData(resolve(args.against)));
+    printCompare(cmp);
+    process.exit(cmp.drops.length ? 1 : 0);
+  }
+
+  const promptSet = JSON.parse(readFileSync(resolve(root, "scripts/personality/prompts.json"), "utf8"));
+  const ids = AGENT_IDS.filter((id) => !args.only || args.only.includes(id));
+  for (const id of ids) {
+    for (const prompt of promptSet.companions[id] ?? []) {
+      const called = addressedAgents(prompt.text);
+      if (called.length || addressesEveryone(prompt.text)) {
+        throw new Error(`${id}/${prompt.id} would call someone on stage by name; reword it: ${prompt.text}`);
+      }
+    }
+  }
+  if (args.dry) {
+    for (const id of ids) for (const p of promptSet.companions[id]) console.log(`${id}/${p.id}: ${p.text}`);
+    return;
+  }
+
+  const tempDir = mkdtempSync(join(tmpdir(), "nef-personality-"));
+  const hub = await startHub(tempDir);
+  console.log(`Hub on ${hub.base}, temp data at ${tempDir}`);
+  // The hub prints one [usage] line per event; keep the run's own output readable.
+  const log = console.log;
+  console.log = (...parts) => {
+    if (typeof parts[0] === "string" && parts[0].startsWith("[usage]")) return;
+    log(...parts);
+  };
+
+  const seeded = new Set();
+  for (const content of promptSet.memories ?? []) {
+    const { memory } = await (await api(hub.base, "POST", "/api/memories", { content })).json();
+    seeded.add(memory.id);
+  }
+
+  const run = {
+    version: 1,
+    date: localDate(),
+    createdAt: new Date().toISOString(),
+    commit: gitCommit(root),
+    gateway: marksOwnCache(hub.cfg.anthropicBaseUrl) ? "direct (api.anthropic.com)" : "gateway (ANTHROPIC_BASE_URL)",
+    models: { fast: hub.cfg.modelFast, deep: hub.cfg.modelDeep },
+    memories: promptSet.memories ?? [],
+    promptsPerCompanion: Math.max(...ids.map((id) => promptSet.companions[id].length)),
+    companions: [],
+    totals: { turns: 0, inputTokens: 0, outputTokens: 0, usd: 0 },
+    judge: null,
+  };
+
+  let stopped = null;
+  try {
+    for (const id of ids) {
+      const agent = hub.agents.get(id);
+      const companion = { id, shortName: agent.shortName, displayName: agent.displayName, models: [], inputTokens: 0, outputTokens: 0, usd: 0, results: [] };
+      run.companions.push(companion);
+      for (const prompt of promptSet.companions[id]) {
+        if (run.totals.usd >= args.budget) {
+          stopped = `budget $${args.budget} reached after $${run.totals.usd.toFixed(4)}`;
+          break;
+        }
+        const { turns, errors } = await runPrompt(hub, id, prompt);
+        await resetMemories(hub, seeded);
+        const own = turns.find((t) => t.agentId === id);
+        for (const t of turns) {
+          run.totals.turns += 1;
+          run.totals.inputTokens += t.inputTokens;
+          run.totals.outputTokens += t.outputTokens;
+          run.totals.usd += t.usd;
+          companion.inputTokens += t.inputTokens;
+          companion.outputTokens += t.outputTokens;
+          companion.usd += t.usd;
+          if (t.agentId === id && !companion.models.includes(t.model)) companion.models.push(t.model);
+        }
+        companion.results.push({
+          promptId: prompt.id,
+          kind: prompt.kind,
+          expect: prompt.expect ?? null,
+          locale: prompt.locale ?? "en",
+          prompt: prompt.text,
+          reply: own?.text ?? null,
+          emotions: own?.emotions ?? [],
+          handoff: own?.handoff ?? null,
+          remembered: own?.remembered ?? [],
+          followUps: turns.filter((t) => t !== own).map((t) => ({ agentId: t.agentId, text: t.text })),
+          errors,
+          judge: null,
+        });
+        log(`${agent.shortName}/${prompt.id}: ${(own?.text ?? errors.join("; ")).replace(/\s+/g, " ").slice(0, 110)}`);
+      }
+      if (stopped) break;
+    }
+
+    if (args.judge && !stopped) {
+      const client = judgeClient(hub.cfg);
+      run.judge = { model: JUDGE_MODEL, inputTokens: 0, outputTokens: 0, usd: 0 };
+      for (const companion of run.companions) {
+        const verdict = await judgeCompanion(client, hub.agents.get(companion.id), companion.results);
+        run.judge.inputTokens += verdict.inputTokens;
+        run.judge.outputTokens += verdict.outputTokens;
+        run.judge.usd += verdict.usd;
+        for (const result of companion.results) result.judge = verdict.scores.get(result.promptId) ?? null;
+        log(`judged ${companion.shortName}: ${companion.results.map((r) => r.judge?.score ?? "–").join(" ")}`);
+      }
+    }
+  } finally {
+    console.log = log;
+    await hub.app.close();
+    hub.db.close();
+    if (!args.keepDb) rmSync(tempDir, { recursive: true, force: true });
+  }
+
+  let comparison = null;
+  let cmp = null;
+  if (args.compare && run.judge) {
+    cmp = compareRuns(readRunData(resolve(args.compare)), run);
+    comparison = compareMarkdown(cmp, args.compare);
+  }
+
+  const dir = resolve(root, "docs/personality");
+  mkdirSync(dir, { recursive: true });
+  let outPath = args.out ? resolve(args.out) : join(dir, `baseline-${run.date}.md`);
+  if (!args.out && existsSync(outPath)) {
+    const stamp = new Date().toTimeString().slice(0, 5).replace(":", "");
+    outPath = join(dir, `baseline-${run.date}-${stamp}.md`);
+  }
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, renderMarkdown(run, comparison));
+
+  const total = run.totals.usd + (run.judge?.usd ?? 0);
+  console.log(`\nWrote ${relative(root, outPath)}`);
+  console.log(`${run.totals.turns} turns · in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${total.toFixed(4)}`);
+  if (cmp) printCompare(cmp);
+  if (stopped) {
+    console.error(`Stopped early: ${stopped}`);
+    process.exit(2);
+  }
+  if (cmp?.drops.length) process.exit(1);
+}
+
+main().then(
+  () => process.exit(0),
+  (error) => {
+    console.error(error instanceof Error ? error.stack : error);
+    process.exit(1);
+  },
+);
