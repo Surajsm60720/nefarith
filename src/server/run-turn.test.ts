@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import { loadAgents, requireAgent } from "./agents.ts";
+import type { createAnthropic } from "./anthropic.ts";
+import { loadConfig } from "./config.ts";
+import { openDb, type Db } from "./db.ts";
+import { createLiveSpeech } from "./live-speech.ts";
+import { arrivalFor, castFor, createTurnRunner } from "./run-turn.ts";
+import { parseReply } from "./sentences.ts";
+import { createSpeechCache } from "./speech-cache.ts";
+import { createSpeechJobs } from "./speech-job.ts";
+import { createUsageLog } from "./usage.ts";
+import { createVoice } from "./voice.ts";
+
+const cfg = loadConfig();
+const agents = loadAgents(cfg.root);
+const nef = requireAgent(agents, "nef");
+const capella = requireAgent(agents, "capella");
+const amethyst = requireAgent(agents, "amethyst");
+
+describe("castFor", () => {
+  it("is empty when no one is called", () => {
+    assert.deepEqual(castFor("thanks for the help", "nef"), []);
+  });
+  it("calls named companions in order", () => {
+    assert.deepEqual(castFor("yuri and sunny, thoughts?", "nef"), ["yuri", "sonora"]);
+  });
+  it("brings the whole cast in with whoever is on stage first", () => {
+    assert.deepEqual(castFor("hey everyone, morning!", "capella"), ["capella", "nef", "yuri", "amethyst", "sonora"]);
+  });
+});
+
+describe("arrivalFor", () => {
+  it("is undefined when the companion on stage answers alone", () => {
+    assert.equal(arrivalFor(0, nef, nef, nef, []), undefined);
+  });
+  it("marks a companion called by name", () => {
+    assert.deepEqual(arrivalFor(0, capella, nef, nef, ["Ellie"]), {
+      from: nef,
+      reason: "called by name",
+      calledByOwner: true,
+      together: undefined,
+      first: false,
+    });
+  });
+  it("marks later speakers as asked together, arriving from the one before", () => {
+    assert.deepEqual(arrivalFor(1, amethyst, capella, nef, ["Ellie", "Amy"]), {
+      from: capella,
+      reason: "asked together",
+      calledByOwner: true,
+      together: ["Ellie", "Amy"],
+    });
+  });
+});
+
+describe("runTurn without a route", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-run-turn-"));
+  const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  let db: Db;
+
+  const anthropic: ReturnType<typeof createAnthropic> = {
+    health: async () => ({ ok: true, detail: "scripted" }),
+    async streamReply(args) {
+      const raw = "Heard you.";
+      args.handlers.onText(raw);
+      const parsed = parseReply(raw);
+      args.handlers.onDone({
+        text: raw,
+        emotion: parsed.emotion,
+        model: "claude-haiku-5-5",
+        sentences: parsed.sentences,
+        latencyMs: 1,
+        ttftMs: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        thinking: "off",
+      });
+    },
+  };
+
+  beforeAll(() => {
+    db = openDb(testCfg);
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("runs a voice message through the same turn and streams events in order", async () => {
+    const voice = createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" });
+    const runTurn = createTurnRunner({
+      cfg: testCfg,
+      db,
+      anthropic,
+      agents,
+      liveSpeech: createLiveSpeech(),
+      speech: createSpeechJobs({ cfg: testCfg, voice, speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+    const thread = db.createThread("t1", "New chat", new Date().toISOString(), "nef");
+    const seen: string[] = [];
+    await runTurn({
+      thread,
+      content: "good morning",
+      source: "voice",
+      speak: false,
+      emit: (event) => seen.push(event),
+    });
+    assert.equal(seen[0], "user");
+    assert.equal(seen[1], "agent");
+    assert.equal(seen.at(-1), "done");
+    const messages = db.listMessages(thread.id);
+    assert.deepEqual(
+      messages.map((m) => [m.role, m.content]),
+      [
+        ["user", "good morning"],
+        ["assistant", "Heard you."],
+      ],
+    );
+    assert.equal(db.getThread(thread.id)?.title, "good morning");
+  });
+});

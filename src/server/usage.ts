@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 /** Rough published Anthropic rates (USD per million tokens) for “would cost” estimates. */
 const MODEL_RATES: Record<string, { input: number; output: number }> = {
   "claude-haiku-5-5": { input: 0.1, output: 0.5 },
@@ -70,6 +72,36 @@ export function formatUsageLine(event: UsageEventInput): string {
 
 export function printUsage(event: UsageEventInput): void {
   console.log(formatUsageLine(event));
+}
+
+export type UsageLogInput = Omit<UsageEventInput, "id" | "created_at" | "ok"> & { ok?: boolean };
+export type LogUsage = (partial: UsageLogInput) => UsageEventInput;
+
+/** Stamps, stores and prints one usage event. */
+export function createUsageLog(sink: { addUsageEvent(event: UsageEventInput): void }): LogUsage {
+  return (partial) => {
+    const event: UsageEventInput = {
+      id: randomUUID(),
+      created_at: new Date().toISOString(),
+      kind: partial.kind,
+      thread_id: partial.thread_id,
+      message_id: partial.message_id,
+      agent_id: partial.agent_id,
+      provider: partial.provider,
+      model: partial.model,
+      ok: partial.ok === false ? 0 : 1,
+      latency_ms: partial.latency_ms,
+      ttft_ms: partial.ttft_ms,
+      input_tokens: partial.input_tokens,
+      output_tokens: partial.output_tokens,
+      chars: partial.chars,
+      detail: partial.detail,
+      meta: partial.meta,
+    };
+    sink.addUsageEvent(event);
+    printUsage(event);
+    return event;
+  };
 }
 
 export function summarizeDaily(

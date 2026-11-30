@@ -1,0 +1,182 @@
+import { randomUUID } from "node:crypto";
+import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
+import { addressedAgents, addressesEveryone } from "./address.ts";
+import type { Message, Thread } from "./db.ts";
+import {
+  createSpeakerTurn,
+  type Arrival,
+  type InputSource,
+  type SpeakerTurnDeps,
+  type TurnEmit,
+} from "./speaker-turn.ts";
+import { FRIENDSHIP_DAILY_CAP, localDay } from "./turn-context.ts";
+
+export type { Arrival, InputSource, TurnEmit } from "./speaker-turn.ts";
+export { forClient } from "./speaker-turn.ts";
+
+export type TurnInput = {
+  thread: Thread;
+  /** What the owner said, typed or transcribed. Already trimmed and validated. */
+  content: string;
+  source: InputSource;
+  /** Speak each reply while it streams. */
+  speak: boolean;
+  /**
+   * Receives the turn's events in order: user, then per speaker agent,
+   * delta/sentence…, done (or error). Not called until the owner's message is
+   * saved, so a caller can defer opening its stream until the first event.
+   */
+  emit: TurnEmit;
+};
+
+/** The thread's active companion, or Nef when it names someone unknown. */
+export function activeAgentFor(agents: SpeakerTurnDeps["agents"], threadAgentId: string): AgentRecord {
+  try {
+    return requireAgent(agents, threadAgentId);
+  } catch {
+    return requireAgent(agents, "nef");
+  }
+}
+
+/**
+ * Who the owner's words call on stage, in speaking order. Calling companions
+ * by name brings them on in the order named (at most three); talking to the
+ * whole cast brings everyone in, whoever is on stage first. Empty when no one
+ * was called and the companion on stage answers.
+ */
+export function castFor(content: string, onStage: AgentRecord["id"]): AgentRecord["id"][] {
+  const named = addressedAgents(content);
+  return addressesEveryone(content)
+    ? [onStage, ...named, ...AGENT_IDS].filter((id, i, all) => all.indexOf(id) === i)
+    : named.slice(0, 3);
+}
+
+/** How the `index`th speaker of an owner's turn came on stage. */
+export function arrivalFor(
+  index: number,
+  speaker: AgentRecord,
+  before: AgentRecord,
+  previousAgent: AgentRecord,
+  together: string[],
+): Arrival | undefined {
+  if (index > 0) return { from: before, reason: "asked together", calledByOwner: true, together };
+  if (speaker.id !== previousAgent.id) {
+    return {
+      from: previousAgent,
+      reason: "called by name",
+      calledByOwner: true,
+      together: together.length > 1 ? together : undefined,
+      first: together.length > 1,
+    };
+  }
+  if (together.length > 1) {
+    return { from: previousAgent, reason: "asked together", calledByOwner: true, together, first: true };
+  }
+  return undefined;
+}
+
+/**
+ * The owner's turn: save their message, put whoever they called on stage,
+ * then let each called companion answer in order (plus one reply from anyone
+ * a speaker summons). Errors after the message is saved are reported through
+ * `emit` and logged, never thrown.
+ */
+export function createTurnRunner(deps: SpeakerTurnDeps) {
+  const { db, agents, logUsage } = deps;
+  const speakerTurn = createSpeakerTurn(deps);
+
+  return async function runTurn(input: TurnInput): Promise<void> {
+    const { thread, content, source, speak, emit } = input;
+    const previousAgent = activeAgentFor(agents, thread.active_agent_id);
+    const called = castFor(content, previousAgent.id);
+    const agent = called[0] ? requireAgent(agents, called[0]) : previousAgent;
+    const putOnStage = (from: AgentRecord, to: AgentRecord) => {
+      if (db.getThread(thread.id)?.active_agent_id === to.id) return;
+      db.setActiveAgent(thread.id, to.id, new Date().toISOString());
+      logUsage({
+        kind: "handoff",
+        thread_id: thread.id,
+        message_id: null,
+        agent_id: to.id,
+        provider: "owner",
+        model: null,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: null,
+        detail: `${from.id} → ${to.id}: called by name`,
+        meta: JSON.stringify({ from: from.id, to: to.id, source: "owner-name" }),
+      });
+    };
+    putOnStage(previousAgent, agent);
+
+    const now = new Date().toISOString();
+    const userMessage: Message = {
+      id: randomUUID(),
+      thread_id: thread.id,
+      role: "user",
+      content,
+      emotion: null,
+      model: null,
+      sentences: null,
+      agent_id: null,
+      created_at: now,
+    };
+    db.addMessage(userMessage);
+
+    const existing = db.listMessages(thread.id);
+    if (existing.filter((message) => message.role === "user").length === 1) {
+      const title = content.slice(0, 48) + (content.length > 48 ? "…" : "");
+      db.touchThread(thread.id, now, title);
+    } else {
+      db.touchThread(thread.id, now);
+    }
+
+    const voiceLocale = normalizeVoiceLocale(thread.voice_locale);
+    const turn = (speaker: AgentRecord, arrival?: Arrival) =>
+      speakerTurn({ thread, content, source, speaker, arrival, voiceLocale, speakLive: speak, emit });
+
+    try {
+      emit("user", userMessage);
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      // Capella warms up when the owner talks to her or hands her a job.
+      const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      const together = called.map((id) => requireAgent(agents, id).shortName);
+      const speakers = called.length ? called.map((id) => requireAgent(agents, id)) : [agent];
+      let before = previousAgent;
+      for (const [index, speaker] of speakers.entries()) {
+        if (index > 0) putOnStage(before, speaker);
+        const action = await turn(speaker, arrivalFor(index, speaker, before, previousAgent, together));
+        if (speaker.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) warmCapella();
+        // A summoned companion walks on and speaks once, so two companions
+        // can't pass the stage back and forth.
+        if (action?.type === "summon") {
+          await turn(requireAgent(agents, action.agentId), { from: speaker, reason: action.reason });
+        }
+        before = speaker;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logUsage({
+        kind: "error",
+        thread_id: thread.id,
+        message_id: null,
+        agent_id: agent.id,
+        provider: "hub",
+        model: null,
+        ok: false,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: null,
+        detail: message,
+        meta: null,
+      });
+      emit("error", { error: message });
+    }
+  };
+}
+
+export type RunTurn = ReturnType<typeof createTurnRunner>;

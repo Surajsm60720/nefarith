@@ -1,0 +1,372 @@
+import { randomUUID } from "node:crypto";
+import {
+  arrivalNote,
+  parseHandoffDirective,
+  stripHandoffFromSentences,
+  systemPromptFor,
+  type AgentId,
+  type AgentRecord,
+  type HandoffAction,
+  type VoiceLocale,
+} from "./agents.ts";
+import type { createAnthropic } from "./anthropic.ts";
+import type { Config } from "./config.ts";
+import type { Db, Message, Thread } from "./db.ts";
+import { createDirectiveGate } from "./directive-gate.ts";
+import { parseReply } from "./emotion.ts";
+import type { LiveSpeech } from "./live-speech.ts";
+import { syncNotes } from "./notes.ts";
+import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
+import type { SpeechJobs } from "./speech-job.ts";
+import { replyLanguage, turnContext } from "./turn-context.ts";
+import { estimateLlmUsd, type LogUsage } from "./usage.ts";
+
+/** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
+export const LEAD_NAME_TAG =
+  /^\s*(?:\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]|#{1,3}\s*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b[^\n]*\n|\*\*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):?\*\*:?|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):)\s*/i;
+
+/** Where the owner's words came from. Not used to branch yet. */
+export type InputSource = "typed" | "voice";
+
+/** Sends one named event to whoever is listening to the turn (an SSE stream today). */
+export type TurnEmit = (event: string, data: unknown) => void;
+
+/** How a speaker came on stage for this turn. */
+export type Arrival = {
+  from: AgentRecord;
+  reason: string;
+  calledByOwner?: boolean;
+  /** Everyone the owner asked at once, in order. */
+  together?: string[];
+  /** This speaker answers first among several asked. */
+  first?: boolean;
+};
+
+export type SpeakerTurnDeps = {
+  cfg: Config;
+  db: Db;
+  anthropic: ReturnType<typeof createAnthropic>;
+  agents: Map<AgentId, AgentRecord>;
+  liveSpeech: LiveSpeech;
+  speech: SpeechJobs;
+  logUsage: LogUsage;
+  log: { warn(obj: unknown, msg: string): void };
+};
+
+export type SpeakerTurnInput = {
+  thread: Thread;
+  /** The owner's message this turn answers. */
+  content: string;
+  source: InputSource;
+  speaker: AgentRecord;
+  arrival?: Arrival;
+  voiceLocale: VoiceLocale;
+  /** Speak the reply while it streams. */
+  speakLive: boolean;
+  emit: TurnEmit;
+};
+
+/** Usage stamped on a finished reply. */
+type ReplyTiming = {
+  latencyMs: number | null;
+  ttftMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  thinking?: string;
+  ok?: boolean;
+  errorDetail?: string;
+};
+
+export function forClient(message: Message) {
+  let sentences: SpokenSentence[] | null = null;
+  if (message.sentences) {
+    try {
+      const parsed = JSON.parse(message.sentences) as unknown;
+      if (Array.isArray(parsed)) sentences = parsed as SpokenSentence[];
+    } catch {
+      sentences = null;
+    }
+  }
+  return { ...message, sentences };
+}
+
+/**
+ * One model reply by one speaker: build context, stream it through the
+ * directive gate (and live speech when asked), then persist the reply, any
+ * handoff it asked for and anything it chose to remember.
+ * Resolves to the handoff it asked for, if any.
+ */
+export function createSpeakerTurn(deps: SpeakerTurnDeps) {
+  const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
+  const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
+
+  return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
+    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit } = input;
+    const history = db.listMessages(thread.id);
+    const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
+    let assembled = "";
+    let finished = false;
+    let turnAction: HandoffAction | null = null;
+    const reader = createSpeechReader();
+    const gate = createDirectiveGate();
+    const speechId = randomUUID();
+    // Each finished sentence goes to the voice while the rest is still streaming.
+    const live = speakLive
+      ? liveSpeech.start(
+          speechId,
+          (text, emotion, onStart, onChunk) => {
+            const job = speech.speechJob(
+              { id: speechId, content: text, sentences: JSON.stringify([{ text, emotion }]) },
+              speaker,
+              voiceLocale,
+            );
+            return job.stream(text, onStart, onChunk);
+          },
+          (clip) =>
+            logUsage({
+              kind: "tts",
+              thread_id: thread.id,
+              message_id: null,
+              agent_id: speaker.id,
+              provider: cfg.speech,
+              model: clip.result?.voiceId ?? null,
+              latency_ms: clip.result?.wallMs ?? null,
+              ttft_ms: null,
+              input_tokens: null,
+              output_tokens: null,
+              chars: clip.text.length,
+              detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${clip.emotion}`,
+              meta: JSON.stringify({ speechId, live: true }),
+            }),
+        )
+      : null;
+
+    const emitStep = (step: ReturnType<typeof reader.push>) => {
+      if (step.displayDelta) emit("delta", { text: step.displayDelta });
+      for (const sentence of step.sentences) {
+        emit("sentence", sentence);
+        live?.push(sentence);
+      }
+    };
+
+    const persistAssistant = (
+      visibleText: string,
+      allSentences: SpokenSentence[],
+      model: string,
+      timing?: ReplyTiming,
+    ) => {
+      // The gate kept the directive out of the visible text; read it from the raw stream.
+      const parsed = parseHandoffDirective(gate.raw());
+      // Keep the reply's own line breaks for reading; fall back to the spoken text.
+      const cleanText =
+        displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || parseHandoffDirective(visibleText).cleanText;
+      // A companion can't summon herself; treat that as no handoff.
+      const action =
+        (parsed.action?.type === "summon" && parsed.action.agentId === speaker.id) ||
+        // The owner just picked this companion; she doesn't walk off in the same breath.
+        (parsed.action?.type === "hand_back" && arrival?.calledByOwner)
+          ? null
+          : parsed.action;
+      turnAction = action;
+      const sentences = stripHandoffFromSentences(allSentences, parsed.action);
+      const emotion = sentences.at(-1)?.emotion ?? parseReply(cleanText).emotion;
+      const currentAgentId = db.getThread(thread.id)?.active_agent_id ?? speaker.id;
+      let nextAgentId: AgentId = speaker.id;
+      if (action?.type === "summon") nextAgentId = action.agentId;
+      if (action?.type === "hand_back") nextAgentId = "nef";
+      if (nextAgentId !== currentAgentId) {
+        db.setActiveAgent(thread.id, nextAgentId, new Date().toISOString());
+        logUsage({
+          kind: "handoff",
+          thread_id: thread.id,
+          message_id: null,
+          agent_id: nextAgentId,
+          provider: "model",
+          model,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail:
+            action?.type === "summon"
+              ? `${speaker.id} → ${nextAgentId}: ${action.reason}`
+              : `${speaker.id} → nef: ${action?.reason ?? "hand_back"}`,
+          meta: JSON.stringify({ from: speaker.id, to: nextAgentId, source: "model", action }),
+        });
+      }
+      const assistant: Message = {
+        id: randomUUID(),
+        thread_id: thread.id,
+        role: "assistant",
+        content: cleanText,
+        emotion,
+        model,
+        sentences: JSON.stringify(sentences),
+        agent_id: speaker.id,
+        created_at: new Date().toISOString(),
+      };
+      db.addMessage(assistant);
+      db.touchThread(thread.id, assistant.created_at);
+      live?.finish();
+      if (live) liveSpeech.alias(assistant.id, speechId);
+      // Live clips already cover this reply; don't render it a second time.
+      else speech.prepareSpeech(assistant, speaker, voiceLocale);
+      const remembered = parsed.remember.map((fact) =>
+        db.memory.add({
+          content: fact,
+          agentId: speaker.id,
+          threadId: thread.id,
+          now: assistant.created_at,
+        }),
+      );
+      for (const memory of remembered) {
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: assistant.id,
+          agent_id: speaker.id,
+          provider: "hub",
+          model: null,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: memory.content.length,
+          detail: `remembered: ${memory.content}`,
+          meta: JSON.stringify({ memoryId: memory.id }),
+        });
+      }
+      const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
+        read: timing?.cacheReadTokens,
+        write: timing?.cacheWriteTokens,
+      });
+      logUsage({
+        kind: timing?.ok === false ? "error" : "llm",
+        thread_id: thread.id,
+        message_id: assistant.id,
+        agent_id: speaker.id,
+        provider: "anthropic",
+        model,
+        ok: timing?.ok !== false,
+        latency_ms: timing?.latencyMs ?? null,
+        ttft_ms: timing?.ttftMs ?? null,
+        input_tokens: timing?.inputTokens ?? null,
+        output_tokens: timing?.outputTokens ?? null,
+        chars: cleanText.length,
+        detail:
+          timing?.errorDetail ||
+          `${arrival ? "intro" : "reply"} ${cleanText.length} chars` +
+            (est != null ? ` ~$${est.toFixed(5)}` : ""),
+        meta: JSON.stringify({
+          emotion,
+          handoff: action,
+          estimatedUsd: est,
+          arrival: arrival ? { from: arrival.from.id, reason: arrival.reason } : null,
+          thinking: timing?.thinking ?? null,
+          cacheReadTokens: timing?.cacheReadTokens ?? null,
+          cacheWriteTokens: timing?.cacheWriteTokens ?? null,
+        }),
+      });
+      emit("done", {
+        ...forClient(assistant),
+        handoff: action,
+        remembered: remembered.map((memory) => ({ id: memory.id, content: memory.content })),
+        activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
+        usage: {
+          latencyMs: timing?.latencyMs ?? null,
+          ttftMs: timing?.ttftMs ?? null,
+          inputTokens: timing?.inputTokens ?? null,
+          outputTokens: timing?.outputTokens ?? null,
+          estimatedUsd: est,
+        },
+      });
+    };
+
+    emit("agent", {
+      id: speaker.id,
+      displayName: speaker.displayName,
+      shortName: speaker.shortName,
+      arriving: Boolean(arrival),
+      speechId: live ? speechId : null,
+    });
+    const recallText = content;
+    try {
+      syncNotes(cfg.root, cfg.notesDir, db.memory);
+    } catch (error) {
+      log.warn({ err: error }, "notes sync failed");
+    }
+    const trailing = turnContext({
+      speakerId: speaker.id,
+      language: replyLanguage(voiceLocale, content),
+      arrival: arrival
+        ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first)
+        : undefined,
+      memories: db.memory.recall(recallText),
+      notes: db.memory.notes.search(recallText),
+      friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
+    });
+    await anthropic.streamReply({
+      system: systemPromptFor(speaker, voiceLocale, agents),
+      trailingContext: trailing,
+      history,
+      longSession: useDeep,
+      speaker: { id: speaker.id, names },
+      handlers: {
+        onText: (delta) => {
+          assembled += delta;
+          const shown = gate.push(delta);
+          if (shown) emitStep(reader.push(shown));
+        },
+        onDone: ({ model, latencyMs, ttftMs, inputTokens, outputTokens, ...extra }) => {
+          finished = true;
+          const rest = gate.finish();
+          if (rest) emitStep(reader.push(rest));
+          const final = reader.finish();
+          emitStep(final);
+          persistAssistant(final.text, final.allSentences, model, {
+            latencyMs,
+            ttftMs,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens: extra.cacheReadTokens,
+            cacheWriteTokens: extra.cacheWriteTokens,
+            thinking: extra.thinking,
+          });
+        },
+        onError: (error, timing) => {
+          finished = true;
+          logUsage({
+            kind: "error",
+            thread_id: thread.id,
+            message_id: null,
+            agent_id: speaker.id,
+            provider: "anthropic",
+            model: useDeep ? cfg.modelDeep : cfg.modelFast,
+            ok: false,
+            latency_ms: timing?.latencyMs ?? null,
+            ttft_ms: timing?.ttftMs ?? null,
+            input_tokens: null,
+            output_tokens: null,
+            chars: null,
+            detail: error.message,
+            meta: null,
+          });
+          emit("error", { error: error.message });
+          live?.finish();
+        },
+      },
+    });
+
+    if (!finished && assembled) {
+      const fallback = parseReply(parseHandoffDirective(assembled).cleanText);
+      persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
+    }
+    live?.finish();
+    return turnAction;
+  };
+}
+
+export type SpeakerTurn = ReturnType<typeof createSpeakerTurn>;
