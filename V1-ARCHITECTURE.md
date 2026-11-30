@@ -15,7 +15,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 
 ## What v1 is not
 
-- Native App Store macOS or iOS apps (Safari / browser clients only)
+- Native App Store macOS or iOS apps. The browser page is the product; a thin macOS menu-bar helper (global talk hotkey, permissions the browser can't get) is allowed — see [`docs/roadmap.md`](docs/roadmap.md)
 - Five models loaded at once, or free-for-all group chat
 - Ripped or extracted meshes, textures, or audio from commercial games
 - Heavy local production TTS stacks beyond the current Kokoro audition server
@@ -30,7 +30,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 | --- | --- |
 | **Hub** | Fastify on this Mac. Keys, SQLite, character notes, agent registry, providers, speech prep. |
 | **Web client** | Vite + React page. Chat, presence / VRM stage, handoff UI, Say that. |
-| **macOS** | Same page in a desktop browser against `127.0.0.1` (or local hostname). Not a separate Cocoa app. |
+| **macOS** | Same page in a desktop browser against `127.0.0.1`. Later, a thin menu-bar helper for a global talk hotkey and allowlisted Mac actions — not a second UI. |
 | **iOS** | Same page in Mobile Safari over Tailscale with `NEF_DEVICE_TOKEN` (after the phone step). Not a separate Swift app. |
 
 One client codebase. Responsive layout must work on desktop and phone viewports from the start of the cast UI work. Measure load, handoff, and animation on Mac Safari/Chrome first; re-check iOS Safari before calling the face step done.
@@ -64,7 +64,7 @@ Personality lives in `character/<id>.md`. Capability tags on the registry drive 
 - **Direct talk:** while Capella (etc.) is active, the owner talks to that agent’s character note and voice.
 - **Handoff in:** current agent (or owner by name) summons another → UI swaps stage → new agent greets briefly → `active_agent_id` updates.
 - **Handoff out:** `hand_back` to Nef, or `summon` another specialist.
-- **One active speaker** for the input box in v1. No parallel chorus replies.
+- **Several speakers per message** are allowed: talking to everyone, or naming several companions, queues their replies one after another (`src/server/address.ts`). They never talk over each other.
 
 ### Handoff protocol (structured, not free chat)
 
