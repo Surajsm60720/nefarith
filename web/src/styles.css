@@ -898,6 +898,26 @@ button {
   box-shadow: 0 0 6px #6fd6a6;
 }
 
+/* Conversation mode holding the mic: say so on the toggle itself. */
+.talk-mode.held {
+  border-color: color-mix(in oklab, var(--danger) 55%, var(--line));
+}
+
+.talk-mode-mic {
+  width: 14px;
+  height: 14px;
+  color: var(--danger);
+}
+
+.talk-mode-note {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.mic[data-phase="sending"]:not(:disabled) {
+  cursor: pointer;
+}
+
 /* Said aloud: a quiet mic before the owner's line. */
 .spoken-mark {
   display: inline-flex;

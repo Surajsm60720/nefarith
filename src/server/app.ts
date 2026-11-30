@@ -20,6 +20,7 @@ import { presenceFor } from "./clock.ts";
 import type { Db, Message } from "./db.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
+import { createTurnLock, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { lazySse } from "./sse.ts";
@@ -96,9 +97,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     logUsage,
     log: app.log,
   });
+  const turnLock = createTurnLock();
   registerListenRoute(app, {
     db,
     runTurn,
+    turnLock,
     transcriber: deps.transcriber ?? createTranscriber(cfg),
     logUsage,
   });
@@ -242,6 +245,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
     const parsed = messageBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "content required" });
+    const release = turnLock.acquire(thread.id);
+    if (!release) return reply.code(409).send(THREAD_BUSY);
     const sse = lazySse(reply);
     try {
       await runTurn({
@@ -252,6 +257,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         emit: sse.emit,
       });
     } finally {
+      release();
       sse.end();
     }
   });

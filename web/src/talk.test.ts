@@ -35,13 +35,16 @@ describe("talkLine", () => {
     assert.match(talkLine({ ...base, notice: "denied" }), /blocked/);
     assert.match(talkLine({ ...base, notice: "loading" }), /still loading/);
     assert.match(talkLine({ ...base, notice: "down" }), /voice server isn't running/);
+    // The hub being unreachable isn't blamed on the voice server.
+    assert.match(talkLine({ ...base, notice: "offline" }), /Can't reach the hub/);
+    assert.match(talkLine({ ...base, notice: "gone" }), /chat isn't there/);
     assert.ok(isTalkError("down"));
     assert.ok(!isTalkError("silence"));
   });
 
   it("says when the mic will reopen in conversation mode", () => {
-    assert.match(talkLine({ ...base, conversation: true, thinking: true }), /Ellie is thinking/);
-    assert.match(talkLine({ ...base, conversation: true, speaking: true }), /when Ellie is done/);
+    assert.match(talkLine({ ...base, conversation: true, thinking: true }), /Ellie is thinking. Listening resumes/);
+    assert.match(talkLine({ ...base, conversation: true, speaking: true }), /Listening resumes when Ellie is done/);
     assert.equal(talkLine({ ...base, speaking: true }), "");
   });
 });

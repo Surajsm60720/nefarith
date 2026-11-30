@@ -50,6 +50,12 @@ describe("createVad", () => {
     assert.deepEqual(feed(vad, 0.1, 300), ["speech"]);
   });
 
+  it("hears speech that starts the moment the mic opens", () => {
+    const vad = createVad();
+    assert.deepEqual(feed(vad, 0.08, 400), ["speech"]);
+    assert.deepEqual(feed(vad, 0.002, 820), ["end"]);
+  });
+
   it("cuts a very long utterance off at the max length", () => {
     const vad = createVad({ maxMs: 2000 });
     feed(vad, 0.002, 300);

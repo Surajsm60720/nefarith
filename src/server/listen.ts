@@ -1,8 +1,9 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Config } from "./config.ts";
-import type { Db } from "./db.ts";
+import type { Db, Thread } from "./db.ts";
 import type { RunTurn } from "./run-turn.ts";
 import { lazySse } from "./sse.ts";
+import { THREAD_BUSY, type TurnLock } from "./turn-lock.ts";
 import type { LogUsage } from "./usage.ts";
 
 /** 16 kHz mono 16-bit PCM: 32 000 bytes a second. */
@@ -31,12 +32,12 @@ export class TranscribeError extends Error {
 
 /**
  * Checks the clip is the 16 kHz mono 16-bit PCM WAV the voice server takes,
- * so a bad upload gets a clear 400 here instead of a round trip.
- * Returns a reason when it isn't.
+ * so a bad upload gets a clear 400 here instead of a round trip. Returns the
+ * reason it isn't, or how long the audio in its data chunk runs.
  */
-export function wavProblem(body: Buffer): string | null {
+export function readWav(body: Buffer): { error: string } | { seconds: number } {
   if (body.length < 44 || body.toString("ascii", 0, 4) !== "RIFF" || body.toString("ascii", 8, 12) !== "WAVE") {
-    return "Not a WAV file";
+    return { error: "Not a WAV file" };
   }
   // Walk the chunks for fmt and data; browsers and encoders may add others.
   let offset = 12;
@@ -59,13 +60,15 @@ export function wavProblem(body: Buffer): string | null {
     }
     offset = start + size + (size % 2);
   }
-  if (!format) return "WAV has no format chunk";
+  if (!format) return { error: "WAV has no format chunk" };
   if (format.audioFormat !== 1 || format.channels !== 1 || format.rate !== 16_000 || format.bits !== 16) {
-    return `Expected 16 kHz mono 16-bit PCM, got ${format.rate} Hz, ${format.channels} channel(s), ${format.bits}-bit`;
+    return {
+      error: `Expected 16 kHz mono 16-bit PCM, got ${format.rate} Hz, ${format.channels} channel(s), ${format.bits}-bit`,
+    };
   }
-  if (dataBytes < 0) return "WAV has no audio";
-  if (dataBytes < BYTES_PER_SECOND * MIN_SPEECH_SECONDS) return "Audio is shorter than 0.1 s";
-  return null;
+  if (dataBytes < 0) return { error: "WAV has no audio" };
+  if (dataBytes < BYTES_PER_SECOND * MIN_SPEECH_SECONDS) return { error: "Audio is shorter than 0.1 s" };
+  return { seconds: dataBytes / BYTES_PER_SECOND };
 }
 
 /** Speech-to-text on the local voice server (scripts/kokoro/serve.py). */
@@ -130,6 +133,7 @@ type ListenDeps = {
   db: Db;
   runTurn: RunTurn;
   transcriber: Transcriber;
+  turnLock: TurnLock;
   logUsage: LogUsage;
 };
 
@@ -139,14 +143,16 @@ type ListenDeps = {
  * the same turn as a typed message, spoken back.
  *
  * Before the stream opens, failures are JSON `{error, reason}`:
- * 400 bad-audio, 404 no thread, 413 too long, 503 loading|down, 502/504 failed.
+ * 400 bad-audio, 404 no thread, 409 busy (the chat is mid-turn), 413 too long,
+ * 503 loading|down, 502/504 failed. If the page hangs up while the clip is
+ * being transcribed, no turn runs.
  * Then an event stream: `heard` {text, lang, ms} once transcribed, followed by
  * either `unheard` {reason: "silence"} (nothing was said; no turn runs) or
  * the turn's own events (`user` with source "voice", `agent`, `delta`, …).
  * The audio is never stored.
  */
 export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
-  const { db, runTurn, transcriber, logUsage } = deps;
+  const { db, runTurn, transcriber, turnLock, logUsage } = deps;
 
   app.register(async (scope) => {
     scope.addContentTypeParser(
@@ -163,38 +169,27 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       if (!Buffer.isBuffer(wav)) {
         return reply.code(415).send({ error: "Send the recording as audio/wav", reason: "bad-audio" });
       }
-      const problem = wavProblem(wav);
-      if (problem) return reply.code(400).send({ error: problem, reason: "bad-audio" });
-
-      const seconds = Math.round(((wav.length - 44) / BYTES_PER_SECOND) * 10) / 10;
-      const started = Date.now();
-      let heard: Transcript;
+      const wavInfo = readWav(wav);
+      if ("error" in wavInfo) return reply.code(400).send({ error: wavInfo.error, reason: "bad-audio" });
+      const release = turnLock.acquire(thread.id);
+      if (!release) return reply.code(409).send(THREAD_BUSY);
       try {
-        heard = await transcriber.transcribe(wav);
-      } catch (error) {
-        const failure =
-          error instanceof TranscribeError
-            ? error
-            : new TranscribeError(502, "failed", error instanceof Error ? error.message : String(error));
-        logUsage({
-          kind: "error",
-          thread_id: thread.id,
-          message_id: null,
-          agent_id: null,
-          provider: "stt",
-          model: null,
-          ok: false,
-          latency_ms: Date.now() - started,
-          ttft_ms: null,
-          input_tokens: null,
-          output_tokens: null,
-          chars: null,
-          detail: failure.message,
-          meta: JSON.stringify({ reason: failure.reason, seconds }),
-        });
-        return reply.code(failure.status).send({ error: failure.message, reason: failure.reason });
+        await listenAndAnswer(thread, wav, wavInfo.seconds, reply);
+      } finally {
+        release();
       }
+    });
+  });
 
+  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply) {
+    // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
+    let hungUp = false;
+    reply.raw.on("close", () => {
+      if (!reply.raw.writableFinished) hungUp = true;
+    });
+    const seconds = Math.round(audioSeconds * 10) / 10;
+    const started = Date.now();
+    const log = (fields: { ok: boolean; chars: number | null; detail: string; meta: Record<string, unknown> }) =>
       logUsage({
         kind: "stt",
         thread_id: thread.id,
@@ -202,32 +197,55 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         agent_id: null,
         provider: "local",
         model: null,
-        latency_ms: heard.ms || Date.now() - started,
+        ok: fields.ok,
+        latency_ms: Date.now() - started,
         ttft_ms: null,
         input_tokens: null,
         output_tokens: null,
-        chars: heard.text.length,
-        detail: `${seconds}s ${heard.lang ?? "?"}${heard.text ? "" : " (nothing heard)"}`,
-        meta: JSON.stringify({ seconds, heard: heard.lang }),
+        chars: fields.chars,
+        detail: fields.detail,
+        meta: JSON.stringify({ seconds, ...fields.meta }),
       });
-
-      const sse = lazySse(reply);
-      try {
-        sse.emit("heard", heard);
-        if (!heard.text) {
-          sse.emit("unheard", { reason: "silence" });
-          return;
-        }
-        await runTurn({
-          thread,
-          content: heard.text.slice(0, 20_000),
-          source: "voice",
-          speak: true,
-          emit: sse.emit,
-        });
-      } finally {
-        sse.end();
-      }
+    let heard: Transcript;
+    try {
+      heard = await transcriber.transcribe(wav);
+    } catch (error) {
+      const failure =
+        error instanceof TranscribeError
+          ? error
+          : new TranscribeError(502, "failed", error instanceof Error ? error.message : String(error));
+      log({ ok: false, chars: null, detail: failure.message, meta: { reason: failure.reason } });
+      if (hungUp) reply.hijack();
+      else reply.code(failure.status).send({ error: failure.message, reason: failure.reason });
+      return;
+    }
+    log({
+      ok: true,
+      chars: heard.text.length,
+      detail: `${seconds}s ${heard.lang ?? "?"}${heard.text ? "" : " (nothing heard)"}${hungUp ? " (page hung up)" : ""}`,
+      meta: { modelMs: heard.ms, heard: heard.lang, hungUp },
     });
-  });
+    if (hungUp) {
+      reply.hijack();
+      return;
+    }
+
+    const sse = lazySse(reply);
+    try {
+      sse.emit("heard", heard);
+      if (!heard.text) {
+        sse.emit("unheard", { reason: "silence" });
+        return;
+      }
+      await runTurn({
+        thread,
+        content: heard.text.slice(0, 20_000),
+        source: "voice",
+        speak: true,
+        emit: sse.emit,
+      });
+    } finally {
+      sse.end();
+    }
+  }
 }

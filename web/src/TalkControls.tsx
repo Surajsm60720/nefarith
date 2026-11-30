@@ -19,6 +19,8 @@ export function MicGlyph({ className }: { className?: string }) {
 
 type MicButtonProps = {
   phase: TalkPhase;
+  /** Sent, words not back yet: tapping calls it off. */
+  transcribing: boolean;
   disabled: boolean;
   onToggle: () => void;
   /** Receives `--mic-level` while listening. */
@@ -26,10 +28,10 @@ type MicButtonProps = {
 };
 
 /** Tap to talk; tap again to send. The button is the mic's light. */
-export function MicButton({ phase, disabled, onToggle, meterRef }: MicButtonProps) {
+export function MicButton({ phase, transcribing, disabled, onToggle, meterRef }: MicButtonProps) {
   const live = phase === "listening";
-  const label =
-    phase === "listening" ? "Send what you said" : phase === "opening" ? "Cancel" : phase === "sending" ? "Sending" : "Talk";
+  const cancellable = phase === "opening" || (phase === "sending" && transcribing);
+  const label = live ? "Send what you said" : cancellable ? "Cancel" : phase === "sending" ? "Waiting for the reply" : "Talk";
   return (
     <button
       ref={meterRef}
@@ -39,7 +41,7 @@ export function MicButton({ phase, disabled, onToggle, meterRef }: MicButtonProp
       aria-pressed={live || phase === "opening"}
       aria-label={label}
       title={phase === "idle" ? "Talk (or hold Space)" : label}
-      disabled={disabled || phase === "sending"}
+      disabled={disabled || (phase === "sending" && !transcribing)}
       onClick={onToggle}
     >
       <MicGlyph />
@@ -47,12 +49,22 @@ export function MicButton({ phase, disabled, onToggle, meterRef }: MicButtonProp
   );
 }
 
-/** Conversation mode: the mic reopens after each reply. */
-export function ConversationToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+/**
+ * Conversation mode: listening resumes after each reply. While it's on the
+ * mic stays open between turns, and the toggle says so.
+ */
+export function ConversationToggle({ on, micHeld, onToggle }: { on: boolean; micHeld: boolean; onToggle: () => void }) {
   return (
-    <button type="button" className={`talk-mode${on ? " on" : ""}`} aria-pressed={on} onClick={onToggle}>
-      <span className="voice-dot" aria-hidden="true" />
+    <button
+      type="button"
+      className={`talk-mode${on ? " on" : ""}${micHeld ? " held" : ""}`}
+      aria-pressed={on}
+      title={micHeld ? "The mic stays on while Conversation is on" : undefined}
+      onClick={onToggle}
+    >
+      {micHeld ? <MicGlyph className="talk-mode-mic" /> : <span className="voice-dot" aria-hidden="true" />}
       Conversation
+      {micHeld ? <span className="talk-mode-note">mic on</span> : null}
     </button>
   );
 }

@@ -12,11 +12,17 @@ export type TalkNotice =
   | "mic-failed"
   | "loading"
   | "down"
+  | "offline"
+  | "busy"
+  | "gone"
   | "bad-audio"
   | "failed"
   | "silence"
   | "too-short"
   | "quiet";
+
+/** Why the hub couldn't take a recording. */
+export type SubmitFailure = "loading" | "down" | "offline" | "busy" | "gone" | "bad-audio" | "failed";
 
 /** What the hub made of a recording. */
 export type SubmitResult =
@@ -24,9 +30,23 @@ export type SubmitResult =
   | "silence"
   /** Heard, but the reply failed; the page already shows why. */
   | "turn-failed"
-  | { reason: "loading" | "down" | "bad-audio" | "failed"; message?: string };
+  /** The owner called it off before the words came back. */
+  | "cancelled"
+  | { reason: SubmitFailure; message?: string };
 
-const ERRORS = new Set<TalkNotice>(["denied", "no-mic", "unsupported", "mic-failed", "loading", "down", "bad-audio", "failed"]);
+const ERRORS = new Set<TalkNotice>([
+  "denied",
+  "no-mic",
+  "unsupported",
+  "mic-failed",
+  "loading",
+  "down",
+  "offline",
+  "busy",
+  "gone",
+  "bad-audio",
+  "failed",
+]);
 
 export function isTalkError(notice: TalkNotice | null): boolean {
   return notice !== null && ERRORS.has(notice);
@@ -56,8 +76,8 @@ export function talkLine(view: TalkView): string {
   }
   if (phase === "sending" && view.transcribing) return "Catching what you said…";
   if (notice) return noticeLine(notice, mode);
-  if (view.conversation && view.thinking) return `${speakerName} is thinking. The mic opens when she's done.`;
-  if (view.conversation && view.speaking) return `The mic opens when ${speakerName} is done.`;
+  if (view.conversation && view.thinking) return `${speakerName} is thinking. Listening resumes when she's done.`;
+  if (view.conversation && view.speaking) return `Listening resumes when ${speakerName} is done.`;
   return "";
 }
 
@@ -75,10 +95,16 @@ function noticeLine(notice: TalkNotice, mode: TalkMode): string {
       return "Speech recognition is still loading. Try again in a minute, or type.";
     case "down":
       return "The voice server isn't running, so nothing can be heard. Type instead.";
+    case "offline":
+      return "Can't reach the hub. Check it's running, then try again.";
+    case "busy":
+      return "Still answering. Wait for the reply, then talk.";
+    case "gone":
+      return "This chat isn't there anymore. Open another one.";
     case "bad-audio":
       return "That recording didn't work. Try again.";
     case "failed":
-      return "Couldn't make out what you said. Try again.";
+      return "Transcription failed. Try again.";
     case "silence":
       return "Didn't catch that. Try again.";
     case "too-short":

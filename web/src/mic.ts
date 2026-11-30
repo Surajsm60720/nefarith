@@ -9,6 +9,9 @@ export class MicError extends Error {
   }
 }
 
+/** Longest wait for audio setup once the browser has handed over the mic. */
+const SETUP_TIMEOUT_MS = 5000;
+
 // Posts ~1024-sample chunks (about 21 ms at 48 kHz) to the page.
 const WORKLET = `
 class Capture extends AudioWorkletProcessor {
@@ -56,15 +59,28 @@ export async function openMic(): Promise<MicSession> {
   }
   const Ctx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   const ctx = new Ctx();
-  try {
+  let timer = 0;
+  // Audio setup can stall (a suspended context, a worklet that never loads);
+  // give up and let go of the mic rather than leave it on with nothing listening.
+  const stalled = new Promise<never>((_, reject) => {
+    timer = window.setTimeout(() => reject(new MicError("failed", "The mic didn't start")), SETUP_TIMEOUT_MS);
+  });
+  const setup = (async () => {
     if (ctx.state === "suspended") await ctx.resume();
     const session = new MicSession(stream, ctx);
     await session.connect();
     return session;
+  })();
+  try {
+    return await Promise.race([setup, stalled]);
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop());
-    void ctx.close();
-    throw failureFor(error);
+    void ctx.close().catch(() => undefined);
+    // A setup that finishes after we gave up has nothing left to hold.
+    void setup.then((late) => late.close(), () => undefined);
+    throw error instanceof MicError ? error : failureFor(error);
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -160,6 +176,6 @@ export class MicSession {
     this.closed = true;
     for (const node of this.nodes) node.disconnect();
     this.stream.getTracks().forEach((track) => track.stop());
-    void this.ctx.close();
+    void this.ctx.close().catch(() => undefined);
   }
 }

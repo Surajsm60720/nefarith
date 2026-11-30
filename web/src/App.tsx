@@ -16,7 +16,7 @@ import type { StageStatus } from "./VrmStage.tsx";
 import { Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
-import { isTalkError, talkLine, type SubmitResult } from "./talk.ts";
+import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { ConversationToggle, MicButton } from "./TalkControls.tsx";
 import { useTalk } from "./useTalk.ts";
 
@@ -60,6 +60,15 @@ async function api(path: string, options?: RequestInit) {
   return res.json();
 }
 
+/** Why the hub turned a recording away, from its status and reason. */
+function failureFor(status: number, reason: string | undefined): SubmitFailure {
+  if (status === 409) return "busy";
+  if (status === 404) return "gone";
+  if (status === 400 || status === 413 || status === 415) return "bad-audio";
+  if (reason === "loading" || reason === "down") return reason;
+  return "failed";
+}
+
 function readSentences(message: { sentences?: unknown }): PacedSentence[] {
   if (Array.isArray(message.sentences)) return message.sentences as PacedSentence[];
   if (typeof message.sentences === "string" && message.sentences) {
@@ -91,6 +100,8 @@ export default function App() {
   const [speechPending, setSpeechPending] = useState(false);
   const pendingSpeech = useRef(0);
   const micRef = useRef<HTMLButtonElement>(null);
+  /** A spoken message is on its way (transcribing or answering). */
+  const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
   const [railTab, setRailTab] = useState<"chats" | "memory" | "logs">("chats");
   const [memoryTick, setMemoryTick] = useState(0);
@@ -340,7 +351,7 @@ export default function App() {
   }
 
   async function selectThread(id: string) {
-    if (streaming) return;
+    if (turnBusy()) return;
     stopSample();
     stopAllSpeech();
     setStatusText("");
@@ -351,7 +362,7 @@ export default function App() {
   }
 
   async function createThread() {
-    if (streaming) return;
+    if (turnBusy()) return;
     stopSample();
     stopAllSpeech();
     setStatusText("");
@@ -383,7 +394,7 @@ export default function App() {
   }
 
   async function setLocale(next: VoiceLocale) {
-    if (!activeId || next === voiceLocale || streaming) return;
+    if (!activeId || next === voiceLocale || turnBusy()) return;
     const previous = voiceLocale;
     setVoiceLocale(next);
     try {
@@ -405,6 +416,7 @@ export default function App() {
    */
   async function readTurn(
     res: Response,
+    threadId: string,
     { speakAlways = false, onHeard }: { speakAlways?: boolean; onHeard?: () => void } = {},
   ): Promise<"replied" | "silence"> {
     if (!res.body) throw new Error("The hub sent no reply");
@@ -423,6 +435,11 @@ export default function App() {
       const chunks = buffer.split("\n\n");
       buffer = chunks.pop() || "";
       for (const chunk of chunks) {
+        // The owner opened another chat: this stream no longer belongs on screen.
+        if (activeIdRef.current !== threadId) {
+          void reader.cancel().catch(() => undefined);
+          return outcome;
+        }
         let eventName = "message";
         let dataLine = "";
         for (const line of chunk.split("\n")) {
@@ -517,7 +534,7 @@ export default function App() {
   async function send(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
-    if (!activeId || streaming || !content) return;
+    if (!activeId || turnBusy() || !content) return;
     stopSample();
     stopAllSpeech();
     talk.dismissNotice();
@@ -539,8 +556,8 @@ export default function App() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `Request failed (${res.status})`);
       }
-      await readTurn(res);
-      await reloadThreads(activeId);
+      await readTurn(res, activeId);
+      await reloadIfOpen(activeId);
     } catch (error) {
       await showTurnError(error, activeId);
     } finally {
@@ -554,19 +571,29 @@ export default function App() {
     setStatusText(error instanceof Error ? error.message : String(error), true);
     showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
     try {
-      await reloadThreads(threadId);
+      await reloadIfOpen(threadId);
     } catch {
       // Keep the model error on screen.
     }
+  }
+
+  /** Refresh the chat list, and the open chat if it is still `threadId`. */
+  async function reloadIfOpen(threadId: string) {
+    await reloadThreads(activeIdRef.current === threadId ? threadId : activeIdRef.current);
+  }
+
+  /** A turn is under way: typed or spoken, from sending until the reply has streamed. */
+  function turnBusy(): boolean {
+    return streaming || talkSendingRef.current;
   }
 
   /**
    * The owner spoke: send the recording, and once the words come back run it
    * as their message. Replies are spoken whether or not Voice is on.
    */
-  async function sendVoice(clip: Blob, heard: () => void): Promise<SubmitResult> {
+  async function sendVoice(clip: Blob, heard: () => void, signal: AbortSignal): Promise<SubmitResult> {
     const threadId = activeIdRef.current;
-    if (!threadId) return { reason: "failed", message: "No chat open" };
+    if (!threadId) return { reason: "gone", message: "No chat open" };
     stopSample();
     setStatusText("");
     let res: Response;
@@ -575,18 +602,18 @@ export default function App() {
         method: "POST",
         headers: { "content-type": "audio/wav" },
         body: clip,
+        signal,
       });
     } catch {
-      return { reason: "down", message: "Can't reach the hub" };
+      return signal.aborted ? "cancelled" : { reason: "offline" };
     }
     if (!res.ok || !res.body) {
       const body = (await res.json().catch(() => ({}))) as { error?: string; reason?: string };
-      const reason = body.reason === "loading" || body.reason === "down" || body.reason === "bad-audio" ? body.reason : "failed";
-      return { reason: res.status === 413 ? "bad-audio" : reason, message: body.error };
+      return { reason: failureFor(res.status, body.reason), message: body.error };
     }
     let spoke = false;
     try {
-      const outcome = await readTurn(res, {
+      const outcome = await readTurn(res, threadId, {
         speakAlways: true,
         onHeard: () => {
           heard();
@@ -595,9 +622,10 @@ export default function App() {
           showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
         },
       });
-      if (outcome === "replied") await reloadThreads(threadId);
+      if (outcome === "replied") await reloadIfOpen(threadId);
       return outcome;
     } catch (error) {
+      if (signal.aborted && !spoke) return "cancelled";
       await showTurnError(error, threadId);
       return spoke ? "turn-failed" : { reason: "failed", message: error instanceof Error ? error.message : String(error) };
     } finally {
@@ -915,6 +943,8 @@ export default function App() {
     levelRef: micRef,
   });
 
+  talkSendingRef.current = talk.phase === "sending";
+  const busyNow = streaming || talk.phase === "sending";
   const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
   const cast = manifest?.agents ?? [];
@@ -981,7 +1011,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={voiceLocale === "en"}
-              disabled={streaming}
+              disabled={busyNow}
               onClick={() => void setLocale("en")}
             >
               EN
@@ -989,7 +1019,7 @@ export default function App() {
             <button
               type="button"
               aria-pressed={voiceLocale === "jp"}
-              disabled={streaming}
+              disabled={busyNow}
               onClick={() => void setLocale("jp")}
             >
               JP
@@ -1043,7 +1073,7 @@ export default function App() {
                 void createThread();
                 setRailOpen(false);
               }}
-              disabled={streaming}
+              disabled={busyNow}
             >
               New chat
             </button>
@@ -1058,7 +1088,7 @@ export default function App() {
                       void selectThread(thread.id);
                       setRailOpen(false);
                     }}
-                    disabled={streaming}
+                    disabled={busyNow}
                   >
                     <span>{thread.title}</span>
                   </button>
@@ -1119,6 +1149,7 @@ export default function App() {
           <form className={`composer${micLive ? " live" : ""}`} onSubmit={(event) => void send(event)}>
             <MicButton
               phase={talk.phase}
+              transcribing={talk.transcribing}
               disabled={!activeId || (streaming && talk.phase === "idle")}
               onToggle={talk.toggleMic}
               meterRef={micRef}
@@ -1144,7 +1175,7 @@ export default function App() {
               onKeyDown={onDraftKey}
               required
             />
-            <button type="submit" className="send" disabled={streaming || !draft.trim()}>
+            <button type="submit" className="send" disabled={busyNow || !draft.trim()}>
               {streaming ? "…" : "Send"}
             </button>
           </form>
@@ -1157,7 +1188,7 @@ export default function App() {
                 Hold Space to talk while the message box is empty.
               </p>
             )}
-            <ConversationToggle on={talk.conversation} onToggle={talk.toggleConversation} />
+            <ConversationToggle on={talk.conversation} micHeld={talk.micHeld} onToggle={talk.toggleConversation} />
           </div>
         </div>
       </main>

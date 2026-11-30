@@ -11,7 +11,7 @@ import type { createAnthropic } from "./anthropic.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
-import { createTranscriber, LISTEN_BODY_LIMIT, wavProblem } from "./listen.ts";
+import { createTranscriber, LISTEN_BODY_LIMIT, readWav } from "./listen.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createVoice } from "./voice.ts";
@@ -49,15 +49,25 @@ function events(body: string): Array<{ event: string; data: Record<string, unkno
     });
 }
 
-describe("wavProblem", () => {
-  it("accepts 16 kHz mono 16-bit PCM", () => {
-    assert.equal(wavProblem(wav(0.5)), null);
+describe("readWav", () => {
+  it("accepts 16 kHz mono 16-bit PCM and measures the data chunk", () => {
+    assert.deepEqual(readWav(wav(0.5)), { seconds: 0.5 });
+  });
+  it("measures audio from the data chunk, not the file size", () => {
+    // An extra chunk before the data would throw off a 44-byte header guess.
+    const plain = wav(1);
+    const extra = Buffer.alloc(8 + 100);
+    extra.write("LIST", 0, "ascii");
+    extra.writeUInt32LE(100, 4);
+    const withList = Buffer.concat([plain.subarray(0, 36), extra, plain.subarray(36)]);
+    assert.deepEqual(readWav(withList), { seconds: 1 });
   });
   it("rejects other formats and clips that are too short", () => {
-    assert.match(wavProblem(wav(0.5, { rate: 48_000 })) ?? "", /16 kHz mono/);
-    assert.match(wavProblem(wav(0.5, { channels: 2 })) ?? "", /16 kHz mono/);
-    assert.match(wavProblem(wav(0.05)) ?? "", /shorter/);
-    assert.equal(wavProblem(Buffer.from("not audio at all, really not")), "Not a WAV file");
+    const error = (body: Buffer) => ("error" in readWav(body) ? (readWav(body) as { error: string }).error : "");
+    assert.match(error(wav(0.5, { rate: 48_000 })), /16 kHz mono/);
+    assert.match(error(wav(0.5, { channels: 2 })), /16 kHz mono/);
+    assert.match(error(wav(0.05)), /shorter/);
+    assert.equal(error(Buffer.from("not audio at all, really not")), "Not a WAV file");
   });
 });
 
@@ -70,7 +80,7 @@ describe("POST /api/threads/:id/listen", () => {
   let app: FastifyInstance;
   let voiceServer: Server;
   /** What the mock voice server answers next, and what it was asked. */
-  let next: { status: number; body: unknown } = { status: 200, body: { text: "", lang: "en", ms: 5 } };
+  let next: { status: number; body: unknown; delayMs?: number } = { status: 200, body: { text: "", lang: "en", ms: 5 } };
   const asked: Array<{ url: string; bytes: number; type: string }> = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
@@ -105,8 +115,11 @@ describe("POST /api/threads/:id/listen", () => {
           bytes: Buffer.concat(chunks).length,
           type: String(req.headers["content-type"]),
         });
-        res.writeHead(next.status, { "content-type": "application/json" });
-        res.end(JSON.stringify(next.body));
+        const answer = next;
+        setTimeout(() => {
+          res.writeHead(answer.status, { "content-type": "application/json" });
+          res.end(JSON.stringify(answer.body));
+        }, answer.delayMs ?? 0);
       });
     });
     await new Promise<void>((resolve) => voiceServer.listen(0, "127.0.0.1", resolve));
@@ -251,6 +264,42 @@ describe("POST /api/threads/:id/listen", () => {
       silent.closeAllConnections();
       await new Promise<void>((resolve) => silent.close(() => resolve()));
     }
+  });
+
+  it("turns away a second message while the chat is mid-turn, spoken or typed", async () => {
+    const id = await newThread();
+    next = { status: 200, body: { text: "first", lang: "en", ms: 5 }, delayMs: 150 };
+    const first = listen(id, wav(0.5));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const spoken = await listen(id, wav(0.5));
+    assert.equal(spoken.statusCode, 409);
+    assert.equal(spoken.json().reason, "busy");
+    const typed = await app.inject({ method: "POST", url: `/api/threads/${id}/messages`, payload: { content: "hi" } });
+    assert.equal(typed.statusCode, 409);
+    assert.equal((await first).statusCode, 200);
+    // Free again once the turn is over.
+    next = { status: 200, body: { text: "second", lang: "en", ms: 5 } };
+    assert.equal((await listen(id, wav(0.5))).statusCode, 200);
+    const thread = await app.inject({ method: "GET", url: `/api/threads/${id}` });
+    const said = (thread.json().messages as Array<{ role: string; content: string }>)
+      .filter((m) => m.role === "user")
+      .map((m) => m.content);
+    assert.deepEqual(said, ["first", "second"]);
+  });
+
+  it("logs success and failure the same way, with wall time and model time apart", async () => {
+    const id = await newThread();
+    next = { status: 200, body: { text: "", lang: "en", ms: 7 } };
+    await listen(id, wav(0.5));
+    next = { status: 503, body: { error: "Transcription is not ready", status: "loading" } };
+    await listen(id, wav(0.5));
+    const events = db.listUsageEvents({ kind: "stt", limit: 50 }).filter((e) => e.thread_id === id);
+    assert.equal(events.length, 2);
+    assert.deepEqual(new Set(events.map((e) => e.provider)), new Set(["local"]));
+    assert.deepEqual(events.map((e) => e.ok).sort(), [0, 1]);
+    const ok = events.find((e) => e.ok === 1)!;
+    assert.equal(JSON.parse(ok.meta ?? "{}").modelMs, 7);
+    assert.equal(JSON.parse(ok.meta ?? "{}").seconds, 0.5);
   });
 
   it("rejects bad audio, other content types, oversized clips and unknown threads", async () => {

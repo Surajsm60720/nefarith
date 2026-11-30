@@ -54,8 +54,9 @@ export function createVad(options: Partial<VadOptions> = {}) {
       if (done) return null;
       elapsed += ms;
       if (elapsed <= opts.calibrateMs) {
-        // Average of the room so far.
-        floor = elapsed === ms ? level : floor + ((level - floor) * ms) / elapsed;
+        // The room is its quietest moment so far, so speech that starts at
+        // once doesn't become the floor; and never above the minimum level.
+        floor = Math.min(elapsed === ms ? level : floor, level, opts.minLevel);
         return null;
       }
       const threshold = Math.max(opts.minLevel, floor * opts.overFloor);

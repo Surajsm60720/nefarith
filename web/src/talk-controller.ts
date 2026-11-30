@@ -1,0 +1,389 @@
+import { MicError } from "./mic.ts";
+import type { SubmitResult, TalkMode, TalkNotice, TalkPhase } from "./talk.ts";
+import { createVad, type Vad } from "./vad.ts";
+import { MAX_CLIP_SECONDS } from "./wav.ts";
+
+/** Shorter than this is a slip of the finger, not speech. */
+const MIN_SECONDS = 0.3;
+/** Pause after a companion stops before listening resumes, so her last word isn't caught. */
+export const REOPEN_MS = 350;
+/** Conversation mode lets go of the mic after this long without listening. */
+export const SESSION_IDLE_MS = 60_000;
+
+/** The part of a mic session the controller uses (see mic.ts). */
+export type Mic = {
+  readonly closed: boolean;
+  readonly seconds: number;
+  begin(onChunk: (level: number, ms: number) => void): void;
+  finish(): Blob;
+  drop(): void;
+  close(): void;
+};
+
+export type TalkState = {
+  phase: TalkPhase;
+  mode: TalkMode;
+  /** Sent, waiting for the words to come back. */
+  transcribing: boolean;
+  notice: TalkNotice | null;
+  conversation: boolean;
+  /** Conversation mode is holding the mic open (its light is on). */
+  micHeld: boolean;
+};
+
+/** What the page says about itself; the controller decides when the mic may open. */
+export type TalkContext = {
+  /** A thread is open and no reply is streaming. */
+  canTalk: boolean;
+  /** A companion is thinking or speaking, or about to. */
+  busy: boolean;
+  /** Something else has the screen (the menu). */
+  paused: boolean;
+  visible: boolean;
+};
+
+export type TalkDeps = {
+  openMic: () => Promise<Mic>;
+  /** Send the clip; call `heard` once the words are back. Abort `signal` to call it off. */
+  submit: (clip: Blob, heard: () => void, signal: AbortSignal) => Promise<SubmitResult>;
+  /** Runs inside the owner's tap or key press: stop her speech, unlock sound for the reply. */
+  beforeListen: () => void;
+  /** Input level 0..1 while listening, for the meter. */
+  meter: (level: number) => void;
+  createVad?: () => Vad;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (id: unknown) => void;
+};
+
+/**
+ * The mic's state machine: tap to talk, hold Space, and conversation mode,
+ * with every way a capture can end early. No React or DOM here, so the races
+ * are testable; useTalk wires it to the page.
+ */
+export class TalkController {
+  private state: TalkState = {
+    phase: "idle",
+    mode: "tap",
+    transcribing: false,
+    notice: null,
+    conversation: false,
+    micHeld: false,
+  };
+  private ctx: TalkContext = { canTalk: false, busy: false, paused: false, visible: true };
+  private readonly listeners = new Set<() => void>();
+  /** The mic recording right now. */
+  private capture: Mic | null = null;
+  /** Conversation mode's mic, held open while the mode is on. */
+  private session: Mic | null = null;
+  /** Bumped whenever a capture ends, so late callbacks from it do nothing. */
+  private gen = 0;
+  private holding = false;
+  private sending: AbortController | null = null;
+  private reopenTimer: unknown = null;
+  private idleTimer: unknown = null;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (id: unknown) => void;
+
+  constructor(private readonly deps: TalkDeps) {
+    this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = deps.clearTimer ?? ((id) => clearTimeout(id as ReturnType<typeof setTimeout>));
+  }
+
+  getState = (): TalkState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** Is Space being held to talk? */
+  get isHolding(): boolean {
+    return this.holding;
+  }
+
+  setContext(next: Partial<TalkContext>) {
+    const wasPaused = this.ctx.paused;
+    this.ctx = { ...this.ctx, ...next };
+    if (this.ctx.paused && !wasPaused) {
+      // The menu opened: stop listening and let go of the mic until it closes.
+      this.holding = false;
+      this.cancel();
+      this.closeSession();
+    }
+    this.sync();
+  }
+
+  /** The mic button. */
+  tap() {
+    const { phase } = this.state;
+    if (phase === "listening") void this.finish();
+    else if (phase === "opening") this.cancel();
+    else if (phase === "sending") this.abortSending();
+    else if (this.ctx.canTalk && !this.ctx.paused) {
+      this.deps.beforeListen();
+      void this.start(this.state.conversation ? "conversation" : "tap");
+    }
+  }
+
+  holdStart() {
+    if (this.holding || this.state.phase !== "idle" || !this.ctx.canTalk || this.ctx.paused) return;
+    this.holding = true;
+    this.deps.beforeListen();
+    void this.start("hold");
+  }
+
+  holdEnd() {
+    if (!this.holding) return;
+    this.holding = false;
+    if (this.state.mode === "hold") void this.finish();
+  }
+
+  /** The window lost focus mid-hold: the key-up may never come, so throw the hold away. */
+  holdLost() {
+    if (!this.holding && !(this.state.mode === "hold" && this.isCapturing())) return;
+    this.holding = false;
+    this.cancel();
+  }
+
+  /** Escape. Returns whether there was anything to stop. */
+  escape(): boolean {
+    const active =
+      this.isCapturing() || this.state.conversation || (this.state.phase === "sending" && this.state.transcribing);
+    if (!active) return false;
+    this.abortSending();
+    this.stopAll();
+    this.set({ notice: null });
+    return true;
+  }
+
+  /** The tab was hidden or the page is going away. */
+  hidden() {
+    this.ctx = { ...this.ctx, visible: false };
+    this.stopAll();
+  }
+
+  toggleConversation() {
+    if (this.state.conversation) {
+      this.stopAll();
+      this.set({ notice: null });
+      return;
+    }
+    this.set({ notice: null, conversation: true });
+    // Unlock sound now, inside the click; listening starts when the stage is quiet.
+    if (!this.ctx.busy) this.deps.beforeListen();
+    this.sync();
+  }
+
+  dismissNotice() {
+    this.set({ notice: null });
+  }
+
+  dispose() {
+    this.gen += 1;
+    this.sending?.abort();
+    this.sending = null;
+    this.capture?.close();
+    this.session?.close();
+    this.capture = null;
+    this.session = null;
+    this.clearTimers();
+  }
+
+  // ---- internals ----
+
+  private isCapturing() {
+    return this.state.phase === "opening" || this.state.phase === "listening";
+  }
+
+  private set(patch: Partial<TalkState>) {
+    this.state = { ...this.state, ...patch, micHeld: this.session !== null };
+    this.sync();
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Timers that follow from the current state: reopening the mic, and letting go of an idle one. */
+  private sync() {
+    if (this.reopenTimer !== null) {
+      this.clearTimer(this.reopenTimer);
+      this.reopenTimer = null;
+    }
+    const { conversation, phase } = this.state;
+    const { busy, paused, canTalk, visible } = this.ctx;
+    if (conversation && phase === "idle" && !busy && !paused && canTalk && visible) {
+      this.reopenTimer = this.setTimer(() => {
+        this.reopenTimer = null;
+        void this.start("conversation");
+      }, REOPEN_MS);
+    }
+    const idle = this.session !== null && this.capture === null;
+    if (idle && this.idleTimer === null) {
+      this.idleTimer = this.setTimer(() => {
+        this.idleTimer = null;
+        if (this.session && !this.capture) this.closeSession();
+      }, SESSION_IDLE_MS);
+    } else if (!idle && this.idleTimer !== null) {
+      this.clearTimer(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private clearTimers() {
+    if (this.reopenTimer !== null) this.clearTimer(this.reopenTimer);
+    if (this.idleTimer !== null) this.clearTimer(this.idleTimer);
+    this.reopenTimer = null;
+    this.idleTimer = null;
+  }
+
+  private setConversation(on: boolean) {
+    if (!on) this.closeSession();
+    this.set({ conversation: on });
+  }
+
+  /** Let go of conversation mode's mic (its light goes off). */
+  private closeSession() {
+    const session = this.session;
+    if (!session) return;
+    this.session = null;
+    if (this.capture === session) {
+      this.capture = null;
+      this.gen += 1;
+      this.deps.meter(0);
+      if (this.isCapturing()) this.state = { ...this.state, phase: "idle" };
+    }
+    session.close();
+    this.set({});
+  }
+
+  /** Done with a capture: keep conversation mode's mic open, close any other. */
+  private release(mic: Mic) {
+    if (mic !== this.session) mic.close();
+  }
+
+  private stopAll() {
+    this.holding = false;
+    this.cancel();
+    this.setConversation(false);
+  }
+
+  private async start(mode: TalkMode) {
+    if (this.state.phase !== "idle") return;
+    const gen = ++this.gen;
+    // "Didn't catch that" stays up while conversation mode listens again.
+    const keep = mode === "conversation" && this.state.notice === "silence";
+    this.set({ mode, phase: "opening", notice: keep ? "silence" : null });
+    const vad = (this.deps.createVad ?? createVad)();
+    const onChunk = (level: number, ms: number) => {
+      if (gen !== this.gen) return;
+      this.deps.meter(level);
+      const event = vad.push(level, ms);
+      if (this.capture && this.capture.seconds >= MAX_CLIP_SECONDS) {
+        void this.finish();
+        return;
+      }
+      if (this.state.mode !== "conversation") return;
+      if (event === "end" || event === "max") void this.finish();
+      if (event === "idle") {
+        this.stopAll();
+        this.set({ notice: "quiet" });
+      }
+    };
+    try {
+      // Conversation mode's open mic serves a tap or hold too.
+      let mic = this.session && !this.session.closed ? this.session : null;
+      if (!mic) {
+        mic = await this.deps.openMic();
+        if (gen !== this.gen) {
+          mic.close(); // stopped while the mic was opening
+          return;
+        }
+        if (this.state.conversation) this.session = mic;
+      }
+      mic.begin(onChunk);
+      this.capture = mic;
+      this.set({ phase: "listening" });
+    } catch (error) {
+      if (gen !== this.gen) return;
+      this.set({ phase: "idle" });
+      this.setConversation(false);
+      this.set({ notice: error instanceof MicError && error.kind !== "failed" ? error.kind : "mic-failed" });
+    }
+  }
+
+  /** Stop listening and throw the recording away. */
+  private cancel() {
+    this.gen += 1;
+    const capture = this.capture;
+    this.capture = null;
+    if (capture) {
+      capture.drop();
+      this.release(capture);
+    }
+    this.deps.meter(0);
+    if (this.isCapturing()) this.set({ phase: "idle" });
+    else this.set({});
+  }
+
+  /** Call off a clip that is still being transcribed. */
+  private abortSending() {
+    if (this.state.phase !== "sending" || !this.state.transcribing || !this.sending) return;
+    this.sending.abort();
+    this.sending = null;
+    this.set({ phase: "idle", transcribing: false, notice: null });
+  }
+
+  /** Stop listening and send what was said. */
+  private async finish() {
+    this.holding = false;
+    const capture = this.capture;
+    if (!capture) {
+      // Released before the mic was even open.
+      if (this.state.phase === "opening") {
+        this.cancel();
+        this.set({ notice: "too-short" });
+      }
+      return;
+    }
+    this.gen += 1;
+    this.capture = null;
+    this.deps.meter(0);
+    const short = capture.seconds < MIN_SECONDS;
+    const clip = capture.finish();
+    this.release(capture);
+    if (short) {
+      this.set({ phase: "idle", notice: "too-short" });
+      return;
+    }
+    const sending = new AbortController();
+    this.sending = sending;
+    this.set({ phase: "sending", transcribing: true });
+    let result: SubmitResult;
+    try {
+      result = await this.deps.submit(
+        clip,
+        () => {
+          if (this.sending === sending) this.set({ transcribing: false });
+        },
+        sending.signal,
+      );
+    } catch (error) {
+      result = sending.signal.aborted
+        ? "cancelled"
+        : { reason: "failed", message: error instanceof Error ? error.message : String(error) };
+    }
+    // Called off: abortSending already put things back.
+    if (sending.signal.aborted || this.sending !== sending) return;
+    this.sending = null;
+    this.set({ phase: "idle", transcribing: false });
+    if (result === "replied" || result === "cancelled") {
+      this.set({ notice: null });
+    } else if (result === "silence") {
+      this.set({ notice: "silence" });
+    } else if (result === "turn-failed") {
+      this.setConversation(false);
+      this.set({ notice: null });
+    } else {
+      this.setConversation(false);
+      this.set({ notice: result.reason });
+    }
+  }
+}
