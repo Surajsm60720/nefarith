@@ -1,5 +1,7 @@
 /** The voice server transcribes 16 kHz mono 16-bit PCM. */
 export const SPEECH_RATE = 16_000;
+/** Longest clip the voice server transcribes (the hub's MAX_SPEECH_SECONDS). */
+export const MAX_CLIP_SECONDS = 60;
 
 /**
  * Resample to `toRate` by averaging each output sample's span of input. The

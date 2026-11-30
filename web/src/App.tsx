@@ -1154,7 +1154,7 @@ export default function App() {
             </p>
             {statusText ? null : (
               <p className="talk-hint" aria-hidden="true">
-                Hold Space to talk when you're not typing.
+                Hold Space to talk while the message box is empty.
               </p>
             )}
             <ConversationToggle on={talk.conversation} onToggle={talk.toggleConversation} />

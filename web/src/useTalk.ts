@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { MicError, openMic, type MicCapture } from "./mic.ts";
+import { MicError, openMic, type MicSession } from "./mic.ts";
 import type { SubmitResult, TalkMode, TalkNotice, TalkPhase } from "./talk.ts";
 import { createVad } from "./vad.ts";
+import { MAX_CLIP_SECONDS } from "./wav.ts";
 
 /** Shorter than this is a slip of the finger, not speech. */
 const MIN_SECONDS = 0.3;
-const MAX_SECONDS = 60;
 /** Pause after a companion stops before the mic reopens, so her last word isn't caught. */
 const REOPEN_MS = 350;
 
@@ -24,8 +24,13 @@ type Options = {
   levelRef: RefObject<HTMLElement | null>;
 };
 
+/**
+ * Fields where Space types. The message box only counts once it has text in
+ * it: empty, holding Space there talks, so voice works without clicking away.
+ */
 function isTextField(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLTextAreaElement && target.id === "prompt") return target.value.length > 0;
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   if (target instanceof HTMLInputElement) {
@@ -47,7 +52,10 @@ export function useTalk(options: Options) {
   const phaseRef = useRef<TalkPhase>("idle");
   const modeRef = useRef<TalkMode>("tap");
   const conversationRef = useRef(false);
-  const captureRef = useRef<MicCapture | null>(null);
+  /** The mic session recording right now, if any. */
+  const captureRef = useRef<MicSession | null>(null);
+  /** Conversation mode's session, open for as long as the mode is on. */
+  const sessionRef = useRef<MicSession | null>(null);
   /** Bumped whenever a capture ends, so late callbacks from it do nothing. */
   const genRef = useRef(0);
   const holdingRef = useRef(false);
@@ -62,6 +70,20 @@ export function useTalk(options: Options) {
   function setConversation(next: boolean) {
     conversationRef.current = next;
     setConversationState(next);
+    if (!next) closeSession();
+  }
+
+  /** Let go of conversation mode's mic (its light goes off). */
+  function closeSession() {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    if (session && captureRef.current === session) captureRef.current = null;
+    session?.close();
+  }
+
+  /** Done with a capture: keep conversation mode's mic open, close any other. */
+  function release(session: MicSession) {
+    if (session !== sessionRef.current) session.close();
   }
 
   function meter(level: number) {
@@ -77,28 +99,41 @@ export function useTalk(options: Options) {
     // "Didn't catch that" stays up while conversation mode listens again.
     setNotice((current) => (next === "conversation" && current === "silence" ? current : null));
     const vad = createVad();
-    try {
-      const capture = await openMic((level, ms) => {
-        if (gen !== genRef.current) return;
-        meter(level);
-        const event = vad.push(level, ms);
-        if (captureRef.current && captureRef.current.seconds >= MAX_SECONDS) {
-          void finish();
-          return;
-        }
-        if (modeRef.current !== "conversation") return;
-        if (event === "end" || event === "max") void finish();
-        if (event === "idle") {
-          cancel();
-          setConversation(false);
-          setNotice("quiet");
-        }
-      });
-      if (gen !== genRef.current) {
-        capture.cancel(); // stopped while the mic was opening
+    const onChunk = (level: number, ms: number) => {
+      if (gen !== genRef.current) return;
+      meter(level);
+      const event = vad.push(level, ms);
+      if (captureRef.current && captureRef.current.seconds >= MAX_CLIP_SECONDS) {
+        void finish();
         return;
       }
-      captureRef.current = capture;
+      if (modeRef.current !== "conversation") return;
+      if (event === "end" || event === "max") void finish();
+      if (event === "idle") {
+        cancel();
+        setConversation(false);
+        setNotice("quiet");
+      }
+    };
+    try {
+      // Conversation mode's open mic serves a tap or hold too.
+      let session = sessionRef.current;
+      if (!session || session.closed) {
+        session = await openMic();
+        if (gen !== genRef.current) {
+          session.close(); // stopped while the mic was opening
+          return;
+        }
+        if (next === "conversation") {
+          if (!conversationRef.current) {
+            session.close(); // conversation mode ended while the mic was opening
+            return;
+          }
+          sessionRef.current = session;
+        }
+      }
+      session.begin(onChunk);
+      captureRef.current = session;
       setPhase("listening");
     } catch (error) {
       if (gen !== genRef.current) return;
@@ -111,8 +146,12 @@ export function useTalk(options: Options) {
   /** Stop listening and throw the recording away. */
   function cancel() {
     genRef.current += 1;
-    captureRef.current?.cancel();
+    const capture = captureRef.current;
     captureRef.current = null;
+    if (capture) {
+      capture.drop();
+      release(capture);
+    }
     meter(0);
     if (phaseRef.current === "opening" || phaseRef.current === "listening") setPhase("idle");
   }
@@ -133,6 +172,7 @@ export function useTalk(options: Options) {
     meter(0);
     const short = capture.seconds < MIN_SECONDS;
     const clip = capture.finish();
+    release(capture);
     if (short) {
       setPhase("idle");
       setNotice("too-short");
@@ -245,7 +285,13 @@ export function useTalk(options: Options) {
   }, []);
 
   // Never leave the mic open when the page goes away.
-  useEffect(() => () => captureRef.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      captureRef.current?.close();
+      sessionRef.current?.close();
+    },
+    [],
+  );
 
   return { phase, mode, transcribing, notice, conversation, toggleMic, toggleConversation, dismissNotice: () => setNotice(null) };
 }

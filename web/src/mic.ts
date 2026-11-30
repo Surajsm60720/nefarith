@@ -1,4 +1,4 @@
-import { concat, downsample, encodeWav, rms, SPEECH_RATE } from "./wav.ts";
+import { concat, downsample, encodeWav, MAX_CLIP_SECONDS, rms, SPEECH_RATE } from "./wav.ts";
 
 /** Why the mic couldn't open, in the owner's terms. */
 export type MicFailure = "denied" | "no-mic" | "unsupported" | "failed";
@@ -8,9 +8,6 @@ export class MicError extends Error {
     super(message);
   }
 }
-
-/** Longest clip the voice server takes. */
-const MAX_SECONDS = 60;
 
 // Posts ~1024-sample chunks (about 21 ms at 48 kHz) to the page.
 const WORKLET = `
@@ -40,12 +37,12 @@ function failureFor(error: unknown): MicError {
 }
 
 /**
- * Open the mic and start recording. `onChunk` gets each chunk's loudness and
- * length in ms (for the level meter and end-of-speech detection). Every
- * capture opens its own stream and closes it when done, so the browser's mic
- * light is off whenever we aren't listening.
+ * Open the mic. Nothing is recorded until `begin`. Tap and hold open a
+ * session per capture and close it after, so the mic light is off between
+ * them; conversation mode keeps one session open and gates recording on and
+ * off, so the mic is ready the moment a companion stops speaking.
  */
-export async function openMic(onChunk: (level: number, ms: number) => void): Promise<MicCapture> {
+export async function openMic(): Promise<MicSession> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new MicError("unsupported", "This browser can't use the mic here");
   }
@@ -61,9 +58,9 @@ export async function openMic(onChunk: (level: number, ms: number) => void): Pro
   const ctx = new Ctx();
   try {
     if (ctx.state === "suspended") await ctx.resume();
-    const capture = new MicCapture(stream, ctx, onChunk);
-    await capture.connect();
-    return capture;
+    const session = new MicSession(stream, ctx);
+    await session.connect();
+    return session;
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop());
     void ctx.close();
@@ -71,19 +68,26 @@ export async function openMic(onChunk: (level: number, ms: number) => void): Pro
   }
 }
 
-export class MicCapture {
-  private readonly chunks: Float32Array[] = [];
+type OnChunk = (level: number, ms: number) => void;
+
+export class MicSession {
+  private chunks: Float32Array[] = [];
   private samples = 0;
-  private closed = false;
+  private onChunk: OnChunk | null = null;
   private nodes: AudioNode[] = [];
+  closed = false;
 
   constructor(
     private readonly stream: MediaStream,
     private readonly ctx: AudioContext,
-    private readonly onChunk: (level: number, ms: number) => void,
   ) {}
 
-  /** Seconds recorded so far. */
+  /** Is something being recorded right now? */
+  get recording(): boolean {
+    return this.onChunk !== null;
+  }
+
+  /** Seconds recorded since `begin`. */
   get seconds(): number {
     return this.samples / this.ctx.sampleRate;
   }
@@ -115,35 +119,47 @@ export class MicCapture {
     this.nodes.push(node);
   }
 
+  /** Start recording. `onChunk` gets each chunk's loudness and length in ms. */
+  begin(onChunk: OnChunk) {
+    this.chunks = [];
+    this.samples = 0;
+    this.onChunk = onChunk;
+  }
+
   private take(chunk: Float32Array) {
-    if (this.closed) return;
+    const onChunk = this.onChunk;
+    if (this.closed || !onChunk) return;
     // Past the voice server's limit, keep the meter moving but stop recording.
-    if (this.samples < this.ctx.sampleRate * MAX_SECONDS) {
+    if (this.samples < this.ctx.sampleRate * MAX_CLIP_SECONDS) {
       this.chunks.push(chunk);
       this.samples += chunk.length;
     }
-    this.onChunk(rms(chunk), (chunk.length / this.ctx.sampleRate) * 1000);
+    onChunk(rms(chunk), (chunk.length / this.ctx.sampleRate) * 1000);
   }
 
-  private close() {
+  /** Stop recording and return what was said as a 16 kHz mono WAV. The mic stays open. */
+  finish(): Blob {
+    const rate = this.ctx.sampleRate;
+    const chunks = this.chunks;
+    this.drop();
+    const audio = downsample(concat(chunks).subarray(0, rate * MAX_CLIP_SECONDS), rate, SPEECH_RATE);
+    return new Blob([encodeWav(audio, SPEECH_RATE)], { type: "audio/wav" });
+  }
+
+  /** Stop recording and throw it away. The mic stays open. */
+  drop() {
+    this.onChunk = null;
+    this.chunks = [];
+    this.samples = 0;
+  }
+
+  /** Release the mic: the browser's mic light goes off. */
+  close() {
     if (this.closed) return;
+    this.drop();
     this.closed = true;
     for (const node of this.nodes) node.disconnect();
     this.stream.getTracks().forEach((track) => track.stop());
     void this.ctx.close();
-  }
-
-  /** Stop and return what was said as a 16 kHz mono WAV. */
-  finish(): Blob {
-    const rate = this.ctx.sampleRate;
-    this.close();
-    const audio = downsample(concat(this.chunks).subarray(0, rate * MAX_SECONDS), rate, SPEECH_RATE);
-    return new Blob([encodeWav(audio, SPEECH_RATE)], { type: "audio/wav" });
-  }
-
-  /** Stop and throw the recording away. */
-  cancel() {
-    this.close();
-    this.chunks.length = 0;
   }
 }
