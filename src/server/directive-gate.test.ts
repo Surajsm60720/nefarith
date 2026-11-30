@@ -76,3 +76,21 @@ describe("name labels at the start", () => {
     assert.equal("Nef\n\nLate again, huh?".replace(LEAD_NAME_TAG, ""), "Late again, huh?");
   });
 });
+
+describe("a copied fenced example", () => {
+  it("hides a summon line followed by a closing fence or blank lines, even split", () => {
+    const raw = "```\nHmph. That's Sunny's.\nsummon sonora quick tweet\n```";
+    for (const size of [1, 2, 4, 500]) {
+      const chunks: string[] = [];
+      for (let i = 0; i < raw.length; i += size) chunks.push(raw.slice(i, i + size));
+      const { shown } = run(chunks);
+      assert.ok(!shown.includes("summon"), `chunk size ${size}: ${JSON.stringify(shown)}`);
+      assert.ok(shown.includes("Hmph. That's Sunny's."));
+    }
+    assert.equal(run(["Over to Amy.\nsummon amethyst plan it\n\n"]).shown, "Over to Amy.");
+  });
+
+  it("still shows a real code block at the end", () => {
+    assert.equal(run(["Run:\n```\nls\n```"]).shown, "Run:\n```\nls\n```");
+  });
+});

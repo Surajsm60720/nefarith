@@ -51,7 +51,7 @@ describe("turn context", () => {
   it("reminds the speaker of her lane, except when she's just walked on", () => {
     const base = { memories: [], notes: [] };
     assert.match(turnContext({ ...base, speakerId: "sonora" }) ?? "", /Yours: quick, light asks.*summon line/);
-    assert.match(turnContext({ ...base, speakerId: "nef" }) ?? "", /Chat, opinions, and decisions are yours.*don't do it/);
+    assert.match(turnContext({ ...base, speakerId: "nef" }) ?? "", /checking whether something is really done are yours.*any other actual job/);
     const arriving = turnContext({ ...base, speakerId: "amethyst", arrival: "Sunny just brought you on stage." }) ?? "";
     assert.doesNotMatch(arriving, /Yours:/);
   });

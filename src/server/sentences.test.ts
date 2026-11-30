@@ -240,3 +240,26 @@ describe("quoted lines and wrapped tags survive the hub's stripping", () => {
     assert.equal(stored, "Okay! Night.");
   });
 });
+
+describe("wrapped tags: review fixes", () => {
+  it("holds a bold marker that may wrap a tag, while streaming", () => {
+    const raw = "Hi there. **[emotion:quiet]** Okay then.";
+    for (const size of [1, 2, 3, 500]) {
+      const reader = createSpeechReader();
+      let shown = "";
+      for (let i = 0; i < raw.length; i += size) shown += reader.push(raw.slice(i, i + size)).displayDelta;
+      shown += reader.finish().displayDelta;
+      assert.ok(!shown.includes("*"), `chunk size ${size}: ${JSON.stringify(shown)}`);
+      assert.equal(shown, "Hi there. Okay then.", `chunk size ${size}`);
+    }
+  });
+
+  it("only unwraps markers that hug the tag and open a span", async () => {
+    const { displayText } = await import("./sentences.ts");
+    assert.equal(displayText("Run `npm test` [emotion:quiet] `ok` should print."), "Run `npm test` `ok` should print.");
+    assert.equal(displayText("Run `npm test`[emotion:quiet]`ok` should print."), "Run `npm test` `ok` should print.");
+    const parsed = parseReply("*He nods.* [emotion:quiet] *She looks away.* Okay.");
+    assert.equal(parsed.sentences.at(-1)?.emotion, "quiet");
+    assert.equal(displayText("`[emotion:quiet]` Fine."), "Fine.");
+  });
+});

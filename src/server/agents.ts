@@ -113,7 +113,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["review", "care", "multi-process"],
     summary: "Calm older sister. Reviews plans and catches what could go wrong.",
-    lane: "a second look before anything risky: reviewing a plan, spotting what could go wrong, and anything where someone's feelings are involved.",
+    lane: "a second look before anything risky: reviewing a plan, spotting what could go wrong, checking the tone of something sensitive, and finding the words for something hard to say to someone.",
     laneExample: { ask: "Can someone look over my plan before I run it tonight?", reason: "second look at tonight's plan" },
   },
   {
@@ -222,7 +222,7 @@ export function laneReminder(id: string): string | undefined {
   const self = DEFINITIONS.find((def) => def.id === id);
   if (!self) return undefined;
   if (id === "nef") {
-    return "Chat, opinions, and decisions are yours: just answer, no summon line. If they're asking for an actual job, don't do it: say in a line who takes it and why, then end with the summon line.";
+    return "Chat, opinions, decisions, and checking whether something is really done are yours: just answer, no summon line. If they're asking for any other actual job, don't do it: say in a line who takes it and why, then end with the summon line.";
   }
   return `Yours: ${self.lane} Anything in your lane, or just chat, you handle yourself, with no summon line. If this is a job from another companion's lane, it's hers, however quick: a line or two in your voice, don't start it, then the summon line with her id.`;
 }
@@ -284,12 +284,8 @@ function stageRules(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): stri
   const exampleBlock = example
     ? `
 
-For example, if the owner asks you "${example.laneExample.ask}", that's ${example.shortName}'s, and your whole reply is:
-
-\`\`\`
-<a line or two in your own voice: a reaction, and that ${example.shortName} is taking it>
-summon ${example.id} ${example.laneExample.reason}
-\`\`\``
+For example, if the owner asks you "${example.laneExample.ask}", that's ${example.shortName}'s. Your whole reply is a line or two in your own voice (a reaction, and that ${example.shortName} is taking it), then this last line on its own:
+summon ${example.id} ${example.laneExample.reason}`
     : "";
   return `# Stage rules
 
@@ -468,8 +464,16 @@ export function parseHandoffDirective(text: string): {
   let action: HandoffAction | null = null;
   const remember: string[] = [];
   let end = lines.length;
+  let found = false;
+  let skippedFence = false;
   while (end > 0) {
     const line = lines[end - 1]!.trim();
+    // A copied example can close its code fence after the summon line.
+    if (/^```[\w-]*$/.test(line) || (!line && found)) {
+      skippedFence ||= line.startsWith("```");
+      end -= 1;
+      continue;
+    }
     const summon = line.match(/^summon\s+(nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\s+(.+)$/i);
     const handBack = line.match(/^hand_back\s+(.+)$/i);
     const fact = line.match(/^remember:?\s+(.+)$/i);
@@ -483,10 +487,15 @@ export function parseHandoffDirective(text: string): {
     } else {
       break;
     }
+    found = true;
     end -= 1;
   }
-  if (end === lines.length) return { cleanText: text, action: null, remember: [] };
-  const cleanText = lines.slice(0, end).join("\n").trimEnd();
+  if (!found) return { cleanText: text, action: null, remember: [] };
+  const kept = lines.slice(0, end);
+  // The fence that opened the copied example is now unmatched; drop it too.
+  const fences = kept.flatMap((line, index) => (/^\s*```/.test(line) ? [index] : []));
+  if (skippedFence && fences.length % 2 === 1) kept.splice(fences.at(-1)!, 1);
+  const cleanText = kept.join("\n").trim();
   return { cleanText: cleanText || text, action, remember: remember.filter(Boolean).slice(0, 3) };
 }
 

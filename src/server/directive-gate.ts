@@ -5,6 +5,15 @@ export function isDirective(line: string): boolean {
   return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S|remember:?\s+\S)/i.test(line);
 }
 
+/**
+ * A blank line or a bare code fence (possibly still arriving: "`", "``",
+ * "```"). Models sometimes copy a fenced example and close the fence after
+ * the summon line; those trailing lines must not hide the directive.
+ */
+export function isFenceOrBlank(line: string): boolean {
+  return /^\s*(?:`{1,3}[\w-]*)?\s*$/.test(line);
+}
+
 /** True when `line` is, or could still grow into, a directive. */
 function mayBeDirective(line: string): boolean {
   const head = line.trimStart().toLowerCase();
@@ -35,12 +44,13 @@ export function createDirectiveGate() {
   /** Offset where the trailing directive block starts, or -1 if there is none. */
   function blockStart(): { offset: number; complete: boolean } | null {
     const lines = raw.split("\n");
-    const last = lines.length - 1;
+    let last = lines.length - 1;
+    while (last > 0 && isFenceOrBlank(lines[last] ?? "")) last -= 1;
     if (!mayBeDirective(lines[last] ?? "")) return null;
     let first = last;
     while (first > 0 && isDirective(lines[first - 1] ?? "")) first -= 1;
     const offset = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
-    const complete = lines.slice(first).every(isDirective);
+    const complete = lines.slice(first, last + 1).every(isDirective);
     return { offset, complete };
   }
 

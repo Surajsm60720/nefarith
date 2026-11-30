@@ -61,6 +61,10 @@ describe("cast voices", () => {
       const example = prompt.match(/^summon (\w+) /m);
       assert.ok(example, agent.id);
       assert.notEqual(example[1], agent.id);
+      // No fence for the model to copy after its summon line.
+      assert.doesNotMatch(prompt.slice(prompt.indexOf("## Passing the stage"), prompt.indexOf("## Feelings")), /```/);
+      // Feelings and venting stay with whoever is on stage; no lane claims them.
+      for (const other of agents.values()) assert.doesNotMatch(other.lane, /feelings/);
       // The clock is for reading the room, not reading out.
       assert.match(prompt, /never quote them or mention "the note"/);
     }
@@ -68,6 +72,14 @@ describe("cast voices", () => {
 });
 
 describe("parseHandoffDirective", () => {
+  it("reads a summon line inside a copied code fence and drops the fences", () => {
+    const parsed = parseHandoffDirective("```\nHmph. That's Sunny's.\nsummon sonora quick tweet\n```\n");
+    assert.equal(parsed.cleanText, "Hmph. That's Sunny's.");
+    assert.deepEqual(parsed.action, { type: "summon", agentId: "sonora", reason: "quick tweet" });
+    const code = "Run:\n```\nls\n```";
+    assert.deepEqual(parseHandoffDirective(code), { cleanText: code, action: null, remember: [] });
+  });
+
   it("reads a summon line written with a nickname and keeps it hidden", () => {
     const parsed = parseHandoffDirective("That's Ellie's, not mine.\nsummon ellie rename the screenshots");
     assert.equal(parsed.cleanText, "That's Ellie's, not mine.");

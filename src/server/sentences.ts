@@ -36,10 +36,26 @@ function isPartialEmotionTag(tail: string): boolean {
  * up as code or emphasis despite the rules. Unwrapped, the tag strips cleanly;
  * left alone, the wrappers survive as stray "` `" marks.
  */
-const WRAPPED_TAG = /(`+|\*{1,2})[ \t]*(\[emotion:[a-z]+\])[ \t]*\1/gi;
+const WRAPPED_TAG = /(?<![`*])(`+|\*{1,2})(\[emotion:[a-z]+\])\1(?![`*])/gi;
 
+/** Runs of exactly `marker` (not part of a longer run of the same character). */
+function markerRuns(text: string, marker: string): number {
+  const ch = marker[0]!.replace(/[*]/, "\\*");
+  return (text.match(new RegExp(`(?<!${ch})${ch}+(?!${ch})`, "g")) ?? []).filter((run) => run.length === marker.length)
+    .length;
+}
+
+/**
+ * Only markers hugging the tag on both sides count, and only when the first
+ * one opens a span: in "`npm test`[emotion:quiet]`ok`" the backtick before
+ * the tag closes "npm test", so nothing is unwrapped.
+ */
 function unwrapTags(text: string): string {
-  return text.replace(WRAPPED_TAG, "$2");
+  return text.replace(WRAPPED_TAG, (match, marker: string, tag: string, offset: number) => {
+    const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+    const opensSpan = markerRuns(text.slice(lineStart, offset), marker) % 2 === 0;
+    return opensSpan ? tag : match;
+  });
 }
 
 function holdPartialTag(raw: string, final: boolean): string {
@@ -49,8 +65,10 @@ function holdPartialTag(raw: string, final: boolean): string {
   if (open >= 0 && isPartialEmotionTag(held.slice(open))) held = held.slice(0, open);
   // A wrapper may still be opening or closing around a tag: "`", "`[emoti",
   // "`[emotion:quiet]". Hold it until the wrapper resolves.
-  held = held.replace(/(?:`+|\*{1,2})(?:[ \t]*\[emotion:[a-z]+\][ \t]*)?$/i, (match) =>
-    match.startsWith("*") && !match.includes("[") ? match : "",
+  // "**" is held too: unclosedStar skips bold markers, so "**[emotion:quiet]**"
+  // would otherwise stream its first "**" out early.
+  held = held.replace(/(?:`+|\*{1,2})(?:\[emotion:[a-z]+\](?:`+|\*{1,2})?)?$/i, (match) =>
+    match === "*" ? match : "",
   );
   // An unclosed "*" may be a narrated action still arriving ("*She smiles");
   // hold it until it closes so it is never split into spoken sentences.
