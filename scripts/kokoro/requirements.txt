@@ -12,3 +12,7 @@ pyopenjtalk
 
 # After install, download the UniDic MeCab dictionary once:
 #   ./venv/bin/python -m unidic download
+
+# VRM scripts (scripts/vrm_recolor.py, scripts/vrm_design.py)
+pillow
+numpy

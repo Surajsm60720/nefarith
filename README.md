@@ -26,10 +26,14 @@ Product decisions live in [`V1-ARCHITECTURE.md`](V1-ARCHITECTURE.md). Build note
 ## Setup
 
 ```bash
-cp .env.example .env
-# put ANTHROPIC_API_KEY in .env
+git clone git@github.com:Surajsm60720/nefarith.git
+cd nefarith
+nvm use            # Node 24, from .nvmrc
 npm install
+cp .env.example .env
 ```
+
+In `.env`, set `ANTHROPIC_API_KEY`. If your calls go through a gateway, set `NEF_ANTHROPIC_BASE_URL` too. The other values have working defaults.
 
 ### Local voices (recommended)
 
@@ -41,12 +45,26 @@ python3.11 -m venv tmp/kokoro/venv
 tmp/kokoro/venv/bin/pip install -U pip
 tmp/kokoro/venv/bin/pip install -r scripts/kokoro/requirements.txt
 tmp/kokoro/venv/bin/python -m unidic download   # once, for Japanese
-NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python tmp/kokoro/serve.py
+NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python scripts/kokoro/serve.py
 ```
 
-`tmp/kokoro/serve.py` launches the versioned server in `scripts/kokoro/serve.py`. Default listen URL: `http://127.0.0.1:8792`.
+Keep it running in its own terminal. It listens on `http://127.0.0.1:8792` and keeps its weights and cache in `tmp/kokoro/`.
 
 The same server loads Qwen3-TTS VoiceDesign (`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit`, about 1.6 GB, downloaded into `tmp/` on first run) in the background. Until it is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
+
+Without the voice server, chat still works; **Say that** has nothing to play.
+
+### Companion models (optional)
+
+Each companion appears as a VRM model if one is in `assets/vrm/`. Without one, the stage shows her mark instead. File names, sources, and export settings are in [`assets/vrm/README.md`](assets/vrm/README.md); how each one should look is in [`character/appearance.md`](character/appearance.md).
+
+```bash
+npm run vrm:check              # size, triangles, textures, missing expressions
+npm run vrm:recolor -- nef     # recolour a VRoid export to her palette
+npm run vrm:design -- nef      # palette, painted trim, and pieces built in code
+```
+
+The recolour and design scripts use the voice venv's Python, so set that up first.
 
 ### Run the hub
 
