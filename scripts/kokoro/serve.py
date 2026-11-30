@@ -95,9 +95,31 @@ CAST = [
 print(f"Loading {MODEL_ID}…", flush=True)
 model = load_model(MODEL_ID)
 SAMPLE_RATE = int(getattr(model, "sample_rate", None) or 24000)
-# One lock for every model: MLX shares the GPU, and one render at a time keeps
-# memory flat on a 24 GB Air.
+# One lock for every model: MLX shares the GPU, and one model step at a time
+# keeps memory flat on a 24 GB Air. It is held per rendered chunk, never while
+# writing to a client, so a transcription can slip in between chunks of a
+# long reply.
 lock = threading.Lock()
+# Held for a whole reply so two replies never interleave on the GPU. Take it
+# before `lock`, never after.
+tts_lock = threading.Lock()
+# A client that stops reading (or sending) for this long is dropped, which
+# releases any reply it was holding.
+SOCKET_TIMEOUT_S = float(os.environ.get("NEF_KOKORO_SOCKET_TIMEOUT", "30"))
+
+
+def locked(gen):
+    """Step a model generator one chunk at a time under the model lock."""
+    try:
+        while True:
+            with lock:
+                try:
+                    item = next(gen)
+                except StopIteration:
+                    return
+            yield item
+    finally:
+        gen.close()
 print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
 
 QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
@@ -146,7 +168,8 @@ def designer():
         print(f"Loading {QWEN_ID} to design a voice…", flush=True)
         get_model_path(QWEN_ID)
         with lock:
-            qwen = load_model(QWEN_ID)
+            if qwen is None:  # another request may have loaded it while we waited
+                qwen = load_model(QWEN_ID)
     return qwen
 
 
@@ -224,18 +247,28 @@ def read_pcm_wav(body: bytes) -> np.ndarray:
     return samples
 
 
-def transcribe(samples: np.ndarray, lang: str | None) -> tuple[str, str | None]:
-    """Return text and the language heard (en/ja when known)."""
+def transcribe(samples: np.ndarray, lang: str | None) -> tuple[str, str | None, int, int]:
+    """Return text, the language heard (en/ja, else None), and the ms spent
+    waiting for the model lock and running the model."""
     if float(np.max(np.abs(samples))) < STT_SILENCE_PEAK:
-        return "", lang
+        return "", lang, 0, 0
+    kwargs = stt_lang_kwargs(lang)
+    if "whisper" not in STT_ID.lower():
+        # Bound decoding so a repetition loop can't hold the lock: ~10 tokens/s
+        # of audio is well above normal speech in either language.
+        kwargs["max_tokens"] = 32 + int(samples.size / STT_RATE * 10)
+    queued = time.perf_counter()
     with lock:
-        result = stt.generate(samples, **stt_lang_kwargs(lang))  # type: ignore[union-attr]
+        started = time.perf_counter()
+        result = stt.generate(samples, **kwargs)  # type: ignore[union-attr]
+        done = time.perf_counter()
     heard = getattr(result, "language", None) or ""
     if isinstance(heard, (list, tuple)):  # Qwen3-ASR reports one language per chunk
         heard = heard[0] if heard else ""
     heard = str(heard).strip().lower()
-    heard_code = {"english": "en", "japanese": "ja", "en": "en", "ja": "ja"}.get(heard, heard or None)
-    return str(result.text or "").strip(), lang or heard_code
+    heard_code = {"english": "en", "japanese": "ja", "en": "en", "ja": "ja"}.get(heard)
+    wait_ms, ms = round((started - queued) * 1000), round((done - started) * 1000)
+    return str(result.text or "").strip(), lang or heard_code, ms, wait_ms
 
 
 if stt_status == "loading":
@@ -251,14 +284,16 @@ def clamp_speed(value: object) -> float:
 
 
 def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED) -> np.ndarray:
-    chunks: list[np.ndarray] = []
-    with lock:
-        for result in model.generate(text=text, voice=voice, lang_code=lang, speed=speed):
-            audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
-            chunks.append(audio)
+    chunks = list(synth_chunks(text, voice, lang, speed))
     if not chunks:
         raise RuntimeError("Kokoro produced no audio")
     return np.concatenate(chunks)
+
+
+def synth_chunks(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED):
+    """Kokoro audio one model chunk at a time (about a sentence group each)."""
+    for result in locked(model.generate(text=text, voice=voice, lang_code=lang, speed=speed)):
+        yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
 
 def median_f0(audio: np.ndarray, rate: int = 24000) -> float:
@@ -325,17 +360,18 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
 
 
 def synth_clone(text: str, ref: Path, lang: str) -> np.ndarray:
-    with lock:
-        chunks = [
-            np.asarray(r.audio, dtype=np.float32).reshape(-1)
-            for r in qwen_clone.generate(  # type: ignore[union-attr]
+    chunks = [
+        np.asarray(r.audio, dtype=np.float32).reshape(-1)
+        for r in locked(
+            qwen_clone.generate(  # type: ignore[union-attr]
                 text=text,
                 ref_audio=str(ref),
                 ref_text=REF_TEXT,
                 lang_code="japanese" if lang == "j" else "english",
                 split_pattern="",
             )
-        ]
+        )
+    ]
     if not chunks:
         raise RuntimeError("Qwen3-TTS produced no audio")
     return np.concatenate(chunks)
@@ -350,9 +386,17 @@ def stream_audio(
     """Yield float32 audio pieces as the model produces them, plus the engine used.
 
     Qwen streams roughly every STREAM_INTERVAL_S of audio, so playback can
-    start long before a clip finishes rendering. Kokoro yields per mood run.
-    The model lock is held for the whole clip so clips stay in order.
+    start long before a clip finishes rendering. Kokoro yields per model chunk.
+    The reply lock is held for the whole clip so replies never interleave; the
+    model lock only while a chunk renders, never while it is being sent.
     """
+    with tts_lock:
+        yield from _stream_audio(segments, engine, voice, lang, speed, design)
+
+
+def _stream_audio(
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None
+):
     if engine == "qwen" and qwen_clone is not None and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
@@ -362,8 +406,8 @@ def stream_audio(
         except (TypeError, ValueError):
             target = 0.0
         ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
-        with lock:
-            for result in qwen_clone.generate(
+        for result in locked(
+            qwen_clone.generate(
                 text=text,
                 ref_audio=str(ref),
                 ref_text=REF_TEXT,
@@ -371,8 +415,9 @@ def stream_audio(
                 split_pattern="",
                 stream=True,
                 streaming_interval=STREAM_INTERVAL_S,
-            ):
-                yield np.asarray(result.audio, dtype=np.float32).reshape(-1), "qwen"
+            )
+        ):
+            yield np.asarray(result.audio, dtype=np.float32).reshape(-1), "qwen"
         return
     gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
     first = True
@@ -383,7 +428,12 @@ def stream_audio(
         if not first:
             yield gap, "kokoro"
         first = False
-        yield synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))), "kokoro"
+        produced = False
+        for chunk in synth_chunks(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))):
+            produced = True
+            yield chunk, "kokoro"
+        if not produced:
+            raise RuntimeError("Kokoro produced no audio")
 
 
 def pcm16(samples: np.ndarray) -> bytes:
@@ -399,6 +449,13 @@ def synth_segments(
     character's reference in one pass. Otherwise Kokoro renders each mood run
     at its own pace and the runs are joined.
     """
+    with tts_lock:
+        return _synth_segments(segments, engine, voice, lang, speed, design)
+
+
+def _synth_segments(
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None
+) -> tuple[np.ndarray, str]:
     if engine == "qwen" and qwen_clone is not None and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
@@ -436,6 +493,25 @@ def wav_bytes(samples: np.ndarray) -> bytes:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Read and write timeout on every connection (StreamRequestHandler applies it).
+    timeout = SOCKET_TIMEOUT_S
+
+    def _length(self, limit: int, too_large: str = "Body is too large") -> int | None:
+        """The declared body length, or None after answering 400/413 and
+        marking the connection to close (its unread body would desync it)."""
+        raw = self.headers.get("content-length")
+        try:
+            length = int(raw) if raw is not None else -1
+        except ValueError:
+            length = -1
+        if length <= 0 or length > limit:
+            self.close_connection = True
+            if length > limit:
+                self._json(413, {"error": too_large})
+            else:
+                self._json(400, {"error": "A body with a numeric Content-Length is required"})
+            return None
+        return length
 
     def _stream(self, segments, engine, voice, lang, speed, design) -> None:
         """Raw 16-bit mono PCM, sent in HTTP chunks as the model produces it."""
@@ -468,8 +544,10 @@ class Handler(BaseHTTPRequestHandler):
                 write(samples)
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            # The hub stopped listening (owner interrupted); finish quietly.
+        except OSError:
+            # The hub stopped listening (owner interrupted) or stalled past the
+            # socket timeout; drop the connection and release the reply.
+            self.close_connection = True
             pieces.close()
 
     def log_message(self, fmt: str, *args) -> None:
@@ -522,49 +600,43 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "Not found"})
 
     def _transcribe(self) -> None:
-        """POST /v1/audio/transcribe?lang=en|ja with a 16 kHz mono 16-bit WAV body.
-        Replies {text, lang, ms}. The audio is never written to disk."""
+        """POST /v1/audio/transcribe[?lang=en|ja] with a 16 kHz mono 16-bit WAV body.
+
+        Replies {text, lang, ms, wait_ms}: `lang` is the hint, else the language
+        heard (en/ja, or null); `ms` is model time and `wait_ms` time spent
+        queued behind other model work. Leave `lang` off to auto-detect: a
+        hint that doesn't match the speech makes the model translate rather
+        than transcribe. The audio is never written to disk.
+        """
         query = parse_qs(urlsplit(self.path).query)
         lang = (query.get("lang") or [""])[0].strip().lower() or None
         if lang is not None and lang not in STT_LANGS:
-            self._drain()
+            self.close_connection = True
             self._json(400, {"error": "lang must be en or ja"})
             return
         if stt is None:
-            self._drain()
+            self.close_connection = True
             self._json(503, {"error": "Transcription is not ready", "status": stt_status})
             return
-        length = int(self.headers.get("content-length") or "0")
-        max_bytes = STT_RATE * 2 * STT_MAX_S + 1024
-        if length <= 0:
-            self._json(400, {"error": "No audio"})
+        length = self._length(STT_RATE * 2 * STT_MAX_S + 1024, f"Audio is longer than {STT_MAX_S} s")
+        if length is None:
             return
-        if length > max_bytes:
-            self._drain()
-            self._json(413, {"error": f"Audio is longer than {STT_MAX_S} s"})
+        body = self.rfile.read(length)
+        if len(body) < length:
+            self.close_connection = True
+            self._json(400, {"error": "Body ended early"})
             return
         try:
-            samples = read_pcm_wav(self.rfile.read(length))
+            samples = read_pcm_wav(body)
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
             return
-        started = time.perf_counter()
         try:
-            text, heard = transcribe(samples, lang)
+            text, heard, ms, wait_ms = transcribe(samples, lang)
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
             return
-        ms = round((time.perf_counter() - started) * 1000)
-        self._json(200, {"text": text, "lang": heard, "ms": ms})
-
-    def _drain(self) -> None:
-        """Read an unwanted body so a keep-alive connection stays in sync."""
-        length = int(self.headers.get("content-length") or "0")
-        while length > 0:
-            chunk = self.rfile.read(min(length, 65536))
-            if not chunk:
-                break
-            length -= len(chunk)
+        self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms})
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
@@ -572,11 +644,11 @@ class Handler(BaseHTTPRequestHandler):
             self._transcribe()
             return
         if path not in ("/v1/audio/speech", "/speak", "/v1/audio/stream"):
+            self.close_connection = True
             self._json(404, {"error": "Not found"})
             return
-        length = int(self.headers.get("content-length") or "0")
-        if length <= 0 or length > 200_000:
-            self._json(400, {"error": "Nothing to say"})
+        length = self._length(200_000)
+        if length is None:
             return
         try:
             payload = json.loads(self.rfile.read(length))
