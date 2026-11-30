@@ -52,6 +52,8 @@ Keep it running in its own terminal. It listens on `http://127.0.0.1:8792` and k
 
 The same server loads Qwen3-TTS VoiceDesign (`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit`, about 1.6 GB, downloaded into `tmp/` on first run) in the background. Until it is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
 
+It also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`. The model is Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, about 1 GB, downloaded into `tmp/` on first run) and loads in the background; `/health` shows it under `stt`. Pick another mlx-audio STT model with `NEF_STT_MODEL`, or turn transcription off with `NEF_STT=0`.
+
 Without the voice server, chat still works; **Say that** has nothing to play.
 
 ### Companion models (optional)

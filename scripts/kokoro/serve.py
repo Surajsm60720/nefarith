@@ -16,6 +16,7 @@ import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
@@ -27,6 +28,7 @@ os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
 os.environ.setdefault("HF_HUB_CACHE", str(ROOT / "hf-home" / "hub"))
 
 from mlx_audio.tts.utils import load_model  # noqa: E402
+from mlx_audio.utils import get_model_path  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))
@@ -126,7 +128,9 @@ def load_qwen() -> None:
     the saved references make it unnecessary day to day)."""
     global qwen_clone, qwen_status
     try:
-        clone = load_model(QWEN_CLONE_ID)
+        get_model_path(QWEN_CLONE_ID)  # download (first run) outside the lock
+        with lock:
+            clone = load_model(QWEN_CLONE_ID)
         qwen_clone = clone
         qwen_status = "ready"
         print(f"Qwen3-TTS ready (clone {QWEN_CLONE_ID})", flush=True)
@@ -140,7 +144,9 @@ def designer():
     global qwen
     if qwen is None:
         print(f"Loading {QWEN_ID} to design a voice…", flush=True)
-        qwen = load_model(QWEN_ID)
+        get_model_path(QWEN_ID)
+        with lock:
+            qwen = load_model(QWEN_ID)
     return qwen
 
 
@@ -154,12 +160,86 @@ def release_designer() -> None:
 
     qwen = None
     gc.collect()
-    mx.clear_cache()
+    with lock:
+        mx.clear_cache()
     print("Released VoiceDesign", flush=True)
 
 
 if qwen_status == "loading":
     threading.Thread(target=load_qwen, daemon=True).start()
+
+# Speech-to-text for the owner's voice. Loads in the background like Qwen and
+# shares the model lock, so a transcription never runs on the GPU at the same
+# time as a render.
+STT_ID = os.environ.get("NEF_STT_MODEL", "mlx-community/Qwen3-ASR-0.6B-8bit")
+STT_RATE = 16000
+STT_MAX_S = 60
+# Peak level below this is silence; skipping it stops the model inventing words.
+STT_SILENCE_PEAK = 0.01
+STT_LANGS = {"en": "English", "ja": "Japanese"}
+stt = None
+stt_status = "off" if os.environ.get("NEF_STT", "1") == "0" else "loading"
+
+
+def load_stt() -> None:
+    global stt, stt_status
+    try:
+        from mlx_audio.stt.utils import load_model as load_stt_model
+
+        get_model_path(STT_ID)  # download (first run) outside the lock
+        with lock:
+            stt_model = load_stt_model(STT_ID)
+            # Warm up so the first real request isn't slowed by kernel compiles.
+            stt_model.generate(np.zeros(STT_RATE, dtype=np.float32), **stt_lang_kwargs("en"))
+        stt = stt_model
+        stt_status = "ready"
+        print(f"Transcription ready ({STT_ID})", flush=True)
+    except Exception as exc:  # noqa: BLE001 — speech still works without it
+        stt_status = f"failed: {exc}"
+        print(f"Transcription unavailable: {exc}", flush=True)
+
+
+def stt_lang_kwargs(lang: str | None) -> dict:
+    """Whisper takes ISO codes; the other mlx-audio models take language names."""
+    if not lang:
+        return {}
+    return {"language": lang if "whisper" in STT_ID.lower() else STT_LANGS[lang]}
+
+
+def read_pcm_wav(body: bytes) -> np.ndarray:
+    """16 kHz mono 16-bit PCM WAV to float32. Raises ValueError with a reason."""
+    try:
+        with wave.open(io.BytesIO(body), "rb") as handle:
+            channels, width, rate = handle.getnchannels(), handle.getsampwidth(), handle.getframerate()
+            frames = handle.readframes(handle.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"Not a PCM WAV file: {exc}") from exc
+    if (channels, width, rate) != (1, 2, STT_RATE):
+        raise ValueError(
+            f"Expected 16 kHz mono 16-bit PCM, got {rate} Hz, {channels} channel(s), {width * 8}-bit"
+        )
+    samples = np.frombuffer(frames[: len(frames) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+    if samples.size < STT_RATE // 10:
+        raise ValueError("Audio is shorter than 0.1 s")
+    return samples
+
+
+def transcribe(samples: np.ndarray, lang: str | None) -> tuple[str, str | None]:
+    """Return text and the language heard (en/ja when known)."""
+    if float(np.max(np.abs(samples))) < STT_SILENCE_PEAK:
+        return "", lang
+    with lock:
+        result = stt.generate(samples, **stt_lang_kwargs(lang))  # type: ignore[union-attr]
+    heard = getattr(result, "language", None) or ""
+    if isinstance(heard, (list, tuple)):  # Qwen3-ASR reports one language per chunk
+        heard = heard[0] if heard else ""
+    heard = str(heard).strip().lower()
+    heard_code = {"english": "en", "japanese": "ja", "en": "en", "ja": "ja"}.get(heard, heard or None)
+    return str(result.text or "").strip(), lang or heard_code
+
+
+if stt_status == "loading":
+    threading.Thread(target=load_stt, daemon=True).start()
 
 
 def clamp_speed(value: object) -> float:
@@ -420,6 +500,8 @@ class Handler(BaseHTTPRequestHandler):
                     "default_voice": DEFAULT_VOICE,
                     "qwen": qwen_status,
                     "qwen_model": QWEN_ID,
+                    "stt": stt_status,
+                    "stt_model": STT_ID,
                     "data": [{"id": MODEL_ID, "object": "model"}],
                 },
             )
@@ -439,8 +521,56 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(404, {"error": "Not found"})
 
+    def _transcribe(self) -> None:
+        """POST /v1/audio/transcribe?lang=en|ja with a 16 kHz mono 16-bit WAV body.
+        Replies {text, lang, ms}. The audio is never written to disk."""
+        query = parse_qs(urlsplit(self.path).query)
+        lang = (query.get("lang") or [""])[0].strip().lower() or None
+        if lang is not None and lang not in STT_LANGS:
+            self._drain()
+            self._json(400, {"error": "lang must be en or ja"})
+            return
+        if stt is None:
+            self._drain()
+            self._json(503, {"error": "Transcription is not ready", "status": stt_status})
+            return
+        length = int(self.headers.get("content-length") or "0")
+        max_bytes = STT_RATE * 2 * STT_MAX_S + 1024
+        if length <= 0:
+            self._json(400, {"error": "No audio"})
+            return
+        if length > max_bytes:
+            self._drain()
+            self._json(413, {"error": f"Audio is longer than {STT_MAX_S} s"})
+            return
+        try:
+            samples = read_pcm_wav(self.rfile.read(length))
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
+            return
+        started = time.perf_counter()
+        try:
+            text, heard = transcribe(samples, lang)
+        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            self._json(500, {"error": str(exc)})
+            return
+        ms = round((time.perf_counter() - started) * 1000)
+        self._json(200, {"text": text, "lang": heard, "ms": ms})
+
+    def _drain(self) -> None:
+        """Read an unwanted body so a keep-alive connection stays in sync."""
+        length = int(self.headers.get("content-length") or "0")
+        while length > 0:
+            chunk = self.rfile.read(min(length, 65536))
+            if not chunk:
+                break
+            length -= len(chunk)
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/v1/audio/transcribe":
+            self._transcribe()
+            return
         if path not in ("/v1/audio/speech", "/speak", "/v1/audio/stream"):
             self._json(404, {"error": "Not found"})
             return
