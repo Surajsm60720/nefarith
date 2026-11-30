@@ -106,9 +106,20 @@ describe("exact time on request", () => {
       new Date("2026-11-30T16:10:00.000Z"),
       "Asia/Kolkata",
     );
-    assert.match(a[0]?.content ?? "", /They asked: it was 9:20 pm, Mon 30 Nov 2026\./);
+    assert.match(a[0]?.content ?? "", /Mon 30 Nov 2026\. They asked: it was 9:20 pm\./);
     assert.equal(a[0]?.content, b[0]?.content);
     assert.doesNotMatch(b[2]?.content ?? "", /They asked/);
+  });
+
+  it("tells real time questions from look-alikes", () => {
+    const asks = (content: string) =>
+      /They asked/.test(buildModelMessages([{ role: "user" as const, content }], new Date("2026-11-30T15:50:00.000Z"), "Asia/Kolkata")[0]?.content ?? "");
+    for (const yes of ["what time is it?", "what’s the time?", "whats the time", "what's the time now", "what day is it today?", "is it monday today?", "what's the date?", "hey, what is the time, Ellie?", "今何時？", "今日何曜日？", "今日は何日？"]) {
+      assert.ok(asks(yes), `should ask: ${yes}`);
+    }
+    for (const no of ["what time should we meet tomorrow?", "let's see what the day brings", "what's the time limit on that?", "which day works for the dentist?", "what date is the launch?", "何時間寝た？", "何日間かかる？"]) {
+      assert.ok(!asks(no), `should not ask: ${no}`);
+    }
   });
 
   it("recognises Japanese time questions", () => {

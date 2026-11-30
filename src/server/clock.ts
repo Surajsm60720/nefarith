@@ -76,9 +76,27 @@ export function presenceFor(now: Date, timeZone: string): PresenceCue {
   };
 }
 
-/** "what time is it", "what's the date", "what day is it", "今何時", "何曜日" … */
-const ASKS_TIME =
-  /\b(?:what(?:'s| is)?\s+(?:the\s+)?(?:time|date|day)|what\s+day\s+is|time\s+is\s+it|today'?s\s+date|which\s+day)\b|何時|何曜|何日|日付/i;
+/**
+ * Asks the time or day right now: "what time is it", "what's the time?", "what day is it today",
+ * "is it monday?", "今何時", "何曜日". Not "what time should we meet" or "何時間寝た".
+ */
+const WHATS = String.raw`(?:what(?:'|’)?s|what\s+is)`;
+const NOW_END = String.raw`(?=\s*(?:now|today|right\s+now)?\s*(?:[,?.!]|$))`;
+const WEEKDAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday";
+const ASKS_TIME = new RegExp(
+  [
+    String.raw`\btime\s+is\s+it\b`,
+    String.raw`\b${WHATS}\s+the\s+(?:time|date)${NOW_END}`,
+    String.raw`\b${WHATS}\s+(?:today(?:'|’)?s\s+date|the\s+day\s+today)\b`,
+    String.raw`\bwhat\s+(?:day|date)\s+is\s+(?:it|today)\b`,
+    String.raw`\bis\s+(?:it|today)\s+(?:${WEEKDAYS})\b`,
+    String.raw`何時(?!間)`,
+    String.raw`何曜`,
+    String.raw`何日(?!間)`,
+    String.raw`今日の日付`,
+  ].join("|"),
+  "i",
+);
 
 /**
  * Tag every user message with when it was sent: the part of day (the hour only
@@ -111,7 +129,7 @@ export function withTimeNotes<
     // A message asking the time or day carries the exact clock. It depends only
     // on that message, so its note never changes and the prompt cache holds.
     const exact = ASKS_TIME.test(message.content)
-      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}, ${weekday} ${day}.`
+      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}${day !== lastDay ? "" : `, ${weekday} ${day}`}.`
       : "";
     const note = `sent ${at}${day !== lastDay ? `, ${weekday} ${day}` : ""}.${late}${exact}`;
     lastDay = day;
