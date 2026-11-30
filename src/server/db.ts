@@ -14,6 +14,9 @@ export type Thread = {
   updated_at: string;
 };
 
+/** How the owner's words arrived. Assistant replies keep the default. */
+export type MessageSource = "typed" | "voice";
+
 export type Message = {
   id: string;
   thread_id: string;
@@ -23,6 +26,8 @@ export type Message = {
   model: string | null;
   sentences: string | null;
   agent_id: string | null;
+  /** Defaults to "typed" when omitted. */
+  source?: MessageSource;
   created_at: string;
 };
 
@@ -91,6 +96,7 @@ export function openDb(cfg: Config) {
 
   ensureColumn(db, "messages", "sentences", "sentences TEXT");
   ensureColumn(db, "messages", "agent_id", "agent_id TEXT");
+  ensureColumn(db, "messages", "source", "source TEXT NOT NULL DEFAULT 'typed'");
   ensureColumn(db, "threads", "active_agent_id", "active_agent_id TEXT NOT NULL DEFAULT 'nef'");
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
   db.exec(`UPDATE threads SET active_agent_id = 'nef' WHERE active_agent_id IS NULL OR active_agent_id = ''`);
@@ -163,7 +169,7 @@ export function openDb(cfg: Config) {
     listMessages(threadId: string): Message[] {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, created_at
            FROM messages
            WHERE thread_id = ?
            ORDER BY created_at ASC`,
@@ -174,7 +180,7 @@ export function openDb(cfg: Config) {
     getMessage(id: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, created_at
            FROM messages WHERE id = ?`,
         )
         .get(id) as Message | undefined;
@@ -183,7 +189,7 @@ export function openDb(cfg: Config) {
     lastAssistantMessage(threadId: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, created_at
            FROM messages
            WHERE thread_id = ? AND role = 'assistant'
            ORDER BY created_at DESC
@@ -194,8 +200,8 @@ export function openDb(cfg: Config) {
 
     addMessage(message: Message): void {
       db.prepare(
-        `INSERT INTO messages (id, thread_id, role, content, emotion, model, sentences, agent_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, thread_id, role, content, emotion, model, sentences, agent_id, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         message.id,
         message.thread_id,
@@ -205,6 +211,7 @@ export function openDb(cfg: Config) {
         message.model,
         message.sentences,
         message.agent_id,
+        message.source ?? "typed",
         message.created_at,
       );
     },

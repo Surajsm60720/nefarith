@@ -121,6 +121,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       model: null,
       sentences: null,
       agent_id: null,
+      source,
       created_at: now,
     };
     db.addMessage(userMessage);

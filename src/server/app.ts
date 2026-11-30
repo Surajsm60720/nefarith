@@ -19,6 +19,7 @@ import type { Config } from "./config.ts";
 import { presenceFor } from "./clock.ts";
 import type { Db, Message } from "./db.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
+import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { lazySse } from "./sse.ts";
@@ -66,6 +67,8 @@ type Deps = {
   voice: ReturnType<typeof createVoice>;
   speechCache: ReturnType<typeof createSpeechCache>;
   agents: Map<AgentId, AgentRecord>;
+  /** Speech-to-text; defaults to the local voice server. */
+  transcriber?: Transcriber;
 };
 
 function hubPresence(agents: Map<AgentId, AgentRecord>) {
@@ -92,6 +95,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     speech,
     logUsage,
     log: app.log,
+  });
+  registerListenRoute(app, {
+    db,
+    runTurn,
+    transcriber: deps.transcriber ?? createTranscriber(cfg),
+    logUsage,
   });
 
   function agentForMessage(message: Message): AgentRecord {
