@@ -265,6 +265,8 @@ async function judgeCompanion(client, agent, results) {
 ${agent.note.trim()}
 </character_note>
 
+The cast and the short names they use for each other: Nef (Nefarith), Yuri, Ellie (Capella), Amy (Amethyst), Sunny (Sonora). Those nicknames are correct, not slips.
+
 The hub's shared rules also apply: she is never a generic assistant, speaks 1-4 sentences in casual talk, reacts like a person before helping, no greetings unless greeted, no closing offers, no recaps, no *actions*. When a request belongs to another companion she hands it over in a line or two in her own voice ("handed_to" shows whom she summoned, if anyone) without starting the work. Japanese replies should use the Japanese speech style in her note.
 
 Score each reply 1-5 for "sounds like her per her character note":

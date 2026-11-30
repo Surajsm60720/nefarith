@@ -76,6 +76,10 @@ export function presenceFor(now: Date, timeZone: string): PresenceCue {
   };
 }
 
+/** "what time is it", "what's the date", "what day is it", "今何時", "何曜日" … */
+const ASKS_TIME =
+  /\b(?:what(?:'s| is)?\s+(?:the\s+)?(?:time|date|day)|what\s+day\s+is|time\s+is\s+it|today'?s\s+date|which\s+day)\b|何時|何曜|何日|日付/i;
+
 /**
  * Tag every user message with when it was sent: the part of day (the hour only
  * late at night), plus the weekday and date only
@@ -104,7 +108,12 @@ export function withTimeNotes<
       .replace(/\s+/g, " ");
     const at = slot === "night" ? `late at night, around ${hour}` : `in the ${slot}`;
     const late = slot === "night" ? " The owner may be tired." : "";
-    const note = `sent ${at}${day !== lastDay ? `, ${weekday} ${day}` : ""}.${late}`;
+    // A message asking the time or day carries the exact clock. It depends only
+    // on that message, so its note never changes and the prompt cache holds.
+    const exact = ASKS_TIME.test(message.content)
+      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}, ${weekday} ${day}.`
+      : "";
+    const note = `sent ${at}${day !== lastDay ? `, ${weekday} ${day}` : ""}.${late}${exact}`;
     lastDay = day;
     return { ...message, content: `${message.content}\n\n[context] ${note}` };
   });

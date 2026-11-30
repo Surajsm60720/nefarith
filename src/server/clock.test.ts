@@ -96,3 +96,23 @@ describe("time notes", () => {
     assert.match(a[0]?.content ?? "", /late at night, around 10 pm.*may be tired/);
   });
 });
+
+describe("exact time on request", () => {
+  it("adds the clock only to a message that asks for it, and keeps it stable", () => {
+    const asked = { role: "user" as const, content: "what time is it?", created_at: "2026-11-30T15:50:00.000Z" };
+    const a = buildModelMessages([asked], new Date("2026-11-30T15:50:00.000Z"), "Asia/Kolkata");
+    const b = buildModelMessages(
+      [asked, { role: "assistant", content: "Late-ish." }, { role: "user", content: "ok" }],
+      new Date("2026-11-30T16:10:00.000Z"),
+      "Asia/Kolkata",
+    );
+    assert.match(a[0]?.content ?? "", /They asked: it was 9:20 pm, Mon 30 Nov 2026\./);
+    assert.equal(a[0]?.content, b[0]?.content);
+    assert.doesNotMatch(b[2]?.content ?? "", /They asked/);
+  });
+
+  it("recognises Japanese time questions", () => {
+    const built = buildModelMessages([{ role: "user" as const, content: "今何時？" }], new Date("2026-11-30T15:50:00.000Z"), "Asia/Kolkata");
+    assert.match(built[0]?.content ?? "", /They asked: it was 9:20 pm/);
+  });
+});
