@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { isTalkError, talkLine, type TalkView } from "./talk.ts";
+
+const base: TalkView = {
+  phase: "idle",
+  mode: "tap",
+  transcribing: false,
+  notice: null,
+  conversation: false,
+  thinking: false,
+  speaking: false,
+  speakerName: "Ellie",
+};
+
+describe("talkLine", () => {
+  it("says nothing when the mic is idle and nothing happened", () => {
+    assert.equal(talkLine(base), "");
+  });
+
+  it("tells you how to finish, per way of talking", () => {
+    assert.match(talkLine({ ...base, phase: "listening", mode: "hold" }), /Let go of Space/);
+    assert.match(talkLine({ ...base, phase: "listening", mode: "tap" }), /Tap the mic again/);
+    assert.match(talkLine({ ...base, phase: "listening", mode: "conversation" }), /Pause when you're done/);
+  });
+
+  it("keeps 'didn't catch that' up while conversation mode listens again", () => {
+    assert.equal(
+      talkLine({ ...base, phase: "listening", mode: "conversation", notice: "silence" }),
+      "Didn't catch that. Go ahead.",
+    );
+  });
+
+  it("explains why it can't hear you, and marks those as errors", () => {
+    assert.match(talkLine({ ...base, notice: "denied" }), /blocked/);
+    assert.match(talkLine({ ...base, notice: "loading" }), /still loading/);
+    assert.match(talkLine({ ...base, notice: "down" }), /voice server isn't running/);
+    assert.ok(isTalkError("down"));
+    assert.ok(!isTalkError("silence"));
+  });
+
+  it("says when the mic will reopen in conversation mode", () => {
+    assert.match(talkLine({ ...base, conversation: true, thinking: true }), /Ellie is thinking/);
+    assert.match(talkLine({ ...base, conversation: true, speaking: true }), /when Ellie is done/);
+    assert.equal(talkLine({ ...base, speaking: true }), "");
+  });
+});

@@ -15,7 +15,7 @@ Typing stays available, but the normal session is spoken.
 - **Talk:** tap the mic, or hold Space. Speech is transcribed on the Mac (mlx-audio STT, already in the voice server's venv), sent through the same turn as a typed message, and the reply is spoken without pressing **Say that**.
 - **Conversation mode:** the mic reopens after the companion finishes, and an end of speech is detected by silence. First version mutes the mic while a companion speaks; interrupting her (barge-in) comes next.
 - **Logged as a normal conversation:** what you said is saved as your message in the thread, marked as spoken. Audio isn't kept.
-- **Language:** the EN | JP toggle is passed to the transcriber as a hint.
+- **Language:** the transcriber detects English or Japanese itself. The EN | JP toggle is not sent as a hint: a hint that doesn't match the speech makes the model translate instead of transcribe.
 - **Names still work by voice:** "Capella, …" summons her through `src/server/address.ts`, with no extra model call.
 - Cloud speech-to-text is opt-in only.
 

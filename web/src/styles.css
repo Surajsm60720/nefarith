@@ -713,11 +713,78 @@ button {
 
 .composer {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
   align-items: end;
   padding: 10px 16px 4px;
   border-top: 1px solid var(--line);
+  transition: background-color 150ms ease;
+}
+
+/* The mic is open: the whole composer says so, not just the button. */
+.composer.live {
+  background: color-mix(in oklab, var(--danger) 7%, var(--paper));
+  border-top-color: color-mix(in oklab, var(--danger) 45%, var(--line));
+}
+
+.mic {
+  --mic-level: 0;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  color: var(--ink);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.mic:hover,
+.mic:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+.mic:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 45%, white);
+  outline-offset: 1px;
+}
+
+.mic[data-phase="opening"],
+.mic[data-phase="listening"] {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: white;
+}
+
+/* The ring follows your voice, so you can see the mic hears you. */
+.mic[data-phase="listening"] {
+  box-shadow: 0 0 0 calc(2px + var(--mic-level) * 7px) color-mix(in oklab, var(--danger) 28%, transparent);
+}
+
+.mic[data-phase="opening"] {
+  opacity: 0.7;
+}
+
+.mic[data-phase="sending"] {
+  cursor: wait;
+}
+
+.mic:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mic[data-phase="sending"]:disabled {
+  opacity: 0.7;
+  cursor: wait;
 }
 
 .composer textarea {
@@ -765,13 +832,83 @@ button {
   cursor: default;
 }
 
-.status {
+.talk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 2px 16px calc(6px + var(--safe-bottom)) 18px;
+}
+
+.status,
+.talk-hint {
+  flex: 1;
+  min-width: 0;
   min-height: 1.6rem;
   margin: 0;
-  padding: 2px 18px calc(6px + var(--safe-bottom));
+  padding-top: 6px;
   color: var(--muted);
   font-size: 0.8rem;
   line-height: 1.4;
+}
+
+.status:empty {
+  display: none;
+}
+
+.talk-hint {
+  opacity: 0.8;
+}
+
+.talk-mode {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.talk-mode:hover,
+.talk-mode:focus-visible {
+  border-color: var(--accent);
+  color: var(--ink);
+  outline: none;
+}
+
+.talk-mode:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 45%, white);
+  outline-offset: 1px;
+}
+
+.talk-mode.on {
+  border-color: color-mix(in oklab, #2e9a6a 55%, var(--line));
+  color: var(--ink);
+}
+
+.talk-mode.on .voice-dot {
+  background: #2e9a6a;
+  opacity: 1;
+  box-shadow: 0 0 6px #6fd6a6;
+}
+
+/* Said aloud: a quiet mic before the owner's line. */
+.spoken-mark {
+  display: inline-flex;
+  margin-right: 6px;
+  vertical-align: -0.2em;
+  color: var(--muted);
+}
+
+.spoken-mark svg {
+  width: 14px;
+  height: 14px;
 }
 
 .status.error {
@@ -977,8 +1114,14 @@ button {
   .pill,
   .segmented button,
   .replay,
-  .rail-tab {
+  .rail-tab,
+  .talk-mode {
     min-height: 44px;
+  }
+
+  /* No Space bar to hold on a phone. */
+  .talk-hint {
+    visibility: hidden;
   }
 
   .segmented button {
@@ -1013,8 +1156,15 @@ button {
   .sigil-ring,
   .sigil-letter,
   .menu,
-  .scrim {
+  .scrim,
+  .composer,
+  .mic {
     transition: none;
+  }
+
+  /* A steady ring instead of one that moves with your voice. */
+  .mic[data-phase="listening"] {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--danger) 28%, transparent);
   }
 
   .sigil,

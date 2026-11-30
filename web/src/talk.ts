@@ -1,0 +1,89 @@
+/** Talking to the cast: states and what the owner is told about them. */
+
+export type TalkPhase = "idle" | "opening" | "listening" | "sending";
+/** tap: tap to start and stop. hold: hold Space. conversation: ends on silence, reopens after replies. */
+export type TalkMode = "tap" | "hold" | "conversation";
+
+/** Why the last attempt didn't go through, or something worth saying about it. */
+export type TalkNotice =
+  | "denied"
+  | "no-mic"
+  | "unsupported"
+  | "mic-failed"
+  | "loading"
+  | "down"
+  | "bad-audio"
+  | "failed"
+  | "silence"
+  | "too-short"
+  | "quiet";
+
+/** What the hub made of a recording. */
+export type SubmitResult =
+  | "replied"
+  | "silence"
+  /** Heard, but the reply failed; the page already shows why. */
+  | "turn-failed"
+  | { reason: "loading" | "down" | "bad-audio" | "failed"; message?: string };
+
+const ERRORS = new Set<TalkNotice>(["denied", "no-mic", "unsupported", "mic-failed", "loading", "down", "bad-audio", "failed"]);
+
+export function isTalkError(notice: TalkNotice | null): boolean {
+  return notice !== null && ERRORS.has(notice);
+}
+
+export type TalkView = {
+  phase: TalkPhase;
+  mode: TalkMode;
+  /** Sent, waiting for the words to come back. */
+  transcribing: boolean;
+  notice: TalkNotice | null;
+  conversation: boolean;
+  /** A companion is thinking or speaking. */
+  thinking: boolean;
+  speaking: boolean;
+  speakerName: string;
+};
+
+/** The status line for talking, or "" when there's nothing to say. */
+export function talkLine(view: TalkView): string {
+  const { phase, mode, notice, speakerName } = view;
+  if (phase === "opening") return "Opening the mic…";
+  if (phase === "listening") {
+    if (mode === "hold") return "Listening. Let go of Space to send.";
+    if (mode === "tap") return "Listening. Tap the mic again to send.";
+    return notice === "silence" ? "Didn't catch that. Go ahead." : "Listening. Pause when you're done.";
+  }
+  if (phase === "sending" && view.transcribing) return "Catching what you said…";
+  if (notice) return noticeLine(notice, mode);
+  if (view.conversation && view.thinking) return `${speakerName} is thinking. The mic opens when she's done.`;
+  if (view.conversation && view.speaking) return `The mic opens when ${speakerName} is done.`;
+  return "";
+}
+
+function noticeLine(notice: TalkNotice, mode: TalkMode): string {
+  switch (notice) {
+    case "denied":
+      return "The mic is blocked. Allow it for this site in the browser, then tap the mic.";
+    case "no-mic":
+      return "No mic found. Plug one in, or type instead.";
+    case "unsupported":
+      return "This browser can't use the mic here. Type instead.";
+    case "mic-failed":
+      return "The mic didn't open. Tap it to try again.";
+    case "loading":
+      return "Speech recognition is still loading. Try again in a minute, or type.";
+    case "down":
+      return "The voice server isn't running, so nothing can be heard. Type instead.";
+    case "bad-audio":
+      return "That recording didn't work. Try again.";
+    case "failed":
+      return "Couldn't make out what you said. Try again.";
+    case "silence":
+      return "Didn't catch that. Try again.";
+    case "too-short":
+      return mode === "hold" ? "Hold Space while you talk." : "Too short. Tap, talk, then tap again.";
+    case "quiet":
+      return "Stopped listening after a quiet half minute. Tap the mic to talk.";
+  }
+}

@@ -1,5 +1,6 @@
 import { forwardRef } from "react";
 import type { CastAgent } from "./cast.ts";
+import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
 export type ScriptLine = {
@@ -7,6 +8,8 @@ export type ScriptLine = {
   role: "user" | "assistant";
   content: string;
   agent_id?: string | null;
+  /** Spoken lines get a small mic mark. */
+  source?: "typed" | "voice";
   sample?: boolean;
 };
 
@@ -42,8 +45,14 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
           {lines.map((line) => {
             if (line.role === "user") {
               return (
-                <li key={line.id} className="line you">
+                <li key={line.id} className={`line you${line.source === "voice" ? " spoken" : ""}`}>
                   <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
+                    {line.source === "voice" ? (
+                      <span className="spoken-mark" title="Said aloud">
+                        <MicGlyph />
+                        <span className="sr-only">Said aloud: </span>
+                      </span>
+                    ) : null}
                     {line.content}
                   </p>
                 </li>

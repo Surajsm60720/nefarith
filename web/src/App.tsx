@@ -16,6 +16,9 @@ import type { StageStatus } from "./VrmStage.tsx";
 import { Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
+import { isTalkError, talkLine, type SubmitResult } from "./talk.ts";
+import { ConversationToggle, MicButton } from "./TalkControls.tsx";
+import { useTalk } from "./useTalk.ts";
 
 type Role = "user" | "assistant";
 
@@ -27,6 +30,8 @@ type ChatMessage = {
   model: string | null;
   sentences: PacedSentence[] | null;
   agent_id?: string | null;
+  /** How the owner's line arrived. */
+  source?: "typed" | "voice";
   sample?: boolean;
 };
 
@@ -82,6 +87,10 @@ export default function App() {
   const [healthOk, setHealthOk] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  /** Replies queued to speak that haven't finished; the mic waits for them in conversation mode. */
+  const [speechPending, setSpeechPending] = useState(false);
+  const pendingSpeech = useRef(0);
+  const micRef = useRef<HTMLButtonElement>(null);
   const [railOpen, setRailOpen] = useState(false);
   const [railTab, setRailTab] = useState<"chats" | "memory" | "logs">("chats");
   const [memoryTick, setMemoryTick] = useState(0);
@@ -389,12 +398,129 @@ export default function App() {
     }
   }
 
+  /**
+   * Read a turn's event stream: show the owner's line, stream replies in and
+   * queue their speech. Throws on a turn error. Resolves to "silence" when a
+   * spoken message had no words in it.
+   */
+  async function readTurn(
+    res: Response,
+    { speakAlways = false, onHeard }: { speakAlways?: boolean; onHeard?: () => void } = {},
+  ): Promise<"replied" | "silence"> {
+    if (!res.body) throw new Error("The hub sent no reply");
+    let raw = "";
+    let liveSentences: PacedSentence[] = [];
+    // A summon can bring a second speaker into the same stream.
+    let liveAgentId: string = activeAgentId;
+    let outcome: "replied" | "silence" = "replied";
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const chunk of chunks) {
+        let eventName = "message";
+        let dataLine = "";
+        for (const line of chunk.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          if (line.startsWith("data:")) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
+        if (eventName === "heard") {
+          // Nothing said: "unheard" follows and no turn runs.
+          if (payload.text) onHeard?.();
+        } else if (eventName === "unheard") {
+          outcome = "silence";
+        } else if (eventName === "user") {
+          setMessages((current) => [...current.filter((message) => !message.sample), payload]);
+        } else if (eventName === "agent") {
+          const arriving = payload as {
+            id?: string;
+            shortName?: string;
+            arriving?: boolean;
+            speechId?: string | null;
+          };
+          if (arriving.id) liveAgentId = arriving.id;
+          if (arriving.speechId) queueLive(arriving.speechId, arriving.id ?? null, speakAlways);
+          raw = "";
+          liveSentences = [];
+          if (arriving.arriving && arriving.id) {
+            applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
+            showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+          }
+        } else if (eventName === "delta") {
+          raw += payload.text || "";
+          const shown = raw;
+          setMessages((current) => {
+            const without = current.filter((message) => message.id !== "live");
+            return [
+              ...without,
+              {
+                id: "live",
+                role: "assistant",
+                content: shown,
+                emotion: "default",
+                model: null,
+                sentences: null,
+                agent_id: liveAgentId,
+              },
+            ];
+          });
+        } else if (eventName === "sentence") {
+          liveSentences = [...liveSentences, payload];
+          showPresence({
+            state: "thinking",
+            emotion: payload.emotion || "default",
+            line: "Thinking…",
+            amp: 0,
+          });
+        } else if (eventName === "done") {
+          const sentences = readSentences(payload);
+          lastAssistantId.current = payload.id;
+          lastSentences.current = sentences.length ? sentences : liveSentences;
+          const donePayload = payload as ChatMessage & { activeAgentId?: string };
+          if (donePayload.activeAgentId) {
+            applyActiveAgent(
+              donePayload.activeAgentId,
+              `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
+            );
+          }
+          setLogsTick((tick) => tick + 1);
+          const remembered = (payload as { remembered?: { content: string }[] }).remembered ?? [];
+          if (remembered.length) {
+            setStatusText(`Remembered: ${remembered.map((memory) => memory.content).join(" · ")}`);
+            setMemoryTick((tick) => tick + 1);
+          }
+          setMessages((current) => [
+            ...current.filter((message) => message.id !== "live"),
+            { ...payload, sentences: lastSentences.current },
+          ]);
+          showPresence({
+            state: "idle",
+            emotion: payload.emotion || clock.current.emotion,
+            line: idleLine(),
+            amp: 0,
+          });
+        } else if (eventName === "error") {
+          throw new Error(payload.error || "Model error");
+        }
+      }
+    }
+    return outcome;
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
     if (!activeId || streaming || !content) return;
     stopSample();
     stopAllSpeech();
+    talk.dismissNotice();
     if (voiceOn) {
       // Unlock sound inside the click/Enter so autoplay is allowed later.
       void unlockAudio().catch(() => undefined);
@@ -403,10 +529,6 @@ export default function App() {
     setDraft("");
     setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
-    let raw = "";
-    let liveSentences: PacedSentence[] = [];
-    // A summon can bring a second speaker into the same stream.
-    let liveAgentId: string = activeAgentId;
     try {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
@@ -417,112 +539,69 @@ export default function App() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || `Request failed (${res.status})`);
       }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const chunks = buffer.split("\n\n");
-        buffer = chunks.pop() || "";
-        for (const chunk of chunks) {
-          let eventName = "message";
-          let dataLine = "";
-          for (const line of chunk.split("\n")) {
-            if (line.startsWith("event:")) eventName = line.slice(6).trim();
-            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-          }
-          if (!dataLine) continue;
-          const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
-          if (eventName === "user") {
-            setMessages((current) => [...current.filter((message) => !message.sample), payload]);
-          } else if (eventName === "agent") {
-            const arriving = payload as {
-              id?: string;
-              shortName?: string;
-              arriving?: boolean;
-              speechId?: string | null;
-            };
-            if (arriving.id) liveAgentId = arriving.id;
-            if (arriving.speechId) queueLive(arriving.speechId, arriving.id ?? null);
-            raw = "";
-            liveSentences = [];
-            if (arriving.arriving && arriving.id) {
-              applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
-              showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
-            }
-          } else if (eventName === "delta") {
-            raw += payload.text || "";
-            const shown = raw;
-            setMessages((current) => {
-              const without = current.filter((message) => message.id !== "live");
-              return [
-                ...without,
-                {
-                  id: "live",
-                  role: "assistant",
-                  content: shown,
-                  emotion: "default",
-                  model: null,
-                  sentences: null,
-                  agent_id: liveAgentId,
-                },
-              ];
-            });
-          } else if (eventName === "sentence") {
-            liveSentences = [...liveSentences, payload];
-            showPresence({
-              state: "thinking",
-              emotion: payload.emotion || "default",
-              line: "Thinking…",
-              amp: 0,
-            });
-          } else if (eventName === "done") {
-            const sentences = readSentences(payload);
-            lastAssistantId.current = payload.id;
-            lastSentences.current = sentences.length ? sentences : liveSentences;
-            const donePayload = payload as ChatMessage & { activeAgentId?: string };
-            if (donePayload.activeAgentId) {
-              applyActiveAgent(
-                donePayload.activeAgentId,
-                `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
-              );
-            }
-            setLogsTick((tick) => tick + 1);
-            const remembered = (payload as { remembered?: { content: string }[] }).remembered ?? [];
-            if (remembered.length) {
-              setStatusText(`Remembered: ${remembered.map((memory) => memory.content).join(" · ")}`);
-              setMemoryTick((tick) => tick + 1);
-            }
-            setMessages((current) => [
-              ...current.filter((message) => message.id !== "live"),
-              { ...payload, sentences: lastSentences.current },
-            ]);
-            showPresence({
-              state: "idle",
-              emotion: payload.emotion || clock.current.emotion,
-              line: idleLine(),
-              amp: 0,
-            });
-          } else if (eventName === "error") {
-            throw new Error(payload.error || "Model error");
-          }
-        }
-      }
+      await readTurn(res);
       await reloadThreads(activeId);
     } catch (error) {
-      setMessages((current) => current.filter((message) => message.id !== "live"));
-      setStatusText(error instanceof Error ? error.message : String(error), true);
-      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
-      try {
-        await reloadThreads(activeId);
-      } catch {
-        // Keep the model error on screen.
-      }
+      await showTurnError(error, activeId);
     } finally {
       setStreaming(false);
       promptRef.current?.focus();
+    }
+  }
+
+  async function showTurnError(error: unknown, threadId: string) {
+    setMessages((current) => current.filter((message) => message.id !== "live"));
+    setStatusText(error instanceof Error ? error.message : String(error), true);
+    showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+    try {
+      await reloadThreads(threadId);
+    } catch {
+      // Keep the model error on screen.
+    }
+  }
+
+  /**
+   * The owner spoke: send the recording, and once the words come back run it
+   * as their message. Replies are spoken whether or not Voice is on.
+   */
+  async function sendVoice(clip: Blob, heard: () => void): Promise<SubmitResult> {
+    const threadId = activeIdRef.current;
+    if (!threadId) return { reason: "failed", message: "No chat open" };
+    stopSample();
+    setStatusText("");
+    let res: Response;
+    try {
+      res = await fetch(`/api/threads/${threadId}/listen`, {
+        method: "POST",
+        headers: { "content-type": "audio/wav" },
+        body: clip,
+      });
+    } catch {
+      return { reason: "down", message: "Can't reach the hub" };
+    }
+    if (!res.ok || !res.body) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; reason?: string };
+      const reason = body.reason === "loading" || body.reason === "down" || body.reason === "bad-audio" ? body.reason : "failed";
+      return { reason: res.status === 413 ? "bad-audio" : reason, message: body.error };
+    }
+    let spoke = false;
+    try {
+      const outcome = await readTurn(res, {
+        speakAlways: true,
+        onHeard: () => {
+          heard();
+          spoke = true;
+          setStreaming(true);
+          showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+        },
+      });
+      if (outcome === "replied") await reloadThreads(threadId);
+      return outcome;
+    } catch (error) {
+      await showTurnError(error, threadId);
+      return spoke ? "turn-failed" : { reason: "failed", message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      setStreaming(false);
     }
   }
 
@@ -696,10 +775,19 @@ export default function App() {
   }
 
   /** Queue a reply's live speech behind anything already speaking. */
-  function queueLive(id: string, agentId: string | null) {
-    // Voice may have been turned off after this reply was requested.
-    if (!voiceOnRef.current) return;
+  function queueLive(id: string, agentId: string | null, always = false) {
+    // Voice may have been turned off after a typed message was sent; spoken ones always get spoken replies.
+    if (!always && !voiceOnRef.current) return;
     const token = speechToken.current;
+    pendingSpeech.current += 1;
+    setSpeechPending(true);
+    const settled = () => {
+      pendingSpeech.current -= 1;
+      if (pendingSpeech.current <= 0) {
+        pendingSpeech.current = 0;
+        setSpeechPending(false);
+      }
+    };
     speechQueue.current = speechQueue.current
       .then(() => playLive(id, agentId, token))
       .then(
@@ -716,7 +804,8 @@ export default function App() {
             true,
           );
         },
-      );
+      )
+      .finally(settled);
   }
 
   function toggleVoice() {
@@ -812,6 +901,20 @@ export default function App() {
     }
   }, [railOpen]);
 
+  const talk = useTalk({
+    canTalk: Boolean(activeId) && !streaming,
+    busy: streaming || speaking || speechPending,
+    paused: railOpen,
+    beforeListen() {
+      stopSample();
+      stopAllSpeech();
+      // Inside the tap or key press, so the spoken reply is allowed to play.
+      void unlockAudio().catch(() => undefined);
+    },
+    submit: sendVoice,
+    levelRef: micRef,
+  });
+
   const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
   const cast = manifest?.agents ?? [];
@@ -819,6 +922,15 @@ export default function App() {
   const liveLine = lines.find((message) => message.id === "live");
   const lastLine = lines.at(-1);
   const thinkingAgent = streaming && !liveLine ? activeAgent : null;
+  const micLive = talk.phase === "listening" || talk.phase === "opening";
+  const talkText = talkLine({
+    ...talk,
+    thinking: streaming,
+    speaking: speaking || speechPending,
+    speakerName,
+  });
+  const statusText = talkText || status;
+  const statusIsError = talkText ? talk.phase === "idle" && isTalkError(talk.notice) : statusError;
   const agentFor = (id: string | null | undefined) =>
     manifest && id && isCastAgentId(id) ? agentById(manifest, id) : null;
 
@@ -1004,7 +1116,13 @@ export default function App() {
             onReplay={(id) => void sayThat(id)}
           />
 
-          <form className="composer" onSubmit={(event) => void send(event)}>
+          <form className={`composer${micLive ? " live" : ""}`} onSubmit={(event) => void send(event)}>
+            <MicButton
+              phase={talk.phase}
+              disabled={!activeId || (streaming && talk.phase === "idle")}
+              onToggle={talk.toggleMic}
+              meterRef={micRef}
+            />
             <label className="sr-only" htmlFor="prompt">
               Message to {speakerName}
             </label>
@@ -1012,7 +1130,7 @@ export default function App() {
               id="prompt"
               ref={promptRef}
               rows={1}
-              placeholder={`Talk to ${speakerName}…`}
+              placeholder={micLive ? "Listening…" : `Talk to ${speakerName}…`}
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);
@@ -1030,9 +1148,17 @@ export default function App() {
               {streaming ? "…" : "Send"}
             </button>
           </form>
-          <p className={`status${statusError ? " error" : ""}`} role="status">
-            {status}
-          </p>
+          <div className="talk-row">
+            <p className={`status${statusIsError ? " error" : ""}`} role="status">
+              {statusText}
+            </p>
+            {statusText ? null : (
+              <p className="talk-hint" aria-hidden="true">
+                Hold Space to talk when you're not typing.
+              </p>
+            )}
+            <ConversationToggle on={talk.conversation} onToggle={talk.toggleConversation} />
+          </div>
         </div>
       </main>
     </div>
