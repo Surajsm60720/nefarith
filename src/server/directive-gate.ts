@@ -19,9 +19,9 @@ function mayBeDirective(line: string): boolean {
  * were directives; `raw` keeps everything for parsing.
  */
 const CAST_NAMES = "nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny";
-/** A reply opening with a name label: "[Ellie] …", "# Capella", "**Sunny:**", "Amy: …". */
+/** A reply opening with a name label: "[Ellie] …", "# Capella", "**Sunny:**", "Amy: …", or "Nef" alone on the first line. */
 const LEAD_TAG = new RegExp(
-  `^\\s*(?:\\[(?:${CAST_NAMES})(?: said)?\\]|#{1,3}\\s*(?:${CAST_NAMES})\\b[^\\n]*\\n|\\*\\*(?:${CAST_NAMES}):?\\*\\*:?|(?:${CAST_NAMES}):)\\s*`,
+  `^\\s*(?:\\[(?:${CAST_NAMES})(?: said)?\\]|#{1,3}\\s*(?:${CAST_NAMES})\\b[^\\n]*\\n|\\*\\*(?:${CAST_NAMES}):?\\*\\*:?|(?:${CAST_NAMES}):|(?:${CAST_NAMES})[ \\t]*\\n)\\s*`,
   "i",
 );
 /** Could still become a name label; hold it until it's clear. */

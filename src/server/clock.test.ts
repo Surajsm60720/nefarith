@@ -43,10 +43,19 @@ describe("buildModelMessages", () => {
       "Asia/Kolkata",
     );
     assert.equal(history[2]?.content, "Now.");
-    // Date only on the first message of a day; never the weekday.
-    assert.match(built[0]?.content ?? "", /^Earlier\.\n\n\[context\] sent 10:00 am, 15 Jan 2026 \(morning\)\.$/);
-    assert.match(built[2]?.content ?? "", /^Now\.\n\n\[context\] sent 10:00 am \(morning\)\.$/);
+    // Date only on the first message of a day; never the clock time.
+    assert.equal(built[0]?.content, "Earlier.\n\n[context] sent in the morning, Thu 15 Jan 2026.");
+    assert.equal(built[2]?.content, "Now.\n\n[context] sent in the morning.");
     assert.equal(built[1]?.content, "Noted.");
+  });
+
+  it("gives the hour only late at night", () => {
+    const built = buildModelMessages(
+      [{ role: "user" as const, content: "One more hour?" }],
+      new Date("2026-01-14T20:40:00.000Z"),
+      "Asia/Kolkata",
+    );
+    assert.equal(built[0]?.content, "One more hour?\n\n[context] sent late at night, around 2 am, Thu 15 Jan 2026. The owner may be tired.");
   });
 
   it("moves other companions' replies to the user side as quoted speech", () => {
@@ -84,6 +93,6 @@ describe("time notes", () => {
       "Asia/Kolkata",
     );
     assert.equal(a[0]?.content, b[0]?.content);
-    assert.match(a[0]?.content ?? "", /\(night\)\. It's late/);
+    assert.match(a[0]?.content ?? "", /late at night, around 10 pm.*may be tired/);
   });
 });

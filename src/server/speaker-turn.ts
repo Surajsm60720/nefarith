@@ -23,7 +23,7 @@ import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
 export const LEAD_NAME_TAG =
-  /^\s*(?:\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]|#{1,3}\s*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b[^\n]*\n|\*\*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):?\*\*:?|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):)\s*/i;
+  /^\s*(?:\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]|#{1,3}\s*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b[^\n]*\n|\*\*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):?\*\*:?|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)[ \t]*\n)\s*/i;
 
 /** Where the owner's words came from. Not used to branch yet. */
 export type InputSource = "typed" | "voice";

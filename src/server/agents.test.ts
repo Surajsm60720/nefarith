@@ -52,9 +52,30 @@ describe("cast voices", () => {
     assert.doesNotMatch(systemPromptFor(agents.get("nef")!, "en", agents), /hand_back/);
     assert.match(systemPromptFor(agents.get("capella")!, "en", agents), /hand_back/);
   });
+
+  it("tells each companion her own lane and shows a handoff to someone else", () => {
+    const agents = loadAgents(loadConfig().root);
+    for (const agent of agents.values()) {
+      const prompt = systemPromptFor(agent, "en", agents);
+      assert.ok(prompt.includes(`Yours: ${agent.lane}`));
+      const example = prompt.match(/^summon (\w+) /m);
+      assert.ok(example, agent.id);
+      assert.notEqual(example[1], agent.id);
+      // The clock is for reading the room, not reading out.
+      assert.match(prompt, /never quote them or mention "the note"/);
+    }
+  });
 });
 
 describe("parseHandoffDirective", () => {
+  it("reads a summon line written with a nickname and keeps it hidden", () => {
+    const parsed = parseHandoffDirective("That's Ellie's, not mine.\nsummon ellie rename the screenshots");
+    assert.equal(parsed.cleanText, "That's Ellie's, not mine.");
+    assert.deepEqual(parsed.action, { type: "summon", agentId: "capella", reason: "rename the screenshots" });
+    assert.deepEqual(parseHandoffDirective("Over to her.\nsummon Amy migration").action, { type: "summon", agentId: "amethyst", reason: "migration" });
+    assert.deepEqual(parseHandoffDirective("Over to her.\nsummon sunny tweet").action, { type: "summon", agentId: "sonora", reason: "tweet" });
+  });
+
   it("strips a trailing summon line", () => {
     const parsed = parseHandoffDirective("I'll pass this over.\nsummon capella checklist work");
     assert.equal(parsed.cleanText, "I'll pass this over.");

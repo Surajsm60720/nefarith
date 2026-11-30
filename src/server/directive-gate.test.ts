@@ -68,4 +68,11 @@ describe("name labels at the start", () => {
     assert.equal(run(["Sure, love."]).shown, "Sure, love.");
     assert.equal(run(["Amy's right."]).shown, "Amy's right.");
   });
+
+  it("drops a bare name alone on the first line", async () => {
+    assert.equal(run(["Ne", "f\n\nLate again, huh?"]).shown, "Late again, huh?");
+    assert.equal(run(["Mm\nYeah."]).shown, "Mm\nYeah.");
+    const { LEAD_NAME_TAG } = await import("./speaker-turn.ts");
+    assert.equal("Nef\n\nLate again, huh?".replace(LEAD_NAME_TAG, ""), "Late again, huh?");
+  });
 });

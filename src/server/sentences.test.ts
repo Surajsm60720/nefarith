@@ -174,3 +174,69 @@ describe("emphasis inside a sentence", () => {
     assert.equal(displayText("*Sunny bounces.* Okay! It's *really* fast."), "Okay! It's really fast.");
   });
 });
+
+describe("quoted lines and wrapped tags survive the hub's stripping", () => {
+  // The path a reply takes in speaker-turn: model stream → directive gate →
+  // speech reader (spoken sentences), and raw → parseHandoffDirective →
+  // displayText (stored message).
+  async function throughHub(raw: string, size: number) {
+    const { createDirectiveGate } = await import("./directive-gate.ts");
+    const { parseHandoffDirective } = await import("./agents.ts");
+    const { createSpeechReader, displayText } = await import("./sentences.ts");
+    const gate = createDirectiveGate();
+    const reader = createSpeechReader();
+    const spoken: string[] = [];
+    let shown = "";
+    for (let i = 0; i < raw.length; i += size) {
+      const out = gate.push(raw.slice(i, i + size));
+      if (out) {
+        const step = reader.push(out);
+        shown += step.displayDelta;
+        spoken.push(...step.sentences.map((s) => s.text));
+      }
+    }
+    const rest = gate.finish();
+    if (rest) {
+      const step = reader.push(rest);
+      shown += step.displayDelta;
+      spoken.push(...step.sentences.map((s) => s.text));
+    }
+    const final = reader.finish();
+    shown += final.displayDelta;
+    spoken.push(...final.sentences.map((s) => s.text));
+    const stored = displayText(parseHandoffDirective(gate.raw()).cleanText);
+    return { spoken, shown, stored };
+  }
+
+  it("keeps an italic draft introduced with a colon (Yuri's missing tweet)", async () => {
+    const raw =
+      "[emotion:bright] Mm, quick one, then. Something like:\n\n*We're in beta. Come break things with us.*\n\nIf that's too much, cut the last line.";
+    for (const size of [1, 3, 7, 500]) {
+      const { spoken, stored } = await throughHub(raw, size);
+      assert.equal(
+        stored,
+        "Mm, quick one, then. Something like:\n\nWe're in beta. Come break things with us.\n\nIf that's too much, cut the last line.",
+        `chunk size ${size}`,
+      );
+      assert.ok(spoken.join(" ").includes("We're in beta. Come break things with us."), `spoken, chunk size ${size}: ${JSON.stringify(spoken)}`);
+    }
+  });
+
+  it("still drops a narrated action on its own line", async () => {
+    const { stored } = await throughHub("Here's the plan.\n*Ellie cracks her knuckles.*\nDone.", 500);
+    assert.equal(stored, "Here's the plan.\nDone.");
+  });
+
+  it("drops backticks or asterisks wrapped around an emotion tag (stray ` ` marks)", async () => {
+    const raw =
+      "`[emotion:concerned]` 新しいお仕事、迷うわよね。`[emotion:quiet]` まず書き出してみたらどう？\nsummon sonora quick tweet";
+    for (const size of [1, 2, 5, 500]) {
+      const { spoken, shown, stored } = await throughHub(raw, size);
+      assert.equal(stored, "新しいお仕事、迷うわよね。 まず書き出してみたらどう？", `chunk size ${size}`);
+      assert.ok(!shown.includes("`"), `display stream, chunk size ${size}: ${JSON.stringify(shown)}`);
+      assert.deepEqual(spoken, ["新しいお仕事、迷うわよね。", "まず書き出してみたらどう？"], `chunk size ${size}`);
+    }
+    const { stored } = await throughHub("*[emotion:bright]* Okay! **[emotion:quiet]** Night.", 500);
+    assert.equal(stored, "Okay! Night.");
+  });
+});

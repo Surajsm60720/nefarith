@@ -31,11 +31,27 @@ function isPartialEmotionTag(tail: string): boolean {
   return /^\[emotion:[a-z]*$/i.test(tail);
 }
 
+/**
+ * "`[emotion:quiet]`" or "*[emotion:bright]*": models sometimes dress the tag
+ * up as code or emphasis despite the rules. Unwrapped, the tag strips cleanly;
+ * left alone, the wrappers survive as stray "` `" marks.
+ */
+const WRAPPED_TAG = /(`+|\*{1,2})[ \t]*(\[emotion:[a-z]+\])[ \t]*\1/gi;
+
+function unwrapTags(text: string): string {
+  return text.replace(WRAPPED_TAG, "$2");
+}
+
 function holdPartialTag(raw: string, final: boolean): string {
   if (final) return raw;
   let held = raw;
   const open = held.lastIndexOf("[");
   if (open >= 0 && isPartialEmotionTag(held.slice(open))) held = held.slice(0, open);
+  // A wrapper may still be opening or closing around a tag: "`", "`[emoti",
+  // "`[emotion:quiet]". Hold it until the wrapper resolves.
+  held = held.replace(/(?:`+|\*{1,2})(?:[ \t]*\[emotion:[a-z]+\][ \t]*)?$/i, (match) =>
+    match.startsWith("*") && !match.includes("[") ? match : "",
+  );
   // An unclosed "*" may be a narrated action still arriving ("*She smiles");
   // hold it until it closes so it is never split into spoken sentences.
   const star = unclosedStar(held);
@@ -179,15 +195,23 @@ function withStarts(sentences: SpokenSentence[]): SpokenSentence[] {
  * read aloud, so it is dropped. Emphasis inside a sentence ("when you *stop*
  * talking") keeps its words and loses only the asterisks. Bold (**x**) stays.
  */
-const STAGE_DIRECTION = /(^|[.!?。！？…]\s+|\n\s*)\*(?!\*)[^*\n]{2,240}?\*(?![*\w])\s*/g;
+const STAGE_DIRECTION = /(^|[.!?。！？…]\s+|\n\s*)\*(?!\*)([^*\n]{2,300}?)\*(?![*\w])(\s*)/g;
 const EMPHASIS = /(?<![*\w])\*(?!\*)([^*\n]{1,120}?)\*(?![*\w])/g;
 
 function stripNarration(text: string): string {
-  return text.replace(STAGE_DIRECTION, "$1").replace(EMPHASIS, "$1");
+  const unwrapped = unwrapTags(text);
+  return unwrapped
+    .replace(STAGE_DIRECTION, (_match, lead: string, inner: string, gap: string, offset: number) => {
+      // "Something like:\n\n*We're in beta.*" — an italic line introduced by a
+      // colon is the draft itself, not narration. Keep its words.
+      const before = unwrapped.slice(0, offset + lead.length).replace(/\[emotion:[a-z]+\]\s*$/i, "").trimEnd();
+      return /[:：]$/.test(before) ? `${lead}${inner}${gap}` : lead;
+    })
+    .replace(EMPHASIS, "$1");
 }
 
 export function parseSpeech(raw: string, final: boolean): ParsedReply {
-  const visible = stripNarration(holdPartialTag(raw, final));
+  const visible = stripNarration(holdPartialTag(unwrapTags(raw), final));
   const segments = segmentVisible(visible);
   const chars: WeightedChar[] = [];
   for (const segment of segments) {

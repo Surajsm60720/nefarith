@@ -77,12 +77,8 @@ export function presenceFor(now: Date, timeZone: string): PresenceCue {
 }
 
 /**
- * Tag every user message with the local time it was sent. Older messages keep
- * the same note on every turn, so the prompt prefix stays stable for caching,
- * and the speaker can tell when the owner has been away.
- */
-/**
- * Tag every user message with when it was sent: the time, plus the date only
+ * Tag every user message with when it was sent: the part of day (the hour only
+ * late at night), plus the weekday and date only
  * when a new day starts. Older messages keep the same note on every turn, so
  * the prompt prefix stays stable for caching, and the speaker can tell late
  * nights and long gaps. (A full date on every line made companions mention the
@@ -97,10 +93,18 @@ export function withTimeNotes<
     const sent = message.created_at ? new Date(message.created_at) : now;
     const when = Number.isNaN(sent.getTime()) ? now : sent;
     const day = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short", year: "numeric" }).format(when);
-    const time = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when);
+    // The weekday rides along with the date so nobody has to guess it ("a Saturday night" on a Monday).
+    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short" }).format(when);
     const slot = presenceFor(when, timeZone).slot;
-    const late = slot === "night" ? " It's late; the owner may be tired." : "";
-    const note = `sent ${time}${day !== lastDay ? `, ${day}` : ""} (${slot}).${late}`;
+    // Part of day, not the clock: an exact "8:56 pm" got read out loud. Only
+    // late at night does the hour itself matter (2 a.m. means sleep).
+    const hour = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hour12: true })
+      .format(when)
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    const at = slot === "night" ? `late at night, around ${hour}` : `in the ${slot}`;
+    const late = slot === "night" ? " The owner may be tired." : "";
+    const note = `sent ${at}${day !== lastDay ? `, ${weekday} ${day}` : ""}.${late}`;
     lastDay = day;
     return { ...message, content: `${message.content}\n\n[context] ${note}` };
   });

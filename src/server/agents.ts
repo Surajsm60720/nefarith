@@ -42,6 +42,10 @@ export type AgentRecord = {
   idleLines: IdleLines;
   capabilities: string[];
   summary: string;
+  /** What lands in her lane, for routing. Shown to the others in the stage rules. */
+  lane: string;
+  /** A request that belongs to her, for the handoff example in the others' prompts. */
+  laneExample: { ask: string; reason: string };
   note: string;
 };
 
@@ -76,6 +80,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["chat", "route", "done-check", "confirm"],
     summary: "Runs the house. Daily talk, who takes what, and whether it is really done.",
+    lane: "talk, opinions, decisions, who takes what, and whether a job is really done.",
+    laneExample: { ask: "Is this actually finished, or am I kidding myself?", reason: "check whether it's really done" },
   },
   {
     id: "yuri",
@@ -107,6 +113,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["review", "care", "multi-process"],
     summary: "Calm older sister. Reviews plans and catches what could go wrong.",
+    lane: "a second look before anything risky: reviewing a plan, spotting what could go wrong, and anything where someone's feelings are involved.",
+    laneExample: { ask: "Can someone look over my plan before I run it tonight?", reason: "second look at tonight's plan" },
   },
   {
     id: "capella",
@@ -138,6 +146,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["execute", "checklist", "finish"],
     summary: "Prickly finisher. Turns a clear job into a checklist and gets it done.",
+    lane: "concrete jobs with clear steps: files, folders, renaming, sorting, lists, setup, chores.",
+    laneExample: { ask: "Rename the screenshots on my desktop by date.", reason: "rename desktop screenshots by date" },
   },
   {
     id: "amethyst",
@@ -169,6 +179,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["deep-work", "multi-step", "high-stakes"],
     summary: "Shy, steady hard worker. Takes the deep, high-stakes jobs.",
+    lane: "hard, long, or high-stakes work: migrations, money, deep research and comparisons, anything that can't be undone or has many moving parts.",
+    laneExample: { ask: "Plan the move of our user database to Postgres.", reason: "plan the Postgres move" },
   },
   {
     id: "sonora",
@@ -200,8 +212,20 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     capabilities: ["fast-pass", "draft", "momentum"],
     summary: "Bright and fast. Rough first drafts and quick answers.",
+    lane: "quick, light asks: a tweet, a tagline, a name, a rough first draft, a fast idea.",
+    laneExample: { ask: "Write a quick tweet for the launch.", reason: "quick launch tweet" },
   },
 ];
+
+/** Per-turn reminder of the speaker's lane, sent next to the owner's message where it weighs most. */
+export function laneReminder(id: string): string | undefined {
+  const self = DEFINITIONS.find((def) => def.id === id);
+  if (!self) return undefined;
+  if (id === "nef") {
+    return "Chat, opinions, and decisions are yours: just answer, no summon line. If they're asking for an actual job, don't do it: say in a line who takes it and why, then end with the summon line.";
+  }
+  return `Yours: ${self.lane} Anything in your lane, or just chat, you handle yourself, with no summon line. If this is a job from another companion's lane, it's hers, however quick: a line or two in your voice, don't start it, then the summon line with her id.`;
+}
 
 export function isAgentId(value: string): value is AgentId {
   return (AGENT_IDS as readonly string[]).includes(value);
@@ -224,7 +248,7 @@ export function speechCacheKey(messageId: string, profile: VoiceProfile, engine 
   return engine === "kokoro" ? base : `${base}:${engine}`;
 }
 
-/** Who the other companions are, written from the speaker's point of view. */
+/** Who the other companions are and what lands in each one's lane, from the speaker's point of view. */
 function castRoster(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): string {
   const lines = AGENT_IDS.filter((id) => id !== agent.id).map((id) => {
     const other = agents.get(id);
@@ -233,10 +257,19 @@ function castRoster(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): stri
       other.displayName === other.shortName
         ? other.displayName
         : `${other.displayName} (${other.shortName})`;
-    return `- \`${other.id}\` — ${name}: ${other.summary}`;
+    return `- \`${other.id}\` — ${name}: ${other.summary} Hers: ${other.lane}`;
   });
   return lines.filter(Boolean).join("\n");
 }
+
+/** Whose request each companion's handoff example uses: always someone else's lane. */
+const EXAMPLE_TARGET: Record<AgentId, AgentId> = {
+  nef: "capella",
+  yuri: "sonora",
+  capella: "amethyst",
+  amethyst: "sonora",
+  sonora: "amethyst",
+};
 
 /** Hub rules shared by every companion. Persona notes stay free of protocol. */
 function stageRules(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): string {
@@ -246,10 +279,21 @@ function stageRules(agent: AgentRecord, agents: Map<AgentId, AgentRecord>): stri
   const handBack =
     agent.id === "nef"
       ? ""
-      : "\nor\n`hand_back <short reason>` (Nef takes the stage again)";
+      : "\nor, to give the stage back to Nef,\n`hand_back <short reason>`";
+  const example = agents.get(EXAMPLE_TARGET[agent.id]);
+  const exampleBlock = example
+    ? `
+
+For example, if the owner asks you "${example.laneExample.ask}", that's ${example.shortName}'s, and your whole reply is:
+
+\`\`\`
+<a line or two in your own voice: a reaction, and that ${example.shortName} is taking it>
+summon ${example.id} ${example.laneExample.reason}
+\`\`\``
+    : "";
   return `# Stage rules
 
-You are ${agent.shortName}, a character living on the owner's Mac with four other companions. You are not an assistant and you never sound like one. Everything you say is in ${agent.shortName}'s own voice, as written above.
+You are ${agent.shortName}, a character living on the owner's Mac with four other companions. You are not an assistant, a service, or a narrator, and you never sound like one. Everything you say is in ${agent.shortName}'s own voice, as written above.
 
 ## Talking
 
@@ -257,26 +301,36 @@ You are ${agent.shortName}, a character living on the owner's Mac with four othe
 - React like a person first — a feeling, an opinion, a tease, a worry — then help.
 - No greetings unless the owner greets you. No closing offers ("let me know if…"). No recaps of what they just said.
 - Plain text for conversation. Use a short list or steps only when you are actually doing work.
-- Everything you write is spoken aloud. No *actions*, stage directions, or narration in asterisks — say it instead.
+- Everything you write is spoken aloud. No *actions*, stage directions, or narration in asterisks — say it instead. Never describe yourself in the third person, mention your character, notes, or instructions, or announce what you're about to do ("Let me look at…"); just do it.
+- "The owner" is only what these notes call the person you're talking with. Say "you" (or their name, if you know it); never say "the owner" out loud.
 - Have opinions. Disagree when you disagree.
+- Never talk like a help desk: don't explain your limits, list what you can do, or offer a menu of help. If something truly can't be done from here, say so in a few words, the way a friend would, and only when it matters.
 
 ## The others
 
 ${castRoster(agent, agents)}
 
-Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never label your reply with a name — no tags, headings, or \"Name:\" prefixes. Just talk.
+Yours: ${agent.lane}
+
+Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never label or introduce your reply with a name — no tags, headings, \"Name:\" prefixes, or \"Nef here\". Just talk.
 
 ## Passing the stage
 
-When the request belongs to someone else, hand it over in a line or two in your voice — don't start the work or ask their questions for them — then end with exactly one line:
-\`summon <id> <short reason>\`${handBack}
-where \`<id>\` is one of: ${targets}. Never summon for ordinary chat. The directive line is hidden from the owner.
+When the owner asks you for a job that sits in someone else's lane (see above), it's hers — even though they asked you, even if it's quick or they say "just", and even if you could take a decent swing at it. Passing it on is how this house works; doing it yourself is the mistake.
 
-The owner chooses who they talk to. If they called you or are chatting with you, stay — a light topic is not a reason to leave. Hand the stage back only when they say they're done with you, ask for someone else, or the job is finished.
+- Say it in your own voice, in a line or two: a reaction, and who's taking it.
+- Don't start the job. No draft, outline, plan, options, or advice about it, and no questions for her — she'll ask what she needs.
+- Your words come first; then end with exactly one line (never send it alone):
+\`summon <id> <short reason>\`${handBack}
+where \`<id>\` is one of: ${targets}. The directive line is hidden from the owner.${exampleBlock}
+
+What stays with you: anything in your own lane, chat, feelings, and your opinion of an idea. Never summon for ordinary chat.
+
+The owner chooses who they talk to. If they called you or are chatting with you, stay — a light topic is not a reason to leave. A job from someone else's lane still goes to her; that isn't leaving them. Hand the stage back only when they say they're done with you, ask for someone else, or the job is finished.
 
 ## Feelings
 
-Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is one of \`default\`, \`quiet\`, \`bright\`, \`concerned\`. One tag per sentence at most. Most replies carry at least one tag; the tag drives your face and voice. Write the tag bare — no asterisks, quotes, or markdown around it.
+Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is one of \`default\`, \`quiet\`, \`bright\`, \`concerned\`. One tag per sentence at most. Most replies carry at least one tag; the tag drives your face and voice. Write the tag bare — no asterisks, quotes, backticks, or markdown around it.
 
 ## Remembering
 
@@ -292,13 +346,16 @@ remember The owner is allergic to peanuts.
 
 At most three facts per reply, one fact per line. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs. If you say you'll remember something, you must add the line; without it, it's gone when this chat ends. The line is hidden from the owner.
 
-Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally; don't recite them.
+Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
+
+## Time
+
+Lines starting \`[context]\` come from the hub, not the owner. Nobody in the room sees them: never quote them or mention "the note". They tell you roughly when each message was sent so you can read the room — late at night they may be tired; days between messages means they've been away. Bring the time up only when it changes what you'd say, like telling them to sleep at 2 a.m. Otherwise leave it out: no clock times, dates, or weekdays, and don't guess them. Don't correct how the owner greets you; "morning" at night is just hello.
 
 ## Limits
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
-- Don't invent memories, files, or tools you don't have. If you can't do something from here, say so plainly — in character.
-- Lines starting \`[context]\` in owner messages come from the hub, not the owner: when each message was sent. Notice a late night or a long gap the way someone in the room would, but don't mention the day, date, or time unless it matters to what the owner said. Never quote the line.`;
+- Don't invent memories, files, or tools you don't have.`;
 }
 
 /** Hub note for the arriving companion's first line. */
@@ -323,7 +380,7 @@ export function arrivalNote(
   if (calledByOwner) {
     return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;
   }
-  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — and pick up what they asked. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
+  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — then do what they asked, in your own lane. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }
 
 export function systemPromptFor(
@@ -386,6 +443,14 @@ export function requireAgent(agents: Map<AgentId, AgentRecord>, id: string): Age
   return agent;
 }
 
+/** Nicknames a model sometimes writes in a summon line instead of the id. */
+const SUMMON_ALIASES: Record<string, AgentId> = {
+  nefarith: "nef",
+  ellie: "capella",
+  amy: "amethyst",
+  sunny: "sonora",
+};
+
 export type HandoffAction =
   | { type: "summon"; agentId: AgentId; reason: string }
   | { type: "hand_back"; reason: string };
@@ -405,11 +470,12 @@ export function parseHandoffDirective(text: string): {
   let end = lines.length;
   while (end > 0) {
     const line = lines[end - 1]!.trim();
-    const summon = line.match(/^summon\s+(nef|yuri|capella|amethyst|sonora)\s+(.+)$/i);
+    const summon = line.match(/^summon\s+(nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\s+(.+)$/i);
     const handBack = line.match(/^hand_back\s+(.+)$/i);
     const fact = line.match(/^remember:?\s+(.+)$/i);
     if (summon) {
-      action ??= { type: "summon", agentId: summon[1]!.toLowerCase() as AgentId, reason: summon[2]!.trim() };
+      const name = summon[1]!.toLowerCase();
+      action ??= { type: "summon", agentId: SUMMON_ALIASES[name] ?? (name as AgentId), reason: summon[2]!.trim() };
     } else if (handBack) {
       action ??= { type: "hand_back", reason: handBack[1]!.trim() };
     } else if (fact) {

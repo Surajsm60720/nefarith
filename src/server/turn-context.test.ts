@@ -43,9 +43,17 @@ describe("turn context", () => {
   it("adds friendship tone only for Capella", () => {
     const base = { memories: [], notes: [], friendshipPoints: 12 };
     assert.match(turnContext({ ...base, speakerId: "capella" }) ?? "", /warming/);
-    assert.equal(turnContext({ ...base, speakerId: "nef" }), undefined);
+    assert.doesNotMatch(turnContext({ ...base, speakerId: "nef" }) ?? "", /friendship/);
     assert.equal(friendshipLevel(0).next, 10);
     assert.equal(friendshipLevel(60).next, null);
+  });
+
+  it("reminds the speaker of her lane, except when she's just walked on", () => {
+    const base = { memories: [], notes: [] };
+    assert.match(turnContext({ ...base, speakerId: "sonora" }) ?? "", /Yours: quick, light asks.*summon line/);
+    assert.match(turnContext({ ...base, speakerId: "nef" }) ?? "", /Chat, opinions, and decisions are yours.*don't do it/);
+    const arriving = turnContext({ ...base, speakerId: "amethyst", arrival: "Sunny just brought you on stage." }) ?? "";
+    assert.doesNotMatch(arriving, /Yours:/);
   });
 });
 

@@ -1,3 +1,4 @@
+import { laneReminder } from "./agents.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
@@ -66,6 +67,11 @@ export function turnContext(args: {
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
+  else {
+    // Without this, companions answered jobs from another lane themselves.
+    const lane = laneReminder(args.speakerId);
+    if (lane) lines.push(`[context] ${lane}`);
+  }
   for (const memory of args.memories) lines.push(`[memory] ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.speakerId === "capella" && args.friendshipPoints != null) {
