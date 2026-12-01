@@ -657,6 +657,80 @@ button {
   margin: 0;
 }
 
+/* Memory notes: a quiet line in the script, never a popup over the mic. */
+.line.note {
+  align-self: center;
+  max-width: min(92%, 52ch);
+}
+
+.note-text {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--teal) 7%, white);
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.note-mark {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+  transform: translateY(-1px);
+}
+
+.note-proposed .note-text {
+  background: white;
+  border: 1px dashed color-mix(in srgb, var(--teal) 45%, var(--line));
+  color: var(--ink);
+}
+
+.note-proposed .note-mark {
+  background: transparent;
+  border: 1.5px solid var(--teal);
+}
+
+.note-done .note-mark {
+  background: var(--muted);
+}
+
+.note-rejected .note-mark {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+}
+
+.note-ask {
+  color: var(--muted);
+}
+
+.note-open {
+  min-height: 32px;
+  margin: -6px 0;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--teal-deep);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.note-open:hover,
+.note-open:focus-visible {
+  background: color-mix(in srgb, var(--teal) 10%, white);
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 0;
+}
+
 .line.live .line-text::after {
   content: "";
   display: inline-block;

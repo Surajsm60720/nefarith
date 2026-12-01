@@ -9,6 +9,7 @@ import {
   type CastManifest,
 } from "./cast.ts";
 import { LogsPanel } from "./LogsPanel.tsx";
+import { mergeNotices, noticesFrom, type MemoryFilter, type MemoryNotice } from "./memory.ts";
 import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 import type { StageStatus } from "./VrmStage.tsx";
@@ -105,6 +106,9 @@ export default function App() {
   const [railOpen, setRailOpen] = useState(false);
   const [railTab, setRailTab] = useState<"chats" | "memory" | "logs">("chats");
   const [memoryTick, setMemoryTick] = useState(0);
+  const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
+  /** What got saved or proposed in this chat, shown in the script. */
+  const [notices, setNotices] = useState<MemoryNotice[]>([]);
   const [logsTick, setLogsTick] = useState(0);
   const [manifest, setManifest] = useState<CastManifest | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<CastAgentId>(() => {
@@ -217,7 +221,12 @@ export default function App() {
   useEffect(() => {
     const box = messagesBox.current;
     if (box) box.scrollTop = box.scrollHeight;
-  }, [messages, streaming]);
+  }, [messages, streaming, notices]);
+
+  // Notices belong to the chat they happened in.
+  useEffect(() => {
+    setNotices([]);
+  }, [activeId]);
 
   useEffect(() => {
     let gone = false;
@@ -425,6 +434,14 @@ export default function App() {
     // A summon can bring a second speaker into the same stream.
     let liveAgentId: string = activeAgentId;
     let outcome: "replied" | "silence" = "replied";
+    /** The newest line on screen from this turn, for memory notices to sit under. */
+    let lastLineId: string | null = null;
+    const noteMemory = (payload: unknown, agentId: string | null) => {
+      const found = noticesFrom(payload, { afterId: lastLineId, agentId });
+      if (!found.length) return;
+      setNotices((current) => mergeNotices(current, found));
+      setMemoryTick((tick) => tick + 1);
+    };
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -455,6 +472,11 @@ export default function App() {
           outcome = "silence";
         } else if (eventName === "user") {
           setMessages((current) => [...current.filter((message) => !message.sample), payload]);
+          lastLineId = payload.id ?? lastLineId;
+          // A "yes" to a companion's ask comes back with the owner's line.
+          noteMemory(payload, null);
+        } else if (eventName === "memory") {
+          noteMemory(payload, liveAgentId);
         } else if (eventName === "agent") {
           const arriving = payload as {
             id?: string;
@@ -508,11 +530,8 @@ export default function App() {
             );
           }
           setLogsTick((tick) => tick + 1);
-          const remembered = (payload as { remembered?: { content: string }[] }).remembered ?? [];
-          if (remembered.length) {
-            setStatusText(`Remembered: ${remembered.map((memory) => memory.content).join(" · ")}`);
-            setMemoryTick((tick) => tick + 1);
-          }
+          lastLineId = payload.id ?? lastLineId;
+          noteMemory(payload, payload.agent_id ?? liveAgentId);
           setMessages((current) => [
             ...current.filter((message) => message.id !== "live"),
             { ...payload, sentences: lastSentences.current },
@@ -1111,7 +1130,12 @@ export default function App() {
             </p>
           </div>
         ) : railTab === "memory" ? (
-          <MemoryPanel refreshKey={memoryTick} nameFor={(id) => shortNameFor(manifest, id)} />
+          <MemoryPanel
+            refreshKey={memoryTick}
+            nameFor={(id) => shortNameFor(manifest, id)}
+            filter={memoryFilter}
+            onFilter={setMemoryFilter}
+          />
         ) : (
           <LogsPanel refreshKey={logsTick} />
         )}
@@ -1144,6 +1168,14 @@ export default function App() {
             replayingId={replayingId}
             canReplay={canSay}
             onReplay={(id) => void sayThat(id)}
+            notices={notices}
+            nameFor={(id) => shortNameFor(manifest, id)}
+            onOpenMemory={() => {
+              setMemoryFilter("proposed");
+              setRailTab("memory");
+              setMemoryTick((tick) => tick + 1);
+              setRailOpen(true);
+            }}
           />
 
           <form className={`composer${micLive ? " live" : ""}`} onSubmit={(event) => void send(event)}>

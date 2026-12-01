@@ -1,5 +1,6 @@
-import { forwardRef } from "react";
+import { forwardRef, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
+import { noticeText, type MemoryNotice } from "./memory.ts";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
@@ -22,14 +23,56 @@ type Props = {
   replayingId: string | null;
   canReplay: boolean;
   onReplay: (messageId: string) => void;
+  /** Memory saved, proposed or done during this chat, shown after the line it came with. */
+  notices?: MemoryNotice[];
+  nameFor?: (agentId: string) => string;
+  onOpenMemory?: () => void;
 };
+
+/** One quiet line in the script: what was saved, or what is waiting for your OK. */
+function Notice({
+  notice,
+  nameFor,
+  onOpenMemory,
+}: {
+  notice: MemoryNotice;
+  nameFor: (agentId: string) => string;
+  onOpenMemory?: () => void;
+}) {
+  return (
+    <li className={`line note note-${notice.kind}`}>
+      <p className="note-text">
+        <span className="note-mark" aria-hidden="true" />
+        <span>
+          {noticeText(notice, nameFor)}
+          {notice.kind === "proposed" ? (
+            <span className="note-ask">
+              {" "}
+              — say yes, or{" "}
+              <button type="button" className="note-open" onClick={onOpenMemory}>
+                open Memory
+              </button>
+            </span>
+          ) : null}
+        </span>
+      </p>
+    </li>
+  );
+}
 
 
 /** The full conversation, like a visual novel's backlog. */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
-  { lines, agentFor, thinkingAgent, onStageName, replayingId, canReplay, onReplay },
+  { lines, agentFor, thinkingAgent, onStageName, replayingId, canReplay, onReplay, notices = [], nameFor, onOpenMemory },
   ref,
 ) {
+  const named = nameFor ?? ((id: string) => agentFor(id)?.shortName ?? id);
+  const anchored = new Set(lines.map((line) => line.id));
+  const notesAfter = (id: string | null): ReactNode[] =>
+    notices
+      .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
+      .map((notice) => <Notice key={notice.id} notice={notice} nameFor={named} onOpenMemory={onOpenMemory} />);
+  const latest = notices.at(-1);
   return (
     <section className="script" ref={ref} aria-label="Conversation">
       {lines.length === 0 && !thinkingAgent ? (
@@ -44,7 +87,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
         <ol className="script-lines">
           {lines.map((line) => {
             if (line.role === "user") {
-              return (
+              return [
                 <li key={line.id} className={`line you${line.source === "voice" ? " spoken" : ""}`}>
                   <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
                     {line.source === "voice" ? (
@@ -55,12 +98,13 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                     ) : null}
                     {line.content}
                   </p>
-                </li>
-              );
+                </li>,
+                ...notesAfter(line.id),
+              ];
             }
             const agent = agentFor(line.agent_id);
             const live = line.id === "live";
-            return (
+            return [
               <li
                 key={line.id}
                 className={`line them${live ? " live" : ""}`}
@@ -83,9 +127,11 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                 <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
                   {line.content}
                 </p>
-              </li>
-            );
+              </li>,
+              ...notesAfter(line.id),
+            ];
           })}
+          {notesAfter(null)}
           {thinkingAgent ? (
             <li
               className="line them thinking"
@@ -106,6 +152,9 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
           ) : null}
         </ol>
       )}
+      <p className="sr-only" aria-live="polite">
+        {latest ? noticeText(latest, named) : ""}
+      </p>
     </section>
   );
 });
