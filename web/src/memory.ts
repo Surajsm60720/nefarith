@@ -194,7 +194,7 @@ export function alreadyHandled(status: number, message = ""): boolean {
 
 // ---------- In-chat notices ----------
 
-export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected";
+export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated";
 
 export type MemoryNotice = {
   /** `kind:memory id`, stable for React and for deduping the same item arriving twice. */
@@ -207,6 +207,8 @@ export type MemoryNotice = {
   afterId: string | null;
   /** A proposal from before the owner's latest line: a "yes" now wouldn't answer it. */
   stale?: boolean;
+  /** For a correction: what it said before. */
+  before?: string;
 };
 
 type Item = { id?: unknown; content?: unknown; status?: unknown };
@@ -249,6 +251,20 @@ export function noticesFrom(
   for (const item of items(body.completed)) push("done", item);
   for (const item of items(body.accepted)) push("accepted", item);
   for (const item of items(body.rejected)) push("rejected", item);
+  if (Array.isArray(body.updated)) {
+    for (const raw of body.updated as { id?: unknown; before?: unknown; after?: unknown }[]) {
+      if (!raw || typeof raw.after !== "string" || !raw.after.trim()) continue;
+      const id = typeof raw.id === "number" ? raw.id : null;
+      notices.push({
+        id: `updated:${id ?? raw.after}`,
+        kind: "updated",
+        content: raw.after.trim(),
+        before: typeof raw.before === "string" ? raw.before.trim() : undefined,
+        agentId: null,
+        afterId,
+      });
+    }
+  }
   return notices;
 }
 
@@ -301,6 +317,8 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
       return `Done: ${notice.content}`;
     case "rejected":
       return `Not saved: ${notice.content}`;
+    case "updated":
+      return notice.before ? `Updated: ${notice.before} → ${notice.content}` : `Updated: ${notice.content}`;
   }
 }
 

@@ -542,16 +542,53 @@
   margin: 0;
 }
 
-/* Forget stands a little apart from Edit. */
+/* Edit is a real button: outlined, ink, with a pencil. You can't miss it. */
+.memory-action.memory-edit-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
+  background: white;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.memory-action.memory-edit-button:hover,
+.memory-action.memory-edit-button:focus-visible {
+  border-color: var(--teal);
+  background: color-mix(in srgb, var(--teal) 8%, white);
+  color: var(--teal-deep);
+}
+
+/* Forget stays quiet and goes red only on its way to happening. */
+.memory-action.memory-forget:hover,
+.memory-action.memory-forget:focus-visible {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  color: var(--danger);
+}
+
+/* A divider between Forget and the everyday buttons. */
 .memory-gap {
-  width: 6px;
+  width: 1px;
+  height: 18px;
+  margin: 0 8px;
   flex-shrink: 0;
+  background: var(--line);
 }
 
 /* On a narrow drawer the buttons get their own line, always on the right. */
 @media (max-width: 420px) {
   .memory-meta .memory-actions {
     flex-basis: 100%;
+  }
+
+  /* On its own line, Forget goes to the far left and Edit to the far right. */
+  .memory-meta .memory-forget {
+    margin-right: auto;
+  }
+
+  .memory-meta .memory-gap {
+    display: none;
   }
 }
 
@@ -568,7 +605,7 @@
   }
 
   .memory-gap {
-    width: 12px;
+    margin: 0 12px;
   }
 
   .note-open {

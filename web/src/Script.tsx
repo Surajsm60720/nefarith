@@ -29,10 +29,23 @@ type Props = {
   onOpenMemory?: () => void;
   /** Read out once: everything the latest turn saved or asked. */
   announcement?: string;
+  /** English under Japanese lines, by message id. Display only. */
+  glosses?: Record<string, string>;
 };
 
+/** The English under a Japanese line. */
+export function Gloss({ text, className = "gloss" }: { text: string | undefined; className?: string }) {
+  if (!text) return null;
+  return (
+    <p className={className} lang="en">
+      <span className="sr-only">In English: </span>
+      {text}
+    </p>
+  );
+}
+
 /** One quiet line in the script: what was saved, or what is waiting for your OK. */
-function Notice({
+export function Notice({
   notice,
   all,
   nameFor,
@@ -69,7 +82,20 @@ function Notice({
 
 /** The full conversation, like a visual novel's backlog. */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
-  { lines, agentFor, thinkingAgent, onStageName, replayingId, canReplay, onReplay, notices = [], nameFor, onOpenMemory, announcement = "" },
+  {
+    lines,
+    agentFor,
+    thinkingAgent,
+    onStageName,
+    replayingId,
+    canReplay,
+    onReplay,
+    notices = [],
+    nameFor,
+    onOpenMemory,
+    announcement = "",
+    glosses = {},
+  },
   ref,
 ) {
   const named = nameFor ?? ((id: string) => agentFor(id)?.shortName ?? id);
@@ -84,8 +110,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
         <div className="script-empty">
           <p className="script-empty-title">Say hi to {onStageName}.</p>
           <p>
-            Ask for anything. Call someone by name to bring her in: “Ellie, can you…”. Anyone can hand you to whoever
-            fits the job.
+            Everything you and the cast say lands here. Call someone by name to bring her in: “Ellie, can you…”.
           </p>
         </div>
       ) : (
@@ -103,6 +128,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                     ) : null}
                     {line.content}
                   </p>
+                  <Gloss text={glosses[line.id]} />
                 </li>,
                 ...notesAfter(line.id),
               ];
@@ -132,6 +158,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                 <p className="line-text" lang={isMostlyJapanese(line.content) ? "ja" : undefined}>
                   {line.content}
                 </p>
+                <Gloss text={glosses[line.id]} />
               </li>,
               ...notesAfter(line.id),
             ];

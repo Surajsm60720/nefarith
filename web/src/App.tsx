@@ -22,11 +22,12 @@ import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 import type { StageStatus } from "./VrmStage.tsx";
 
-import { Script } from "./Script.tsx";
+import { Notice, Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { ConversationToggle, MicButton } from "./TalkControls.tsx";
+import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
 
 type Role = "user" | "assistant";
@@ -45,6 +46,15 @@ type ChatMessage = {
 };
 
 type VoiceLocale = "en" | "jp";
+
+/** The transcript is open or closed per viewer; the stage comes first. */
+function readScriptOpen(): boolean {
+  try {
+    return localStorage.getItem("nef.script") === "open";
+  } catch {
+    return false;
+  }
+}
 
 type Thread = {
   id: string;
@@ -112,7 +122,13 @@ export default function App() {
   /** A spoken message is on its way (transcribing or answering). */
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [railTab, setRailTab] = useState<"chats" | "memory" | "logs">("chats");
+  const [railTab, setRailTab] = useState<"memory" | "logs">("memory");
+  /** The Script (full transcript) beside or under the stage. */
+  const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
+  const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
+  /** English for Japanese lines, by message id. Display only; never sent anywhere. */
+  const [glosses, setGlosses] = useState<Record<string, string>>({});
+  const glossAsked = useRef(new Set<string>());
   const [memoryTick, setMemoryTick] = useState(0);
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
   /** What got saved or proposed in this chat, shown in the script. */
@@ -230,7 +246,34 @@ export default function App() {
   useEffect(() => {
     const box = messagesBox.current;
     if (box) box.scrollTop = box.scrollHeight;
-  }, [messages, streaming, notices]);
+  }, [messages, streaming, notices, scriptOpen, scriptView, glosses]);
+
+  function toggleScript(next = !scriptOpen) {
+    setScriptOpen(next);
+    if (next) setScriptView("lines");
+    try {
+      localStorage.setItem("nef.script", next ? "open" : "closed");
+    } catch {
+      // Remembering is a convenience only.
+    }
+  }
+
+  /** Ask the hub for English under a Japanese line, once per line. */
+  function requestGloss(line: { id?: string; content?: string; sample?: boolean } | null | undefined) {
+    const id = line?.id;
+    if (!id || id === "live" || line.sample || !line.content || !isMostlyJapanese(line.content)) return;
+    if (glossAsked.current.has(id)) return;
+    glossAsked.current.add(id);
+    void api(`/api/messages/${id}/gloss`, { method: "POST", body: "{}" })
+      .then((data: { gloss?: string | null } | null) => {
+        const gloss = data?.gloss;
+        if (gloss) setGlosses((current) => (current[id] === gloss ? current : { ...current, [id]: gloss }));
+      })
+      .catch(() => {
+        // No English this time; the line itself is still there. Let a later look try again.
+        glossAsked.current.delete(id);
+      });
+  }
 
   // Notices belong to the chat they happened in.
   useEffect(() => {
@@ -322,6 +365,10 @@ export default function App() {
       sentences: readSentences(message),
     }));
     setMessages(next);
+    const stored = (data.glosses ?? {}) as Record<string, string>;
+    setGlosses(stored);
+    // Older Japanese lines without English yet: only the recent few, not a whole history.
+    for (const message of next.slice(-8)) if (!stored[message.id]) requestGloss(message);
     const newest = [...next].reverse().find((message) => message.role === "assistant");
     lastAssistantId.current = newest?.id ?? null;
     lastSentences.current = newest?.sentences ?? [];
@@ -377,6 +424,7 @@ export default function App() {
     localStorage.setItem("nef.activeThread", id);
     setActiveId(id);
     setRailOpen(false);
+    setScriptView("lines");
     await openThread(id);
   }
 
@@ -393,6 +441,7 @@ export default function App() {
     localStorage.setItem("nef.activeThread", id);
     setActiveId(id);
     setRailOpen(false);
+    setScriptView("lines");
     await reloadThreads(id);
     promptRef.current?.focus();
   }
@@ -489,6 +538,7 @@ export default function App() {
         } else if (eventName === "user") {
           setMessages((current) => [...current.filter((message) => !message.sample), payload]);
           lastLineId = payload.id ?? lastLineId;
+          requestGloss(payload);
           // You spoke again: earlier asks can't be answered with a "yes" now.
           setNotices(settleProposals);
           // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
@@ -554,6 +604,7 @@ export default function App() {
             ...current.filter((message) => message.id !== "live"),
             { ...payload, sentences: lastSentences.current },
           ]);
+          requestGloss(payload);
           showPresence({
             state: "idle",
             emotion: payload.emotion || clock.current.emotion,
@@ -1013,6 +1064,38 @@ export default function App() {
     return `…${start >= 0 ? cut.slice(start + 1).trimStart() : cut}`;
   }
 
+  const shownLine = dialogueText();
+  /** English for whatever reply the dialogue box is showing (the spoken clip is part of one). */
+  const dialogueGloss = (() => {
+    if (!shownLine || liveLine) return undefined;
+    const needle = shownLine.replace(/^…/, "").trim();
+    const source = lines
+      .slice(-4)
+      .reverse()
+      .find((line) => line.role === "assistant" && line.content.includes(needle));
+    return source ? glosses[source.id] : undefined;
+  })();
+  const lastUserIndex = lines.findLastIndex((line) => line.role === "user");
+  const lastUser = lastUserIndex >= 0 ? lines[lastUserIndex] : undefined;
+  /** This turn: the owner's latest line and the replies to it. */
+  const turnIds = new Set(lastUserIndex >= 0 ? lines.slice(lastUserIndex).map((line) => line.id) : []);
+  const answering = streaming || speaking || speechPending || talk.phase === "sending";
+  const heard =
+    lastUser && (lastLine?.role === "user" || answering)
+      ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
+      : null;
+  const nameFor = (id: string) => shortNameFor(manifest, id);
+  const anchored = new Set(lines.map((line) => line.id));
+  const stageNotices = notices.filter(
+    (notice) => !notice.afterId || !anchored.has(notice.afterId) || turnIds.has(notice.afterId),
+  );
+  function openMemory() {
+    setMemoryFilter("proposed");
+    setRailTab("memory");
+    setMemoryTick((tick) => tick + 1);
+    setRailOpen(true);
+  }
+
   return (
     <div
       className={`house${railOpen ? " menu-open" : ""}`}
@@ -1035,6 +1118,16 @@ export default function App() {
           {title}
         </p>
         <div className="topbar-controls">
+          <button
+            type="button"
+            className={`pill script-toggle${scriptOpen ? " on" : ""}`}
+            aria-expanded={scriptOpen}
+            aria-controls="script"
+            onClick={() => toggleScript()}
+          >
+            <span className="script-glyph" aria-hidden="true" />
+            <span className="script-label">Script</span>
+          </button>
           <button
             type="button"
             className={`pill voice-toggle${voiceOn ? " on" : ""}`}
@@ -1081,7 +1174,7 @@ export default function App() {
           </button>
         </div>
         <div className="rail-tabs" role="tablist" aria-label="Menu sections">
-          {(["chats", "memory", "logs"] as const).map((tab) => (
+          {(["memory", "logs"] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1096,80 +1189,48 @@ export default function App() {
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
               }}
             >
-              {tab === "chats" ? "Chats" : tab === "memory" ? "Memory" : "Logs"}
+              {tab === "memory" ? "Memory" : "Logs"}
             </button>
           ))}
         </div>
         <div className="menu-panel" id="menu-panel" role="tabpanel" aria-labelledby={`menu-tab-${railTab}`}>
-        {railTab === "chats" ? (
-          <div className="chats-panel">
-            <button
-              type="button"
-              className="new-chat"
-              onClick={() => {
-                void createThread();
-                setRailOpen(false);
-              }}
-              disabled={busyNow}
-            >
-              New chat
-            </button>
-            <ul className="thread-list">
-              {threads.map((thread) => (
-                <li key={thread.id}>
-                  <button
-                    type="button"
-                    className={`thread-item${thread.id === activeId ? " active" : ""}`}
-                    onClick={() => {
-                      stopAllSpeech();
-                      void selectThread(thread.id);
-                      setRailOpen(false);
-                    }}
-                    disabled={busyNow}
-                  >
-                    <span>{thread.title}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <label className="setting">
-              <input
-                type="checkbox"
-                checked={longSession}
-                onChange={(event) => void toggleSession(event.target.checked)}
-              />
-              <span>
-                <strong>Long session</strong>
-                <span className="setting-note">Use the deeper model for this chat. Slower, costs more.</span>
-              </span>
-            </label>
-            <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
-              {health}
-            </p>
-          </div>
-        ) : railTab === "memory" ? (
-          <MemoryPanel
-            refreshKey={memoryTick}
-            nameFor={(id) => shortNameFor(manifest, id)}
-            filter={memoryFilter}
-            onFilter={setMemoryFilter}
-            onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
-          />
-        ) : (
-          <LogsPanel refreshKey={logsTick} />
-        )}
+          {railTab === "memory" ? (
+            <MemoryPanel
+              refreshKey={memoryTick}
+              nameFor={nameFor}
+              filter={memoryFilter}
+              onFilter={setMemoryFilter}
+              onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
+            />
+          ) : (
+            <LogsPanel refreshKey={logsTick} />
+          )}
         </div>
+        <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
+          {health}
+        </p>
       </aside>
 
-      <main className="room" inert={railOpen || undefined}>
+      <main className={`room${scriptOpen ? " script-open" : ""}`} inert={railOpen || undefined}>
         <Stage
           agent={stageAgent}
           cast={cast}
           activeId={activeAgentId}
           speakingId={speakingAgentId}
           presence={presence}
-          caption={dialogueText()}
+          caption={shownLine}
           announce={Boolean(caption)}
+          gloss={dialogueGloss}
+          heard={heard}
+          notes={
+            !scriptOpen && stageNotices.length ? (
+              <ul className="stage-notes" aria-label="Memory">
+                {stageNotices.map((notice) => (
+                  <Notice key={notice.id} notice={notice} all={notices} nameFor={nameFor} onOpenMemory={openMemory} />
+                ))}
+              </ul>
+            ) : null
+          }
           onSelect={(id) => {
             stopAllSpeech();
             void selectAgent(id);
@@ -1177,27 +1238,98 @@ export default function App() {
           onStageStatus={onStageStatus}
         />
 
-        <div className="side">
-          <Script
-            ref={messagesBox}
-            lines={lines}
-            agentFor={agentFor}
-            thinkingAgent={thinkingAgent}
-            onStageName={speakerName}
-            replayingId={replayingId}
-            canReplay={canSay}
-            onReplay={(id) => void sayThat(id)}
-            notices={notices}
-            announcement={noticeSaid}
-            nameFor={(id) => shortNameFor(manifest, id)}
-            onOpenMemory={() => {
-              setMemoryFilter("proposed");
-              setRailTab("memory");
-              setMemoryTick((tick) => tick + 1);
-              setRailOpen(true);
-            }}
-          />
+        <aside
+          className="script-panel"
+          id="script"
+          aria-label="Script"
+          aria-hidden={!scriptOpen}
+          inert={!scriptOpen || undefined}
+        >
+          <div className="script-head">
+            <div className="script-tabs" role="tablist" aria-label="Script">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scriptView === "lines"}
+                className={`rail-tab${scriptView === "lines" ? " active" : ""}`}
+                onClick={() => setScriptView("lines")}
+              >
+                This chat
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scriptView === "chats"}
+                className={`rail-tab${scriptView === "chats" ? " active" : ""}`}
+                onClick={() => setScriptView("chats")}
+              >
+                Past chats
+              </button>
+            </div>
+            <button type="button" className="script-close" onClick={() => toggleScript(false)}>
+              Close
+            </button>
+          </div>
+          {scriptView === "lines" ? (
+            <Script
+              ref={messagesBox}
+              lines={lines}
+              agentFor={agentFor}
+              thinkingAgent={thinkingAgent}
+              onStageName={speakerName}
+              replayingId={replayingId}
+              canReplay={canSay}
+              onReplay={(id) => void sayThat(id)}
+              notices={notices}
+              announcement={scriptOpen ? noticeSaid : ""}
+              nameFor={nameFor}
+              onOpenMemory={openMemory}
+              glosses={glosses}
+            />
+          ) : (
+            <div className="chats-panel">
+              <button
+                type="button"
+                className="new-chat"
+                onClick={() => void createThread()}
+                disabled={busyNow}
+              >
+                New chat
+              </button>
+              <ul className="thread-list">
+                {threads.map((thread) => (
+                  <li key={thread.id}>
+                    <button
+                      type="button"
+                      className={`thread-item${thread.id === activeId ? " active" : ""}`}
+                      aria-current={thread.id === activeId || undefined}
+                      onClick={() => {
+                        stopAllSpeech();
+                        void selectThread(thread.id);
+                      }}
+                      disabled={busyNow}
+                    >
+                      <span>{thread.title}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <label className="setting">
+                <input
+                  type="checkbox"
+                  checked={longSession}
+                  onChange={(event) => void toggleSession(event.target.checked)}
+                />
+                <span>
+                  <strong>Long session</strong>
+                  <span className="setting-note">Use the deeper model for this chat. Slower, costs more.</span>
+                </span>
+              </label>
+            </div>
+          )}
+        </aside>
 
+        <div className="dock">
           <form className={`composer${micLive ? " live" : ""}`} onSubmit={(event) => void send(event)}>
             <MicButton
               phase={talk.phase}
@@ -1213,7 +1345,7 @@ export default function App() {
               id="prompt"
               ref={promptRef}
               rows={1}
-              placeholder={micLive ? "Listening…" : `Talk to ${speakerName}…`}
+              placeholder={micLive ? "Listening…" : `Or type to ${speakerName}…`}
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);
@@ -1242,6 +1374,11 @@ export default function App() {
             )}
             <ConversationToggle on={talk.conversation} micHeld={talk.micHeld} onToggle={talk.toggleConversation} />
           </div>
+          {scriptOpen ? null : (
+            <p className="sr-only" aria-live="polite">
+              {noticeSaid}
+            </p>
+          )}
         </div>
       </main>
     </div>

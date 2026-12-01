@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
@@ -31,6 +31,12 @@ type Props = {
   announce: boolean;
   onSelect: (id: CastAgent["id"]) => void;
   onStageStatus: (status: StageStatus, detail: string) => void;
+  /** English under the dialogue line when it's Japanese. */
+  gloss?: string;
+  /** What the owner just said, shown above her line while she answers. */
+  heard?: { text: string; gloss?: string; spoken: boolean } | null;
+  /** Memory notes from this turn, above the dialogue box. */
+  notes?: ReactNode;
 };
 
 
@@ -39,7 +45,20 @@ function glow(accent: string, amount: number) {
   return `color-mix(in oklab, ${accent} ${amount}%, white)`;
 }
 
-export function Stage({ agent, cast, activeId, speakingId, presence, caption, announce, onSelect, onStageStatus }: Props) {
+export function Stage({
+  agent,
+  cast,
+  activeId,
+  speakingId,
+  presence,
+  caption,
+  announce,
+  onSelect,
+  onStageStatus,
+  gloss,
+  heard,
+  notes,
+}: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   return (
     <section
@@ -65,14 +84,36 @@ export function Stage({ agent, cast, activeId, speakingId, presence, caption, an
         ) : null}
       </div>
 
-      <div className="dialogue" aria-live={announce ? "polite" : "off"}>
-        <p className="nameplate">{agent?.shortName ?? "Nef"}</p>
-        <p
-          className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
-          lang={isMostlyJapanese(caption) ? "ja" : undefined}
-        >
-          {caption || (state === "thinking" ? "…" : presence.line)}
-        </p>
+      <div className="stage-front">
+        {notes}
+        {heard ? (
+          <p className="heard">
+            <span className="heard-label">{heard.spoken ? "You said" : "You"}</span>
+            <span className="heard-text" lang={isMostlyJapanese(heard.text) ? "ja" : undefined}>
+              {heard.text}
+            </span>
+            {heard.gloss ? (
+              <span className="heard-gloss" lang="en">
+                {heard.gloss}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+        <div className="dialogue" aria-live={announce ? "polite" : "off"}>
+          <p className="nameplate">{agent?.shortName ?? "Nef"}</p>
+          <p
+            className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
+            lang={isMostlyJapanese(caption) ? "ja" : undefined}
+          >
+            {caption || (state === "thinking" ? "…" : presence.line)}
+          </p>
+          {gloss && caption ? (
+            <p className="dialogue-gloss" lang="en">
+              <span className="sr-only">In English: </span>
+              {gloss}
+            </p>
+          ) : null}
+        </div>
       </div>
 
       <nav className="cast" aria-label="Companions">

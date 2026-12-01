@@ -119,6 +119,16 @@ describe("noticesFrom", () => {
     expect(notices.map((n) => n.kind)).toEqual(["accepted", "rejected"]);
   });
 
+  it("reads a correction as Updated: before → after", () => {
+    const notices = noticesFrom(
+      { updated: [{ id: 7, before: "Meera's birthday is 14 March.", after: "Meera's birthday is 14 April." }, { id: 8 }] },
+      at,
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.id).toBe("updated:7");
+    expect(noticeText(notices[0]!, () => "Nef")).toBe("Updated: Meera's birthday is 14 March. → Meera's birthday is 14 April.");
+  });
+
   it("treats a remembered item without a status as saved (older hub)", () => {
     expect(noticesFrom({ remembered: [{ content: "Allergic to peanuts" }] }, at)[0]?.kind).toBe("saved");
   });

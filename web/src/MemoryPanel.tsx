@@ -89,6 +89,7 @@ function ConfirmButton(props: {
   onConfirm: () => void;
   disabled?: boolean;
   busy?: boolean;
+  className?: string;
 }) {
   const [armed, setArmed] = useState(false);
   const timer = useRef<number | null>(null);
@@ -101,7 +102,7 @@ function ConfirmButton(props: {
     <>
       <button
         type="button"
-        className={`memory-action${armed ? " armed" : ""}`}
+        className={`memory-action${props.className ? ` ${props.className}` : ""}${armed ? " armed" : ""}`}
         disabled={props.disabled}
         aria-disabled={props.busy || undefined}
         onClick={() => {
@@ -633,6 +634,16 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                         </>
                       ) : (
                         <>
+                          {/* Forget leads, quiet and away from Edit, so a reach for Edit never lands on it. */}
+                          <ConfirmButton
+                            label="Forget"
+                            confirmLabel="Forget it?"
+                            hint="Press again to forget."
+                            busy={inFlight}
+                            className="memory-forget"
+                            onConfirm={() => forget(memory)}
+                          />
+                          <span className="memory-gap" aria-hidden="true" />
                           {memory.kind === "task" ? (
                             <button
                               type="button"
@@ -647,22 +658,24 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                           {done ? null : (
                             <button
                               type="button"
-                              className="memory-action"
+                              className="memory-action memory-edit-button"
                               data-action="edit"
                               aria-disabled={flight}
+                              aria-label={`Edit: ${memory.content}`}
                               onClick={() => startEdit(memory)}
                             >
+                              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+                                <path
+                                  d="M10.8 2.2a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3l-7.6 7.6-3.4.8.8-3.4z"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.5"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
                               Edit
                             </button>
                           )}
-                          <span className="memory-gap" aria-hidden="true" />
-                          <ConfirmButton
-                            label="Forget"
-                            confirmLabel="Forget it?"
-                            hint="Press again to forget."
-                            busy={inFlight}
-                            onConfirm={() => forget(memory)}
-                          />
                         </>
                       )}
                     </span>

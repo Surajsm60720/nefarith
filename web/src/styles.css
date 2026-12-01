@@ -2,7 +2,8 @@
 
 /*
  * The house is a small theatre: a night stage lit in the colour of whoever is
- * on it, a dialogue box for the line being spoken, and the script beside it.
+ * on it, a dialogue box for the line being spoken, and the script you pull
+ * open when you want the whole conversation.
  */
 
 /* Registered so the stage light can fade from one companion's colour to the next. */
@@ -227,20 +228,27 @@ button {
 }
 
 .room {
+  --script-width: clamp(340px, 30vw, 440px);
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(360px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr) 0;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "stage script"
+    "dock script";
+  transition: grid-template-columns 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.room.script-open {
+  grid-template-columns: minmax(0, 1fr) var(--script-width);
 }
 
 /* ---------- Stage ---------- */
 
 .stage {
+  grid-area: stage;
   position: relative;
   min-height: 0;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto;
-  gap: 14px;
-  padding: 18px 22px 16px;
   overflow: hidden;
   isolation: isolate;
 }
@@ -270,8 +278,10 @@ button {
   filter: saturate(0.6);
 }
 
+/* She fills the stage; everything else sits over her. */
 .figure {
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
   container-type: size;
@@ -415,6 +425,126 @@ button {
   }
 }
 
+/* What sits over her feet: this turn's memory notes, what you said, her line. */
+.stage-front {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  padding: 0 22px 10px;
+  pointer-events: none;
+}
+
+.stage-front > * {
+  pointer-events: auto;
+}
+
+/* The owner's line, small, above hers: proof the mic heard right. */
+.heard {
+  max-width: min(100%, 620px);
+  margin: 0;
+  justify-self: end;
+  display: grid;
+  gap: 2px;
+  padding: 7px 12px 8px;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in oklab, var(--night-2) 82%, transparent);
+  border: 1px solid var(--night-line);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.heard-label {
+  color: var(--moon-dim);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.heard-text {
+  color: var(--moon);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.heard-gloss,
+.dialogue-gloss {
+  color: var(--moon-dim);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.dialogue-gloss {
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in oklab, var(--glow) 16%, transparent);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* This turn's memory notes, on the stage while the script is closed. */
+.stage-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: 760px;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+}
+
+.stage-notes .line.note {
+  max-width: min(100%, 60ch);
+}
+
+.stage-notes .note-text {
+  background: color-mix(in oklab, var(--night-2) 86%, transparent);
+  border: 1px solid var(--night-line);
+  color: var(--moon);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.stage-notes .note-mark {
+  background: var(--glow);
+}
+
+.stage-notes .note-proposed .note-text {
+  border: 1px dashed color-mix(in oklab, var(--glow) 55%, transparent);
+  background: color-mix(in oklab, var(--night-2) 86%, transparent);
+  color: var(--moon);
+}
+
+.stage-notes .note-proposed .note-mark {
+  background: transparent;
+  border-color: var(--glow);
+}
+
+.stage-notes .note-ask {
+  color: var(--moon-dim);
+}
+
+.stage-notes .note-open {
+  color: var(--glow);
+}
+
+.stage-notes .note-open:hover,
+.stage-notes .note-open:focus-visible {
+  background: color-mix(in oklab, var(--glow) 14%, transparent);
+  outline-color: var(--glow);
+}
+
 /* Visual-novel dialogue box. */
 .dialogue {
   width: 100%;
@@ -446,18 +576,28 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* With English under it, the line needn't hold room for a third row. */
+.dialogue:has(.dialogue-gloss) .dialogue-line {
+  min-height: 0;
+}
+
 .dialogue-line.waiting {
   color: var(--moon-dim);
   letter-spacing: 0.2em;
 }
 
 .cast {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  max-width: calc(100% - 16px);
   display: flex;
   justify-content: safe center;
   gap: 6px;
   /* Room inside the scroll box so glows and focus rings aren't clipped. */
   padding: 10px 8px 6px;
-  margin: -10px -8px -6px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -529,14 +669,102 @@ button {
 
 /* ---------- Script (conversation) ---------- */
 
-.side {
+.script-panel {
+  grid-area: script;
+  min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
   background: var(--paper);
   color: var(--ink);
   border-radius: 22px 0 0 0;
   color-scheme: light;
+  transition: visibility 0s linear 260ms;
+}
+
+/* Closed: out of the way and out of the tab order (it's also inert). */
+.room:not(.script-open) .script-panel {
+  visibility: hidden;
+}
+
+.room.script-open .script-panel {
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.script-head {
+  /* Keeps its width while the column opens, so nothing reflows mid-slide. */
+  width: var(--script-width);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 4px 16px;
+}
+
+.script-tabs {
+  flex: 1;
+  display: flex;
+  gap: 6px;
+}
+
+.script-close {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.script-close:hover,
+.script-close:focus-visible {
+  border-color: var(--teal);
+  outline: none;
+}
+
+.script-close:focus-visible,
+.script-tabs .rail-tab:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 1px;
+}
+
+.script-panel > .script,
+.script-panel > .chats-panel {
+  width: var(--script-width);
+}
+
+.script-panel > .chats-panel {
+  min-height: 0;
+  padding: 10px 16px calc(14px + var(--safe-bottom));
+}
+
+/* Script button in the top bar: a page with lines. */
+.script-glyph {
+  width: 12px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background: linear-gradient(currentColor, currentColor) 2px 3px / 5px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) 2px 7px / 5px 1.5px no-repeat;
+  opacity: 0.85;
+}
+
+.script-toggle.on {
+  border-color: var(--glow-soft);
+  background: color-mix(in oklab, var(--glow) 14%, transparent);
+}
+
+/* English under a Japanese line. */
+.gloss {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .script {
@@ -783,35 +1011,46 @@ button {
   }
 }
 
-/* ---------- Composer ---------- */
+/* ---------- Talk dock: under the stage, on the night ---------- */
+
+.dock {
+  grid-area: dock;
+  min-width: 0;
+  width: 100%;
+  max-width: 808px;
+  justify-self: center;
+  padding: 0 22px;
+}
 
 .composer {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
   align-items: end;
-  padding: 10px 16px 4px;
-  border-top: 1px solid var(--line);
-  transition: background-color 150ms ease;
+  padding: 8px;
+  border: 1px solid var(--night-line);
+  border-radius: 20px;
+  background: var(--night-2);
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 /* The mic is open: the whole composer says so, not just the button. */
 .composer.live {
-  background: color-mix(in oklab, var(--danger) 7%, var(--paper));
-  border-top-color: color-mix(in oklab, var(--danger) 45%, var(--line));
+  background: color-mix(in oklab, var(--danger) 16%, var(--night-2));
+  border-color: color-mix(in oklab, var(--danger) 60%, var(--night-line));
 }
 
 .mic {
   --mic-level: 0;
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: white;
-  color: var(--ink);
+  border: 1px solid color-mix(in oklab, var(--glow) 40%, transparent);
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--accent) 45%, var(--night));
+  color: var(--moon);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -821,14 +1060,14 @@ button {
 
 .mic:hover,
 .mic:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--glow);
+  background: color-mix(in oklab, var(--accent) 65%, var(--night));
   outline: none;
 }
 
 .mic:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--accent) 45%, white);
-  outline-offset: 1px;
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
 }
 
 .mic[data-phase="opening"],
@@ -863,29 +1102,34 @@ button {
 
 .composer textarea {
   width: 100%;
-  min-height: 48px;
+  min-height: 52px;
   max-height: 9rem;
   field-sizing: content;
   resize: none;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
+  padding: 14px 12px;
+  border: 1px solid transparent;
   border-radius: 14px;
-  background: white;
-  color: var(--ink);
+  background: transparent;
+  color: var(--moon);
   font: inherit;
   font-size: 1rem;
   line-height: 1.4;
 }
 
+.composer textarea::placeholder {
+  color: var(--moon-dim);
+  opacity: 0.8;
+}
+
 .composer textarea:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--accent) 45%, white);
-  outline-offset: 1px;
-  border-color: var(--accent);
+  outline: none;
+  border-color: var(--night-line);
+  background: color-mix(in oklab, var(--night) 60%, transparent);
 }
 
 .send {
   min-width: 76px;
-  min-height: 48px;
+  min-height: 52px;
   padding: 0 18px;
   border: 0;
   border-radius: 14px;
@@ -897,12 +1141,20 @@ button {
 
 .send:hover,
 .send:focus-visible {
-  background: color-mix(in oklab, var(--accent) 80%, black);
+  background: color-mix(in oklab, var(--accent) 80%, white);
   outline: none;
 }
 
+.send:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
+}
+
+/* Nothing typed: the button steps back so the mic leads. */
 .send:disabled {
-  opacity: 0.5;
+  background: transparent;
+  color: var(--moon-dim);
+  opacity: 0.6;
   cursor: default;
 }
 
@@ -910,7 +1162,7 @@ button {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 2px 16px calc(6px + var(--safe-bottom)) 18px;
+  padding: 4px 4px calc(8px + var(--safe-bottom)) 10px;
 }
 
 .status,
@@ -920,7 +1172,7 @@ button {
   min-height: 1.6rem;
   margin: 0;
   padding-top: 6px;
-  color: var(--muted);
+  color: var(--moon-dim);
   font-size: 0.8rem;
   line-height: 1.4;
 }
@@ -940,10 +1192,10 @@ button {
   gap: 8px;
   min-height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--night-line);
   border-radius: 999px;
   background: transparent;
-  color: var(--muted);
+  color: var(--moon-dim);
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
@@ -951,19 +1203,19 @@ button {
 
 .talk-mode:hover,
 .talk-mode:focus-visible {
-  border-color: var(--accent);
-  color: var(--ink);
+  border-color: var(--glow-soft);
+  color: var(--moon);
   outline: none;
 }
 
 .talk-mode:focus-visible {
-  outline: 2px solid color-mix(in oklab, var(--accent) 45%, white);
+  outline: 2px solid var(--glow);
   outline-offset: 1px;
 }
 
 .talk-mode.on {
-  border-color: color-mix(in oklab, #2e9a6a 55%, var(--line));
-  color: var(--ink);
+  border-color: color-mix(in oklab, #2e9a6a 70%, var(--night-line));
+  color: var(--moon);
 }
 
 .talk-mode.on .voice-dot {
@@ -974,17 +1226,17 @@ button {
 
 /* Conversation mode holding the mic: say so on the toggle itself. */
 .talk-mode.held {
-  border-color: color-mix(in oklab, var(--danger) 55%, var(--line));
+  border-color: color-mix(in oklab, var(--danger) 70%, var(--night-line));
 }
 
 .talk-mode-mic {
   width: 14px;
   height: 14px;
-  color: var(--danger);
+  color: color-mix(in oklab, var(--danger) 40%, white);
 }
 
 .talk-mode-note {
-  color: var(--danger);
+  color: color-mix(in oklab, var(--danger) 40%, white);
   font-weight: 700;
 }
 
@@ -1006,7 +1258,7 @@ button {
 }
 
 .status.error {
-  color: var(--danger);
+  color: color-mix(in oklab, var(--danger) 40%, white);
 }
 
 /* ---------- Menu drawer ---------- */
@@ -1119,18 +1371,51 @@ button {
   font-size: 0.78rem;
 }
 
-/* ---------- Narrow screens: stage on top, script below ---------- */
+/* ---------- Narrow screens: the script is a sheet that pulls up under the stage ---------- */
 
 @media (max-width: 900px) {
   .room {
+    --script-width: 100vw;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 0 auto;
+    grid-template-areas:
+      "stage"
+      "script"
+      "dock";
+    transition: grid-template-rows 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
-  .stage {
-    height: min(48dvh, 440px);
-    gap: 10px;
-    padding: 10px 14px 12px;
+  .room.script-open {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(150px, 1fr) min(58dvh, 560px) auto;
+  }
+
+  .script-panel {
+    border-radius: 22px 22px 0 0;
+  }
+
+  .script-panel > .script,
+  .script-panel > .chats-panel,
+  .script-head {
+    width: auto;
+  }
+
+  /* With the sheet up, she stays in view; her lines are in the sheet. */
+  .room.script-open .stage-front,
+  .room.script-open .cast {
+    display: none;
+  }
+
+  .stage-front {
+    padding: 0 12px 8px;
+  }
+
+  .dock {
+    padding: 0 12px;
+  }
+
+  .room.script-open .dock {
+    padding-top: 8px;
   }
 
   .dialogue {
@@ -1139,16 +1424,12 @@ button {
 
   .dialogue-line {
     min-height: 2.6em;
-    max-height: 4.6em;
+    max-height: 6em;
     overflow-y: auto;
   }
 
-  .side {
-    border-radius: 22px 22px 0 0;
-  }
-
   .script {
-    padding: 16px 16px 8px;
+    padding: 12px 16px 8px;
   }
 
   .script-empty {
@@ -1176,6 +1457,21 @@ button {
 
   .voice-toggle {
     width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  /* The page glyph alone says Script on a phone; the word stays for screen readers. */
+  .script-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .script-toggle {
+    width: 44px;
     padding: 0;
     justify-content: center;
   }
@@ -1231,15 +1527,19 @@ button {
   }
 }
 
-/* Short screens (landscape phones): give the script room. */
+/* Short screens (landscape phones): a smaller dialogue box, and the sheet leaves her room. */
 @media (max-height: 520px) and (max-width: 900px) {
-  .stage {
-    height: 62dvh;
+  .room.script-open {
+    grid-template-rows: minmax(90px, 1fr) 52dvh auto;
   }
 
   .dialogue-line {
     min-height: 1.5em;
     max-height: 3em;
+  }
+
+  .heard {
+    display: none;
   }
 }
 
@@ -1252,7 +1552,9 @@ button {
   .menu,
   .scrim,
   .composer,
-  .mic {
+  .mic,
+  .room,
+  .script-panel {
     transition: none;
   }
 
