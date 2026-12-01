@@ -321,6 +321,37 @@ button {
   display: none;
 }
 
+/* A stage that failed to load: a short note instead of her model. */
+.stage-fallback {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 16px;
+  color: var(--moon-dim);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.stage-fallback p {
+  margin: 0;
+}
+
+.stage-fallback button {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--night-line);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--moon);
+  font: inherit;
+  cursor: pointer;
+}
+
+.stage-fallback button:focus-visible {
+  outline: 2px solid var(--moon);
+  outline-offset: 2px;
+}
+
 /* Until a model is on disk, each companion is her initial, lit by her voice. */
 .sigil {
   /* Fit the space the stage leaves, so the ring never runs under the dialogue box. */

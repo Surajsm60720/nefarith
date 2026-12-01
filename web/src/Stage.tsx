@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
+import { StageBoundary } from "./StageBoundary.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
 import type { StageStatus } from "./VrmStage.tsx";
@@ -70,6 +71,7 @@ export function Stage({
     >
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
+        <StageBoundary resetKey={agent?.id}>
         {agent ? (
           <Suspense fallback={null}>
             <VrmStage
@@ -82,6 +84,7 @@ export function Stage({
             />
           </Suspense>
         ) : null}
+        </StageBoundary>
       </div>
 
       <div className="stage-front">
