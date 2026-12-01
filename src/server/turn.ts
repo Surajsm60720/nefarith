@@ -1,6 +1,7 @@
 import { withTimeNotes } from "./clock.ts";
 import { stripControlTags } from "./directive-gate.ts";
 import { isMood } from "./mood.ts";
+import { extractMoodLines } from "./mood-line.ts";
 import { toModelHistory } from "./sentences.ts";
 
 type TurnMessage = {
@@ -9,8 +10,7 @@ type TurnMessage = {
   sentences?: string | null;
   agent_id?: string | null;
   created_at?: string | null;
-  mood?: string | null;
-  mood_intensity?: number | null;
+  mood_line?: string | null;
 };
 
 export type TurnSpeaker = {
@@ -37,18 +37,22 @@ export function buildModelMessages(
   // Older replies may carry a leaked control tag; replaying it primes the model to leak again.
   const flattened = toModelHistory(history).map((message, index) => ({
     role: message.role,
-    content: message.role === "assistant" ? stripControlTags(message.content) : message.content,
+    // A mood line that leaked into an older reply is never replayed as speech.
+    content:
+      message.role === "assistant"
+        ? extractMoodLines(stripControlTags(message.content), history[index]?.agent_id ?? "", true).text
+        : message.content,
     created_at: history[index]?.created_at,
   }));
   const timed = withTimeNotes(flattened, now, timeZone);
   return timed.map((message, index) => {
     const agentId = history[index]?.agent_id;
     if (!speaker || message.role !== "assistant" || !agentId || agentId === speaker.id) {
-      // Her own past replies keep the mood line she opened them with, so every
-      // turn shows her the habit (the stored text never has it).
-      const mood = history[index]?.mood;
-      if (speaker && message.role === "assistant" && agentId === speaker.id && isMood(mood)) {
-        return { role: message.role, content: `mood ${mood} ${history[index]?.mood_intensity ?? 0.5}\n${message.content}` };
+      // Her own past replies keep the mood line she actually wrote (not an
+      // override), so every turn shows her the habit; the stored text never has it.
+      const written = history[index]?.mood_line;
+      if (speaker && message.role === "assistant" && agentId === speaker.id && written && isMood(written.split(" ")[0])) {
+        return { role: message.role, content: `mood ${written}\n${message.content}` };
       }
       return { role: message.role, content: message.content };
     }

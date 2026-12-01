@@ -10,7 +10,7 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import type { createAnthropic } from "./anthropic.ts";
-import { heuristicMood } from "./appraisal.ts";
+import { heavyPersonalNews, heuristicMood } from "./appraisal.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
@@ -21,7 +21,8 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
-import { legacyEmotion, settleMood as settle, stripMoodLine, type ReplyMood } from "./mood.ts";
+import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
+import { extractMoodLines } from "./mood-line.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -116,23 +117,32 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // message, sent as a provisional mood. The reply's own first line, decided
     // from the owner's words before she writes anything, replaces it.
     const provisional = heuristicMood(speaker.id, content);
+    const heavyNews = heavyPersonalNews(content);
+    const heavy = heavyNews ? moodFor(speaker.id, heavyNews.mood, heavyNews.intensity) : null;
     let replyMood: ReplyMood = provisional;
-    /** Where the final mood came from: her reply's mood line, or the keyword read when it had none. */
-    let moodSource: "reply" | "heuristic" | null = null;
+    /**
+     * Where the final mood came from: her mood line, the keyword read
+     * overruling it (heavy personal news she answered lightly), or the
+     * keyword read because she wrote none.
+     */
+    let moodSource: "reply" | "override" | "heuristic" | null = null;
+    /** Her mood line as she wrote it ("happy 0.6"); replayed in her history, never the overruled one. */
+    let writtenMood: string | null = null;
     const history = db.listMessages(thread.id);
     const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
-    const reader = createSpeechReader();
-    const gate = createDirectiveGate({ moodFor: speaker.id });
+    let reader = createSpeechReader();
+    let gate = createDirectiveGate({ moodFor: speaker.id });
     /** Once the gate knows whether the reply opened with a mood line: fix the mood and tell the stage, before any words. */
     const settleMood = () => {
       if (moodSource) return;
       const stated = gate.mood();
       if (stated === undefined) return;
-      replyMood = settle(stated, provisional);
-      moodSource = stated && replyMood === stated ? "reply" : "heuristic";
+      replyMood = settle(stated, provisional, heavy);
+      moodSource = !stated ? "heuristic" : replyMood === stated ? "reply" : "override";
+      writtenMood = gate.written();
       emit("mood", { agentId: speaker.id, mood: replyMood.mood, intensity: replyMood.intensity });
     };
     const speechId = randomUUID();
@@ -245,6 +255,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         agent_id: speaker.id,
         mood: replyMood.mood,
         mood_intensity: replyMood.intensity,
+        mood_line: writtenMood,
         created_at: new Date().toISOString(),
       };
       db.addMessage(assistant);
@@ -395,9 +406,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
     });
-    await anthropic.streamReply({
+    /** Set when a reply came back as nothing but a mood line; it gets one more try. */
+    let onlyMood = false;
+    const attempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
-      trailingContext: trailing,
+      trailingContext: retry
+        ? `${trailing ?? ""}\n[context] Your last try had only the mood line and no words. Write the mood line, then your reply.`.trim()
+        : trailing,
       history,
       longSession: useDeep,
       speaker: { id: speaker.id, names },
@@ -412,6 +427,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           finished = true;
           const rest = gate.finish();
           settleMood();
+          // Nothing but a mood line: no empty bubble, no empty speech.
+          if (!gate.raw().trim()) {
+            onlyMood = true;
+            return;
+          }
           if (rest) emitStep(reader.push(rest));
           const final = reader.finish();
           emitStep(final);
@@ -449,11 +469,43 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       },
     });
 
+    await attempt(false);
+    if (onlyMood) {
+      onlyMood = false;
+      finished = false;
+      assembled = "";
+      reader = createSpeechReader();
+      gate = createDirectiveGate({ moodFor: speaker.id });
+      await attempt(true);
+      if (onlyMood) {
+        logUsage({
+          kind: "error",
+          thread_id: thread.id,
+          message_id: null,
+          agent_id: speaker.id,
+          provider: "anthropic",
+          model: useDeep ? cfg.modelDeep : cfg.modelFast,
+          ok: false,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail: "reply had only a mood line, twice",
+          meta: null,
+        });
+        emit("error", { error: `${speaker.shortName} didn't find any words. Try again?` });
+        live?.finish();
+        return null;
+      }
+    }
+
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const fallback = parseReply(parseHandoffDirective(stripMoodLine(stripControlTags(assembled))).cleanText);
-      persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
+      const spoken = extractMoodLines(stripControlTags(assembled), speaker.id, true).text;
+      const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
+      if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }
     live?.finish();
     return turnAction;

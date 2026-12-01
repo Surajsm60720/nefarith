@@ -23,3 +23,16 @@ describe("marksOwnCache", () => {
     assert.equal(marksOwnCache("not a url"), false);
   });
 });
+
+describe("withCacheBreakpoint", () => {
+  it("marks the last stable message, so the per-turn hub lines after it stay out of the cache key", async () => {
+    const { withCacheBreakpoint } = await import("./anthropic.ts");
+    const marked = withCacheBreakpoint([
+      { role: "user" as const, content: "hi" },
+      { role: "assistant" as const, content: "Mm. Hey." },
+      { role: "user" as const, content: "how's it going" },
+    ]);
+    assert.equal(marked[0]?.content, "hi");
+    assert.deepEqual(marked[2]?.content, [{ type: "text", text: "how's it going", cache_control: { type: "ephemeral" } }]);
+  });
+});

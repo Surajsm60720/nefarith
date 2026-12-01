@@ -325,7 +325,7 @@ export function createSpeechReader() {
 
 /**
  * Past replies as the model sees them: the spoken sentences, without emotion
- * tags. Tags no longer drive anything (the appraised mood does), and
+ * tags. Tags no longer drive anything (the mood line does), and
  * replaying them only taught the model to keep writing them.
  */
 export function toModelHistory(

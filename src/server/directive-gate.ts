@@ -1,8 +1,6 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
-import { isMoodLine, MOODS, mayBeMoodLine, parseMoodLine, type ReplyMood } from "./mood.ts";
-
-/** A first line that meant to be a mood line but isn't one we can read ("mood happy", "Mood: whisper!"). */
-const MOOD_LIKE = new RegExp(`^\\s*mood\\s*:?\\s*(?:${MOODS.join("|")})\\b[^\\n]{0,24}$`, "i");
+import type { ReplyMood } from "./mood.ts";
+import { extractMoodLines } from "./mood-line.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -112,14 +110,13 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let raw = "";
   /**
    * With `moodFor` (the speaker's id) the reply is expected to open with a
-   * hidden `mood <id> <intensity>` line. It is held, never forwarded, and
-   * parsed: undefined while that's still unknown, null when the reply had none.
+   * `mood <id> <intensity>` line. Every mood line, wherever it is and however
+   * it's dressed, is held and taken out (src/server/mood-line.ts); the first
+   * one is her mood: undefined while that's unknown, null when she wrote none.
    */
   let mood: ReplyMood | null | undefined = options.moodFor ? undefined : null;
-  let skipSpace = false;
-  /** Where the text after the mood line starts. */
-  let moodEnd = 0;
-  /** `raw` without control tags; everything below reads this. */
+  let written: string | null = null;
+  /** `raw` without control tags (and mood lines); everything below reads this. */
   let clean = "";
   let forwarded = 0;
   let leadChecked = false;
@@ -140,33 +137,22 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     return { offset, complete };
   }
 
-  /** Read (and swallow) the opening mood line. False while it's still arriving. */
-  function takeMood(final: boolean): boolean {
-    if (mood !== undefined) return true;
-    const newline = clean.indexOf("\n");
-    const first = newline < 0 ? clean : clean.slice(0, newline);
-    if (newline < 0 && !final) {
-      if (mayBeMoodLine(first)) return false;
-      mood = null;
-      return true;
+  function refresh(final: boolean) {
+    let base = final ? stripControlTags(raw).replace(/<\/?[a-z_:]*$/i, "") : stripControlTags(raw, false);
+    if (!options.moodFor) {
+      clean = base;
+      return;
     }
-    mood = parseMoodLine(options.moodFor!, first);
-    if (mood || isMoodLine(first) || MOOD_LIKE.test(first)) {
-      forwarded = newline < 0 ? clean.length : newline + 1;
-      moodEnd = forwarded;
-      skipSpace = true;
-    }
-    return true;
+    // Nothing after an unclosed control tag is read yet: it may hide what comes first.
+    const open = final ? null : CONTROL_OPEN.exec(base);
+    if (open) base = base.slice(0, open.index);
+    const found = extractMoodLines(base, options.moodFor, final);
+    clean = found.text;
+    mood = found.mood;
+    written = found.written;
   }
 
   function release(final: boolean): string {
-    if (!takeMood(final)) return "";
-    // The reply proper starts after any blank lines that follow the mood line.
-    if (skipSpace) {
-      while (forwarded < clean.length && /\s/.test(clean[forwarded]!)) forwarded += 1;
-      if (forwarded >= clean.length && !final) return "";
-      skipSpace = false;
-    }
     // A reply must never open with a cast name tag ("[Ellie] …"). Hold the
     // opening bracket until we know, then skip the tag if it is one.
     if (!leadChecked) {
@@ -197,16 +183,18 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   return {
     push(delta: string): string {
       raw += delta;
-      clean = stripControlTags(raw, false);
+      refresh(false);
       return release(false);
     },
     finish(): string {
-      clean = stripControlTags(raw).replace(/<\/?[a-z_:]*$/i, "");
+      refresh(true);
       return release(true);
     },
-    /** Everything the model wrote, minus control tags and the mood line, for parsing directives. */
-    raw: () => clean.slice(moodEnd),
-    /** The reply's own mood line: undefined until known, null when it had none. */
+    /** Everything the model wrote, minus control tags and mood lines, for parsing directives. */
+    raw: () => clean,
+    /** The mood her first line gave: undefined until known, null when it had none. */
     mood: () => mood,
+    /** That mood as she wrote it ("happy 0.6"), for replaying her history. */
+    written: () => written,
   };
 }

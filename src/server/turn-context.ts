@@ -99,7 +99,7 @@ export function turnContext(args: {
   }
   // Last, so it's the freshest thing she reads before writing.
   if (args.moodLine) {
-    lines.push("[context] First line, exactly like `mood happy 0.6`: how the owner's newest message makes you feel. Then your reply.");
+    lines.push("[context] First line, on its own: `mood <one of the moods> <0–1>` for how the owner's newest message makes you feel. Then your reply.");
   }
   return lines.length ? lines.join("\n") : undefined;
 }

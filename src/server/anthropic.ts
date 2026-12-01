@@ -48,6 +48,15 @@ export type StreamHandlers = {
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
 };
 
+/** The same messages with a cache breakpoint on the last one. */
+export function withCacheBreakpoint<M extends { role: "user" | "assistant"; content: string }>(messages: M[]) {
+  return messages.map((message, index) =>
+    index === messages.length - 1
+      ? { role: message.role, content: [{ type: "text" as const, text: message.content, cache_control: { type: "ephemeral" as const } }] }
+      : { role: message.role, content: message.content },
+  );
+}
+
 /** Gateways in front of the API may add their own cache markers; only mark direct calls. */
 export function marksOwnCache(baseUrl: string): boolean {
   try {
@@ -160,16 +169,20 @@ export function createAnthropic(cfg: Config) {
       const built = buildModelMessages(args.history, new Date(), zone, args.speaker);
       // The API needs the turn to end on the user side; a summon leaves the
       // previous companion's reply last, so the hub's note closes the turn.
+      // On direct calls the cache breakpoint sits on the last stable message
+      // (the conversation so far), never on the per-turn hub lines after it,
+      // so the next turn reads this one's cache. A gateway adds its own markers.
+      const stable = ownCache ? withCacheBreakpoint(built) : built;
       const messages = args.trailingContext
-        ? [...built, { role: "user" as const, content: args.trailingContext }]
-        : built;
+        ? [...stable, { role: "user" as const, content: args.trailingContext }]
+        : stable;
 
       let raw = "";
       let ttftMs: number | null = null;
       const started = performance.now();
       try {
-        // Cache the per-agent system prompt and, via the top-level marker, the
-        // conversation so far. Both stay byte-stable between turns.
+        // Cache the per-agent system prompt and the conversation so far. Both
+        // stay byte-stable between turns.
         const stream = client.messages.stream({
           model,
           max_tokens: plan.mode === "full" ? 16000 : 4096,
@@ -177,7 +190,6 @@ export function createAnthropic(cfg: Config) {
             ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
             : args.system,
           messages,
-          ...(ownCache ? { cache_control: { type: "ephemeral" } } : {}),
           ...thinkingFields(plan),
         } as Parameters<typeof client.messages.stream>[0]);
 

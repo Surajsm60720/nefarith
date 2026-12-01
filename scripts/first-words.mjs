@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { loadConfig } from "../src/server/config.ts";
 import { loadAgents } from "../src/server/agents.ts";
 import { openDb } from "../src/server/db.ts";
-import * as anthropicModule from "../src/server/anthropic.ts";
+import { createAnthropic } from "../src/server/anthropic.ts";
 import { createApp } from "../src/server/app.ts";
 
 const n = Number(process.argv[process.argv.indexOf("--n") + 1]) || 10;
@@ -36,17 +36,13 @@ const cfg = { ...real, port: 0, dataDir: join(dir, "data"), dbPath: join(dir, "d
 mkdirSync(cfg.notesDir, { recursive: true });
 const db = openDb(cfg);
 const agents = loadAgents(cfg.root);
-// Older hubs took a separate appraiser; pass it when it exists so a before/after compare is fair.
-const appraise = anthropicModule.createMoodAppraiser?.(cfg);
-if (appraise) await appraise({ agentId: "nef", shortName: "Nef", ownerText: "hey", recent: [] });
 const app = await createApp({
   cfg,
   db,
-  anthropic: anthropicModule.createAnthropic(cfg),
+  anthropic: createAnthropic(cfg),
   voice: { health: async () => ({ ok: false, detail: "off" }), speak: off, speakStream: off },
   speechCache: { prepare() {}, status: () => ({ status: "idle" }), getOrSpeak: off },
   agents,
-  ...(appraise ? { appraise } : {}),
 });
 const base = await app.listen({ port: 0, host: "127.0.0.1" });
 const post = async (path, body) =>

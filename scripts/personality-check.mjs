@@ -36,6 +36,7 @@ import { openDb } from "../src/server/db.ts";
 import { createAnthropic, marksOwnCache } from "../src/server/anthropic.ts";
 import { createApp } from "../src/server/app.ts";
 import { estimateLlmUsd } from "../src/server/usage.ts";
+import { classifyLine } from "../src/server/mood-line.ts";
 import { addressedAgents, addressesEveryone } from "../src/server/address.ts";
 
 const JUDGE_MODEL = "claude-haiku-5-5";
@@ -321,16 +322,22 @@ function emotionSummary(emotions) {
   return [...counts].map(([e, n]) => (n > 1 ? `${e} ×${n}` : e)).join(", ");
 }
 
-function moodSourceSummary(rows) {
-  const reply = rows.filter((r) => r === "reply").length;
-  return `Mood lines: ${reply} of ${rows.length} replies opened with one; the rest used the keyword read`;
+function moodSourceSummary(rows, leaks) {
+  const wrote = rows.filter((r) => r === "reply" || r === "override").length;
+  const overridden = rows.filter((r) => r === "override").length;
+  return `Mood lines: ${wrote} of ${rows.length} replies wrote one (${overridden} overruled by heavy news); leaked mood lines: ${leaks.length}${leaks.length ? ` (${leaks.join("; ")})` : ""}`;
+}
+
+/** Lines in a reply the owner would read as a mood line. */
+function moodLeaks(text) {
+  return (text ?? "").split("\n").filter((line) => classifyLine(line, true, true).kind === "mood");
 }
 
 function moodLabel(mood) {
   return mood ? `${mood.mood} ${Number(mood.intensity).toFixed(2)}` : "–";
 }
 
-/** Appraised moods per companion: "flustered ×3, happy ×2". */
+/** Final moods per companion: "flustered ×3, happy ×2". */
 function moodMarkdown(run) {
   const rows = run.companions.map((c) => {
     const counts = new Map();
@@ -377,7 +384,7 @@ function renderMarkdown(run, comparison) {
   out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
-  if (run.moodSources?.length) out.push(`- ${moodSourceSummary(run.moodSources)}`);
+  if (run.moodSources?.length) out.push(`- ${moodSourceSummary(run.moodSources, run.moodLeaks ?? [])}`);
   if (run.judge) out.push(`- Judge: tokens in ${run.judge.inputTokens} / out ${run.judge.outputTokens} · est. $${run.judge.usd.toFixed(4)}`);
   out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
   out.push(`- Total est. cost: $${(run.totals.usd + (run.judge?.usd ?? 0)).toFixed(4)}`, "");
@@ -476,6 +483,8 @@ async function main() {
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, usd: 0 },
     /** One per companion turn: "reply" when it opened with a mood line, else "heuristic". */
     moodSources: [],
+    /** Mood lines that reached the owner (target: none). */
+    moodLeaks: [],
     judge: null,
   };
 
@@ -503,6 +512,7 @@ async function main() {
           companion.usd += t.usd;
           if (t.agentId === id && !companion.models.includes(t.model)) companion.models.push(t.model);
           if (t.moodSource) run.moodSources.push(t.moodSource);
+          for (const line of moodLeaks(t.text)) run.moodLeaks.push(`${t.agentId}/${prompt.id}: ${line}`);
         }
         companion.results.push({
           promptId: prompt.id,
