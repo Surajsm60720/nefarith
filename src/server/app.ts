@@ -332,7 +332,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const sendMemoryResult = (reply: FastifyReply, result: MemoryUpdateResult) => {
     if (result.ok) return { memory: result.memory };
     const [code, error] = MEMORY_ERRORS[result.error];
-    return reply.code(code).send({ error });
+    return reply.code(code).send({ error, reason: result.error });
   };
   /** A key is only for preferences; a key without a kind makes it one. */
   const keyFor = (kind: string | undefined, key: string | null | undefined) => {
@@ -367,7 +367,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   app.patch("/api/memories/:id", async (request, reply) => {
     const id = memoryId(request);
-    if (id == null || !db.memory.get(id)) return reply.code(404).send({ error: "Memory not found" });
+    if (id == null || !db.memory.get(id)) return sendMemoryResult(reply, { ok: false, error: "not-found" });
     const parsed = memoryPatch.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
     const key = keyFor(parsed.data.kind, parsed.data.key);
@@ -379,20 +379,20 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   app.post("/api/memories/:id/accept", async (request, reply) => {
     const id = memoryId(request);
-    if (id == null) return reply.code(404).send({ error: "Memory not found" });
+    if (id == null) return sendMemoryResult(reply, { ok: false, error: "not-found" });
     return sendMemoryResult(reply, db.memory.accept(id, new Date().toISOString()));
   });
 
   app.post("/api/memories/:id/reject", async (request, reply) => {
     const id = memoryId(request);
-    if (id == null) return reply.code(404).send({ error: "Memory not found" });
+    if (id == null) return sendMemoryResult(reply, { ok: false, error: "not-found" });
     return sendMemoryResult(reply, db.memory.reject(id, new Date().toISOString()));
   });
 
   app.delete("/api/memories/:id", async (request, reply) => {
     const id = memoryId(request);
     if (id == null || !db.memory.remove(id)) {
-      return reply.code(404).send({ error: "Memory not found" });
+      return sendMemoryResult(reply, { ok: false, error: "not-found" });
     }
     return reply.code(204).send();
   });

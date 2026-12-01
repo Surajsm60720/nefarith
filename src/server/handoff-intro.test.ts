@@ -523,10 +523,15 @@ describe("intentional memory", () => {
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: {} })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { status: "proposed" } })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { kind: "task", key: "x" } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "music.likes" } })).statusCode, 409);
-    assert.equal((await app.inject({ method: "PATCH", url: "/api/memories/99999", payload: { content: "x" } })).statusCode, 404);
-    assert.equal((await app.inject({ method: "POST", url: "/api/memories/99999/accept" })).statusCode, 404);
-    assert.equal((await app.inject({ method: "POST", url: `/api/memories/${task.id}/reject` })).statusCode, 409);
+    const conflict = await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "music.likes" } });
+    assert.deepEqual([conflict.statusCode, conflict.json().reason], [409, "key-taken"]);
+    assert.equal(typeof conflict.json().error, "string");
+    const missing = await app.inject({ method: "PATCH", url: "/api/memories/99999", payload: { content: "x" } });
+    assert.deepEqual([missing.statusCode, missing.json().reason], [404, "not-found"]);
+    const missingAccept = await app.inject({ method: "POST", url: "/api/memories/99999/accept" });
+    assert.deepEqual([missingAccept.statusCode, missingAccept.json().reason], [404, "not-found"]);
+    const notProposed = await app.inject({ method: "POST", url: `/api/memories/${task.id}/reject` });
+    assert.deepEqual([notProposed.statusCode, notProposed.json().reason], [409, "not-proposed"]);
     assert.equal((await app.inject({ method: "GET", url: "/api/memories?status=nope" })).statusCode, 400);
     assert.ok((await memories("?kind=&status=")).length > 0);
     assert.ok((await memories()).every((m: { status: string }) => m.status !== "archived"));
@@ -542,9 +547,11 @@ describe("intentional memory", () => {
     const fresh = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Likes rain.", kind: "fact" } });
     assert.deepEqual([fresh.statusCode, fresh.json().existing, fresh.json().replaced], [201, false, null]);
     // completed is only for an open task.
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { status: "completed" } })).statusCode, 400);
+    const notTask = await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { status: "completed" } });
+    assert.deepEqual([notTask.statusCode, notTask.json().reason], [400, "not-task"]);
     const waitingTask = db.memory.add({ content: "Call the bank.", kind: "task", status: "proposed", now: new Date().toISOString() });
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${waitingTask.id}`, payload: { status: "completed" } })).statusCode, 409);
+    const notOpen = await app.inject({ method: "PATCH", url: `/api/memories/${waitingTask.id}`, payload: { status: "completed" } });
+    assert.deepEqual([notOpen.statusCode, notOpen.json().reason], [409, "not-open"]);
     // A key with no kind makes it a preference; archiving lets the key go.
     const keyed = await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { key: "weather.likes" } });
     assert.deepEqual([keyed.json().memory.kind, keyed.json().memory.key], ["preference", "weather.likes"]);
@@ -557,6 +564,7 @@ describe("intentional memory", () => {
     const rejected = await app.inject({ method: "POST", url: `/api/memories/${proposal.id}/reject` });
     assert.equal(rejected.json().memory.status, "archived");
     assert.equal((await app.inject({ method: "DELETE", url: `/api/memories/${proposal.id}` })).statusCode, 204);
-    assert.equal((await app.inject({ method: "DELETE", url: "/api/memories/abc" })).statusCode, 404);
+    const badId = await app.inject({ method: "DELETE", url: "/api/memories/abc" });
+    assert.deepEqual([badId.statusCode, badId.json().reason], [404, "not-found"]);
   });
 });

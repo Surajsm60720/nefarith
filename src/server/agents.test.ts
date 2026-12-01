@@ -70,6 +70,15 @@ describe("cast voices", () => {
     }
   });
 
+  it("says there are no tools, without undoing the handoff rule", () => {
+    const agents = loadAgents(loadConfig().root);
+    for (const agent of agents.values()) {
+      const prompt = systemPromptFor(agent, "en", agents);
+      assert.match(prompt, /You have no tools or commands here; never write tool calls[^\n]*fake results[^\n]*summon line, if it's someone else's/);
+      assert.match(prompt, /end with exactly one line/);
+    }
+  });
+
   it("teaches the memory lines: keys, asking out loud before proposing, and closing tasks", () => {
     const agents = loadAgents(loadConfig().root);
     const prompt = systemPromptFor(agents.get("sonora")!, "en", agents);

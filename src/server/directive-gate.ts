@@ -14,7 +14,7 @@ export function isDirective(line: string): boolean {
  */
 const CONTROL_NAMES = "reasoning_effort|thinking|thinking_mode|max_thinking_length|budget_tokens|effort|antml:[\\w-]+";
 /** A control tag name: a known one, or snake_case like `reasoning_effort`. */
-const CONTROL_TAG = `(${CONTROL_NAMES}|[a-z]+(?:_[a-z]+)+)`;
+const CONTROL_TAG = `(${CONTROL_NAMES}|(?!tool_use|tool_result|function_calls)[a-z]+(?:_[a-z]+)+)`;
 const THINKING_PAIR = /<thinking>[\s\S]*?<\/thinking>/gi;
 /** A short one-line pair: `<reasoning_effort>0</reasoning_effort>`. */
 const SHORT_PAIR = new RegExp(`<${CONTROL_TAG}>[^<\\n]{0,80}<\\/\\1>`, "gi");
@@ -24,13 +24,42 @@ const CONTROL_LONE_OPEN = new RegExp(`<(?:${CONTROL_NAMES})\\s*\\/?>`, "gi");
 const CONTROL_OPEN = new RegExp(`<${CONTROL_TAG}>(?![\\s\\S]*<\\/\\1>)|<\\/?[a-z_:]*$`, "i");
 
 /**
- * Remove control tags. While a reply is still streaming (`final: false`) an
- * opening tag may yet get its close, so lone opening tags stay until the end.
+ * Fake tool calls a model sometimes writes even though it has no tools:
+ * `<invoke …>…</invoke>`, `<function_calls>`, `<parameter …>`, `<tool_use>`,
+ * `<tool_result>`, or a bare `{"command": "…"}` line, usually followed by an
+ * error it made up ("error: Tool 'bash' is not available…").
+ */
+const TOOL_NAMES = "(?:antml:)?(?:invoke|function_calls|parameter|tool_use|tool_result)";
+const TOOL_BLOCK = new RegExp(`<(${TOOL_NAMES})\\b[^>]*>[\\s\\S]*?<\\/\\1>`, "gi");
+const TOOL_UNCLOSED = new RegExp(`<${TOOL_NAMES}\\b[\\s\\S]*$`, "i");
+const TOOL_STRAY = new RegExp(`<\\/?${TOOL_NAMES}\\b[^>]*>`, "gi");
+const COMMAND_LINE = /^[ \t]*\{\s*"(?:command|cmd|tool|tool_name|name|input|arguments)"\s*:[^\n]*\}[ \t]*$/gim;
+/** Where a fake tool call starts; a streaming reply is held from here to the end. */
+const TOOL_START = new RegExp(`<${TOOL_NAMES}\\b|^[ \\t]*\\{\\s*"(?:command|cmd|tool|tool_name|name|input|arguments)"\\s*:`, "im");
+/** The made-up error right after a fake call. */
+const FAKE_ERROR = /\u0000(?:[ \t]*\n?[ \t]*\n?[ \t]*error\b[^\n]*\b(?:tools?|commands?)\b[^\n]*)?/gi;
+
+function stripToolCalls(text: string): string {
+  if (!text.includes("<") && !text.includes("{")) return text;
+  const marked = text
+    .replace(TOOL_BLOCK, "\u0000")
+    .replace(TOOL_UNCLOSED, "\u0000")
+    .replace(TOOL_STRAY, "\u0000")
+    .replace(COMMAND_LINE, "\u0000");
+  if (!marked.includes("\u0000")) return text;
+  return marked.replace(FAKE_ERROR, "").replace(/\n{3,}/g, "\n\n").replace(/[ \t]+$/gm, "");
+}
+
+/**
+ * Remove control tags and fake tool calls. While a reply is still streaming
+ * (`final: false`) an opening tag may yet get its close and a fake call its
+ * made-up error, so lone opening tags and tool calls stay until the end (the
+ * gate holds them back meanwhile).
  */
 export function stripControlTags(text: string, final = true): string {
-  if (!text.includes("<")) return text;
+  if (!text.includes("<") && !text.includes("{")) return text;
   const stripped = text.replace(THINKING_PAIR, "").replace(SHORT_PAIR, "").replace(CONTROL_LONE_CLOSE, "");
-  return final ? stripped.replace(CONTROL_LONE_OPEN, "") : stripped;
+  return final ? stripToolCalls(stripped.replace(CONTROL_LONE_OPEN, "")) : stripped;
 }
 
 /**
@@ -100,7 +129,8 @@ export function createDirectiveGate() {
     }
     // Hold back a control tag that hasn't closed yet; it disappears once it does.
     const open = final ? null : CONTROL_OPEN.exec(clean);
-    let upto = open ? open.index : clean.length;
+    const tool = final ? null : TOOL_START.exec(clean);
+    let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length);
     // A directive may sit just before that tag.
     const block = blockStart(clean.slice(0, upto));
     // Hold the block and the newline before it while it could still be one.

@@ -359,7 +359,8 @@ Lines starting \`[context]\` come from the hub, not the owner. Nobody in the roo
 ## Limits
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
-- Don't invent memories, files, or tools you don't have.`;
+- Don't invent memories, files, or tools you don't have.
+- You have no tools or commands here; never write tool calls, commands as if you were running them, or fake results — say in your own voice who will handle it (with the summon line, if it's someone else's) or that it isn't possible yet.`;
 }
 
 /** Hub note for the arriving companion's first line. */

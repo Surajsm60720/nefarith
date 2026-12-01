@@ -141,3 +141,40 @@ describe("lines said to the owner", () => {
     assert.equal(run(["Finally.\ndone 12."]).shown, "Finally.");
   });
 });
+
+describe("fake tool calls", () => {
+  const leak = [
+    "Ugh, a bulk rename. Fine, that's my kind of job.",
+    "",
+    '<invoke name="bash">',
+    '<parameter name="command">cd ~/Downloads && ls -la *.pdf</parameter>',
+    "</invoke>",
+    "error: Tool 'bash' is not available in this environment. You do not have access to any tools.",
+  ].join("\n");
+
+  it("drops an invoke block and the error made up after it, even when streamed in pieces", () => {
+    assert.equal(run([leak]).shown.trim(), "Ugh, a bulk rename. Fine, that's my kind of job.");
+    const pieces = leak.match(/[\s\S]{1,7}/g)!;
+    const { shown, raw } = run(pieces);
+    assert.equal(shown.trim(), "Ugh, a bulk rename. Fine, that's my kind of job.");
+    assert.doesNotMatch(raw, /invoke|error:/);
+  });
+
+  it("drops function_calls, tool_use and tool_result blocks and command lines", () => {
+    assert.equal(run(["Fine.\n<function_calls><invoke name=\"x\"></invoke></function_calls>\nError: tool x not found\nWhich folder?"]).shown, "Fine.\n\nWhich folder?");
+    assert.equal(run(['On it.\n<tool_use>{"name":"bash"}</tool_use>\n<tool_result>ok</tool_result>\nDone.']).shown, "On it.\n\nDone.");
+    assert.equal(run(['Checking.\n{"command": "ls ~/Downloads"}\nerror: command not available\nNever mind.']).shown, "Checking.\n\nNever mind.");
+  });
+
+  it("drops an unclosed fake call at the end, and keeps a directive before one", () => {
+    assert.equal(run(['Fine.\n<invoke name="bash">\n<parameter name="command">ls']).shown.trim(), "Fine.");
+    const { shown, raw } = run(['Amy\'s.\nsummon amethyst migration\n<invoke name="bash"></invoke>']);
+    assert.equal(shown, "Amy's.");
+    assert.match(raw, /summon amethyst migration/);
+  });
+
+  it("leaves ordinary braces and errors alone", () => {
+    assert.equal(run(['Use {"a": 1} in the config.']).shown, 'Use {"a": 1} in the config.');
+    assert.equal(run(["The error: tools aren't the problem, the plan is."]).shown, "The error: tools aren't the problem, the plan is.");
+  });
+});
