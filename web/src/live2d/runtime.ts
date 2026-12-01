@@ -8,16 +8,16 @@
  * part of the framework the stage uses.
  */
 
-import { HARU_PARAMS, type HaruParam, type HaruValues } from "./haruParams.ts";
+import { HARU_PARAMS, type ExpressionParam, type HaruParam, type HaruValues } from "./haruParams.ts";
 
 export const LIVE2D_ROOT = "/vrm/live2d/";
 const CORE_URL = `${LIVE2D_ROOT}core/live2dcubismcore.min.js`;
 const FRAMEWORK_URL = `${LIVE2D_ROOT}framework/framework.mjs`;
 
-/** Nef's recoloured Haru, and stock Haru for comparison (`?haru=stock`). */
+/** Nef's recoloured Haru, and the standard stock Haru for comparison (`?haru=stock`). */
 export const HARU_MODELS = {
   nef: `${LIVE2D_ROOT}nef-haru/nef-haru.model3.json`,
-  stock: `${LIVE2D_ROOT}haru/Haru.model3.json`,
+  stock: `${LIVE2D_ROOT}haru/haru.model3.json`,
 } as const;
 
 export type HaruVariant = keyof typeof HARU_MODELS;
@@ -86,6 +86,7 @@ type ModelSettings = {
     Textures: string[];
     Physics?: string;
     Pose?: string;
+    Expressions?: { Name: string; File: string }[];
   };
 };
 
@@ -175,8 +176,21 @@ async function loadTexture(gl: WebGLRenderingContext, url: string): Promise<WebG
   return texture;
 }
 
-/** Parts never shown on stage. */
-const HIDDEN_PARTS = ["Part01Sketch"];
+/** Where the Blushing expression lives: listed in the settings, else beside the stock model. */
+function blushingFile(expressions: { Name: string; File: string }[] | undefined): string {
+  return expressions?.find((e) => e.Name === "Blushing")?.File ?? "expressions/Blushing.exp3.json";
+}
+
+async function loadExpression(url: string): Promise<ExpressionParam[] | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const body = (await res.json()) as { Parameters?: ExpressionParam[] };
+    return Array.isArray(body.Parameters) ? body.Parameters : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Model-space bounds of every drawable, to frame the portrait. */
 export type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
@@ -187,6 +201,10 @@ export class HaruModel {
   private readonly defaults = new Map<HaruParam, number>();
   private readonly matrix: CubismMatrix44;
   private readonly textures: WebGLTexture[] = [];
+  private readonly partParams = new Map<string, number>();
+  private readonly ids: { getId(id: string): IdHandle };
+  /** Haru's Blushing expression (exp3 parameters), for the blush; null if the file is missing. */
+  blushing: ExpressionParam[] | null = null;
   readonly bounds: Bounds;
 
   private constructor(
@@ -204,9 +222,7 @@ export class HaruModel {
       }
     }
     this.matrix = new fw.CubismMatrix44();
-    // Haru ships with the artist's reference sketch as a part; her motions keep it
-    // at opacity 0, and the stage drives her without motions, so hide it here.
-    for (const part of HIDDEN_PARTS) model.setPartOpacityById(ids.getId(part), 0);
+    this.ids = ids;
     this.bounds = HaruModel.measure(model);
   }
 
@@ -248,6 +264,7 @@ export class HaruModel {
 
       const haru = new HaruModel(gl, user, model, fw);
       haru.textures.push(...textures);
+      haru.blushing = await loadExpression(at(blushingFile(refs.Expressions)));
       return haru;
     } catch (error) {
       for (const texture of textures) gl.deleteTexture(texture);
@@ -286,7 +303,22 @@ export class HaruModel {
     }
   }
 
-  /** Physics (hair, scarf), pose (arm part switching), then deform and draw. */
+  /**
+   * Pose part switches (haru.pose3.json groups). The framework's pose reads
+   * these each frame and cross-fades the parts, so changing them is smooth.
+   */
+  setParts(values: Record<string, number>) {
+    for (const [id, value] of Object.entries(values)) {
+      let index = this.partParams.get(id);
+      if (index === undefined) {
+        index = this.model.getParameterIndex(this.ids.getId(id));
+        this.partParams.set(id, index);
+      }
+      this.model.setParameterValueByIndex(index, value, 1);
+    }
+  }
+
+  /** Physics (hair), pose (arm part switching), then deform and draw. */
   draw(dt: number, mvp: Float32Array, width: number, height: number) {
     this.user._physics?.evaluate(this.model, dt);
     this.user._pose?.updateParameters(this.model, dt);
@@ -317,7 +349,7 @@ export class HaruModel {
  * measured from the top of the hair
  * (negative `top` leaves room above her for the cast row). Column-major, as WebGL expects.
  */
-export function portraitMatrix(bounds: Bounds, aspect: number, top = -0.075, span = 0.6): Float32Array {
+export function portraitMatrix(bounds: Bounds, aspect: number, top = -0.07, span = 0.74): Float32Array {
   const height = bounds.maxY - bounds.minY;
   // Narrow screens: keep the shoulders in by showing more of her, top of the hair fixed.
   const visible = (height * span) / Math.min(1, aspect * 1.25);

@@ -23,7 +23,7 @@
     top: 142px;
     left: auto;
     right: calc(14px + var(--safe-right));
-    max-width: min(17ch, calc(50% - 90px));
+    max-width: min(12ch, calc(50% - 100px));
     text-align: right;
   }
 }

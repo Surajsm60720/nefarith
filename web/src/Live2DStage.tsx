@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
-import { haruValues, viewerAngles, type HaruPose } from "./live2d/haruParams.ts";
+import { armParts, armsCrossedFor, haruValues, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
 import { HARU_MODELS, HaruModel, portraitMatrix, type HaruVariant } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
@@ -245,7 +245,10 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       };
 
       const force = picker ? (window as unknown as { __live2dForce?: Record<string, number> }).__live2dForce : undefined;
-      haru.apply({ ...haruValues(face, mood.blush, mood.tears, pose), ...force });
+      // Arms fold for the cross moods; the pose cross-fades the arm parts (~0.5 s).
+      const crossed = armsCrossedFor(mood.dominant);
+      haru.setParts(armParts(crossed));
+      haru.apply({ ...withBlush(haruValues(face, pose, crossed), haru.blushing, mood.blush), ...force });
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {

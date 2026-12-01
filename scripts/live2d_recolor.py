@@ -1,16 +1,19 @@
-"""Recolour Live2D's sample model Haru toward Nef's palette, keeping its shading.
+"""Recolour Live2D's sample model Haru (the standard twin-tail Haru) toward Nef's palette, keeping its shading.
 
 Usage (run by `npm run live2d:fetch`; paths are arguments, nothing is read from cwd):
-    tmp/kokoro/venv/bin/python -I scripts/live2d_recolor.py <Haru.2048 dir> <out dir>
+    tmp/kokoro/venv/bin/python -I scripts/live2d_recolor.py <haru.1024 dir> <out dir>
 
-Only colours change; the mesh and proportions stay Haru's (the Sample Data
-Terms forbid changing the body's proportions significantly). Regions are
-rectangles on Haru's 2048 texture atlases (CubismWebSamples, pinned commit in
-scripts/live2d-fetch.mjs), refined by colour so skin inside a rectangle is
-left alone.
+Only colours change; the mesh, silhouette and proportions stay Haru's (the
+Sample Data Terms forbid changing the body's proportions significantly).
+Regions are rectangles on Haru's 1024 texture atlases (haru_ja.zip, checksum
+pinned in scripts/live2d-fetch.mjs), refined by colour so skin inside a
+rectangle is left alone.
 
-Nef (character/appearance.md): black hime-cut hair, teal eyes #3E8C8A, a
-black dress with gold details and a gilded jabot.
+Nef's 3D look (character/appearance.md): black hime-cut hair, teal eyes
+#3E8C8A, a black dress whose white details turned gold, a gilded jabot. Here:
+dress body black, the navy waist and hem bands gold, puffed sleeves black with
+gold cuff frills, lace collar warm gold, ribbon and tights black, twin tails
+near-black with a cool sheen.
 """
 
 from __future__ import annotations
@@ -29,11 +32,13 @@ def hexrgb(value: str) -> np.ndarray:
 
 HAIR_BLACK = hexrgb("#1A1B21")
 HAIR_SHEEN = hexrgb("#4A5F86")
-CLOTH_BLACK = hexrgb("#131216")
+CLOTH_BLACK = hexrgb("#141317")
 GOLD_DARK = hexrgb("#6E4F17")
 GOLD_MID = hexrgb("#B88A2E")
 GOLD_LIGHT = hexrgb("#F3DC8C")
 TEAL_HUE = 178.0 / 360.0
+
+Rect = tuple[int, int, int, int]
 
 
 def luminance(rgb: np.ndarray) -> np.ndarray:
@@ -51,7 +56,7 @@ def smoothstep(a: float, b: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3 - 2 * t)
 
 
-def rect_mask(shape: tuple[int, int], rects: list[tuple[int, int, int, int]]) -> np.ndarray:
+def boxes(shape: tuple[int, int], rects: list[Rect]) -> np.ndarray:
     mask = np.zeros(shape, dtype=bool)
     for x0, y0, x1, y1 in rects:
         mask[y0:y1, x0:x1] = True
@@ -59,31 +64,45 @@ def rect_mask(shape: tuple[int, int], rects: list[tuple[int, int, int, int]]) ->
 
 
 def gold(l: np.ndarray) -> np.ndarray:
-    """A gold ramp by lightness: shadowed bronze, warm gold, pale highlight."""
+    """A gold ramp by lightness 0..1: shadowed bronze, warm gold, pale highlight."""
     l = l[..., None]
     low = GOLD_DARK + (GOLD_MID - GOLD_DARK) * np.clip(l / 0.6, 0, 1)
     return np.where(l < 0.6, low, GOLD_MID + (GOLD_LIGHT - GOLD_MID) * np.clip((l - 0.6) / 0.4, 0, 1))
 
 
-def hair(rgb: np.ndarray, mask: np.ndarray) -> None:
+def paint(rgb: np.ndarray, mask: np.ndarray, out: np.ndarray) -> None:
+    rgb[mask] = out[mask]
+
+
+def hair(rgb: np.ndarray) -> np.ndarray:
     """Grey-violet hair to near black; the light bands keep a cool blue sheen."""
     l = luminance(rgb)
     base = HAIR_BLACK[None, None, :] * np.clip(l / 0.43, 0.25, 1.6)[..., None]
     sheen = smoothstep(0.42, 0.8, l)[..., None] * 0.6
-    out = base + (HAIR_SHEEN - base) * sheen
-    rgb[mask] = out[mask]
+    return base + (HAIR_SHEEN - base) * sheen
 
 
-def cloth(rgb: np.ndarray, mask: np.ndarray) -> None:
-    """Dark grey fabric to black, folds kept."""
+def black_from_white(rgb: np.ndarray) -> np.ndarray:
+    """White fabric to black; its narrow shading range is stretched so folds still read."""
     l = luminance(rgb)
-    out = CLOTH_BLACK[None, None, :] * np.clip((l / 0.29) ** 1.15, 0.2, 2.6)[..., None]
-    rgb[mask] = out[mask]
+    k = np.clip(0.45 + 2.2 * (l - 0.7) / 0.3, 0.3, 2.8)
+    return CLOTH_BLACK[None, None, :] * k[..., None]
 
 
-def gild(rgb: np.ndarray, mask: np.ndarray) -> None:
-    out = gold(luminance(rgb))
-    rgb[mask] = out[mask]
+def black_from_dark(rgb: np.ndarray) -> np.ndarray:
+    """Navy or dark fabric to black, folds kept."""
+    l = luminance(rgb)
+    return CLOTH_BLACK[None, None, :] * np.clip((l / 0.24) ** 1.1, 0.25, 2.8)[..., None]
+
+
+def gold_from_navy(rgb: np.ndarray) -> np.ndarray:
+    l = luminance(rgb)
+    return gold(np.clip((l - 0.08) / 0.3, 0, 1) * 0.95)
+
+
+def gold_from_white(rgb: np.ndarray) -> np.ndarray:
+    l = luminance(rgb)
+    return gold(np.clip((l - 0.45) / 0.55, 0, 1) * 0.9 + 0.1)
 
 
 def teal_eyes(rgb: np.ndarray, mask: np.ndarray) -> None:
@@ -96,73 +115,68 @@ def teal_eyes(rgb: np.ndarray, mask: np.ndarray) -> None:
     rgb[mask] = out[mask]
 
 
-def recolour_face(img: np.ndarray) -> np.ndarray:
-    """texture_00: hair (fringe, back, side locks), irises, tights and shoes."""
-    rgb = img[..., :3].astype(np.float32) / 255.0
-    alpha = img[..., 3] > 0
-    shape = alpha.shape
-    sat = saturation(rgb)
-    lum = luminance(rgb)
-    r, b = rgb[..., 0].copy(), rgb[..., 2].copy()
-
-    # Hair is a cool grey-violet; skin inside the same boxes is warm (r well above b).
-    hair_boxes = rect_mask(shape, [(730, 20, 1150, 400), (660, 400, 1210, 1040), (655, 1020, 830, 1330), (1050, 1020, 1215, 1330)])
-    # The eye whites sit inside the back-hair box: they're far lighter than any hair.
-    eye_whites = rect_mask(shape, [(1160, 890, 1330, 980)])
-    hair_mask = hair_boxes & ~eye_whites & alpha & (b >= r - 12 / 255) & (sat < 0.35) & (lum < 0.8)
-    hair(rgb, hair_mask)
-
-    # Irises: the blue in the eye box.
-    iris = rect_mask(shape, [(1510, 1150, 1720, 1280)]) & alpha & (b > r + 18 / 255)
+def recolour_face(rgb: np.ndarray, alpha: np.ndarray) -> None:
+    """texture_00: face, eyes, hands. Only the irises change."""
+    r, b = rgb[..., 0], rgb[..., 2]
+    iris = boxes(alpha.shape, [(500, 185, 670, 285)]) & alpha & (b > r + 18 / 255)
     teal_eyes(rgb, iris)
 
-    # Tights and shoes: plum-brown to neutral black. Their box touches the
-    # hair's; the tights are warm (r >= b), the hair cool.
-    legs = rect_mask(shape, [(0, 0, 720, 2048)]) & alpha & (lum < 0.5) & ~hair_mask & (r >= b - 4 / 255)
-    rgb[legs] = (CLOTH_BLACK[None, None, :] * np.clip(lum / 0.17, 0.3, 2.8)[..., None])[legs]
 
-    out = img.copy()
-    out[..., :3] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
-    return out
+def recolour_hair(rgb: np.ndarray, alpha: np.ndarray) -> None:
+    """texture_01: all hair (fringe, back, side locks, twin tails)."""
+    paint(rgb, alpha & (saturation(rgb) < 0.45), hair(rgb))
 
 
-def recolour_outfit(img: np.ndarray) -> np.ndarray:
-    """texture_01: uniform to black with gold trim, striped scarf to black and gold, shirt front to a gilded jabot."""
-    rgb = img[..., :3].astype(np.float32) / 255.0
-    alpha = img[..., 3] > 0
+def recolour_outfit(rgb: np.ndarray, alpha: np.ndarray) -> None:
+    """texture_02: dress, sleeves, tights, ribbon. Skin (warm) is left alone."""
     shape = alpha.shape
-    sat = saturation(rgb)
+    r, b = rgb[..., 0].copy(), rgb[..., 2].copy()
     lum = luminance(rgb)
+    sat = saturation(rgb)
+    skin = (r > b + 12 / 255) & (lum > 0.55)
+    navy = (b > r + 18 / 255) & (lum < 0.45)
+    light = (lum >= 0.5) & (sat < 0.2) & ~skin
 
-    scarf = rect_mask(shape, [(1560, 20, 2020, 430)]) & alpha
-    shirt = rect_mask(shape, [(1370, 1690, 1670, 2040)]) & alpha
-    curl = rect_mask(shape, [(1680, 1550, 2048, 2048)]) & alpha
-    body = alpha & ~scarf & ~shirt & ~curl
+    skirt = boxes(shape, [(0, 0, 535, 485)]) & alpha
+    waist = boxes(shape, [(10, 475, 110, 530), (115, 530, 210, 582)]) & alpha
+    bodice = boxes(shape, [(0, 540, 295, 1024)]) & alpha & ~waist
+    collar = boxes(shape, [(15, 592, 285, 646)]) & alpha
+    sleeves = boxes(shape, [(495, 0, 1024, 265), (700, 550, 1024, 845)]) & alpha
+    tights = boxes(shape, [(325, 565, 690, 1015)]) & alpha
+    ribbon = boxes(shape, [(650, 875, 750, 1012)]) & alpha
 
-    hair(rgb, curl)
-    # Stripes: the blue goes black, the white and silver go gold.
-    gild(rgb, scarf & (sat < 0.25) & (lum > 0.45))
-    cloth(rgb, scarf & ~((sat < 0.25) & (lum > 0.45)))
-    gild(rgb, shirt)
-    # Uniform: light trim (cuffs, lapel edge, vest edge, name plate) to gold, the rest black.
-    trim = body & (lum > 0.5) & (sat < 0.2)
-    gild(rgb, trim)
-    cloth(rgb, body & ~trim)
-
-    out = img.copy()
-    out[..., :3] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
-    return out
+    # Dress: white body to black, the navy waist and hem bands to gold.
+    paint(rgb, skirt & navy, gold_from_navy(rgb))
+    paint(rgb, skirt & ~navy & ~skin, black_from_white(rgb))
+    paint(rgb, waist & ~skin, gold_from_navy(rgb))
+    # Bodice: lace collar to warm gold, everything else black.
+    paint(rgb, collar & light, gold_from_white(rgb))
+    paint(rgb, bodice & ~(collar & light) & light, black_from_white(rgb))
+    paint(rgb, bodice & navy, black_from_dark(rgb))
+    # Puffed sleeves black, their lace cuff frills gold.
+    paint(rgb, sleeves & navy, black_from_dark(rgb))
+    paint(rgb, sleeves & light, gold_from_white(rgb))
+    # Tights and ribbon black.
+    paint(rgb, tights & ~skin, black_from_dark(rgb))
+    paint(rgb, ribbon & ~skin, black_from_white(rgb))
+    # Any navy left outside the boxes (antialiased edges) goes black too.
+    r2, b2 = rgb[..., 0], rgb[..., 2]
+    leftover = alpha & (b2 > r2 + 18 / 255) & (luminance(rgb) < 0.45)
+    paint(rgb, leftover, black_from_dark(rgb))
 
 
 def main() -> None:
     if len(sys.argv) != 3:
-        sys.exit("usage: live2d_recolor.py <Haru.2048 dir> <out dir>")
+        sys.exit("usage: live2d_recolor.py <haru.1024 dir> <out dir>")
     src = Path(sys.argv[1])
     dst = Path(sys.argv[2])
     dst.mkdir(parents=True, exist_ok=True)
-    for name, fn in (("texture_00.png", recolour_face), ("texture_01.png", recolour_outfit)):
+    for name, fn in (("texture_00.png", recolour_face), ("texture_01.png", recolour_hair), ("texture_02.png", recolour_outfit)):
         img = np.array(Image.open(src / name).convert("RGBA"))
-        Image.fromarray(fn(img), "RGBA").save(dst / name, optimize=False)
+        rgb = img[..., :3].astype(np.float32) / 255.0
+        fn(rgb, img[..., 3] > 0)
+        img[..., :3] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)
+        Image.fromarray(img, "RGBA").save(dst / name)
         print(f"recoloured {name}")
 
 

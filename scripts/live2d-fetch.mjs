@@ -8,7 +8,7 @@
 //                                   accept a Cubism Core whose checksum differs
 //                                   from the tested build (otherwise it's refused)
 //
-// Every Haru file and the Core are checked against pinned SHA-256 sums on
+// The Haru zip, every file taken from it, and the Core are checked against pinned SHA-256 sums on
 // every run, including files already on disk; a mismatch stops the script.
 //
 // Nothing here is committed: Haru is Live2D's material under the Free Material
@@ -30,33 +30,58 @@ const acceptCore = process.argv.includes("--accept-core-update");
 // Pinned sources. The framework is 5-r.4, not the newer 5-r.5: 5-r.5 is built
 // for Cubism Core 6, but the Core Live2D serves for the web is 5.1, whose API
 // 5-r.4 matches (5-r.5 fails in CubismMoc.create against it).
-const SAMPLES_COMMIT = "b1de66b0b1f1cb881d95fb6158622aeb6a2827bd";
 const FRAMEWORK_COMMIT = "677c50313e04b8fe73186e7489ec20c71e30f310"; // tag 5-r.4
 const CORE_URL = "https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js";
 // Live2D serves the Core unversioned; this is the build the stage was tested with (Dec 2026).
 const CORE_SHA256 = "25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cdc792f";
 
-const HARU_BASE = `https://raw.githubusercontent.com/Live2D/CubismWebSamples/${SAMPLES_COMMIT}/Samples/Resources/Haru/`;
-// SHA-256 of each Haru file at SAMPLES_COMMIT.
+// The standard Haru (twin tails, one-piece dress, arm-change pose) from Live2D's
+// sample-data page; https://cubism.live2d.com/sample-data/js/download.js maps
+// "haru" to this zip. Not the CubismWebSamples "Haru", which is the greeter.
+const HARU_ZIP_URL = "https://cubism.live2d.com/sample-data/bin/haru/haru_ja.zip";
+const HARU_ZIP_SHA256 = "3686daa9ed014d0d56c623ef66ba85132fbee3558d2e3e34a154d833c86cebdd";
+// SHA-256 of each file taken from the zip's runtime/ folder (voice clips and the
+// editor sources .cmo3/.can3 are left out).
 const HARU_FILES = {
-  "Haru.moc3": "aa59f7a3dc3b30b23b5f10afd9192ed755e4d01dc9a12442d99b972a418e2543",
-  "Haru.model3.json": "5a41969802b8f9019ca731b07d918fc137e6a61eb9943bdd3f532aeaa0936f8c",
-  "Haru.physics3.json": "b09a654759a0a0a49998a263757b10f310377adab4b8a281ae5c70902a8a7d1f",
-  "Haru.pose3.json": "cd1c1e2c0faac3bf0c42fdf1a4d5a064ebd5e1f2dc4116a9a7c723b948818ef6",
-  "Haru.cdi3.json": "f0b7b68e8404fb2a327f77515388f9f2418d038e3eb98a7ecff89818c3dd4e97",
-  "Haru.userdata3.json": "6d001365965cdabd9fb36cffa9583c9e3eff20331d791c00064c4f9246ca2893",
-  "Haru.2048/texture_00.png": "30fce81e6b2d69fb99e8d1b5f391a6e0240f671095e491e9bbe24ddd7c7f434d",
-  "Haru.2048/texture_01.png": "e1e977447ee7e6e347f1b96b9103ae269e6f4e4a8cf38068d161537415cc51c8",
-  "expressions/F01.exp3.json": "b143d37d24af8fa5d619e333e791facd87d6396ab75e09fa9051e760f8ff96e7",
-  "expressions/F02.exp3.json": "c0bd4f923b12f40f8ad778766cf48a260054ff346156aaee062dcad788053063",
-  "expressions/F03.exp3.json": "cdea71773205e6299155820c12afe20c15dcf53f0e73da7a30c364fe5d16d38c",
-  "expressions/F04.exp3.json": "354c58609b64a74daf8d7e37b4d28a365548aa5ba1bf941ec4d8db4bd3bb43bd",
-  "expressions/F05.exp3.json": "4f43af57229467492fab13a88f600b741f42887493e993b6ec9f558688d2dcea",
-  "expressions/F06.exp3.json": "1bf9ad6a640b8009d429d883718b2bf2d0091b380c63ca1c65326bdbc17105aa",
-  "expressions/F07.exp3.json": "77e3b941e2525aff0308ed82998e6b4356c896e97d9411c528f98fd4a753d685",
-  "expressions/F08.exp3.json": "be652831b79458fd3f9d55b28c15b0e93d551dd730c5e1053e23d238fe879a21",
-  "motions/haru_g_idle.motion3.json": "8a4fac459abf35dfb049188e4330d485a9fce54ae6111625f4ffae4d9b03abfb",
-  "motions/haru_g_m15.motion3.json": "4383147bd61a7bd2d990591512bfe29eea743f93868e8679ffed16e588628088",
+  "expressions/Angry.exp3.json": "42c84cf00f6b8e60f4214cb1e69be3e325c9b639b340932d98e179af651b507e",
+  "expressions/Blushing.exp3.json": "9ec55a2e4dd87a2458174face2f464d9f774e3d5522fe4916a1c40ea67a16273",
+  "expressions/Normal.exp3.json": "362d5b94abcc9683714653e91857b5db39b723efab0fc8d7d81eaaed8d565165",
+  "expressions/Sad.exp3.json": "8d757dde262dc23b4fb3d66dbfea2351fdffa0119d0216509dfd5ac38a3fef37",
+  "expressions/Smile.exp3.json": "a50c3769bf917f368cf30c326bebbb76171956b519ad73fda4c3f04c34230c0b",
+  "expressions/Surprised.exp3.json": "5bf7d4189d709e42cdd5bc18f14f49b001ae17b291bc0ea7490553cb501348c6",
+  "expressions/f01.exp3.json": "7e3385b8689f771371dbeb6181cbca8b58c588e62cb1909d21c8dd164d7e53b8",
+  "expressions/f02.exp3.json": "0a9fab76f4d7ff8ab5dc3328912d6566e93411f2519406bd487f0e362abf2d74",
+  "haru.1024/texture_00.png": "42a924c06662af0c179b11f007b3b05dbd8b4d4d6df5218935c46ddd235148d9",
+  "haru.1024/texture_01.png": "4e23c466ff07ecfb7fc287191535e1618d78fb890d04a7f02bb058517b80d2c4",
+  "haru.1024/texture_02.png": "191693bb7d57c321f10ed91a429af8a6d53d4487634e977ff9be25209a10b487",
+  "haru.cdi3.json": "9020afaf32e48994dfe6500c3eb8da25b4e6870a352116d5b965fc49bbf1ed60",
+  "haru.moc3": "6b1076c2ca8bcc18f680c13c8cb76c713f1a64c5d3767a71c73dc5107c618149",
+  "haru.model3.json": "3e567677bb27353969291fd76027dfc9aec5f1bf09575c77de306b54db756245",
+  "haru.physics3.json": "e1a7f488ca1e1885dc06591672d6675aac08ab6296310eb5c7a6e11a8c7c5a1e",
+  "haru.pose3.json": "bd0a8e27a1081581cc7286e1d7dbc307712ecc43e9d4679eca8ac8dd0053c883",
+  "motion/haru_idle_01.motion3.json": "dc81db6a0a384bf872ae11950d70a295260abaf39a8fff10d47a5400c7f500a0",
+  "motion/haru_idle_02.motion3.json": "d23f4bf3f0589e5356ec619088a610e22e3cd41ed9ab50f925807873cc2cf373",
+  "motion/haru_idle_03.motion3.json": "4aef844452d13880db1dec556abbc22106f391b455d04e3d5a768117ce9a0487",
+  "motion/haru_m_01.motion3.json": "f347ec018edf26a9a1470fca92e140b48d65b9234a7baef043130b0c58ec47da",
+  "motion/haru_m_02.motion3.json": "249b3c954b0e97b2173acf666c8bf3d3055ad865d04bc1bc4c0c85d0313ec7b6",
+  "motion/haru_m_03.motion3.json": "62323c99fa7a826beded0ac9daa8ca910f74550fe360d91fbbd011f5af0bab8f",
+  "motion/haru_m_04.motion3.json": "93af107c18ca062765edcea2ee048e96f15a56c53443ac2d98eca97984763797",
+  "motion/haru_m_05.motion3.json": "2d4ec5dd925ca53cff3113649d9dd59a13d735924b15276b7b981d46647472a5",
+  "motion/haru_m_06.motion3.json": "8fe80cd845a0af943ce1fd536ce32c42b7be41bebfcb0c8b7e46f5d3ed966592",
+  "motion/haru_m_07.motion3.json": "ed83c06b0c0f35153ce8c023b0cca0b0387a9b0c1ed2cdb19625e8549a33db6e",
+  "motion/haru_m_08.motion3.json": "d307c90705629718fc40d86966bf6c2c6a2107f6e210d29f4f0515d63559be08",
+  "motion/haru_m_09.motion3.json": "851425d3a4621366e70181e8e7c24dd332a989e9240b2bb00ab77dab4f1508fb",
+  "motion/haru_m_10.motion3.json": "593f15f7f41c926cc700d60c27c24ca20119470f14b8589d2e6baad170bf3c2e",
+  "motion/haru_normal_01.motion3.json": "b01fa011318db1bda329afe0d525609cf58c635b62adfc74522d01142d2b6c0f",
+  "motion/haru_normal_02.motion3.json": "cda48a583c5cef5b1c19c6f779231a2ef3087cf0fd23da4a778d80481e82c0bd",
+  "motion/haru_normal_03.motion3.json": "88453aeba362c0a99a3c9df2993cb75ff2812e47e97338be54bd1532337a2c9c",
+  "motion/haru_normal_04.motion3.json": "973f3660a29ac29abe0c3ab9bf48a99eb6446f724768e2468c9f0ce561db89ba",
+  "motion/haru_normal_05.motion3.json": "79275abca3c7a71ffa2ef2498459b2a758c8986d640baac7dcc0c9b6395fd4e1",
+  "motion/haru_normal_06.motion3.json": "9f4a61dcc9b6b86003783de51b87f1f83c2f33eafb5586a5be68c16ecc15dae9",
+  "motion/haru_normal_07.motion3.json": "1b5c5cf6d579185985f1228e23f6d03a71124e424da251732207a3a729417fcf",
+  "motion/haru_normal_08.motion3.json": "b2b57376c012c407897bf6734b34bf7e94d185c8203824cdc1b7d013753e648e",
+  "motion/haru_normal_09.motion3.json": "3fc51fb014d25b288d6f9592c9887355919c241607fc785294c16a4aaae9bf35",
+  "motion/haru_normal_10.motion3.json": "4fad712b00cf5d7d28cf7cbc24f38db0ed027caf09238237b77b486c8bbb4b05",
 };
 
 // What the bundled framework exports. Changing this list rebuilds the bundle.
@@ -83,21 +108,42 @@ function save(path, data) {
   writeFileSync(path, data);
 }
 
+function haruIntact(dir) {
+  return Object.entries(HARU_FILES).every(([file, expected]) => {
+    const target = join(dir, file);
+    return existsSync(target) && sha256(readFileSync(target)) === expected;
+  });
+}
+
 async function fetchHaru() {
   const dir = join(OUT, "haru");
-  let fetched = 0;
-  for (const [file, expected] of Object.entries(HARU_FILES)) {
-    const target = join(dir, file);
-    // Files already here are re-checked; a changed one is fetched again.
-    if (!force && existsSync(target) && sha256(readFileSync(target)) === expected) continue;
-    const data = await download(HARU_BASE + file);
-    if (sha256(data) !== expected) throw new Error(`Haru: ${file} doesn't match its pinned checksum; refusing to save it.`);
-    save(target, data);
-    fetched += 1;
+  // The greeter Haru this folder used to hold (CubismWebSamples) is removed with anything stale.
+  if (!force && haruIntact(dir) && !existsSync(join(dir, "Haru.2048"))) {
+    console.log("Haru: already here");
+  } else {
+    const work = mkdtempSync(join(tmpdir(), "live2d-haru-"));
+    try {
+      const zip = join(work, "haru_ja.zip");
+      const data = await download(HARU_ZIP_URL);
+      if (sha256(data) !== HARU_ZIP_SHA256) throw new Error("Haru: the downloaded zip doesn't match its pinned checksum; refusing it.");
+      writeFileSync(zip, data);
+      const unpacked = join(work, "unpacked");
+      mkdirSync(unpacked);
+      const files = Object.keys(HARU_FILES).map((file) => `runtime/${file}`);
+      const unzip = spawnSync("unzip", ["-q", "-o", zip, ...files, "-d", unpacked], { stdio: "inherit" });
+      if (unzip.status !== 0) throw new Error("Haru: could not unpack the zip");
+      for (const [file, expected] of Object.entries(HARU_FILES)) {
+        if (sha256(readFileSync(join(unpacked, "runtime", file))) !== expected) throw new Error(`Haru: ${file} doesn't match its pinned checksum.`);
+      }
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(join(OUT, "nef-haru"), { recursive: true, force: true });
+      cpSync(join(unpacked, "runtime"), dir, { recursive: true });
+      console.log(`Haru: fetched ${Object.keys(HARU_FILES).length} files from haru_ja.zip`);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   }
-  const settings = JSON.parse(readFileSync(join(dir, "Haru.model3.json"), "utf8"));
-  console.log(`Haru: ${fetched ? `fetched ${fetched} files` : "already here"} (CubismWebSamples@${SAMPLES_COMMIT.slice(0, 7)})`);
-  return settings;
+  return JSON.parse(readFileSync(join(dir, "haru.model3.json"), "utf8"));
 }
 
 async function fetchCore() {
@@ -175,7 +221,7 @@ function recolour(settings) {
   const dir = join(OUT, "nef-haru");
   const run = spawnSync(
     existsSync(python) ? python : "python3",
-    ["-I", join(ROOT, "scripts/live2d_recolor.py"), join(OUT, "haru/Haru.2048"), join(dir, "textures")],
+    ["-I", join(ROOT, "scripts/live2d_recolor.py"), join(OUT, "haru/haru.1024"), join(dir, "textures")],
     { stdio: "inherit" },
   );
   if (run.status !== 0) {
@@ -194,8 +240,11 @@ function recolour(settings) {
       Physics: back(refs.Physics),
       Pose: back(refs.Pose),
       DisplayInfo: back(refs.DisplayInfo),
-      UserData: back(refs.UserData),
-      Expressions: refs.Expressions?.map((e) => ({ ...e, File: back(e.File) })),
+      // The stock settings don't list expressions; the stage reads Blushing for blush.
+      Expressions: ["Angry", "Blushing", "Normal", "Sad", "Smile", "Surprised", "f01", "f02"].map((name) => ({
+        Name: name,
+        File: `../haru/expressions/${name}.exp3.json`,
+      })),
     },
   };
   save(join(dir, "nef-haru.model3.json"), JSON.stringify(nef, null, 2));
