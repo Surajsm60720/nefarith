@@ -29,6 +29,8 @@ Typing stays available, but the normal session is spoken.
 6. **Action spine** — registry, confirm cards, audit table, kill switch (`NEF_BRIDGES=0`), taint flag; first write action `notes.create`.
 7. Then the review's M1 (notes, reminders, memory proposals) and onward. The menu-bar helper's first job is the global talk hotkey.
 
+Memory proposals landed early (1 Dec 2026), ahead of the action spine: typed memories, proposals the owner accepts in the panel or by saying yes, tasks closed by voice. They still use directive lines; they move to tools with the spine.
+
 ## Rules the action spine must keep
 
 - Companions speak; the hub owns tools. Any companion can call a tool through the gate; Capella is the default voice for Mac chores, not the owner.

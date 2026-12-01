@@ -226,7 +226,7 @@ async function runPrompt(hub, companionId, prompt) {
       model: data.model,
       emotions: (data.sentences ?? []).map((s) => s.emotion),
       handoff: data.handoff ?? null,
-      remembered: (data.remembered ?? []).map((m) => m.content),
+      remembered: (data.remembered ?? []).map((m) => (m.status === "proposed" ? `(proposed) ${m.content}` : m.content)),
       inputTokens: data.usage?.inputTokens ?? 0,
       outputTokens: data.usage?.outputTokens ?? 0,
       latencyMs: data.usage?.latencyMs ?? null,

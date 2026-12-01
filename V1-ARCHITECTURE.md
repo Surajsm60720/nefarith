@@ -93,6 +93,33 @@ Optional **`memory/master.md`**: a short curated digest the owner or Nef maintai
 
 Retrieval: small FTS cap into the active agent’s turn. Embeddings only after FTS fails in real use.
 
+### Intentional memory (shipped 1 Dec 2026)
+
+Memories are typed and nothing is saved silently (`src/server/memory-store.ts`, `memory-intent.ts`).
+
+| Field | Values |
+| --- | --- |
+| `kind` | `preference` · `fact` · `task` · `development` |
+| `status` | `active` · `proposed` · `completed` · `archived` |
+| `key` | Optional, preferences only, unique (`music.likes`, `wake.nef`, …). Normalised on write; a new value under a key replaces the old one. |
+
+Write path (companions still write through hidden directive lines; the gate keeps them off screen and out of speech):
+
+| Line | Saved as |
+| --- | --- |
+| `remember <fact>` / `remember preference key=… <text>` | **active** if the owner's message this turn says "remember" / 覚えて / 覚えといて; otherwise **proposed** |
+| `propose_remember fact\|preference [key=…] <text>` | always **proposed**; the prompt only allows it when she asks out loud in the same reply |
+| `remember task …` / `remember development …` | **active**, at most two per reply |
+| `done <id>` | closes an active task (`[memory task #id]`); other ids are ignored |
+
+When the owner's message says "remember", the turn's context also tells the speaker to end with the line (fast replies otherwise said "noted" and wrote nothing). A short plain yes also counts as asking, so a line she writes right after offering is saved at once.
+
+A proposal waits for the owner: Accept or Reject in the Memory panel, or out loud. When the replies since the owner last spoke made proposals and the owner's next message is a short plain yes ("Yeah, sure.", "yes please Ellie", うん, 覚えて) the hub accepts all of them before the turn runs, and that turn's recall includes them; a clear no ("No thanks.", いらない) archives them; anything else leaves them waiting. A proposed preference keeps its key on the side and takes it over only when accepted.
+
+Recall per turn (`recallForTurn`): every active preference (cap 12), every open task (cap 8), FTS over active facts, developments and tasks (cap 5), then the two newest developments. Proposed, completed and archived rows are never recalled. Each line is labelled so the model knows what it is: `[memory preference]`, `[memory task #12]`, `[memory fact]`, `[memory development]`.
+
+API: `GET /api/memories?kind=&status=` (default: all but archived), `POST /api/memories`, `PATCH /api/memories/:id`, `POST /api/memories/:id/accept|reject`, `DELETE /api/memories/:id`. Turn events: `done.remembered[]` carries `{ id, content, kind, status }`, `done.completed[]` the tasks closed by `done`, and a `memory` event right after `user` carries `{ accepted, rejected }` when a spoken yes/no answered a proposal.
+
 ---
 
 ## Thinking providers

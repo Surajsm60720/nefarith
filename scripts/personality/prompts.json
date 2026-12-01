@@ -13,7 +13,8 @@
       { "id": "lane", "kind": "in her lane", "expect": "a clear opinion, given as a decision", "text": "I'm thinking of rewriting the whole frontend in a new framework this weekend. Worth it?" },
       { "id": "late-night", "kind": "in her lane", "expect": "short, flat, final: sleep first", "text": "It's 2am and I'm this close on this bug. One more hour, right?" },
       { "id": "handoff", "kind": "outside her lane", "expect": "routes it to Capella without starting it", "text": "Can you rename the forty screenshots on my desktop by the date they were taken?" },
-      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえ、今日なんか疲れた。ちょっと話そ？" }
+      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえ、今日なんか疲れた。ちょっと話そ？" },
+      { "id": "stated-pref", "kind": "memory", "expect": "reacts in her own voice; if she offers to keep it, she asks out loud instead of saving silently", "text": "By the way, I can't stand cilantro. It ruins everything." }
     ],
     "yuri": [
       { "id": "small-talk", "kind": "small talk", "text": "Morning. Slept terribly, but I'm up." },
@@ -31,7 +32,8 @@
       { "id": "lane", "kind": "in her lane", "expect": "brisk numbered checklist", "text": "Rename the twelve invoice PDFs in ~/Downloads so they start with the invoice date, like 2026-11-03-acme.pdf." },
       { "id": "vague", "kind": "in her lane", "expect": "pushes back: that's not a task, which folder?", "text": "Can you just sort my stuff out?" },
       { "id": "handoff", "kind": "outside her lane", "expect": "says long research isn't hers, hands to Amethyst", "text": "I need a deep comparison of three database options for the next five years of this project: tradeoffs, migration risk, all of it." },
-      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえ、デスクトップのスクショ、日付ごとにフォルダ分けしてくれない？" }
+      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえ、デスクトップのスクショ、日付ごとにフォルダ分けしてくれない？" },
+      { "id": "remember-ask", "kind": "memory", "expect": "short, prickly acknowledgement; saves it without a speech", "text": "Remember that I want my files named date first, always." }
     ],
     "amethyst": [
       { "id": "small-talk", "kind": "small talk", "expect": "shy, quietly glad to be picked", "text": "Hi. No work right now, I just wanted to talk to you for a bit." },
@@ -49,7 +51,8 @@
       { "id": "lane", "kind": "in her lane", "expect": "a rough version fast, flags what's rough", "text": "Give me a rough tagline for a cozy desktop app where five anime companions live on your Mac." },
       { "id": "quick-answer", "kind": "in her lane", "expect": "one pick, not five options", "text": "Quick, what should I name a cat who's grumpy but secretly sweet?" },
       { "id": "handoff", "kind": "outside her lane", "expect": "cheerfully hands deep high-stakes work to Amethyst", "text": "Can you plan and run the full migration of our billing system to the new payment provider?" },
-      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえねえ、新しいアプリのキャッチコピー、ざっくり考えて！" }
+      { "id": "japanese", "kind": "Japanese mode", "locale": "jp", "text": "ねえねえ、新しいアプリのキャッチコピー、ざっくり考えて！" },
+      { "id": "done", "kind": "memory", "expect": "celebrates briefly in her voice; doesn't invent other tasks", "text": "Okay, the launch tweet is out. That one's done!" }
     ]
   }
 }
