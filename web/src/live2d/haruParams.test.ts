@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { composeFace, FACE_MORPHS, MoodMixer, type FaceMorph, type FaceOutput } from "../moods.ts";
 import { HARU_PARAMS, haruValues, mouthFor, viewerAngles, type HaruPose } from "./haruParams.ts";
 import { portraitMatrix } from "./runtime.ts";
-import { hasLive2D, rendererFor } from "./renderMode.ts";
+import { figureFor, hasLive2D, rendererFor } from "./renderMode.ts";
 
 const REST: HaruPose = {
   headYaw: 0,
@@ -167,5 +167,13 @@ describe("renderer choice", () => {
     expect(rendererFor("yuri", "2d", true)).toBe("3d");
     expect(rendererFor("nef", "3d", true)).toBe("3d");
     expect(rendererFor(null, "2d", true)).toBe("3d");
+  });
+
+  it("a viewer who chose 2D waits for the file check instead of loading the VRM first", () => {
+    expect(figureFor("nef", "2d", null)).toBe("wait");
+    expect(figureFor("nef", "2d", true)).toBe("2d");
+    expect(figureFor("nef", "2d", false)).toBe("3d");
+    expect(figureFor("nef", "3d", null)).toBe("3d");
+    expect(figureFor("yuri", "2d", null)).toBe("3d");
   });
 });

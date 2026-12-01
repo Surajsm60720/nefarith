@@ -72,6 +72,12 @@ type Framework = {
   LogLevel: { LogLevel_Warning: number };
   CubismUserModel: new () => CubismUserModel;
   CubismMatrix44: new () => CubismMatrix44;
+  /**
+   * The shader cache is a singleton keyed by GL context, so every context it
+   * has drawn with stays alive until this runs. Optional: bundles built before
+   * it was exported lack it (the fetch script rebuilds them).
+   */
+  CubismRenderer_WebGL?: { doStaticRelease(): void };
 };
 
 type ModelSettings = {
@@ -187,7 +193,7 @@ export class HaruModel {
     private readonly gl: WebGLRenderingContext | WebGL2RenderingContext,
     private readonly user: CubismUserModel,
     private readonly model: CubismModel,
-    fw: Framework,
+    private readonly fw: Framework,
   ) {
     const ids = fw.CubismFramework.getIdManager();
     for (const name of HARU_PARAMS) {
@@ -211,32 +217,47 @@ export class HaruModel {
     const settings = (await (await fetch(base)).json()) as ModelSettings;
     const refs = settings.FileReferences;
 
-    const [moc, physics, pose, textures] = await Promise.all([
+    // Settle every texture before going on, so a failure can delete the ones that did load.
+    const [mocResult, physicsResult, poseResult, ...textureResults] = await Promise.allSettled([
       fetchBuffer(at(refs.Moc)),
-      refs.Physics ? fetchBuffer(at(refs.Physics)) : null,
-      refs.Pose ? fetchBuffer(at(refs.Pose)) : null,
-      Promise.all(refs.Textures.map((file) => loadTexture(gl, at(file)))),
+      refs.Physics ? fetchBuffer(at(refs.Physics)) : Promise.resolve(null),
+      refs.Pose ? fetchBuffer(at(refs.Pose)) : Promise.resolve(null),
+      ...refs.Textures.map((file) => loadTexture(gl, at(file))),
     ]);
+    const textures = textureResults.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value as WebGLTexture] : []));
+    const failed = [mocResult, physicsResult, poseResult, ...textureResults].find((r) => r.status === "rejected");
+    let user: CubismUserModel | null = null;
+    try {
+      if (failed) throw (failed as PromiseRejectedResult).reason;
+      const moc = (mocResult as PromiseFulfilledResult<ArrayBuffer>).value;
+      const physics = (physicsResult as PromiseFulfilledResult<ArrayBuffer | null>).value;
+      const pose = (poseResult as PromiseFulfilledResult<ArrayBuffer | null>).value;
 
-    const user = new fw.CubismUserModel();
-    user.loadModel(moc, true);
-    const model = user.getModel();
-    if (!model) {
+      user = new fw.CubismUserModel();
+      user.loadModel(moc, true);
+      const model = user.getModel();
+      if (!model) throw new Error("The Haru model didn't load (moc3 rejected by the Cubism Core)");
+      if (physics) user.loadPhysics(physics, physics.byteLength);
+      if (pose) user.loadPose(pose, pose.byteLength);
+
+      user.createRenderer();
+      const renderer = user.getRenderer();
+      renderer.startUp(gl);
+      renderer.setIsPremultipliedAlpha(true);
+      textures.forEach((texture, i) => renderer.bindTexture(i, texture));
+
+      const haru = new HaruModel(gl, user, model, fw);
+      haru.textures.push(...textures);
+      return haru;
+    } catch (error) {
       for (const texture of textures) gl.deleteTexture(texture);
-      throw new Error("The Haru model didn't load (moc3 rejected by the Cubism Core)");
+      try {
+        user?.release();
+      } catch {
+        // A half-built model may not release cleanly; nothing else holds it.
+      }
+      throw error;
     }
-    if (physics) user.loadPhysics(physics, physics.byteLength);
-    if (pose) user.loadPose(pose, pose.byteLength);
-
-    user.createRenderer();
-    const renderer = user.getRenderer();
-    renderer.startUp(gl);
-    renderer.setIsPremultipliedAlpha(true);
-    textures.forEach((texture, i) => renderer.bindTexture(i, texture));
-
-    const haru = new HaruModel(gl, user, model, fw);
-    haru.textures.push(...textures);
-    return haru;
   }
 
   private static measure(model: CubismModel): Bounds {
@@ -281,10 +302,12 @@ export class HaruModel {
     renderer.drawModel();
   }
 
+  /** Free the model, its textures, and the framework's per-context shader cache (one stage at a time). */
   release() {
     this.user.release();
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;
+    this.fw.CubismRenderer_WebGL?.doStaticRelease();
   }
 }
 

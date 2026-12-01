@@ -675,6 +675,25 @@ button {
   color: var(--moon);
 }
 
+/* Shown when the 2D view failed and the stage fell back to the VRM. */
+.stage-fallback-note {
+  position: absolute;
+  top: 70px;
+  right: calc(14px + var(--safe-right));
+  z-index: 2;
+  max-width: 24ch;
+  margin: 0;
+  font-size: 0.75rem;
+  text-align: right;
+  color: var(--moon-dim);
+}
+
+@media (max-width: 560px) {
+  .stage-fallback-note {
+    top: 140px;
+  }
+}
+
 @media (max-width: 560px) {
   /* The cast row fills the top on phones: sit just under it. */
   .renderer-switch {

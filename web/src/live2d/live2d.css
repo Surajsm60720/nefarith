@@ -1,7 +1,7 @@
 /*
  * Live2D's required credit while Haru is on stage: small and quiet, in the
- * stage's top-left corner, clear of the cast row, the 3D/2D switch, and the
- * dialogue box.
+ * stage's top-left corner on wide screens, clear of the cast row, the 3D/2D
+ * switch, and the dialogue box.
  */
 .live2d-notice {
   position: absolute;
@@ -10,17 +10,49 @@
   z-index: 2;
   max-width: min(30ch, calc(50% - 200px));
   margin: 0;
-  font-size: 0.66rem;
+  font-size: 0.7rem;
   line-height: 1.35;
-  color: var(--moon-dim);
-  opacity: 0.85;
+  color: color-mix(in oklab, var(--moon) 78%, var(--moon-dim));
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
   pointer-events: none;
 }
 
 @media (max-width: 900px) {
-  /* The cast row reaches the corners: sit under it, opposite the switch. */
+  /* The cast row reaches the corners: sit under the 3D/2D switch, beside her hair. */
   .live2d-notice {
-    top: 90px;
-    max-width: calc(50% - 40px);
+    top: 142px;
+    left: auto;
+    right: calc(14px + var(--safe-right));
+    max-width: min(17ch, calc(50% - 90px));
+    text-align: right;
+  }
+}
+
+/* Lost its graphics context or failed to load: a quiet way back, above the dialogue box. */
+.live2d-retry {
+  position: absolute;
+  top: 96px;
+  left: 50%;
+  z-index: 2;
+  transform: translateX(-50%);
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--night-line);
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--night) 80%, transparent);
+  color: var(--moon);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.live2d-retry:focus-visible {
+  outline: 2px solid var(--moon);
+  outline-offset: 2px;
+}
+
+@media (max-width: 560px) {
+  .live2d-retry {
+    top: 150px;
   }
 }

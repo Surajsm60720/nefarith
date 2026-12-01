@@ -31,6 +31,15 @@ export function rendererFor(agentId: string | null | undefined, chosen: StageRen
   return chosen === "2d" && available && hasLive2D(agentId) ? "2d" : "3d";
 }
 
+/**
+ * What the stage shows right now. "wait" while a viewer who chose 2D is still
+ * finding out whether the Live2D files exist, so they don't load the VRM first.
+ */
+export function figureFor(agentId: string | null | undefined, chosen: StageRenderer, available: boolean | null): StageRenderer | "wait" {
+  if (available === null && chosen === "2d" && hasLive2D(agentId)) return "wait";
+  return rendererFor(agentId, chosen, available === true);
+}
+
 let availability: Promise<boolean> | null = null;
 
 /**

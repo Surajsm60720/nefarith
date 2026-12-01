@@ -58,6 +58,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   const [status, setStatus] = useState<StageStatus>("empty");
   const [picker] = useState(moodPickerEnabled);
   const [variant] = useState(variantFromUrl);
+  // Bumped to rebuild the stage: after a lost GL context is restored, or from "Try again".
+  const [attempt, setAttempt] = useState(0);
   const [devTalking, setDevTalking] = useState(false);
   const devTalkRef = useRef(false);
   devTalkRef.current = devTalking;
@@ -118,11 +120,19 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     observer.observe(mount);
     resize();
 
+    // Lost context: stop drawing into it at once; rebuild everything when the browser restores it.
     const onLost = (event: Event) => {
       event.preventDefault();
+      cancelAnimationFrame(frame);
+      haru?.release();
+      haru = null;
       report("error", "The Live2D canvas lost its graphics context.");
     };
+    const onRestored = () => {
+      if (!disposed) setAttempt((n) => n + 1);
+    };
     canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
 
     if (!gl) {
       report("error", "WebGL isn't available for the Live2D stage.");
@@ -194,11 +204,12 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const speed = profile.tempo;
 
       const look = eyes.update(t, dt, mood.gaze, { thinking: state === "thinking", still });
-      if (look.blink && !still && t - lastBlink > 0.6) {
+      // Blinks stay under reduced motion: they're small, and a face that never blinks reads as wrong.
+      if (look.blink && t - lastBlink > 0.6) {
         lastBlink = t;
         blinkAt = t + nextBlinkIn(profile.blinkEvery);
       }
-      if (!still && t >= blinkAt) {
+      if (t >= blinkAt) {
         lastBlink = t;
         blinkAt = t + nextBlinkIn(profile.blinkEvery);
       }
@@ -263,12 +274,13 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       cancelAnimationFrame(frame);
       observer.disconnect();
       canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
       haru?.release();
       haru = null;
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       if (canvas.parentElement === mount) mount.removeChild(canvas);
     };
-  }, [agent, picker, variant]);
+  }, [agent, picker, variant, attempt]);
 
   return (
     <div className="vrm-stage live2d-stage" data-status={status} data-renderer="live2d">
@@ -292,6 +304,11 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           ) : null}
         </div>
       )}
+      {status === "error" ? (
+        <button type="button" className="live2d-retry" onClick={() => setAttempt((n) => n + 1)}>
+          Try again
+        </button>
+      ) : null}
       {/* Required by Live2D's Sample Data Terms whenever Haru is shown. */}
       <p className="live2d-notice">This content uses sample data owned and copyrighted by Live2D Inc.</p>
     </div>

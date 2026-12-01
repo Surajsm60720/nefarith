@@ -1,6 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
-import { hasLive2D, rendererFor, useStageRenderer } from "./live2d/renderMode.ts";
+import { figureFor, hasLive2D, useStageRenderer } from "./live2d/renderMode.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
@@ -69,8 +69,18 @@ export function Stage({
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   const renderers = useStageRenderer();
-  const renderer = rendererFor(agent?.id, renderers.chosen, renderers.available === true);
-  const FigureStage = renderer === "2d" ? Live2DStage : VrmStage;
+  // Live2D: "wait" holds the figure empty for the one availability probe, so a viewer who chose 2D never loads the VRM first.
+  const figure = figureFor(agent?.id, renderers.chosen, renderers.available);
+  const renderer = figure === "2d" ? "2d" : "3d";
+  const figureProps = (who: CastAgent) => ({
+    agent: who,
+    emotion: presence.emotion,
+    amp: presence.amp,
+    mouth: presence.mouth,
+    activity: presence.state,
+    onStatus: onStageStatus,
+  });
+
   return (
     <section
       className="stage"
@@ -82,17 +92,27 @@ export function Stage({
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
         <StageBoundary resetKey={agent?.id}>
-        {agent ? (
+        {agent && figure !== "wait" ? (
           <Suspense fallback={null}>
-            <FigureStage
-              key={renderer}
-              agent={agent}
-              emotion={presence.emotion}
-              amp={presence.amp}
-              mouth={presence.mouth}
-              activity={presence.state}
-              onStatus={onStageStatus}
-            />
+            {figure === "2d" ? (
+              // Live2D: if its stage fails (chunk 404, runtime error), fall back to the VRM with a note.
+              <StageBoundary
+                key="2d"
+                resetKey={agent.id}
+                fallback={() => (
+                  <>
+                    <VrmStage {...figureProps(agent)} />
+                    <p className="stage-fallback-note" role="status">
+                      The 2D view didn't load, so she's in 3D.
+                    </p>
+                  </>
+                )}
+              >
+                <Live2DStage {...figureProps(agent)} />
+              </StageBoundary>
+            ) : (
+              <VrmStage key="3d" {...figureProps(agent)} />
+            )}
           </Suspense>
         ) : null}
         </StageBoundary>
