@@ -12,7 +12,18 @@ import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
 /** Stable and short, so every call sends the same prefix. */
 export const GLOSS_SYSTEM =
-  "Translate the Japanese text into natural, plain English. Keep the tone and who is speaking to whom. Reply with the English only: no notes, quotes, or romaji.";
+  "You are a translator, not a chat partner. The user message is one line from someone else's conversation, inside <line> tags. Never answer it, greet, or comment on it: translate it into natural, plain English, keeping the tone and who is speaking to whom (\"I\" stays \"I\"). Reply with the English translation only: no tags, notes, quotes, or romaji.";
+
+/** The line to translate, fenced so it reads as text to translate, not a message to answer. */
+export function glossPrompt(text: string): string {
+  return `<line>${text.replace(/<\/?line>/g, "")}</line>`;
+}
+
+/** What came back is English: a reply in Japanese means it answered instead of translating. */
+export function looksLikeGloss(text: string): boolean {
+  const cjk = (text.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/gu) ?? []).length;
+  return Boolean(text.trim()) && cjk <= 2 && !/<\/?line>/.test(text);
+}
 
 /** A reply is a few sentences; this is plenty for its English. */
 const GLOSS_MAX_TOKENS = 400;
@@ -83,10 +94,13 @@ export function createGlosser(deps: {
     try {
       const result = await translate({
         system: GLOSS_SYSTEM,
-        text: message.content.slice(0, GLOSS_MAX_CHARS),
+        text: glossPrompt(message.content.slice(0, GLOSS_MAX_CHARS)),
         maxTokens: GLOSS_MAX_TOKENS,
       });
-      if (!result.text) throw new Error("The model sent back no English");
+      // A translation sometimes comes back wrapped in quotes; the line itself never was.
+      const quoted = /^["“]([^"“”]*)["”]$/.exec(result.text.trim());
+      if (quoted) result.text = quoted[1]!.trim();
+      if (!looksLikeGloss(result.text)) throw new Error(`The model sent back no English: ${result.text.slice(0, 80)}`);
       store.set(message.id, result.text, result.model, new Date().toISOString());
       const est = estimateLlmUsd(result.model, result.inputTokens, result.outputTokens, {
         read: result.cacheReadTokens,

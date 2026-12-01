@@ -9,7 +9,7 @@ import type { createAnthropic, Translate } from "./anthropic.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
-import { GLOSS_SYSTEM, needsGloss } from "./gloss.ts";
+import { GLOSS_SYSTEM, looksLikeGloss, needsGloss } from "./gloss.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { buildModelMessages } from "./turn.ts";
@@ -23,6 +23,15 @@ describe("needsGloss", () => {
     assert.equal(needsGloss("[emotion:quiet] うん、わかった。"), true);
     assert.equal(needsGloss("I had 寿司 for lunch, it was great."), false);
     assert.equal(needsGloss("Good morning!"), false);
+  });
+});
+
+describe("looksLikeGloss", () => {
+  it("refuses a reply in Japanese (the model answered instead of translating)", () => {
+    assert.equal(looksLikeGloss("I'm a bit worn out today."), true);
+    assert.equal(looksLikeGloss("Pardon, I'll respond in Japanese. 今日はちょっと疲れたんですね。"), false);
+    assert.equal(looksLikeGloss(""), false);
+    assert.equal(looksLikeGloss("<line>Hi</line>"), false);
   });
 });
 
@@ -110,7 +119,7 @@ describe("gloss route", () => {
     assert.equal(second.json().gloss, ENGLISH);
     assert.equal(calls.length, 1, "two requests at once share one call");
     assert.equal(calls[0]!.system, GLOSS_SYSTEM);
-    assert.equal(calls[0]!.text, "今日はちょっと疲れた。");
+    assert.equal(calls[0]!.text, "<line>今日はちょっと疲れた。</line>");
 
     const again = await gloss(user.id);
     assert.equal(again.json().cached, true);
