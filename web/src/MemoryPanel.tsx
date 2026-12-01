@@ -60,8 +60,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new HubError(0, "");
   }
   if (res.status === 204) return {} as T;
-  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new HubError(res.status, body.error ?? "");
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string; reason?: string };
+  // The hub's reason code wins over its wording; labelTaken() matches this sentence.
+  if (!res.ok) throw new HubError(res.status, body.reason === "key-taken" ? "Another preference already has that label." : (body.error ?? ""));
   return body;
 }
 
