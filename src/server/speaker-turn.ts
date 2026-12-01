@@ -466,6 +466,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         : trailing,
       history,
       deep: useDeep,
+      lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
       handlers: {
         onText: (delta) => {

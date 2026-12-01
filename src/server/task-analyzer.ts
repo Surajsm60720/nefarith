@@ -38,6 +38,12 @@ export type TaskAnalysisInput = {
 
 export type TaskAnalysis = {
   tier: ModelTier;
+  /**
+   * "light": a personal moment on the fast model (a compliment, romance,
+   * praise for someone else) gets a little thinking: Haiku without it took
+   * compliments as a cue to offer work and showed no jealousy.
+   */
+  think?: "light";
   /** Short and human: shown in the Logs panel. */
   reason: string;
   /** The message's own work score (DEEP_AT or more reads as work). */
@@ -51,7 +57,7 @@ export const MAX_STICKY = 3;
 /** How many of the owner's last messages an explicit model request covers. */
 const OVERRIDE_WINDOW = 4;
 
-type Weighted = { name: string; strong: RegExp; weak?: RegExp };
+type Weighted = { name: string; strong: RegExp; weak?: RegExp; symptom?: RegExp };
 
 /** Work topics in her lane. Strong terms score 2, weak (everyday) ones 1. */
 const DOMAINS: Weighted[] = [
@@ -90,7 +96,11 @@ const DOMAINS: Weighted[] = [
   },
   {
     name: "debugging",
-    strong: /\b(debug\w*|stack ?trace|traceback|exceptions?|segfault|memory leak|race condition|deadlock|regression|failing tests?)\b|デバッグ|例外/i,
+    strong:
+      /\b(debug\w*|stack ?trace|traceback|exceptions?|segfault|memory leak|race condition|deadlock|regression|failing tests?)\b|デバッグ|例外/i,
+    // A concrete symptom, even without code: "how do I fix this bug where login fails after…", "why does X crash when…".
+    symptom:
+      /\bhow (do|can|should|would) (i|we) fix\b|\bwhy (does|is|do|did|would|won'?t|doesn'?t|isn'?t|can'?t)\b[^.?!]{0,80}\b(crash\w*|fail\w*|break\w*|broken|hang(s|ing)?|freez\w*|errors?|throw\w*|tim(e|es|ing) out|leak\w*|not working)\b|\b(fails?|crash(es)?|breaks|hangs|freezes|throws|errors? out)\s+(when|after|on|if|whenever|every ?time)\b|(落ちる|エラーになる|動かない|失敗する)(のは)?(なんで|なぜ|どうして)|直し方/i,
     weak: /\b(bugs?|errors?|crash\w*|logs)\b|バグ|エラー|クラッシュ|落ちる|ログ|動かない/i,
   },
 ];
@@ -106,6 +116,18 @@ const INTENT =
 /** Warmth, thanks, praise: social, not a job, even when a work word appears. */
 const SOCIAL =
   /\b(thanks|thank you|thx|you'?re (so |really |just )?(good|great|amazing|brilliant|the best|sweet|cute)|love you|crush|miss(ed)? you|haha+|lol|lmao|good ?night|went (perfectly|great|well|smoothly)|proud of (you|me)|amazes me)\b|ありがとう|すごいね|好き|大好き|おやすみ|さすが|うまくいった|助かった|かわいい/i;
+
+/** Personal moments that read flat on the fast model without a little thought. */
+const MOMENT =
+  /\b(you'?re (so |really |just |honestly )?(good|great|amazing|brilliant|the best|sweet|cute|wonderful|lovely|smart|clever)|amazes me|crush|love you|miss(ed)? you|i like you|proud of you|my favou?rite)\b|好き|大好き|さすが|すごいね|かわいい|会いたかった/i;
+/** The owner praising one of the other companions (a jealousy moment). */
+const PRAISE_OTHER =
+  /\b(nef|nefarith|yuri|capella|ellie|sonora|sunny|she)\b[^.?!]{0,60}\b(amazing|great|sweet|the best|so good|wonderful|brilliant|lovely|favou?rite|incredible|perfect)\b|(ネフ|ユリ|エリー|カペラ|サニー|ソノラ)[^。？！]{0,30}(すごい|最高|優しい|好き|完璧)/i;
+
+/** Whether a fast reply should think a little first. */
+export function personalMoment(text: string): boolean {
+  return MOMENT.test(text) || PRAISE_OTHER.test(text);
+}
 
 /** The owner says it doesn't need much. */
 const LIGHT_ASK =
@@ -127,6 +149,10 @@ const ASK_CHEAP =
   /\b(use|switch to|go with|stick (to|with)|try)\s+(the\s+|a\s+|your\s+)?(cheap(er|est)?|fast(er|est)?|quick(er)?|small(er)?|light(er)?|budget|haiku)(\s+(model|one|brain|mode))?\b|\b(cheap|fast|budget) mode\b|安いモデル|軽いモデル|速いモデル|ハイクで|ハイクを使/i;
 const ASK_BEST =
   /\b(use|switch to|go with|stick (to|with)|try)\s+(the\s+|a\s+|your\s+)?(best|smartest|strongest|biggest|big|deep|sonnet|full[- ]power)(\s+(model|one|brain|mode))?\b|\bfull power\b|一番いいモデル|賢いモデル|いいモデル|ソネットで|ソネットを使|本気で考えて/i;
+
+/** The owner wants the model choice kept for the whole chat, not just a moment. */
+const ASK_PERSISTS =
+  /\b(from now on|for (this|the rest of (this|the)) (chat|conversation|session)|for the rest|for today|always)\b|ずっと|これから|この(チャット|会話)(は|では)/i;
 
 /** Hub reasons that say how she was called, not what the job is. */
 const GENERIC_ARRIVAL = /^(called by name|asked together|owner cast strip|personality check)$/i;
@@ -158,7 +184,7 @@ export function scoreMessage(text: string, opts: { isTask?: boolean } = {}): { s
 
   let domains = 0;
   for (const domain of DOMAINS) {
-    const points = domain.strong.test(text) ? 2 : domain.weak?.test(text) ? 1 : 0;
+    const points = domain.strong.test(text) || domain.symptom?.test(text) ? 2 : domain.weak?.test(text) ? 1 : 0;
     if (!points) continue;
     const capped = Math.min(points, 4 - domains);
     if (capped > 0) add(capped, domain.name);
@@ -243,6 +269,8 @@ export function analyzeTask(input: TaskAnalysisInput): TaskAnalysis {
   const turns = ownerTurns(recent);
   for (const turn of turns.slice(-OVERRIDE_WINDOW).reverse()) {
     const earlier = modelAsk(turn.owner);
+    // A fresh, clear task outranks a one-off "use the cheaper model" unless it was meant for the whole chat.
+    if (earlier === "fast" && own.score >= DEEP_AT && !ASK_PERSISTS.test(turn.owner)) break;
     if (earlier) {
       return {
         tier: earlier,
@@ -266,5 +294,7 @@ export function analyzeTask(input: TaskAnalysisInput): TaskAnalysis {
     return { tier: "fast", reason: `follow-up, deep limit reached (${MAX_STICKY})`, score: own.score };
   }
 
-  return { tier: "fast", reason: own.signals.length ? `chat: ${own.signals.join(", ")}` : "chat", score: own.score };
+  const chat = own.signals.length ? `chat: ${own.signals.join(", ")}` : "chat";
+  if (personalMoment(message)) return { tier: "fast", think: "light", reason: `${chat} (personal moment, light thinking)`, score: own.score };
+  return { tier: "fast", reason: chat, score: own.score };
 }

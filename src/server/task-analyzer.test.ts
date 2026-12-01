@@ -252,6 +252,28 @@ describe("overrides", () => {
     assert.match(result.reason, /earlier/);
   });
 
+  it("a clear new task outranks a one-off cheap ask", () => {
+    for (const ask of ["use the cheaper model for this one", "just use haiku", "安いモデルでいいよ"]) {
+      const recent = conversation([{ owner: ask, her: "fast" }]);
+      const result = analyzeTask(base(PLAN, { recent }));
+      assert.equal(result.tier, "deep", `${ask}: ${result.reason}`);
+      // Chat after a one-off ask stays on the cheaper model.
+      assert.match(analyzeTask(base("what's for dinner", { recent })).reason, /cheaper model earlier/);
+    }
+  });
+
+  it("a cheap ask for the whole chat holds even for real work", () => {
+    for (const ask of [
+      "use the cheaper model from now on",
+      "use the fast model for this chat",
+      "use haiku for the rest of the conversation",
+      "ずっと安いモデルでいいよ",
+    ]) {
+      const result = analyzeTask(base(PLAN, { recent: conversation([{ owner: ask, her: "fast" }]) }));
+      assert.equal(result.tier, "fast", `${ask}: ${result.reason}`);
+    }
+  });
+
   it("an earlier ask expires", () => {
     const recent = conversation([
       { owner: "use your best model today", her: "deep" },
@@ -262,6 +284,43 @@ describe("overrides", () => {
     ]);
     assert.equal(tierOf("what's for dinner", { recent }), "fast");
   });
+});
+
+describe("debugging without code", () => {
+  for (const message of [
+    "how do I fix this bug where login fails after the password reset?",
+    "why does the app crash when I open settings?",
+    "why is the export failing for big files?",
+    "the sync hangs every time I switch networks, any idea?",
+    "uploads fail after about ten minutes, what's going on?",
+    "ログインするとアプリが落ちるのはなんで？",
+  ]) {
+    it(`deep: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.equal(result.tier, "deep", result.reason);
+    });
+  }
+  for (const message of ["why does my cat stare at walls?", "how do I fix my sleep schedule lol", "my code crashed lol"]) {
+    it(`fast: ${message}`, () => assert.equal(tierOf(message), "fast"));
+  }
+});
+
+describe("personal moments think a little on the fast model", () => {
+  for (const message of [
+    "You're brilliant, you know. The way you think things through amazes me.",
+    "I think I've got a bit of a crush on you.",
+    "Ellie sorted my whole downloads folder today. She's amazing, honestly.",
+    "Honestly, Yuri's been so sweet to me lately. I think she might be my favourite.",
+    "大好きだよ",
+  ]) {
+    it(`light: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.deepEqual([result.tier, result.think], ["fast", "light"], result.reason);
+    });
+  }
+  for (const message of ["hi", "thanks!", "lol", "what's for dinner?", "I'm reading a book about anti-gravity. It's impossible to put down."]) {
+    it(`no thinking: ${message}`, () => assert.equal(analyzeTask(base(message)).think, undefined));
+  }
 });
 
 describe("arrival", () => {

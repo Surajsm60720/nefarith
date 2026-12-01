@@ -15,8 +15,10 @@ export type ThinkingPlan =
  * from 2.7s to 0.9s with no loss of character. Fast agents think a little when
  * the owner sends real work; deep agents and long sessions think fully.
  */
-export function planThinking(args: { deep: boolean; latestUserText: string }): ThinkingPlan {
+export function planThinking(args: { deep: boolean; latestUserText: string; light?: boolean }): ThinkingPlan {
   if (args.deep) return { mode: "full" };
+  // The task analyzer asks for a little thought on personal moments (see task-analyzer.ts).
+  if (args.light) return { mode: "light" };
   const text = args.latestUserText;
   const looksLikeWork =
     text.length > 400 || text.includes("```") || text.split("\n").length > 6;
@@ -147,6 +149,8 @@ export function createAnthropic(cfg: Config) {
       history: Message[];
       /** The deep model with full thinking (long session, a deep agent, or the analyzer's call). */
       deep: boolean;
+      /** Think a little even on casual chat (a personal moment on the fast model). */
+      lightThinking?: boolean;
       speaker?: TurnSpeaker;
       /**
        * Hub lines sent after the conversation ([context], [memory], [note …]).
@@ -165,6 +169,7 @@ export function createAnthropic(cfg: Config) {
       const latestUser = [...args.history].reverse().find((m) => m.role === "user");
       const plan = planThinking({
         deep: args.deep,
+        light: args.lightThinking,
         latestUserText: latestUser?.content ?? "",
       });
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";

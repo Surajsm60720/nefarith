@@ -129,6 +129,12 @@ describe("model tier through the real turn path (Anthropic client stubbed)", () 
 
     const thanks = await say(thread.id, "thanks, that's really lovely of you");
     assert.equal(thanks.model, "claude-haiku-5-5");
+    assert.deepEqual(thanks.thinking, { type: "disabled" });
+
+    const compliment = await say(thread.id, "You're brilliant, you know.");
+    assert.equal(compliment.model, "claude-haiku-5-5");
+    assert.equal(compliment.thinking, undefined);
+    assert.deepEqual(compliment.output_config, { effort: "low" });
   });
 
   it("other companions keep their fixed tier: Nef stays fast even on a migration", async () => {

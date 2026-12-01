@@ -10,6 +10,10 @@ describe("planThinking", () => {
     assert.deepEqual(planThinking({ deep: false, latestUserText: "fix this\n```ts\nx\n```" }), { mode: "light" });
     assert.deepEqual(planThinking({ deep: false, latestUserText: "a".repeat(401) }), { mode: "light" });
   });
+  it("thinks lightly when asked to, even for chat", () => {
+    assert.deepEqual(planThinking({ deep: false, latestUserText: "you're amazing", light: true }), { mode: "light" });
+    assert.deepEqual(planThinking({ deep: true, latestUserText: "hi", light: true }), { mode: "full" });
+  });
   it("thinks fully on deep agents and long sessions", () => {
     assert.deepEqual(planThinking({ deep: true, latestUserText: "hi" }), { mode: "full" });
   });
