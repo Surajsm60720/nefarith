@@ -1,8 +1,8 @@
-const DIRECTIVES = ["summon", "hand_back", "remember"];
+const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done"];
 
 /** True for a complete directive line. */
 export function isDirective(line: string): boolean {
-  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S|remember:?\s+\S)/i.test(line);
+  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S|(?:propose_)?remember:?\s+\S|done\s+#?\d+\s*$)/i.test(line);
 }
 
 /**

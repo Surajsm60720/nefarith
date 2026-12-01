@@ -69,6 +69,18 @@ describe("cast voices", () => {
       assert.match(prompt, /never quote them or mention "the note"/);
     }
   });
+
+  it("teaches the memory lines: keys, asking out loud before proposing, and closing tasks", () => {
+    const agents = loadAgents(loadConfig().root);
+    const prompt = systemPromptFor(agents.get("sonora")!, "en", agents);
+    const remembering = prompt.slice(prompt.indexOf("## Remembering"), prompt.indexOf("## Time"));
+    for (const key of ["name", "pronouns", "music.likes", "music.avoid", "food.likes", "food.avoid", "schedule.sleep", "wake.<id>", "language"]) {
+      assert.ok(remembering.includes(key), key);
+    }
+    assert.match(remembering, /propose_remember[^\n]*ask them out loud in this same reply[^\n]*never silently/);
+    assert.match(remembering, /`done <id>`[^\n]*\[memory task #id\]/);
+    assert.match(remembering, /At most two a reply/);
+  });
 });
 
 describe("parseHandoffDirective", () => {
@@ -77,7 +89,7 @@ describe("parseHandoffDirective", () => {
     assert.equal(parsed.cleanText, "Hmph. That's Sunny's.");
     assert.deepEqual(parsed.action, { type: "summon", agentId: "sonora", reason: "quick tweet" });
     const code = "Run:\n```\nls\n```";
-    assert.deepEqual(parseHandoffDirective(code), { cleanText: code, action: null, remember: [] });
+    assert.deepEqual(parseHandoffDirective(code), { cleanText: code, action: null, memories: [], done: [] });
   });
 
   it("reads a summon line written with a nickname and keeps it hidden", () => {
@@ -91,7 +103,7 @@ describe("parseHandoffDirective", () => {
   it("strips a trailing summon line", () => {
     const parsed = parseHandoffDirective("I'll pass this over.\nsummon capella checklist work");
     assert.equal(parsed.cleanText, "I'll pass this over.");
-    assert.deepEqual(parsed.remember, []);
+    assert.deepEqual(parsed.memories, []);
     assert.deepEqual(parsed.action, {
       type: "summon",
       agentId: "capella",
@@ -110,8 +122,58 @@ describe("parseHandoffDirective", () => {
       "Noted, oat milk.\nremember The owner takes oat milk in coffee.\nremember: The owner hates mornings.\nsummon capella grocery list",
     );
     assert.equal(parsed.cleanText, "Noted, oat milk.");
-    assert.deepEqual(parsed.remember, ["The owner takes oat milk in coffee.", "The owner hates mornings."]);
+    assert.deepEqual(
+      parsed.memories.map((m) => m.content),
+      ["The owner takes oat milk in coffee.", "The owner hates mornings."],
+    );
+    assert.ok(parsed.memories.every((m) => m.kind === null && !m.propose));
     assert.equal(parsed.action?.type, "summon");
+  });
+
+  it("reads typed memory lines, proposals and done ids", () => {
+    const parsed = parseHandoffDirective(
+      [
+        "Jazz it is. Want me to remember the 6am thing?",
+        "remember preference key=Music.Like The owner likes jazz.",
+        "remember preference [key=food.avoid] The owner avoids cilantro.",
+        "propose_remember fact The owner wakes at 6am.",
+        "remember task: Rename the desktop screenshots.",
+        "done #12",
+        "done 7",
+        "summon capella screenshots",
+      ].join("\n"),
+    );
+    assert.equal(parsed.cleanText, "Jazz it is. Want me to remember the 6am thing?");
+    assert.deepEqual(parsed.memories, [
+      { content: "The owner likes jazz.", kind: "preference", key: "Music.Like", propose: false },
+      { content: "The owner avoids cilantro.", kind: "preference", key: "food.avoid", propose: false },
+      { content: "The owner wakes at 6am.", kind: "fact", key: null, propose: true },
+      { content: "Rename the desktop screenshots.", kind: "task", key: null, propose: false },
+    ]);
+    assert.deepEqual(parsed.done, [12, 7]);
+    assert.equal(parsed.action?.type, "summon");
+  });
+
+  it("caps house work at two lines and owner facts at three", () => {
+    const parsed = parseHandoffDirective(
+      [
+        "Big day.",
+        "remember development Moved the hub to Fastify 5.",
+        "remember development Picked Qwen3 for voices.",
+        "remember development Dropped the old sigils.",
+        "remember a",
+        "remember b",
+        "remember c",
+        "remember d",
+      ].join("\n"),
+    );
+    assert.equal(parsed.memories.filter((m) => m.kind === "development").length, 2);
+    assert.deepEqual(parsed.memories.filter((m) => m.kind === null).map((m) => m.content), ["a", "b", "c"]);
+  });
+
+  it("leaves a sentence that starts with done alone", () => {
+    assert.equal(parseHandoffDirective("All set.\nDone 12 of them.").cleanText, "All set.\nDone 12 of them.");
+    assert.deepEqual(parseHandoffDirective("All set.\nDone.").done, []);
   });
 
   it("leaves ordinary replies alone", () => {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { z } from "zod";
 import {
   isAgentId,
@@ -20,6 +20,7 @@ import { presenceFor } from "./clock.ts";
 import type { Db, Message } from "./db.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
+import { MEMORY_KINDS, MEMORY_STATUSES, normalizeMemoryKey, type MemoryUpdateResult } from "./memory-store.ts";
 import { createTurnLock, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
@@ -50,7 +51,23 @@ const messageBody = z.object({
   speak: z.boolean().optional(),
 });
 
-const memoryBody = z.object({ content: z.string().trim().min(1).max(500) });
+const blankToUndefined = (value: unknown) => (value === "" ? undefined : value);
+const memoryKind = z.enum(MEMORY_KINDS);
+const memoryContent = z.string().trim().min(1).max(500);
+const memoryKey = z.string().trim().max(64).nullable();
+const memoryQuery = z.object({
+  kind: z.preprocess(blankToUndefined, memoryKind.optional()),
+  status: z.preprocess(blankToUndefined, z.enum(MEMORY_STATUSES).optional()),
+});
+const memoryBody = z.object({ content: memoryContent, kind: memoryKind.optional(), key: memoryKey.optional() });
+const memoryPatch = z
+  .object({
+    content: memoryContent.optional(),
+    kind: memoryKind.optional(),
+    key: memoryKey.optional(),
+    status: z.enum(["active", "completed", "archived"]).optional(),
+  })
+  .refine((value) => Object.values(value).some((field) => field !== undefined), { message: "nothing to change" });
 
 const speakBody = z.object({
   messageId: z.string().optional(),
@@ -299,21 +316,81 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
   });
 
-  app.get("/api/memories", async () => ({ memories: db.memory.list() }));
+  const zodError = (error: z.ZodError) =>
+    error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
+  const memoryId = (request: { params: unknown }) => {
+    const raw = (request.params as { id: string }).id;
+    return /^\d+$/.test(raw) ? Number(raw) : null;
+  };
+  const MEMORY_ERRORS = {
+    "not-found": [404, "Memory not found"],
+    "key-taken": [400, "Another memory already uses that key"],
+    "not-proposed": [409, "Memory is not waiting for approval"],
+  } as const;
+  const sendMemoryResult = (reply: FastifyReply, result: MemoryUpdateResult) => {
+    if (result.ok) return { memory: result.memory };
+    const [code, error] = MEMORY_ERRORS[result.error];
+    return reply.code(code).send({ error });
+  };
+  /** A key is only for preferences; a key without a kind makes it one. */
+  const keyFor = (kind: string | undefined, key: string | null | undefined) => {
+    if (key == null || key === "") return { ok: true as const, key: key === undefined ? undefined : null };
+    if (kind && kind !== "preference") return { ok: false as const, error: "key is only for preferences" };
+    const normalized = normalizeMemoryKey(key);
+    return normalized ? { ok: true as const, key: normalized } : { ok: false as const, error: "key has no usable characters" };
+  };
+
+  app.get("/api/memories", async (request, reply) => {
+    const parsed = memoryQuery.safeParse(request.query ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
+    return { memories: db.memory.list(parsed.data) };
+  });
 
   app.post("/api/memories", async (request, reply) => {
     const parsed = memoryBody.safeParse(request.body ?? {});
-    if (!parsed.success) return reply.code(400).send({ error: "content required" });
-    const memory = db.memory.add({ content: parsed.data.content, agentId: null, now: new Date().toISOString() });
+    if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
+    const key = keyFor(parsed.data.kind, parsed.data.key);
+    if (!key.ok) return reply.code(400).send({ error: key.error });
+    const memory = db.memory.add({
+      content: parsed.data.content,
+      kind: key.key ? "preference" : (parsed.data.kind ?? "fact"),
+      key: key.key,
+      status: "active",
+      agentId: null,
+      now: new Date().toISOString(),
+    });
     return reply.code(201).send({ memory });
   });
 
+  app.patch("/api/memories/:id", async (request, reply) => {
+    const id = memoryId(request);
+    if (id == null || !db.memory.get(id)) return reply.code(404).send({ error: "Memory not found" });
+    const parsed = memoryPatch.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
+    const kind = parsed.data.kind ?? db.memory.get(id)!.kind;
+    const key = keyFor(kind, parsed.data.key);
+    if (!key.ok) return reply.code(400).send({ error: key.error });
+    return sendMemoryResult(reply, db.memory.update(id, { ...parsed.data, key: key.key }, new Date().toISOString()));
+  });
+
+  app.post("/api/memories/:id/accept", async (request, reply) => {
+    const id = memoryId(request);
+    if (id == null) return reply.code(404).send({ error: "Memory not found" });
+    return sendMemoryResult(reply, db.memory.accept(id, new Date().toISOString()));
+  });
+
+  app.post("/api/memories/:id/reject", async (request, reply) => {
+    const id = memoryId(request);
+    if (id == null) return reply.code(404).send({ error: "Memory not found" });
+    return sendMemoryResult(reply, db.memory.reject(id, new Date().toISOString()));
+  });
+
   app.delete("/api/memories/:id", async (request, reply) => {
-    const id = Number((request.params as { id: string }).id);
-    if (!Number.isInteger(id) || !db.memory.remove(id)) {
+    const id = memoryId(request);
+    if (id == null || !db.memory.remove(id)) {
       return reply.code(404).send({ error: "Memory not found" });
     }
-    return { ok: true };
+    return reply.code(204).send();
   });
 
   const friendshipView = () => {

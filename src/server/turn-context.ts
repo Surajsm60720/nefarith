@@ -57,6 +57,11 @@ export function replyLanguage(locale: "en" | "jp", ownerText: string): "en" | "j
   return locale === "jp" || isMostlyJapanese(ownerText) ? "jp" : "en";
 }
 
+/** `[memory preference]`, `[memory task #12]` (the id lets her close it with `done 12`), and so on. */
+export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
+  return memory.kind === "task" ? `[memory task #${memory.id}]` : `[memory ${memory.kind}]`;
+}
+
 export function turnContext(args: {
   speakerId: string;
   language?: "en" | "jp";
@@ -72,7 +77,7 @@ export function turnContext(args: {
     const lane = laneReminder(args.speakerId);
     if (lane) lines.push(`[context] ${lane}`);
   }
-  for (const memory of args.memories) lines.push(`[memory] ${memory.content}`);
+  for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.speakerId === "capella" && args.friendshipPoints != null) {
     const level = friendshipLevel(args.friendshipPoints);
@@ -80,7 +85,7 @@ export function turnContext(args: {
   }
   // Sits next to the owner's message so it outweighs a history in the other language.
   if (args.language === "jp") {
-    lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep emotion tags and any summon/hand_back/remember lines in English.");
+    lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep emotion tags and any summon/hand_back/remember/done lines in English.");
   } else if (args.language === "en") {
     lines.push("[context] Reply in English this turn.");
   }

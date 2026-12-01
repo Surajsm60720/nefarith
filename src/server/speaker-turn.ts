@@ -14,6 +14,7 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
+import { ownerAskedToRemember, savePlanFor } from "./memory-intent.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
@@ -64,6 +65,8 @@ export type SpeakerTurnInput = {
   /** Speak the reply while it streams. */
   speakLive: boolean;
   emit: TurnEmit;
+  /** Memories this turn must see whatever the owner said (a proposal they just said yes to). */
+  recallAlso?: number[];
 };
 
 /** Usage stamped on a finished reply. */
@@ -103,7 +106,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
-    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit } = input;
+    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso } = input;
     const history = db.listMessages(thread.id);
     const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
     let assembled = "";
@@ -214,15 +217,22 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (live) liveSpeech.alias(assistant.id, speechId);
       // Live clips already cover this reply; don't render it a second time.
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
-      const remembered = parsed.remember.map((fact) =>
-        db.memory.add({
-          content: fact,
-          agentId: speaker.id,
-          threadId: thread.id,
-          now: assistant.created_at,
-        }),
-      );
-      for (const memory of remembered) {
+      const ownerAsked = ownerAskedToRemember(content);
+      const remembered = parsed.memories
+        .map((line) =>
+          db.memory.add({
+            content: line.content,
+            ...savePlanFor(line, ownerAsked),
+            agentId: speaker.id,
+            threadId: thread.id,
+            messageId: assistant.id,
+            now: assistant.created_at,
+          }),
+        )
+        // A line matching something the owner already rejected or finished stays that way.
+        .filter((memory) => memory.status === "active" || memory.status === "proposed");
+      const completed = parsed.done.flatMap((id) => db.memory.completeTask(id, assistant.created_at) ?? []);
+      const memoryLog = (detail: string, memory: { id: number; content: string }) =>
         logUsage({
           kind: "info",
           thread_id: thread.id,
@@ -235,10 +245,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           input_tokens: null,
           output_tokens: null,
           chars: memory.content.length,
-          detail: `remembered: ${memory.content}`,
+          detail: `${detail}: ${memory.content}`,
           meta: JSON.stringify({ memoryId: memory.id }),
         });
+      for (const memory of remembered) {
+        memoryLog(memory.status === "proposed" ? `proposed ${memory.kind}` : `remembered ${memory.kind}`, memory);
       }
+      for (const memory of completed) memoryLog("task done", memory);
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,
         write: timing?.cacheWriteTokens,
@@ -273,7 +286,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       emit("done", {
         ...forClient(assistant),
         handoff: action,
-        remembered: remembered.map((memory) => ({ id: memory.id, content: memory.content })),
+        remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
+        completed: completed.map(({ id, content }) => ({ id, content })),
         activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
         usage: {
           latencyMs: timing?.latencyMs ?? null,
@@ -304,7 +318,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       arrival: arrival
         ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first)
         : undefined,
-      memories: db.memory.recall(recallText),
+      memories: db.memory.recallForTurn(recallText, { include: recallAlso }),
       notes: db.memory.notes.search(recallText),
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
     });

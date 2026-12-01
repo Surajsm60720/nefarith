@@ -9,7 +9,10 @@ import {
   type SpeakerTurnDeps,
   type TurnEmit,
 } from "./speaker-turn.ts";
+import { answerToProposal } from "./memory-intent.ts";
 import { FRIENDSHIP_DAILY_CAP, localDay } from "./turn-context.ts";
+
+type MemoryNote = { id: number; content: string };
 
 export type { Arrival, InputSource, TurnEmit } from "./speaker-turn.ts";
 export { forClient } from "./speaker-turn.ts";
@@ -85,6 +88,43 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
   const { db, agents, logUsage } = deps;
   const speakerTurn = createSpeakerTurn(deps);
 
+  /**
+   * Resolve proposals written by the replies since the owner last spoke. A
+   * plain yes accepts all of them, a clear no archives them, anything else
+   * leaves them waiting in the Memory panel.
+   */
+  function answerProposals(threadId: string, content: string, now: string) {
+    const answered = { accepted: [] as MemoryNote[], rejected: [] as MemoryNote[] };
+    const history = db.listMessages(threadId);
+    const lastOwner = history.findLastIndex((message) => message.role === "user");
+    const replies = history.slice(lastOwner + 1).filter((message) => message.role === "assistant");
+    const waiting = db.memory.proposalsFrom(replies.map((message) => message.id));
+    if (!waiting.length) return answered;
+    const answer = answerToProposal(content);
+    if (!answer) return answered;
+    for (const proposal of waiting) {
+      const result = answer === "yes" ? db.memory.accept(proposal.id, now) : db.memory.reject(proposal.id, now);
+      if (!result.ok) continue;
+      (answer === "yes" ? answered.accepted : answered.rejected).push({ id: proposal.id, content: result.memory.content });
+      logUsage({
+        kind: "info",
+        thread_id: threadId,
+        message_id: null,
+        agent_id: null,
+        provider: "owner",
+        model: null,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: result.memory.content.length,
+        detail: `${answer === "yes" ? "accepted" : "rejected"} by voice: ${result.memory.content}`,
+        meta: JSON.stringify({ memoryId: proposal.id }),
+      });
+    }
+    return answered;
+  }
+
   return async function runTurn(input: TurnInput): Promise<void> {
     const { thread, content, source, speak, emit } = input;
     const previousAgent = activeAgentFor(agents, thread.active_agent_id);
@@ -112,6 +152,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     putOnStage(previousAgent, agent);
 
     const now = new Date().toISOString();
+    // Before the owner's message lands: a plain yes or no answers the
+    // proposals her last replies made, so this turn's context already has them.
+    const answered = answerProposals(thread.id, content, now);
     const userMessage: Message = {
       id: randomUUID(),
       thread_id: thread.id,
@@ -136,10 +179,21 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
     const voiceLocale = normalizeVoiceLocale(thread.voice_locale);
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
-      speakerTurn({ thread, content, source, speaker, arrival, voiceLocale, speakLive: speak, emit });
+      speakerTurn({
+        thread,
+        content,
+        source,
+        speaker,
+        arrival,
+        voiceLocale,
+        speakLive: speak,
+        emit,
+        recallAlso: answered.accepted.map((memory) => memory.id),
+      });
 
     try {
       emit("user", userMessage);
+      if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       // Capella warms up when the owner talks to her or hands her a job.
       const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);

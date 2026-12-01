@@ -94,3 +94,20 @@ describe("a copied fenced example", () => {
     assert.equal(run(["Run:\n```\nls\n```"]).shown, "Run:\n```\nls\n```");
   });
 });
+
+describe("memory directives", () => {
+  it("hides propose_remember, typed remember and done lines", () => {
+    assert.equal(
+      run(["Jazz, huh. Want me to remember that?\npropose_", "remember preference key=music.likes The owner likes jazz."]).shown,
+      "Jazz, huh. Want me to remember that?",
+    );
+    assert.equal(run(["Finally. Crossed off.\ndo", "ne #", "12"]).shown, "Finally. Crossed off.");
+    assert.equal(run(["Noted.\nremember task Rename the screenshots.\ndone 4"]).shown, "Noted.");
+  });
+
+  it("releases lines that only look like done", () => {
+    assert.equal(run(["All set.\nDone."]).shown, "All set.\nDone.");
+    assert.equal(run(["All set.\nDone 12 of them."]).shown, "All set.\nDone 12 of them.");
+    assert.equal(run(["Okay.\nDo you want more?"]).shown, "Okay.\nDo you want more?");
+  });
+});

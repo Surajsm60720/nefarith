@@ -1,22 +1,120 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "vitest";
-import { createMemoryStore, ftsQuery } from "./memory-store.ts";
+import { createMemoryStore, ftsQuery, normalizeMemoryKey } from "./memory-store.ts";
 import { chunkNote } from "./notes.ts";
 import { friendshipLevel, turnContext } from "./turn-context.ts";
 
 describe("memory store", () => {
-  it("recalls matching facts first, then recent ones, without duplicates", () => {
+  const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+
+  it("dedups the same words and recalls matching facts", () => {
     const store = createMemoryStore(new DatabaseSync(":memory:"));
-    store.add({ content: "The owner takes oat milk in coffee.", now: "2026-11-01T00:00:00Z" });
-    store.add({ content: "The owner's sister is called Meera.", now: "2026-11-02T00:00:00Z" });
-    store.add({ content: "The owner's sister is called Meera.", now: "2026-11-03T00:00:00Z" });
-    store.add({ content: "猫が好き。", now: "2026-11-04T00:00:00Z" });
-    const recalled = store.recall("should I get coffee", { matches: 5, recent: 1 });
-    assert.equal(recalled[0]?.content, "The owner takes oat milk in coffee.");
-    assert.equal(recalled.length, 2);
+    store.add({ content: "The owner takes oat milk in coffee.", now: at(1) });
+    store.add({ content: "The owner's sister is called Meera.", now: at(2) });
+    store.add({ content: "the owner's sister is called meera.", now: at(3) });
+    store.add({ content: "猫が好き。", now: at(4) });
     assert.equal(store.list().length, 3);
-    assert.equal(store.recall("猫が好きです", { recent: 0 })[0]?.content, "猫が好き。");
+    const recalled = store.recallForTurn("should I get coffee");
+    assert.deepEqual(recalled.map((m) => m.content), ["The owner takes oat milk in coffee."]);
+    assert.equal(store.recallForTurn("猫が好きです")[0]?.content, "猫が好き。");
+    assert.deepEqual(store.recallForTurn("hello"), []);
+  });
+
+  it("always recalls active preferences and open tasks, never proposals or closed work", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    store.add({ content: "Likes jazz.", kind: "preference", key: "music.likes", now: at(1) });
+    const task = store.add({ content: "Rename the screenshots.", kind: "task", now: at(2) });
+    const doneTask = store.add({ content: "Back up the photos.", kind: "task", now: at(3) });
+    store.add({ content: "Wakes at 6am.", status: "proposed", now: at(4) });
+    store.add({ content: "Hates the colour orange.", status: "proposed", kind: "preference", now: at(4) });
+    for (let i = 1; i <= 3; i += 1) store.add({ content: `Shipped milestone ${i}.`, kind: "development", now: at(4 + i) });
+    assert.equal(store.completeTask(doneTask.id, at(9))?.status, "completed");
+    assert.equal(store.completeTask(doneTask.id, at(9)), null);
+
+    const recalled = store.recallForTurn("good night");
+    assert.deepEqual(recalled.map((m) => m.content), [
+      "Likes jazz.",
+      "Rename the screenshots.",
+      "Shipped milestone 3.",
+      "Shipped milestone 2.",
+    ]);
+    const context = turnContext({ speakerId: "nef", memories: recalled, notes: [] }) ?? "";
+    assert.match(context, /\[memory preference\] Likes jazz\./);
+    assert.match(context, new RegExp(`\\[memory task #${task.id}\\] Rename the screenshots\\.`));
+    assert.match(context, /\[memory development\] Shipped milestone 3\./);
+    assert.doesNotMatch(context, /Wakes at 6am|orange|Back up the photos/);
+    // A matching search still finds the older development.
+    assert.ok(store.recallForTurn("what about milestone 1").some((m) => m.content === "Shipped milestone 1."));
+  });
+
+  it("upserts preferences by normalised key", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    const first = store.add({ content: "Likes jazz.", key: "Music Likes", now: at(1) });
+    assert.equal(first.key, "music.likes");
+    assert.equal(first.kind, "preference");
+    const second = store.add({ content: "Likes city pop.", key: "music.like", now: at(2) });
+    assert.equal(second.id, first.id);
+    assert.equal(second.content, "Likes city pop.");
+    assert.equal(second.updated_at, at(2));
+    assert.equal(store.list().length, 1);
+    assert.equal(normalizeMemoryKey(" Food_Avoids "), "food.avoid");
+    assert.equal(normalizeMemoryKey("pronoun"), "pronouns");
+    assert.equal(normalizeMemoryKey("wake.Ellie"), "wake.capella");
+    assert.equal(normalizeMemoryKey("coffee.order"), "coffee.order");
+    assert.equal(normalizeMemoryKey("!!"), null);
+  });
+
+  it("keeps a proposed preference off its key until it is accepted", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    const current = store.add({ content: "Sleeps at midnight.", key: "schedule.sleep", now: at(1) });
+    const proposal = store.add({ content: "Sleeps at 2am.", key: "schedule.sleep", status: "proposed", now: at(2) });
+    assert.notEqual(proposal.id, current.id);
+    assert.equal(proposal.key, "schedule.sleep");
+    assert.deepEqual(store.recallForTurn("").map((m) => m.content), ["Sleeps at midnight."]);
+    const accepted = store.accept(proposal.id, at(3));
+    assert.ok(accepted.ok);
+    assert.equal(store.get(current.id)?.status, "archived");
+    assert.deepEqual(store.recallForTurn("").map((m) => m.content), ["Sleeps at 2am."]);
+    assert.deepEqual(store.accept(proposal.id, at(4)), { ok: false, error: "not-proposed" });
+  });
+
+  it("edits re-index search and bump updated_at", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    const memory = store.add({ content: "The owner takes oat milk.", now: at(1) });
+    const edited = store.update(memory.id, { content: "The owner takes soy milk." }, at(5));
+    assert.ok(edited.ok && edited.memory.updated_at === at(5));
+    assert.deepEqual(store.recallForTurn("oat"), []);
+    assert.equal(store.recallForTurn("soy milk")[0]?.id, memory.id);
+    const other = store.add({ content: "Likes jazz.", key: "music.likes", now: at(1) });
+    assert.deepEqual(store.update(memory.id, { kind: "preference", key: "music.likes" }, at(6)), {
+      ok: false,
+      error: "key-taken",
+    });
+    assert.equal(other.key, "music.likes");
+    assert.deepEqual(store.list({ status: "archived" }), []);
+    store.update(memory.id, { status: "archived" }, at(7));
+    assert.equal(store.list().length, 1);
+    assert.equal(store.list({ status: "archived" })[0]?.id, memory.id);
+  });
+
+  it("migrates old rows to active facts", () => {
+    const raw = new DatabaseSync(":memory:");
+    // The schema before typed memory: table, search index and insert trigger.
+    raw.exec(`CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, agent_id TEXT, thread_id TEXT, created_at TEXT NOT NULL);
+      CREATE VIRTUAL TABLE memories_fts USING fts5(content, content='memories', content_rowid='id', tokenize='trigram');
+      CREATE TRIGGER memories_ai AFTER INSERT ON memories BEGIN
+        INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content);
+      END;
+      INSERT INTO memories (content, created_at) VALUES ('The owner likes rain.', '${at(1)}');`);
+    const store = createMemoryStore(raw);
+    const [old] = store.list();
+    assert.deepEqual(
+      { kind: old?.kind, status: old?.status, key: old?.key, updated_at: old?.updated_at },
+      { kind: "fact", status: "active", key: null, updated_at: at(1) },
+    );
+    store.update(old!.id, { content: "The owner likes thunderstorms." }, at(2));
+    assert.equal(store.recallForTurn("thunderstorms")[0]?.id, old!.id);
   });
 
   it("builds safe FTS queries", () => {

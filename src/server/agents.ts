@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { MemoryKind } from "./memory-store.ts";
 
 export const AGENT_IDS = ["nef", "yuri", "capella", "amethyst", "sonora"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
@@ -330,8 +331,13 @@ Prefix a sentence with \`[emotion:name]\` when your feeling shifts — name is o
 
 ## Remembering
 
-You only remember what you write down. When the owner asks you to remember something, or tells you a lasting fact about themselves (name, people, likes, health, plans, routines), add one line per fact after your reply — before any summon line:
-\`remember <the fact, as one plain sentence about the owner>\`
+You only remember what you write down. Memory lines go after your reply, before any summon line, one per line; the owner never sees them.
+
+- \`remember <fact>\` — the owner asks you to remember something. One plain sentence about the owner.
+- \`remember preference key=<key> <sentence>\` — a lasting like, dislike, or setting. Keys: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, language. A new line with the same key replaces the old one.
+- \`propose_remember fact|preference [key=<key>] <sentence>\` — they told you something lasting about themselves but didn't ask you to keep it. Only when you also ask them out loud in this same reply ("Want me to remember that?"); never silently. It waits for their yes.
+- \`remember task <what's still open>\` or \`remember development <what changed>\` — concrete house work: a job left open, or a real outcome (a decision made, a thing finished). At most two a reply, and never a diary of the chat.
+- \`done <id>\` — the owner says an open task is finished. The id is the number in its \`[memory task #id]\` line.
 
 For example, if the owner says "remember I'm allergic to peanuts", your reply ends:
 
@@ -340,9 +346,9 @@ No peanuts. Got it.
 remember The owner is allergic to peanuts.
 \`\`\`
 
-At most three facts per reply, one fact per line. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs. If you say you'll remember something, you must add the line; without it, it's gone when this chat ends. The line is hidden from the owner.
+At most three facts or preferences per reply. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs. If you say you'll remember something, you must add the line; without it, it's gone when this chat ends.
 
-Lines starting \`[memory]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
+Lines starting \`[memory preference]\`, \`[memory task #id]\`, \`[memory fact]\`, \`[memory development]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
 
 ## Time
 
@@ -451,18 +457,38 @@ export type HandoffAction =
   | { type: "summon"; agentId: AgentId; reason: string }
   | { type: "hand_back"; reason: string };
 
+/** One `remember …` / `propose_remember …` line. */
+export type MemoryDirective = {
+  content: string;
+  /** Null for a bare `remember <fact>`. */
+  kind: MemoryKind | null;
+  key: string | null;
+  /** Written as `propose_remember`: always waits for the owner's OK. */
+  propose: boolean;
+};
+
+/** Per reply: facts and preferences, and house work (tasks, developments). */
+export const MEMORY_LINE_CAPS = { owner: 3, work: 2, done: 3 } as const;
+
+const MEMORY_LINE =
+  /^(propose_remember|remember):?\s+(?:(preference|fact|task|development)\b:?\s+)?(?:\[?key=([^\s\]]+)\]?\s+)?(.+)$/i;
+
 /**
- * Strip trailing directive lines (summon / hand_back / remember) and return the
- * public reply text. The last handoff wins; up to three facts are kept.
+ * Strip trailing directive lines (summon / hand_back / remember /
+ * propose_remember / done) and return the public reply text. The last handoff
+ * wins; memory lines are capped per reply (three about the owner, two about
+ * house work) and `done` ids are task ids to close.
  */
 export function parseHandoffDirective(text: string): {
   cleanText: string;
   action: HandoffAction | null;
-  remember: string[];
+  memories: MemoryDirective[];
+  done: number[];
 } {
   const lines = text.replace(/\s+$/u, "").split("\n");
   let action: HandoffAction | null = null;
-  const remember: string[] = [];
+  const memories: MemoryDirective[] = [];
+  const done: number[] = [];
   let end = lines.length;
   let found = false;
   let skippedFence = false;
@@ -476,27 +502,46 @@ export function parseHandoffDirective(text: string): {
     }
     const summon = line.match(/^summon\s+(nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\s+(.+)$/i);
     const handBack = line.match(/^hand_back\s+(.+)$/i);
-    const fact = line.match(/^remember:?\s+(.+)$/i);
+    const memory = line.match(MEMORY_LINE);
+    const finished = line.match(/^done\s+#?(\d+)\s*$/i);
     if (summon) {
       const name = summon[1]!.toLowerCase();
       action ??= { type: "summon", agentId: SUMMON_ALIASES[name] ?? (name as AgentId), reason: summon[2]!.trim() };
     } else if (handBack) {
       action ??= { type: "hand_back", reason: handBack[1]!.trim() };
-    } else if (fact) {
-      remember.unshift(fact[1]!.trim().replace(/^[:\-–—]\s*/, ""));
+    } else if (memory) {
+      const content = memory[4]!.trim().replace(/^[:\-–—]\s*/, "");
+      if (content) {
+        memories.unshift({
+          content,
+          kind: (memory[2]?.toLowerCase() as MemoryKind | undefined) ?? null,
+          key: memory[3] ?? null,
+          propose: memory[1]!.toLowerCase() === "propose_remember",
+        });
+      }
+    } else if (finished) {
+      done.unshift(Number(finished[1]));
     } else {
       break;
     }
     found = true;
     end -= 1;
   }
-  if (!found) return { cleanText: text, action: null, remember: [] };
+  if (!found) return { cleanText: text, action: null, memories: [], done: [] };
   const kept = lines.slice(0, end);
   // The fence that opened the copied example is now unmatched; drop it too.
   const fences = kept.flatMap((line, index) => (/^\s*```/.test(line) ? [index] : []));
   if (skippedFence && fences.length % 2 === 1) kept.splice(fences.at(-1)!, 1);
   const cleanText = kept.join("\n").trim();
-  return { cleanText: cleanText || text, action, remember: remember.filter(Boolean).slice(0, 3) };
+  const isWork = (m: MemoryDirective) => m.kind === "task" || m.kind === "development";
+  const owner = memories.filter((m) => !isWork(m)).slice(0, MEMORY_LINE_CAPS.owner);
+  const work = memories.filter(isWork).slice(0, MEMORY_LINE_CAPS.work);
+  return {
+    cleanText: cleanText || text,
+    action,
+    memories: memories.filter((m) => owner.includes(m) || work.includes(m)),
+    done: [...new Set(done)].slice(0, MEMORY_LINE_CAPS.done),
+  };
 }
 
 export function stripHandoffFromSentences<T extends { text: string }>(
