@@ -190,6 +190,16 @@ export function createLiveSpeech() {
       return sessions.has(aliases.get(id) ?? id);
     },
 
+    /** Drop the live clips of these stored messages (their chat was deleted). */
+    forget(messageIds: Iterable<string>) {
+      for (const messageId of messageIds) {
+        const target = aliases.get(messageId) ?? messageId;
+        aliases.delete(messageId);
+        sessions.delete(target);
+        for (const [alias, sessionId] of aliases) if (sessionId === target) aliases.delete(alias);
+      }
+    },
+
     /** Clip `index`, waiting for it to be queued; null once the reply has no more. */
     async get(id: string, index: number): Promise<LiveClip | null | undefined> {
       const session = sessions.get(aliases.get(id) ?? id);

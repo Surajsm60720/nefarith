@@ -6,6 +6,10 @@
 export function createTurnLock() {
   const busy = new Set<string>();
   return {
+    /** Is the thread answering right now? */
+    isBusy(threadId: string): boolean {
+      return busy.has(threadId);
+    },
     /** Take the thread, or null when it's mid-turn. Call the result to let go. */
     acquire(threadId: string): (() => void) | null {
       if (busy.has(threadId)) return null;
@@ -23,3 +27,9 @@ export function createTurnLock() {
 export type TurnLock = ReturnType<typeof createTurnLock>;
 
 export const THREAD_BUSY = { error: "Still answering in this chat. Wait for the reply.", reason: "busy" } as const;
+
+/** A chat can't be deleted while it is answering. */
+export const DELETE_BUSY = {
+  error: "That chat is still answering. Delete it once the reply is done.",
+  reason: "busy",
+} as const;

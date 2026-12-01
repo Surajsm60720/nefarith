@@ -37,15 +37,20 @@ export function createSpeechCache() {
       return;
     }
     const startedAt = Date.now();
-    const promise = Promise.resolve()
+    // A render that finishes after its entry was forgotten (the chat was deleted) is dropped.
+    const stillWanted = () => {
+      const current = entries.get(messageId);
+      return current?.status === "pending" && current.promise === promise;
+    };
+    const promise: Promise<SpeechResult> = Promise.resolve()
       .then(() => speak(text))
       .then((result) => {
-        entries.set(messageId, { status: "ready", result });
+        if (stillWanted()) entries.set(messageId, { status: "ready", result });
         return result;
       })
       .catch((error: unknown) => {
         const mapped = getSpeechError(error);
-        entries.set(messageId, { status: "error", message: mapped.message });
+        if (stillWanted()) entries.set(messageId, { status: "error", message: mapped.message });
         throw error;
       });
     // Page load prepares in the background. Swallow that observer so a missing
@@ -88,5 +93,23 @@ export function createSpeechCache() {
     });
   }
 
-  return { status, prepare, getOrSpeak };
+  /**
+   * Drop the audio of these messages. Keys start with the message id
+   * (`<id>:<voice>:…`, see speechCacheKey), so every voice's copy goes.
+   * Returns how many entries were dropped.
+   */
+  function forget(messageIds: Iterable<string>): number {
+    const ids = new Set(messageIds);
+    if (!ids.size) return 0;
+    let dropped = 0;
+    for (const key of [...entries.keys()]) {
+      if (ids.has(key.split(":", 1)[0]!)) {
+        entries.delete(key);
+        dropped += 1;
+      }
+    }
+    return dropped;
+  }
+
+  return { status, prepare, getOrSpeak, forget };
 }

@@ -13,7 +13,19 @@ export type Thread = {
   voice_locale: string;
   created_at: string;
   updated_at: string;
+  /** 1 once the owner named the chat; the first message no longer sets the title. */
+  title_set?: number;
 };
+
+/** A chat as the Past chats list shows it. */
+export type ThreadSummary = Thread & {
+  /** The newest message, or when the chat was made if it has none. */
+  last_active_at: string;
+  message_count: number;
+};
+
+/** What a purge removed: whole chats and the messages in them. */
+export type Purged = { threadIds: string[]; messageIds: string[] };
 
 /** How the owner's words arrived. Assistant replies keep the default. */
 export type MessageSource = "typed" | "voice";
@@ -48,6 +60,11 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: stri
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
   }
 }
+
+const THREAD_COLUMNS =
+  "t.id, t.title, t.long_session, t.active_agent_id, t.voice_locale, t.created_at, t.updated_at, t.title_set";
+
+const unique = (ids: string[]) => [...new Set(ids)];
 
 export function openDb(cfg: Config) {
   mkdirSync(cfg.dataDir, { recursive: true });
@@ -109,6 +126,9 @@ export function openDb(cfg: Config) {
   ensureColumn(db, "messages", "mood_line", "mood_line TEXT");
   ensureColumn(db, "threads", "active_agent_id", "active_agent_id TEXT NOT NULL DEFAULT 'nef'");
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
+  ensureColumn(db, "threads", "title_set", "title_set INTEGER NOT NULL DEFAULT 0");
+  // Set when the owner deletes a chat; the row stays for the undo window, then is purged.
+  ensureColumn(db, "threads", "deleted_at", "deleted_at TEXT");
   db.exec(`UPDATE threads SET active_agent_id = 'nef' WHERE active_agent_id IS NULL OR active_agent_id = ''`);
   db.exec(`UPDATE threads SET voice_locale = 'en' WHERE voice_locale IS NULL OR voice_locale = ''`);
 
@@ -116,27 +136,49 @@ export function openDb(cfg: Config) {
   /** English for Japanese lines: display only, never read into a model turn. */
   const glosses = createGlossStore(db);
 
-  return {
+  function inTransaction<T>(work: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  const store = {
     memory,
     glosses,
 
-    listThreads(): Thread[] {
+    /** Chats the owner can see, newest activity first. Deleted ones never show. */
+    listThreads(): ThreadSummary[] {
       return db
         .prepare(
-          `SELECT id, title, long_session, active_agent_id, voice_locale, created_at, updated_at
-           FROM threads
-           ORDER BY updated_at DESC`,
+          `SELECT ${THREAD_COLUMNS},
+             COALESCE(MAX(m.created_at), t.created_at) AS last_active_at,
+             COUNT(m.id) AS message_count
+           FROM threads t LEFT JOIN messages m ON m.thread_id = t.id
+           WHERE t.deleted_at IS NULL
+           GROUP BY t.id
+           ORDER BY t.updated_at DESC`,
         )
-        .all() as Thread[];
+        .all() as ThreadSummary[];
     },
 
+    /** A live chat; a deleted one (even inside its undo window) reads as missing. */
     getThread(id: string): Thread | undefined {
-      return db
-        .prepare(
-          `SELECT id, title, long_session, active_agent_id, voice_locale, created_at, updated_at
-           FROM threads WHERE id = ?`,
-        )
-        .get(id) as Thread | undefined;
+      return db.prepare(`SELECT ${THREAD_COLUMNS} FROM threads t WHERE t.id = ? AND t.deleted_at IS NULL`).get(id) as
+        | Thread
+        | undefined;
+    },
+
+    /** Any chat still in the database, deleted or not, with when it was deleted. */
+    findThread(id: string): (Thread & { deleted_at: string | null }) | undefined {
+      return db.prepare(`SELECT ${THREAD_COLUMNS}, t.deleted_at FROM threads t WHERE t.id = ?`).get(id) as
+        | (Thread & { deleted_at: string | null })
+        | undefined;
     },
 
     createThread(id: string, title: string, now: string, activeAgentId = "nef"): Thread {
@@ -171,9 +213,92 @@ export function openDb(cfg: Config) {
       return this.getThread(id);
     },
 
+    /** The owner's name for a chat. Doesn't move it in the list. */
+    renameThread(id: string, title: string): Thread | undefined {
+      const result = db
+        .prepare(`UPDATE threads SET title = ?, title_set = 1 WHERE id = ? AND deleted_at IS NULL`)
+        .run(title, id);
+      if (result.changes === 0) return undefined;
+      return this.getThread(id);
+    },
+
+    /** Live chats whose last activity is before `cutoff` (ISO). */
+    threadIdsInactiveSince(cutoff: string): string[] {
+      const rows = db
+        .prepare(
+          `SELECT t.id FROM threads t LEFT JOIN messages m ON m.thread_id = t.id
+           WHERE t.deleted_at IS NULL
+           GROUP BY t.id
+           HAVING COALESCE(MAX(m.created_at), t.created_at) < ?`,
+        )
+        .all(cutoff) as { id: string }[];
+      return rows.map((row) => row.id);
+    },
+
+    /** Mark chats deleted. Returns the ids that were live and now aren't. */
+    softDeleteThreads(ids: string[], now: string): string[] {
+      return inTransaction(() => {
+        const mark = db.prepare(`UPDATE threads SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`);
+        return unique(ids).filter((id) => mark.run(now, id).changes > 0);
+      });
+    },
+
+    /** Bring deleted chats back while they are still in their undo window. Returns the ids restored. */
+    restoreThreads(ids: string[]): string[] {
+      return inTransaction(() => {
+        const unmark = db.prepare(`UPDATE threads SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL`);
+        return unique(ids).filter((id) => unmark.run(id).changes > 0);
+      });
+    },
+
+    /**
+     * Remove chats deleted at or before `before` (all deleted chats when omitted):
+     * their messages, glosses and gloss failures go. Memories stay (they belong
+     * to the house) with their link to the chat and message cleared. Usage
+     * events stay untouched, thread and message ids included, so cost history
+     * still adds up.
+     */
+    purgeDeletedThreads(before?: string): Purged {
+      return inTransaction(() => {
+        const threads = (
+          before
+            ? db.prepare(`SELECT id FROM threads WHERE deleted_at IS NOT NULL AND deleted_at <= ?`).all(before)
+            : db.prepare(`SELECT id FROM threads WHERE deleted_at IS NOT NULL`).all()
+        ) as { id: string }[];
+        const purged: Purged = { threadIds: [], messageIds: [] };
+        const messagesOf = db.prepare(`SELECT id FROM messages WHERE thread_id = ?`);
+        const unlinkMemories = db.prepare(`UPDATE memories SET thread_id = NULL WHERE thread_id = ?`);
+        const unlinkMemoryMessages = db.prepare(
+          `UPDATE memories SET message_id = NULL WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
+        );
+        const dropGlosses = db.prepare(`DELETE FROM glosses WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`);
+        const dropGlossFailures = db.prepare(
+          `DELETE FROM gloss_failures WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
+        );
+        const dropMessages = db.prepare(`DELETE FROM messages WHERE thread_id = ?`);
+        const dropThread = db.prepare(`DELETE FROM threads WHERE id = ?`);
+        for (const { id } of threads) {
+          purged.messageIds.push(...(messagesOf.all(id) as { id: string }[]).map((row) => row.id));
+          unlinkMemories.run(id);
+          unlinkMemoryMessages.run(id);
+          dropGlosses.run(id);
+          dropGlossFailures.run(id);
+          dropMessages.run(id);
+          dropThread.run(id);
+          purged.threadIds.push(id);
+        }
+        return purged;
+      });
+    },
+
     touchThread(id: string, now: string, title?: string): void {
       if (title) {
-        db.prepare(`UPDATE threads SET updated_at = ?, title = ? WHERE id = ?`).run(now, title, id);
+        // An owner-set name wins over the first-message title.
+        db.prepare(`UPDATE threads SET updated_at = ?, title = CASE WHEN title_set = 1 THEN title ELSE ? END WHERE id = ?`).run(
+          now,
+          title,
+          id,
+        );
       } else {
         db.prepare(`UPDATE threads SET updated_at = ? WHERE id = ?`).run(now, id);
       }
@@ -194,7 +319,8 @@ export function openDb(cfg: Config) {
       return db
         .prepare(
           `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, created_at
-           FROM messages WHERE id = ?`,
+           FROM messages
+           WHERE id = ? AND thread_id IN (SELECT id FROM threads WHERE deleted_at IS NULL)`,
         )
         .get(id) as Message | undefined;
     },
@@ -303,4 +429,8 @@ export function openDb(cfg: Config) {
       db.close();
     },
   };
+
+  // A chat deleted before the hub stopped is past its undo window now.
+  store.purgeDeletedThreads();
+  return store;
 }

@@ -21,7 +21,7 @@ import type { Db, Message } from "./db.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
 import { MEMORY_KINDS, MEMORY_STATUSES, normalizeMemoryKey, type MemoryUpdateResult } from "./memory-store.ts";
-import { createTurnLock, THREAD_BUSY } from "./turn-lock.ts";
+import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { lazySse } from "./sse.ts";
@@ -34,14 +34,29 @@ import type { createVoice } from "./voice.ts";
 import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
 
 const threadBody = z.object({ title: z.string().optional() });
+const TITLE_MAX = 80;
 const sessionBody = z
   .object({
     longSession: z.boolean().optional(),
     voiceLocale: z.enum(["en", "jp"]).optional(),
+    title: z
+      .string()
+      .transform((value) => value.replace(/\s+/g, " ").trim())
+      .pipe(z.string().min(1, "title can't be empty").max(TITLE_MAX, `title can be at most ${TITLE_MAX} characters`))
+      .optional(),
   })
-  .refine((value) => value.longSession !== undefined || value.voiceLocale !== undefined, {
-    message: "longSession or voiceLocale required",
+  .refine((value) => value.longSession !== undefined || value.voiceLocale !== undefined || value.title !== undefined, {
+    message: "title, longSession or voiceLocale required",
   });
+const threadId = z.string().trim().min(1).max(64);
+const deleteThreadsBody = z.union([
+  z.object({ ids: z.array(threadId).min(1, "pick at least one chat").max(500) }).strict(),
+  z.object({ olderThanDays: z.number().int().min(1).max(3650) }).strict(),
+]);
+const restoreThreadsBody = z.object({ ids: z.array(threadId).min(1).max(500) }).strict();
+const DAY_MS = 86_400_000;
+/** How long a deleted chat can be brought back before it is purged. */
+export const UNDO_MS = 30_000;
 const handoffBody = z.object({
   agentId: z.string().trim().min(1),
   reason: z.string().trim().max(200).optional(),
@@ -90,7 +105,12 @@ type Deps = {
   transcriber?: Transcriber;
   /** English glosses of Japanese lines; defaults to Haiku through the hub's key. */
   translate?: Translate;
+  /** Undo window for deleted chats; defaults to UNDO_MS. */
+  undoMs?: number;
 };
+
+const zodError = (error: z.ZodError) =>
+  error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
 
 function hubPresence(agents: Map<AgentId, AgentRecord>) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -102,6 +122,7 @@ function hubPresence(agents: Map<AgentId, AgentRecord>) {
 
 export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const { cfg, db, anthropic, voice, speechCache, agents } = deps;
+  const undoMs = deps.undoMs ?? UNDO_MS;
   const liveSpeech = createLiveSpeech();
   const app = Fastify({ logger: false });
   const logUsage = createUsageLog(db);
@@ -209,13 +230,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.patch("/api/threads/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
     const thread = db.getThread(id);
-    if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    if (!thread) return reply.code(404).send({ error: "Thread not found", reason: "not-found" });
     const parsed = sessionBody.safeParse(request.body ?? {});
     if (!parsed.success) {
-      return reply.code(400).send({ error: "longSession or voiceLocale required" });
+      return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
     }
     const now = new Date().toISOString();
     let updated = thread;
+    if (parsed.data.title !== undefined) {
+      updated = db.renameThread(thread.id, parsed.data.title) ?? updated;
+    }
     if (parsed.data.longSession !== undefined) {
       updated = db.setLongSession(thread.id, parsed.data.longSession, now) ?? updated;
     }
@@ -223,6 +247,93 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       updated = db.setVoiceLocale(thread.id, parsed.data.voiceLocale, now) ?? updated;
     }
     return { thread: updated };
+  });
+
+  // ---- Deleting chats: soft delete, a short undo window, then a purge. ----
+
+  const purgeTimers = new Set<NodeJS.Timeout>();
+  /** Purge what is past its undo window, and let go of its cached audio. */
+  const purgeExpired = () => {
+    const purged = db.purgeDeletedThreads(new Date(Date.now() - undoMs).toISOString());
+    speechCache.forget(purged.messageIds);
+    liveSpeech.forget(purged.messageIds);
+    return purged;
+  };
+  const schedulePurge = () => {
+    const timer = setTimeout(() => {
+      purgeTimers.delete(timer);
+      try {
+        purgeExpired();
+      } catch (error) {
+        app.log.error(error, "purge of deleted chats failed");
+      }
+    }, undoMs + 50);
+    timer.unref();
+    purgeTimers.add(timer);
+  };
+  app.addHook("onClose", async () => {
+    for (const timer of purgeTimers) clearTimeout(timer);
+    purgeTimers.clear();
+  });
+
+  /** Delete these live chats, unless one is mid-turn. */
+  const deleteThreads = (reply: FastifyReply, ids: string[]) => {
+    const busy = ids.filter((id) => turnLock.isBusy(id));
+    if (busy.length) return reply.code(409).send({ ...DELETE_BUSY, busy });
+    const now = new Date();
+    const deleted = db.softDeleteThreads(ids, now.toISOString());
+    if (deleted.length) schedulePurge();
+    return {
+      deleted,
+      undoMs,
+      purgeAt: new Date(now.getTime() + undoMs).toISOString(),
+    };
+  };
+
+  app.delete("/api/threads/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!db.getThread(id)) return reply.code(404).send({ error: "That chat isn't there anymore.", reason: "not-found" });
+    return deleteThreads(reply, [id]);
+  });
+
+  app.post("/api/threads/delete", async (request, reply) => {
+    const parsed = deleteThreadsBody.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ error: "Send ids (a list of chats) or olderThanDays (1 to 3650).", reason: "invalid" });
+    }
+    if ("olderThanDays" in parsed.data) {
+      const cutoff = new Date(Date.now() - parsed.data.olderThanDays * DAY_MS).toISOString();
+      return deleteThreads(reply, db.threadIdsInactiveSince(cutoff));
+    }
+    const ids = [...new Set(parsed.data.ids)];
+    const missing = ids.filter((id) => !db.getThread(id));
+    if (missing.length) {
+      return reply.code(404).send({ error: "Some of those chats aren't there anymore.", reason: "not-found", missing });
+    }
+    return deleteThreads(reply, ids);
+  });
+
+  const restoreThreads = (reply: FastifyReply, ids: string[]) => {
+    const restored = db.restoreThreads(ids);
+    if (!restored.length) {
+      return reply.code(404).send({ error: "Too late to undo. That chat is gone.", reason: "gone" });
+    }
+    return { restored, threads: restored.map((id) => db.getThread(id)) };
+  };
+
+  app.post("/api/threads/:id/restore", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const found = db.findThread(id);
+    if (found && !found.deleted_at) return reply.code(409).send({ error: "That chat wasn't deleted.", reason: "not-deleted" });
+    return restoreThreads(reply, [id]);
+  });
+
+  app.post("/api/threads/restore", async (request, reply) => {
+    const parsed = restoreThreadsBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Send ids: the chats to bring back.", reason: "invalid" });
+    return restoreThreads(reply, parsed.data.ids);
   });
 
   app.post("/api/threads/:id/handoff", async (request, reply) => {
@@ -326,8 +437,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
   });
 
-  const zodError = (error: z.ZodError) =>
-    error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
   const memoryId = (request: { params: unknown }) => {
     const raw = (request.params as { id: string }).id;
     return /^\d+$/.test(raw) ? Number(raw) : null;

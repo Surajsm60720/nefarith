@@ -1,0 +1,346 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { loadAgents } from "./agents.ts";
+import { createAnthropic } from "./anthropic.ts";
+import { createApp } from "./app.ts";
+import { loadConfig } from "./config.ts";
+import { openDb, type Db } from "./db.ts";
+import { parseReply } from "./sentences.ts";
+import { createSpeechCache } from "./speech-cache.ts";
+import { createVoice } from "./voice.ts";
+
+type Anthropic = ReturnType<typeof createAnthropic>;
+
+/**
+ * A model that answers "hi" at once, unless a gate is set: then it waits for
+ * the gate, so a test can hold a chat mid-turn.
+ */
+function heldModel(control: { gate: Promise<void> | null; started: () => void }): Anthropic {
+  return {
+    health: async () => ({ ok: true, detail: "test" }),
+    async streamReply(args) {
+      if (control.gate) {
+        control.started();
+        await control.gate;
+      }
+      const raw = "Hi.";
+      args.handlers.onText(raw);
+      const parsed = parseReply(raw);
+      args.handlers.onDone({
+        text: raw,
+        emotion: parsed.emotion,
+        model: "claude-haiku-5-5",
+        sentences: parsed.sentences,
+        latencyMs: 1,
+        ttftMs: 1,
+        inputTokens: 10,
+        outputTokens: 2,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        thinking: "off",
+      });
+    },
+  };
+}
+
+const UNDO_MS = 120;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("managing chats", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-threads-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), notesDir: join(dir, "notes") };
+  const agents = loadAgents(cfg.root);
+  const control: { gate: Promise<void> | null; started: () => void } = { gate: null, started: () => {} };
+  const speechCache = createSpeechCache();
+  let db: Db;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    app = await createApp({
+      cfg,
+      db,
+      anthropic: heldModel(control),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache,
+      agents,
+      undoMs: UNDO_MS,
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const create = async (title = "New chat") =>
+    (await app.inject({ method: "POST", url: "/api/threads", payload: { title } })).json().thread.id as string;
+  const say = (id: string, content = "hello there") =>
+    app.inject({ method: "POST", url: `/api/threads/${id}/messages`, payload: { content } });
+  const listed = async () =>
+    ((await app.inject({ method: "GET", url: "/api/threads" })).json().threads as Array<{ id: string; title: string; last_active_at: string; message_count: number }>);
+
+  it("lists chats with last activity and a message count", async () => {
+    const id = await create();
+    await say(id);
+    const row = (await listed()).find((thread) => thread.id === id);
+    assert.ok(row);
+    assert.equal(row.message_count, 2);
+    assert.ok(Date.now() - Date.parse(row.last_active_at) < 60_000);
+  });
+
+  it("deletes a chat, hides it everywhere during the undo window, and restores it", async () => {
+    const id = await create();
+    await say(id);
+    const reply = db.lastAssistantMessage(id)!;
+
+    const res = await app.inject({ method: "DELETE", url: `/api/threads/${id}` });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json().deleted, [id]);
+    assert.equal(res.json().undoMs, UNDO_MS);
+
+    assert.ok(!(await listed()).some((thread) => thread.id === id));
+    assert.equal((await app.inject({ method: "GET", url: `/api/threads/${id}` })).statusCode, 404);
+    assert.equal((await say(id)).statusCode, 404, "no new turns in a deleted chat");
+    assert.equal(db.getMessage(reply.id), undefined, "its messages read as missing too");
+    assert.equal((await app.inject({ method: "GET", url: `/api/messages/${reply.id}/speech` })).statusCode, 404);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/threads/${id}` })).statusCode, 404);
+
+    const restored = await app.inject({ method: "POST", url: `/api/threads/${id}/restore` });
+    assert.equal(restored.statusCode, 200);
+    assert.deepEqual(restored.json().restored, [id]);
+    const back = await app.inject({ method: "GET", url: `/api/threads/${id}` });
+    assert.equal(back.statusCode, 200);
+    assert.equal(back.json().messages.length, 2);
+
+    // Restoring a live chat is a clear no.
+    const again = await app.inject({ method: "POST", url: `/api/threads/${id}/restore` });
+    assert.equal(again.statusCode, 409);
+    assert.equal(again.json().reason, "not-deleted");
+  });
+
+  it("purges after the undo window: messages, glosses, failures and audio go; memories and usage stay", async () => {
+    const id = await create();
+    await say(id, "remember my sister is called Asha");
+    const messages = db.listMessages(id);
+    assert.equal(messages.length, 2);
+    const [userLine, replyLine] = messages as [(typeof messages)[0], (typeof messages)[0]];
+
+    db.glosses.set(replyLine.id, "Hi (English).", "test", new Date().toISOString());
+    db.glosses.fail(userLine.id, new Date().toISOString(), "test failure");
+    assert.ok(db.glosses.failedAt(userLine.id));
+    const memory = db.memory.save({
+      content: "Sister is Asha",
+      kind: "fact",
+      key: null,
+      status: "active",
+      agentId: "nef",
+      threadId: id,
+      messageId: replyLine.id,
+      origin: "companion",
+      now: new Date().toISOString(),
+    });
+    const usageBefore = db.listUsageEvents({ limit: 500 }).filter((event) => event.thread_id === id);
+    assert.ok(usageBefore.length > 0, "the turn logged usage");
+
+    // Cached audio for the reply, in two voices, and one for an unrelated message.
+    const ok = async () => ({ audio: Buffer.from("x"), contentType: "audio/wav", wallMs: 1, voiceId: "v", chars: 1 });
+    speechCache.prepare(`${replyLine.id}:af_heart:en-us:1`, "Hi.", ok);
+    speechCache.prepare(`${replyLine.id}:jf_alpha:ja:1:qwen`, "Hi.", ok);
+    speechCache.prepare("other-message:af_heart:en-us:1", "Hi.", ok);
+    await wait(5);
+    assert.equal(speechCache.status(`${replyLine.id}:af_heart:en-us:1`).status, "ready");
+
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/threads/${id}` })).statusCode, 200);
+    // Still there (only hidden) inside the window.
+    assert.ok(db.findThread(id)?.deleted_at);
+    await wait(UNDO_MS + 150);
+
+    assert.equal(db.findThread(id), undefined, "the chat row is gone");
+    assert.equal(db.listMessages(id).length, 0);
+    assert.deepEqual(db.glosses.forThread(id), {});
+    assert.equal(db.glosses.get(replyLine.id), null);
+    assert.equal(db.glosses.failedAt(userLine.id), null);
+    const raw = new DatabaseSync(cfg.dbPath);
+    const count = (table: string) =>
+      (raw.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE message_id IN (?, ?)`).get(userLine.id, replyLine.id) as { n: number }).n;
+    assert.equal(count("glosses"), 0);
+    assert.equal(count("gloss_failures"), 0);
+    raw.close();
+    assert.equal(speechCache.status(`${replyLine.id}:af_heart:en-us:1`).status, "idle");
+    assert.equal(speechCache.status(`${replyLine.id}:jf_alpha:ja:1:qwen`).status, "idle");
+    assert.equal(speechCache.status("other-message:af_heart:en-us:1").status, "ready", "other audio stays");
+
+    const kept = db.memory.get(memory.memory.id);
+    assert.ok(kept, "memories belong to the house and stay");
+    assert.equal(kept.thread_id, null);
+    assert.equal(memoryMessageId(cfg.dbPath, memory.memory.id), null, "its link to the deleted reply is cleared");
+    assert.equal(kept.content, "Sister is Asha");
+
+    const usageAfter = db.listUsageEvents({ limit: 500 }).filter((event) => event.thread_id === id);
+    assert.equal(usageAfter.length, usageBefore.length, "cost history keeps every event");
+
+    const late = await app.inject({ method: "POST", url: `/api/threads/${id}/restore` });
+    assert.equal(late.statusCode, 404);
+    assert.equal(late.json().reason, "gone");
+  });
+
+  it("won't delete a chat that is mid-turn", async () => {
+    const id = await create();
+    let release = () => {};
+    let started = () => {};
+    const running = new Promise<void>((resolve) => (started = resolve));
+    control.gate = new Promise<void>((resolve) => (release = resolve));
+    control.started = started;
+    const turn = say(id);
+    await running;
+
+    const single = await app.inject({ method: "DELETE", url: `/api/threads/${id}` });
+    assert.equal(single.statusCode, 409);
+    assert.equal(single.json().reason, "busy");
+    assert.match(single.json().error, /still answering/i);
+
+    const other = await create();
+    const many = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { ids: [other, id] } });
+    assert.equal(many.statusCode, 409);
+    assert.deepEqual(many.json().busy, [id]);
+    assert.ok((await listed()).some((thread) => thread.id === other), "nothing is deleted when one is busy");
+
+    control.gate = null;
+    release();
+    assert.equal((await turn).statusCode, 200);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/threads/${id}` })).statusCode, 200);
+  });
+
+  it("deletes several chats at once and brings them back together", async () => {
+    const a = await create();
+    const b = await create();
+    const keep = await create();
+    const res = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { ids: [a, b, a] } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json().deleted.sort(), [a, b].sort());
+    const ids = (await listed()).map((thread) => thread.id);
+    assert.ok(!ids.includes(a) && !ids.includes(b) && ids.includes(keep));
+
+    const back = await app.inject({ method: "POST", url: "/api/threads/restore", payload: { ids: [a, b] } });
+    assert.equal(back.statusCode, 200);
+    assert.deepEqual(back.json().restored.sort(), [a, b].sort());
+  });
+
+  it("rejects bad bulk requests with a clear reason", async () => {
+    const empty = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { ids: [] } });
+    assert.equal(empty.statusCode, 400);
+    const both = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { ids: ["x"], olderThanDays: 7 } });
+    assert.equal(both.statusCode, 400);
+    const zero = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { olderThanDays: 0 } });
+    assert.equal(zero.statusCode, 400);
+    const fraction = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { olderThanDays: 1.5 } });
+    assert.equal(fraction.statusCode, 400);
+    assert.match(zero.json().error, /olderThanDays/);
+
+    const real = await create();
+    const missing = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { ids: [real, "nope"] } });
+    assert.equal(missing.statusCode, 404);
+    assert.deepEqual(missing.json().missing, ["nope"]);
+    assert.ok((await listed()).some((thread) => thread.id === real), "nothing deleted when one is missing");
+  });
+
+  it("deletes chats older than N days by last activity", async () => {
+    const old = await create();
+    const oldButActive = await create();
+    const recent = await create();
+    const days = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    // Made long ago; one had nothing since, one was talked in yesterday.
+    backdate(cfg.dbPath, old, days(40));
+    backdate(cfg.dbPath, oldButActive, days(40));
+    db.addMessage({
+      id: `m-${oldButActive}`,
+      thread_id: oldButActive,
+      role: "user",
+      content: "still here",
+      emotion: null,
+      model: null,
+      sentences: null,
+      agent_id: null,
+      created_at: days(1),
+    });
+
+    const res = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { olderThanDays: 30 } });
+    assert.equal(res.statusCode, 200);
+    const deleted = res.json().deleted as string[];
+    assert.ok(deleted.includes(old));
+    assert.ok(!deleted.includes(oldButActive), "last activity counts, not when it was made");
+    assert.ok(!deleted.includes(recent));
+
+    const none = await app.inject({ method: "POST", url: "/api/threads/delete", payload: { olderThanDays: 30 } });
+    assert.equal(none.statusCode, 200);
+    assert.deepEqual(none.json().deleted, []);
+  });
+
+  it("renames a chat, and the first message no longer overwrites the name", async () => {
+    const id = await create();
+    const res = await app.inject({ method: "PATCH", url: `/api/threads/${id}`, payload: { title: "  Trip   to Kyoto " } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().thread.title, "Trip to Kyoto");
+    await say(id, "what should I pack for the weekend");
+    assert.equal(db.getThread(id)?.title, "Trip to Kyoto");
+
+    const blank = await app.inject({ method: "PATCH", url: `/api/threads/${id}`, payload: { title: "   " } });
+    assert.equal(blank.statusCode, 400);
+    assert.match(blank.json().error, /empty/);
+    const long = await app.inject({ method: "PATCH", url: `/api/threads/${id}`, payload: { title: "x".repeat(81) } });
+    assert.equal(long.statusCode, 400);
+    const nothing = await app.inject({ method: "PATCH", url: `/api/threads/${id}`, payload: {} });
+    assert.equal(nothing.statusCode, 400);
+    const gone = await app.inject({ method: "PATCH", url: "/api/threads/nope", payload: { title: "x" } });
+    assert.equal(gone.statusCode, 404);
+  });
+
+  it("an unnamed chat still takes its first message as the title", async () => {
+    const id = await create();
+    await say(id, "plan the garden");
+    assert.equal(db.getThread(id)?.title, "plan the garden");
+  });
+});
+
+describe("a hub restart", () => {
+  it("purges chats deleted before it stopped", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-restart-"));
+    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") };
+    try {
+      const first = openDb(cfg);
+      const now = new Date().toISOString();
+      first.createThread("gone", "Gone", now);
+      first.createThread("kept", "Kept", now);
+      first.softDeleteThreads(["gone"], now);
+      first.close();
+
+      const second = openDb(cfg);
+      assert.equal(second.findThread("gone"), undefined);
+      assert.ok(second.getThread("kept"));
+      second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Backdate a chat's creation (tests only), through a second connection. */
+function backdate(dbPath: string, id: string, at: string) {
+  const raw = new DatabaseSync(dbPath);
+  raw.prepare(`UPDATE threads SET created_at = ?, updated_at = ? WHERE id = ?`).run(at, at, id);
+  raw.close();
+}
+
+function memoryMessageId(dbPath: string, id: number): string | null {
+  const raw = new DatabaseSync(dbPath);
+  const row = raw.prepare(`SELECT message_id FROM memories WHERE id = ?`).get(id) as { message_id: string | null };
+  raw.close();
+  return row.message_id;
+}
