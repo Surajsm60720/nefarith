@@ -33,7 +33,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { loadConfig, assertReady } from "../src/server/config.ts";
 import { loadAgents, AGENT_IDS } from "../src/server/agents.ts";
 import { openDb } from "../src/server/db.ts";
-import { createAnthropic, createMoodAppraiser, marksOwnCache } from "../src/server/anthropic.ts";
+import { createAnthropic, marksOwnCache } from "../src/server/anthropic.ts";
 import { createApp } from "../src/server/app.ts";
 import { estimateLlmUsd } from "../src/server/usage.ts";
 import { addressedAgents, addressesEveryone } from "../src/server/address.ts";
@@ -175,10 +175,7 @@ async function startHub(tempDir) {
   const agents = loadAgents(cfg.root);
   const db = openDb(cfg);
   const anthropic = createAnthropic(cfg);
-  const appraise = createMoodAppraiser(cfg);
-  // Like the hub on boot: the first appraisal is the slow one; don't time it.
-  await appraise({ agentId: "nef", shortName: "Nef", ownerText: "hey", recent: [] });
-  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents, appraise });
+  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   return { cfg, agents, db, app, base: address };
 }
@@ -225,7 +222,8 @@ async function runPrompt(hub, companionId, prompt) {
   const moods = [];
   for (const { event, data } of events) {
     if (event === "error") errors.push(data.error);
-    if (event === "mood") moods.push(data);
+    // The provisional one (a keyword read at turn start) is replaced by the reply's own.
+    if (event === "mood" && !data.provisional) moods.push(data);
     if (event !== "done") continue;
     const appraised = moods.find((m) => m.agentId === data.agent_id) ?? null;
     turns.push({
@@ -240,7 +238,7 @@ async function runPrompt(hub, companionId, prompt) {
       outputTokens: data.usage?.outputTokens ?? 0,
       latencyMs: data.usage?.latencyMs ?? null,
       usd: data.usage?.estimatedUsd ?? 0,
-      appraisal: data.usage?.appraisal ?? null,
+      moodSource: data.usage?.moodSource ?? null,
     });
   }
   return { turns, errors };
@@ -323,13 +321,9 @@ function emotionSummary(emotions) {
   return [...counts].map(([e, n]) => (n > 1 ? `${e} ×${n}` : e)).join(", ");
 }
 
-function appraisalSummary(rows) {
-  const model = rows.filter((r) => r.source === "model").length;
-  const p50 = (key) => {
-    const sorted = rows.map((r) => r[key] ?? 0).sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)];
-  };
-  return `Mood appraisals: ${model} by model, ${rows.length - model} by heuristic fallback · p50 call ${p50("latencyMs")}ms · p50 wait before the reply ${p50("waitMs")}ms (cost included in the totals)`;
+function moodSourceSummary(rows) {
+  const reply = rows.filter((r) => r === "reply").length;
+  return `Mood lines: ${reply} of ${rows.length} replies opened with one; the rest used the keyword read`;
 }
 
 function moodLabel(mood) {
@@ -347,7 +341,7 @@ function moodMarkdown(run) {
     const spread = [...counts].sort((a, b) => b[1] - a[1]).map(([m, n]) => (n > 1 ? `${m} ×${n}` : m)).join(", ");
     return `| ${c.shortName} | ${spread} |`;
   });
-  return ["## Moods", "", "What the appraisal decided before each reply (`mood` event).", "", "| Companion | Moods |", "|---|---|", ...rows, ""].join("\n");
+  return ["## Moods", "", "The mood each reply opened with (final `mood` event).", "", "| Companion | Moods |", "|---|---|", ...rows, ""].join("\n");
 }
 
 function handoffLabel(handoff, names) {
@@ -383,7 +377,7 @@ function renderMarkdown(run, comparison) {
   out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
-  if (run.appraisals?.length) out.push(`- ${appraisalSummary(run.appraisals)}`);
+  if (run.moodSources?.length) out.push(`- ${moodSourceSummary(run.moodSources)}`);
   if (run.judge) out.push(`- Judge: tokens in ${run.judge.inputTokens} / out ${run.judge.outputTokens} · est. $${run.judge.usd.toFixed(4)}`);
   out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
   out.push(`- Total est. cost: $${(run.totals.usd + (run.judge?.usd ?? 0)).toFixed(4)}`, "");
@@ -480,8 +474,8 @@ async function main() {
     promptsPerCompanion: Math.max(...ids.map((id) => promptSet.companions[id].length)),
     companions: [],
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, usd: 0 },
-    /** One per companion turn: how the mood was decided and what it cost in time. */
-    appraisals: [],
+    /** One per companion turn: "reply" when it opened with a mood line, else "heuristic". */
+    moodSources: [],
     judge: null,
   };
 
@@ -508,11 +502,7 @@ async function main() {
           companion.outputTokens += t.outputTokens;
           companion.usd += t.usd;
           if (t.agentId === id && !companion.models.includes(t.model)) companion.models.push(t.model);
-          if (t.appraisal) {
-            run.appraisals.push({ source: t.appraisal.source, latencyMs: t.appraisal.latencyMs, waitMs: t.appraisal.waitMs });
-            run.totals.usd += t.appraisal.estimatedUsd ?? 0;
-            companion.usd += t.appraisal.estimatedUsd ?? 0;
-          }
+          if (t.moodSource) run.moodSources.push(t.moodSource);
         }
         companion.results.push({
           promptId: prompt.id,

@@ -1,4 +1,8 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
+import { MOODS, mayBeMoodLine, parseMoodLine, type ReplyMood } from "./mood.ts";
+
+/** A first line that meant to be a mood line but isn't one we can read ("mood happy", "Mood: whisper!"). */
+const MOOD_LIKE = new RegExp(`^\\s*mood\\s*:?\\s*(?:${MOODS.join("|")})\\b[^\\n]{0,24}$`, "i");
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -104,8 +108,17 @@ const LEAD_TAG = new RegExp(
 /** Could still become a name label; hold it until it's clear. */
 const LEAD_TAG_PARTIAL = /^\s*(?:\[[a-z ]{0,16}|#{1,3}[^\n]{0,24}|\*\*[a-z:]{0,12}|[a-z]{1,9})$/i;
 
-export function createDirectiveGate() {
+export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let raw = "";
+  /**
+   * With `moodFor` (the speaker's id) the reply is expected to open with a
+   * hidden `mood <id> <intensity>` line. It is held, never forwarded, and
+   * parsed: undefined while that's still unknown, null when the reply had none.
+   */
+  let mood: ReplyMood | null | undefined = options.moodFor ? undefined : null;
+  let skipSpace = false;
+  /** Where the text after the mood line starts. */
+  let moodEnd = 0;
   /** `raw` without control tags; everything below reads this. */
   let clean = "";
   let forwarded = 0;
@@ -127,17 +140,44 @@ export function createDirectiveGate() {
     return { offset, complete };
   }
 
+  /** Read (and swallow) the opening mood line. False while it's still arriving. */
+  function takeMood(final: boolean): boolean {
+    if (mood !== undefined) return true;
+    const newline = clean.indexOf("\n");
+    const first = newline < 0 ? clean : clean.slice(0, newline);
+    if (newline < 0 && !final) {
+      if (mayBeMoodLine(first)) return false;
+      mood = null;
+      return true;
+    }
+    mood = parseMoodLine(options.moodFor!, first);
+    if (mood || MOOD_LIKE.test(first)) {
+      forwarded = newline < 0 ? clean.length : newline + 1;
+      moodEnd = forwarded;
+      skipSpace = true;
+    }
+    return true;
+  }
+
   function release(final: boolean): string {
+    if (!takeMood(final)) return "";
+    // The reply proper starts after any blank lines that follow the mood line.
+    if (skipSpace) {
+      while (forwarded < clean.length && /\s/.test(clean[forwarded]!)) forwarded += 1;
+      if (forwarded >= clean.length && !final) return "";
+      skipSpace = false;
+    }
     // A reply must never open with a cast name tag ("[Ellie] …"). Hold the
     // opening bracket until we know, then skip the tag if it is one.
     if (!leadChecked) {
-      const tag = LEAD_TAG.exec(clean);
+      const head = clean.slice(forwarded);
+      const tag = LEAD_TAG.exec(head);
       if (tag) {
-        forwarded = tag[0].length;
+        forwarded += tag[0].length;
         leadChecked = true;
-      } else if (LEAD_TAG_PARTIAL.test(clean) && !final) {
+      } else if (LEAD_TAG_PARTIAL.test(head) && !final) {
         return "";
-      } else if (clean.trim()) {
+      } else if (head.trim()) {
         leadChecked = true;
       }
     }
@@ -164,7 +204,9 @@ export function createDirectiveGate() {
       clean = stripControlTags(raw).replace(/<\/?[a-z_:]*$/i, "");
       return release(true);
     },
-    /** Everything the model wrote, minus control tags, for parsing directives. */
-    raw: () => clean,
+    /** Everything the model wrote, minus control tags and the mood line, for parsing directives. */
+    raw: () => clean.slice(moodEnd),
+    /** The reply's own mood line: undefined until known, null when it had none. */
+    mood: () => mood,
   };
 }

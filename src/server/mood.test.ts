@@ -3,14 +3,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
-import { loadAgents, requireAgent, voiceFor } from "./agents.ts";
+import { loadAgents, requireAgent, systemPromptFor, voiceFor } from "./agents.ts";
 import type { createAnthropic } from "./anthropic.ts";
-import type { Appraisal, Appraise } from "./appraisal.ts";
+import { createDirectiveGate } from "./directive-gate.ts";
+import { buildModelMessages } from "./turn.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { deliveryFor, replyMoodOf, segmentsFor } from "./delivery.ts";
 import { createLiveSpeech } from "./live-speech.ts";
-import { clampIntensity, legacyEmotion, MOODS, moodFor, moodLine } from "./mood.ts";
+import { clampIntensity, legacyEmotion, mayBeMoodLine, MOODS, moodFor, parseMoodLine, stripMoodLine } from "./mood.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -36,19 +37,29 @@ describe("moods", () => {
     assert.equal(legacyEmotion("laughing"), "bright");
   });
 
-  it("tells the reply how she feels without naming a tag", () => {
-    assert.equal(
-      moodLine({ mood: "flustered", intensity: 0.8 }),
-      "[context] You feel flustered, strongly. Let it show in how you answer, in your own way; don't name the feeling.",
-    );
-    assert.match(moodLine({ mood: "laughing", intensity: 0.3 }), /a little/);
+  it("reads a mood line, maps tsundere off Ellie, and spots one still arriving", () => {
+    assert.deepEqual(parseMoodLine("capella", "mood tsundere 0.8"), { mood: "tsundere", intensity: 0.8 });
+    assert.deepEqual(parseMoodLine("sonora", " mood: tsundere, .6 "), { mood: "flustered", intensity: 0.6 });
+    assert.equal(parseMoodLine("nef", "mood ecstatic 0.9"), null);
+    assert.equal(parseMoodLine("nef", "Mood swings, huh."), null);
+    for (const partial of ["", "m", "Mo", "mood", "mood ", "mood hap", "mood happy", "mood happy 0", "mood happy 0."]) {
+      assert.ok(mayBeMoodLine(partial), partial);
+    }
+    for (const speech of ["Mm, yeah.", "Mood swings, huh", "Morning!", "Hmph."]) assert.ok(!mayBeMoodLine(speech), speech);
+    assert.equal(stripMoodLine("mood happy 0.5\n\nHi there."), "Hi there.");
+    assert.equal(stripMoodLine("Hi there."), "Hi there.");
   });
 
-  it("puts the mood in the per-turn context, next to the owner's message", () => {
-    const context = turnContext({ speakerId: "nef", language: "en", memories: [], notes: [], mood: { mood: "scared", intensity: 0.6 } }) ?? "";
-    const lines = context.split("\n");
-    assert.match(lines.at(-2) ?? "", /You feel scared, clearly/);
-    assert.match(lines.at(-1) ?? "", /Reply in English/);
+  it("teaches the mood line in the stage rules, with tsundere only for Ellie", () => {
+    const ellie = systemPromptFor(requireAgent(agents, "capella"), "en", agents);
+    const sunny = systemPromptFor(requireAgent(agents, "sonora"), "jp", agents);
+    assert.match(ellie, /`mood <id> <intensity>`/);
+    assert.match(ellie, /`tsundere`/);
+    assert.doesNotMatch(sunny, /`tsundere`/);
+    assert.match(sunny, /flirt back/);
+    assert.match(sunny, /opening mood line/);
+    const context = turnContext({ speakerId: "nef", language: "en", memories: [], notes: [], moodLine: true }) ?? "";
+    assert.match(context, /First line: `mood <id> <intensity>`/);
   });
 });
 
@@ -84,6 +95,71 @@ describe("delivery", () => {
   });
 });
 
+describe("the gate and the mood line", () => {
+  const run = (chunks: string[], agentId = "capella") => {
+    const gate = createDirectiveGate({ moodFor: agentId });
+    let shown = "";
+    const moodAt: number[] = [];
+    chunks.forEach((chunk, i) => {
+      shown += gate.push(chunk);
+      if (gate.mood() !== undefined && !moodAt.length) moodAt.push(i);
+    });
+    shown += gate.finish();
+    return { shown, mood: gate.mood(), raw: gate.raw(), moodAt: moodAt[0] };
+  };
+
+  it("holds a mood line split across chunks and never lets any of it out", () => {
+    const chunks = ["m", "oo", "d tsun", "dere 0", ".8", "\n", "W-what? ", "Don't say that."];
+    const gate = createDirectiveGate({ moodFor: "capella" });
+    for (const [i, chunk] of chunks.entries()) {
+      const out = gate.push(chunk);
+      if (i < 6) assert.equal(out, "", `chunk ${i} leaked ${JSON.stringify(out)}`);
+      assert.doesNotMatch(out, /mood|tsundere|0\.8/);
+    }
+    assert.deepEqual(gate.mood(), { mood: "tsundere", intensity: 0.8 });
+    const result = run(chunks);
+    assert.equal(result.shown, "W-what? Don't say that.");
+    assert.equal(result.raw, "W-what? Don't say that.");
+    assert.equal(result.moodAt, 5, "known on the newline, before any words");
+  });
+
+  it("knows at once when there is no mood line, and lets the reply through untouched", () => {
+    const result = run(["Mood swings", ", huh? Fine."]);
+    assert.equal(result.shown, "Mood swings, huh? Fine.");
+    assert.equal(result.mood, null);
+    assert.equal(result.moodAt, 0);
+    assert.equal(run(["Hmph. ", "Fine."]).shown, "Hmph. Fine.");
+  });
+
+  it("drops a malformed mood line instead of saying it, and still strips a name tag after it", () => {
+    const bad = run(["mood happy\n", "Ha, nice."]);
+    assert.equal(bad.mood, null);
+    assert.equal(bad.shown, "Ha, nice.");
+    const tagged = run(["mood laughing 0.6\n\n[Sunny] ", "Ha! A gummy bear."], "sonora");
+    assert.deepEqual(tagged.mood, { mood: "laughing", intensity: 0.6 });
+    assert.equal(tagged.shown, "Ha! A gummy bear.");
+  });
+
+  it("keeps directives working after a mood line, and a mood line alone says nothing", () => {
+    const handoff = run(["mood neutral 0.2\nThat's Ellie's. On it, Ellie.\nsummon capella rename screenshots"], "nef");
+    assert.equal(handoff.shown, "That's Ellie's. On it, Ellie.");
+    assert.match(handoff.raw, /^That's Ellie's\.[\s\S]*summon capella/);
+    assert.equal(run(["mood happy 0.4"]).shown, "");
+  });
+
+  it("replays her own past replies with their mood line, never other companions' or the owner's", () => {
+    const history = [
+      { role: "user" as const, content: "hi", agent_id: null },
+      { role: "assistant" as const, content: "Hmph. Hi.", agent_id: "capella", mood: "tsundere", mood_intensity: 0.5 },
+      { role: "assistant" as const, content: "Heyy!", agent_id: "sonora", mood: "happy", mood_intensity: 0.6 },
+      { role: "user" as const, content: "ok", agent_id: null },
+    ];
+    const messages = buildModelMessages(history, new Date(), "UTC", { id: "capella", names: { sonora: "Sunny" } });
+    assert.match(messages[1]!.content as string, /^mood tsundere 0\.5\nHmph\. Hi\./);
+    assert.doesNotMatch(messages[2]!.content as string, /mood/);
+  });
+});
+
 describe("mood plumbing through a turn", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-mood-"));
   const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
@@ -96,62 +172,46 @@ describe("mood plumbing through a turn", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("appraises before she speaks, sends one mood event, and stores the mood with the reply", async () => {
-    const contexts: string[] = [];
-    // The model tags a sentence "concerned"; the appraised mood must win anyway.
-    const raw = "[emotion:concerned] W-what? Don't just say that. …Idiot.";
-    const anthropic: ReturnType<typeof createAnthropic> = {
-      health: async () => ({ ok: true, detail: "scripted" }),
-      async streamReply(args) {
-        contexts.push(args.trailingContext ?? "");
-        args.handlers.onText(raw);
-        const parsed = parseReply(raw);
-        args.handlers.onDone({
-          text: parsed.text,
-          emotion: parsed.emotion,
-          model: "claude-haiku-5-5",
-          sentences: parsed.sentences,
-          latencyMs: 1,
-          ttftMs: 1,
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          thinking: "off",
-        });
-      },
-    };
-    const asked: string[] = [];
-    const appraise: Appraise = async (input) => {
-      asked.push(`${input.agentId}:${input.ownerText}:${input.friendship ?? "-"}`);
-      return {
-        mood: "tsundere",
-        intensity: 0.8,
-        source: "model",
-        latencyMs: 5,
+  const scripted = (chunks: string[], contexts: string[] = []): ReturnType<typeof createAnthropic> => ({
+    health: async () => ({ ok: true, detail: "scripted" }),
+    async streamReply(args) {
+      contexts.push(args.trailingContext ?? "");
+      for (const chunk of chunks) args.handlers.onText(chunk);
+      const parsed = parseReply(chunks.join(""));
+      args.handlers.onDone({
+        text: parsed.text,
+        emotion: parsed.emotion,
         model: "claude-haiku-5-5",
-        inputTokens: 10,
-        outputTokens: 5,
+        sentences: parsed.sentences,
+        latencyMs: 1,
+        ttftMs: 1,
+        inputTokens: 1,
+        outputTokens: 1,
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
-        estimatedUsd: 0.00001,
-      } satisfies Appraisal;
-    };
-    const voice = createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" });
-    const runTurn = createTurnRunner({
+        thinking: "off",
+      });
+    },
+  });
+  const runner = (anthropic: ReturnType<typeof createAnthropic>) =>
+    createTurnRunner({
       cfg: testCfg,
       db,
       anthropic,
       agents,
       liveSpeech: createLiveSpeech(),
-      speech: createSpeechJobs({ cfg: testCfg, voice, speechCache: createSpeechCache() }),
+      speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
       logUsage: createUsageLog(db),
       log: { warn: () => {} },
-      appraise,
     });
+
+  it("reacts at once with a provisional mood, then takes the reply's own mood line before any words", async () => {
+    const contexts: string[] = [];
+    // The model also tags a sentence "concerned"; the mood line must win anyway.
+    const chunks = ["mood fl", "ustered 0.9\n", "[emotion:concerned] W-what? ", "Don't just say that. …Idiot."];
     const thread = db.createThread("m1", "New chat", new Date().toISOString(), "capella");
     const events: { event: string; data: unknown }[] = [];
-    await runTurn({
+    await runner(scripted(chunks, contexts))({
       thread,
       content: "you look cute when you concentrate",
       source: "typed",
@@ -159,74 +219,53 @@ describe("mood plumbing through a turn", () => {
       emit: (event, data) => events.push({ event, data }),
     });
 
-    assert.deepEqual(asked, ["capella:you look cute when you concentrate:guarded"]);
     const order = events.map((e) => e.event);
     assert.deepEqual(order.slice(0, 3), ["user", "agent", "mood"]);
-    assert.ok(order.indexOf("mood") < order.indexOf("delta"));
-    assert.equal(order.filter((e) => e === "mood").length, 1);
-    assert.deepEqual(events.find((e) => e.event === "mood")?.data, { agentId: "capella", mood: "tsundere", intensity: 0.8 });
-
-    assert.match(contexts[0] ?? "", /You're pleased and flustered, and you'd rather die than admit it, strongly/);
+    const moods = events.filter((e) => e.event === "mood").map((e) => e.data);
+    assert.deepEqual(moods, [
+      { agentId: "capella", mood: "tsundere", intensity: 0.8, provisional: true },
+      { agentId: "capella", mood: "flustered", intensity: 0.9 },
+    ]);
+    assert.ok(order.lastIndexOf("mood") < order.indexOf("delta"), "final mood before the first words");
+    const said = events.filter((e) => e.event === "delta").map((e) => (e.data as { text: string }).text).join("");
+    assert.doesNotMatch(said, /mood|flustered|0\.9/);
+    assert.match(contexts[0] ?? "", /First line: `mood <id> <intensity>`/);
     for (const e of events.filter((e) => e.event === "sentence")) {
       assert.equal((e.data as { emotion: string }).emotion, "bright", "the face follows the mood, not the tag");
     }
     const done = events.find((e) => e.event === "done")?.data as Record<string, unknown>;
-    assert.equal(done.mood, "tsundere");
-    assert.equal(done.mood_intensity, 0.8);
+    assert.equal(done.mood, "flustered");
+    assert.equal(done.mood_intensity, 0.9);
     assert.equal(done.emotion, "bright");
-    assert.doesNotMatch(String(done.content), /emotion/);
+    assert.equal(done.content, "W-what? Don't just say that. …Idiot.");
+    assert.equal((done.usage as { moodSource: string }).moodSource, "reply");
 
     const stored = db.listMessages(thread.id).find((m) => m.role === "assistant");
-    assert.equal(stored?.mood, "tsundere");
-    assert.equal(stored?.mood_intensity, 0.8);
+    assert.equal(stored?.mood, "flustered");
+    assert.equal(stored?.mood_intensity, 0.9);
+    assert.doesNotMatch(stored?.content ?? "", /mood/);
     assert.equal(db.listMessages(thread.id).find((m) => m.role === "user")?.mood, null);
-
-    const usage = db.listUsageEvents({ limit: 20 }).find((e) => e.detail?.startsWith("appraisal"));
-    assert.ok(usage, "appraisal logged with its cost");
-    assert.equal(usage.kind, "llm");
-    assert.match(usage.detail ?? "", /appraisal model tsundere 0\.8 ~\$0\.000010/);
   });
 
-  it("uses the heuristic when no appraiser is wired, so stubs never reach the API", async () => {
-    const anthropic: ReturnType<typeof createAnthropic> = {
-      health: async () => ({ ok: true, detail: "scripted" }),
-      async streamReply(args) {
-        args.handlers.onText("Ha.");
-        args.handlers.onDone({
-          text: "Ha.",
-          emotion: "default",
-          model: "claude-haiku-5-5",
-          sentences: parseReply("Ha.").sentences,
-          latencyMs: 1,
-          ttftMs: 1,
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          thinking: "off",
-        });
-      },
-    };
-    const voice = createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" });
-    const runTurn = createTurnRunner({
-      cfg: testCfg,
-      db,
-      anthropic,
-      agents,
-      liveSpeech: createLiveSpeech(),
-      speech: createSpeechJobs({ cfg: testCfg, voice, speechCache: createSpeechCache() }),
-      logUsage: createUsageLog(db),
-      log: { warn: () => {} },
-    });
+  it("falls back to the keyword read when the reply has no mood line", async () => {
     const thread = db.createThread("m2", "New chat", new Date().toISOString(), "sonora");
     const moods: unknown[] = [];
-    await runTurn({
+    let done: Record<string, unknown> = {};
+    await runner(scripted(["Ha! ", "Gummy bear. Love it."]))({
       thread,
       content: "What do you call a bear with no teeth? A gummy bear.",
       source: "typed",
       speak: false,
-      emit: (event, data) => event === "mood" && moods.push(data),
+      emit: (event, data) => {
+        if (event === "mood") moods.push(data);
+        if (event === "done") done = data as Record<string, unknown>;
+      },
     });
-    assert.deepEqual(moods, [{ agentId: "sonora", mood: "laughing", intensity: 0.8 }]);
+    assert.deepEqual(moods, [
+      { agentId: "sonora", mood: "laughing", intensity: 0.8, provisional: true },
+      { agentId: "sonora", mood: "laughing", intensity: 0.8 },
+    ]);
+    assert.equal(done.content, "Ha! Gummy bear. Love it.");
+    assert.equal((done.usage as { moodSource: string }).moodSource, "heuristic");
   });
 });

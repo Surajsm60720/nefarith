@@ -1,5 +1,6 @@
 import { withTimeNotes } from "./clock.ts";
 import { stripControlTags } from "./directive-gate.ts";
+import { isMood } from "./mood.ts";
 import { toModelHistory } from "./sentences.ts";
 
 type TurnMessage = {
@@ -8,6 +9,8 @@ type TurnMessage = {
   sentences?: string | null;
   agent_id?: string | null;
   created_at?: string | null;
+  mood?: string | null;
+  mood_intensity?: number | null;
 };
 
 export type TurnSpeaker = {
@@ -41,6 +44,12 @@ export function buildModelMessages(
   return timed.map((message, index) => {
     const agentId = history[index]?.agent_id;
     if (!speaker || message.role !== "assistant" || !agentId || agentId === speaker.id) {
+      // Her own past replies keep the mood line she opened them with, so every
+      // turn shows her the habit (the stored text never has it).
+      const mood = history[index]?.mood;
+      if (speaker && message.role === "assistant" && agentId === speaker.id && isMood(mood)) {
+        return { role: message.role, content: `mood ${mood} ${history[index]?.mood_intensity ?? 0.5}\n${message.content}` };
+      }
       return { role: message.role, content: message.content };
     }
     const name = speaker.names[agentId] ?? agentId;
