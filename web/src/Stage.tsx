@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
+import { hasLive2D, rendererFor, useStageRenderer } from "./live2d/renderMode.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
@@ -8,6 +9,12 @@ import type { StageStatus } from "./VrmStage.tsx";
 const VrmStage = lazy(async () => {
   const mod = await import("./VrmStage.tsx");
   return { default: mod.VrmStage };
+});
+
+// Live2D (Nef only, for comparing against the VRM): loaded only when picked.
+const Live2DStage = lazy(async () => {
+  const mod = await import("./Live2DStage.tsx");
+  return { default: mod.Live2DStage };
 });
 
 export type PresenceState = {
@@ -61,6 +68,9 @@ export function Stage({
   notes,
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
+  const renderers = useStageRenderer();
+  const renderer = rendererFor(agent?.id, renderers.chosen, renderers.available === true);
+  const FigureStage = renderer === "2d" ? Live2DStage : VrmStage;
   return (
     <section
       className="stage"
@@ -74,7 +84,8 @@ export function Stage({
         <StageBoundary resetKey={agent?.id}>
         {agent ? (
           <Suspense fallback={null}>
-            <VrmStage
+            <FigureStage
+              key={renderer}
               agent={agent}
               emotion={presence.emotion}
               amp={presence.amp}
@@ -86,6 +97,22 @@ export function Stage({
         ) : null}
         </StageBoundary>
       </div>
+
+      {agent && hasLive2D(agent.id) && renderers.available ? (
+        <div className="renderer-switch" role="group" aria-label={`Show ${agent.shortName} as`}>
+          {(["3d", "2d"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={renderer === option}
+              title={option === "3d" ? "3D model (VRM)" : "2D model (Live2D)"}
+              onClick={() => renderers.choose(option)}
+            >
+              {option.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       <div className="stage-front">
         {notes}

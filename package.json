@@ -13,7 +13,8 @@
     "test": "vitest run",
     "vrm:check": "node scripts/vrm-check.mjs",
     "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py",
-    "vrm:design": "tmp/kokoro/venv/bin/python -I scripts/vrm_design.py"
+    "vrm:design": "tmp/kokoro/venv/bin/python -I scripts/vrm_design.py",
+    "live2d:fetch": "node scripts/live2d-fetch.mjs"
   },
   "engines": {
     "node": ">=24"

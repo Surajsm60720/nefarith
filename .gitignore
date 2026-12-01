@@ -51,3 +51,7 @@ assets/vrm/**
 
 # Python bytecode from the VRM scripts
 __pycache__/
+
+# Live2D (Haru sample data, Cubism Core, built framework, recoloured textures):
+# fetched by `npm run live2d:fetch`, never committed or redistributed.
+assets/vrm/live2d/

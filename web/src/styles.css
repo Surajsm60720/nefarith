@@ -633,6 +633,62 @@ button {
   scrollbar-width: none;
 }
 
+/* 3D or 2D for Nef (Live2D comparison); only shown when the Live2D files are fetched. */
+.renderer-switch {
+  position: absolute;
+  top: 18px;
+  right: calc(14px + var(--safe-right));
+  z-index: 2;
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--night-line);
+  border-radius: 12px;
+  background: color-mix(in oklab, var(--night) 78%, transparent);
+}
+
+.renderer-switch button {
+  min-width: 40px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--moon-dim);
+  font: 700 0.75rem/1 var(--font-ui);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.renderer-switch button:hover {
+  color: var(--moon);
+}
+
+.renderer-switch button:focus-visible {
+  outline: 2px solid var(--moon);
+  outline-offset: 1px;
+}
+
+.renderer-switch button[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--accent) 60%, var(--night-2));
+  color: var(--moon);
+}
+
+@media (max-width: 560px) {
+  /* The cast row fills the top on phones: sit just under it. */
+  .renderer-switch {
+    top: 88px;
+  }
+}
+
+@media (pointer: coarse) {
+  .renderer-switch button {
+    min-height: 40px;
+    min-width: 44px;
+  }
+}
+
 .token {
   flex: none;
   display: grid;
