@@ -1,6 +1,6 @@
 import { forwardRef, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
-import { noticeText, type MemoryNotice } from "./memory.ts";
+import { noticeAsk, noticeText, type MemoryNotice } from "./memory.ts";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
@@ -27,31 +27,37 @@ type Props = {
   notices?: MemoryNotice[];
   nameFor?: (agentId: string) => string;
   onOpenMemory?: () => void;
+  /** Read out once: everything the latest turn saved or asked. */
+  announcement?: string;
 };
 
 /** One quiet line in the script: what was saved, or what is waiting for your OK. */
 function Notice({
   notice,
+  all,
   nameFor,
   onOpenMemory,
 }: {
   notice: MemoryNotice;
+  all: MemoryNotice[];
   nameFor: (agentId: string) => string;
   onOpenMemory?: () => void;
 }) {
+  const ask = noticeAsk(notice, all);
   return (
     <li className={`line note note-${notice.kind}`}>
       <p className="note-text">
         <span className="note-mark" aria-hidden="true" />
         <span>
           {noticeText(notice, nameFor)}
-          {notice.kind === "proposed" ? (
+          {ask ? (
             <span className="note-ask">
               {" "}
-              — say yes, or{" "}
+              {ask.before}{" "}
               <button type="button" className="note-open" onClick={onOpenMemory}>
-                open Memory
+                {ask.link}
               </button>
+              .
             </span>
           ) : null}
         </span>
@@ -63,7 +69,7 @@ function Notice({
 
 /** The full conversation, like a visual novel's backlog. */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
-  { lines, agentFor, thinkingAgent, onStageName, replayingId, canReplay, onReplay, notices = [], nameFor, onOpenMemory },
+  { lines, agentFor, thinkingAgent, onStageName, replayingId, canReplay, onReplay, notices = [], nameFor, onOpenMemory, announcement = "" },
   ref,
 ) {
   const named = nameFor ?? ((id: string) => agentFor(id)?.shortName ?? id);
@@ -71,8 +77,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
       .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
-      .map((notice) => <Notice key={notice.id} notice={notice} nameFor={named} onOpenMemory={onOpenMemory} />);
-  const latest = notices.at(-1);
+      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} />);
   return (
     <section className="script" ref={ref} aria-label="Conversation">
       {lines.length === 0 && !thinkingAgent ? (
@@ -153,7 +158,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
         </ol>
       )}
       <p className="sr-only" aria-live="polite">
-        {latest ? noticeText(latest, named) : ""}
+        {announcement}
       </p>
     </section>
   );

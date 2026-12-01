@@ -17,11 +17,12 @@ export type Memory = {
 
 export type MemoryFilter = "all" | "preference" | "task" | "development" | "proposed";
 
+/** "development" stays the API value; people read it as an update. */
 export const MEMORY_FILTERS: { value: MemoryFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "preference", label: "Preferences" },
   { value: "task", label: "Tasks" },
-  { value: "development", label: "Developments" },
+  { value: "development", label: "Updates" },
   { value: "proposed", label: "Needs OK" },
 ];
 
@@ -29,8 +30,12 @@ export const MEMORY_KINDS: { value: MemoryKind; label: string }[] = [
   { value: "preference", label: "Preference" },
   { value: "fact", label: "Fact" },
   { value: "task", label: "Task" },
-  { value: "development", label: "Development" },
+  { value: "development", label: "Update" },
 ];
+
+export function kindLabel(kind: MemoryKind): string {
+  return MEMORY_KINDS.find((entry) => entry.value === kind)?.label ?? "Fact";
+}
 
 const KINDS = new Set<string>(MEMORY_KINDS.map((kind) => kind.value));
 const STATUSES = new Set<string>(["active", "proposed", "completed", "archived"]);
@@ -80,7 +85,7 @@ export function emptyText(filter: MemoryFilter): string {
     case "task":
       return "No tasks. When someone takes on a job for you, it shows up here.";
     case "development":
-      return "No developments yet. Big changes around the house land here.";
+      return "No updates yet. Big changes around the house land here.";
     case "proposed":
       return "Nothing waiting for your OK.";
   }
@@ -95,15 +100,96 @@ export function withoutMemory(memories: Memory[], id: number): Memory[] {
   return memories.filter((memory) => memory.id !== id);
 }
 
+/**
+ * A fresh list from the hub, except rows with a change still in flight keep
+ * what's on screen, so a slow refresh can't undo a click.
+ */
+export function mergeFresh(current: Memory[] | null, fresh: Memory[], busy: ReadonlySet<number>): Memory[] {
+  if (!current || busy.size === 0) return fresh;
+  const mine = new Map(current.filter((memory) => busy.has(memory.id)).map((memory) => [memory.id, memory]));
+  const freshIds = new Set(fresh.map((memory) => memory.id));
+  // Being added: on screen, not at the hub yet.
+  const adding = [...mine.values()].filter((memory) => !freshIds.has(memory.id));
+  const kept = fresh
+    // Being forgotten or turned down: gone from screen, still at the hub.
+    .filter((memory) => !(busy.has(memory.id) && !mine.has(memory.id)))
+    .map((memory) => mine.get(memory.id) ?? memory);
+  return [...adding, ...kept];
+}
+
+/** The row to land on after one leaves the list: the next one, else the one before. */
+export function neighbourId(shown: Memory[], id: number): number | null {
+  const index = shown.findIndex((memory) => memory.id === id);
+  if (index < 0) return null;
+  return shown[index + 1]?.id ?? shown[index - 1]?.id ?? null;
+}
+
 /** A key like `music.likes` reads as "music likes". */
 export function keyLabel(key: string): string {
   return key.replace(/[._-]+/g, " ").trim();
 }
 
-/** Trim a key as typed into something the hub will accept, or null for none. */
+/** A label as typed, normalised the way the hub stores keys ("Music likes" → "music.likes"). */
 export function cleanKey(raw: string): string | null {
-  const key = raw.trim().toLowerCase().replace(/\s+/g, ".");
+  const key = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_/:]+/g, ".")
+    .replace(/[^a-z0-9.-]/g, "")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[.-]+|[.-]+$/g, "")
+    .slice(0, 64);
   return key ? key : null;
+}
+
+/** The saved preference a label would replace, if any. */
+export function labelHolder(memories: Memory[] | null, rawKey: string): Memory | null {
+  const key = cleanKey(rawKey);
+  if (!key || !memories) return null;
+  return memories.find((memory) => memory.key === key && memory.status === "active") ?? null;
+}
+
+/**
+ * What to tell the owner after an add, from what came back. Newer hubs say
+ * `replaced` (the old holder of the label) and `existing` (the words matched
+ * a saved row); older ones say neither, so fall back to the list we had.
+ */
+export function addOutcome(
+  before: Memory[],
+  saved: Memory,
+  asKind: MemoryKind,
+  reply: { replaced?: { content: string } | null; existing?: boolean } = {},
+): string {
+  if (reply.replaced?.content) return `Replaced: ${reply.replaced.content}`;
+  const old = before.find((memory) => memory.id === saved.id);
+  if (reply.existing === false && !old) return "Saved.";
+  if (reply.existing === undefined && old?.key && old.content !== saved.content) return `Replaced: ${old.content}`;
+  if (reply.existing === true || old) {
+    const kind = old?.kind ?? saved.kind;
+    return kind !== asKind ? `Already saved as ${article(kindLabel(kind).toLowerCase())}.` : "Already saved.";
+  }
+  return "Saved.";
+}
+
+function article(word: string): string {
+  return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
+}
+
+/** Another preference holds that label (400 from older hubs, 409 from newer). */
+export function labelTaken(status: number, message: string): boolean {
+  return /already (uses|has) that (key|label)/i.test(message) || (status === 409 && /\b(key|label)\b/i.test(message));
+}
+
+/** Hub errors, in the owner's words. */
+export function friendlyError(status: number, message: string): string {
+  if (status === 0 || status >= 500) return "Couldn't reach Nefarith. Try again.";
+  if (labelTaken(status, message)) return "Another preference already has that label.";
+  return message || "That didn't work. Try again.";
+}
+
+/** The hub says this was already dealt with elsewhere (a spoken yes, another tab). */
+export function alreadyHandled(status: number, message = ""): boolean {
+  return status === 404 || (status === 409 && !labelTaken(status, message));
 }
 
 // ---------- In-chat notices ----------
@@ -111,7 +197,7 @@ export function cleanKey(raw: string): string | null {
 export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected";
 
 export type MemoryNotice = {
-  /** Stable for React and for deduping the same item arriving twice. */
+  /** `kind:memory id`, stable for React and for deduping the same item arriving twice. */
   id: string;
   kind: MemoryNoticeKind;
   content: string;
@@ -119,6 +205,8 @@ export type MemoryNotice = {
   agentId: string | null;
   /** The chat line this follows; null puts it at the end. */
   afterId: string | null;
+  /** A proposal from before the owner's latest line: a "yes" now wouldn't answer it. */
+  stale?: boolean;
 };
 
 type Item = { id?: unknown; content?: unknown; status?: unknown };
@@ -164,18 +252,41 @@ export function noticesFrom(
   return notices;
 }
 
+function memoryKey(notice: MemoryNotice): string {
+  return notice.id.slice(notice.id.indexOf(":") + 1);
+}
+
 /** Add notices, letting a later word on the same memory replace the earlier one (proposed → accepted). */
 export function mergeNotices(current: MemoryNotice[], incoming: MemoryNotice[]): MemoryNotice[] {
   let next = current;
   for (const notice of incoming) {
-    const memoryKey = notice.id.slice(notice.id.indexOf(":") + 1);
     next = next.filter((old) => old.id !== notice.id);
     if (notice.kind === "accepted" || notice.kind === "rejected") {
-      next = next.filter((old) => !(old.kind === "proposed" && old.id.endsWith(`:${memoryKey}`)));
+      next = next.filter((old) => !(old.kind === "proposed" && memoryKey(old) === memoryKey(notice)));
     }
     next = [...next, notice];
   }
   return next;
+}
+
+/** The owner spoke again: open asks from before can't be answered with a "yes" any more. */
+export function settleProposals(notices: MemoryNotice[]): MemoryNotice[] {
+  return notices.some((notice) => notice.kind === "proposed" && !notice.stale)
+    ? notices.map((notice) => (notice.kind === "proposed" ? { ...notice, stale: true } : notice))
+    : notices;
+}
+
+/** A decision made in the Memory panel turns the ask in the chat into its answer, in place. */
+export function decideNotice(notices: MemoryNotice[], memoryId: number, verdict: "accepted" | "rejected"): MemoryNotice[] {
+  return notices.map((notice) =>
+    notice.kind === "proposed" && memoryKey(notice) === String(memoryId)
+      ? { ...notice, id: `${verdict}:${memoryId}`, kind: verdict, stale: false }
+      : notice,
+  );
+}
+
+function sentence(text: string): string {
+  return /[.!?…。！？]$/.test(text) ? text : `${text}.`;
 }
 
 /** The words of a notice, without the button. */
@@ -185,10 +296,35 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "accepted":
       return `Saved: ${notice.content}`;
     case "proposed":
-      return `${notice.agentId ? nameFor(notice.agentId) : "She"} wants to remember: ${notice.content}`;
+      return `${notice.agentId ? nameFor(notice.agentId) : "Someone"} wants to remember: ${sentence(notice.content)}`;
     case "done":
       return `Done: ${notice.content}`;
     case "rejected":
       return `Not saved: ${notice.content}`;
   }
+}
+
+/**
+ * What follows a proposal: how to answer it, before the "open Memory" link.
+ * Only the last open ask carries it, counting the others; an old ask says
+ * it's waiting. Null means no link on this one.
+ */
+export function noticeAsk(notice: MemoryNotice, all: MemoryNotice[]): { before: string; link: string } | null {
+  if (notice.kind !== "proposed") return null;
+  if (notice.stale) return { before: "Waiting in", link: "Memory" };
+  const open = all.filter((other) => other.kind === "proposed" && !other.stale);
+  if (open.at(-1)?.id !== notice.id) return null;
+  if (open.length === 1) return { before: "Say yes, or", link: "open Memory" };
+  if (open.length === 2) return { before: "Say yes to save both, or", link: "open Memory" };
+  return { before: `Say yes to save all ${open.length}, or`, link: "open Memory" };
+}
+
+/** Everything a turn added, read out in one go. */
+export function announceNotices(notices: MemoryNotice[], nameFor: (agentId: string) => string): string {
+  return notices
+    .map((notice) => {
+      const ask = noticeAsk(notice, notices);
+      return ask ? `${noticeText(notice, nameFor)} ${ask.before} ${ask.link}.` : noticeText(notice, nameFor);
+    })
+    .join(" ");
 }

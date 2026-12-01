@@ -9,7 +9,15 @@ import {
   type CastManifest,
 } from "./cast.ts";
 import { LogsPanel } from "./LogsPanel.tsx";
-import { mergeNotices, noticesFrom, type MemoryFilter, type MemoryNotice } from "./memory.ts";
+import {
+  announceNotices,
+  decideNotice,
+  mergeNotices,
+  noticesFrom,
+  settleProposals,
+  type MemoryFilter,
+  type MemoryNotice,
+} from "./memory.ts";
 import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 import type { StageStatus } from "./VrmStage.tsx";
@@ -109,6 +117,7 @@ export default function App() {
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
   /** What got saved or proposed in this chat, shown in the script. */
   const [notices, setNotices] = useState<MemoryNotice[]>([]);
+  const [noticeSaid, setNoticeSaid] = useState("");
   const [logsTick, setLogsTick] = useState(0);
   const [manifest, setManifest] = useState<CastManifest | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<CastAgentId>(() => {
@@ -226,6 +235,7 @@ export default function App() {
   // Notices belong to the chat they happened in.
   useEffect(() => {
     setNotices([]);
+    setNoticeSaid("");
   }, [activeId]);
 
   useEffect(() => {
@@ -436,10 +446,16 @@ export default function App() {
     let outcome: "replied" | "silence" = "replied";
     /** The newest line on screen from this turn, for memory notices to sit under. */
     let lastLineId: string | null = null;
+    /** Everything this turn saved or asked, read out together. */
+    let turnNotices: MemoryNotice[] = [];
     const noteMemory = (payload: unknown, agentId: string | null) => {
+      // A stream from a chat you've left doesn't write into this one.
+      if (activeIdRef.current !== threadId) return;
       const found = noticesFrom(payload, { afterId: lastLineId, agentId });
       if (!found.length) return;
       setNotices((current) => mergeNotices(current, found));
+      turnNotices = mergeNotices(turnNotices, found);
+      setNoticeSaid(announceNotices(turnNotices, (id) => shortNameFor(manifest, id)));
       setMemoryTick((tick) => tick + 1);
     };
     const reader = res.body.getReader();
@@ -473,7 +489,9 @@ export default function App() {
         } else if (eventName === "user") {
           setMessages((current) => [...current.filter((message) => !message.sample), payload]);
           lastLineId = payload.id ?? lastLineId;
-          // A "yes" to a companion's ask comes back with the owner's line.
+          // You spoke again: earlier asks can't be answered with a "yes" now.
+          setNotices(settleProposals);
+          // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
           noteMemory(payload, null);
         } else if (eventName === "memory") {
           noteMemory(payload, liveAgentId);
@@ -1135,6 +1153,7 @@ export default function App() {
             nameFor={(id) => shortNameFor(manifest, id)}
             filter={memoryFilter}
             onFilter={setMemoryFilter}
+            onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
           />
         ) : (
           <LogsPanel refreshKey={logsTick} />
@@ -1169,6 +1188,7 @@ export default function App() {
             canReplay={canSay}
             onReplay={(id) => void sayThat(id)}
             notices={notices}
+            announcement={noticeSaid}
             nameFor={(id) => shortNameFor(manifest, id)}
             onOpenMemory={() => {
               setMemoryFilter("proposed");

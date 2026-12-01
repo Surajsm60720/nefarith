@@ -512,3 +512,66 @@
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+
+/* ---------- Memory: review pass ---------- */
+
+.memory-action[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: progress;
+}
+
+.memory-item[aria-busy="true"] .memory-text {
+  opacity: 0.7;
+}
+
+/* Under the label field: what Save would overwrite. */
+.memory-replaces {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.memory-add .memory-replaces {
+  grid-row: 3;
+}
+
+.memory-said {
+  margin: 0;
+}
+
+/* Forget stands a little apart from Edit. */
+.memory-gap {
+  width: 6px;
+  flex-shrink: 0;
+}
+
+/* On a narrow drawer the buttons get their own line, always on the right. */
+@media (max-width: 420px) {
+  .memory-meta .memory-actions {
+    flex-basis: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .memory-action,
+  .note-open,
+  .memory-filters .logs-filter {
+    min-height: 44px;
+  }
+
+  .memory-actions,
+  .memory-filters {
+    gap: 6px;
+  }
+
+  .memory-gap {
+    width: 12px;
+  }
+
+  .note-open {
+    margin: -12px 0;
+  }
+}

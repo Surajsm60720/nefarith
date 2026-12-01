@@ -24,11 +24,14 @@ const INTERACTIVE =
 /**
  * Does holding Space here mean "talk"? Yes on the page itself and on
  * non-interactive parts of it (stage, script), and in the message box while
- * it's empty. No in any other control: a focused button keeps Space.
+ * it's empty. No in any other control (a focused button keeps Space), and
+ * never inside the menu.
  */
 export function spaceTalks(target: EventTarget | null): boolean {
   if (typeof Element === "undefined" || !(target instanceof Element)) return true;
   if (target === document.body || target === document.documentElement) return true;
+  // Nobody talks from inside the menu: Space there belongs to its controls.
+  if (target.closest("#menu")) return false;
   if (target instanceof HTMLTextAreaElement && target.id === "prompt") return target.value.length === 0;
   return !target.closest(INTERACTIVE);
 }

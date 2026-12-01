@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  addOutcome,
+  alreadyHandled,
+  announceNotices,
   cleanKey,
+  decideNotice,
+  friendlyError,
+  kindLabel,
+  labelHolder,
+  mergeFresh,
+  MEMORY_FILTERS,
+  neighbourId,
+  noticeAsk,
+  settleProposals,
   emptyText,
   filterMemories,
   keyLabel,
@@ -142,6 +154,117 @@ describe("noticeText", () => {
     expect(noticeText({ ...base, kind: "accepted" }, nameFor)).toBe("Saved: Likes jazz");
     expect(noticeText({ ...base, kind: "done" }, nameFor)).toBe("Done: Likes jazz");
     expect(noticeText({ ...base, kind: "rejected" }, nameFor)).toBe("Not saved: Likes jazz");
-    expect(noticeText({ ...base, kind: "proposed", agentId: "nef" }, nameFor)).toBe("Nef wants to remember: Likes jazz");
+    expect(noticeText({ ...base, kind: "proposed", agentId: "nef" }, nameFor)).toBe("Nef wants to remember: Likes jazz.");
+  });
+});
+
+describe("review fixes", () => {
+  const nameFor = (id: string) => (id === "nef" ? "Nef" : id);
+  const at = { afterId: "m1", agentId: "nef" };
+  const ask = (id: number, content: string) =>
+    noticesFrom({ remembered: [{ id, content, status: "proposed" }] }, at);
+
+  it("labels developments as updates", () => {
+    expect(kindLabel("development")).toBe("Update");
+    expect(MEMORY_FILTERS.find((f) => f.value === "development")?.label).toBe("Updates");
+    expect(emptyText("development")).toMatch(/^No updates/);
+  });
+
+  it("falls back to Someone and ends the ask as a sentence", () => {
+    const [notice] = noticesFrom({ remembered: [{ id: 1, content: "Wakes at 6", status: "proposed" }] }, { afterId: null, agentId: null });
+    expect(noticeText(notice!, nameFor)).toBe("Someone wants to remember: Wakes at 6.");
+  });
+
+  it("puts one ask on the last open proposal, counting the others", () => {
+    const one = ask(1, "Wakes at 6");
+    expect(noticeAsk(one[0]!, one)).toEqual({ before: "Say yes, or", link: "open Memory" });
+    const two = mergeNotices(one, ask(2, "Tea after lunch"));
+    expect(noticeAsk(two[0]!, two)).toBeNull();
+    expect(noticeAsk(two[1]!, two)?.before).toBe("Say yes to save both, or");
+    const three = mergeNotices(two, ask(3, "Jazz"));
+    expect(noticeAsk(three[2]!, three)?.before).toBe("Say yes to save all 3, or");
+  });
+
+  it("old asks say they're waiting once the owner speaks again", () => {
+    const settled = settleProposals(ask(1, "Wakes at 6"));
+    expect(settled[0]?.stale).toBe(true);
+    expect(noticeAsk(settled[0]!, settled)).toEqual({ before: "Waiting in", link: "Memory" });
+    const saved = noticesFrom({ remembered: [{ id: 9, content: "x", status: "active" }] }, at);
+    expect(settleProposals(saved)).toBe(saved);
+  });
+
+  it("a panel decision turns the ask into its answer in place", () => {
+    const list = mergeNotices(ask(1, "Wakes at 6"), noticesFrom({ completed: [{ id: 5, content: "Done thing" }] }, at));
+    const decided = decideNotice(list, 1, "accepted");
+    expect(decided.map((n) => n.kind)).toEqual(["accepted", "done"]);
+    expect(noticeText(decided[0]!, nameFor)).toBe("Saved: Wakes at 6");
+    expect(decideNotice(list, 99, "rejected")).toEqual(list);
+  });
+
+  it("announces every notice of a turn", () => {
+    const list = mergeNotices(noticesFrom({ remembered: [{ id: 1, content: "Jazz", status: "active" }] }, at), ask(2, "Wakes at 6"));
+    expect(announceNotices(list, nameFor)).toBe("Saved: Jazz Nef wants to remember: Wakes at 6. Say yes, or open Memory.");
+  });
+
+  it("maps hub errors to plain words", () => {
+    expect(friendlyError(500, "boom")).toBe("Couldn't reach Nefarith. Try again.");
+    expect(friendlyError(0, "")).toBe("Couldn't reach Nefarith. Try again.");
+    expect(friendlyError(400, "Another memory already uses that key")).toBe("Another preference already has that label.");
+    expect(friendlyError(400, "content is required")).toBe("content is required");
+    expect(alreadyHandled(404)).toBe(true);
+    expect(alreadyHandled(409)).toBe(true);
+    expect(alreadyHandled(400)).toBe(false);
+    expect(friendlyError(409, "Another memory already uses that key")).toBe("Another preference already has that label.");
+    expect(friendlyError(409, "That key is taken")).toBe("Another preference already has that label.");
+    expect(alreadyHandled(409, "That key is taken")).toBe(false);
+    expect(alreadyHandled(409, "Memory is not waiting for approval")).toBe(true);
+  });
+
+  it("normalises labels like the hub", () => {
+    expect(cleanKey("Music likes")).toBe("music.likes");
+    expect(cleanKey("wake/time!")).toBe("wake.time");
+    expect(cleanKey("...")).toBeNull();
+  });
+
+  it("finds the preference a label would replace", () => {
+    const list = [memory({ kind: "preference", key: "music.likes", content: "Jazz" }), memory({ kind: "preference", key: "wake.time", status: "proposed" })];
+    expect(labelHolder(list, "Music likes")?.content).toBe("Jazz");
+    expect(labelHolder(list, "wake time")).toBeNull();
+    expect(labelHolder(list, "")).toBeNull();
+  });
+
+  it("says what an add did", () => {
+    const old = memory({ kind: "fact", content: "Allergic to peanuts" });
+    const pref = memory({ kind: "preference", key: "music.likes", content: "Jazz" });
+    const before = [old, pref];
+    // Older hub: no replaced/existing in the reply.
+    expect(addOutcome(before, memory({ content: "New" }), "fact")).toBe("Saved.");
+    expect(addOutcome(before, old, "task")).toBe("Already saved as a fact.");
+    expect(addOutcome(before, { ...old }, "fact")).toBe("Already saved.");
+    expect(addOutcome(before, { ...pref, content: "Lo-fi" }, "preference")).toBe("Replaced: Jazz");
+    // Newer hub.
+    expect(addOutcome(before, { ...pref, content: "Lo-fi" }, "preference", { replaced: { content: "Jazz!" }, existing: false })).toBe("Replaced: Jazz!");
+    expect(addOutcome([], { ...old, kind: "task" }, "fact", { replaced: null, existing: true })).toBe("Already saved as a task.");
+    expect(addOutcome([], memory({ kind: "development" }), "fact", { replaced: null, existing: true })).toBe("Already saved as an update.");
+    expect(addOutcome([], memory({}), "fact", { replaced: null, existing: false })).toBe("Saved.");
+  });
+
+  it("finds the next row to land on", () => {
+    const [a, b, c] = [memory({}), memory({}), memory({})];
+    expect(neighbourId([a!, b!, c!], b!.id)).toBe(c!.id);
+    expect(neighbourId([a!, b!, c!], c!.id)).toBe(b!.id);
+    expect(neighbourId([a!], a!.id)).toBeNull();
+  });
+
+  it("a stale refresh can't undo rows with a change in flight", () => {
+    const kept = memory({ content: "edited on screen" });
+    const forgotten = memory({ content: "being forgotten" });
+    const adding = memory({ id: -5, content: "being added" });
+    const other = memory({ content: "other" });
+    const current = [adding, kept, other];
+    const fresh = [{ ...kept, content: "old at hub" }, forgotten, { ...other, content: "other, newer" }];
+    const busy = new Set([kept.id, forgotten.id, adding.id]);
+    expect(mergeFresh(current, fresh, busy).map((m) => m.content)).toEqual(["being added", "edited on screen", "other, newer"]);
+    expect(mergeFresh(current, fresh, new Set())).toBe(fresh);
   });
 });
