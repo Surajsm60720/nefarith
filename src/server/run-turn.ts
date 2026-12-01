@@ -3,12 +3,14 @@ import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from 
 import { addressedAgents, addressesEveryone } from "./address.ts";
 import type { Message, Thread } from "./db.ts";
 import {
+  appraisalInputFor,
   createSpeakerTurn,
   type Arrival,
   type InputSource,
   type SpeakerTurnDeps,
   type TurnEmit,
 } from "./speaker-turn.ts";
+import { heuristicAppraiser } from "./appraisal.ts";
 import { answerToProposal, asksToRemember } from "./memory-intent.ts";
 import { FRIENDSHIP_DAILY_CAP, localDay } from "./turn-context.ts";
 
@@ -87,6 +89,8 @@ export function arrivalFor(
 export function createTurnRunner(deps: SpeakerTurnDeps) {
   const { db, agents, logUsage } = deps;
   const speakerTurn = createSpeakerTurn(deps);
+  const appraise = deps.appraise ?? heuristicAppraiser;
+  const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   /**
    * Resolve the proposals the most recent reply made, but only when that reply
@@ -179,6 +183,16 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     }
 
     const voiceLocale = normalizeVoiceLocale(thread.voice_locale);
+    const speakers = called.length ? called.map((id) => requireAgent(agents, id)) : [agent];
+    // Every called speaker's mood is decided from the owner's words alone, so
+    // appraise them all at once now; each reply waits only for its own.
+    const appraisals = new Map(
+      speakers.map((speaker) => {
+        const pending = appraise(appraisalInputFor(db, names, thread.id, speaker, content));
+        pending.catch(() => undefined);
+        return [speaker.id, pending] as const;
+      }),
+    );
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
       speakerTurn({
         thread,
@@ -191,6 +205,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         emit,
         recallAlso: answered.accepted.map((memory) => memory.id),
         savedThisTurn,
+        // A companion summoned mid-turn (not called by the owner) is appraised when she walks on.
+        appraisal: appraisals.get(speaker.id),
       });
 
     try {
@@ -200,7 +216,6 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       // Capella warms up when the owner talks to her or hands her a job.
       const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
       const together = called.map((id) => requireAgent(agents, id).shortName);
-      const speakers = called.length ? called.map((id) => requireAgent(agents, id)) : [agent];
       let before = previousAgent;
       for (const [index, speaker] of speakers.entries()) {
         if (index > 0) putOnStage(before, speaker);

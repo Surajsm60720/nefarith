@@ -10,6 +10,7 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import type { createAnthropic } from "./anthropic.ts";
+import { heuristicAppraiser, recentLines, type Appraisal, type AppraisalInput, type Appraise } from "./appraisal.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
@@ -18,9 +19,10 @@ import { ownerAskedToRemember, ownerCorrects, ownerSaysDone, savePlanFor } from 
 import { normalizeContent } from "./memory-store.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
+import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
-import { replyLanguage, turnContext } from "./turn-context.ts";
+import { legacyEmotion, NEUTRAL, type ReplyMood } from "./mood.ts";
+import { friendshipLevel, replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
@@ -53,6 +55,8 @@ export type SpeakerTurnDeps = {
   speech: SpeechJobs;
   logUsage: LogUsage;
   log: { warn(obj: unknown, msg: string): void };
+  /** Decides each speaker's mood from the owner's message. Defaults to the local heuristic (no model call). */
+  appraise?: Appraise;
 };
 
 export type SpeakerTurnInput = {
@@ -70,7 +74,26 @@ export type SpeakerTurnInput = {
   recallAlso?: number[];
   /** Normalised memory lines already saved by an earlier speaker in this owner turn. */
   savedThisTurn?: Set<string>;
+  /** Her mood, already being appraised (started when the owner's turn began). Appraised here when absent. */
+  appraisal?: Promise<Appraisal>;
 };
+
+/** What the appraiser reads for one speaker: the owner's newest message, the lines before it, her friendship. */
+export function appraisalInputFor(
+  db: Db,
+  names: Record<string, string>,
+  threadId: string,
+  speaker: AgentRecord,
+  content: string,
+): AppraisalInput {
+  return {
+    agentId: speaker.id,
+    shortName: speaker.shortName,
+    ownerText: content,
+    recent: recentLines(db.listMessages(threadId), names),
+    friendship: speaker.id === "capella" ? friendshipLevel(db.memory.friendship.get().points).name : undefined,
+  };
+}
 
 /** Usage stamped on a finished reply. */
 type ReplyTiming = {
@@ -106,10 +129,16 @@ export function forClient(message: Message) {
  */
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
+  const appraise = deps.appraise ?? heuristicAppraiser;
   const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn } = input;
+    /** Decided from the owner's message before she speaks; drives her face and voice for the whole reply. */
+    let replyMood: ReplyMood = NEUTRAL;
+    let appraisal: Appraisal | null = null;
+    /** How long the reply waited on the appraisal: the latency it adds. */
+    let appraisalWaitMs = 0;
     const history = db.listMessages(thread.id);
     const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
     let assembled = "";
@@ -126,7 +155,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           speechId,
           (text, emotion, onStart, onChunk) => {
             const job = speech.speechJob(
-              { id: speechId, content: text, sentences: JSON.stringify([{ text, emotion }]) },
+              {
+                id: speechId,
+                content: text,
+                sentences: JSON.stringify([{ text, emotion }]),
+                mood: replyMood.mood,
+                mood_intensity: replyMood.intensity,
+              },
               speaker,
               voiceLocale,
             );
@@ -145,15 +180,20 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               input_tokens: null,
               output_tokens: null,
               chars: clip.text.length,
-              detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${clip.emotion}`,
+              detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${replyMood.mood} ${replyMood.intensity}`,
               meta: JSON.stringify({ speechId, live: true }),
             }),
         )
       : null;
 
+    // The appraised mood, not the model's own tags, sets every sentence's (legacy) emotion.
+    const withMood = <T extends { emotion: Emotion }>(sentence: T): T => ({
+      ...sentence,
+      emotion: legacyEmotion(replyMood.mood),
+    });
     const emitStep = (step: ReturnType<typeof reader.push>) => {
       if (step.displayDelta) emit("delta", { text: step.displayDelta });
-      for (const sentence of step.sentences) {
+      for (const sentence of step.sentences.map(withMood)) {
         emit("sentence", sentence);
         live?.push(sentence);
       }
@@ -178,8 +218,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           ? null
           : parsed.action;
       turnAction = action;
-      const sentences = stripHandoffFromSentences(allSentences, parsed.action);
-      const emotion = sentences.at(-1)?.emotion ?? parseReply(cleanText).emotion;
+      const sentences = stripHandoffFromSentences(allSentences, parsed.action).map(withMood);
+      const emotion = legacyEmotion(replyMood.mood);
       const currentAgentId = db.getThread(thread.id)?.active_agent_id ?? speaker.id;
       let nextAgentId: AgentId = speaker.id;
       if (action?.type === "summon") nextAgentId = action.agentId;
@@ -214,6 +254,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         model,
         sentences: JSON.stringify(sentences),
         agent_id: speaker.id,
+        mood: replyMood.mood,
+        mood_intensity: replyMood.intensity,
         created_at: new Date().toISOString(),
       };
       db.addMessage(assistant);
@@ -299,6 +341,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             (est != null ? ` ~$${est.toFixed(5)}` : ""),
         meta: JSON.stringify({
           emotion,
+          mood: replyMood,
           handoff: action,
           estimatedUsd: est,
           arrival: arrival ? { from: arrival.from.id, reason: arrival.reason } : null,
@@ -320,9 +363,46 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           inputTokens: timing?.inputTokens ?? null,
           outputTokens: timing?.outputTokens ?? null,
           estimatedUsd: est,
+          appraisal: appraisal
+            ? {
+                source: appraisal.source,
+                latencyMs: appraisal.latencyMs,
+                waitMs: appraisalWaitMs,
+                estimatedUsd: appraisal.estimatedUsd,
+              }
+            : null,
         },
       });
     };
+
+    const logAppraisal = (result: Appraisal) =>
+      logUsage({
+        kind: result.source === "model" ? "llm" : "info",
+        thread_id: thread.id,
+        message_id: null,
+        agent_id: speaker.id,
+        provider: result.source === "model" ? "anthropic" : "hub",
+        model: result.model,
+        latency_ms: result.latencyMs,
+        ttft_ms: null,
+        input_tokens: result.inputTokens,
+        output_tokens: result.outputTokens,
+        chars: null,
+        detail:
+          `appraisal ${result.source} ${result.mood} ${result.intensity}` +
+          (result.fallbackReason ? ` (${result.fallbackReason})` : "") +
+          (result.estimatedUsd != null ? ` ~$${result.estimatedUsd.toFixed(6)}` : ""),
+        meta: JSON.stringify({
+          purpose: "appraisal",
+          mood: result.mood,
+          intensity: result.intensity,
+          source: result.source,
+          waitMs: appraisalWaitMs,
+          estimatedUsd: result.estimatedUsd,
+          cacheReadTokens: result.cacheReadTokens,
+          cacheWriteTokens: result.cacheWriteTokens,
+        }),
+      });
 
     emit("agent", {
       id: speaker.id,
@@ -331,6 +411,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       arriving: Boolean(arrival),
       speechId: live ? speechId : null,
     });
+    // Her mood comes from what the owner said, decided before she says a word.
+    const waitStarted = performance.now();
+    appraisal = await (input.appraisal ?? appraise(appraisalInputFor(db, names, thread.id, speaker, content)));
+    appraisalWaitMs = Math.round(performance.now() - waitStarted);
+    replyMood = { mood: appraisal.mood, intensity: appraisal.intensity };
+    emit("mood", { agentId: speaker.id, mood: replyMood.mood, intensity: replyMood.intensity });
+    logAppraisal(appraisal);
     // A correction ("no, it's April") rarely shares words with the memory it corrects;
     // look again at what was just said so the line she got wrong is in front of her.
     const recallText = ownerCorrects(content)
@@ -353,6 +440,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       notes: db.memory.notes.search(recallText),
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
+      mood: replyMood,
     });
     await anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),

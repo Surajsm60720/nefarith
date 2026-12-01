@@ -1,5 +1,6 @@
 import { laneReminder } from "./agents.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
+import { moodLine, type ReplyMood } from "./mood.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -71,6 +72,8 @@ export function turnContext(args: {
   friendshipPoints?: number;
   /** The owner said "remember" / 覚えて this turn. */
   rememberAsked?: boolean;
+  /** How she feels about what the owner just said (the appraisal). Per turn, never in the cached prompt. */
+  mood?: ReplyMood;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -89,9 +92,10 @@ export function turnContext(args: {
     const level = friendshipLevel(args.friendshipPoints);
     lines.push(`[context] Your friendship with the owner: ${level.name}. ${level.line}`);
   }
+  if (args.mood) lines.push(moodLine(args.mood));
   // Sits next to the owner's message so it outweighs a history in the other language.
   if (args.language === "jp") {
-    lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep emotion tags and any summon/hand_back/remember/done lines in English.");
+    lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep any summon/hand_back/remember/done lines in English.");
   } else if (args.language === "en") {
     lines.push("[context] Reply in English this turn.");
   }

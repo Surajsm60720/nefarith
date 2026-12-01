@@ -323,6 +323,11 @@ export function createSpeechReader() {
   };
 }
 
+/**
+ * Past replies as the model sees them: the spoken sentences, without emotion
+ * tags. Tags no longer drive anything (the appraised mood does), and
+ * replaying them only taught the model to keep writing them.
+ */
 export function toModelHistory(
   messages: { role: "user" | "assistant"; content: string; sentences?: string | null }[],
 ): { role: "user" | "assistant"; content: string }[] {
@@ -342,14 +347,7 @@ export function toModelHistory(
     const content = parsed
       .map((sentence) => {
         if (!sentence || typeof sentence !== "object") return "";
-        const text = "text" in sentence && typeof sentence.text === "string" ? sentence.text : "";
-        const emotion =
-          "emotion" in sentence && typeof sentence.emotion === "string"
-            ? sentence.emotion
-            : "default";
-        if (!text) return "";
-        if (!isEmotion(emotion) || emotion === "default") return text;
-        return `[emotion:${emotion}] ${text}`;
+        return "text" in sentence && typeof sentence.text === "string" ? sentence.text : "";
       })
       .filter(Boolean)
       .join(" ");

@@ -87,7 +87,7 @@ describe("speech reader", () => {
 });
 
 describe("toModelHistory", () => {
-  it("puts tags back for the model and leaves stored text alone", () => {
+  it("sends the spoken sentences without emotion tags and leaves stored text alone", () => {
     const stored = "I'll keep this short. The build is ready.";
     const history = [
       { role: "user" as const, content: "Status?" },
@@ -104,7 +104,7 @@ describe("toModelHistory", () => {
     assert.equal(history[1]?.content, stored);
     assert.equal(
       model[1]?.content,
-      "[emotion:quiet] I'll keep this short. The build is ready.",
+      "I'll keep this short. The build is ready.",
     );
   });
 });

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadAgents } from "./agents.ts";
 import { createApp } from "./app.ts";
-import { createAnthropic } from "./anthropic.ts";
+import { createAnthropic, createMoodAppraiser } from "./anthropic.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -17,7 +17,11 @@ const anthropic = createAnthropic(cfg);
 const voice = createVoice(cfg);
 const speechCache = createSpeechCache();
 
-const app = await createApp({ cfg, db, anthropic, voice, speechCache, agents });
+const appraise = createMoodAppraiser(cfg);
+const app = await createApp({ cfg, db, anthropic, voice, speechCache, agents, appraise });
+// The first appraisal is the slowest (new connection, schema setup, cold prompt
+// cache); spend it now (~$0.0001) rather than on the owner's first message.
+if (cfg.anthropicApiKey) void appraise({ agentId: "nef", shortName: "Nef", ownerText: "hey", recent: [] });
 
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
 console.log(`Nefarith hub on ${server}`);

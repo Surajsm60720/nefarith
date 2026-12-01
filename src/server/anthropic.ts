@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { createAppraiser, type Appraise, type CreateMessage } from "./appraisal.ts";
 import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
@@ -110,6 +111,19 @@ export function createTranslator(cfg: Config): Translate {
       cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
     };
   };
+}
+
+/** How the speaker feels about the owner's message, decided before she answers (src/server/appraisal.ts). */
+export function createMoodAppraiser(cfg: Config, timeoutMs?: number): Appraise {
+  const client = clientFor(cfg);
+  const createMessage: CreateMessage | null = cfg.anthropicApiKey
+    ? (body, options) =>
+        client.messages.create(
+          body as unknown as Parameters<typeof client.messages.create>[0] & { stream?: false },
+          options,
+        ) as unknown as ReturnType<CreateMessage>
+    : null;
+  return createAppraiser({ createMessage, ownCache: marksOwnCache(cfg.anthropicBaseUrl), timeoutMs });
 }
 
 export function createAnthropic(cfg: Config) {

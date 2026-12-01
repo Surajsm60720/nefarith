@@ -30,6 +30,7 @@ import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
 import { createTranslator, type createAnthropic, type Translate } from "./anthropic.ts";
 import { createGlosser } from "./gloss.ts";
+import type { Appraise } from "./appraisal.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
 
@@ -90,6 +91,11 @@ type Deps = {
   transcriber?: Transcriber;
   /** English glosses of Japanese lines; defaults to Haiku through the hub's key. */
   translate?: Translate;
+  /**
+   * Mood appraisal before each reply. Defaults to the local heuristic (no model
+   * call) so tests and stubs never reach the API; the hub passes the model one.
+   */
+  appraise?: Appraise;
 };
 
 function hubPresence(agents: Map<AgentId, AgentRecord>) {
@@ -116,6 +122,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     speech,
     logUsage,
     log: app.log,
+    appraise: deps.appraise,
   });
   const turnLock = createTurnLock();
   const glosser = createGlosser({
