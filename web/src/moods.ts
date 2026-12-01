@@ -174,15 +174,15 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   jealous: recipe({
     face: { BRW_Angry: 0.6, BRW_Sorrow: 0.45, EYE_Angry: 1, EYE_Close: 0.3, MTH_Angry: 0.7, MTH_U: 0.3 },
     blush: 0.25,
-    body: { chin: -0.05, tilt: -0.07, turn: 0.06, arms: 0.15 },
+    body: { chin: -0.06, tilt: -0.12, turn: 0.12, arms: 0.3 },
     gaze: { avert: 0.7, awayYaw: 0.55, awayPitch: -0.02, headFollow: 0.1, saccades: 0.6 },
   }),
 
   // Hard brows, glaring eyes, mouth set, chin down, leaning in.
   angry: recipe({
-    face: { BRW_Angry: 1.4, EYE_Angry: 1.3, MTH_Angry: 1.3, MTH_Large: 0.3 },
+    face: { BRW_Angry: 1.5, EYE_Angry: 1.5, MTH_Angry: 1.3, MTH_Large: 0.3 },
     blush: 0.08,
-    body: { chin: -0.08, lean: 0.06, shoulders: 0.07, arms: -0.1, energy: 0.7 },
+    body: { chin: -0.11, lean: 0.1, shoulders: 0.1, arms: -0.18, energy: 0.7 },
     gaze: { avert: 0.02, saccades: 0.4 },
     envelope: { attack: 0.18, peak: 1.12, sustain: 0.9, settle: 1.6 },
   }),
@@ -198,8 +198,8 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
 
   // Eyes thrown wide, brows up and pinched, small open mouth, pulled back and tense.
   scared: recipe({
-    face: { BRW_Surprised: 0.9, BRW_Sorrow: 0.8, EYE_Surprised: 1.3, EYE_Spread: 0.5, MTH_Surprised: 0.6, MTH_Small: 0.4 },
-    body: { chin: -0.06, lean: -0.1, shoulders: 0.15, arms: 0.5, energy: 0.6, tremble: 1 },
+    face: { BRW_Surprised: 1, BRW_Sorrow: 0.9, EYE_Surprised: 1.4, EYE_Spread: 0.7, MTH_Surprised: 0.7, MTH_Small: 0.4 },
+    body: { chin: -0.09, lean: -0.14, shoulders: 0.2, arms: 0.7, energy: 0.6, tremble: 1 },
     gaze: { avert: 0.35, awayYaw: 0.3, awayPitch: 0.02, headFollow: 0.25, saccades: 4 },
     envelope: { attack: 0.1, peak: 1.15, sustain: 0.85, settle: 1.2 },
   }),
@@ -293,7 +293,26 @@ export function envelopeAt(env: Envelope, age: number): number {
 /** Seconds for a released mood to fade to ~5%. */
 export const RELEASE_SECONDS = 0.6;
 
-type Layer = { mood: Mood; intensity: number; start: number; releasedAt: number | null };
+/** Seconds a same-mood intensity change takes to glide to its new level. */
+export const RETUNE_SECONDS = 0.2;
+
+/**
+ * One mood in the blend. Intensity glides from `from` to `intensity` after
+ * `retunedAt`, so a provisional guess refined by the final mood never pops.
+ */
+type Layer = {
+  mood: Mood;
+  intensity: number;
+  from: number;
+  retunedAt: number;
+  start: number;
+  releasedAt: number | null;
+};
+
+function levelAt(layer: Layer, t: number): number {
+  const x = clamp01((t - layer.retunedAt) / RETUNE_SECONDS);
+  return layer.from + (layer.intensity - layer.from) * (x * x * (3 - 2 * x));
+}
 
 /** Everything the stage needs from the current mood blend, for one frame. */
 export type MoodFrame = {
@@ -329,19 +348,28 @@ export class MoodMixer {
     return live ? { mood: live.mood, intensity: live.intensity } : null;
   }
 
-  set(mood: Mood, intensity: number, t: number) {
+  /**
+   * Start (or retune) a mood at time `t`. `age` is how many seconds ago the
+   * mood actually began (a stored reply, or a stage that just remounted), so
+   * an old mood resumes at its settled level instead of replaying its onset.
+   */
+  set(mood: Mood, intensity: number, t: number, age = 0) {
     const level = clamp01(intensity);
     const live = this.layers.find((layer) => layer.releasedAt === null);
     if (live && live.mood === mood) {
-      // Same mood again: retune and re-peak without dropping to zero first.
+      // Same mood again (the final read after a provisional one): keep the
+      // reaction running and glide to the new strength.
       if (Math.abs(live.intensity - level) > 1e-3) {
+        live.from = levelAt(live, t);
         live.intensity = level;
-        live.start = t - RECIPES[mood].envelope.attack;
+        live.retunedAt = t;
       }
       return;
     }
     if (live) live.releasedAt = t;
-    if (mood !== "neutral" && level > 0) this.layers.push({ mood, intensity: level, start: t, releasedAt: null });
+    if (mood !== "neutral" && level > 0) {
+      this.layers.push({ mood, intensity: level, from: level, retunedAt: t, start: t - Math.max(0, age), releasedAt: null });
+    }
   }
 
   sample(t: number): MoodFrame {
@@ -361,7 +389,8 @@ export class MoodMixer {
       const r = recipeFor(layer.mood, this.agentId);
       const release = layer.releasedAt === null ? 1 : Math.exp(-(t - layer.releasedAt) / (RELEASE_SECONDS / 3));
       const env = envelopeAt(r.envelope, t - layer.start) * release;
-      const w = env * intensityScale(layer.intensity);
+      const level = levelAt(layer, t);
+      const w = env * intensityScale(level);
       if (w <= 1e-4) continue;
       // Contact/attitude weights are not intensity-scaled past full: a faint
       // tsundere still looks away, just less often.
@@ -374,7 +403,7 @@ export class MoodMixer {
       for (const name of FACE_MORPHS) face[name] += (r.face[name] ?? 0) * w;
       blush += r.blush * w;
       // Tears follow the raw intensity, so a mild sadness doesn't cry.
-      tears += r.tears * clamp01(layer.intensity) * env;
+      tears += r.tears * level * env;
       body.chin += r.body.chin * w;
       body.tilt += r.body.tilt * w;
       body.turn += r.body.turn * w;
@@ -393,7 +422,7 @@ export class MoodMixer {
       if (layer.mood === "laughing") {
         // The burst: strong for the first seconds of the laugh, then gone.
         const age = t - layer.start;
-        laugh += Math.max(0, Math.min(1, age / 0.15)) * Math.exp(-age / 2.2) * release * intensityScale(layer.intensity);
+        laugh += Math.max(0, Math.min(1, age / 0.15)) * Math.exp(-age / 2.2) * release * intensityScale(level);
       }
     }
 

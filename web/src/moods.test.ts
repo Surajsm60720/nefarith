@@ -12,7 +12,7 @@ import {
   recipeFor,
   type FaceMorph,
 } from "./moods.ts";
-import { clearStageMood, setStageMood, stageMoodFor } from "./stageMood.ts";
+import { clearStageMood, resetStageMoods, setStageMood, stageMoodAge, stageMoodFor } from "./stageMood.ts";
 
 const NO_SPEECH = { blink: 0, open: 0, visemes: { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }, laughPulse: 0 };
 
@@ -147,6 +147,56 @@ describe("intensity and timing", () => {
     expect(after.gaze.avert).toBeGreaterThan(0);
   });
 
+  it("a provisional mood refined by the final one glides instead of popping", () => {
+    // The hub sends a quick keyword guess, then the real read with her first word.
+    const maxStep = (mixer: MoodMixer, from: number, to: number) => {
+      let last = mixer.sample(from).face.BRW_Angry;
+      let worst = 0;
+      for (let t = from + 1 / 120; t <= to; t += 1 / 120) {
+        const now = mixer.sample(t).face.BRW_Angry;
+        worst = Math.max(worst, Math.abs(now - last));
+        last = now;
+      }
+      return worst;
+    };
+    for (const [first, second] of [[0.4, 0.9], [0.9, 0.3]] as const) {
+      // Refined after the onset: no 120 Hz frame jumps more than a few percent.
+      const late = new MoodMixer("nef");
+      late.set("angry", first, 0);
+      late.sample(0.5);
+      late.set("angry", second, 0.5);
+      expect(maxStep(late, 0.5, 1.2), `${first}->${second} late`).toBeLessThan(0.05);
+      // Refined during the onset: no steeper than a plain onset straight to the final level.
+      const early = new MoodMixer("nef");
+      early.set("angry", first, 0);
+      early.sample(0.008);
+      early.set("angry", second, 0.008);
+      const plain = new MoodMixer("nef");
+      plain.set("angry", Math.max(first, second), 0);
+      expect(maxStep(early, 0, 0.6)).toBeLessThanOrEqual(maxStep(plain, 0, 0.6) * 1.05);
+    }
+  });
+
+  it("a retune keeps the reaction's onset running (no restart)", () => {
+    const mixer = new MoodMixer("nef");
+    mixer.set("scared", 0.5, 0);
+    mixer.set("scared", 0.6, 0.05);
+    const a = new MoodMixer("nef");
+    a.set("scared", 0.6, 0);
+    // Half a second in, both are past the onset and nearly the same.
+    expect(Math.abs(mixer.sample(0.5).face.EYE_Surprised - a.sample(0.5).face.EYE_Surprised)).toBeLessThan(0.02);
+  });
+
+  it("an old mood resumes settled: no onset overshoot, tears already flowing", () => {
+    const fresh = new MoodMixer("nef");
+    fresh.set("heartbroken", 1, 10);
+    const resumed = new MoodMixer("nef");
+    resumed.set("heartbroken", 1, 10, 30);
+    expect(fresh.sample(10.05).tears).toBeLessThan(0.2);
+    expect(resumed.sample(10.05).tears).toBeGreaterThan(0.9);
+    expect(resumed.sample(10.05).face.BRW_Sorrow).toBeCloseTo(resumed.sample(20).face.BRW_Sorrow, 5);
+  });
+
   it("re-sending the same mood retunes without restarting from zero", () => {
     const mixer = new MoodMixer("nef");
     mixer.set("happy", 1, 0);
@@ -272,5 +322,31 @@ describe("stage mood store", () => {
     clearStageMood("nef");
     expect(stageMoodFor("nef")).toBeNull();
     expect(stageMoodFor("capella")).not.toBeNull();
+  });
+
+  it("ages moods: live ones are new, stored ones keep their time", () => {
+    clearStageMood();
+    setStageMood({ agentId: "nef", mood: "happy", intensity: 0.5 });
+    expect(stageMoodAge(stageMoodFor("nef")!)).toBeLessThan(1);
+    setStageMood({ agent_id: "yuri", mood: "whisper", mood_intensity: 0.5, created_at: new Date(Date.now() - 60_000).toISOString() });
+    expect(stageMoodAge(stageMoodFor("yuri")!)).toBeGreaterThan(55);
+    setStageMood({ agent_id: "sonora", mood: "happy", created_at: "not a date" });
+    expect(stageMoodAge(stageMoodFor("sonora")!)).toBeLessThan(1);
+  });
+
+  it("opening a thread drops other threads' moods and takes each companion's newest reply", () => {
+    clearStageMood();
+    setStageMood({ agentId: "amethyst", mood: "flustered", intensity: 1 });
+    resetStageMoods([
+      { role: "assistant", agent_id: "capella", mood: "angry", mood_intensity: 0.4 },
+      { role: "user", agent_id: "capella", mood: "happy" },
+      { role: "assistant", agent_id: "nef", mood: "happy", mood_intensity: 0.6 },
+      { role: "assistant", agent_id: "capella", mood: "tsundere", mood_intensity: 0.8 },
+      { role: "assistant", agent_id: "nef" },
+    ]);
+    expect(stageMoodFor("amethyst")).toBeNull();
+    expect(stageMoodFor("capella")).toMatchObject({ mood: "tsundere", intensity: 0.8 });
+    // Nef's newest reply predates moods: she falls back to its emotion, not an older mood.
+    expect(stageMoodFor("nef")).toBeNull();
   });
 });

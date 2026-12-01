@@ -27,7 +27,7 @@ import type { StageStatus } from "./VrmStage.tsx";
 import { Notice, Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
-import { clearStageMood, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
+import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { ConversationToggle, MicButton } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
@@ -399,8 +399,7 @@ export default function App() {
     const newest = [...next].reverse().find((message) => message.role === "assistant");
     lastAssistantId.current = newest?.id ?? null;
     lastSentences.current = newest?.sentences ?? [];
-    // stage mood: show the newest reply's stored mood; older replies fall back to their emotion.
-    if (!setStageMood(newest as StageMoodInput | undefined)) clearStageMood(newest?.agent_id);
+    resetStageMoods(next as StageMoodInput[]); // stage mood: this thread's newest reply per companion; none → her emotion
     if (presenceMode.current !== "speaking" && presenceMode.current !== "sample") {
       showPresence({
         state: "idle",
@@ -687,6 +686,7 @@ export default function App() {
   }
 
   async function showTurnError(error: unknown, threadId: string) {
+    clearStageMood(); // stage mood: drop the failed turn's provisional mood (the reload restores stored ones)
     setMessages((current) => current.filter((message) => message.id !== "live"));
     setStatusText(error instanceof Error ? error.message : String(error), true);
     showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
@@ -982,7 +982,7 @@ export default function App() {
     setSpeaking(true);
     setReplayingId(messageId);
     if (prior?.agent_id && isCastAgentId(prior.agent_id)) setSpeakingAgentId(prior.agent_id);
-    if (!setStageMood(prior as StageMoodInput | undefined)) clearStageMood(prior?.agent_id); // stage mood: a replayed reply shows its own mood
+    if (!setStageMood(prior && { ...(prior as StageMoodInput), created_at: null })) clearStageMood(prior?.agent_id); // stage mood: a replay reacts afresh
     try {
       if (await playLive(messageId, prior?.agent_id ?? null, token)) {
         setStatusText("");

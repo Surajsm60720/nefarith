@@ -17,7 +17,7 @@ import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { moodForEmotion } from "./expressions.ts";
 import { composeFace, FACE_MORPHS, MoodMixer } from "./moods.ts";
 import { approach, blinkWeight, nextBlinkIn, profileFor } from "./motion.ts";
-import { stageMoodFor } from "./stageMood.ts";
+import { stageMoodAge, stageMoodFor } from "./stageMood.ts";
 import type { Visemes } from "./visemes.ts";
 
 export type StageStatus = "empty" | "loading" | "ready" | "missing" | "error";
@@ -111,6 +111,7 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
     let frame = 0;
     let vrm: VRM | null = null;
     let fx: FaceFx | null = null;
+    let posedVrm: VRM | null = null;
     const timer = new THREE.Timer();
     const profile = profileFor(agent.id);
     const mixer = new MoodMixer(agent.id);
@@ -270,7 +271,10 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
         if (stored.seq === moodSeq) return;
         moodSeq = stored.seq;
         fallbackEmotion = null;
-        mixer.set(stored.mood, stored.intensity, t);
+        // A mood that began a while ago (stored reply, remounted stage) resumes settled.
+        const age = stageMoodAge(stored);
+        mixer.set(stored.mood, stored.intensity, t, age > 1 ? age : 0);
+        if (age > 1) fx?.settle();
         eyes.react(t);
         return;
       }
@@ -335,7 +339,8 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
 
       // Gaze: eyes lead, the head follows partway; a mood can hold the head turned away.
       const look = eyes.update(t, dt, mood.gaze, { thinking: state === "thinking", still });
-      if (look.blink && !still && t - lastBlink > 0.6) {
+      // Blinks stay under reduced motion: they aren't vestibular motion, and a face that never blinks reads as dead.
+      if (look.blink && t - lastBlink > 0.6) {
         lastBlink = t;
         blinkAt = t + nextBlinkIn(profile.blinkEvery);
       }
@@ -372,7 +377,7 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
       const expr = current.expressionManager;
       if (expr) {
         // Blink at irregular intervals.
-        if (!still && t >= blinkAt) {
+        if (t >= blinkAt) {
           lastBlink = t;
           blinkAt = t + nextBlinkIn(profile.blinkEvery);
         }
@@ -410,13 +415,21 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
         const q = face.clone().addScaledVector(up, 0.12).project(camera);
         (window as unknown as { __moodStage?: unknown }).__moodStage = {
           mood: mood.dominant,
-          vrm: current,
+          face: mood.face,
+          tears: mood.tears,
           x: rect.left + ((p.x + 1) / 2) * rect.width,
           y: rect.top + ((1 - p.y) / 2) * rect.height,
           r: Math.abs(q.y - p.y) * 0.5 * rect.height,
         };
       }
       current.update(dt);
+      if (posedVrm !== current) {
+        // First frame in her standing pose: start hair and skirt physics from here,
+        // not from the T-pose, so they don't whip through the body after load.
+        posedVrm = current;
+        current.springBoneManager?.setInitState();
+        current.springBoneManager?.reset();
+      }
       renderer.render(scene, camera);
     };
     frame = requestAnimationFrame(tick);
@@ -427,6 +440,9 @@ export function VrmStage({ agent, emotion, amp, mouth, activity, onStatus }: Pro
       observer.disconnect();
       clearVrm();
       renderer.dispose();
+      // Free the GL context now: toggling 3D/2D often would otherwise exhaust the browser's contexts.
+      renderer.forceContextLoss();
+      if (picker) delete (window as unknown as { __moodStage?: unknown }).__moodStage;
       if (renderer.domElement.parentElement === mount) mount.removeChild(renderer.domElement);
     };
   }, [agent, picker]);

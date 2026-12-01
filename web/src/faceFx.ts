@@ -284,6 +284,7 @@ export class FaceFx {
   private eyes: Eye[] = [];
   private disposables: { dispose(): void }[] = [];
   private blushLevel = 0;
+  private settleNext = false;
   private tearLevel = 0;
   private dropMaterial: THREE.ShaderMaterial | null = null;
   private poolMaterial: THREE.ShaderMaterial | null = null;
@@ -420,8 +421,19 @@ export class FaceFx {
    * and out so nothing pops. With `still` (reduced motion) drops don't fall:
    * the pool and a short streak show the tears instead.
    */
+  /** Jump straight to the next targets (a mood resumed mid-way, not starting now). */
+  settle() {
+    this.settleNext = true;
+  }
+
   update(dt: number, t: number, blush: number, tears: number, still: boolean) {
     if (!this.ready) return;
+    if (this.settleNext) {
+      this.settleNext = false;
+      this.blushLevel = blush;
+      this.tearLevel = tears;
+      if (tears > 0.55) for (const eye of this.eyes) eye.reach = still ? 0.55 : 1;
+    }
     const ease = (from: number, to: number, up: number, down: number) =>
       from + (to - from) * (1 - Math.exp(-(to > from ? up : down) * dt));
     this.blushLevel = ease(this.blushLevel, blush, 2.4, 1.2);

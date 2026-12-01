@@ -19,6 +19,8 @@ type Props = {
 export function MoodPicker({ agentId, name, talking, onTalking }: Props) {
   const [mood, setMood] = useState<Mood>(() => stageMoodFor(agentId)?.mood ?? "neutral");
   const [intensity, setIntensity] = useState(() => stageMoodFor(agentId)?.intensity ?? 0.8);
+  // Folded on phones so it never sits over the stage controls; one tap opens it.
+  const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 600);
 
   useEffect(() => {
     const now = stageMoodFor(agentId);
@@ -35,13 +37,15 @@ export function MoodPicker({ agentId, name, talking, onTalking }: Props) {
       role="group"
       aria-label={`Mood audition for ${name}`}
       style={{
+        // Right edge, mid-height: clear of the cast tokens and the dialogue on phones.
         position: "absolute",
-        top: 8,
-        left: 8,
+        top: "58%",
+        right: 8,
+        transform: "translateY(-50%)",
         zIndex: 30,
         display: "flex",
         flexDirection: "column",
-        width: 112,
+        width: open ? 112 : "auto",
         gap: 4,
         alignItems: "stretch",
         padding: 6,
@@ -52,7 +56,15 @@ export function MoodPicker({ agentId, name, talking, onTalking }: Props) {
         pointerEvents: "auto",
       }}
     >
-      {MOODS.map((name) => (
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        style={{ minHeight: 28, padding: "4px 8px", border: 0, background: "transparent", color: "#fff", font: "inherit", fontWeight: 600, textAlign: "left", cursor: "pointer" }}
+      >
+        Moods {open ? "▾" : "▸"}
+      </button>
+      {open && MOODS.map((name) => (
         <button
           key={name}
           type="button"
@@ -74,6 +86,8 @@ export function MoodPicker({ agentId, name, talking, onTalking }: Props) {
           {name}
         </button>
       ))}
+      {open ? (
+        <>
       <label style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         Intensity
         <input
@@ -95,6 +109,8 @@ export function MoodPicker({ agentId, name, talking, onTalking }: Props) {
         <input type="checkbox" checked={talking} onChange={(event) => onTalking(event.currentTarget.checked)} />
         Talk
       </label>
+        </>
+      ) : null}
     </div>
   );
 }
