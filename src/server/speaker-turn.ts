@@ -14,7 +14,7 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { ownerAskedToRemember, savePlanFor } from "./memory-intent.ts";
+import { answerToProposal, ownerAskedToRemember, savePlanFor } from "./memory-intent.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
@@ -217,7 +217,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (live) liveSpeech.alias(assistant.id, speechId);
       // Live clips already cover this reply; don't render it a second time.
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
-      const ownerAsked = ownerAskedToRemember(content);
+      // A plain "yes" agrees to whatever she just offered to keep, even if she forgot the line last time.
+      const ownerAsked = ownerAskedToRemember(content) || answerToProposal(content) === "yes";
       const remembered = parsed.memories
         .map((line) =>
           db.memory.add({
@@ -321,6 +322,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       memories: db.memory.recallForTurn(recallText, { include: recallAlso }),
       notes: db.memory.notes.search(recallText),
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
+      rememberAsked: ownerAskedToRemember(content),
     });
     await anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),

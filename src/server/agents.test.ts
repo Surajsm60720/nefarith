@@ -77,7 +77,7 @@ describe("cast voices", () => {
     for (const key of ["name", "pronouns", "music.likes", "music.avoid", "food.likes", "food.avoid", "schedule.sleep", "wake.<id>", "language"]) {
       assert.ok(remembering.includes(key), key);
     }
-    assert.match(remembering, /propose_remember[^\n]*ask them out loud in this same reply[^\n]*never silently/);
+    assert.match(remembering, /propose_remember[^\n]*question out loud in this same reply[^\n]*never silently/);
     assert.match(remembering, /`done <id>`[^\n]*\[memory task #id\]/);
     assert.match(remembering, /At most two a reply/);
   });

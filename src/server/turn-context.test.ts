@@ -146,6 +146,12 @@ describe("turn context", () => {
     assert.equal(friendshipLevel(60).next, null);
   });
 
+  it("nudges for the remember line only when the owner asked", () => {
+    const base = { speakerId: "capella", memories: [], notes: [] };
+    assert.match(turnContext({ ...base, rememberAsked: true }) ?? "", /asked you to remember something/);
+    assert.doesNotMatch(turnContext(base) ?? "", /asked you to remember/);
+  });
+
   it("reminds the speaker of her lane, except when she's just walked on", () => {
     const base = { memories: [], notes: [] };
     assert.match(turnContext({ ...base, speakerId: "sonora" }) ?? "", /Yours: quick, light asks.*summon line/);

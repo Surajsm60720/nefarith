@@ -69,6 +69,8 @@ export function turnContext(args: {
   memories: Memory[];
   notes: NoteChunk[];
   friendshipPoints?: number;
+  /** The owner said "remember" / 覚えて this turn. */
+  rememberAsked?: boolean;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -79,6 +81,10 @@ export function turnContext(args: {
   }
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
+  if (args.rememberAsked) {
+    // Without this nudge, fast replies said "noted" and wrote no line.
+    lines.push("[context] The owner asked you to remember something. Unless it's already in a [memory …] line, end your reply with the remember line for it.");
+  }
   if (args.speakerId === "capella" && args.friendshipPoints != null) {
     const level = friendshipLevel(args.friendshipPoints);
     lines.push(`[context] Your friendship with the owner: ${level.name}. ${level.line}`);

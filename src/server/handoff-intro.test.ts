@@ -369,6 +369,15 @@ describe("intentional memory", () => {
     assert.ok(yes.all.findIndex((e) => e.name === "memory") > yes.all.findIndex((e) => e.name === "user"));
   });
 
+  it("saves at once when she writes the line only after the owner's yes", async () => {
+    const asked = await say("I can't stand cilantro", "Soap in leaf form. Want me to remember that?");
+    assert.deepEqual(asked.done.remembered, []);
+    const yes = await say("yes please", "Done.\nremember preference key=food.avoid The owner can't stand cilantro.");
+    assert.equal(yes.memory, undefined);
+    assert.equal(yes.done.remembered[0].status, "active");
+    assert.equal(yes.done.remembered[0].kind, "preference");
+  });
+
   it("archives a proposal on a clear no, and ignores yes when nothing is waiting", async () => {
     const asked = await say(
       "I had ramen again",
