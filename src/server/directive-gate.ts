@@ -81,7 +81,7 @@ function mayBeDirective(line: string): boolean {
   const head = line.trimStart().toLowerCase();
   if (!head) return false;
   // "Fix the bug first." is speech; only `fix #12 …` (or what could still become it) is held.
-  if (head.startsWith("fix")) return /^f(?:i(?:x(?::?\s*(?:#\d*(?:\s.*)?)?)?)?)?$/.test(head);
+  if (head.startsWith("fix")) return /^[Ff](?:[Ii](?:[Xx](?::?\s*(?:#\d*(?:\s+(?:[^\sa-z].*)?)?)?)?)?)?$/.test(line.trimStart());
   return DIRECTIVES.some((word) => word.startsWith(head) || head.startsWith(`${word} `) || head.startsWith(`${word}:`) || head === word);
 }
 

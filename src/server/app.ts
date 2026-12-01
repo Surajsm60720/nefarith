@@ -406,6 +406,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return sendMemoryResult(reply, db.memory.reject(id, new Date().toISOString()));
   });
 
+  // Put back what a companion's correction replaced ("Updated: … → …" in chat, "Changed from …" in Memory).
+  app.post("/api/memories/:id/undo-correction", async (request, reply) => {
+    const id = memoryId(request);
+    const current = id == null ? null : db.memory.get(id);
+    if (id == null || !current) return reply.code(404).send({ error: "No such memory", reason: "not-found" });
+    const memory = db.memory.undoCorrection(id, new Date().toISOString());
+    if (!memory) return reply.code(409).send({ error: "Nothing to undo", reason: "nothing-to-undo" });
+    return { memory };
+  });
+
   app.delete("/api/memories/:id", async (request, reply) => {
     const id = memoryId(request);
     if (id == null || !db.memory.remove(id)) {

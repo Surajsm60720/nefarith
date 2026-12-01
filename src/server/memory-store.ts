@@ -16,6 +16,9 @@ export type Memory = {
   thread_id: string | null;
   created_at: string;
   updated_at: string;
+  /** What a companion's correction replaced, until the next edit; Undo puts it back. */
+  previous_content: string | null;
+  corrected_at: string | null;
 };
 
 export type NoteChunk = {
@@ -119,8 +122,8 @@ function ensureColumn(db: DatabaseSync, column: string, ddl: string) {
  * accepted) shows as its key; `message_id` (the reply that wrote the row)
  * stays inside the hub.
  */
-const COLUMNS = `id, content, kind, status, COALESCE(key, pending_key) AS key, agent_id, thread_id, created_at, updated_at`;
-const M_COLUMNS = `m.id, m.content, m.kind, m.status, COALESCE(m.key, m.pending_key) AS key, m.agent_id, m.thread_id, m.created_at, m.updated_at`;
+const COLUMNS = `id, content, kind, status, COALESCE(key, pending_key) AS key, agent_id, thread_id, created_at, updated_at, previous_content, corrected_at`;
+const M_COLUMNS = `m.id, m.content, m.kind, m.status, COALESCE(m.key, m.pending_key) AS key, m.agent_id, m.thread_id, m.created_at, m.updated_at, m.previous_content, m.corrected_at`;
 
 export type MemoryInput = {
   content: string;
@@ -200,6 +203,8 @@ export function createMemoryStore(db: DatabaseSync) {
   ensureColumn(db, "pending_key", "pending_key TEXT");
   ensureColumn(db, "updated_at", "updated_at TEXT");
   ensureColumn(db, "message_id", "message_id TEXT");
+  ensureColumn(db, "previous_content", "previous_content TEXT");
+  ensureColumn(db, "corrected_at", "corrected_at TEXT");
   db.exec(`
     UPDATE memories SET updated_at = created_at WHERE updated_at IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS memories_key ON memories(key) WHERE key IS NOT NULL;
@@ -315,7 +320,7 @@ export function createMemoryStore(db: DatabaseSync) {
           const before = get(keyHolder)!;
           db.prepare(
             `UPDATE memories SET content = ?, kind = 'preference', status = 'active', agent_id = ?, thread_id = ?,
-             message_id = ?, updated_at = ? WHERE id = ?`,
+             message_id = ?, updated_at = ?, previous_content = NULL, corrected_at = NULL WHERE id = ?`,
           ).run(content, args.agentId ?? null, args.threadId ?? null, args.messageId ?? null, args.now, keyHolder);
           return { memory: get(keyHolder)!, existing: true, replaced: { id: before.id, content: before.content } };
         }
@@ -393,8 +398,10 @@ export function createMemoryStore(db: DatabaseSync) {
           const holder = idForKey(key);
           if (holder != null && holder !== id) return { ok: false, error: "key-taken" } as const;
         }
+        // Any edit by the owner settles a companion's correction: nothing left to undo.
         db.prepare(
-          `UPDATE memories SET content = COALESCE(?, content), kind = ?, key = ?, pending_key = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE memories SET content = COALESCE(?, content), kind = ?, key = ?, pending_key = ?, updated_at = ?,
+           previous_content = NULL, corrected_at = NULL WHERE id = ?`,
         ).run(patch.content?.trim().slice(0, 500) ?? null, kind, proposed ? null : key, proposed ? key : null, now, id);
         if (patch.status === "active" && current.status === "proposed") activate(id, now);
         else if (patch.status) db.prepare(`UPDATE memories SET status = ? WHERE id = ?`).run(patch.status, id);
@@ -439,8 +446,22 @@ export function createMemoryStore(db: DatabaseSync) {
         const next = content.trim().slice(0, 500);
         if (!current || current.status !== "active" || !next) return null;
         if (normalizeContent(current.content) === normalizeContent(next)) return null;
-        db.prepare(`UPDATE memories SET content = ?, updated_at = ? WHERE id = ? AND status = 'active'`).run(next, now, id);
+        db.prepare(
+          `UPDATE memories SET content = ?, previous_content = ?, corrected_at = ?, updated_at = ? WHERE id = ? AND status = 'active'`,
+        ).run(next, current.content, now, now, id);
         return { memory: get(id)!, before: current.content };
+      });
+    },
+
+    /** Put back what a companion's correction replaced. Null when there is nothing to undo. */
+    undoCorrection(id: number, now: string): Memory | null {
+      return tx(() => {
+        const current = get(id);
+        if (!current || current.previous_content == null || current.status !== "active") return null;
+        db.prepare(
+          `UPDATE memories SET content = previous_content, previous_content = NULL, corrected_at = NULL, updated_at = ? WHERE id = ?`,
+        ).run(now, id);
+        return get(id);
       });
     },
 

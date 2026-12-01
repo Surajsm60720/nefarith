@@ -505,7 +505,7 @@ describe("intentional memory", () => {
     const created = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Wakes to Ellie's voice.", key: "Wake Ellie" } });
     assert.equal(created.statusCode, 201);
     const memory = created.json().memory;
-    assert.deepEqual(Object.keys(memory).sort(), ["agent_id", "content", "created_at", "id", "key", "kind", "status", "thread_id", "updated_at"]);
+    assert.deepEqual(Object.keys(memory).sort(), ["agent_id", "content", "corrected_at", "created_at", "id", "key", "kind", "previous_content", "status", "thread_id", "updated_at"]);
     assert.equal(memory.kind, "preference");
     assert.equal(memory.key, "wake.capella");
     assert.equal(memory.status, "active");

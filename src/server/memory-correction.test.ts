@@ -10,7 +10,7 @@ import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { createDirectiveGate, isDirective } from "./directive-gate.ts";
-import { ownerCorrects } from "./memory-intent.ts";
+import { correctionCount, fixFits, ownerCorrects, plausibleMemory } from "./memory-intent.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createVoice } from "./voice.ts";
@@ -22,6 +22,7 @@ const CORRECTIONS = [
   "No, that's not right.",
   "That is incorrect.",
   "It's not true anymore",
+  "that's not quite right — it's April",
   "You got it wrong",
   "you've got that wrong — her name is Meera",
   "You remembered it wrong.",
@@ -33,9 +34,10 @@ const CORRECTIONS = [
   "No, not Tuesday — it's Thursday",
   "not coffee; it's tea",
   "It's not Mira, it's Meera.",
+  "It's April, not March.",
+  "Actually it's April not March",
   "No, it's April.",
-  "No — my sister is Meera.",
-  "Nope, I said Thursday",
+  "No no, April.",
   "I said Thursday, not Tuesday.",
   "I meant Meera, not Mira",
   "That’s not what I said.",
@@ -44,8 +46,8 @@ const CORRECTIONS = [
   "Please correct that.",
   "update it to oat milk",
   "Can you change that?",
-  "could you fix that please?",
-  "fix that",
+  "could you update that please?",
+  "fix that in your memory",
   "Wrong.",
   "Nope, wrong!",
   "change that to April",
@@ -105,6 +107,42 @@ const NOT_CORRECTIONS = [
   "I changed that already.",
   "It's updated, thanks",
   "Update: the build passed.",
+  // From review: everyday lines that must never open a correction.
+  "間違えて電車に乗った",
+  "間違えてコーヒーこぼした",
+  "No, I'm tired",
+  "no i'm tired",
+  "No, my day was fine",
+  "No it was great",
+  "No, it was a long day",
+  "No, my sister came over",
+  "no it's my turn",
+  "no its whatever",
+  "no it's not",
+  "nope, my bad",
+  "it's wrong to lie",
+  "that's wrong of him",
+  "Maybe that's wrong",
+  "if that's wrong tell me",
+  "I wonder if that's wrong",
+  "that's incorrect lol jk",
+  "fix it",
+  "fix that",
+  "help me fix this",
+  "my code is broken, fix it please",
+  "let me change that",
+  "I have to change it",
+  "Not gonna lie, it's nice",
+  "not a fan, it's too sweet",
+  "Not me, my brother did it",
+  "I meant it, not joking",
+  "I told you so, not my fault",
+  "I said hi to her, not him",
+  "That is not correct grammar is it",
+  "that's not right... is it",
+  "you misheard the song lyrics",
+  "It's fine, not great.",
+  "No, it's I who should thank you.",
   "違う店に行った",
   "違うの？",
   "間違いない",
@@ -161,6 +199,48 @@ describe("fix lines", () => {
     assert.equal(said.includes("Fix the bug"), true, "plain speech isn't held while streaming");
     said += speech.finish();
     assert.equal(said, "Right.\nFix the bug first.");
+  });
+});
+
+describe("fix fits what was corrected", () => {
+  const before = "The owner's sister Meera's birthday is 14 March.";
+  it("accepts a fix about what the owner just said", () => {
+    assert.equal(
+      fixFits({ before, after: "The owner's sister Meera's birthday is 14 April.", ownerText: "No, Meera's is in April.", recentText: "" }),
+      true,
+    );
+    // The owner only said "that's wrong"; the memory was what she just said.
+    assert.equal(
+      fixFits({ before, after: "The owner's sister Meera's birthday is 14 April.", ownerText: "That's wrong.", recentText: "Meera's birthday is 14 March!" }),
+      true,
+    );
+  });
+  it("refuses a memory nobody was talking about", () => {
+    assert.equal(
+      fixFits({ before: "The owner's car is a blue Corolla.", after: "The owner's car is red.", ownerText: "That's wrong, it's April.", recentText: "Meera's birthday is 14 March!" }),
+      false,
+    );
+  });
+  it("refuses new words unrelated to the old memory and the owner's message", () => {
+    assert.equal(fixFits({ before, after: "The owner enjoys skiing in winter.", ownerText: "That's wrong.", recentText: "Meera's birthday is 14 March!" }), false);
+  });
+  it("refuses fragments", () => {
+    assert.equal(plausibleMemory("is the one I'd pick."), false);
+    assert.equal(plausibleMemory("April."), false);
+    assert.equal(plausibleMemory("The owner likes funk."), true);
+    assert.equal(plausibleMemory("妹の誕生日は4月14日。"), true);
+  });
+  it("counts each correcting sentence", () => {
+    assert.equal(correctionCount("That's wrong. And you got my sister's name wrong."), 2);
+    assert.equal(correctionCount("That's wrong."), 1);
+  });
+  it("never reads “Fix #2 is the one I'd pick.” as a fix line", () => {
+    assert.deepEqual(parseHandoffDirective("Both work.\nFix #2 is the one I'd pick.").fixes, []);
+    assert.equal(isDirective("Fix #2 is the one I'd pick."), false);
+    const gate = createDirectiveGate();
+    let shown = gate.push("Both work.\nFix #2 is the one I'd pick.");
+    shown += gate.finish();
+    assert.equal(shown, "Both work.\nFix #2 is the one I'd pick.");
   });
 });
 
@@ -276,6 +356,39 @@ describe("fix through a turn", () => {
     const row = db.memory.get(pref.id)!;
     assert.equal(row.content, "The owner likes funk.");
     assert.equal(row.key, "music.likes");
+  });
+
+  it("never applies a fix about something else, and only one per correction", async () => {
+    const now = new Date().toISOString();
+    const tea = db.memory.add({ content: "The owner drinks green tea every morning.", kind: "fact", now });
+    const walk = db.memory.add({ content: "The owner walks the dog at seven.", kind: "fact", now });
+    await say("what do I drink in the morning, and when do I walk the dog?", "Green tea, and the dog at seven.");
+    const one = await say(
+      "That's wrong, it's black tea.",
+      `Black tea, got it.\nfix #${tea.id} The owner drinks black tea every morning.\nfix #${walk.id} The owner walks the dog at eight.`,
+    );
+    assert.deepEqual(one.done.updated.map((u: { id: number }) => u.id), [tea.id], "one correction, one fix");
+    assert.equal(db.memory.get(walk.id)!.content, "The owner walks the dog at seven.");
+    const unrelated = await say("That's wrong.", `Sorry.\nfix #${walk.id} The owner enjoys skiing in winter.`);
+    assert.deepEqual(unrelated.done.updated, []);
+  });
+
+  it("undoes a correction until the next edit", async () => {
+    const tea = db.memory.list({ kind: "fact" }).find((m) => m.content.includes("black tea"))!;
+    assert.equal(tea.previous_content, "The owner drinks green tea every morning.");
+    const undo = await app.inject({ method: "POST", url: `/api/memories/${tea.id}/undo-correction`, payload: {} });
+    assert.equal(undo.statusCode, 200);
+    assert.equal(undo.json().memory.content, "The owner drinks green tea every morning.");
+    assert.equal(undo.json().memory.previous_content, null);
+    const again = await app.inject({ method: "POST", url: `/api/memories/${tea.id}/undo-correction`, payload: {} });
+    assert.equal(again.statusCode, 409);
+
+    const now = new Date().toISOString();
+    assert.ok(db.memory.correct(tea.id, "The owner drinks black tea every morning.", now));
+    db.memory.update(tea.id, { content: "The owner drinks oolong every morning." }, now);
+    assert.equal(db.memory.get(tea.id)!.previous_content, null, "an owner edit settles it");
+    assert.equal((await app.inject({ method: "POST", url: `/api/memories/${tea.id}/undo-correction`, payload: {} })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: "/api/memories/99999/undo-correction", payload: {} })).statusCode, 404);
   });
 
   it("never touches proposed, archived, completed or unrecalled rows", async () => {

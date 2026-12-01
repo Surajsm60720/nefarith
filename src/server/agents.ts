@@ -500,7 +500,8 @@ export function isMemoryLine(line: string): boolean {
 export const DONE_LINE = /^done:?\s+#?(\d+)\.?\s*$/i;
 
 /** `fix #12 The owner's sister is Meera.`: correct a recalled memory. */
-export const FIX_LINE = /^fix:?\s+#(\d+):?\s+(\S.*)$/i;
+// The text must start like a sentence ("The owner…", a name, a number): "Fix #2 is the one I'd pick." is speech.
+export const FIX_LINE = /^[Ff][Ii][Xx]:?\s+#(\d+):?\s+([^\sa-z].*)$/;
 
 /** One `fix #<id> <text>` line: the owner said a memory was wrong. */
 export type MemoryFix = { id: number; content: string };

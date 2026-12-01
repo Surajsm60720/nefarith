@@ -15,7 +15,7 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { ownerAskedToRemember, ownerCorrects, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { correctionCount, fixFits, ownerAskedToRemember, ownerCorrects, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
 import { normalizeContent } from "./memory-store.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
@@ -311,12 +311,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         memoryLog(memory.status === "proposed" ? `proposed ${memory.kind}` : `remembered ${memory.kind}`, memory);
       }
       for (const memory of completed) memoryLog("task done", memory);
-      // `fix #<id>` only counts when the owner just said a memory is wrong, and only for one she was shown.
-      const updated = ownerCorrects(content)
-        ? parsed.fixes.flatMap((fix) =>
-            recalledIds.has(fix.id) ? (db.memory.correct(fix.id, fix.content, assistant.created_at) ?? []) : [],
-          )
-        : [];
+      // `fix #<id>` only counts when the owner just said a memory is wrong, only for one she was shown,
+      // only when it's about what was just said, and one per correction the owner made.
+      const corrections = correctionCount(content);
+      const updated = parsed.fixes
+        .filter((fix) => {
+          if (!corrections || !recalledIds.has(fix.id)) return false;
+          const current = db.memory.get(fix.id);
+          return Boolean(current) && fixFits({ before: current!.content, after: fix.content, ownerText: content, recentText: recallText });
+        })
+        .slice(0, corrections)
+        .flatMap((fix) => db.memory.correct(fix.id, fix.content, assistant.created_at) ?? []);
       for (const { memory, before } of updated) memoryLog(`corrected ${memory.kind} (was: ${before})`, memory);
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,

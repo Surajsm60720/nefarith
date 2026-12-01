@@ -48,76 +48,161 @@ export function ownerSaysDone(text: string): boolean {
   return /\b(?:done|finished|finally finished|complete|completed|did it|sorted|wrapped up|taken care of|handled|crossed off)\b|終わった|終わりました|終わったよ|できた|できました|済んだ|済みました|完了|片付いた/.test(lower);
 }
 
-/** Words that turn a correction around: "that's not wrong", "don't change that". */
-const CORRECTION_NEGATED = /\b(?:not|never|don't|dont|do not|didn't|didnt|no need to|wouldn't|wouldnt|won't|wont|nothing's|nothing is|isn't|isnt|wasn't|wasnt)\s+(?:\w+\s+){0,1}$/;
-/** Reported speech: "he said that's wrong" is someone else's verdict, not a correction for her. */
-const REPORTED = /\b(?:said|says|say|thinks|think|thought|told me|tells me|reckons)\s+$/;
+/*
+ * Corrections are read narrowly. A false alarm lets a companion rewrite
+ * memory; a miss only means the owner says it again. So each pattern is
+ * anchored to the start of a sentence and to how a correction is phrased,
+ * not to a word like "wrong" or "fix" that turns up in everyday talk.
+ */
+
+/** Joking or hedging anywhere: "that's incorrect lol jk", "maybe that's wrong". */
+const NOT_SERIOUS = /\b(?:lol|lmao|jk|j\/k|haha+|hehe|kidding|joking)\b/;
+/** Ends asking for confirmation: "that's not right... is it", "it's wrong, right?" */
+const TAG_QUESTION = /(?:\b(?:is it|isn't it|isnt it|am i)|,\s*right)\s*[?？.!…]*$/;
+/** A polite ask is a question that still corrects: "can you change that?" */
+const POLITE_CHANGE = /^(?:please\s+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:change|correct|update)\s+(?:that|it)(?:\s+please|\s+to\s+\S.*|\s+in\s+(?:your\s+)?memory)?\s*[?？]$/;
+/** What may open a correcting sentence. */
+const LEAD = String.raw`(?:(?:no|nope|nah|um|uh|well|actually|sorry|hmm|wait|but|and|also|oh|ah)[\s,.!—–-]+)*`;
+/** What may follow a verdict: the end, or the right version ("…, it's April"). */
+const AFTER_VERDICT = String.raw`(?:\s+(?:any\s?more|now))?(?:[\s.!…]*$|\s*[,;:—–-]+\s*(?:it's|its|it is|it was|my|i|i'm|she|she's|he|he's|her|his|they|they're|their|the|actually|not)\b)`;
+/** Not the thing being corrected: "not gonna lie", "not a fan", "not me". */
+const NOT_A_VALUE = String.raw`(?!(?:gonna|going|a|an|me|my|you|him|her|us|them|sure|really|now|yet|today|bad|much|so|too|very|that|this|quite|exactly|like|even|just|always|ever|anymore|joking|kidding|fine|great|good|ok|okay)\b)(?![a-z]+ing\b)`;
+/** "fine, not great" is an opinion, not a correction. */
+const NOT_AN_OPINION = String.raw`(?!(?:fine|great|good|bad|ok|okay|perfect|terrible|awful|nice|much|that|really|so|too|very|bad)\b)`;
+
 const EN_CORRECTIONS: RegExp[] = [
-  // "that's wrong", "that is not right", "it's incorrect", "that's not true any more"
-  /\b(?:that's|thats|that is|it's|its|it is|this is|that was|that one's)\s+(?:all\s+|just\s+|totally\s+|completely\s+|a\s+bit\s+|kind of\s+)?(?:wrong|incorrect|not right|not true|not correct|out of date|mistaken)\b/,
-  // "you got it wrong", "you've got that wrong", "you remembered it wrong", "you misremembered"
-  /\byou(?:'ve|\s+have)?\s+(?:got|gotten|remembered|heard|saved|written|wrote|noted)\s+(?:it|that|this|me|my\s+[\w']+(?:\s+[\w']+)?)\s+wrong\b/,
-  /\byou\s+(?:misremembered|misheard|mixed (?:it|that|them) up)\b/,
-  /\byou(?:'re|\s+are)\s+wrong\s+about\b/,
-  // "not March, it's April", "No, not Tuesday — Thursday"
-  /(?:^|[.!;]\s*)(?:no[,.!]?\s+)?(?:it's\s+|its\s+|it\s+is\s+|it\s+was\s+)?not\s+(?!sure\b|really\b|now\b|yet\b|today\b|bad\b|much\b|so\b|too\b|very\b|that\s+bad\b|quite\s+yet\b|\w+ing\b)[^,.;!?—–-]{1,30}[,;—–-]+\s*(?:it's|its|it\s+is|it\s+was|i'm|i\s+am|my|she's|he's|they're)\b/,
-  // "No, it's April", "No — my sister is Meera"
-  /^(?:no|nope|nah)[\s,.!—–-]+(?:it's|its|it\s+is|it\s+was|my|i'm|i\s+am|i\s+said)\s+(?!fine\b|ok\b|okay\b|alright\b|all\s+right\b|all\s+good\b|good\b|cool\b|nothing\b|not\s+a\s+big\b|no\s+big\b|no\s+problem\b|done\b|late\b)/,
-  // "I said Thursday, not Tuesday", "I meant Meera, not Mira"
-  /\bi\s+(?:said|meant|told\s+you)\s+[^.?!]{1,40}?,?\s+not\s+\w/,
-  /\b(?:that's|thats|that\s+is)\s+not\s+what\s+i\s+(?:said|meant|told\s+you)\b/,
-  /\bi\s+never\s+said\s+that\b/,
-  // "change that", "correct that", "update it to …", "fix that please"
-  /\b(?:change|correct|update|fix)\s+(?:that|it|this)(?=\s*(?:$|[.!,;:—–-]|please\b|to\b|for\s+me\b|in\s+your\s+memory\b))/,
-  // A one-word verdict: "Wrong.", "Nope, wrong!"
+  // "That's wrong.", "No, that's not right — it's April", "that's not quite right"
+  new RegExp(
+    String.raw`^${LEAD}(?:that's|thats|that is|it's|its|it is|this is|that was)\s+(?:all\s+|just\s+|totally\s+|completely\s+|a\s+bit\s+)?(?:wrong|incorrect|not right|not true|not correct|not quite right|out of date|mistaken)${AFTER_VERDICT}`,
+  ),
+  // "You got it wrong", "you've got my sister's name wrong", "you remembered that wrong"
+  new RegExp(
+    String.raw`^${LEAD}you(?:'ve|\s+have)?\s+(?:got|gotten|remembered|saved|written|wrote|noted)\s+(?:it|that|this|me|my\s+[\w']+(?:\s+[\w']+)?)\s+wrong${AFTER_VERDICT}`,
+  ),
+  new RegExp(String.raw`^${LEAD}you\s+(?:misremembered|mixed (?:it|that|them) up)(?:\s+(?:it|that))?${AFTER_VERDICT}`),
+  new RegExp(String.raw`^${LEAD}you(?:'re|\s+are)\s+wrong\s+about\s+(?:my|me|that|this|it|when|where|who|what)\b`),
+  // "Not March, it's April." / "No, not Tuesday — it's Thursday"
+  new RegExp(
+    String.raw`^${LEAD}(?:it's\s+|its\s+|it\s+is\s+|it\s+was\s+)?not\s+${NOT_A_VALUE}[\w':]+(?:\s+[\w':]+){0,2}\s*[,;—–-]+\s*(?:it's|its|it\s+is|it\s+was)\s+${NOT_AN_OPINION}\w`,
+  ),
+  // "It's April, not March." / "Actually it's April not March"
+  new RegExp(
+    String.raw`^${LEAD}(?:it's|its|it\s+is|it\s+was)\s+${NOT_AN_OPINION}[\w':]+(?:\s+[\w':]+){0,2},?\s+not\s+${NOT_A_VALUE}[\w':]+(?:\s+[\w':]+){0,2}[.!]*$`,
+  ),
+  // "I said Thursday, not Tuesday." (one word each side; "I meant it, not joking" isn't one)
+  /^(?:no[\s,.!]+)?i\s+(?:said|meant)\s+(?!(?:it|so|that|this|hi|hello|yes|no|bye|thanks)\b)[\w':]+,?\s+not\s+(?!(?:joking|kidding|him|her|me|my|that|really|you)\b)[\w':]+[.!]*$/,
+  /^(?:no[\s,.!]+)?(?:that's|thats|that\s+is)\s+not\s+what\s+i\s+(?:said|meant|told\s+you)\b/,
+  /^(?:no[\s,.!]+)?i\s+never\s+said\s+that[.!]*$/,
+  // "Change that.", "Please correct that", "update it to oat milk", "can you change that?"
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)?(?:change|correct|update)\s+(?:that|it)(?:\s+please|\s+to\s+\S.*|\s+in\s+(?:your\s+)?memory)?[.!?]*$/,
+  /^(?:please\s+)?fix\s+(?:that|it)\s+in\s+(?:your\s+)?memory[.!]*$/,
+  // "Wrong.", "Nope, wrong!"
   /^(?:(?:no|nope|nah)[,.!\s]+)?wrong[.!]*$/,
 ];
-const EN_CORRECTION_QUESTION_OK = /\b(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:change|correct|update|fix)\s+(?:that|it|this)\b/;
+
+/** On the original casing: "No, it's April.", "No no, Meera." — a name or a number, not "no, it's fine". */
+const EN_CASED_CORRECTIONS: RegExp[] = [
+  /^(?:[Nn]o|[Nn]ope)[,.!—–-]*\s+(?:[Ii]t's|[Ii]ts|[Ii]t is)\s+(?:actually\s+)?(?!I\b)(?:[A-Z][a-z]+|\d[\d:.]*)(?:\s+\S+){0,3}[.!]*$/,
+  /^[Nn]o[,.]?\s+no[,.!—–-]*\s+(?:(?:it's|its|it is)\s+)?(?!I\b)(?:[A-Z][a-z]+|\d[\d:.]*)(?:\s+\S+){0,2}[.!]*$/,
+];
+
 const JP_CORRECTIONS: RegExp[] = [
   // 違う, 違います, いや違うよ: as a verdict, not 違う店 ("a different shop").
   /(?:^|[、。！!\s]|いや|いえ|ううん)(?:ちが|違)(?:う|います|うよ|うね|うって|うわ|いますよ)(?=$|[、。！!…〜ー\s])/,
-  // 間違ってる, 間違っています, 間違えてる: not 間違ってない, not 間違いない ("no doubt").
-  /間違(?:って|え(?:て|てる|ている|ています))(?!ない|ません|なかった|なく)/,
-  /間違い(?:だ|です|だよ|ですよ)/,
+  // 間違ってる, 間違っています, 間違えてるよ: a state, not 間違えて電車に乗った ("got on the wrong train").
+  /間違(?:って|えて)(?:る|いる|います|た|ました)?(?=$|[よね。！!、…\s]|って)/,
+  /間違い(?:だ|です|だよ|ですよ)(?=$|[。！!、…\s]|ね|よ)/,
   /そうじゃない(?:よ|です|って)?(?=$|[、。！!\s])/,
   /訂正(?:して|しといて|しておいて|お願い)/,
 ];
 const JP_CORRECTION_NEGATED = /間違ってない|間違っていない|間違ってません|違わない|間違いない|間違いなく/;
 
+/** How many sentences in the owner's message correct something: 0 means none. */
+export function correctionCount(text: string): number {
+  const normal = text.replace(/[’‘]/g, "'").trim();
+  if (!normal) return 0;
+  const lower = normal.toLowerCase();
+  if (NOT_SERIOUS.test(lower) || TAG_QUESTION.test(lower)) return 0;
+  // Each sentence on its own: a question ("is that wrong?") asks, it doesn't correct.
+  const sentences = normal.match(/[^.!?。！？\n]+(?:[.!?。！？…]+|$)/g) ?? [normal];
+  let count = 0;
+  for (const raw of sentences) {
+    const original = raw.trim();
+    const sentence = original.toLowerCase();
+    if (!sentence) continue;
+    if (/[?？]$/.test(sentence)) {
+      if (POLITE_CHANGE.test(sentence)) count += 1;
+      continue;
+    }
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(sentence)) {
+      // 違うの / 違うか: asking, even without a question mark.
+      if (/(?:違う|違います)(?:の|か)$/.test(sentence) || JP_CORRECTION_NEGATED.test(sentence)) continue;
+      if (JP_CORRECTIONS.some((pattern) => pattern.test(sentence))) count += 1;
+      continue;
+    }
+    if (EN_CORRECTIONS.some((pattern) => pattern.test(sentence)) || EN_CASED_CORRECTIONS.some((pattern) => pattern.test(original))) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
  * The owner says something the house remembers is wrong ("that's wrong",
  * "not March, it's April", "you got it wrong", 違う, 間違ってる), so a
- * `fix #<id>` line may correct it. False alarms matter more than misses: a
- * missed correction can be said again, a wrong one silently rewrites memory.
+ * `fix #<id>` line may correct it.
  */
 export function ownerCorrects(text: string): boolean {
-  const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
-  if (!lower) return false;
-  // Each sentence on its own: a question ("is that wrong?") asks, it doesn't correct.
-  const sentences = lower.match(/[^.!?。！？\n]+[.!?。！？]*/g) ?? [lower];
-  for (const raw of sentences) {
-    const sentence = raw.trim();
-    const asks = /[?？]$/.test(sentence);
-    if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(sentence)) {
-      // 違うの？ / 違うか: asking, even without a question mark.
-      if (asks || /(?:違う|違います)(?:の|か)$/.test(sentence)) continue;
-      if (JP_CORRECTION_NEGATED.test(sentence)) continue;
-      if (JP_CORRECTIONS.some((pattern) => pattern.test(sentence))) return true;
+  return correctionCount(text) > 0;
+}
+
+/** Words that say nothing about which memory is meant. */
+const FIX_STOPWORDS = new Set(
+  "the and for you your are was were with that this what when where which who why how can could would should will have has had not but all any just like about into from they them their there then than its it's i'm i've i'd i'll me my mine our ours she her his him also very really okay yeah yes no hey owner owner's owners is are be been being a an of to in on at by it as or so do does did wrong right actually sorry".split(" "),
+);
+
+/** Content words and numbers; Japanese runs as overlapping pairs of characters. */
+export function contentWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const raw of text.toLowerCase().replace(/[’‘]/g, "'").match(/[\p{L}\p{N}][\p{L}\p{N}'_-]*/gu) ?? []) {
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw)) {
+      const chars = [...raw];
+      if (chars.length === 1) out.add(raw);
+      for (let i = 0; i + 2 <= chars.length; i += 1) out.add(chars.slice(i, i + 2).join(""));
       continue;
     }
-    if (asks) {
-      if (EN_CORRECTION_QUESTION_OK.test(sentence) && !CORRECTION_NEGATED.test(sentence.slice(0, sentence.search(EN_CORRECTION_QUESTION_OK)))) return true;
-      continue;
-    }
-    for (const pattern of EN_CORRECTIONS) {
-      const match = pattern.exec(sentence);
-      if (!match) continue;
-      const before = sentence.slice(0, match.index + (match[0].length - match[0].trimStart().length));
-      if (CORRECTION_NEGATED.test(before) || REPORTED.test(before)) continue;
-      return true;
-    }
+    const word = raw.replace(/'s$/, "");
+    if (/^\d/.test(word) || (word.length >= 3 && !FIX_STOPWORDS.has(word))) out.add(word);
   }
+  return out;
+}
+
+function overlaps(a: Set<string>, b: Set<string>): boolean {
+  for (const word of a) if (b.has(word)) return true;
   return false;
+}
+
+/** A corrected memory reads like one: a sentence, not a fragment ("is the one I'd pick."). */
+export function plausibleMemory(text: string): boolean {
+  const trimmed = text.trim();
+  if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(trimmed)) return [...trimmed].length >= 6;
+  if (trimmed.length < 12 || /^[a-z]/.test(trimmed)) return false;
+  return trimmed.split(/\s+/).length >= 3;
+}
+
+/**
+ * Does `fix #id` fit what the owner just corrected? The old memory must be
+ * about something said in the owner's message or the last lines, the new
+ * words must share something with the old memory or the owner's message,
+ * and the new text must be a memory sentence.
+ */
+export function fixFits(args: { before: string; after: string; ownerText: string; recentText: string }): boolean {
+  if (!plausibleMemory(args.after)) return false;
+  const before = contentWords(args.before);
+  const owner = contentWords(args.ownerText);
+  const talked = new Set([...owner, ...contentWords(args.recentText)]);
+  if (!overlaps(before, talked)) return false;
+  return overlaps(contentWords(args.after), new Set([...before, ...owner]));
 }
 
 /**
