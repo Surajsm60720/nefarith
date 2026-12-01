@@ -21,7 +21,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
-import { legacyEmotion, stripMoodLine, type ReplyMood } from "./mood.ts";
+import { legacyEmotion, settleMood as settle, stripMoodLine, type ReplyMood } from "./mood.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -131,8 +131,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (moodSource) return;
       const stated = gate.mood();
       if (stated === undefined) return;
-      replyMood = stated ?? provisional;
-      moodSource = stated ? "reply" : "heuristic";
+      replyMood = settle(stated, provisional);
+      moodSource = stated && replyMood === stated ? "reply" : "heuristic";
       emit("mood", { agentId: speaker.id, mood: replyMood.mood, intensity: replyMood.intensity });
     };
     const speechId = randomUUID();

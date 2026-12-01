@@ -68,26 +68,63 @@ export function legacyEmotion(mood: Mood): Emotion {
 
 // ---------- the reply's mood line ----------
 
-/** `mood flustered 0.7` (also `mood: flustered, 0.7`), alone on a line. */
-const MOOD_LINE = /^\s*mood\s*:?\s*([a-z]+)\s*[,\s]\s*(\d+(?:\.\d+)?|\.\d+)\s*$/i;
+/**
+ * `mood flustered 0.7`, alone on a line. Also `mood: flustered, 0.7`, and
+ * dressed up in backticks, asterisks or quotes, which models sometimes add.
+ * Any word is taken as the mood here; `parseMoodLine` decides what it means.
+ */
+const MOOD_LINE = /^\s*[`*"']*\s*mood\s*:?\s*([a-z]+)\s*[,\s]\s*(\d+(?:\.\d+)?|\.\d+)\s*[`*"']*\s*$/i;
 
-/** The mood a line names, for this companion; null when it isn't a usable mood line. */
+/** Words a model reaches for instead of the ids it was given. */
+const MOOD_SYNONYMS: Record<string, Mood> = {
+  sad: "heartbroken",
+  hurt: "heartbroken",
+  grief: "heartbroken",
+  amused: "laughing",
+  playful: "laughing",
+  teasing: "laughing",
+  warm: "happy",
+  fond: "happy",
+  pleased: "happy",
+  touched: "happy",
+  glad: "happy",
+  excited: "happy",
+  embarrassed: "flustered",
+  shy: "flustered",
+  nervous: "flustered",
+  worried: "scared",
+  anxious: "scared",
+  afraid: "scared",
+  concerned: "scared",
+  annoyed: "angry",
+  irritated: "angry",
+  soft: "whisper",
+  tender: "whisper",
+  gentle: "whisper",
+  calm: "neutral",
+  focused: "neutral",
+  pouty: "jealous",
+};
+
+/** True when the line is a mood line, whatever word it names (so it's never said aloud). */
+export function isMoodLine(line: string): boolean {
+  return MOOD_LINE.test(line);
+}
+
+/** The mood a line names, for this companion; null when it isn't a mood line or names no mood we know. */
 export function parseMoodLine(agentId: string, line: string): ReplyMood | null {
   const match = line.match(MOOD_LINE);
-  const id = match?.[1]?.toLowerCase();
-  if (!match || !isMood(id)) return null;
+  const word = match?.[1]?.toLowerCase() ?? "";
+  const id = isMood(word) ? word : MOOD_SYNONYMS[word];
+  if (!match || !id) return null;
   return moodFor(agentId, id, Number(match[2]));
 }
 
 /** True while `text` (the start of a reply, no newline yet) could still become a mood line. */
 export function mayBeMoodLine(text: string): boolean {
-  const head = text.trimStart();
+  const head = text.trimStart().replace(/^[`*"']+\s*/, "");
   if ("mood".startsWith(head.toLowerCase())) return true;
-  const match = head.match(/^mood\s*:?\s*([a-z]*)(\s*[,\s]\s*(?:\d+(?:\.\d*)?|\.\d*)?\s*)?$/i);
-  if (!match) return false;
-  const word = match[1]!.toLowerCase();
-  // The mood id must be one of ours, or still on its way to one.
-  return match[2] ? isMood(word) : MOODS.some((mood) => mood.startsWith(word));
+  return /^mood\s*:?\s*[a-z]*(?:\s*[,\s]\s*(?:\d+(?:\.\d*)?|\.\d*)?)?\s*[`*"']*\s*$/i.test(head);
 }
 
 /** A reply without its leading mood line, if it has one. */
@@ -107,13 +144,28 @@ const TEMPERAMENTS: Record<string, string> = {
   sonora: "Jokes and teasing: laughing (strong). Compliments: happy. Romantic lines: happy or laughing (you flirt back); flustered only when it's very earnest. Owner fond of someone else: jealous, a playful pout.",
 };
 
+const HEAVY: Mood[] = ["heartbroken", "scared", "whisper", "jealous", "angry"];
+const LIGHT: Mood[] = ["neutral", "happy", "laughing", "tsundere"];
+
+/**
+ * The final mood: hers, unless the keyword read of the owner's message is
+ * sure of something heavy (grief, fear, sadness, jealousy, rudeness) and her
+ * line says something light. A reply model sometimes answers sad news
+ * "happy"; the keywords for those are precise, so they win.
+ */
+export function settleMood(stated: ReplyMood | null, keywords: ReplyMood): ReplyMood {
+  if (!stated) return keywords;
+  if (HEAVY.includes(keywords.mood) && keywords.intensity >= 0.5 && LIGHT.includes(stated.mood)) return keywords;
+  return stated;
+}
+
 /**
  * The stage-rules text that teaches the mood line: the moods, how to pick
  * one, and her own temperament. Stable per companion, so it caches.
  */
 export function moodGuide(agentId: string): string {
   const tsundere = agentId === TSUNDERE_OWNER ? "\n- `tsundere`: pleased or touched, and covering it with prickliness. Yours alone." : "";
-  return `Your reply always starts with one hidden line saying how the owner's newest message makes you feel, decided from their words before you write anything else:
+  return `Your reply always starts with one line, nothing else on it, saying how the owner's newest message makes you feel, decided from their words before you write anything else:
 
 \`mood <id> <intensity>\`
 
@@ -130,7 +182,7 @@ The moods:
 - \`scared\`: danger, something frightening, worrying news, the owner in trouble.
 - \`whisper\`: quiet closeness: the owner low or sad and needing softness, late-night confessions, secrets, can't sleep.
 
-Intensity is 0 to 1: 0.2 a flicker, 0.5 clear, 0.8 or more strong, scaled to how pointed, personal and emotional their words are. Jokes, teasing, compliments and romantic lines always get a real feeling, never \`neutral\`; romantic lines get affection, never offence.
+Intensity is 0 to 1: 0.2 a flicker, 0.5 clear, 0.8 or more strong, scaled to how pointed, personal and emotional their words are. Jokes, teasing, compliments and romantic lines always get a real feeling, never \`neutral\`; romantic lines get affection, never offence. Their sadness, fear or loss comes before your temperament: \`whisper\`, \`heartbroken\` or \`scared\`, never \`happy\`, \`laughing\`${agentId === TSUNDERE_OWNER ? " or \`tsundere\`" : ""}.
 
 How you tend to feel: ${TEMPERAMENTS[agentId] ?? ""}`;
 }

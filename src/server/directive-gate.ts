@@ -1,5 +1,5 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
-import { MOODS, mayBeMoodLine, parseMoodLine, type ReplyMood } from "./mood.ts";
+import { isMoodLine, MOODS, mayBeMoodLine, parseMoodLine, type ReplyMood } from "./mood.ts";
 
 /** A first line that meant to be a mood line but isn't one we can read ("mood happy", "Mood: whisper!"). */
 const MOOD_LIKE = new RegExp(`^\\s*mood\\s*:?\\s*(?:${MOODS.join("|")})\\b[^\\n]{0,24}$`, "i");
@@ -151,7 +151,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
       return true;
     }
     mood = parseMoodLine(options.moodFor!, first);
-    if (mood || MOOD_LIKE.test(first)) {
+    if (mood || isMoodLine(first) || MOOD_LIKE.test(first)) {
       forwarded = newline < 0 ? clean.length : newline + 1;
       moodEnd = forwarded;
       skipSpace = true;

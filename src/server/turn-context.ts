@@ -91,14 +91,15 @@ export function turnContext(args: {
     const level = friendshipLevel(args.friendshipPoints);
     lines.push(`[context] Your friendship with the owner: ${level.name}. ${level.line}`);
   }
-  if (args.moodLine) {
-    lines.push("[context] First line: `mood <id> <intensity>` for how the owner's newest message makes you feel. Then your reply, in that mood.");
-  }
   // Sits next to the owner's message so it outweighs a history in the other language.
   if (args.language === "jp") {
     lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep any summon/hand_back/remember/done lines in English.");
   } else if (args.language === "en") {
     lines.push("[context] Reply in English this turn.");
+  }
+  // Last, so it's the freshest thing she reads before writing.
+  if (args.moodLine) {
+    lines.push("[context] First line, exactly like `mood happy 0.6`: how the owner's newest message makes you feel. Then your reply.");
   }
   return lines.length ? lines.join("\n") : undefined;
 }

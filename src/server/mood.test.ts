@@ -11,7 +11,7 @@ import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { deliveryFor, replyMoodOf, segmentsFor } from "./delivery.ts";
 import { createLiveSpeech } from "./live-speech.ts";
-import { clampIntensity, legacyEmotion, mayBeMoodLine, MOODS, moodFor, parseMoodLine, stripMoodLine } from "./mood.ts";
+import { clampIntensity, legacyEmotion, mayBeMoodLine, MOODS, moodFor, parseMoodLine, settleMood, stripMoodLine } from "./mood.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -50,6 +50,15 @@ describe("moods", () => {
     assert.equal(stripMoodLine("Hi there."), "Hi there.");
   });
 
+  it("lets precise keywords for heavy news overrule a light mood line, and nothing else", () => {
+    const grief = { mood: "heartbroken" as const, intensity: 0.7 };
+    assert.deepEqual(settleMood({ mood: "tsundere", intensity: 0.6 }, grief), grief);
+    assert.deepEqual(settleMood({ mood: "whisper", intensity: 0.6 }, grief), { mood: "whisper", intensity: 0.6 });
+    const joke = { mood: "laughing" as const, intensity: 0.55 };
+    assert.deepEqual(settleMood({ mood: "happy", intensity: 0.4 }, joke), { mood: "happy", intensity: 0.4 });
+    assert.deepEqual(settleMood(null, joke), joke);
+  });
+
   it("teaches the mood line in the stage rules, with tsundere only for Ellie", () => {
     const ellie = systemPromptFor(requireAgent(agents, "capella"), "en", agents);
     const sunny = systemPromptFor(requireAgent(agents, "sonora"), "jp", agents);
@@ -59,7 +68,7 @@ describe("moods", () => {
     assert.match(sunny, /flirt back/);
     assert.match(sunny, /opening mood line/);
     const context = turnContext({ speakerId: "nef", language: "en", memories: [], notes: [], moodLine: true }) ?? "";
-    assert.match(context, /First line: `mood <id> <intensity>`/);
+    assert.match(context.split("\n").at(-1) ?? "", /First line, exactly like `mood happy 0.6`/);
   });
 });
 
@@ -127,8 +136,19 @@ describe("the gate and the mood line", () => {
     const result = run(["Mood swings", ", huh? Fine."]);
     assert.equal(result.shown, "Mood swings, huh? Fine.");
     assert.equal(result.mood, null);
-    assert.equal(result.moodAt, 0);
+    assert.equal(result.moodAt, 1, "held only until the comma shows it isn't one");
     assert.equal(run(["Hmph. ", "Fine."]).shown, "Hmph. Fine.");
+  });
+
+  it("reads dressed-up mood lines and stand-in words, and never says one it can't read", () => {
+    assert.deepEqual(run(["`mood tsun", "dere 0.3`\n", "Tch."]).mood, { mood: "tsundere", intensity: 0.3 });
+    assert.equal(run(["`mood tsundere 0.3`\nTch."]).shown, "Tch.");
+    const sad = run(["mood sa", "d 0.9\n\nOh. I'm so sorry."], "nef");
+    assert.deepEqual(sad.mood, { mood: "heartbroken", intensity: 0.9 });
+    assert.equal(sad.shown, "Oh. I'm so sorry.");
+    const odd = run(["**mood dreamy 0.5**\n", "Mm."], "yuri");
+    assert.equal(odd.mood, null);
+    assert.equal(odd.shown, "Mm.");
   });
 
   it("drops a malformed mood line instead of saying it, and still strips a name tag after it", () => {
@@ -229,7 +249,7 @@ describe("mood plumbing through a turn", () => {
     assert.ok(order.lastIndexOf("mood") < order.indexOf("delta"), "final mood before the first words");
     const said = events.filter((e) => e.event === "delta").map((e) => (e.data as { text: string }).text).join("");
     assert.doesNotMatch(said, /mood|flustered|0\.9/);
-    assert.match(contexts[0] ?? "", /First line: `mood <id> <intensity>`/);
+    assert.match(contexts[0] ?? "", /First line, exactly like `mood happy 0.6`/);
     for (const e of events.filter((e) => e.event === "sentence")) {
       assert.equal((e.data as { emotion: string }).emotion, "bright", "the face follows the mood, not the tag");
     }
