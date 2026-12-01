@@ -57,12 +57,64 @@ export function marksOwnCache(baseUrl: string): boolean {
   }
 }
 
-export function createAnthropic(cfg: Config) {
-  const ownCache = marksOwnCache(cfg.anthropicBaseUrl);
-  const client = new Anthropic({
+function clientFor(cfg: Config) {
+  return new Anthropic({
     apiKey: cfg.anthropicApiKey || "missing-key",
     baseURL: cfg.anthropicBaseUrl,
   });
+}
+
+export type TranslateResult = {
+  text: string;
+  model: string;
+  latencyMs: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+};
+export type Translate = (args: { system: string; text: string; maxTokens: number }) => Promise<TranslateResult>;
+
+/**
+ * One short, non-streamed call on the gloss model (Haiku), same key and
+ * gateway as the companions. Thinking off: a line of translation doesn't
+ * need it and it would only add latency.
+ */
+export function createTranslator(cfg: Config): Translate {
+  const client = clientFor(cfg);
+  return async ({ system, text, maxTokens }) => {
+    if (!cfg.anthropicApiKey) throw new Error("ANTHROPIC_API_KEY is not set");
+    const started = performance.now();
+    const response = await client.messages.create({
+      model: cfg.modelGloss,
+      max_tokens: maxTokens,
+      system,
+      messages: [{ role: "user", content: text }],
+      thinking: { type: "disabled" },
+    } as Parameters<typeof client.messages.create>[0] & { stream?: false });
+    const message = response as Anthropic.Message;
+    if (message.stop_reason === "refusal") throw new Error("The model declined to translate this line");
+    const usage = message.usage as {
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_read_input_tokens?: number | null;
+      cache_creation_input_tokens?: number | null;
+    };
+    return {
+      text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("").trim(),
+      model: message.model || cfg.modelGloss,
+      latencyMs: Math.round(performance.now() - started),
+      inputTokens: usage?.input_tokens ?? null,
+      outputTokens: usage?.output_tokens ?? null,
+      cacheReadTokens: usage?.cache_read_input_tokens ?? null,
+      cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+    };
+  };
+}
+
+export function createAnthropic(cfg: Config) {
+  const ownCache = marksOwnCache(cfg.anthropicBaseUrl);
+  const client = clientFor(cfg);
 
   return {
     async health(): Promise<{ ok: boolean; detail: string }> {

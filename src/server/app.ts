@@ -28,7 +28,8 @@ import { lazySse } from "./sse.ts";
 import { FRIENDSHIP_DAILY_CAP, friendshipLevel } from "./turn-context.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
-import type { createAnthropic } from "./anthropic.ts";
+import { createTranslator, type createAnthropic, type Translate } from "./anthropic.ts";
+import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
 
@@ -87,6 +88,8 @@ type Deps = {
   agents: Map<AgentId, AgentRecord>;
   /** Speech-to-text; defaults to the local voice server. */
   transcriber?: Transcriber;
+  /** English glosses of Japanese lines; defaults to Haiku through the hub's key. */
+  translate?: Translate;
 };
 
 function hubPresence(agents: Map<AgentId, AgentRecord>) {
@@ -115,6 +118,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     log: app.log,
   });
   const turnLock = createTurnLock();
+  const glosser = createGlosser({
+    store: db.glosses,
+    getMessage: (id) => db.getMessage(id),
+    translate: deps.translate ?? createTranslator(cfg),
+    logUsage,
+  });
   registerListenRoute(app, {
     db,
     runTurn,
@@ -193,7 +202,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const thread = db.getThread(id);
     if (!thread) return reply.code(404).send({ error: "Thread not found" });
-    return { thread, messages: db.listMessages(thread.id).map(forClient) };
+    // Glosses ride alongside, for display; they are never part of a message or a model turn.
+    return { thread, messages: db.listMessages(thread.id).map(forClient), glosses: db.glosses.forThread(thread.id) };
   });
 
   app.patch("/api/threads/:id", async (request, reply) => {
@@ -408,6 +418,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/friendship/reset", async () => {
     db.memory.friendship.reset();
     return { capella: friendshipView() };
+  });
+
+  // English under a Japanese line. Idempotent: the first call translates and stores, later ones read.
+  app.post("/api/messages/:id/gloss", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const result = await glosser.glossFor(id);
+    if (result.status === "not-found") return reply.code(404).send({ error: "Message not found" });
+    if (result.status === "not-japanese") return { messageId: id, gloss: null, reason: "not-japanese" };
+    if (result.status === "failed") return reply.code(502).send({ error: "Couldn't translate that line", reason: "failed" });
+    return { messageId: id, gloss: result.gloss, cached: result.cached };
   });
 
   app.get("/api/messages/:id/speech", async (request, reply) => {

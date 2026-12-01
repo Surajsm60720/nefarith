@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
+import { createGlossStore } from "./gloss.ts";
 import { createMemoryStore } from "./memory-store.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
@@ -103,9 +104,12 @@ export function openDb(cfg: Config) {
   db.exec(`UPDATE threads SET voice_locale = 'en' WHERE voice_locale IS NULL OR voice_locale = ''`);
 
   const memory = createMemoryStore(db);
+  /** English for Japanese lines: display only, never read into a model turn. */
+  const glosses = createGlossStore(db);
 
   return {
     memory,
+    glosses,
 
     listThreads(): Thread[] {
       return db
