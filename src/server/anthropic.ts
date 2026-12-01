@@ -145,7 +145,8 @@ export function createAnthropic(cfg: Config) {
     async streamReply(args: {
       system: string;
       history: Message[];
-      longSession: boolean;
+      /** The deep model with full thinking (long session, a deep agent, or the analyzer's call). */
+      deep: boolean;
       speaker?: TurnSpeaker;
       /**
        * Hub lines sent after the conversation ([context], [memory], [note …]).
@@ -159,10 +160,11 @@ export function createAnthropic(cfg: Config) {
         return;
       }
 
-      const model = args.longSession ? cfg.modelDeep : cfg.modelFast;
+      // Prompt caches are per model: a reply that switches tier reads none of the other tier's cache.
+      const model = args.deep ? cfg.modelDeep : cfg.modelFast;
       const latestUser = [...args.history].reverse().find((m) => m.role === "user");
       const plan = planThinking({
-        deep: args.longSession,
+        deep: args.deep,
         latestUserText: latestUser?.content ?? "",
       });
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";

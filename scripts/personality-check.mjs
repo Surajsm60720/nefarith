@@ -240,6 +240,7 @@ async function runPrompt(hub, companionId, prompt) {
       latencyMs: data.usage?.latencyMs ?? null,
       usd: data.usage?.estimatedUsd ?? 0,
       moodSource: data.usage?.moodSource ?? null,
+      tierReason: data.usage?.tierReason ?? null,
     });
   }
   return { turns, errors };
@@ -411,7 +412,7 @@ function renderMarkdown(run, comparison) {
       out.push(`**Owner:** ${r.prompt}`, "");
       if (r.expect) out.push(`_Looking for: ${r.expect}_`, "");
       out.push(quote(r.reply), "");
-      const meta = [`mood: ${moodLabel(r.mood)}`, `emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
+      const meta = [...(r.model ? [`model: \`${r.model}\`${r.tierReason ? ` (${r.tierReason})` : ""}`] : []), `mood: ${moodLabel(r.mood)}`, `emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
       if (r.remembered.length) meta.push(`remembered: ${r.remembered.join("; ")}`);
       if (r.errors.length) meta.push(`errors: ${r.errors.join("; ")}`);
       out.push(meta.join(" · "), "");
@@ -525,6 +526,9 @@ async function main() {
           emotions: own?.emotions ?? [],
           handoff: own?.handoff ?? null,
           remembered: own?.remembered ?? [],
+          model: own?.model ?? null,
+          usd: own?.usd ?? 0,
+          tierReason: own?.tierReason ?? null,
           followUps: turns.filter((t) => t !== own).map((t) => ({ agentId: t.agentId, text: t.text })),
           errors,
           judge: null,

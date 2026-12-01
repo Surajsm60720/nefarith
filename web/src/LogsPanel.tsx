@@ -16,6 +16,7 @@ type UsageEvent = {
   output_tokens: number | null;
   chars: number | null;
   detail: string | null;
+  meta?: string | null;
   estimatedUsd?: number | null;
 };
 
@@ -48,6 +49,17 @@ function formatTime(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+/** The task analyzer's call on a reply ("deep: task: data +2, asks +1"), when the event has one. */
+function tierNote(meta: string | null | undefined): string | null {
+  if (!meta) return null;
+  try {
+    const tier = (JSON.parse(meta) as { tier?: { tier?: string; reason?: string } }).tier;
+    return tier?.tier ? `${tier.tier}: ${tier.reason ?? ""}`.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function eventLine(event: UsageEvent): string {
   const bits = [
     event.kind,
@@ -64,6 +76,8 @@ function eventLine(event: UsageEvent): string {
   if (event.chars != null) bits.push(`${event.chars}ch`);
   if (event.estimatedUsd != null) bits.push(`~$${event.estimatedUsd.toFixed(5)}`);
   if (event.detail) bits.push(event.detail);
+  const tier = tierNote(event.meta);
+  if (tier) bits.push(tier);
   return bits.join(" · ");
 }
 

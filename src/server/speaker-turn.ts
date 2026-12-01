@@ -19,6 +19,7 @@ import { correctionCount, fixFits, ownerAskedToRemember, ownerCorrects, ownerSay
 import { normalizeContent } from "./memory-store.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
+import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
@@ -101,6 +102,52 @@ export function forClient(message: Message) {
   return { ...message, sentences };
 }
 
+/** Messages of the thread the analyzer sees before the owner's current one. */
+const RECENT_MESSAGES = 16;
+
+/**
+ * Which model this reply runs on. Fixed-tier companions keep today's rule
+ * (deep only in a long session or when their tier is deep); "auto" ones ask
+ * the task analyzer.
+ */
+export function modelTierFor(args: {
+  cfg: Pick<Config, "modelDeep">;
+  thread: Pick<Thread, "long_session">;
+  speaker: Pick<AgentRecord, "id" | "modelTier">;
+  /** The thread's messages, ending with the owner's current one. */
+  history: Message[];
+  content: string;
+  arrival?: Pick<Arrival, "reason" | "calledByOwner">;
+  voiceLocale: VoiceLocale;
+}): TaskAnalysis {
+  const { cfg, thread, speaker, history, content, arrival, voiceLocale } = args;
+  const longSession = Boolean(thread.long_session);
+  if (speaker.modelTier !== "auto") {
+    const deep = longSession || speaker.modelTier === "deep";
+    return { tier: deep ? "deep" : "fast", reason: longSession ? "long session" : `fixed ${speaker.modelTier}`, score: 0 };
+  }
+  // Everything before the owner's current message; replies earlier in this turn (a summon) aren't history yet.
+  const current = history.findLastIndex((message) => message.role === "user");
+  const before = current >= 0 && history[current].content === content ? history.slice(0, current) : history;
+  const recent: RecentTurn[] = before.slice(-RECENT_MESSAGES).map((message) =>
+    message.role === "user"
+      ? { speaker: "owner", text: message.content }
+      : {
+          speaker: message.agent_id ?? "nef",
+          text: message.content,
+          tier: message.model ? (message.model === cfg.modelDeep ? "deep" : "fast") : null,
+        },
+  );
+  return analyzeTask({
+    message: content,
+    speakerId: speaker.id,
+    recent,
+    arrival: arrival ? { reason: arrival.reason, calledByOwner: arrival.calledByOwner } : null,
+    longSession,
+    locale: voiceLocale,
+  });
+}
+
 /**
  * One model reply by one speaker: build context, stream it through the
  * directive gate (and live speech when asked), then persist the reply, any
@@ -129,7 +176,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** Her mood line as she wrote it ("happy 0.6"); replayed in her history, never the overruled one. */
     let writtenMood: string | null = null;
     const history = db.listMessages(thread.id);
-    const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
+    const tier = modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
+    const useDeep = tier.tier === "deep";
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
@@ -351,6 +399,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           handoff: action,
           estimatedUsd: est,
           arrival: arrival ? { from: arrival.from.id, reason: arrival.reason } : null,
+          tier,
           thinking: timing?.thinking ?? null,
           cacheReadTokens: timing?.cacheReadTokens ?? null,
           cacheWriteTokens: timing?.cacheWriteTokens ?? null,
@@ -370,6 +419,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           outputTokens: timing?.outputTokens ?? null,
           estimatedUsd: est,
           moodSource,
+          tier: tier.tier,
+          tierReason: tier.reason,
         },
       });
     };
@@ -414,7 +465,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         ? `${trailing ?? ""}\n[context] Your last try had only the mood line and no words. Write the mood line, then your reply.`.trim()
         : trailing,
       history,
-      longSession: useDeep,
+      deep: useDeep,
       speaker: { id: speaker.id, names },
       handlers: {
         onText: (delta) => {

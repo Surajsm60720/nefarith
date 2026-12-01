@@ -44,7 +44,7 @@ One client codebase. Responsive layout must work on desktop and phone viewports 
 | `nef` | Nefarith (Nef) | Daily chat, routing, done-checks, risky-action confirms | Default; returns after specialists finish | `fast` |
 | `yuri` | Yuri | Careful review, multi-process help, soft handoffs | Plan needs a second look; another agent asks for care | `fast` or `deep` if reviewing a long plan |
 | `capella` | Capella (Ellie) | Concrete task execution; friendship thaw over repeated use | Owner has a defined job to finish | `fast` |
-| `amethyst` | Amethyst (Amy) | Hard / multi-step / high-stakes work | Job is deep, long, or must not fail casually | `deep` |
+| `amethyst` | Amethyst (Amy) | Hard / multi-step / high-stakes work | Job is deep, long, or must not fail casually | `auto`: Haiku for chat, Sonnet when the task analyzer (`src/server/task-analyzer.ts`) reads real work |
 | `sonora` | Sonora (Sunny) | Fast first pass, drafts, momentum, asking for help | Speed matters more than depth | `fast` |
 
 Personality lives in `character/<id>.md`. Capability tags on the registry drive routing, not vibes alone.
@@ -129,7 +129,7 @@ Provider is a **slot**. v1 supports:
 | Provider | When |
 | --- | --- |
 | **Ollama (local)** | Default for cast / handoff / personality testing on this Mac |
-| **Anthropic** | When the owner enables cloud; Haiku = `fast`, Sonnet = `deep` / long-session |
+| **Anthropic** | When the owner enables cloud; Haiku = `fast`, Sonnet = `deep` / long-session; `auto` picks per reply |
 
 **Local guidance for this 24GB Air (re-measure; don’t trust blog M4 numbers blindly):**
 
@@ -198,7 +198,7 @@ id, displayName, shortName,
 characterPath,           # character/<id>.md
 voice: { provider, voiceId, language },
 vrmPath | null,
-modelTier: fast | deep,
+modelTier: fast | deep | auto,
 capabilities: string[],  # routing tags
 personality summary      # one line for Nef’s router context
 ```

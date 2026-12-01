@@ -6,7 +6,8 @@ import { moodGuide } from "./mood.ts";
 export const AGENT_IDS = ["nef", "yuri", "capella", "amethyst", "sonora"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
-export type AgentModelTier = "fast" | "deep";
+/** "auto" lets the task analyzer pick fast or deep per reply (src/server/task-analyzer.ts). */
+export type AgentModelTier = "fast" | "deep" | "auto";
 
 export type VoiceLocale = "en" | "jp";
 
@@ -158,7 +159,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     accent: "#4a3a8a",
     vrmFile: "amethyst.vrm",
     file: "amethyst.md",
-    modelTier: "deep",
+    // Haiku for chat, Sonnet when the task needs it.
+    modelTier: "auto",
     voices: {
       // Soft, gentle delivery for the shy hard worker.
       en: { voiceId: "af_river", voiceLang: "a", speed: 0.84 },
