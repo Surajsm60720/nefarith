@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
-import { armParts, armsCrossedFor, haruValues, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
-import { HARU_MODELS, HaruModel, portraitMatrix, type HaruVariant } from "./live2d/runtime.ts";
+import { armParts, armsCrossedFor, haruValues, restMouthFor, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
+import { castModelUrl, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
@@ -30,11 +30,18 @@ type Props = {
   onStatus?: (status: StageStatus, detail: string) => void;
 };
 
-/** `?haru=stock` shows Live2D's unmodified Haru, for comparing against the recolour. */
-function variantFromUrl(): HaruVariant {
-  if (typeof window === "undefined") return "nef";
-  return new URLSearchParams(window.location.search).get("haru") === "stock" ? "stock" : "nef";
+type Variant = "cast" | "stock";
+
+/** `?haru=stock` shows Live2D's unmodified Haru, for comparing against the recolours. */
+function variantFromUrl(): Variant {
+  if (typeof window === "undefined") return "cast";
+  return new URLSearchParams(window.location.search).get("haru") === "stock" ? "stock" : "cast";
 }
+
+/** Dev timing for the performance check: when each companion's model was asked for and when she was drawn. */
+type SwapTiming = { agentId: string; requested: number; ready: number; cold: boolean };
+const swapLog: SwapTiming[] = [];
+if (typeof window !== "undefined") (window as unknown as { __live2dSwaps?: SwapTiming[] }).__live2dSwaps = swapLog;
 
 /** Fake vowels for the dev picker's "Talk" toggle (same as the 3D stage). */
 function fakeMouth(t: number): Mouth {
@@ -46,13 +53,20 @@ function fakeMouth(t: number): Mouth {
 }
 
 /**
- * Nef as a Live2D portrait: Live2D's sample model Haru, recoloured toward
- * Nef's palette, driven by the same mood blend, gaze, blink, and lip sync as
- * the 3D stage. Loads the Live2D runtime on first use.
+ * The cast as Live2D portraits: Live2D's sample model Haru, recoloured per
+ * companion, driven by the same mood blend, gaze, blink, and lip sync as the
+ * 3D stage. Loads the Live2D runtime on first use.
+ *
+ * One canvas and GL context live as long as the 2D stage does. A handoff
+ * swaps only the model: the new companion's set loads (from memory after the
+ * first time), the outgoing one stays drawn until it's ready, then its
+ * textures are released, so only one set is ever on the GPU.
  */
 export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const live = useRef({ emotion, amp, mouth, activity });
+  const agentRef = useRef(agent);
+  agentRef.current = agent;
   const onStatusRef = useRef(onStatus);
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
@@ -86,9 +100,14 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     let frame = 0;
     let haru: HaruModel | null = null;
     let mvp: Float32Array | null = null;
-    const profile = profileFor(agent.id);
-    const mixer = new MoodMixer(agent.id);
-    const eyes = new GazeController();
+    // Who is drawn, and whose model is on its way.
+    let shownId: string | null = null;
+    let loadingId: string | null = null;
+    const seen = new Set<string>();
+    let profile = profileFor(agentRef.current.id);
+    let mixer = new MoodMixer(agentRef.current.id);
+    let eyes = new GazeController();
+    let restMouth = restMouthFor(agentRef.current.id);
     let moodSeq = -1;
     let fallbackEmotion: string | null = null;
 
@@ -126,6 +145,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       cancelAnimationFrame(frame);
       haru?.release();
       haru = null;
+      shownId = null;
+      loadingId = null;
+      releaseShaders();
       report("error", "The Live2D canvas lost its graphics context.");
     };
     const onRestored = () => {
@@ -134,27 +156,50 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     canvas.addEventListener("webglcontextlost", onLost);
     canvas.addEventListener("webglcontextrestored", onRestored);
 
-    if (!gl) {
-      report("error", "WebGL isn't available for the Live2D stage.");
-    } else {
-      report("loading", `Loading ${agent.shortName} (Live2D)…`);
-      HaruModel.load(gl, HARU_MODELS[variant])
+    /** Load whoever holds the stage; the previous model keeps drawing until hers is ready. */
+    function swapTo(who: CastAgent) {
+      if (!gl || loadingId === who.id) return;
+      loadingId = who.id;
+      const requested = performance.now();
+      const cold = !seen.has(who.id);
+      if (!haru) report("loading", `Loading ${who.shortName} (Live2D)…`);
+      HaruModel.load(gl, variant === "stock" ? STOCK_MODEL : castModelUrl(who.id))
         .then((loaded) => {
-          if (disposed) {
+          if (disposed || loadingId !== who.id) {
             loaded.release();
             return;
           }
+          haru?.release();
           haru = loaded;
+          shownId = who.id;
+          loadingId = null;
+          seen.add(who.id);
+          // Her own posture, moods, and gaze start fresh.
+          profile = profileFor(who.id);
+          mixer = new MoodMixer(who.id);
+          eyes = new GazeController();
+          restMouth = restMouthFor(who.id);
+          moodSeq = -1;
+          fallbackEmotion = null;
           resize();
-          report("ready", `${agent.shortName} on stage (Live2D)`);
+          swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
+          report("ready", `${who.shortName} on stage (Live2D)`);
         })
         .catch((error: unknown) => {
+          if (disposed || loadingId !== who.id) return;
+          loadingId = null;
           const message = error instanceof Error ? error.message : String(error);
           console.warn("[live2d]", error);
-          if (/404/.test(message)) report("missing", "Live2D files not fetched (npm run live2d:fetch)");
+          haru?.release();
+          haru = null;
+          shownId = null;
+          if (/404/.test(message)) report("missing", `No 2D set for ${who.shortName} (npm run live2d:fetch)`);
           else report("error", message || "Live2D model didn't load");
         });
     }
+
+    if (!gl) report("error", "WebGL isn't available for the Live2D stage.");
+    else swapTo(agentRef.current);
 
     // Smoothed state, so nothing snaps.
     const smoothed: Record<string, number> = {};
@@ -170,7 +215,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     let t = 0;
 
     function syncMood(now: number, emotionNow: string) {
-      const stored = stageMoodFor(agent.id);
+      if (!shownId) return;
+      const stored = stageMoodFor(shownId);
       if (stored) {
         if (stored.seq === moodSeq) return;
         moodSeq = stored.seq;
@@ -191,6 +237,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1);
       last = now;
       t += dt;
+      const wanted = agentRef.current;
+      if (gl && wanted.id !== shownId && wanted.id !== loadingId && !gl.isContextLost()) swapTo(wanted);
       if (!haru || !mvp || !gl) return;
 
       const { emotion: emotionNow, amp: level, activity: state } = live.current;
@@ -248,7 +296,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       // Arms fold for the cross moods; the pose cross-fades the arm parts (~0.5 s).
       const crossed = armsCrossedFor(mood.dominant);
       haru.setParts(armParts(crossed));
-      haru.apply({ ...withBlush(haruValues(face, pose, crossed), haru.blushing, mood.blush), ...force });
+      haru.apply({ ...withBlush(haruValues(face, pose, crossed, restMouth), haru.blushing, mood.blush), ...force });
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {
@@ -280,10 +328,11 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       canvas.removeEventListener("webglcontextrestored", onRestored);
       haru?.release();
       haru = null;
+      releaseShaders();
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       if (canvas.parentElement === mount) mount.removeChild(canvas);
     };
-  }, [agent, picker, variant, attempt]);
+  }, [picker, variant, attempt]);
 
   return (
     <div className="vrm-stage live2d-stage" data-status={status} data-renderer="live2d">

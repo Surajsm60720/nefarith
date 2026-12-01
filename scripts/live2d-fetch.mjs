@@ -215,40 +215,53 @@ async function buildFramework() {
   }
 }
 
-/** Nef's version: Haru with recoloured textures; everything else points back at the stock files. */
+/**
+ * One texture set per companion (palettes in web/src/live2d/palettes.json),
+ * all sharing the one Haru runtime: each cast/<id>/haru.model3.json points its
+ * moc, physics, pose and expressions back at ../../haru/. cast/index.json lists
+ * the companions that have a 2D set, so the app knows whom to offer it for.
+ */
 function recolour(settings) {
   const python = join(ROOT, "tmp/kokoro/venv/bin/python");
-  const dir = join(OUT, "nef-haru");
+  const palettes = join(ROOT, "web/src/live2d/palettes.json");
+  const ids = Object.keys(JSON.parse(readFileSync(palettes, "utf8"))).filter((id) => !id.startsWith("$"));
+  const cast = join(OUT, "cast");
+  // The single-companion layout from before the cast had sets.
+  rmSync(join(OUT, "nef-haru"), { recursive: true, force: true });
   const run = spawnSync(
     existsSync(python) ? python : "python3",
-    ["-I", join(ROOT, "scripts/live2d_recolor.py"), join(OUT, "haru/haru.1024"), join(dir, "textures")],
+    ["-I", join(ROOT, "scripts/live2d_recolor.py"), join(OUT, "haru/haru.1024"), palettes, cast, ...ids],
     { stdio: "inherit" },
   );
   if (run.status !== 0) {
-    console.warn("Recolour failed (needs Python with Pillow and numpy); the stock Haru still works.");
+    rmSync(join(cast, "index.json"), { force: true });
+    console.warn("Recolour failed (needs Python with Pillow and numpy); only the stock Haru is available.");
     return;
   }
-  // The stage drives Haru procedurally; motions and their sounds aren't fetched for her.
+  // The stage drives Haru procedurally; motions and their sounds aren't loaded.
   const { Motions: _motions, ...refs } = settings.FileReferences;
-  const back = (file) => (file ? `../haru/${file}` : file);
-  const nef = {
-    ...settings,
-    FileReferences: {
-      ...refs,
-      Moc: back(refs.Moc),
-      Textures: refs.Textures.map((file) => `textures/${file.split("/").pop()}`),
-      Physics: back(refs.Physics),
-      Pose: back(refs.Pose),
-      DisplayInfo: back(refs.DisplayInfo),
-      // The stock settings don't list expressions; the stage reads Blushing for blush.
-      Expressions: ["Angry", "Blushing", "Normal", "Sad", "Smile", "Surprised", "f01", "f02"].map((name) => ({
-        Name: name,
-        File: `../haru/expressions/${name}.exp3.json`,
-      })),
-    },
-  };
-  save(join(dir, "nef-haru.model3.json"), JSON.stringify(nef, null, 2));
-  console.log("Nef-Haru: recoloured");
+  const back = (file) => (file ? `../../haru/${file}` : file);
+  for (const id of ids) {
+    const model = {
+      ...settings,
+      FileReferences: {
+        ...refs,
+        Moc: back(refs.Moc),
+        Textures: refs.Textures.map((file) => `textures/${file.split("/").pop()}`),
+        Physics: back(refs.Physics),
+        Pose: back(refs.Pose),
+        DisplayInfo: back(refs.DisplayInfo),
+        // The stock settings don't list expressions; the stage reads Blushing for blush.
+        Expressions: ["Angry", "Blushing", "Normal", "Sad", "Smile", "Surprised", "f01", "f02"].map((name) => ({
+          Name: name,
+          File: back(`expressions/${name}.exp3.json`),
+        })),
+      },
+    };
+    save(join(cast, id, "haru.model3.json"), JSON.stringify(model, null, 2));
+  }
+  save(join(cast, "index.json"), JSON.stringify({ agents: ids }, null, 2));
+  console.log(`Cast: ${ids.join(", ")}`);
 }
 
 mkdirSync(OUT, { recursive: true });

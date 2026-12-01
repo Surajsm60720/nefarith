@@ -14,13 +14,14 @@ export const LIVE2D_ROOT = "/vrm/live2d/";
 const CORE_URL = `${LIVE2D_ROOT}core/live2dcubismcore.min.js`;
 const FRAMEWORK_URL = `${LIVE2D_ROOT}framework/framework.mjs`;
 
-/** Nef's recoloured Haru, and the standard stock Haru for comparison (`?haru=stock`). */
-export const HARU_MODELS = {
-  nef: `${LIVE2D_ROOT}nef-haru/nef-haru.model3.json`,
-  stock: `${LIVE2D_ROOT}haru/haru.model3.json`,
-} as const;
+/** The standard stock Haru, for comparison (`?haru=stock`). */
+export const STOCK_MODEL = `${LIVE2D_ROOT}haru/haru.model3.json`;
+const CAST_INDEX = `${LIVE2D_ROOT}cast/index.json`;
 
-export type HaruVariant = keyof typeof HARU_MODELS;
+/** A companion's 2D set: Haru's shared runtime with her own textures. */
+export function castModelUrl(agentId: string): string {
+  return `${LIVE2D_ROOT}cast/${encodeURIComponent(agentId)}/haru.model3.json`;
+}
 
 type IdHandle = object;
 
@@ -91,6 +92,7 @@ type ModelSettings = {
 };
 
 let frameworkPromise: Promise<Framework> | null = null;
+let loadedFramework: Framework | null = null;
 
 /** Load a same-origin script as a blob, so the dev server's MIME type for it doesn't matter. */
 async function blobUrl(url: string, type: string): Promise<string> {
@@ -127,6 +129,7 @@ export function loadFramework(): Promise<Framework> {
       fw.CubismFramework.startUp(option);
     }
     if (!fw.CubismFramework.isInitialized()) fw.CubismFramework.initialize();
+    loadedFramework = fw;
     return fw;
   })();
   frameworkPromise.catch(() => {
@@ -135,35 +138,58 @@ export function loadFramework(): Promise<Framework> {
   return frameworkPromise;
 }
 
+/** Parse the cast index: the companion ids that have a 2D set. Anything malformed means none. */
+export function parseCastIndex(body: unknown): Set<string> {
+  const agents = (body as { agents?: unknown } | null)?.agents;
+  return new Set(Array.isArray(agents) ? agents.filter((id): id is string => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)) : []);
+}
+
 /**
- * Are the fetched files there? Checks the model settings parse (a missing file
- * may come back as the app's HTML) and the Core is served.
+ * Which companions have a 2D set: reads cast/index.json (a missing file may
+ * come back as the app's HTML, so it must parse) and checks the Core is served.
  */
-export async function live2dAvailable(variant: HaruVariant = "nef"): Promise<boolean> {
+export async function live2dCast(): Promise<Set<string>> {
   try {
-    const res = await fetch(HARU_MODELS[variant], { cache: "no-store" });
-    if (!res.ok) return false;
-    const settings = (await res.json()) as Partial<ModelSettings>;
-    if (!settings.FileReferences?.Moc) return false;
+    const res = await fetch(CAST_INDEX, { cache: "no-store" });
+    if (!res.ok) return new Set();
+    const ids = parseCastIndex(await res.json());
+    if (!ids.size) return ids;
     const core = await fetch(CORE_URL, { method: "HEAD", cache: "no-store" });
-    return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "");
+    return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "") ? ids : new Set();
   } catch {
-    return false;
+    return new Set();
   }
 }
 
+/**
+ * Files kept in memory for the page: the shared Haru runtime (moc, physics,
+ * pose, expressions, ~0.25 MB) and each companion's compressed textures
+ * (~1.2 MB a set, five sets at most). A handoff then decodes from memory
+ * instead of the network; only the on-stage set is ever uploaded to the GPU.
+ */
+const fileCache = new Map<string, Promise<Blob>>();
+
+function cachedBlob(url: string): Promise<Blob> {
+  let hit = fileCache.get(url);
+  if (!hit) {
+    hit = fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`${res.status} for ${url}`);
+      return res.blob();
+    });
+    fileCache.set(url, hit);
+    hit.catch(() => fileCache.delete(url));
+  }
+  return hit;
+}
+
 async function fetchBuffer(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${res.status} for ${url}`);
-  return res.arrayBuffer();
+  return (await cachedBlob(url)).arrayBuffer();
 }
 
 async function loadTexture(gl: WebGLRenderingContext, url: string): Promise<WebGLTexture> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${res.status} for ${url}`);
   // The renderer blends premultiplied colour. WebGL ignores UNPACK_PREMULTIPLY_ALPHA
   // for ImageBitmaps, so premultiply while decoding.
-  const bitmap = await createImageBitmap(await res.blob(), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
+  const bitmap = await createImageBitmap(await cachedBlob(url), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
   const texture = gl.createTexture();
   if (!texture) throw new Error("Could not create a texture");
   gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -176,6 +202,16 @@ async function loadTexture(gl: WebGLRenderingContext, url: string): Promise<WebG
   return texture;
 }
 
+/**
+ * Free the framework's shader cache. It's a singleton keyed by GL context, so
+ * every context it has drawn with stays alive until this runs; call it when
+ * the 2D stage's context is torn down or lost, after its model is released.
+ */
+export function releaseShaders() {
+  // Synchronous on purpose: a remount right after must not lose its fresh shaders to a late release.
+  loadedFramework?.CubismRenderer_WebGL?.doStaticRelease();
+}
+
 /** Where the Blushing expression lives: listed in the settings, else beside the stock model. */
 function blushingFile(expressions: { Name: string; File: string }[] | undefined): string {
   return expressions?.find((e) => e.Name === "Blushing")?.File ?? "expressions/Blushing.exp3.json";
@@ -183,9 +219,7 @@ function blushingFile(expressions: { Name: string; File: string }[] | undefined)
 
 async function loadExpression(url: string): Promise<ExpressionParam[] | null> {
   try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const body = (await res.json()) as { Parameters?: ExpressionParam[] };
+    const body = JSON.parse(await (await cachedBlob(url)).text()) as { Parameters?: ExpressionParam[] };
     return Array.isArray(body.Parameters) ? body.Parameters : null;
   } catch {
     return null;
@@ -211,7 +245,7 @@ export class HaruModel {
     private readonly gl: WebGLRenderingContext | WebGL2RenderingContext,
     private readonly user: CubismUserModel,
     private readonly model: CubismModel,
-    private readonly fw: Framework,
+    fw: Framework,
   ) {
     const ids = fw.CubismFramework.getIdManager();
     for (const name of HARU_PARAMS) {
@@ -230,7 +264,7 @@ export class HaruModel {
     const fw = await loadFramework();
     const base = new URL(url, window.location.href);
     const at = (file: string) => new URL(file, base).toString();
-    const settings = (await (await fetch(base)).json()) as ModelSettings;
+    const settings = JSON.parse(await (await cachedBlob(base.toString())).text()) as ModelSettings;
     const refs = settings.FileReferences;
 
     // Settle every texture before going on, so a failure can delete the ones that did load.
@@ -334,12 +368,15 @@ export class HaruModel {
     renderer.drawModel();
   }
 
-  /** Free the model, its textures, and the framework's per-context shader cache (one stage at a time). */
+  /**
+   * Free the model and its textures. The framework's shader cache is shared by
+   * every model on the context, so it's freed separately ({@link releaseShaders})
+   * when the context itself goes away, not on a handoff.
+   */
   release() {
     this.user.release();
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;
-    this.fw.CubismRenderer_WebGL?.doStaticRelease();
   }
 }
 

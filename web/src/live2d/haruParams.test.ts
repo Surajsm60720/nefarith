@@ -9,13 +9,14 @@ import {
   haruValues,
   mouthFor,
   REST_MOUTH,
+  restMouthFor,
   viewerAngles,
   withBlush,
   withExpression,
   type ExpressionParam,
   type HaruPose,
 } from "./haruParams.ts";
-import { portraitMatrix } from "./runtime.ts";
+import { parseCastIndex, portraitMatrix } from "./runtime.ts";
 import { figureFor, hasLive2D, rendererFor } from "./renderMode.ts";
 
 const REST: HaruPose = {
@@ -235,21 +236,54 @@ describe("portraitMatrix", () => {
 });
 
 describe("renderer choice", () => {
-  it("only Nef can go 2D, and only when the Live2D files exist", () => {
-    expect(hasLive2D("nef")).toBe(true);
-    expect(hasLive2D("yuri")).toBe(false);
-    expect(rendererFor("nef", "2d", true)).toBe("2d");
-    expect(rendererFor("nef", "2d", false)).toBe("3d");
-    expect(rendererFor("yuri", "2d", true)).toBe("3d");
-    expect(rendererFor("nef", "3d", true)).toBe("3d");
-    expect(rendererFor(null, "2d", true)).toBe("3d");
+  const ALL = new Set(["nef", "yuri", "capella", "amethyst", "sonora"]);
+  const SOME = new Set(["nef", "yuri"]);
+
+  it("any companion with a 2D set can go 2D; one choice covers the cast", () => {
+    for (const id of ALL) expect(rendererFor(id, "2d", ALL)).toBe("2d");
+    expect(hasLive2D("capella", SOME)).toBe(false);
+    expect(rendererFor("capella", "2d", SOME)).toBe("3d");
+    expect(rendererFor("nef", "2d", new Set())).toBe("3d");
+    expect(rendererFor("nef", "3d", ALL)).toBe("3d");
+    expect(rendererFor(null, "2d", ALL)).toBe("3d");
   });
 
-  it("a viewer who chose 2D waits for the file check instead of loading the VRM first", () => {
-    expect(figureFor("nef", "2d", null)).toBe("wait");
-    expect(figureFor("nef", "2d", true)).toBe("2d");
-    expect(figureFor("nef", "2d", false)).toBe("3d");
-    expect(figureFor("nef", "3d", null)).toBe("3d");
-    expect(figureFor("yuri", "2d", null)).toBe("3d");
+  it("a viewer who chose 2D waits for the set check instead of loading the VRM first", () => {
+    expect(figureFor("yuri", "2d", null)).toBe("wait");
+    expect(figureFor("yuri", "2d", ALL)).toBe("2d");
+    expect(figureFor("yuri", "2d", new Set())).toBe("3d");
+    expect(figureFor("yuri", "3d", null)).toBe("3d");
+  });
+
+  it("reads the cast index strictly", () => {
+    expect([...parseCastIndex({ agents: ["nef", "yuri"] })]).toEqual(["nef", "yuri"]);
+    expect(parseCastIndex({ agents: ["nef", "../x", 3] }).size).toBe(1);
+    expect(parseCastIndex("<!doctype html>").size).toBe(0);
+    expect(parseCastIndex(null).size).toBe(0);
+  });
+});
+
+describe("resting mouths", () => {
+  it("follow each character: Sunny brightest, Ellie's a hmph, Nef dry", () => {
+    expect(restMouthFor("sonora")).toBeGreaterThan(restMouthFor("yuri"));
+    expect(restMouthFor("yuri")).toBeGreaterThan(restMouthFor("nef"));
+    expect(restMouthFor("nef")).toBeGreaterThan(restMouthFor("capella"));
+    expect(restMouthFor("someone-new")).toBe(REST_MOUTH);
+    const v = haruValues(face(), REST, false, restMouthFor("sonora"));
+    expect(v.PARAM_MOUTH_FORM).toBeCloseTo(0.9);
+  });
+
+  it("Ellie's tsundere is the strongest in the cast", () => {
+    const blushOf = (id: string) => {
+      const mixer = new MoodMixer(id);
+      mixer.set("tsundere", 1, 0);
+      return mixer.sample(5);
+    };
+    const ellie = blushOf("capella");
+    for (const id of ["nef", "yuri", "amethyst", "sonora"]) {
+      const other = blushOf(id);
+      expect(ellie.blush).toBeGreaterThanOrEqual(other.blush);
+      expect(ellie.face.BRW_Angry).toBeGreaterThanOrEqual(other.face.BRW_Angry);
+    }
   });
 });

@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 
-/** Which renderer shows Nef: the VRM ("3d") or Live2D's Haru recoloured as Nef ("2d"). */
+/** Which renderer shows the cast: VRM ("3d") or Live2D's Haru recoloured per companion ("2d"). */
 export type StageRenderer = "3d" | "2d";
 
+/** Companions whose 2D set was built (`npm run live2d:fetch`), or null while that's being checked. */
+export type Live2DCast = ReadonlySet<string> | null;
+
+// One choice for the whole cast. The key predates the cast-wide switch (it was Nef's alone).
 const KEY = "nef.renderer";
 
-/** Only Nef has a Live2D stand-in; everyone else stays VRM. */
-export function hasLive2D(agentId: string | null | undefined): boolean {
-  return agentId === "nef";
+export function hasLive2D(agentId: string | null | undefined, cast: Live2DCast): boolean {
+  return Boolean(agentId && cast?.has(agentId));
 }
 
 export function readRenderer(): StageRenderer {
@@ -26,35 +29,35 @@ export function saveRenderer(next: StageRenderer) {
   }
 }
 
-/** What the stage should render for this companion, given the viewer's choice and whether Live2D files exist. */
-export function rendererFor(agentId: string | null | undefined, chosen: StageRenderer, available: boolean): StageRenderer {
-  return chosen === "2d" && available && hasLive2D(agentId) ? "2d" : "3d";
+/** What the stage renders for this companion: 2D only if chosen and she has a set. */
+export function rendererFor(agentId: string | null | undefined, chosen: StageRenderer, cast: Live2DCast): StageRenderer {
+  return chosen === "2d" && hasLive2D(agentId, cast) ? "2d" : "3d";
 }
 
 /**
  * What the stage shows right now. "wait" while a viewer who chose 2D is still
- * finding out whether the Live2D files exist, so they don't load the VRM first.
+ * finding out which sets exist, so they don't load the VRM first.
  */
-export function figureFor(agentId: string | null | undefined, chosen: StageRenderer, available: boolean | null): StageRenderer | "wait" {
-  if (available === null && chosen === "2d" && hasLive2D(agentId)) return "wait";
-  return rendererFor(agentId, chosen, available === true);
+export function figureFor(agentId: string | null | undefined, chosen: StageRenderer, cast: Live2DCast): StageRenderer | "wait" {
+  if (cast === null && chosen === "2d" && agentId) return "wait";
+  return rendererFor(agentId, chosen, cast);
 }
 
-let availability: Promise<boolean> | null = null;
+let availability: Promise<ReadonlySet<string>> | null = null;
 
 /**
- * The viewer's remembered renderer and whether the Live2D files were fetched
- * (`npm run live2d:fetch`). The availability check runs once per page and
- * pulls in only a tiny probe, not the Live2D runtime.
+ * The viewer's remembered renderer (one switch for the whole cast, kept across
+ * handoffs) and which companions have a 2D set. The check runs once per page
+ * and pulls in only a tiny probe, not the Live2D runtime.
  */
 export function useStageRenderer() {
   const [chosen, setChosen] = useState<StageRenderer>(readRenderer);
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const [cast, setCast] = useState<Live2DCast>(null);
 
   useEffect(() => {
     let live = true;
-    availability ??= import("./runtime.ts").then((mod) => mod.live2dAvailable());
-    availability.then((ok) => live && setAvailable(ok)).catch(() => live && setAvailable(false));
+    availability ??= import("./runtime.ts").then((mod) => mod.live2dCast());
+    availability.then((ids) => live && setCast(ids)).catch(() => live && setCast(new Set()));
     return () => {
       live = false;
     };
@@ -65,5 +68,5 @@ export function useStageRenderer() {
     saveRenderer(next);
   }
 
-  return { chosen, available, choose };
+  return { chosen, cast, choose };
 }

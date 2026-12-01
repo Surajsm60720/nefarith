@@ -170,8 +170,25 @@ export function mouthFor(face: FaceOutput) {
 /** Her resting MouthForm: Haru's default is a full smile (+1); Nef's is drier. */
 export const REST_MOUTH = 0.35;
 
+/**
+ * Each companion's resting mouth, from her character note: Nef dry and
+ * knowing, Yuri a calm warmth, Ellie a "hmph" just short of a frown, Amy a
+ * shy small smile, Sunny a big bright one.
+ */
+export const REST_MOUTHS: Readonly<Record<string, number>> = {
+  nef: REST_MOUTH,
+  yuri: 0.55,
+  capella: 0.05,
+  amethyst: 0.4,
+  sonora: 0.9,
+};
+
+export function restMouthFor(agentId: string): number {
+  return REST_MOUTHS[agentId] ?? REST_MOUTH;
+}
+
 /** Haru's parameter values for one frame, before blush. */
-export function haruValues(face: FaceOutput, pose: HaruPose, crossed = false): HaruValues {
+export function haruValues(face: FaceOutput, pose: HaruPose, crossed = false, restMouth = REST_MOUTH): HaruValues {
   const m = face.morphs;
   const brows = browsFor(m);
   const eyes = eyesFor(m, face.blink);
@@ -204,7 +221,7 @@ export function haruValues(face: FaceOutput, pose: HaruPose, crossed = false): H
     PARAM_BROW_R_ANGLE: clamp(brows.angle, -1, 1),
     PARAM_BROW_L_FORM: clamp(brows.form, -1, 1),
     PARAM_BROW_R_FORM: clamp(brows.form, -1, 1),
-    PARAM_MOUTH_FORM: clamp(REST_MOUTH + mouth.form, -1, 1),
+    PARAM_MOUTH_FORM: clamp(restMouth + mouth.form, -1, 1),
     PARAM_MOUTH_OPEN_Y: mouth.open,
     // Body: a fraction of the head turn, the lean, and the idle sway (Haru's body turns ±10).
     PARAM_BODY_ANGLE_X: clamp(pose.turn * DEG * 0.35 + pose.sway * 2.5, -10, 10),

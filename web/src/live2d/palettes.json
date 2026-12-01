@@ -1,0 +1,68 @@
+{
+  "$comment": "Each companion's 2D look on Live2D's standard Haru, from character/appearance.md. Every region is a ramp [shadow, mid, highlight] laid over Haru's own shading; eyes are the iris hue. Read by scripts/live2d_recolor.py and web/src/live2d/palettes.ts.",
+  "nef": {
+    "design": "Black hime-cut hair, teal eyes, black dress whose white details turned gold, gilded jabot.",
+    "hair": ["#0E0F13", "#1A1B21", "#4A5F86"],
+    "eyes": "#3E8C8A",
+    "skirt": ["#0B0A0D", "#151418", "#34313B"],
+    "bodice": ["#0B0A0D", "#151418", "#34313B"],
+    "bands": ["#6E4F17", "#B88A2E", "#F3DC8C"],
+    "collar": ["#6E4F17", "#B88A2E", "#F3DC8C"],
+    "sleeves": ["#0B0A0D", "#151418", "#34313B"],
+    "cuffs": ["#6E4F17", "#B88A2E", "#F3DC8C"],
+    "ribbon": ["#0B0A0D", "#151418", "#34313B"],
+    "tights": ["#0B0A0D", "#151418", "#34313B"]
+  },
+  "yuri": {
+    "design": "Plum hair, violet eyes, deep plum dress with silver bands and ribbon, white frilled collar, black thigh-highs.",
+    "hair": ["#2A1A2E", "#5A3A5E", "#A586B8"],
+    "eyes": "#8A73B0",
+    "skirt": ["#22132A", "#4A2C55", "#7E5E8C"],
+    "bodice": ["#22132A", "#4A2C55", "#7E5E8C"],
+    "bands": ["#62626E", "#B4B4C2", "#F2F2F8"],
+    "collar": ["#B4B0BE", "#E8E6EE", "#FFFFFF"],
+    "sleeves": ["#2E1E38", "#583C64", "#8C6E98"],
+    "cuffs": ["#62626E", "#B4B4C2", "#F2F2F8"],
+    "ribbon": ["#62626E", "#B4B4C2", "#F2F2F8"],
+    "tights": ["#0E0C10", "#1A171C", "#3A3440"]
+  },
+  "capella": {
+    "design": "Cherry hair, green eyes, ivory party dress with cherry-wine waistband and hem bands, black hairband.",
+    "hair": ["#4A1019", "#9A2B3E", "#D9687A"],
+    "eyes": "#4E9E4A",
+    "skirt": ["#B4A894", "#EDE4D2", "#FBF7EE"],
+    "bodice": ["#B4A894", "#EDE4D2", "#FBF7EE"],
+    "bands": ["#3E0F1A", "#7A2236", "#B0485C"],
+    "collar": ["#B4A894", "#EDE4D2", "#FBF7EE"],
+    "sleeves": ["#B4A894", "#EDE4D2", "#FBF7EE"],
+    "cuffs": ["#3E0F1A", "#7A2236", "#B0485C"],
+    "ribbon": ["#0C0A0C", "#1A1618", "#3A3236"],
+    "tights": ["#1E0A10", "#3A1620", "#5E2A38"]
+  },
+  "amethyst": {
+    "design": "Indigo-black hair, amethyst eyes, white frilled blouse, deep amethyst skirt, lighter amethyst collar and bows, white socks.",
+    "hair": ["#120E20", "#2A2440", "#5C4C8E"],
+    "eyes": "#8B6FD1",
+    "skirt": ["#1E1640", "#4A3A8A", "#8A76C8"],
+    "bodice": ["#B4B2C2", "#ECEBF2", "#FFFFFF"],
+    "bands": ["#2A1F55", "#6A55B0", "#A994E6"],
+    "collar": ["#5A48A0", "#A994E6", "#DCD0FA"],
+    "sleeves": ["#B4B2C2", "#ECEBF2", "#FFFFFF"],
+    "cuffs": ["#B4B2C2", "#ECEBF2", "#FFFFFF"],
+    "ribbon": ["#2A1F55", "#6A55B0", "#A994E6"],
+    "tights": ["#9C98A8", "#DCDAE4", "#F6F6FA"]
+  },
+  "sonora": {
+    "design": "Honey-orange hair, amber eyes, cream top, amber jacket sleeves with orange trim, black shorts, grey knee socks.",
+    "hair": ["#8A4A10", "#E89A3C", "#F6C478"],
+    "eyes": "#E0A030",
+    "skirt": ["#0E0D10", "#1C1B20", "#3C3A42"],
+    "bodice": ["#C4B294", "#FFF4E2", "#FFFDF6"],
+    "bands": ["#8A3A08", "#E0701E", "#F6A860"],
+    "collar": ["#8A3A08", "#E0701E", "#F6A860"],
+    "sleeves": ["#7A4808", "#E09A2A", "#F6CC70"],
+    "cuffs": ["#8A3A08", "#E0701E", "#F6A860"],
+    "ribbon": ["#8A3A08", "#E0701E", "#F6A860"],
+    "tights": ["#3E3E46", "#84848E", "#C4C4CC"]
+  }
+}

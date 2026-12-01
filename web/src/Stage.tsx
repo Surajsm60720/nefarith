@@ -11,7 +11,7 @@ const VrmStage = lazy(async () => {
   return { default: mod.VrmStage };
 });
 
-// Live2D (Nef only, for comparing against the VRM): loaded only when picked.
+// Live2D (a 2D set per companion, for comparing against the VRM): loaded only when picked.
 const Live2DStage = lazy(async () => {
   const mod = await import("./Live2DStage.tsx");
   return { default: mod.Live2DStage };
@@ -70,7 +70,7 @@ export function Stage({
   const state = presence.state === "sample" ? "idle" : presence.state;
   const renderers = useStageRenderer();
   // Live2D: "wait" holds the figure empty for the one availability probe, so a viewer who chose 2D never loads the VRM first.
-  const figure = figureFor(agent?.id, renderers.chosen, renderers.available);
+  const figure = figureFor(agent?.id, renderers.chosen, renderers.cast);
   const renderer = figure === "2d" ? "2d" : "3d";
   const figureProps = (who: CastAgent) => ({
     agent: who,
@@ -118,7 +118,7 @@ export function Stage({
         </StageBoundary>
       </div>
 
-      {agent && hasLive2D(agent.id) && renderers.available ? (
+      {agent && hasLive2D(agent.id, renderers.cast) ? (
         <div className="renderer-switch" role="group" aria-label={`Show ${agent.shortName} as`}>
           {(["3d", "2d"] as const).map((option) => (
             <button
