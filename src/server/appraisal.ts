@@ -46,6 +46,7 @@ Rules:
 - Romantic or flirty lines get affection, never offence. Pick the mood from her temperament.
 - When the owner is sad: whisper for comfort, heartbroken for grief or real pain.
 - Neutral only when nothing personal or emotional is in the message.
+- The owner warmly praising, preferring or gushing about another companion is jealous (0.3 to 0.6), even though the words are happy ones: she hears them about someone else. Only Amy, too shy to say it, may be flustered instead.
 - Recent lines give context (a running joke, a callback), but the owner's newest message decides.
 - With Ellie, friendship matters: guarded means she covers it (tsundere over happy); close means warmth shows more openly.
 

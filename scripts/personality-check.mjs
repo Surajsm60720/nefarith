@@ -10,7 +10,7 @@
  *   node --import tsx scripts/personality-check.mjs --compare old.md --against new.md
  *                                                                   # compare two saved runs, no model calls
  *
- * Other flags: --only nef,capella   --out <file.md>   --budget 0.5   --dry   --keep-db
+ * Other flags: --only nef,capella   --ids joke,romantic   --out <file.md>   --budget 0.5   --dry   --keep-db
  *
  * How it reaches the turn path: it builds the hub exactly like
  * src/server/index.ts does (loadConfig, loadAgents, openDb, createAnthropic,
@@ -33,7 +33,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { loadConfig, assertReady } from "../src/server/config.ts";
 import { loadAgents, AGENT_IDS } from "../src/server/agents.ts";
 import { openDb } from "../src/server/db.ts";
-import { createAnthropic, marksOwnCache } from "../src/server/anthropic.ts";
+import { createAnthropic, createMoodAppraiser, marksOwnCache } from "../src/server/anthropic.ts";
 import { createApp } from "../src/server/app.ts";
 import { estimateLlmUsd } from "../src/server/usage.ts";
 import { addressedAgents, addressesEveryone } from "../src/server/address.ts";
@@ -44,7 +44,7 @@ const DATA_FENCE = "```json personality-data";
 // ---------- args ----------
 
 function parseArgs(argv) {
-  const args = { judge: false, compare: null, against: null, only: null, out: null, budget: 0.5, dry: false, keepDb: false };
+  const args = { judge: false, compare: null, against: null, only: null, ids: null, out: null, budget: 0.5, dry: false, keepDb: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -56,6 +56,7 @@ function parseArgs(argv) {
     else if (arg === "--compare") args.compare = next();
     else if (arg === "--against") args.against = next();
     else if (arg === "--only") args.only = next().split(",").map((s) => s.trim()).filter(Boolean);
+    else if (arg === "--ids") args.ids = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--out") args.out = next();
     else if (arg === "--budget") args.budget = Number(next());
     else if (arg === "--dry") args.dry = true;
@@ -174,7 +175,10 @@ async function startHub(tempDir) {
   const agents = loadAgents(cfg.root);
   const db = openDb(cfg);
   const anthropic = createAnthropic(cfg);
-  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents });
+  const appraise = createMoodAppraiser(cfg);
+  // Like the hub on boot: the first appraisal is the slow one; don't time it.
+  await appraise({ agentId: "nef", shortName: "Nef", ownerText: "hey", recent: [] });
+  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents, appraise });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   return { cfg, agents, db, app, base: address };
 }
@@ -217,13 +221,18 @@ async function runPrompt(hub, companionId, prompt) {
   const events = parseSse(await res.text());
   const turns = [];
   const errors = [];
+  // The hub sends one `mood` event per speaker before her first words.
+  const moods = [];
   for (const { event, data } of events) {
     if (event === "error") errors.push(data.error);
+    if (event === "mood") moods.push(data);
     if (event !== "done") continue;
+    const appraised = moods.find((m) => m.agentId === data.agent_id) ?? null;
     turns.push({
       agentId: data.agent_id,
       text: data.content,
       model: data.model,
+      mood: appraised ? { mood: appraised.mood, intensity: appraised.intensity } : null,
       emotions: (data.sentences ?? []).map((s) => s.emotion),
       handoff: data.handoff ?? null,
       remembered: (data.remembered ?? []).map((m) => (m.status === "proposed" ? `(proposed) ${m.content}` : m.content)),
@@ -231,6 +240,7 @@ async function runPrompt(hub, companionId, prompt) {
       outputTokens: data.usage?.outputTokens ?? 0,
       latencyMs: data.usage?.latencyMs ?? null,
       usd: data.usage?.estimatedUsd ?? 0,
+      appraisal: data.usage?.appraisal ?? null,
     });
   }
   return { turns, errors };
@@ -276,7 +286,8 @@ Judge voice and behaviour, not factual quality. Be strict: generic friendliness 
 Answer with only a JSON array, one object per reply, in order: [{"id": "...", "score": 1-5, "reason": "one short line naming the specific evidence"}]`;
   const response = await client.messages.create({
     model: JUDGE_MODEL,
-    max_tokens: 4096,
+    // 15 prompts with a reason each outgrew 4096 and cut the JSON off.
+    max_tokens: 12000,
     system,
     messages: [{ role: "user", content: JSON.stringify(items, null, 2) }],
     // Same request field the hub uses for its light-thinking plan.
@@ -312,6 +323,33 @@ function emotionSummary(emotions) {
   return [...counts].map(([e, n]) => (n > 1 ? `${e} ×${n}` : e)).join(", ");
 }
 
+function appraisalSummary(rows) {
+  const model = rows.filter((r) => r.source === "model").length;
+  const p50 = (key) => {
+    const sorted = rows.map((r) => r[key] ?? 0).sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+  return `Mood appraisals: ${model} by model, ${rows.length - model} by heuristic fallback · p50 call ${p50("latencyMs")}ms · p50 wait before the reply ${p50("waitMs")}ms (cost included in the totals)`;
+}
+
+function moodLabel(mood) {
+  return mood ? `${mood.mood} ${Number(mood.intensity).toFixed(2)}` : "–";
+}
+
+/** Appraised moods per companion: "flustered ×3, happy ×2". */
+function moodMarkdown(run) {
+  const rows = run.companions.map((c) => {
+    const counts = new Map();
+    for (const r of c.results) {
+      const key = r.mood?.mood ?? "–";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const spread = [...counts].sort((a, b) => b[1] - a[1]).map(([m, n]) => (n > 1 ? `${m} ×${n}` : m)).join(", ");
+    return `| ${c.shortName} | ${spread} |`;
+  });
+  return ["## Moods", "", "What the appraisal decided before each reply (`mood` event).", "", "| Companion | Moods |", "|---|---|", ...rows, ""].join("\n");
+}
+
 function handoffLabel(handoff, names) {
   if (!handoff) return "none";
   if (handoff.type === "summon") return `summon ${names[handoff.agentId] ?? handoff.agentId} (${handoff.reason})`;
@@ -345,6 +383,7 @@ function renderMarkdown(run, comparison) {
   out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
+  if (run.appraisals?.length) out.push(`- ${appraisalSummary(run.appraisals)}`);
   if (run.judge) out.push(`- Judge: tokens in ${run.judge.inputTokens} / out ${run.judge.outputTokens} · est. $${run.judge.usd.toFixed(4)}`);
   out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
   out.push(`- Total est. cost: $${(run.totals.usd + (run.judge?.usd ?? 0)).toFixed(4)}`, "");
@@ -360,6 +399,7 @@ function renderMarkdown(run, comparison) {
     }
     out.push("");
   }
+  out.push(moodMarkdown(run));
   if (comparison) out.push(comparison, "");
 
   for (const c of run.companions) {
@@ -370,7 +410,7 @@ function renderMarkdown(run, comparison) {
       out.push(`**Owner:** ${r.prompt}`, "");
       if (r.expect) out.push(`_Looking for: ${r.expect}_`, "");
       out.push(quote(r.reply), "");
-      const meta = [`emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
+      const meta = [`mood: ${moodLabel(r.mood)}`, `emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
       if (r.remembered.length) meta.push(`remembered: ${r.remembered.join("; ")}`);
       if (r.errors.length) meta.push(`errors: ${r.errors.join("; ")}`);
       out.push(meta.join(" · "), "");
@@ -400,7 +440,8 @@ async function main() {
   const promptSet = JSON.parse(readFileSync(resolve(root, "scripts/personality/prompts.json"), "utf8"));
   const ids = AGENT_IDS.filter((id) => !args.only || args.only.includes(id));
   for (const id of ids) {
-    for (const prompt of promptSet.companions[id] ?? []) {
+    promptSet.companions[id] = (promptSet.companions[id] ?? []).filter((p) => !args.ids || args.ids.includes(p.id));
+    for (const prompt of promptSet.companions[id]) {
       const called = addressedAgents(prompt.text);
       if (called.length || addressesEveryone(prompt.text)) {
         throw new Error(`${id}/${prompt.id} would call someone on stage by name; reword it: ${prompt.text}`);
@@ -439,6 +480,8 @@ async function main() {
     promptsPerCompanion: Math.max(...ids.map((id) => promptSet.companions[id].length)),
     companions: [],
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, usd: 0 },
+    /** One per companion turn: how the mood was decided and what it cost in time. */
+    appraisals: [],
     judge: null,
   };
 
@@ -465,6 +508,11 @@ async function main() {
           companion.outputTokens += t.outputTokens;
           companion.usd += t.usd;
           if (t.agentId === id && !companion.models.includes(t.model)) companion.models.push(t.model);
+          if (t.appraisal) {
+            run.appraisals.push({ source: t.appraisal.source, latencyMs: t.appraisal.latencyMs, waitMs: t.appraisal.waitMs });
+            run.totals.usd += t.appraisal.estimatedUsd ?? 0;
+            companion.usd += t.appraisal.estimatedUsd ?? 0;
+          }
         }
         companion.results.push({
           promptId: prompt.id,
@@ -473,6 +521,7 @@ async function main() {
           locale: prompt.locale ?? "en",
           prompt: prompt.text,
           reply: own?.text ?? null,
+          mood: own?.mood ?? null,
           emotions: own?.emotions ?? [],
           handoff: own?.handoff ?? null,
           remembered: own?.remembered ?? [],
@@ -489,7 +538,14 @@ async function main() {
       const client = judgeClient(hub.cfg);
       run.judge = { model: JUDGE_MODEL, inputTokens: 0, outputTokens: 0, usd: 0 };
       for (const companion of run.companions) {
-        const verdict = await judgeCompanion(client, hub.agents.get(companion.id), companion.results);
+        let verdict;
+        try {
+          verdict = await judgeCompanion(client, hub.agents.get(companion.id), companion.results);
+        } catch (error) {
+          // Keep the replies: a judge failure shouldn't throw the whole run away.
+          log(`judge failed for ${companion.shortName}: ${error instanceof Error ? error.message.slice(0, 200) : error}`);
+          continue;
+        }
         run.judge.inputTokens += verdict.inputTokens;
         run.judge.outputTokens += verdict.outputTokens;
         run.judge.usd += verdict.usd;
