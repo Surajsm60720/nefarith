@@ -40,3 +40,20 @@ describe("withCacheBreakpoint", () => {
     assert.deepEqual(marked[2]?.content, [{ type: "text", text: "how's it going", cache_control: { type: "ephemeral" } }]);
   });
 });
+
+describe("thinkingOff", () => {
+  it("never sends disabled to a model that rejects it", async () => {
+    const { thinkingOff, thinkingFields } = await import("./anthropic.ts");
+    assert.deepEqual(thinkingOff("claude-haiku-5-5"), { thinking: { type: "disabled" } });
+    assert.deepEqual(thinkingOff("claude-haiku-4-5"), { thinking: { type: "disabled" } });
+    assert.deepEqual(thinkingOff("claude-sonnet-5"), { thinking: { type: "disabled" } });
+    assert.deepEqual(thinkingOff("claude-sonnet-5-5"), { thinking: { type: "between_tools" } });
+    assert.deepEqual(thinkingOff("anthropic.claude-sonnet-5-5"), { thinking: { type: "between_tools" } });
+    for (const model of ["claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-mythos-5-2", "some-future-model"]) {
+      assert.deepEqual(thinkingOff(model), { output_config: { effort: "low" } }, model);
+    }
+    assert.deepEqual(thinkingFields({ mode: "off" }, "claude-sonnet-5-5"), { thinking: { type: "between_tools" } });
+    assert.deepEqual(thinkingFields({ mode: "light" }, "claude-sonnet-5-5"), { output_config: { effort: "low" } });
+    assert.deepEqual(thinkingFields({ mode: "full" }, "claude-sonnet-5-5"), {});
+  });
+});

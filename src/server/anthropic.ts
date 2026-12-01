@@ -25,9 +25,21 @@ export function planThinking(args: { deep: boolean; latestUserText: string; ligh
   return looksLikeWork ? { mode: "light" } : { mode: "off" };
 }
 
+/**
+ * Request fields that turn thinking off on `model`. Only some models take
+ * `disabled`: Claude Sonnet 5.5 rejects it (400) and takes `between_tools`;
+ * Opus 5.5, Fable and Mythos can't turn thinking off at all, and anything
+ * unknown is treated the same way: thinking stays adaptive at low effort.
+ */
+export function thinkingOff(model: string): Record<string, unknown> {
+  if (/sonnet-5-5/.test(model)) return { thinking: { type: "between_tools" } };
+  if (/haiku|sonnet-4|sonnet-5(?!-\d)|opus-4/.test(model)) return { thinking: { type: "disabled" } };
+  return { output_config: { effort: "low" } };
+}
+
 /** Request fields for a plan. Passed through because SDK 0.71 predates them. */
-function thinkingFields(plan: ThinkingPlan): Record<string, unknown> {
-  if (plan.mode === "off") return { thinking: { type: "disabled" } };
+export function thinkingFields(plan: ThinkingPlan, model: string): Record<string, unknown> {
+  if (plan.mode === "off") return thinkingOff(model);
   if (plan.mode === "light") return { output_config: { effort: "low" } };
   return {};
 }
@@ -103,7 +115,7 @@ export function createTranslator(cfg: Config): Translate {
       max_tokens: maxTokens,
       system,
       messages: [{ role: "user", content: text }],
-      thinking: { type: "disabled" },
+      ...thinkingOff(cfg.modelGloss),
     } as Parameters<typeof client.messages.create>[0] & { stream?: false });
     const message = response as Anthropic.Message;
     if (message.stop_reason === "refusal") throw new Error("The model declined to translate this line");
@@ -197,7 +209,7 @@ export function createAnthropic(cfg: Config) {
             ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
             : args.system,
           messages,
-          ...thinkingFields(plan),
+          ...thinkingFields(plan, model),
         } as Parameters<typeof client.messages.stream>[0]);
 
         stream.on("text", (delta) => {

@@ -6,6 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, it, vi } from "vitest";
 
 /** Every request the hub sends to the (stubbed) Anthropic client. */
 const sent = vi.hoisted(() => [] as Array<Record<string, any>>);
+/** Replies to give, in order; the default once they run out. */
+const script = vi.hoisted(() => [] as string[]);
 
 vi.mock("@anthropic-ai/sdk", () => {
   class FakeAnthropic {
@@ -13,7 +15,7 @@ vi.mock("@anthropic-ai/sdk", () => {
       stream(params: Record<string, any>) {
         sent.push(params);
         const listeners: Array<(delta: string) => void> = [];
-        const text = "neutral 0.3\nMm, okay. Let's see.";
+        const text = script.shift() ?? "neutral 0.3\nMm, okay. Let's see.";
         return {
           on(event: string, listener: (delta: string) => void) {
             if (event === "text") listeners.push(listener);
@@ -141,7 +143,8 @@ describe("model tier through the real turn path (Anthropic client stubbed)", () 
     const thread = db.createThread("nef-1", "New chat", new Date().toISOString(), "nef");
     const request = await say(thread.id, "Plan the migration of our billing tables to the new schema, carefully.");
     assert.equal(request.model, "claude-haiku-5-5");
-    assert.deepEqual(lastTier(thread.id).tier, { tier: "fast", reason: "fixed fast", score: 0 });
+    // Only auto-tier companions log the analyzer's call.
+    assert.equal(lastTier(thread.id).tier, null);
   });
 
   it("a long session runs everyone deep", async () => {
@@ -158,5 +161,75 @@ describe("model tier through the real turn path (Anthropic client stubbed)", () 
     const thread = db.createThread("amy-3", "New chat", new Date().toISOString(), "amethyst");
     const request = await say(thread.id, "Use the cheaper model, but compare Stripe and Paddle for me.");
     assert.equal(request.model, "claude-haiku-5-5");
+  });
+});
+
+describe("Sonnet never gets thinking disabled, whatever the tiers are set to", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-model-tier-sonnet-"));
+  const real = loadConfig();
+  const cfg = {
+    ...real,
+    dataDir: dir,
+    dbPath: join(dir, "test.sqlite"),
+    notesDir: join(dir, "notes"),
+    anthropicApiKey: "test-key",
+    anthropicBaseUrl: "https://api.anthropic.com",
+    // Someone points the fast tier at Sonnet 5.5.
+    modelFast: "claude-sonnet-5-5",
+    modelDeep: "claude-sonnet-5-5",
+  };
+  const agents = loadAgents(cfg.root);
+  let db: Db;
+  let runTurn: ReturnType<typeof createTurnRunner>;
+  beforeAll(() => {
+    db = openDb(cfg);
+    runTurn = createTurnRunner({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg),
+      agents,
+      liveSpeech: createLiveSpeech(),
+      speech: createSpeechJobs({ cfg, voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    sent.length = 0;
+    script.length = 0;
+  });
+  const noDisabled = () => {
+    assert.ok(sent.length > 0);
+    for (const request of sent) {
+      assert.equal(request.model, "claude-sonnet-5-5");
+      assert.notEqual(request.thinking?.type, "disabled", JSON.stringify(request.thinking));
+    }
+  };
+
+  it("on a plain chat reply (thinking off becomes between_tools)", async () => {
+    const thread = db.createThread("s-1", "New chat", new Date().toISOString(), "nef");
+    await runTurn({ thread, content: "hey", source: "typed", speak: false, emit: () => {} });
+    noDisabled();
+    assert.deepEqual(sent[0].thinking, { type: "between_tools" });
+  });
+
+  it("on the retry after a reply that was only a mood line", async () => {
+    script.push("mood neutral 0.3\n", "mood neutral 0.3\nThere we go.");
+    const thread = db.createThread("s-2", "New chat", new Date().toISOString(), "nef");
+    await runTurn({ thread, content: "hey", source: "typed", speak: false, emit: () => {} });
+    assert.equal(sent.length, 2, "the empty reply got one retry");
+    noDisabled();
+  });
+
+  it("on a summon: the companion called on answers without disabled thinking too", async () => {
+    script.push("mood neutral 0.3\nThat one's Ellie's.\nsummon capella sort the downloads folder", "mood neutral 0.3\nFine. Give it here.");
+    const thread = db.createThread("s-3", "New chat", new Date().toISOString(), "nef");
+    await runTurn({ thread, content: "can you sort my downloads folder", source: "typed", speak: false, emit: () => {} });
+    assert.equal(sent.length, 2, "Nef, then Capella");
+    noDisabled();
   });
 });

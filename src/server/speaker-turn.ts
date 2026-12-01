@@ -102,8 +102,11 @@ export function forClient(message: Message) {
   return { ...message, sentences };
 }
 
-/** Messages of the thread the analyzer sees before the owner's current one. */
-const RECENT_MESSAGES = 16;
+/**
+ * Messages of the thread the analyzer sees before the owner's current one:
+ * enough for a whole-chat model ask ("from now on…") to hold.
+ */
+const RECENT_MESSAGES = 400;
 
 /**
  * Which model this reply runs on. Fixed-tier companions keep today's rule
@@ -399,7 +402,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           handoff: action,
           estimatedUsd: est,
           arrival: arrival ? { from: arrival.from.id, reason: arrival.reason } : null,
-          tier,
+          // The analyzer's call; only auto-tier companions have one worth showing.
+          tier: speaker.modelTier === "auto" ? tier : null,
           thinking: timing?.thinking ?? null,
           cacheReadTokens: timing?.cacheReadTokens ?? null,
           cacheWriteTokens: timing?.cacheWriteTokens ?? null,

@@ -51,6 +51,8 @@ const TABLE: Array<[ModelTier, string]> = [
   ["fast", "I'm so stressed about money lately"],
   ["fast", "delete that last message lol"],
   ["fast", "help me write a birthday message for my mom"],
+  ["fast", "can you help me with the script for my wedding speech?"],
+  ["fast", "do you like my new git hoodie lol"],
   // Japanese chat.
   ["fast", "ねえ、今日なんか疲れた。ちょっと話そ？"],
   ["fast", "ありがとう、助かった！"],
@@ -348,5 +350,188 @@ describe("arrival", () => {
   }
   it("the owner calling her by name for a job still reads the message", () => {
     assert.equal(tierOf(PLAN, { arrival: { reason: "called by name", calledByOwner: true } }), "deep");
+  });
+});
+
+describe("review: thanks or warmth don't cancel a real task", () => {
+  for (const message of [
+    "haha ok, so should we drop the users table in production",
+    "thanks! can you help me migrate postgres to v16?",
+    "ありがとう、次はデータベースの移行を手伝って",
+    "help me with my taxes thanks",
+    "you're great, now migrate my database",
+    "I love you, can you check my lease contract?",
+    "just try a quick fix for the migration please",
+  ]) {
+    it(`deep: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.equal(result.tier, "deep", result.reason);
+    });
+  }
+  for (const message of ["my code crashed lol", "delete that last message lol", "I'm so stressed about money lately"]) {
+    it(`touching her lane on the fast model thinks a little: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.deepEqual([result.tier, result.think], ["fast", "light"], result.reason);
+    });
+  }
+});
+
+describe("review: only real model asks count", () => {
+  for (const message of [
+    "try the best ramen place near you",
+    "you should try your best on this",
+    "このかわいいモデルさん知ってる？",
+    "use the fast lane",
+    "I'll go with the light one",
+  ]) {
+    it(`not a model ask: ${message}`, () => {
+      assert.doesNotMatch(analyzeTask(base(message)).reason, /asked for/);
+    });
+  }
+  for (const [message, tier] of [
+    ["use the fast model", "fast"],
+    ["switch to haiku", "fast"],
+    ["use your best brain for this", "deep"],
+    ["go with sonnet", "deep"],
+    ["一番いいモデルで", "deep"],
+    ["安いモデルでお願い", "fast"],
+  ] as const) {
+    it(`model ask: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.equal(result.tier, tier);
+      assert.match(result.reason, /asked for/);
+    });
+  }
+});
+
+describe("review: lane work without the old keywords", () => {
+  for (const message of [
+    "write me a python script that renames all files in a folder by date",
+    "my React app re-renders forever when I open the settings page",
+    "npm install keeps failing with ERESOLVE",
+    "Our API latency doubled since yesterday's release, where do we start?",
+    "the deploy failed again",
+    "ユーザー登録のAPIを作って",
+    "このSQLが遅い理由を教えて",
+  ]) {
+    it(`deep: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.equal(result.tier, "deep", result.reason);
+    });
+  }
+  for (const message of ["explain how TCP congestion control works", "help me write an email to my boss asking for a raise"]) {
+    it(`fast with light thinking: ${message}`, () => {
+      const result = analyzeTask(base(message));
+      assert.deepEqual([result.tier, result.think], ["fast", "light"], result.reason);
+    });
+  }
+});
+
+describe("review: substantive mid-task replies stick", () => {
+  const herPlan =
+    "Um, okay. First, take a backup with pg_dump. Then check the collation versions on the template databases, because a mismatch on template1 can break the restore. On RDS the steps are a little different.";
+  const recent: RecentTurn[] = [
+    { speaker: "owner", text: PLAN },
+    { speaker: "amethyst", text: herPlan, tier: "deep" },
+  ];
+  for (const message of [
+    "I ran the first command and it printed some warnings about collation versions mismatch on template1",
+    "does that work on RDS too",
+    "it says permission denied",
+    "実行したらエラーが出た",
+  ]) {
+    it(`deep: ${message}`, () => {
+      const result = analyzeTask(base(message, { recent }));
+      assert.equal(result.tier, "deep", result.reason);
+    });
+  }
+
+  it("substantive follow-ups don't use up the filler allowance", () => {
+    const steps: RecentTurn[] = [...recent];
+    const said = (owner: string) => {
+      const result = analyzeTask(base(owner, { recent: steps }));
+      steps.push({ speaker: "owner", text: owner }, { speaker: "amethyst", text: herPlan, tier: result.tier });
+      return result.tier;
+    };
+    assert.equal(said("ok"), "deep");
+    assert.equal(said("I ran pg_dump and it printed a warning about template1"), "deep");
+    assert.equal(said("go on"), "deep");
+    assert.equal(said("does the collation fix work on RDS too"), "deep");
+    assert.equal(said("next"), "deep");
+    // Three fillers used: the fourth drops to fast.
+    assert.equal(said("ok"), "fast");
+  });
+
+  it("chat still ends it", () => {
+    assert.equal(tierOf("thanks, good night", { recent }), "fast");
+  });
+});
+
+describe("review: personal moments need a person", () => {
+  for (const message of [
+    "好きな食べ物は？",
+    "寿司が好き",
+    "さすがに疲れた",
+    "すごいね、このバグ",
+    "my favourite color is blue",
+    "I missed you on the call",
+    "that crush of data",
+    "she said the movie was amazing",
+  ]) {
+    it(`no light thinking: ${message}`, () => {
+      assert.equal(analyzeTask(base(message)).think === "light" && /personal moment/.test(analyzeTask(base(message)).reason), false);
+    });
+  }
+  for (const message of ["I missed you today.", "you're the best, Amy", "アミーのこと好きだよ", "君はすごいね"]) {
+    it(`light thinking: ${message}`, () => {
+      assert.match(analyzeTask(base(message)).reason, /personal moment/);
+    });
+  }
+});
+
+describe("review: whole-chat model asks persist", () => {
+  const chatAfter = (ask: string, n: number) =>
+    conversation([{ owner: ask, her: "fast" }, ...Array.from({ length: n }, (_, i) => ({ owner: `chat ${i}`, her: "fast" as ModelTier }))]);
+  it("'from now on use the cheaper model' holds past the one-off window, even for work", () => {
+    const result = analyzeTask(base(PLAN, { recent: chatAfter("from now on use the cheaper model", 10) }));
+    assert.equal(result.tier, "fast");
+    assert.match(result.reason, /for this chat/);
+  });
+  it("until the owner asks otherwise", () => {
+    const recent = [...chatAfter("from now on use the cheaper model", 6), ...conversation([{ owner: "ok, use the best model again", her: "deep" }])];
+    assert.equal(tierOf("hi", { recent }), "deep");
+  });
+  it("これから alone isn't a whole-chat ask; これからは is", () => {
+    assert.equal(tierOf(PLAN, { recent: chatAfter("これから安いモデルで", 0) }), "deep");
+    assert.equal(tierOf(PLAN, { recent: chatAfter("これからは安いモデルで", 0) }), "fast");
+    assert.equal(tierOf(PLAN, { recent: chatAfter("今後は安いモデルで", 6) }), "fast");
+  });
+});
+
+describe("review: the turn that started a deep run never counts as a follow-up", () => {
+  const fourFollowUps = (steps: Array<{ owner: string; her?: ModelTier }>) => {
+    const tiers: ModelTier[] = [];
+    for (const followUp of ["and then?", "go on", "next?", "and after that?"]) {
+      const result = analyzeTask(base(followUp, { recent: conversation(steps) }));
+      tiers.push(result.tier);
+      steps.push({ owner: followUp, her: result.tier });
+    }
+    return tiers;
+  };
+  it("after a job another companion handed her (no work words in the owner's message)", () => {
+    assert.deepEqual(fourFollowUps([{ owner: "hi", her: "fast" }, { owner: "Can you take this one?", her: "deep" }]), ["deep", "deep", "deep", "fast"]);
+  });
+  it("after a best-model ask, once the ask itself has expired, it falls back to the filler limit", () => {
+    const steps = [
+      { owner: "use your best model: what should we name the cat", her: "deep" as ModelTier },
+      { owner: "and then?", her: "deep" as ModelTier },
+      { owner: "go on", her: "deep" as ModelTier },
+      { owner: "next?", her: "deep" as ModelTier },
+      { owner: "more?", her: "deep" as ModelTier },
+    ];
+    // The ask covered the owner's next four messages; outside it, the run is over its filler allowance.
+    const result = analyzeTask(base("and after that?", { recent: conversation(steps) }));
+    assert.equal(result.tier, "fast", result.reason);
+    assert.match(result.reason, /limit/);
   });
 });
