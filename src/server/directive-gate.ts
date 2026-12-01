@@ -73,8 +73,12 @@ export function stripControlTags(text: string, final = true): string {
  * the summon line; those trailing lines must not hide the directive.
  */
 export function isFenceOrBlank(line: string): boolean {
-  return /^\s*(?:`{1,3}[\w-]*)?\s*$/.test(line);
+  return /^\s*(?:`{1,3}[\w-]*)?\s*$/.test(line) || EMOTION_ONLY.test(line);
 }
+
+/** A line holding nothing but emotion tags ("[emotion:quiet]"): no words to say or hide behind. */
+const EMOTION_ONLY = /^\s*(?:\[emotion:[a-z]+\]\s*)+$/i;
+const EMOTION_PARTIAL = /^\s*\[(?:e(?:m(?:o(?:t(?:i(?:o(?:n(?::[a-z]*)?)?)?)?)?)?)?)?$/i;
 
 /** True when `line` is, or could still grow into, a directive. */
 function mayBeDirective(line: string): boolean {
@@ -111,12 +115,15 @@ export function createDirectiveGate() {
   function blockStart(text: string): { offset: number; complete: boolean } | null {
     const lines = text.split("\n");
     let last = lines.length - 1;
-    while (last > 0 && isFenceOrBlank(lines[last] ?? "")) last -= 1;
+    // An emotion tag still arriving ("[emot") is skipped like a blank: it may close a directive block.
+    while (last > 0 && (isFenceOrBlank(lines[last] ?? "") || (last === lines.length - 1 && EMOTION_PARTIAL.test(lines[last] ?? "")))) {
+      last -= 1;
+    }
     if (!mayBeDirective(lines[last] ?? "")) return null;
     let first = last;
-    while (first > 0 && isDirective(lines[first - 1] ?? "")) first -= 1;
+    while (first > 0 && (isDirective(lines[first - 1] ?? "") || EMOTION_ONLY.test(lines[first - 1] ?? ""))) first -= 1;
     const offset = lines.slice(0, first).reduce((sum, line) => sum + line.length + 1, 0);
-    const complete = lines.slice(first, last + 1).every(isDirective);
+    const complete = lines.slice(first, last + 1).every((line) => isDirective(line) || EMOTION_ONLY.test(line));
     return { offset, complete };
   }
 

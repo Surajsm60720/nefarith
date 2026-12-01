@@ -417,3 +417,18 @@ describe("fix through a turn", () => {
     assert.equal(db.memory.get(unrelated.id)!.content, "The owner's car is a blue Corolla.");
   });
 });
+
+describe("directive blocks with a stray emotion tag", () => {
+  it("hides and parses directive lines followed only by an emotion tag", () => {
+    const reply = "April it is.\nfix #3 The owner's sister Meera's birthday is 14 April.\n[emotion:quiet]\nremember fact The owner likes oat milk.\n[emotion:bright]";
+    const parsed = parseHandoffDirective(reply);
+    assert.equal(parsed.cleanText, "April it is.");
+    assert.equal(parsed.fixes.length, 1);
+    assert.equal(parsed.memories.length, 1);
+    const gate = createDirectiveGate();
+    let shown = "";
+    for (const piece of reply.match(/[\s\S]{1,7}/g)!) shown += gate.push(piece);
+    shown += gate.finish();
+    assert.equal(shown.trim(), "April it is.");
+  });
+});

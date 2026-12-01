@@ -530,7 +530,8 @@ export function parseHandoffDirective(text: string): {
   while (end > 0) {
     const line = lines[end - 1]!.trim();
     // A copied example can close its code fence after the summon line.
-    if (/^```[\w-]*$/.test(line) || (!line && found)) {
+    // So can a stray emotion tag on its own line between or after directive lines.
+    if (/^```[\w-]*$/.test(line) || (!line && found) || /^(?:\[emotion:[a-z]+\]\s*)+$/i.test(line)) {
       skippedFence ||= line.startsWith("```");
       end -= 1;
       continue;
