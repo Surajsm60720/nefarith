@@ -324,8 +324,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   };
   const MEMORY_ERRORS = {
     "not-found": [404, "Memory not found"],
-    "key-taken": [400, "Another memory already uses that key"],
+    "key-taken": [409, "Another memory already uses that key"],
     "not-proposed": [409, "Memory is not waiting for approval"],
+    "not-task": [400, "Only a task can be completed"],
+    "not-open": [409, "Only an open task can be completed"],
   } as const;
   const sendMemoryResult = (reply: FastifyReply, result: MemoryUpdateResult) => {
     if (result.ok) return { memory: result.memory };
@@ -351,15 +353,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
     const key = keyFor(parsed.data.kind, parsed.data.key);
     if (!key.ok) return reply.code(400).send({ error: key.error });
-    const memory = db.memory.add({
+    const saved = db.memory.save({
       content: parsed.data.content,
       kind: key.key ? "preference" : (parsed.data.kind ?? "fact"),
       key: key.key,
       status: "active",
       agentId: null,
+      origin: "owner",
       now: new Date().toISOString(),
     });
-    return reply.code(201).send({ memory });
+    return reply.code(saved.existing ? 200 : 201).send(saved);
   });
 
   app.patch("/api/memories/:id", async (request, reply) => {
@@ -367,10 +370,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (id == null || !db.memory.get(id)) return reply.code(404).send({ error: "Memory not found" });
     const parsed = memoryPatch.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
-    const kind = parsed.data.kind ?? db.memory.get(id)!.kind;
-    const key = keyFor(kind, parsed.data.key);
+    const key = keyFor(parsed.data.kind, parsed.data.key);
     if (!key.ok) return reply.code(400).send({ error: key.error });
-    return sendMemoryResult(reply, db.memory.update(id, { ...parsed.data, key: key.key }, new Date().toISOString()));
+    // Like POST: a key with no kind makes it a preference.
+    const kind = parsed.data.kind ?? (key.key ? "preference" : undefined);
+    return sendMemoryResult(reply, db.memory.update(id, { ...parsed.data, kind, key: key.key }, new Date().toISOString()));
   });
 
   app.post("/api/memories/:id/accept", async (request, reply) => {

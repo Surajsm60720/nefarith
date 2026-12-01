@@ -171,6 +171,19 @@ describe("parseHandoffDirective", () => {
     assert.deepEqual(parsed.memories.filter((m) => m.kind === null).map((m) => m.content), ["a", "b", "c"]);
   });
 
+  it("reads done lines with a colon or a full stop", () => {
+    assert.deepEqual(parseHandoffDirective("Finally.\nDone: 12").done, [12]);
+    assert.deepEqual(parseHandoffDirective("Finally.\ndone 12.").done, [12]);
+  });
+
+  it("treats a spoken 'remember to…' as part of the reply, not a memory line", () => {
+    const parsed = parseHandoffDirective("Night.\nremember to drink water");
+    assert.equal(parsed.cleanText, "Night.\nremember to drink water");
+    assert.deepEqual(parsed.memories, []);
+    // With a kind it's a real line, whatever the words.
+    assert.equal(parseHandoffDirective("Okay.\nremember task to call the bank").memories[0]?.kind, "task");
+  });
+
   it("leaves a sentence that starts with done alone", () => {
     assert.equal(parseHandoffDirective("All set.\nDone 12 of them.").cleanText, "All set.\nDone 12 of them.");
     assert.deepEqual(parseHandoffDirective("All set.\nDone.").done, []);

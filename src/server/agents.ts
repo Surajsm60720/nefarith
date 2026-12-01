@@ -474,6 +474,21 @@ export const MEMORY_LINE_CAPS = { owner: 3, work: 2, done: 3 } as const;
 
 const MEMORY_LINE =
   /^(propose_remember|remember):?\s+(?:(preference|fact|task|development)\b:?\s+)?(?:\[?key=([^\s\]]+)\]?\s+)?(.+)$/i;
+/** "Remember to drink water!", "Remember you've got this": said to the owner, not a memory line. */
+export const SPOKEN_REMEMBER = /^(?:to|you|you're|youre|your|yourself|we|we're|this|it|it's|me)\b/i;
+/** A bare `remember …` (no kind, no key, not a proposal) whose words are addressed to the owner. */
+function isSpokenRemember(match: RegExpMatchArray): boolean {
+  return match[1]!.toLowerCase() === "remember" && !match[2] && !match[3] && SPOKEN_REMEMBER.test(match[4]!.trim());
+}
+
+/** True when a trailing line is a memory directive (and not "Remember to drink water!"). */
+export function isMemoryLine(line: string): boolean {
+  const match = line.trim().match(MEMORY_LINE);
+  return Boolean(match && !isSpokenRemember(match));
+}
+
+/** `done 12`, `done #12`, `Done: 12.` */
+export const DONE_LINE = /^done:?\s+#?(\d+)\.?\s*$/i;
 
 /**
  * Strip trailing directive lines (summon / hand_back / remember /
@@ -504,8 +519,9 @@ export function parseHandoffDirective(text: string): {
     }
     const summon = line.match(/^summon\s+(nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\s+(.+)$/i);
     const handBack = line.match(/^hand_back\s+(.+)$/i);
-    const memory = line.match(MEMORY_LINE);
-    const finished = line.match(/^done\s+#?(\d+)\s*$/i);
+    const memoryMatch = line.match(MEMORY_LINE);
+    const memory = memoryMatch && !isSpokenRemember(memoryMatch) ? memoryMatch : null;
+    const finished = line.match(DONE_LINE);
     if (summon) {
       const name = summon[1]!.toLowerCase();
       action ??= { type: "summon", agentId: SUMMON_ALIASES[name] ?? (name as AgentId), reason: summon[2]!.trim() };

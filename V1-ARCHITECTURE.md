@@ -107,18 +107,18 @@ Write path (companions still write through hidden directive lines; the gate keep
 
 | Line | Saved as |
 | --- | --- |
-| `remember <fact>` / `remember preference key=… <text>` | **active** if the owner's message this turn says "remember" / 覚えて / 覚えといて; otherwise **proposed** |
+| `remember <fact>` / `remember preference key=… <text>` | **active** only if the owner's message this turn asks to remember ("remember I…", "can you remember…?", 覚えて, 覚えといて); otherwise **proposed**. Questions and negations ("do you remember…?", "I don't remember", 覚えてる？) and reminders ("remember to…") are not asks |
 | `propose_remember fact\|preference [key=…] <text>` | always **proposed**; the prompt only allows it when she asks out loud in the same reply |
 | `remember task …` / `remember development …` | **active**, at most two per reply |
-| `done <id>` | closes an active task (`[memory task #id]`); other ids are ignored |
+| `done <id>` (`done #12`, `Done: 12.`) | closes an active task (`[memory task #id]`) only when the owner's message says it's finished; other ids are ignored |
 
-When the owner's message says "remember", the turn's context also tells the speaker to end with the line (fast replies otherwise said "noted" and wrote nothing). A short plain yes also counts as asking, so a line she writes right after offering is saved at once.
+When the owner asks to remember, the turn's context also tells the speaker to end with the line (fast replies otherwise said "noted" and wrote nothing). A yes is never an ask: a line written after "sure" is a proposal, and a companion line can only replace a preference key when the owner asked in that message. A companion line never revives an archived or completed row. A bare `remember to …` / `remember you …` line is speech to the owner and stays visible. Leaked control tags (`<reasoning_effort>…`, `<thinking>…`) are dropped before display, speech, storage and history replay. Two speakers in one turn writing the same line save it once.
 
-A proposal waits for the owner: Accept or Reject in the Memory panel, or out loud. When the replies since the owner last spoke made proposals and the owner's next message is a short plain yes ("Yeah, sure.", "yes please Ellie", うん, 覚えて) the hub accepts all of them before the turn runs, and that turn's recall includes them; a clear no ("No thanks.", いらない) archives them; anything else leaves them waiting. A proposed preference keeps its key on the side and takes it over only when accepted.
+A proposal waits for the owner: Accept or Reject in the Memory panel, or out loud. When the most recent reply made proposals and asked out loud (its last question is about remembering, keeping or saving), and the owner's next message is a short plain yes ("Yeah, sure.", "yes please Ellie", "no, keep it", うん, 覚えて; not "yeah right", "Yes?", はいはい), the hub accepts them before the turn runs, and that turn's recall includes them; a clear no ("No thanks.", いらない) archives them; anything else leaves them waiting. A proposed preference keeps its key on the side and takes it over only when accepted.
 
 Recall per turn (`recallForTurn`): every active preference (cap 12), every open task (cap 8), FTS over active facts, developments and tasks (cap 5), then the two newest developments. Proposed, completed and archived rows are never recalled. Each line is labelled so the model knows what it is: `[memory preference]`, `[memory task #12]`, `[memory fact]`, `[memory development]`.
 
-API: `GET /api/memories?kind=&status=` (default: all but archived), `POST /api/memories`, `PATCH /api/memories/:id`, `POST /api/memories/:id/accept|reject`, `DELETE /api/memories/:id`. Turn events: `done.remembered[]` carries `{ id, content, kind, status }`, `done.completed[]` the tasks closed by `done`, and a `memory` event right after `user` carries `{ accepted, rejected }` when a spoken yes/no answered a proposal.
+API: `GET /api/memories?kind=&status=` (default: all but archived), `POST /api/memories` (201 new, 200 when it landed on an existing row; the body adds `existing` and `replaced: {id, content} | null`), `PATCH /api/memories/:id`, `POST /api/memories/:id/accept|reject`, `DELETE /api/memories/:id`. A key held by another memory is a 409; `completed` is only for an open task; archiving lets go of the key. Turn events: `done.remembered[]` carries `{ id, content, kind, status }`, `done.completed[]` the tasks closed by `done`, and a `memory` event right after `user` carries `{ accepted, rejected }` when a spoken yes/no answered a proposal.
 
 ---
 

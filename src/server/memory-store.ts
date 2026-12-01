@@ -131,8 +131,26 @@ export type MemoryInput = {
   threadId?: string | null;
   /** The reply that wrote it; lets a spoken "yes" find the proposal it answers. */
   messageId?: string | null;
+  /**
+   * Who is writing. A companion's line never revives an archived or
+   * completed row; the owner (panel, or their own "remember") can.
+   */
+  origin?: "owner" | "companion";
   now: string;
 };
+
+export type SaveResult = {
+  memory: Memory;
+  /** Landed on a row that already existed (same words, or same key); its kind may differ from what was asked. */
+  existing: boolean;
+  /** What held this preference key before, when the write replaced it. */
+  replaced: { id: number; content: string } | null;
+};
+
+/** Same words for dedup: case, outer spaces and closing punctuation don't count. */
+export function normalizeContent(content: string): string {
+  return content.toLowerCase().replace(/\s+/g, " ").trim().replace(/[\s.!?。！？]+$/u, "");
+}
 
 export type MemoryPatch = {
   content?: string;
@@ -143,7 +161,7 @@ export type MemoryPatch = {
 
 export type MemoryUpdateResult =
   | { ok: true; memory: Memory }
-  | { ok: false; error: "not-found" | "key-taken" | "not-proposed" };
+  | { ok: false; error: "not-found" | "key-taken" | "not-proposed" | "not-task" | "not-open" };
 
 export const RECALL_CAPS = { preferences: 12, tasks: 8, matches: 5, developments: 2 } as const;
 
@@ -209,74 +227,122 @@ export function createMemoryStore(db: DatabaseSync) {
       .prepare(`SELECT ${COLUMNS} FROM memories WHERE kind = ? AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT ?`)
       .all(kind, limit) as Memory[];
 
-  /** Make a proposal active; it takes its pending key, retiring whatever held that key before. */
-  function activate(id: number, now: string) {
-    const row = db.prepare(`SELECT pending_key FROM memories WHERE id = ?`).get(id) as { pending_key: string | null };
-    if (row.pending_key) {
-      db.prepare(`UPDATE memories SET key = NULL, status = 'archived', updated_at = ? WHERE key = ? AND id != ?`).run(
-        now,
-        row.pending_key,
-        id,
-      );
-      db.prepare(`UPDATE memories SET key = pending_key, pending_key = NULL WHERE id = ?`).run(id);
+  let depth = 0;
+  /** Run `fn` atomically; nested calls join the outer transaction. */
+  function tx<T>(fn: () => T): T {
+    if (depth > 0) return fn();
+    db.exec("BEGIN IMMEDIATE");
+    depth += 1;
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    } finally {
+      depth -= 1;
     }
-    db.prepare(`UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?`).run(now, id);
+  }
+
+  /**
+   * Make a row active; it takes its pending key, retiring whatever held that
+   * key before. Returns the retired holder.
+   */
+  function activate(id: number, now: string): { id: number; content: string } | null {
+    return tx(() => {
+      const row = db.prepare(`SELECT pending_key FROM memories WHERE id = ?`).get(id) as { pending_key: string | null };
+      let replaced: { id: number; content: string } | null = null;
+      if (row.pending_key) {
+        const holder = db
+          .prepare(`SELECT id, content FROM memories WHERE key = ? AND id != ?`)
+          .get(row.pending_key, id) as { id: number; content: string } | undefined;
+        if (holder) {
+          replaced = { id: holder.id, content: holder.content };
+          db.prepare(`UPDATE memories SET key = NULL, pending_key = NULL, status = 'archived', updated_at = ? WHERE id = ?`).run(
+            now,
+            holder.id,
+          );
+        }
+        db.prepare(`UPDATE memories SET key = pending_key, pending_key = NULL, kind = 'preference' WHERE id = ?`).run(id);
+      }
+      db.prepare(`UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?`).run(now, id);
+      return replaced;
+    });
   }
 
   return {
     /**
-     * Save a memory. The same words (any case) return the existing row,
-     * promoted to active if this write is active; a preference with a key
-     * replaces the content under that key. A proposal never touches an
-     * active row: it waits with its key on the side until accepted.
+     * Save a memory. The same words (case, spacing and closing punctuation
+     * aside) land on the existing row, promoted to active if this write is
+     * active. An active preference with a key replaces whatever holds that key.
+     * A proposal never touches an active row: it waits with its key on the
+     * side until accepted. A companion never revives an archived or
+     * completed row.
      */
-    add(args: MemoryInput): Memory {
-      const content = args.content.trim().slice(0, 500);
-      const status = args.status ?? "active";
-      let kind: MemoryKind = args.kind ?? "fact";
-      const key = normalizeMemoryKey(args.key);
-      if (key) kind = "preference";
-      const keyHolder = key ? idForKey(key) : null;
-      if (key && keyHolder != null && status === "active") {
-        db.prepare(
-          `UPDATE memories SET content = ?, kind = 'preference', status = 'active', agent_id = ?, thread_id = ?,
-           message_id = ?, updated_at = ? WHERE id = ?`,
-        ).run(content, args.agentId ?? null, args.threadId ?? null, args.messageId ?? null, args.now, keyHolder);
-        return get(keyHolder)!;
-      }
-      const existing = db
-        .prepare(`SELECT id, status FROM memories WHERE lower(content) = lower(?) ORDER BY id LIMIT 1`)
-        .get(content) as { id: number; status: MemoryStatus } | undefined;
-      if (existing) {
-        if (status === "active" && existing.status !== "active") {
-          if (existing.status === "proposed") activate(existing.id, args.now);
-          else db.prepare(`UPDATE memories SET status = 'active', updated_at = ? WHERE id = ?`).run(args.now, existing.id);
-        } else if (status === "proposed" && existing.status === "proposed" && args.messageId) {
-          // Asked again: the newest ask is the one a "yes" answers.
-          db.prepare(`UPDATE memories SET message_id = ? WHERE id = ?`).run(args.messageId, existing.id);
+    save(args: MemoryInput): SaveResult {
+      return tx(() => {
+        const content = args.content.trim().slice(0, 500);
+        const status = args.status ?? "active";
+        const origin = args.origin ?? "owner";
+        const key = normalizeMemoryKey(args.key);
+        const kind: MemoryKind = key ? "preference" : (args.kind ?? "fact");
+        const existing = db
+          .prepare(
+            `SELECT id, status, key FROM memories WHERE rtrim(lower(trim(content)), '.!?。！？ ') = ? ORDER BY id LIMIT 1`,
+          )
+          .get(normalizeContent(content)) as { id: number; status: MemoryStatus; key: string | null } | undefined;
+        if (existing) {
+          let replaced: SaveResult["replaced"] = null;
+          const closed = existing.status === "archived" || existing.status === "completed";
+          if (status === "active" && existing.status !== "active" && !(closed && origin === "companion")) {
+            if (key && existing.key !== key) {
+              db.prepare(`UPDATE memories SET key = NULL, pending_key = ? WHERE id = ?`).run(key, existing.id);
+            }
+            replaced = activate(existing.id, args.now);
+          } else if (status === "active" && existing.status === "active" && key && existing.key !== key) {
+            // Same words as an unkeyed fact: it becomes the preference under this key.
+            db.prepare(`UPDATE memories SET key = NULL, pending_key = ? WHERE id = ?`).run(key, existing.id);
+            replaced = activate(existing.id, args.now);
+          } else if (status === "proposed" && existing.status === "proposed" && args.messageId) {
+            // Asked again: the newest ask is the one a "yes" answers.
+            db.prepare(`UPDATE memories SET message_id = ? WHERE id = ?`).run(args.messageId, existing.id);
+          }
+          return { memory: get(existing.id)!, existing: true, replaced };
         }
-        return get(existing.id)!;
-      }
-      const claimKey = key && status === "active" ? key : null;
-      const pendingKey = key && status === "proposed" ? key : null;
-      const result = db
-        .prepare(
-          `INSERT INTO memories (content, kind, status, key, pending_key, agent_id, thread_id, message_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          content,
-          kind,
-          status,
-          claimKey,
-          pendingKey,
-          args.agentId ?? null,
-          args.threadId ?? null,
-          args.messageId ?? null,
-          args.now,
-          args.now,
-        );
-      return get(Number(result.lastInsertRowid))!;
+        const keyHolder = key ? idForKey(key) : null;
+        if (key && keyHolder != null && status === "active") {
+          const before = get(keyHolder)!;
+          db.prepare(
+            `UPDATE memories SET content = ?, kind = 'preference', status = 'active', agent_id = ?, thread_id = ?,
+             message_id = ?, updated_at = ? WHERE id = ?`,
+          ).run(content, args.agentId ?? null, args.threadId ?? null, args.messageId ?? null, args.now, keyHolder);
+          return { memory: get(keyHolder)!, existing: true, replaced: { id: before.id, content: before.content } };
+        }
+        const result = db
+          .prepare(
+            `INSERT INTO memories (content, kind, status, key, pending_key, agent_id, thread_id, message_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            content,
+            kind,
+            status,
+            key && status === "active" ? key : null,
+            key && status === "proposed" ? key : null,
+            args.agentId ?? null,
+            args.threadId ?? null,
+            args.messageId ?? null,
+            args.now,
+            args.now,
+          );
+        return { memory: get(Number(result.lastInsertRowid))!, existing: false, replaced: null };
+      });
+    },
+
+    /** `save`, for callers that only need the row. */
+    add(args: MemoryInput): Memory {
+      return this.save(args).memory;
     },
 
     get,
@@ -304,42 +370,53 @@ export function createMemoryStore(db: DatabaseSync) {
         .all(...params, args.limit ?? 500) as Memory[];
     },
 
-    /** Owner edit from the Memory panel. Setting `active` on a proposal accepts it. */
+    /**
+     * Owner edit from the Memory panel. Setting `active` on a proposal accepts
+     * it; `completed` is only for an open task; archiving lets go of any key.
+     */
     update(id: number, patch: MemoryPatch, now: string): MemoryUpdateResult {
-      const current = db
-        .prepare(`SELECT kind, status, key, pending_key FROM memories WHERE id = ?`)
-        .get(id) as { kind: MemoryKind; status: MemoryStatus; key: string | null; pending_key: string | null } | undefined;
-      if (!current) return { ok: false, error: "not-found" };
-      const kind = patch.kind ?? current.kind;
-      // A proposal keeps its key on the side; accepting it below claims the key.
-      const proposed = current.status === "proposed";
-      let key = patch.key !== undefined ? normalizeMemoryKey(patch.key) : (current.key ?? current.pending_key);
-      if (kind !== "preference") key = null;
-      if (key && !proposed) {
-        const holder = idForKey(key);
-        if (holder != null && holder !== id) return { ok: false, error: "key-taken" };
-      }
-      db.prepare(
-        `UPDATE memories SET content = COALESCE(?, content), kind = ?, key = ?, pending_key = ?, updated_at = ? WHERE id = ?`,
-      ).run(patch.content?.trim().slice(0, 500) ?? null, kind, proposed ? null : key, proposed ? key : null, now, id);
-      if (patch.status === "active" && current.status === "proposed") activate(id, now);
-      else if (patch.status) db.prepare(`UPDATE memories SET status = ? WHERE id = ?`).run(patch.status, id);
-      return { ok: true, memory: get(id)! };
+      return tx(() => {
+        const current = db
+          .prepare(`SELECT kind, status, key, pending_key FROM memories WHERE id = ?`)
+          .get(id) as { kind: MemoryKind; status: MemoryStatus; key: string | null; pending_key: string | null } | undefined;
+        if (!current) return { ok: false, error: "not-found" } as const;
+        const kind = patch.kind ?? current.kind;
+        if (patch.status === "completed" && current.status !== "completed") {
+          if (kind !== "task") return { ok: false, error: "not-task" } as const;
+          if (current.status !== "active") return { ok: false, error: "not-open" } as const;
+        }
+        // A proposal keeps its key on the side; accepting it below claims the key.
+        const proposed = current.status === "proposed";
+        let key = patch.key !== undefined ? normalizeMemoryKey(patch.key) : (current.key ?? current.pending_key);
+        if (kind !== "preference" || patch.status === "archived") key = null;
+        if (key && !proposed) {
+          const holder = idForKey(key);
+          if (holder != null && holder !== id) return { ok: false, error: "key-taken" } as const;
+        }
+        db.prepare(
+          `UPDATE memories SET content = COALESCE(?, content), kind = ?, key = ?, pending_key = ?, updated_at = ? WHERE id = ?`,
+        ).run(patch.content?.trim().slice(0, 500) ?? null, kind, proposed ? null : key, proposed ? key : null, now, id);
+        if (patch.status === "active" && current.status === "proposed") activate(id, now);
+        else if (patch.status) db.prepare(`UPDATE memories SET status = ? WHERE id = ?`).run(patch.status, id);
+        return { ok: true, memory: get(id)! } as const;
+      });
     },
 
     accept(id: number, now: string): MemoryUpdateResult {
-      const memory = get(id);
-      if (!memory) return { ok: false, error: "not-found" };
-      if (memory.status !== "proposed") return { ok: false, error: "not-proposed" };
-      activate(id, now);
-      return { ok: true, memory: get(id)! };
+      return tx(() => {
+        const memory = get(id);
+        if (!memory) return { ok: false, error: "not-found" } as const;
+        if (memory.status !== "proposed") return { ok: false, error: "not-proposed" } as const;
+        activate(id, now);
+        return { ok: true, memory: get(id)! } as const;
+      });
     },
 
     reject(id: number, now: string): MemoryUpdateResult {
       const memory = get(id);
       if (!memory) return { ok: false, error: "not-found" };
       if (memory.status !== "proposed") return { ok: false, error: "not-proposed" };
-      db.prepare(`UPDATE memories SET status = 'archived', updated_at = ? WHERE id = ?`).run(now, id);
+      db.prepare(`UPDATE memories SET status = 'archived', pending_key = NULL, updated_at = ? WHERE id = ?`).run(now, id);
       return { ok: true, memory: get(id)! };
     },
 

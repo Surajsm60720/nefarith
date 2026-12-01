@@ -111,3 +111,33 @@ describe("memory directives", () => {
     assert.equal(run(["Okay.\nDo you want more?"]).shown, "Okay.\nDo you want more?");
   });
 });
+
+describe("leaked control tags", () => {
+  it("drops a control tag wherever it lands, even split across chunks", () => {
+    assert.equal(run(["Fine.<reason", "ing_effort>0</reasoning", "_effort> Which folder?"]).shown, "Fine. Which folder?");
+    assert.equal(run(["<thinking>plan the list</thinking>Hmph. Fine."]).shown, "Hmph. Fine.");
+    assert.equal(run(["Okay.\n<reasoning_effort>0</reasoning_effort>"]).shown.trim(), "Okay.");
+  });
+
+  it("still hides a directive with a control tag after it", () => {
+    const { shown, raw } = run(["Got it.\npropose_remember fact The owner has a cat.\n<reasoning_", "effort>0</reasoning_effort>"]);
+    assert.equal(shown, "Got it.");
+    assert.equal(raw, "Got it.\npropose_remember fact The owner has a cat.\n");
+  });
+
+  it("keeps ordinary angle brackets", () => {
+    assert.equal(run(["3 < 4 and <b>bold</b>"]).shown, "3 < 4 and <b>bold</b>");
+  });
+});
+
+describe("lines said to the owner", () => {
+  it("shows a closing 'remember to…' instead of hiding it", () => {
+    assert.equal(run(["Night.\nRemember to drink water!"]).shown, "Night.\nRemember to drink water!");
+    assert.equal(run(["Night.\nremember you've got this"]).shown, "Night.\nremember you've got this");
+  });
+
+  it("hides done lines written with a colon or a full stop", () => {
+    assert.equal(run(["Finally.\nDone: 12"]).shown, "Finally.");
+    assert.equal(run(["Finally.\ndone 12."]).shown, "Finally.");
+  });
+});

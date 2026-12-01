@@ -1,4 +1,5 @@
 import { withTimeNotes } from "./clock.ts";
+import { stripControlTags } from "./directive-gate.ts";
 import { toModelHistory } from "./sentences.ts";
 
 type TurnMessage = {
@@ -30,8 +31,10 @@ export function buildModelMessages(
   timeZone: string,
   speaker?: TurnSpeaker,
 ) {
+  // Older replies may carry a leaked control tag; replaying it primes the model to leak again.
   const flattened = toModelHistory(history).map((message, index) => ({
-    ...message,
+    role: message.role,
+    content: message.role === "assistant" ? stripControlTags(message.content) : message.content,
     created_at: history[index]?.created_at,
   }));
   const timed = withTimeNotes(flattened, now, timeZone);

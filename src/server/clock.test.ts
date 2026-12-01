@@ -49,6 +49,21 @@ describe("buildModelMessages", () => {
     assert.equal(built[1]?.content, "Noted.");
   });
 
+  it("scrubs leaked control tags from stored replies without touching them", () => {
+    const history = [
+      { role: "user" as const, content: "Rename them." },
+      {
+        role: "assistant" as const,
+        content: "Fine.\n<reasoning_effort>0</reasoning_effort>",
+        sentences: JSON.stringify([{ text: "Fine. <reasoning_effort>0</reasoning_effort>", emotion: "default" }]),
+      },
+      { role: "user" as const, content: "Go." },
+    ];
+    const built = buildModelMessages(history, new Date("2026-01-15T04:30:00.000Z"), "Asia/Kolkata");
+    assert.doesNotMatch(built[1]?.content ?? "", /reasoning_effort/);
+    assert.match(history[1]!.content, /reasoning_effort/);
+  });
+
   it("gives the hour only late at night", () => {
     const built = buildModelMessages(
       [{ role: "user" as const, content: "One more hour?" }],

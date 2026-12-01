@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { answerToProposal, ownerAskedToRemember, savePlanFor } from "./memory-intent.ts";
+import { answerToProposal, asksToRemember, ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
 
 const line = (over: Partial<Parameters<typeof savePlanFor>[0]> = {}) => ({
   content: "x",
@@ -11,12 +11,69 @@ const line = (over: Partial<Parameters<typeof savePlanFor>[0]> = {}) => ({
 });
 
 describe("who asked to remember", () => {
-  it("spots the owner asking, in English or Japanese", () => {
-    for (const text of ["remember I like jazz", "Please REMEMBER this.", "ジャズが好きって覚えて", "それ覚えといて", "おぼえておいて"]) {
-      assert.equal(ownerAskedToRemember(text), true, text);
+  const asks = [
+    "remember I like jazz",
+    "Please REMEMBER this.",
+    "Remember that I want my files named date first, always.",
+    "Ellie, remember I'm vegan",
+    "remember, I'm allergic to peanuts",
+    "can you remember that I'm vegan?",
+    "Could you please remember my sister's name is Meera?",
+    "I want you to remember this: I hate cilantro.",
+    "ジャズが好きって覚えて",
+    "それ覚えといて",
+    "おぼえておいて",
+    "覚えてね、私は猫派。",
+    "これ覚えてくれる？",
+  ];
+  const notAsks = [
+    "I like jazz",
+    "remembering is hard",
+    "rememberance",
+    "do you remember when we went to Kyoto?",
+    "Do you remember when we went to Kyoto",
+    "I don't remember",
+    "I don't remember that at all.",
+    "you remember my sister?",
+    "remember me?",
+    "don't remember that",
+    "Do not remember that.",
+    "never remember this",
+    "I remember the first time.",
+    "I still remember Kyoto",
+    "remember to buy milk",
+    "Remember to call mum tomorrow.",
+    "remember when we got lost?",
+    "remember?",
+    "覚えてる？",
+    "覚えてない",
+    "覚えていない",
+    "京都のこと覚えてる？",
+  ];
+  it.each(asks)("hears an ask to remember in %j", (text) => assert.equal(ownerAskedToRemember(text), true));
+  it.each(notAsks)("hears no ask to remember in %j", (text) => assert.equal(ownerAskedToRemember(text), false));
+
+  it("knows when the owner says a task is finished", () => {
+    for (const text of ["the cutover's done", "Done!", "finished it", "that's sorted", "did it", "終わった", "できたよ", "済んだ"]) {
+      assert.equal(ownerSaysDone(text), true, text);
     }
-    for (const text of ["I like jazz", "remembering is hard", "rememberance"]) {
-      assert.equal(ownerAskedToRemember(text), false, text);
+    for (const text of ["is the cutover done?", "not done yet", "it isn't finished", "did the cutover happen", "まだ終わってない", "終わった？"]) {
+      assert.equal(ownerSaysDone(text), false, text);
+    }
+  });
+
+  it("knows when a reply asked out loud whether to keep something", () => {
+    for (const text of [
+      "Every morning? Show-off. Want me to remember that?",
+      "[emotion:bright] Jazz. Should I keep that?",
+      "Huh. Want me to save that? I can.",
+      "Note that down?",
+      "猫派なんだ。覚えておく？",
+    ]) {
+      assert.equal(asksToRemember(text), true, text);
+    }
+    for (const text of ["Want me to put on lo-fi?", "Remember that?! No way. Anyway, lunch?", "Got it.", "I'll remember. What's next?"]) {
+      assert.equal(asksToRemember(text), false, text);
     }
   });
 
@@ -74,6 +131,13 @@ describe("answering a proposal out loud", () => {
     "Sure thing.",
     "Yeah go for it",
     "Alright.",
+    "All right.",
+    "no, keep it",
+    "nah keep it",
+    "No no, remember it",
+    "no, remember that",
+    "don't forget it",
+    "do not forget that",
     "Okay thank you Yuri",
     "うん",
     "はい",
@@ -96,6 +160,7 @@ describe("answering a proposal out loud", () => {
     "Don't remember that.",
     "No, forget it.",
     "Never mind.",
+    "No, don't keep it.",
     "Nah, no need, Ellie.",
     "いや",
     "いらない",
@@ -115,6 +180,16 @@ describe("answering a proposal out loud", () => {
     "Yes, and also book a table for Friday at the Thai place near work.",
     "No wait, yes",
     "Sure, why not",
+    "yeah right",
+    "Yeah, right.",
+    "oh sure",
+    "Oh sure, Ellie.",
+    "Yes?",
+    "ok?",
+    "No?",
+    "はい？",
+    "そう",
+    "はいはい",
     "いいけど、平日だけね",
     "どういう意味？",
   ];

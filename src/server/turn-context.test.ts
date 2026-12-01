@@ -79,6 +79,45 @@ describe("memory store", () => {
     assert.deepEqual(store.accept(proposal.id, at(4)), { ok: false, error: "not-proposed" });
   });
 
+  it("lets go of a rejected proposal's key, and attaches a key to the same words saved before", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    const proposal = store.add({ content: "Sleeps at 2am.", key: "schedule.sleep", status: "proposed", now: at(1) });
+    const rejected = store.reject(proposal.id, at(2));
+    assert.ok(rejected.ok && rejected.memory.key === null);
+
+    const holder = store.add({ content: "Likes jazz.", key: "music.likes", now: at(3) });
+    const fact = store.add({ content: "The owner likes city pop.", now: at(4) });
+    const saved = store.save({ content: "the owner likes city pop", key: "music.likes", now: at(5) });
+    assert.equal(saved.memory.id, fact.id);
+    assert.deepEqual([saved.memory.kind, saved.memory.key, saved.existing], ["preference", "music.likes", true]);
+    assert.deepEqual(saved.replaced, { id: holder.id, content: "Likes jazz." });
+    assert.equal(store.get(holder.id)?.status, "archived");
+    assert.equal(store.get(holder.id)?.key, null);
+  });
+
+  it("never lets a companion revive an archived or completed row; the owner can", () => {
+    const store = createMemoryStore(new DatabaseSync(":memory:"));
+    const old = store.add({ content: "Loves ramen.", now: at(1) });
+    store.update(old.id, { status: "archived" }, at(2));
+    assert.equal(store.add({ content: "Loves ramen.", origin: "companion", now: at(3) }).status, "archived");
+    const task = store.add({ content: "Water the plants.", kind: "task", now: at(1) });
+    store.completeTask(task.id, at(2));
+    assert.equal(store.add({ content: "Water the plants.", kind: "task", origin: "companion", now: at(3) }).status, "completed");
+    assert.equal(store.add({ content: "loves ramen", origin: "owner", now: at(4) }).status, "active");
+  });
+
+  it("rolls back a failed write as a whole", () => {
+    const raw = new DatabaseSync(":memory:");
+    const store = createMemoryStore(raw);
+    const holder = store.add({ content: "Likes jazz.", key: "music.likes", now: at(1) });
+    const proposal = store.add({ content: "Likes lo-fi.", key: "music.likes", status: "proposed", now: at(2) });
+    raw.exec(`CREATE TRIGGER fail_activate BEFORE UPDATE OF status ON memories WHEN new.status = 'active' AND old.status = 'proposed'
+      BEGIN SELECT RAISE(ABORT, 'boom'); END;`);
+    assert.throws(() => store.accept(proposal.id, at(3)), /boom/);
+    // The old holder wasn't archived halfway through.
+    assert.deepEqual([store.get(holder.id)?.status, store.get(holder.id)?.key], ["active", "music.likes"]);
+  });
+
   it("edits re-index search and bump updated_at", () => {
     const store = createMemoryStore(new DatabaseSync(":memory:"));
     const memory = store.add({ content: "The owner takes oat milk.", now: at(1) });

@@ -369,13 +369,77 @@ describe("intentional memory", () => {
     assert.ok(yes.all.findIndex((e) => e.name === "memory") > yes.all.findIndex((e) => e.name === "user"));
   });
 
-  it("saves at once when she writes the line only after the owner's yes", async () => {
-    const asked = await say("I can't stand cilantro", "Soap in leaf form. Want me to remember that?");
-    assert.deepEqual(asked.done.remembered, []);
+  it("never lets a yes to something else make a new line active or replace a key", async () => {
+    const offered = await say("put something on", "Want me to put on lo-fi?");
+    assert.deepEqual(offered.done.remembered, []);
+    const sure = await say("sure", "On it.\nremember preference key=music.likes The owner likes lo-fi.");
+    assert.equal(sure.memory, undefined);
+    assert.equal(sure.done.remembered[0].status, "proposed");
+    const [jazz] = (await memories("?kind=preference&status=active")).filter((m: { key: string }) => m.key === "music.likes");
+    assert.equal(jazz.content, "The owner loves jazz.");
+    // She asked whether to keep it but wrote no line: a yes saves nothing.
+    await say("I can't stand cilantro", "Soap in leaf form. Want me to remember that?");
     const yes = await say("yes please", "Done.\nremember preference key=food.avoid The owner can't stand cilantro.");
     assert.equal(yes.memory, undefined);
-    assert.equal(yes.done.remembered[0].status, "active");
-    assert.equal(yes.done.remembered[0].kind, "preference");
+    assert.equal(yes.done.remembered[0].status, "proposed");
+    await app.inject({ method: "POST", url: `/api/memories/${yes.done.remembered[0].id}/reject` });
+    await app.inject({ method: "POST", url: `/api/memories/${sure.done.remembered[0].id}/reject` });
+  });
+
+  it("accepts only what the last reply asked about out loud", async () => {
+    const silent = await say("I've got a cat now", "A cat. Good.\npropose_remember fact The owner has a cat.");
+    assert.equal(silent.done.remembered[0].status, "proposed");
+    const yes = await say("yes", "Yes what?");
+    assert.equal(yes.memory, undefined);
+    assert.equal((await memories("?status=proposed")).some((m: { id: number }) => m.id === silent.done.remembered[0].id), true);
+
+    const asked = await say("I'm vegetarian", "Since when? Want me to remember that?\npropose_remember fact The owner is vegetarian.");
+    await say("since march", "Huh. Okay.");
+    const late = await say("yeah", "Yeah what?");
+    assert.equal(late.memory, undefined, "the question was two replies ago");
+    assert.equal((await memories("?status=proposed")).some((m: { id: number }) => m.id === asked.done.remembered[0].id), true);
+  });
+
+  it("hides a directive behind a leaked control tag, and leaves a spoken 'remember to…' alone", async () => {
+    const leaked = await say("I've got two dogs", "Two? Want me to remember that?\npropose_remember fact The owner has two dogs.\n<reasoning_effort>0</reasoning_effort>");
+    assert.equal(leaked.done.content, "Two? Want me to remember that?");
+    assert.equal(leaked.shown.includes("reasoning_effort"), false);
+    assert.equal(leaked.done.remembered[0].status, "proposed");
+    const water = await say("night", "Night. Remember to drink water!");
+    assert.equal(water.done.content, "Night. Remember to drink water!");
+    assert.deepEqual(water.done.remembered, []);
+    const line = await say("bye", "Bye.\nremember to drink water");
+    assert.match(line.done.content, /remember to drink water/);
+    assert.deepEqual(line.done.remembered, []);
+  });
+
+  it("doesn't revive what the owner turned down when they say not to remember", async () => {
+    // Turned down earlier (the lo-fi proposal); a companion line can't bring it back.
+    const turned = await say("don't remember that", "Fine.\nremember preference key=music.likes The owner likes lo-fi.");
+    assert.deepEqual(turned.done.remembered, []);
+    assert.equal((await memories("?status=archived")).some((m: { content: string }) => m.content === "The owner likes lo-fi."), true);
+    assert.equal((await memories("?kind=preference&status=active")).find((m: { key: string }) => m.key === "music.likes").content, "The owner loves jazz.");
+    const question = await say("do you remember when we went to Kyoto?", "Barely.\nremember The owner went to Kyoto.");
+    assert.equal(question.done.remembered[0].status, "proposed");
+    await app.inject({ method: "POST", url: `/api/memories/${question.done.remembered[0].id}/reject` });
+  });
+
+  it("saves one copy when two companions write the same line in one turn", async () => {
+    replies.push("Tea. Fine.\nremember The owner likes tea.", "Tea, noted.\nremember the owner likes tea");
+    const all = events(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/threads/${threadId}/messages`,
+          payload: { content: "Nef and Ellie, remember I like tea" },
+        })
+      ).body,
+    );
+    const dones = all.filter((e) => e.name === "done").map((e) => e.data.remembered);
+    assert.equal(dones.length, 2);
+    assert.equal(dones[0][0].status, "active");
+    assert.deepEqual(dones[1], []);
+    assert.equal((await memories()).filter((m: { content: string }) => /likes tea/i.test(m.content)).length, 1);
   });
 
   it("archives a proposal on a clear no, and ignores yes when nothing is waiting", async () => {
@@ -427,6 +491,9 @@ describe("intentional memory", () => {
     assert.match(asked.context, new RegExp(`\\[memory task #${taskId}\\] Run the Postgres cutover on Friday\\.`));
     assert.match(asked.context, /\[memory development\] Chose Friday for the cutover\./);
 
+    const early = await say("did the cutover happen", `Not sure.\ndone ${taskId}`);
+    assert.deepEqual(early.done.completed, []);
+    assert.equal(early.shown.includes("done"), false);
     const finished = await say("the cutover's done", `Finally.\ndone #${taskId}\ndone ${tasked.done.remembered[0].id + 999}`);
     assert.equal(finished.shown.includes("done"), false);
     assert.deepEqual(finished.done.completed, [{ id: taskId, content: "Run the Postgres cutover on Friday." }]);
@@ -455,14 +522,36 @@ describe("intentional memory", () => {
     assert.ok((await memories("?status=completed")).some((m: { id: number }) => m.id === task.id));
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: {} })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { status: "proposed" } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { key: "x" } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "music.likes" } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { kind: "task", key: "x" } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "music.likes" } })).statusCode, 409);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/memories/99999", payload: { content: "x" } })).statusCode, 404);
     assert.equal((await app.inject({ method: "POST", url: "/api/memories/99999/accept" })).statusCode, 404);
     assert.equal((await app.inject({ method: "POST", url: `/api/memories/${task.id}/reject` })).statusCode, 409);
     assert.equal((await app.inject({ method: "GET", url: "/api/memories?status=nope" })).statusCode, 400);
     assert.ok((await memories("?kind=&status=")).length > 0);
     assert.ok((await memories()).every((m: { status: string }) => m.status !== "archived"));
+
+    // Same words again: the existing row, 200 not 201.
+    const again = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "wakes to ellie's voice" } });
+    assert.equal(again.statusCode, 200);
+    assert.deepEqual([again.json().existing, again.json().memory.id, again.json().replaced], [true, memory.id, null]);
+    // A new value under a key says what it replaced.
+    const swap = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Wakes to Sunny's voice.", key: "wake.capella" } });
+    assert.equal(swap.statusCode, 200);
+    assert.deepEqual(swap.json().replaced, { id: memory.id, content: "Wakes to Ellie's voice." });
+    const fresh = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Likes rain.", kind: "fact" } });
+    assert.deepEqual([fresh.statusCode, fresh.json().existing, fresh.json().replaced], [201, false, null]);
+    // completed is only for an open task.
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { status: "completed" } })).statusCode, 400);
+    const waitingTask = db.memory.add({ content: "Call the bank.", kind: "task", status: "proposed", now: new Date().toISOString() });
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${waitingTask.id}`, payload: { status: "completed" } })).statusCode, 409);
+    // A key with no kind makes it a preference; archiving lets the key go.
+    const keyed = await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { key: "weather.likes" } });
+    assert.deepEqual([keyed.json().memory.kind, keyed.json().memory.key], ["preference", "weather.likes"]);
+    const archived = await app.inject({ method: "PATCH", url: `/api/memories/${fresh.json().memory.id}`, payload: { status: "archived" } });
+    assert.equal(archived.json().memory.key, null);
+    const reuse = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Likes snow.", key: "weather.likes" } });
+    assert.equal(reuse.json().replaced, null);
 
     const proposal = db.memory.add({ content: "Hates mornings.", status: "proposed", now: new Date().toISOString() });
     const rejected = await app.inject({ method: "POST", url: `/api/memories/${proposal.id}/reject` });

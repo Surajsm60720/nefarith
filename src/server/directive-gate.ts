@@ -1,8 +1,36 @@
+import { DONE_LINE, isMemoryLine } from "./agents.ts";
+
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done"];
 
 /** True for a complete directive line. */
 export function isDirective(line: string): boolean {
-  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S|(?:propose_)?remember:?\s+\S|done\s+#?\d+\s*$)/i.test(line);
+  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S)/i.test(line) || isMemoryLine(line) || DONE_LINE.test(line.trim());
+}
+
+/**
+ * Control tags a model sometimes leaks into its text
+ * (`<reasoning_effort>0</reasoning_effort>`, `<thinking>…</thinking>`). Never
+ * shown, spoken, stored or replayed.
+ */
+const CONTROL_NAMES = "reasoning_effort|thinking|thinking_mode|max_thinking_length|budget_tokens|effort|antml:[\\w-]+";
+/** A control tag name: a known one, or snake_case like `reasoning_effort`. */
+const CONTROL_TAG = `(${CONTROL_NAMES}|[a-z]+(?:_[a-z]+)+)`;
+const THINKING_PAIR = /<thinking>[\s\S]*?<\/thinking>/gi;
+/** A short one-line pair: `<reasoning_effort>0</reasoning_effort>`. */
+const SHORT_PAIR = new RegExp(`<${CONTROL_TAG}>[^<\\n]{0,80}<\\/\\1>`, "gi");
+const CONTROL_LONE_CLOSE = new RegExp(`<\\/(?:${CONTROL_NAMES})\\s*>`, "gi");
+const CONTROL_LONE_OPEN = new RegExp(`<(?:${CONTROL_NAMES})\\s*\\/?>`, "gi");
+/** An opening control tag whose close hasn't arrived, or a tag still arriving at the very end. */
+const CONTROL_OPEN = new RegExp(`<${CONTROL_TAG}>(?![\\s\\S]*<\\/\\1>)|<\\/?[a-z_:]*$`, "i");
+
+/**
+ * Remove control tags. While a reply is still streaming (`final: false`) an
+ * opening tag may yet get its close, so lone opening tags stay until the end.
+ */
+export function stripControlTags(text: string, final = true): string {
+  if (!text.includes("<")) return text;
+  const stripped = text.replace(THINKING_PAIR, "").replace(SHORT_PAIR, "").replace(CONTROL_LONE_CLOSE, "");
+  return final ? stripped.replace(CONTROL_LONE_OPEN, "") : stripped;
 }
 
 /**
@@ -38,12 +66,14 @@ const LEAD_TAG_PARTIAL = /^\s*(?:\[[a-z ]{0,16}|#{1,3}[^\n]{0,24}|\*\*[a-z:]{0,1
 
 export function createDirectiveGate() {
   let raw = "";
+  /** `raw` without control tags; everything below reads this. */
+  let clean = "";
   let forwarded = 0;
   let leadChecked = false;
 
-  /** Offset where the trailing directive block starts, or -1 if there is none. */
-  function blockStart(): { offset: number; complete: boolean } | null {
-    const lines = raw.split("\n");
+  /** Offset where the trailing directive block in `text` starts, or null if there is none. */
+  function blockStart(text: string): { offset: number; complete: boolean } | null {
+    const lines = text.split("\n");
     let last = lines.length - 1;
     while (last > 0 && isFenceOrBlank(lines[last] ?? "")) last -= 1;
     if (!mayBeDirective(lines[last] ?? "")) return null;
@@ -58,21 +88,24 @@ export function createDirectiveGate() {
     // A reply must never open with a cast name tag ("[Ellie] …"). Hold the
     // opening bracket until we know, then skip the tag if it is one.
     if (!leadChecked) {
-      const tag = LEAD_TAG.exec(raw);
+      const tag = LEAD_TAG.exec(clean);
       if (tag) {
         forwarded = tag[0].length;
         leadChecked = true;
-      } else if (LEAD_TAG_PARTIAL.test(raw) && !final) {
+      } else if (LEAD_TAG_PARTIAL.test(clean) && !final) {
         return "";
-      } else if (raw.trim()) {
+      } else if (clean.trim()) {
         leadChecked = true;
       }
     }
-    const block = blockStart();
-    let upto = raw.length;
+    // Hold back a control tag that hasn't closed yet; it disappears once it does.
+    const open = final ? null : CONTROL_OPEN.exec(clean);
+    let upto = open ? open.index : clean.length;
+    // A directive may sit just before that tag.
+    const block = blockStart(clean.slice(0, upto));
     // Hold the block and the newline before it while it could still be one.
-    if (block && (!final || block.complete)) upto = Math.max(block.offset - 1, 0);
-    const out = raw.slice(forwarded, Math.max(forwarded, upto));
+    if (block && (!final || block.complete)) upto = Math.min(upto, Math.max(block.offset - 1, 0));
+    const out = clean.slice(forwarded, Math.max(forwarded, upto));
     forwarded = Math.max(forwarded, upto);
     return out;
   }
@@ -80,11 +113,14 @@ export function createDirectiveGate() {
   return {
     push(delta: string): string {
       raw += delta;
+      clean = stripControlTags(raw, false);
       return release(false);
     },
     finish(): string {
+      clean = stripControlTags(raw).replace(/<\/?[a-z_:]*$/i, "");
       return release(true);
     },
-    raw: () => raw,
+    /** Everything the model wrote, minus control tags, for parsing directives. */
+    raw: () => clean,
   };
 }

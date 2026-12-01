@@ -9,7 +9,7 @@ import {
   type SpeakerTurnDeps,
   type TurnEmit,
 } from "./speaker-turn.ts";
-import { answerToProposal } from "./memory-intent.ts";
+import { answerToProposal, asksToRemember } from "./memory-intent.ts";
 import { FRIENDSHIP_DAILY_CAP, localDay } from "./turn-context.ts";
 
 type MemoryNote = { id: number; content: string };
@@ -89,16 +89,16 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
   const speakerTurn = createSpeakerTurn(deps);
 
   /**
-   * Resolve proposals written by the replies since the owner last spoke. A
-   * plain yes accepts all of them, a clear no archives them, anything else
-   * leaves them waiting in the Memory panel.
+   * Resolve the proposals the most recent reply made, but only when that reply
+   * asked out loud ("Want me to remember that?"), so the owner heard the
+   * question. A plain yes accepts them, a clear no archives them, anything
+   * else (or a silent proposal) leaves them waiting in the Memory panel.
    */
   function answerProposals(threadId: string, content: string, now: string) {
     const answered = { accepted: [] as MemoryNote[], rejected: [] as MemoryNote[] };
-    const history = db.listMessages(threadId);
-    const lastOwner = history.findLastIndex((message) => message.role === "user");
-    const replies = history.slice(lastOwner + 1).filter((message) => message.role === "assistant");
-    const waiting = db.memory.proposalsFrom(replies.map((message) => message.id));
+    const last = db.listMessages(threadId).at(-1);
+    if (last?.role !== "assistant" || !asksToRemember(last.content)) return answered;
+    const waiting = db.memory.proposalsFrom([last.id]);
     if (!waiting.length) return answered;
     const answer = answerToProposal(content);
     if (!answer) return answered;
@@ -155,6 +155,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // Before the owner's message lands: a plain yes or no answers the
     // proposals her last replies made, so this turn's context already has them.
     const answered = answerProposals(thread.id, content, now);
+    const savedThisTurn = new Set<string>();
     const userMessage: Message = {
       id: randomUUID(),
       thread_id: thread.id,
@@ -189,6 +190,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         speakLive: speak,
         emit,
         recallAlso: answered.accepted.map((memory) => memory.id),
+        savedThisTurn,
       });
 
     try {

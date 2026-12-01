@@ -12,9 +12,10 @@ import {
 import type { createAnthropic } from "./anthropic.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
-import { createDirectiveGate } from "./directive-gate.ts";
+import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { answerToProposal, ownerAskedToRemember, savePlanFor } from "./memory-intent.ts";
+import { ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { normalizeContent } from "./memory-store.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { createSpeechReader, displayText, type SpokenSentence } from "./sentences.ts";
@@ -67,6 +68,8 @@ export type SpeakerTurnInput = {
   emit: TurnEmit;
   /** Memories this turn must see whatever the owner said (a proposal they just said yes to). */
   recallAlso?: number[];
+  /** Normalised memory lines already saved by an earlier speaker in this owner turn. */
+  savedThisTurn?: Set<string>;
 };
 
 /** Usage stamped on a finished reply. */
@@ -106,7 +109,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
-    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso } = input;
+    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn } = input;
     const history = db.listMessages(thread.id);
     const useDeep = Boolean(thread.long_session) || speaker.modelTier === "deep";
     let assembled = "";
@@ -217,9 +220,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (live) liveSpeech.alias(assistant.id, speechId);
       // Live clips already cover this reply; don't render it a second time.
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
-      // A plain "yes" agrees to whatever she just offered to keep, even if she forgot the line last time.
-      const ownerAsked = ownerAskedToRemember(content) || answerToProposal(content) === "yes";
+      // Only the owner's own words in this message make a companion's line active.
+      const ownerAsked = ownerAskedToRemember(content);
       const remembered = parsed.memories
+        .filter((line) => {
+          // Two speakers in one turn writing the same thing save it once.
+          const normal = normalizeContent(line.content);
+          if (savedThisTurn?.has(normal)) return false;
+          savedThisTurn?.add(normal);
+          return true;
+        })
         .map((line) =>
           db.memory.add({
             content: line.content,
@@ -227,12 +237,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             agentId: speaker.id,
             threadId: thread.id,
             messageId: assistant.id,
+            origin: ownerAsked ? "owner" : "companion",
             now: assistant.created_at,
           }),
         )
         // A line matching something the owner already rejected or finished stays that way.
         .filter((memory) => memory.status === "active" || memory.status === "proposed");
-      const completed = parsed.done.flatMap((id) => db.memory.completeTask(id, assistant.created_at) ?? []);
+      // `done <id>` only counts when the owner just said it's finished.
+      const completed = ownerSaysDone(content)
+        ? parsed.done.flatMap((id) => db.memory.completeTask(id, assistant.created_at) ?? [])
+        : [];
       const memoryLog = (detail: string, memory: { id: number; content: string }) =>
         logUsage({
           kind: "info",
@@ -377,7 +391,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     });
 
     if (!finished && assembled) {
-      const fallback = parseReply(parseHandoffDirective(assembled).cleanText);
+      const fallback = parseReply(parseHandoffDirective(stripControlTags(assembled)).cleanText);
       persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }
     live?.finish();
