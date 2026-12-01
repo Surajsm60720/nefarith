@@ -50,20 +50,6 @@ export function profileFor(agentId: string): MotionProfile {
   return PROFILES[agentId] ?? BASE;
 }
 
-/** Posture shift per mood, added on top of the resting pose. */
-export function moodPosture(emotion: string): { chin: number; tilt: number; energy: number } {
-  switch (emotion) {
-    case "bright":
-      return { chin: 0.05, tilt: 0.04, energy: 1.3 };
-    case "quiet":
-      return { chin: -0.05, tilt: 0.02, energy: 0.7 };
-    case "concerned":
-      return { chin: -0.08, tilt: -0.03, energy: 0.8 };
-    default:
-      return { chin: 0, tilt: 0, energy: 1 };
-  }
-}
-
 /**
  * Blink weight (0 open … 1 shut) at time `t` for a blink that started at
  * `start`: a fast close and a slightly slower open, ~150ms in total.

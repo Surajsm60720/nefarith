@@ -27,6 +27,7 @@ import type { StageStatus } from "./VrmStage.tsx";
 import { Notice, Script } from "./Script.tsx";
 import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
+import { clearStageMood, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { ConversationToggle, MicButton } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
@@ -398,6 +399,8 @@ export default function App() {
     const newest = [...next].reverse().find((message) => message.role === "assistant");
     lastAssistantId.current = newest?.id ?? null;
     lastSentences.current = newest?.sentences ?? [];
+    // stage mood: show the newest reply's stored mood; older replies fall back to their emotion.
+    if (!setStageMood(newest as StageMoodInput | undefined)) clearStageMood(newest?.agent_id);
     if (presenceMode.current !== "speaking" && presenceMode.current !== "sample") {
       showPresence({
         state: "idle",
@@ -569,6 +572,8 @@ export default function App() {
           setNotices(settleProposals);
           // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
           noteMemory(payload, null);
+        } else if (eventName === "mood") {
+          setStageMood(payload as StageMoodInput); // stage mood: her face reacts before she speaks
         } else if (eventName === "memory") {
           noteMemory(payload, liveAgentId);
         } else if (eventName === "agent") {
@@ -614,6 +619,7 @@ export default function App() {
           });
         } else if (eventName === "done") {
           const sentences = readSentences(payload);
+          setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
           lastAssistantId.current = payload.id;
           lastSentences.current = sentences.length ? sentences : liveSentences;
           const donePayload = payload as ChatMessage & { activeAgentId?: string };
@@ -976,6 +982,7 @@ export default function App() {
     setSpeaking(true);
     setReplayingId(messageId);
     if (prior?.agent_id && isCastAgentId(prior.agent_id)) setSpeakingAgentId(prior.agent_id);
+    if (!setStageMood(prior as StageMoodInput | undefined)) clearStageMood(prior?.agent_id); // stage mood: a replayed reply shows its own mood
     try {
       if (await playLive(messageId, prior?.agent_id ?? null, token)) {
         setStatusText("");

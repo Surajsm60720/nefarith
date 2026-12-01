@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { approach, blinkWeight, moodPosture, nextBlinkIn, profileFor } from "./motion.ts";
+import { approach, blinkWeight, nextBlinkIn, profileFor } from "./motion.ts";
 
 describe("motion", () => {
   it("gives each companion a distinct bearing", () => {
@@ -18,11 +18,6 @@ describe("motion", () => {
     assert.equal(blinkWeight(0.2, 0), 0);
     assert.equal(nextBlinkIn(4, () => 0.05), 0.22);
     assert.equal(nextBlinkIn(4, () => 0.5), 4);
-  });
-
-  it("shifts posture with mood", () => {
-    assert.ok(moodPosture("concerned").chin < 0);
-    assert.ok(moodPosture("bright").energy > 1);
   });
 
   it("eases toward a target regardless of frame rate", () => {
