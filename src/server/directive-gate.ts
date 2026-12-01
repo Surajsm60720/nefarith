@@ -1,10 +1,15 @@
-import { DONE_LINE, isMemoryLine } from "./agents.ts";
+import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 
-const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done"];
+const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
 /** True for a complete directive line. */
 export function isDirective(line: string): boolean {
-  return /^\s*(summon\s+\S+\s+\S|hand_back\s+\S)/i.test(line) || isMemoryLine(line) || DONE_LINE.test(line.trim());
+  return (
+    /^\s*(summon\s+\S+\s+\S|hand_back\s+\S)/i.test(line) ||
+    isMemoryLine(line) ||
+    DONE_LINE.test(line.trim()) ||
+    FIX_LINE.test(line.trim())
+  );
 }
 
 /**
@@ -75,6 +80,8 @@ export function isFenceOrBlank(line: string): boolean {
 function mayBeDirective(line: string): boolean {
   const head = line.trimStart().toLowerCase();
   if (!head) return false;
+  // "Fix the bug first." is speech; only `fix #12 …` (or what could still become it) is held.
+  if (head.startsWith("fix")) return /^f(?:i(?:x(?::?\s*(?:#\d*(?:\s.*)?)?)?)?)?$/.test(head);
   return DIRECTIVES.some((word) => word.startsWith(head) || head.startsWith(`${word} `) || head.startsWith(`${word}:`) || head === word);
 }
 

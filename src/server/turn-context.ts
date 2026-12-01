@@ -57,9 +57,9 @@ export function replyLanguage(locale: "en" | "jp", ownerText: string): "en" | "j
   return locale === "jp" || isMostlyJapanese(ownerText) ? "jp" : "en";
 }
 
-/** `[memory preference]`, `[memory task #12]` (the id lets her close it with `done 12`), and so on. */
+/** `[memory preference #3]`, `[memory task #12]`: the id lets her close a task (`done 12`) or correct a line (`fix #3 …`). */
 export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
-  return memory.kind === "task" ? `[memory task #${memory.id}]` : `[memory ${memory.kind}]`;
+  return `[memory ${memory.kind} #${memory.id}]`;
 }
 
 export function turnContext(args: {

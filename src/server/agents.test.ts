@@ -98,7 +98,7 @@ describe("parseHandoffDirective", () => {
     assert.equal(parsed.cleanText, "Hmph. That's Sunny's.");
     assert.deepEqual(parsed.action, { type: "summon", agentId: "sonora", reason: "quick tweet" });
     const code = "Run:\n```\nls\n```";
-    assert.deepEqual(parseHandoffDirective(code), { cleanText: code, action: null, memories: [], done: [] });
+    assert.deepEqual(parseHandoffDirective(code), { cleanText: code, action: null, memories: [], done: [], fixes: [] });
   });
 
   it("reads a summon line written with a nickname and keeps it hidden", () => {

@@ -14,7 +14,7 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { ownerAskedToRemember, ownerCorrects, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
 import { normalizeContent } from "./memory-store.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
@@ -118,6 +118,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const reader = createSpeechReader();
     const gate = createDirectiveGate();
     const speechId = randomUUID();
+    /** Memories this turn's context showed her: the only ones a `fix #id` may touch. */
+    let recalledIds = new Set<number>();
     // Each finished sentence goes to the voice while the rest is still streaming.
     const live = speakLive
       ? liveSpeech.start(
@@ -267,6 +269,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         memoryLog(memory.status === "proposed" ? `proposed ${memory.kind}` : `remembered ${memory.kind}`, memory);
       }
       for (const memory of completed) memoryLog("task done", memory);
+      // `fix #<id>` only counts when the owner just said a memory is wrong, and only for one she was shown.
+      const updated = ownerCorrects(content)
+        ? parsed.fixes.flatMap((fix) =>
+            recalledIds.has(fix.id) ? (db.memory.correct(fix.id, fix.content, assistant.created_at) ?? []) : [],
+          )
+        : [];
+      for (const { memory, before } of updated) memoryLog(`corrected ${memory.kind} (was: ${before})`, memory);
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,
         write: timing?.cacheWriteTokens,
@@ -303,6 +312,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         handoff: action,
         remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
         completed: completed.map(({ id, content }) => ({ id, content })),
+        updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
         activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
         usage: {
           latencyMs: timing?.latencyMs ?? null,
@@ -321,19 +331,25 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       arriving: Boolean(arrival),
       speechId: live ? speechId : null,
     });
-    const recallText = content;
+    // A correction ("no, it's April") rarely shares words with the memory it corrects;
+    // look again at what was just said so the line she got wrong is in front of her.
+    const recallText = ownerCorrects(content)
+      ? [...history.slice(-3).map((message) => message.content), content].join("\n")
+      : content;
     try {
       syncNotes(cfg.root, cfg.notesDir, db.memory);
     } catch (error) {
       log.warn({ err: error }, "notes sync failed");
     }
+    const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
+    recalledIds = new Set(recalled.map((memory) => memory.id));
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
       arrival: arrival
         ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first)
         : undefined,
-      memories: db.memory.recallForTurn(recallText, { include: recallAlso }),
+      memories: recalled,
       notes: db.memory.notes.search(recallText),
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),

@@ -273,7 +273,7 @@ describe("memory and friendship", () => {
     assert.ok(!first.some((e) => e.name === "delta" && /remember The/.test(e.data.text)));
 
     await app.inject({ method: "POST", url: `/api/threads/${threadId}/messages`, payload: { content: "make me a coffee" } });
-    assert.match(systems[1] ?? "", /\[memory fact\] The owner takes oat milk in coffee\./);
+    assert.match(systems[1] ?? "", /\[memory fact #\d+\] The owner takes oat milk in coffee\./);
     assert.match(systems[1] ?? "", /friendship with the owner: guarded/);
 
     const list = (await app.inject({ method: "GET", url: "/api/memories" })).json().memories;
@@ -349,7 +349,7 @@ describe("intentional memory", () => {
     assert.equal(saved.key, "music.likes");
     // Preferences come along even when nothing in the message matches.
     const next = await say("what's for dinner", "Something warm.");
-    assert.match(next.context, /\[memory preference\] The owner loves jazz\./);
+    assert.match(next.context, /\[memory preference #\d+\] The owner loves jazz\./);
   });
 
   it("holds a companion's own idea until the owner says yes out loud", async () => {
@@ -365,7 +365,7 @@ describe("intentional memory", () => {
     const yes = await say("Yeah, sure.", "Done. Six it is.");
     assert.deepEqual(yes.memory, { accepted: [{ id: proposalId, content: "The owner runs every morning at 6." }], rejected: [] });
     // Accepted before the reply ran, so it already knows.
-    assert.match(yes.context, /\[memory fact\] The owner runs every morning at 6\./);
+    assert.match(yes.context, /\[memory fact #\d+\] The owner runs every morning at 6\./);
     assert.ok(yes.all.findIndex((e) => e.name === "memory") > yes.all.findIndex((e) => e.name === "user"));
   });
 
@@ -466,7 +466,7 @@ describe("intentional memory", () => {
     assert.equal(accepted.json().memory.status, "active");
     assert.equal((await app.inject({ method: "POST", url: `/api/memories/${id}/accept` })).statusCode, 409);
     const next = await say("what's Meera up to", "No idea. Ask her.");
-    assert.match(next.context, /\[memory fact\] The owner's sister is Meera\./);
+    assert.match(next.context, /\[memory fact #\d+\] The owner's sister is Meera\./);
   });
 
   it("saves house work, caps it at two, and closes a task by voice", async () => {
@@ -489,7 +489,7 @@ describe("intentional memory", () => {
     const taskId = tasked.done.remembered[0].id;
     const asked = await say("did the cutover happen", "Not yet.");
     assert.match(asked.context, new RegExp(`\\[memory task #${taskId}\\] Run the Postgres cutover on Friday\\.`));
-    assert.match(asked.context, /\[memory development\] Chose Friday for the cutover\./);
+    assert.match(asked.context, /\[memory development #\d+\] Chose Friday for the cutover\./);
 
     const early = await say("did the cutover happen", `Not sure.\ndone ${taskId}`);
     assert.deepEqual(early.done.completed, []);

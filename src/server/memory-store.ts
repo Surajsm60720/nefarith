@@ -428,6 +428,22 @@ export function createMemoryStore(db: DatabaseSync) {
       return changed ? get(id) : null;
     },
 
+    /**
+     * A companion's correction, after the owner said a memory was wrong. Only
+     * an active row changes, only its words: kind, key and status stay.
+     * Proposed, completed and archived rows are left alone.
+     */
+    correct(id: number, content: string, now: string): { memory: Memory; before: string } | null {
+      return tx(() => {
+        const current = get(id);
+        const next = content.trim().slice(0, 500);
+        if (!current || current.status !== "active" || !next) return null;
+        if (normalizeContent(current.content) === normalizeContent(next)) return null;
+        db.prepare(`UPDATE memories SET content = ?, updated_at = ? WHERE id = ? AND status = 'active'`).run(next, now, id);
+        return { memory: get(id)!, before: current.content };
+      });
+    },
+
     /** Proposals still waiting that these replies wrote. */
     proposalsFrom(messageIds: string[]): Memory[] {
       if (!messageIds.length) return [];

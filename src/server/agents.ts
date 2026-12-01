@@ -347,10 +347,11 @@ The lines:
 - \`propose_remember fact|preference [key=<key>] <sentence>\` — they mentioned something lasting about themselves but didn't ask you to keep it. Only together with a question out loud in this same reply ("Want me to remember that?"); never silently. It's kept once they say yes.
 - \`remember task <what's still open>\` or \`remember development <what changed>\` — concrete house work: a job left open, or a real outcome (a decision made, a thing finished). At most two a reply, and never a diary of the chat.
 - \`done <id>\` — the owner says an open task is finished. The id is the number in its \`[memory task #id]\` line.
+- \`fix #<id> <corrected sentence>\` — only when the owner says something you remember is wrong ("that's wrong", "not March, it's April", "you got it wrong", 違う). The id is the number in that \`[memory … #id]\` line; write the whole corrected sentence. Never use it to add something new, or because you think a memory is out of date.
 
 At most three facts or preferences per reply. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs.
 
-Lines starting \`[memory preference]\`, \`[memory task #id]\`, \`[memory fact]\`, \`[memory development]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
+Lines starting \`[memory preference #id]\`, \`[memory task #id]\`, \`[memory fact #id]\`, \`[memory development #id]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
 
 ## Time
 
@@ -471,7 +472,7 @@ export type MemoryDirective = {
 };
 
 /** Per reply: facts and preferences, and house work (tasks, developments). */
-export const MEMORY_LINE_CAPS = { owner: 3, work: 2, done: 3 } as const;
+export const MEMORY_LINE_CAPS = { owner: 3, work: 2, done: 3, fix: 2 } as const;
 
 const MEMORY_LINE =
   /^(propose_remember|remember):?\s+(?:(preference|fact|task|development)\b:?\s+)?(?:\[?key=([^\s\]]+)\]?\s+)?(.+)$/i;
@@ -491,9 +492,15 @@ export function isMemoryLine(line: string): boolean {
 /** `done 12`, `done #12`, `Done: 12.` */
 export const DONE_LINE = /^done:?\s+#?(\d+)\.?\s*$/i;
 
+/** `fix #12 The owner's sister is Meera.`: correct a recalled memory. */
+export const FIX_LINE = /^fix:?\s+#(\d+):?\s+(\S.*)$/i;
+
+/** One `fix #<id> <text>` line: the owner said a memory was wrong. */
+export type MemoryFix = { id: number; content: string };
+
 /**
  * Strip trailing directive lines (summon / hand_back / remember /
- * propose_remember / done) and return the public reply text. The last handoff
+ * propose_remember / done / fix) and return the public reply text. The last handoff
  * wins; memory lines are capped per reply (three about the owner, two about
  * house work) and `done` ids are task ids to close.
  */
@@ -502,11 +509,13 @@ export function parseHandoffDirective(text: string): {
   action: HandoffAction | null;
   memories: MemoryDirective[];
   done: number[];
+  fixes: MemoryFix[];
 } {
   const lines = text.replace(/\s+$/u, "").split("\n");
   let action: HandoffAction | null = null;
   const memories: MemoryDirective[] = [];
   const done: number[] = [];
+  const fixes: MemoryFix[] = [];
   let end = lines.length;
   let found = false;
   let skippedFence = false;
@@ -523,6 +532,7 @@ export function parseHandoffDirective(text: string): {
     const memoryMatch = line.match(MEMORY_LINE);
     const memory = memoryMatch && !isSpokenRemember(memoryMatch) ? memoryMatch : null;
     const finished = line.match(DONE_LINE);
+    const fix = line.match(FIX_LINE);
     if (summon) {
       const name = summon[1]!.toLowerCase();
       action ??= { type: "summon", agentId: SUMMON_ALIASES[name] ?? (name as AgentId), reason: summon[2]!.trim() };
@@ -540,13 +550,16 @@ export function parseHandoffDirective(text: string): {
       }
     } else if (finished) {
       done.unshift(Number(finished[1]));
+    } else if (fix) {
+      const content = fix[2]!.trim().replace(/^[:\-–—]\s*/, "");
+      if (content && !fixes.some((entry) => entry.id === Number(fix[1]))) fixes.unshift({ id: Number(fix[1]), content });
     } else {
       break;
     }
     found = true;
     end -= 1;
   }
-  if (!found) return { cleanText: text, action: null, memories: [], done: [] };
+  if (!found) return { cleanText: text, action: null, memories: [], done: [], fixes: [] };
   const kept = lines.slice(0, end);
   // The fence that opened the copied example is now unmatched; drop it too.
   const fences = kept.flatMap((line, index) => (/^\s*```/.test(line) ? [index] : []));
@@ -560,6 +573,7 @@ export function parseHandoffDirective(text: string): {
     action,
     memories: memories.filter((m) => owner.includes(m) || work.includes(m)),
     done: [...new Set(done)].slice(0, MEMORY_LINE_CAPS.done),
+    fixes: fixes.slice(0, MEMORY_LINE_CAPS.fix),
   };
 }
 

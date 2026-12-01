@@ -40,9 +40,9 @@ describe("memory store", () => {
       "Shipped milestone 2.",
     ]);
     const context = turnContext({ speakerId: "nef", memories: recalled, notes: [] }) ?? "";
-    assert.match(context, /\[memory preference\] Likes jazz\./);
+    assert.match(context, /\[memory preference #\d+\] Likes jazz\./);
     assert.match(context, new RegExp(`\\[memory task #${task.id}\\] Rename the screenshots\\.`));
-    assert.match(context, /\[memory development\] Shipped milestone 3\./);
+    assert.match(context, /\[memory development #\d+\] Shipped milestone 3\./);
     assert.doesNotMatch(context, /Wakes at 6am|orange|Back up the photos/);
     // A matching search still finds the older development.
     assert.ok(store.recallForTurn("what about milestone 1").some((m) => m.content === "Shipped milestone 1."));
