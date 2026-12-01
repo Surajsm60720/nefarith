@@ -14,7 +14,9 @@ import {
   decideNotice,
   mergeNotices,
   noticesFrom,
+  noticeMemoryId,
   settleProposals,
+  undoNotice,
   type MemoryFilter,
   type MemoryNotice,
 } from "./memory.ts";
@@ -128,6 +130,14 @@ export default function App() {
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
   /** English for Japanese lines, by message id. Display only; never sent anywhere. */
   const [glosses, setGlosses] = useState<Record<string, string>>({});
+  /** Phone layout: the Script is a sheet that hides the dialogue box. Matches the CSS breakpoint. */
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 900px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 900px)");
+    const change = () => setNarrow(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
   const glossAsked = useRef(new Set<string>());
   const [memoryTick, setMemoryTick] = useState(0);
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
@@ -248,7 +258,23 @@ export default function App() {
     if (box) box.scrollTop = box.scrollHeight;
   }, [messages, streaming, notices, scriptOpen, scriptView, glosses]);
 
+  /** Where focus goes after the Script opens or closes by the owner's hand. */
+  const scriptFocus = useRef<"in" | "out" | null>(null);
+  const scriptToggleRef = useRef<HTMLButtonElement>(null);
+  const scriptPanelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const target = scriptFocus.current;
+    scriptFocus.current = null;
+    if (!target) return;
+    // After paint: the panel stops being inert first.
+    requestAnimationFrame(() => {
+      if (target === "in") scriptPanelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      else scriptToggleRef.current?.focus();
+    });
+  }, [scriptOpen]);
+
   function toggleScript(next = !scriptOpen) {
+    scriptFocus.current = next ? "in" : "out";
     setScriptOpen(next);
     if (next) setScriptView("lines");
     try {
@@ -1065,16 +1091,13 @@ export default function App() {
   }
 
   const shownLine = dialogueText();
-  /** English for whatever reply the dialogue box is showing (the spoken clip is part of one). */
-  const dialogueGloss = (() => {
-    if (!shownLine || liveLine) return undefined;
-    const needle = shownLine.replace(/^…/, "").trim();
-    const source = lines
-      .slice(-4)
-      .reverse()
-      .find((line) => line.role === "assistant" && line.content.includes(needle));
-    return source ? glosses[source.id] : undefined;
-  })();
+  const sheetCoversStage = scriptOpen && narrow;
+  /**
+   * The whole reply's English, under the box once she has finished it. Not
+   * while a clip plays: a reply's English doesn't line up sentence by sentence.
+   */
+  const dialogueGloss =
+    shownLine && !caption && !liveLine && lastLine?.role === "assistant" ? glosses[lastLine.id] : undefined;
   const lastUserIndex = lines.findLastIndex((line) => line.role === "user");
   const lastUser = lastUserIndex >= 0 ? lines[lastUserIndex] : undefined;
   /** This turn: the owner's latest line and the replies to it. */
@@ -1089,6 +1112,36 @@ export default function App() {
   const stageNotices = notices.filter(
     (notice) => !notice.afterId || !anchored.has(notice.afterId) || turnIds.has(notice.afterId),
   );
+  /** Put back what a companion's correction replaced, from the chat's "Updated" note. */
+  async function undoCorrection(notice: MemoryNotice) {
+    const id = noticeMemoryId(notice);
+    if (id == null) return;
+    try {
+      await api(`/api/memories/${id}/undo-correction`, { method: "POST", body: "{}" });
+      setNotices((current) => undoNotice(current, id));
+      setMemoryTick((tick) => tick + 1);
+      setStatusText("Changed back.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatusText(/nothing to undo/i.test(message) ? "That memory was edited since. Change it in Memory." : message, true);
+    }
+  }
+
+  const tabs = ["lines", "chats"] as const;
+  function onScriptTabKey(event: KeyboardEvent<HTMLButtonElement>) {
+    const index = tabs.indexOf(scriptView);
+    const next =
+      event.key === "ArrowRight" ? tabs[(index + 1) % tabs.length] :
+      event.key === "ArrowLeft" ? tabs[(index + tabs.length - 1) % tabs.length] :
+      event.key === "Home" ? tabs[0] :
+      event.key === "End" ? tabs[tabs.length - 1] :
+      null;
+    if (!next) return;
+    event.preventDefault();
+    setScriptView(next);
+    requestAnimationFrame(() => document.getElementById(`script-tab-${next}`)?.focus());
+  }
+
   function openMemory() {
     setMemoryFilter("proposed");
     setRailTab("memory");
@@ -1120,6 +1173,7 @@ export default function App() {
         <div className="topbar-controls">
           <button
             type="button"
+            ref={scriptToggleRef}
             className={`pill script-toggle${scriptOpen ? " on" : ""}`}
             aria-expanded={scriptOpen}
             aria-controls="script"
@@ -1201,6 +1255,7 @@ export default function App() {
               filter={memoryFilter}
               onFilter={setMemoryFilter}
               onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
+              onUndone={(id) => setNotices((current) => undoNotice(current, id))}
             />
           ) : (
             <LogsPanel refreshKey={logsTick} />
@@ -1219,14 +1274,21 @@ export default function App() {
           speakingId={speakingAgentId}
           presence={presence}
           caption={shownLine}
-          announce={Boolean(caption)}
+          announce={Boolean(caption) && !sheetCoversStage}
           gloss={dialogueGloss}
           heard={heard}
           notes={
             !scriptOpen && stageNotices.length ? (
               <ul className="stage-notes" aria-label="Memory">
                 {stageNotices.map((notice) => (
-                  <Notice key={notice.id} notice={notice} all={notices} nameFor={nameFor} onOpenMemory={openMemory} />
+                  <Notice
+                    key={notice.id}
+                    notice={notice}
+                    all={notices}
+                    nameFor={nameFor}
+                    onOpenMemory={openMemory}
+                    onUndo={(target) => void undoCorrection(target)}
+                  />
                 ))}
               </ul>
             ) : null
@@ -1239,29 +1301,45 @@ export default function App() {
         />
 
         <aside
+          ref={scriptPanelRef}
           className="script-panel"
           id="script"
           aria-label="Script"
           aria-hidden={!scriptOpen}
           inert={!scriptOpen || undefined}
+          onKeyDown={(event) => {
+            // Escape closes the Script, unless it is stopping the mic.
+            if (event.key === "Escape" && talk.phase === "idle" && !talk.micHeld) {
+              event.preventDefault();
+              toggleScript(false);
+            }
+          }}
         >
           <div className="script-head">
             <div className="script-tabs" role="tablist" aria-label="Script">
               <button
                 type="button"
                 role="tab"
+                id="script-tab-lines"
+                aria-controls="script-body"
                 aria-selected={scriptView === "lines"}
+                tabIndex={scriptView === "lines" ? 0 : -1}
                 className={`rail-tab${scriptView === "lines" ? " active" : ""}`}
                 onClick={() => setScriptView("lines")}
+                onKeyDown={onScriptTabKey}
               >
                 This chat
               </button>
               <button
                 type="button"
                 role="tab"
+                id="script-tab-chats"
+                aria-controls="script-body"
                 aria-selected={scriptView === "chats"}
+                tabIndex={scriptView === "chats" ? 0 : -1}
                 className={`rail-tab${scriptView === "chats" ? " active" : ""}`}
                 onClick={() => setScriptView("chats")}
+                onKeyDown={onScriptTabKey}
               >
                 Past chats
               </button>
@@ -1270,6 +1348,7 @@ export default function App() {
               Close
             </button>
           </div>
+          <div className="script-body" id="script-body" role="tabpanel" aria-labelledby={`script-tab-${scriptView}`}>
           {scriptView === "lines" ? (
             <Script
               ref={messagesBox}
@@ -1285,6 +1364,7 @@ export default function App() {
               nameFor={nameFor}
               onOpenMemory={openMemory}
               glosses={glosses}
+              onUndo={(target) => void undoCorrection(target)}
             />
           ) : (
             <div className="chats-panel">
@@ -1327,6 +1407,7 @@ export default function App() {
               </label>
             </div>
           )}
+          </div>
         </aside>
 
         <div className="dock">
@@ -1379,6 +1460,12 @@ export default function App() {
               {noticeSaid}
             </p>
           )}
+          {/* With the phone sheet up the dialogue box is hidden, so her spoken lines are read out from here. */}
+          {sheetCoversStage ? (
+            <p className="sr-only" aria-live="polite">
+              {caption ? `${speakerName}: ${caption}` : ""}
+            </p>
+          ) : null}
         </div>
       </main>
     </div>

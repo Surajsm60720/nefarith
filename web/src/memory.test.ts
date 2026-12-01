@@ -20,6 +20,7 @@ import {
   normalizeMemory,
   noticeText,
   noticesFrom,
+  undoNotice,
   proposedCount,
   type Memory,
 } from "./memory.ts";
@@ -127,6 +128,10 @@ describe("noticesFrom", () => {
     expect(notices).toHaveLength(1);
     expect(notices[0]?.id).toBe("updated:7");
     expect(noticeText(notices[0]!, () => "Nef")).toBe("Updated: Meera's birthday is 14 March. → Meera's birthday is 14 April.");
+    const undone = undoNotice(notices, 7);
+    expect(undone[0]?.undone).toBe(true);
+    expect(noticeText(undone[0]!, () => "Nef")).toBe("Changed back: Meera's birthday is 14 March.");
+    expect(undoNotice(notices, 8)[0]?.undone).toBeUndefined();
   });
 
   it("treats a remembered item without a status as saved (older hub)", () => {

@@ -13,6 +13,8 @@ export type Memory = {
   thread_id: string | null;
   created_at: string;
   updated_at: string;
+  /** A companion corrected this; what it said before, until the next edit. */
+  previous_content?: string | null;
 };
 
 export type MemoryFilter = "all" | "preference" | "task" | "development" | "proposed";
@@ -52,6 +54,7 @@ export function normalizeMemory(raw: Partial<Memory> & { id: number; content: st
     thread_id: raw.thread_id ?? null,
     created_at: raw.created_at ?? "",
     updated_at: raw.updated_at ?? raw.created_at ?? "",
+    previous_content: raw.previous_content ?? null,
   };
 }
 
@@ -209,6 +212,8 @@ export type MemoryNotice = {
   stale?: boolean;
   /** For a correction: what it said before. */
   before?: string;
+  /** The correction was undone: it says `before` again. */
+  undone?: boolean;
 };
 
 type Item = { id?: unknown; content?: unknown; status?: unknown };
@@ -318,6 +323,7 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "rejected":
       return `Not saved: ${notice.content}`;
     case "updated":
+      if (notice.undone) return `Changed back: ${notice.before ?? notice.content}`;
       return notice.before ? `Updated: ${notice.before} → ${notice.content}` : `Updated: ${notice.content}`;
   }
 }
@@ -345,4 +351,17 @@ export function announceNotices(notices: MemoryNotice[], nameFor: (agentId: stri
       return ask ? `${noticeText(notice, nameFor)} ${ask.before} ${ask.link}.` : noticeText(notice, nameFor);
     })
     .join(" ");
+}
+
+/** The memory a notice is about, from its id (`updated:12` → 12). */
+export function noticeMemoryId(notice: MemoryNotice): number | null {
+  const id = Number(notice.id.slice(notice.id.indexOf(":") + 1));
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/** A correction was undone (here or in Memory): its chat notice says so. */
+export function undoNotice(notices: MemoryNotice[], memoryId: number): MemoryNotice[] {
+  return notices.map((notice) =>
+    notice.kind === "updated" && noticeMemoryId(notice) === memoryId ? { ...notice, undone: true } : notice,
+  );
 }

@@ -732,12 +732,18 @@ button {
   outline-offset: 1px;
 }
 
-.script-panel > .script,
-.script-panel > .chats-panel {
+.script-body {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.script-body > .script,
+.script-body > .chats-panel {
   width: var(--script-width);
 }
 
-.script-panel > .chats-panel {
+.script-body > .chats-panel {
   min-height: 0;
   padding: 10px 16px calc(14px + var(--safe-bottom));
 }
@@ -1394,8 +1400,8 @@ button {
     border-radius: 22px 22px 0 0;
   }
 
-  .script-panel > .script,
-  .script-panel > .chats-panel,
+  .script-body > .script,
+  .script-body > .chats-panel,
   .script-head {
     width: auto;
   }

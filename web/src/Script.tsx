@@ -31,6 +31,7 @@ type Props = {
   announcement?: string;
   /** English under Japanese lines, by message id. Display only. */
   glosses?: Record<string, string>;
+  onUndo?: (notice: MemoryNotice) => void;
 };
 
 /** The English under a Japanese line. */
@@ -50,11 +51,14 @@ export function Notice({
   all,
   nameFor,
   onOpenMemory,
+  onUndo,
 }: {
   notice: MemoryNotice;
   all: MemoryNotice[];
   nameFor: (agentId: string) => string;
   onOpenMemory?: () => void;
+  /** Put back what a correction replaced. */
+  onUndo?: (notice: MemoryNotice) => void;
 }) {
   const ask = noticeAsk(notice, all);
   return (
@@ -72,6 +76,14 @@ export function Notice({
               </button>
               .
             </span>
+          ) : null}
+          {notice.kind === "updated" && !notice.undone && onUndo ? (
+            <>
+              {" "}
+              <button type="button" className="note-open" onClick={() => onUndo(notice)}>
+                Undo
+              </button>
+            </>
           ) : null}
         </span>
       </p>
@@ -95,6 +107,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     onOpenMemory,
     announcement = "",
     glosses = {},
+    onUndo,
   },
   ref,
 ) {
@@ -103,7 +116,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
       .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
-      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} />);
+      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onUndo={onUndo} />);
   return (
     <section className="script" ref={ref} aria-label="Conversation">
       {lines.length === 0 && !thinkingAgent ? (

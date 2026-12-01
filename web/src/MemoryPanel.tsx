@@ -37,6 +37,8 @@ type Props = {
   onFilter: (filter: MemoryFilter) => void;
   /** A proposal was answered here, so the chat can stop asking. */
   onDecided?: (memoryId: number, verdict: "accepted" | "rejected") => void;
+  /** A companion's correction was undone here, so the chat's "Updated" note can say so. */
+  onUndone?: (memoryId: number) => void;
 };
 
 class HubError extends Error {
@@ -132,7 +134,7 @@ function ConfirmButton(props: {
 
 let tempId = -1;
 
-export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecided }: Props) {
+export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecided, onUndone }: Props) {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [friendship, setFriendship] = useState<Friendship | null>(null);
   const [draft, setDraft] = useState("");
@@ -402,6 +404,20 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
     );
   }
 
+  function undoCorrection(memory: Memory) {
+    if (pendingRef.current.has(memory.id) || memory.previous_content == null) return;
+    focusAction(memory.id, "edit");
+    void change(
+      memory.id,
+      (list) => replaceMemory(list, { ...memory, content: memory.previous_content!, previous_content: null, updated_at: now() }),
+      async () =>
+        (await request<{ memory: Memory }>(`/api/memories/${memory.id}/undo-correction`, { method: "POST" })).memory,
+      { failure: "Couldn't change that back.", done: "Changed back." },
+    ).then((ok) => {
+      if (ok) onUndone?.(memory.id);
+    });
+  }
+
   function decide(memory: Memory, verdict: "accept" | "reject") {
     if (pendingRef.current.has(memory.id)) return;
     focusAfterLeaving(memory.id);
@@ -595,10 +611,29 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                     </div>
                   </div>
                 ) : (
-                  <p className="memory-text">
-                    {done ? <span className="sr-only">Done: </span> : null}
-                    {memory.content}
-                  </p>
+                  <>
+                    <p className="memory-text">
+                      {done ? <span className="sr-only">Done: </span> : null}
+                      {memory.content}
+                    </p>
+                    {memory.previous_content ? (
+                      <p className="memory-changed">
+                        <span>
+                          Changed from “{memory.previous_content}”
+                        </span>
+                        <button
+                          type="button"
+                          className="memory-action"
+                          data-action="undo"
+                          aria-disabled={flight}
+                          aria-label={`Undo: change back to ${memory.previous_content}`}
+                          onClick={() => undoCorrection(memory)}
+                        >
+                          Undo
+                        </button>
+                      </p>
+                    ) : null}
+                  </>
                 )}
                 {editing ? null : (
                   <div className="memory-meta">

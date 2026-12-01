@@ -332,6 +332,26 @@
   overflow-wrap: anywhere;
 }
 
+/* A companion corrected this: what it said before, with Undo, until the next edit. */
+.memory-changed {
+  margin: 6px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 5px 4px 5px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--teal) 7%, white);
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.memory-changed span {
+  flex: 1 1 12rem;
+}
+
 .memory-date {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
