@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import {
   MEMORY_FILTERS,
   MEMORY_KINDS,
@@ -80,56 +81,6 @@ function formatDay(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleDateString([], { day: "numeric", month: "short" });
-}
-
-/** A button that asks once more before doing something you can't undo. */
-function ConfirmButton(props: {
-  label: string;
-  confirmLabel: string;
-  /** Read out when armed. */
-  hint: string;
-  onConfirm: () => void;
-  disabled?: boolean;
-  busy?: boolean;
-  className?: string;
-}) {
-  const [armed, setArmed] = useState(false);
-  const timer = useRef<number | null>(null);
-  const clear = () => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = null;
-  };
-  useEffect(() => clear, []);
-  return (
-    <>
-      <button
-        type="button"
-        className={`memory-action${props.className ? ` ${props.className}` : ""}${armed ? " armed" : ""}`}
-        disabled={props.disabled}
-        aria-disabled={props.busy || undefined}
-        onClick={() => {
-          if (props.busy) return;
-          clear();
-          if (armed) {
-            setArmed(false);
-            props.onConfirm();
-            return;
-          }
-          setArmed(true);
-          timer.current = window.setTimeout(() => setArmed(false), 3500);
-        }}
-        onBlur={() => {
-          clear();
-          setArmed(false);
-        }}
-      >
-        {armed ? props.confirmLabel : props.label}
-      </button>
-      <span className="sr-only" aria-live="polite">
-        {armed ? props.hint : ""}
-      </span>
-    </>
-  );
 }
 
 let tempId = -1;

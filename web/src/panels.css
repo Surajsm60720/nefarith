@@ -478,6 +478,7 @@
 }
 
 .thread-item {
+  display: block;
   width: 100%;
   text-align: left;
   border: 0;
@@ -500,11 +501,315 @@
   font-weight: 600;
 }
 
-.thread-item span {
+.thread-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 12px;
+}
+
+.thread-row > .thread-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.thread-text {
+  display: block;
+  min-width: 0;
+  flex: 1;
+}
+
+.thread-title,
+.thread-when {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.thread-when {
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+}
+
+.thread-item.active .thread-when {
+  color: color-mix(in srgb, var(--teal-deep) 75%, var(--muted));
+}
+
+.thread-item:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* Rows "Delete old chats" would take: faded, and they say so. */
+.thread-row.going .thread-title {
+  opacity: 0.55;
+}
+
+.thread-going {
+  color: var(--danger);
+}
+
+.thread-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.thread-icon {
+  display: inline-grid;
+  place-items: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.thread-icon:hover,
+.thread-icon:focus-visible {
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.thread-icon:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 1px;
+}
+
+.thread-icon.thread-delete:hover,
+.thread-icon.thread-delete:focus-visible,
+.thread-icon.armed {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  color: var(--danger);
+}
+
+.thread-icon.armed {
+  background: color-mix(in srgb, var(--danger) 7%, white);
+}
+
+.thread-icon:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Select mode: the whole row is the checkbox's label. */
+.thread-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.thread-pick input {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--danger);
+}
+
+.thread-pick:has(input:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: -2px;
+}
+
+.thread-row.picked .thread-pick {
+  background: color-mix(in srgb, var(--danger) 7%, white);
+}
+
+.thread-rename {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.thread-rename input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--teal);
+  border-radius: 10px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.thread-rename input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 40%, white);
+  outline-offset: 1px;
+}
+
+.chats-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chats-tool {
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+.chats-tool[aria-pressed="true"],
+.chats-tool[aria-expanded="true"] {
+  border-color: var(--teal);
+  color: var(--teal-deep);
+  background: color-mix(in srgb, var(--teal) 8%, white);
+}
+
+.chats-prune {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 0.84rem;
+}
+
+.chats-prune-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.chats-prune-pick select {
+  min-height: 34px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+}
+
+.chats-prune-pick select:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 1px;
+}
+
+.chats-prune-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chats-prune-count,
+.chats-picked {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+/* The button that deletes for real: red words, quiet until armed. */
+.memory-action.chats-danger:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+  color: var(--danger);
+}
+
+.memory-action.chats-danger.armed {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: white;
+}
+
+.chats-selectbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.chats-selectbar .chats-picked {
+  flex: 1;
+  min-width: 0;
+}
+
+.chats-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.chats-undo {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: white;
+  overflow: hidden;
+}
+
+.chats-undo-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.84rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chats-undo .memory-action.primary {
+  border-color: color-mix(in srgb, white 45%, transparent);
+  color: white;
+}
+
+.chats-undo .memory-action.primary:hover,
+.chats-undo .memory-action.primary:focus-visible {
+  background: color-mix(in srgb, white 14%, transparent);
+  color: white;
+}
+
+/* How long Undo has left: a line that runs out along the bottom. */
+.chats-undo-clock {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: color-mix(in srgb, white 55%, transparent);
+  transform-origin: left;
+  animation: chats-undo-clock linear forwards;
+}
+
+@keyframes chats-undo-clock {
+  to {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chats-undo-clock {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .thread-icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .health {
@@ -631,4 +936,19 @@
   .note-open {
     margin: -12px 0;
   }
+}
+
+/* With the tools, Undo and settings all open on a short phone sheet, the list
+   keeps room for a couple of rows and the panel scrolls instead. */
+.chats-panel {
+  overflow-y: auto;
+}
+
+.chats-panel > * {
+  flex-shrink: 0;
+}
+
+.chats-panel > .thread-list {
+  flex-shrink: 1;
+  min-height: 132px;
 }

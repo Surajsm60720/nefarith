@@ -8,6 +8,8 @@ import {
   type CastAgentId,
   type CastManifest,
 } from "./cast.ts";
+import type { ChatSummary } from "./chats.ts";
+import { ChatsPanel, type DeleteOutcome, type DeleteRequest } from "./ChatsPanel.tsx";
 import { LogsPanel } from "./LogsPanel.tsx";
 import {
   announceNotices,
@@ -59,13 +61,7 @@ function readScriptOpen(): boolean {
   }
 }
 
-type Thread = {
-  id: string;
-  title: string;
-  long_session: number;
-  active_agent_id?: string;
-  voice_locale?: string;
-};
+type Thread = ChatSummary;
 
 
 async function api(path: string, options?: RequestInit) {
@@ -472,6 +468,74 @@ export default function App() {
     setScriptView("lines");
     await reloadThreads(id);
     promptRef.current?.focus();
+  }
+
+  /** After the open chat was deleted: where it went, and the fresh chat made if none were left. */
+  const movedAway = useRef<{ from: string; fresh: string | null } | null>(null);
+
+  /** Delete chats on the hub. If the open one goes, open the newest left, or a fresh one. */
+  async function deleteChats(request: DeleteRequest): Promise<DeleteOutcome> {
+    const single = "ids" in request && request.ids.length === 1;
+    const data = (await api(single ? `/api/threads/${request.ids[0]}` : "/api/threads/delete", {
+      method: single ? "DELETE" : "POST",
+      // A JSON content type with no body is a 400 on the hub, so DELETE sends {}.
+      body: single ? "{}" : JSON.stringify(request),
+    })) as DeleteOutcome;
+    const openId = activeIdRef.current;
+    let list = (await api("/api/threads")).threads as Thread[];
+    if (openId && data.deleted.includes(openId)) {
+      stopSample();
+      stopAllSpeech();
+      setStatusText("");
+      let next = list[0]?.id ?? null;
+      let fresh: string | null = null;
+      if (!next) {
+        const created = await api("/api/threads", { method: "POST", body: JSON.stringify({ title: "New chat" }) });
+        next = fresh = created.thread.id as string;
+        list = (await api("/api/threads")).threads as Thread[];
+      }
+      movedAway.current = { from: openId, fresh };
+      localStorage.setItem("nef.activeThread", next);
+      setActiveId(next);
+      setThreads(list);
+      await openThread(next);
+    } else {
+      setThreads(list);
+    }
+    return data;
+  }
+
+  /** Undo a delete. If the open chat had been deleted, go back to it. */
+  async function restoreChats(ids: string[]): Promise<string[]> {
+    const data = await api("/api/threads/restore", { method: "POST", body: JSON.stringify({ ids }) });
+    const restored = data.restored as string[];
+    const moved = movedAway.current;
+    movedAway.current = null;
+    let list = (await api("/api/threads")).threads as Thread[];
+    if (moved && restored.includes(moved.from) && !turnBusy()) {
+      // The empty chat made to stand in goes again, quietly, if nothing was said in it.
+      const stand = moved.fresh ? list.find((chat) => chat.id === moved.fresh) : undefined;
+      if (stand && stand.message_count === 0) {
+        await api(`/api/threads/${stand.id}`, { method: "DELETE", body: "{}" }).catch(() => null);
+        list = list.filter((chat) => chat.id !== stand.id);
+      }
+      stopSample();
+      stopAllSpeech();
+      localStorage.setItem("nef.activeThread", moved.from);
+      setActiveId(moved.from);
+      setThreads(list);
+      await openThread(moved.from);
+    } else {
+      setThreads(list);
+    }
+    return restored;
+  }
+
+  async function renameChat(id: string, next: string) {
+    const data = await api(`/api/threads/${id}`, { method: "PATCH", body: JSON.stringify({ title: next }) });
+    const saved = data.thread.title as string;
+    setThreads((current) => current.map((chat) => (chat.id === id ? { ...chat, title: saved } : chat)));
+    if (activeIdRef.current === id) setTitle(saved);
   }
 
   async function toggleSession(checked: boolean) {
@@ -1374,33 +1438,19 @@ export default function App() {
               onUndo={(target) => void undoCorrection(target)}
             />
           ) : (
-            <div className="chats-panel">
-              <button
-                type="button"
-                className="new-chat"
-                onClick={() => void createThread()}
-                disabled={busyNow}
-              >
-                New chat
-              </button>
-              <ul className="thread-list">
-                {threads.map((thread) => (
-                  <li key={thread.id}>
-                    <button
-                      type="button"
-                      className={`thread-item${thread.id === activeId ? " active" : ""}`}
-                      aria-current={thread.id === activeId || undefined}
-                      onClick={() => {
-                        stopAllSpeech();
-                        void selectThread(thread.id);
-                      }}
-                      disabled={busyNow}
-                    >
-                      <span>{thread.title}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+            <ChatsPanel
+              chats={threads}
+              activeId={activeId}
+              busy={busyNow}
+              onOpen={(id) => {
+                stopAllSpeech();
+                void selectThread(id);
+              }}
+              onNew={() => void createThread()}
+              onDelete={deleteChats}
+              onRestore={restoreChats}
+              onRename={renameChat}
+            >
               <label className="setting">
                 <input
                   type="checkbox"
@@ -1412,7 +1462,7 @@ export default function App() {
                   <span className="setting-note">Use the deeper model for this chat. Slower, costs more.</span>
                 </span>
               </label>
-            </div>
+            </ChatsPanel>
           )}
           </div>
         </aside>

@@ -1437,6 +1437,11 @@ button {
     width: auto;
   }
 
+  /* One column as wide as the sheet; a long chat title ellipsizes instead of widening it. */
+  .script-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   /* With the sheet up, she stays in view; her lines are in the sheet. */
   .room.script-open .stage-front,
   .room.script-open .cast {
