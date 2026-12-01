@@ -5,15 +5,18 @@ import {
   chatsWord,
   cleanTitle,
   deletedText,
+  batchEnds,
   focusAfterRemoval,
   lastActiveLabel,
+  liveBatches,
   olderThan,
+  undoAll,
+  undoText,
   type ChatSummary,
+  type UndoBatch,
 } from "./chats.ts";
+import type { DeleteOutcome, DeleteRequest, RestoreOutcome } from "./chatActions.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
-
-export type DeleteRequest = { ids: string[] } | { olderThanDays: number };
-export type DeleteOutcome = { deleted: string[]; undoMs: number };
 
 type Props = {
   chats: ChatSummary[];
@@ -23,14 +26,16 @@ type Props = {
   onOpen: (id: string) => void;
   onNew: () => void;
   onDelete: (request: DeleteRequest) => Promise<DeleteOutcome>;
-  /** Resolves to the ids brought back. */
-  onRestore: (ids: string[]) => Promise<string[]>;
+  onRestore: (ids: string[]) => Promise<RestoreOutcome>;
+  /** Reload the list from the hub (another tab may have changed it). */
+  onRefresh: () => Promise<void>;
   onRename: (id: string, title: string) => Promise<void>;
   /** Settings for the open chat, under the list. */
   children?: ReactNode;
 };
 
-type Undo = { ids: string[]; titles: Map<string, string>; text: string; undoMs: number; at: number };
+/** Saved memories aren't part of a chat; deleting one never takes them. */
+const MEMORIES_STAY = "Saved memories stay.";
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -64,7 +69,7 @@ function BinGlyph() {
 }
 
 /** Past chats: open, start, rename and delete them, one at a time or several at once. */
-export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onRestore, onRename, children }: Props) {
+export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onRestore, onRefresh, onRename, children }: Props) {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [pruneOpen, setPruneOpen] = useState(false);
@@ -72,7 +77,9 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [pending, setPending] = useState(false);
-  const [undo, setUndo] = useState<Undo | null>(null);
+  /** Deletes that can still be undone, oldest first; each runs out on its own. */
+  const [undos, setUndos] = useState<UndoBatch[]>([]);
+  const undoBar = useRef<HTMLDivElement>(null);
   const [said, setSaid] = useState("");
   const [error, setError] = useState("");
   /** Where focus goes once the list has re-rendered: a chat id, or "new". */
@@ -117,13 +124,21 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
     }
   }, [renamingId]);
 
-  // The bar goes a second before the hub purges, so Undo is never offered too late.
+  // Each delete leaves the bar a second before the hub purges it.
   useEffect(() => {
-    if (!undo) return;
-    const left = undo.at + undo.undoMs - 1000 - Date.now();
-    const timer = window.setTimeout(() => setUndo(null), Math.max(0, left));
+    if (!undos.length) return;
+    const next = Math.min(...undos.map(batchEnds));
+    const timer = window.setTimeout(() => {
+      const left = liveBatches(undos);
+      if (!left.length && undoBar.current?.contains(document.activeElement)) {
+        // Never leave focus on the page itself: Space there would open the mic.
+        (rows.current.values().next().value ?? newRef.current)?.focus();
+        say("Undo expired.");
+      }
+      setUndos(left);
+    }, Math.max(0, next - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [undo]);
+  }, [undos]);
 
   async function remove(request: DeleteRequest, focusFrom: string[]) {
     if (pending) return;
@@ -137,8 +152,14 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
         say("Nothing to delete.");
         return;
       }
-      const text = deletedText(outcome.deleted.map((id) => titles.get(id) ?? "Chat"));
-      setUndo({ ids: outcome.deleted, titles, text, undoMs: outcome.undoMs, at: Date.now() });
+      // What the hub did comes first: Undo is offered even if a follow-up failed.
+      const batchTitles = outcome.deleted.map((id) => titles.get(id) ?? "Chat");
+      const text = deletedText(batchTitles);
+      setUndos((current) => [
+        ...liveBatches(current),
+        { ids: outcome.deleted, titles: batchTitles, undoMs: outcome.undoMs, at: Date.now() },
+      ]);
+      if (outcome.warning) setError(outcome.warning);
       say(`${text} Undo is under the list for ${Math.round(outcome.undoMs / 1000)} seconds.`);
       setSelecting(false);
       setSelected(new Set());
@@ -152,21 +173,25 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
   }
 
   async function bringBack() {
-    if (!undo || pending) return;
+    const live = liveBatches(undos);
+    if (!live.length || pending) return;
+    const all = undoAll(live);
     setPending(true);
     setError("");
     try {
-      const restored = await onRestore(undo.ids);
-      setUndo(null);
+      const { restored, warning } = await onRestore(all.ids);
+      setUndos([]);
       say(
         restored.length === 1
-          ? `Brought back “${undo.titles.get(restored[0]!) ?? "the chat"}”.`
+          ? `Brought back “${all.titles.get(restored[0]!) ?? "the chat"}”.`
           : `Brought back ${chatsWord(restored.length)}.`,
       );
-      setFocusTarget(restored[0] ?? null);
+      if (warning) setError(warning);
+      setFocusTarget(restored[0] ?? "new");
     } catch (failure) {
-      setUndo(null);
+      setUndos([]);
       setError(message(failure));
+      setFocusTarget("new");
     } finally {
       setPending(false);
     }
@@ -263,7 +288,10 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
               className="memory-action chats-tool"
               aria-expanded={pruneOpen}
               aria-controls="chats-prune"
-              onClick={() => setPruneOpen((open) => !open)}
+              onClick={() => {
+                if (!pruneOpen) void onRefresh().catch(() => {});
+                setPruneOpen((open) => !open);
+              }}
             >
               Delete old chats
             </button>
@@ -294,11 +322,12 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
             <ConfirmButton
               label={`Delete ${pruneCount || ""}`.trim()}
               confirmLabel={`Delete ${chatsWord(pruneCount)}?`}
-              hint="Press again to delete them."
+              hint={`Press again to delete them. ${MEMORIES_STAY}`}
               className="chats-danger"
               disabled={!pruneCount || pruneBlocked}
               busy={pending}
-              onConfirm={() => void remove({ olderThanDays: pruneDays }, [...going])}
+              // Exactly the chats marked in the list go, nothing the hub sees differently.
+              onConfirm={() => void remove({ ids: [...going] }, [...going])}
             />
           </div>
         </div>
@@ -393,7 +422,8 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
                   label={<BinGlyph />}
                   ariaLabel={locked ? `Delete “${chat.title}” (still answering)` : `Delete “${chat.title}”`}
                   confirmLabel="Delete?"
-                  hint={`Press again to delete “${chat.title}”.`}
+                  hint={`Press again to delete “${chat.title}”. ${MEMORIES_STAY}`}
+                  confirmAriaLabel={`Delete “${chat.title}”?`}
                   disabled={locked}
                   busy={pending}
                   onConfirm={() => void remove({ ids: [chat.id] }, [chat.id])}
@@ -420,7 +450,7 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
           <ConfirmButton
             label={selected.size ? `Delete ${selected.size}` : "Delete"}
             confirmLabel={`Delete ${chatsWord(selected.size)}?`}
-            hint="Press again to delete them."
+            hint={`Press again to delete them. ${MEMORIES_STAY}`}
             className="chats-danger"
             disabled={!selected.size}
             busy={pending}
@@ -429,17 +459,17 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
         </div>
       ) : null}
 
-      {undo ? (
-        <div className="chats-undo" role="group" aria-label="Deleted">
-          <p className="chats-undo-text">{undo.text}</p>
+      {undos.length ? (
+        <div ref={undoBar} className="chats-undo" role="group" aria-label="Deleted">
+          <p className="chats-undo-text">{undoText(undos)}</p>
           <button type="button" className="memory-action primary" onClick={() => void bringBack()} aria-disabled={pending || undefined}>
             Undo
           </button>
           <span
-            key={undo.at}
+            key={undos.at(-1)!.at}
             className="chats-undo-clock"
             aria-hidden="true"
-            style={{ animationDuration: `${Math.max(0, undo.undoMs - 1000)}ms` }}
+            style={{ animationDuration: `${Math.max(0, batchEnds(undos.at(-1)!) - Date.now())}ms` }}
           />
         </div>
       ) : null}

@@ -243,6 +243,12 @@ export function openDb(cfg: Config) {
       });
     },
 
+    /** Every message id in these chats, deleted or not. */
+    messageIdsIn(threadIds: string[]): string[] {
+      const of = db.prepare(`SELECT id FROM messages WHERE thread_id = ?`);
+      return unique(threadIds).flatMap((id) => (of.all(id) as { id: string }[]).map((row) => row.id));
+    },
+
     /** Bring deleted chats back while they are still in their undo window. Returns the ids restored. */
     restoreThreads(ids: string[]): string[] {
       return inTransaction(() => {
@@ -253,8 +259,9 @@ export function openDb(cfg: Config) {
 
     /**
      * Remove chats deleted at or before `before` (all deleted chats when omitted):
-     * their messages, glosses and gloss failures go. Memories stay (they belong
-     * to the house) with their link to the chat and message cleared. Usage
+     * their messages, glosses and gloss failures go, and so do memory proposals
+     * from them nobody answered. Saved memories stay (they belong to the house)
+     * with their link to the chat and message cleared. Usage
      * events stay untouched, thread and message ids included, so cost history
      * still adds up.
      */
@@ -267,6 +274,11 @@ export function openDb(cfg: Config) {
         ) as { id: string }[];
         const purged: Purged = { threadIds: [], messageIds: [] };
         const messagesOf = db.prepare(`SELECT id FROM messages WHERE thread_id = ?`);
+        // A proposal from this chat can never be answered now; accepted memories stay, unlinked.
+        const dropProposals = db.prepare(
+          `DELETE FROM memories WHERE status = 'proposed'
+             AND (thread_id = ? OR message_id IN (SELECT id FROM messages WHERE thread_id = ?))`,
+        );
         const unlinkMemories = db.prepare(`UPDATE memories SET thread_id = NULL WHERE thread_id = ?`);
         const unlinkMemoryMessages = db.prepare(
           `UPDATE memories SET message_id = NULL WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)`,
@@ -279,6 +291,7 @@ export function openDb(cfg: Config) {
         const dropThread = db.prepare(`DELETE FROM threads WHERE id = ?`);
         for (const { id } of threads) {
           purged.messageIds.push(...(messagesOf.all(id) as { id: string }[]).map((row) => row.id));
+          dropProposals.run(id, id);
           unlinkMemories.run(id);
           unlinkMemoryMessages.run(id);
           dropGlosses.run(id);

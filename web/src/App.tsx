@@ -9,7 +9,8 @@ import {
   type CastManifest,
 } from "./cast.ts";
 import type { ChatSummary } from "./chats.ts";
-import { ChatsPanel, type DeleteOutcome, type DeleteRequest } from "./ChatsPanel.tsx";
+import { createChatActions, type ChatActionDeps } from "./chatActions.ts";
+import { ChatsPanel } from "./ChatsPanel.tsx";
 import { LogsPanel } from "./LogsPanel.tsx";
 import {
   announceNotices,
@@ -72,7 +73,7 @@ async function api(path: string, options?: RequestInit) {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const message = body && typeof body.error === "string" ? body.error : `Request failed (${res.status})`;
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: res.status });
   }
   if (res.status === 204) return null;
   return res.json();
@@ -470,65 +471,25 @@ export default function App() {
     promptRef.current?.focus();
   }
 
-  /** After the open chat was deleted: where it went, and the fresh chat made if none were left. */
-  const movedAway = useRef<{ from: string; fresh: string | null } | null>(null);
-
-  /** Delete chats on the hub. If the open one goes, open the newest left, or a fresh one. */
-  async function deleteChats(request: DeleteRequest): Promise<DeleteOutcome> {
-    const single = "ids" in request && request.ids.length === 1;
-    const data = (await api(single ? `/api/threads/${request.ids[0]}` : "/api/threads/delete", {
-      method: single ? "DELETE" : "POST",
-      // A JSON content type with no body is a 400 on the hub, so DELETE sends {}.
-      body: single ? "{}" : JSON.stringify(request),
-    })) as DeleteOutcome;
-    const openId = activeIdRef.current;
-    let list = (await api("/api/threads")).threads as Thread[];
-    if (openId && data.deleted.includes(openId)) {
+  const chatDeps = useRef<ChatActionDeps | null>(null);
+  chatDeps.current = {
+    api,
+    activeId: () => activeIdRef.current,
+    busy: turnBusy,
+    setChats: setThreads,
+    openChat: async (id) => {
       stopSample();
       stopAllSpeech();
       setStatusText("");
-      let next = list[0]?.id ?? null;
-      let fresh: string | null = null;
-      if (!next) {
-        const created = await api("/api/threads", { method: "POST", body: JSON.stringify({ title: "New chat" }) });
-        next = fresh = created.thread.id as string;
-        list = (await api("/api/threads")).threads as Thread[];
-      }
-      movedAway.current = { from: openId, fresh };
-      localStorage.setItem("nef.activeThread", next);
-      setActiveId(next);
-      setThreads(list);
-      await openThread(next);
-    } else {
-      setThreads(list);
-    }
-    return data;
-  }
+      localStorage.setItem("nef.activeThread", id);
+      setActiveId(id);
+      await openThread(id);
+    },
+  };
+  const [chatActions] = useState(() => createChatActions(() => chatDeps.current!));
 
-  /** Undo a delete. If the open chat had been deleted, go back to it. */
-  async function restoreChats(ids: string[]): Promise<string[]> {
-    const data = await api("/api/threads/restore", { method: "POST", body: JSON.stringify({ ids }) });
-    const restored = data.restored as string[];
-    const moved = movedAway.current;
-    movedAway.current = null;
-    let list = (await api("/api/threads")).threads as Thread[];
-    if (moved && restored.includes(moved.from) && !turnBusy()) {
-      // The empty chat made to stand in goes again, quietly, if nothing was said in it.
-      const stand = moved.fresh ? list.find((chat) => chat.id === moved.fresh) : undefined;
-      if (stand && stand.message_count === 0) {
-        await api(`/api/threads/${stand.id}`, { method: "DELETE", body: "{}" }).catch(() => null);
-        list = list.filter((chat) => chat.id !== stand.id);
-      }
-      stopSample();
-      stopAllSpeech();
-      localStorage.setItem("nef.activeThread", moved.from);
-      setActiveId(moved.from);
-      setThreads(list);
-      await openThread(moved.from);
-    } else {
-      setThreads(list);
-    }
-    return restored;
+  async function refreshChats() {
+    setThreads((await api("/api/threads")).threads as Thread[]);
   }
 
   async function renameChat(id: string, next: string) {
@@ -1447,8 +1408,9 @@ export default function App() {
                 void selectThread(id);
               }}
               onNew={() => void createThread()}
-              onDelete={deleteChats}
-              onRestore={restoreChats}
+              onDelete={chatActions.remove}
+              onRestore={chatActions.restore}
+              onRefresh={refreshChats}
               onRename={renameChat}
             >
               <label className="setting">

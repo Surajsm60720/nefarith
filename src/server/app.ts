@@ -282,7 +282,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (busy.length) return reply.code(409).send({ ...DELETE_BUSY, busy });
     const now = new Date();
     const deleted = db.softDeleteThreads(ids, now.toISOString());
-    if (deleted.length) schedulePurge();
+    if (deleted.length) {
+      // Stop speaking them now, not at the purge: unfinished clips stop rendering
+      // and live clip URLs 404. Restored replies render again on demand.
+      const messageIds = db.messageIdsIn(deleted);
+      liveSpeech.forget(messageIds);
+      speechCache.forget(messageIds);
+      schedulePurge();
+    }
     return {
       deleted,
       undoMs,
@@ -318,7 +325,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const restoreThreads = (reply: FastifyReply, ids: string[]) => {
     const restored = db.restoreThreads(ids);
     if (!restored.length) {
-      return reply.code(404).send({ error: "Too late to undo. That chat is gone.", reason: "gone" });
+      return reply.code(404).send({ error: "Already back, or gone for good.", reason: "gone" });
     }
     return { restored, threads: restored.map((id) => db.getThread(id)) };
   };

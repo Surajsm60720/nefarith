@@ -88,6 +88,8 @@ type Session = {
 export function createLiveSpeech() {
   const sessions = new Map<string, Session>();
   const aliases = new Map<string, string>();
+  /** Sessions whose chat was deleted: nothing more renders for them. */
+  const cancelled = new WeakSet<Session>();
 
   function newSession(): Session {
     let wake = () => {};
@@ -135,6 +137,7 @@ export function createLiveSpeech() {
         // Render strictly in order: the voice server does one clip at a time anyway.
         chain = chain.then(async () => {
           try {
+            if (cancelled.has(session)) throw new Error("This chat was deleted");
             clip.result = await render(
               text,
               emotion,
@@ -143,10 +146,13 @@ export function createLiveSpeech() {
                 clip.notify();
               },
               (chunk) => {
+                // A render already under way when the chat was deleted keeps nothing.
+                if (cancelled.has(session)) return;
                 clip.chunks.push(chunk);
                 clip.notify();
               },
             );
+            // Logged even when cancelled: the render was paid for.
             onClip?.(clip);
           } catch (error) {
             clip.error = error instanceof Error ? error.message : String(error);
@@ -190,11 +196,21 @@ export function createLiveSpeech() {
       return sessions.has(aliases.get(id) ?? id);
     },
 
-    /** Drop the live clips of these stored messages (their chat was deleted). */
+    /**
+     * Drop the live clips of these stored messages (their chat was deleted):
+     * clips not yet rendered never are, a render under way keeps no more
+     * audio, and readers get a 404.
+     */
     forget(messageIds: Iterable<string>) {
       for (const messageId of messageIds) {
         const target = aliases.get(messageId) ?? messageId;
         aliases.delete(messageId);
+        const session = sessions.get(target);
+        if (session) {
+          cancelled.add(session);
+          session.done = true;
+          notify(session);
+        }
         sessions.delete(target);
         for (const [alias, sessionId] of aliases) if (sessionId === target) aliases.delete(alias);
       }

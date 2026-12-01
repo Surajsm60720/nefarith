@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 /**
  * Two presses to do something you can't take back: the first arms it (it
  * turns red and says so), the second does it. It disarms on its own after a
- * few seconds or when focus leaves.
+ * few seconds, when focus leaves, or when pressed while something else is
+ * still saving. Both labels share one grid cell, so arming never moves the
+ * buttons around it.
  */
 export function ConfirmButton(props: {
   label: ReactNode;
@@ -16,6 +18,8 @@ export function ConfirmButton(props: {
   className?: string;
   /** For a button whose label is an icon: its name, unarmed. */
   ariaLabel?: string;
+  /** Its name once armed, when `confirmLabel` alone doesn't say what goes ("Delete “Trip”?"). */
+  confirmAriaLabel?: string;
   /** Defaults to the Memory panel's small pill. */
   baseClass?: string;
 }) {
@@ -26,6 +30,13 @@ export function ConfirmButton(props: {
     timer.current = null;
   };
   useEffect(() => clear, []);
+  // Disabled while armed (e.g. the chat started answering): start over next time.
+  useEffect(() => {
+    if (props.disabled) {
+      clear();
+      setArmed(false);
+    }
+  }, [props.disabled]);
   const base = props.baseClass ?? "memory-action";
   return (
     <>
@@ -34,10 +45,14 @@ export function ConfirmButton(props: {
         className={`${base}${props.className ? ` ${props.className}` : ""}${armed ? " armed" : ""}`}
         disabled={props.disabled}
         aria-disabled={props.busy || undefined}
-        aria-label={armed ? undefined : props.ariaLabel}
+        aria-label={armed ? props.confirmAriaLabel : props.ariaLabel}
         onClick={() => {
-          if (props.busy) return;
           clear();
+          if (props.busy) {
+            // Something is still saving: don't sit armed without saying so.
+            setArmed(false);
+            return;
+          }
           if (armed) {
             setArmed(false);
             props.onConfirm();
@@ -51,7 +66,10 @@ export function ConfirmButton(props: {
           setArmed(false);
         }}
       >
-        {armed ? props.confirmLabel : props.label}
+        <span className="confirm-labels">
+          <span className={armed ? "confirm-off" : undefined}>{props.label}</span>
+          <span className={armed ? undefined : "confirm-off"}>{props.confirmLabel}</span>
+        </span>
       </button>
       <span className="sr-only" aria-live="polite">
         {armed ? props.hint : ""}

@@ -161,6 +161,21 @@ export function createGlosser(deps: {
   const clock = deps.now ?? Date.now;
   const inFlight = new Map<string, Promise<GlossResult>>();
 
+  /**
+   * Store only while the line still exists: a translation can finish after its
+   * chat was deleted or purged, and the row it would hang off is gone.
+   */
+  function storeIfLive(message: Message, write: () => void): boolean {
+    if (!getMessage(message.id)) return false;
+    try {
+      write();
+      return true;
+    } catch (error) {
+      if (/FOREIGN KEY/i.test(error instanceof Error ? error.message : String(error))) return false;
+      throw error;
+    }
+  }
+
   async function run(message: Message): Promise<GlossResult> {
     const source = message.content.slice(0, GLOSS_MAX_CHARS);
     const complete = source.length === message.content.length;
@@ -177,12 +192,13 @@ export function createGlosser(deps: {
       }
       const gloss = `${parts.join(" ")}${complete ? "" : " …"}`;
       const model = results[0]?.model ?? "unknown";
-      store.set(message.id, gloss, model, new Date(clock()).toISOString(), complete);
+      const kept = storeIfLive(message, () => store.set(message.id, gloss, model, new Date(clock()).toISOString(), complete));
       logCalls(message, results, `gloss ${message.content.length} chars${results.length > 1 ? ` in ${results.length} parts` : ""}`);
+      if (!kept) return { status: "not-found" };
       return { status: "ok", gloss: store.get(message.id) ?? gloss, cached: false };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      store.fail(message.id, new Date(clock()).toISOString(), detail);
+      const kept = storeIfLive(message, () => store.fail(message.id, new Date(clock()).toISOString(), detail));
       if (results.length) logCalls(message, results, `gloss discarded: ${detail}`);
       logUsage({
         kind: "error",
@@ -200,6 +216,7 @@ export function createGlosser(deps: {
         detail: `gloss failed: ${detail}`,
         meta: JSON.stringify({ gloss: true }),
       });
+      if (!kept) return { status: "not-found" };
       return { status: "failed", error: detail, retryAfterMs: GLOSS_RETRY_MS };
     }
   }

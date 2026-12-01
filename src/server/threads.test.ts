@@ -8,6 +8,8 @@ import type { FastifyInstance } from "fastify";
 import { loadAgents } from "./agents.ts";
 import { createAnthropic } from "./anthropic.ts";
 import { createApp } from "./app.ts";
+import { createGlosser } from "./gloss.ts";
+import { createLiveSpeech } from "./live-speech.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { parseReply } from "./sentences.ts";
@@ -146,6 +148,18 @@ describe("managing chats", () => {
       origin: "companion",
       now: new Date().toISOString(),
     });
+    const proposal = db.memory.save({
+      content: "Asha lives in Pune",
+      kind: "fact",
+      key: null,
+      status: "proposed",
+      agentId: "nef",
+      threadId: id,
+      messageId: replyLine.id,
+      origin: "companion",
+      now: new Date().toISOString(),
+    });
+    assert.equal(proposal.memory.status, "proposed");
     const usageBefore = db.listUsageEvents({ limit: 500 }).filter((event) => event.thread_id === id);
     assert.ok(usageBefore.length > 0, "the turn logged usage");
 
@@ -158,8 +172,9 @@ describe("managing chats", () => {
     assert.equal(speechCache.status(`${replyLine.id}:af_heart:en-us:1`).status, "ready");
 
     assert.equal((await app.inject({ method: "DELETE", url: `/api/threads/${id}` })).statusCode, 200);
-    // Still there (only hidden) inside the window.
+    // Still there (only hidden) inside the window, but its audio is already let go.
     assert.ok(db.findThread(id)?.deleted_at);
+    assert.equal(speechCache.status(`${replyLine.id}:af_heart:en-us:1`).status, "idle", "audio goes at delete");
     await wait(UNDO_MS + 150);
 
     assert.equal(db.findThread(id), undefined, "the chat row is gone");
@@ -182,6 +197,7 @@ describe("managing chats", () => {
     assert.equal(kept.thread_id, null);
     assert.equal(memoryMessageId(cfg.dbPath, memory.memory.id), null, "its link to the deleted reply is cleared");
     assert.equal(kept.content, "Sister is Asha");
+    assert.equal(db.memory.get(proposal.memory.id) ?? null, null, "an unanswered proposal from the chat goes");
 
     const usageAfter = db.listUsageEvents({ limit: 500 }).filter((event) => event.thread_id === id);
     assert.equal(usageAfter.length, usageBefore.length, "cost history keeps every event");
@@ -306,6 +322,73 @@ describe("managing chats", () => {
     const id = await create();
     await say(id, "plan the garden");
     assert.equal(db.getThread(id)?.title, "plan the garden");
+  });
+});
+
+describe("work that finishes after a chat is deleted", () => {
+  it("live speech stops rendering a deleted chat's reply and its clips 404", async () => {
+    const live = createLiveSpeech();
+    const rendered: string[] = [];
+    let finishFirst = () => {};
+    const session = live.start("speech-1", async (text, _emotion, onStart, onChunk) => {
+      rendered.push(text);
+      onStart({ contentType: "audio/pcm", sampleRate: 24000 });
+      if (rendered.length === 1) await new Promise<void>((resolve) => (finishFirst = resolve));
+      onChunk(Buffer.from(text));
+      return { wallMs: 1, voiceId: "v", chars: text.length };
+    });
+    session.push({ text: "This first sentence is long enough to make a clip of its own.", emotion: "default" });
+    session.push({ text: "And here is a second one that should never be spoken at all.", emotion: "default" });
+    session.finish();
+    live.alias("message-1", "speech-1");
+    await wait(5);
+    const first = await live.get("speech-1", 0);
+    assert.ok(first);
+
+    live.forget(["message-1"]);
+    finishFirst();
+    await wait(5);
+    assert.equal(first.chunks.length, 0, "the render under way keeps nothing");
+    assert.equal(rendered.length, 1, "the next clip never renders");
+    assert.equal(await live.get("speech-1", 0), undefined);
+    assert.equal(live.has("message-1"), false);
+  });
+
+  it("a gloss that lands after its chat is gone is dropped, not a 500", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-late-gloss-"));
+    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "t.sqlite") };
+    const db = openDb(cfg);
+    try {
+      const now = new Date().toISOString();
+      db.createThread("t", "Chat", now);
+      db.addMessage({ id: "m", thread_id: "t", role: "assistant", content: "今日はゆっくりしてね。", emotion: null, model: null, sentences: null, agent_id: "nef", created_at: now });
+      for (const outcome of ["ok", "fail"] as const) {
+        let land = () => {};
+        const glosser = createGlosser({
+          store: db.glosses,
+          getMessage: (id) => db.getMessage(id),
+          translate: async () => {
+            await new Promise<void>((resolve) => (land = resolve));
+            if (outcome === "fail") throw new Error("overloaded");
+            return { text: "Take it easy today.", model: "m", stopReason: "end_turn", latencyMs: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
+          },
+          logUsage: (() => ({})) as never,
+        });
+        const job = glosser.glossFor("m");
+        await wait(5);
+        db.softDeleteThreads(["t"], new Date().toISOString());
+        if (outcome === "fail") db.purgeDeletedThreads();
+        land();
+        assert.deepEqual(await job, { status: "not-found" }, outcome);
+        if (outcome === "ok") {
+          assert.equal(db.glosses.get("m"), null);
+          db.restoreThreads(["t"]);
+        }
+      }
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

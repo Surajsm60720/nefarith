@@ -81,3 +81,34 @@ export function deletedText(titles: string[]): string {
   if (titles.length === 1) return `Deleted “${titles[0]}”.`;
   return `Deleted ${chatsWord(titles.length)}.`;
 }
+
+/** One delete that can still be undone: what went, and how long the hub keeps it. */
+export type UndoBatch = { ids: string[]; titles: string[]; at: number; undoMs: number };
+
+/** Undo is offered until a second before the hub purges, so it's never offered too late. */
+export const UNDO_MARGIN_MS = 1000;
+
+export function batchEnds(batch: UndoBatch): number {
+  return batch.at + batch.undoMs - UNDO_MARGIN_MS;
+}
+
+/** Batches that can still be undone at `now`. */
+export function liveBatches(batches: UndoBatch[], now = Date.now()): UndoBatch[] {
+  return batches.filter((batch) => batchEnds(batch) > now);
+}
+
+/** The newest delete, and how many more chats Undo would bring back with it. */
+export function undoText(batches: UndoBatch[]): string {
+  const newest = batches.at(-1);
+  if (!newest) return "";
+  const more = batches.slice(0, -1).reduce((total, batch) => total + batch.ids.length, 0);
+  const head = deletedText(newest.titles).replace(/\.$/, "");
+  return more ? `${head} and ${more} more.` : `${head}.`;
+}
+
+/** Everything Undo would bring back, with names for the announcement. */
+export function undoAll(batches: UndoBatch[]): { ids: string[]; titles: Map<string, string> } {
+  const titles = new Map<string, string>();
+  for (const batch of batches) batch.ids.forEach((id, i) => titles.set(id, batch.titles[i] ?? "Chat"));
+  return { ids: [...titles.keys()], titles };
+}

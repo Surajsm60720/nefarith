@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, olderThan } from "./chats.ts";
+import { chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, liveBatches, olderThan, undoAll, undoText, type UndoBatch } from "./chats.ts";
 
 const NOW = new Date(2026, 11, 1, 15, 0).getTime();
 const daysAgo = (n: number, hour = 12) => {
@@ -67,5 +67,30 @@ describe("words", () => {
   it("says what was deleted", () => {
     expect(deletedText(["Trip"])).toBe("Deleted “Trip”.");
     expect(deletedText(["a", "b"])).toBe("Deleted 2 chats.");
+  });
+});
+
+describe("undo batches", () => {
+  const batch = (ids: string[], at: number, undoMs = 30_000): UndoBatch => ({ ids, titles: ids.map((id) => id.toUpperCase()), at, undoMs });
+
+  it("each batch expires on its own, a second before the hub purges", () => {
+    const first = batch(["a"], 0);
+    const second = batch(["b", "c"], 10_000);
+    expect(liveBatches([first, second], 28_999)).toHaveLength(2);
+    expect(liveBatches([first, second], 29_000)).toEqual([second]);
+    expect(liveBatches([first, second], 39_000)).toEqual([]);
+  });
+
+  it("names the newest delete and counts the rest", () => {
+    expect(undoText([batch(["a"], 0)])).toBe("Deleted “A”.");
+    expect(undoText([batch(["a"], 0), batch(["b"], 1)])).toBe("Deleted “B” and 1 more.");
+    expect(undoText([batch(["a", "d"], 0), batch(["b", "c"], 1)])).toBe("Deleted 2 chats and 2 more.");
+    expect(undoText([])).toBe("");
+  });
+
+  it("undoes the union of every live batch", () => {
+    const all = undoAll([batch(["a"], 0), batch(["b", "c"], 1)]);
+    expect(all.ids).toEqual(["a", "b", "c"]);
+    expect(all.titles.get("b")).toBe("B");
   });
 });
