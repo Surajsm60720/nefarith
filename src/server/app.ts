@@ -443,7 +443,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const result = await glosser.glossFor(id);
     if (result.status === "not-found") return reply.code(404).send({ error: "Message not found" });
     if (result.status === "not-japanese") return { messageId: id, gloss: null, reason: "not-japanese" };
-    if (result.status === "failed") return reply.code(502).send({ error: "Couldn't translate that line", reason: "failed" });
+    if (result.status === "failed") {
+      const retryAfter = Math.ceil(result.retryAfterMs / 1000);
+      return reply.code(502).header("retry-after", String(retryAfter)).send({ error: "Couldn't translate that line", reason: "failed", retryAfter });
+    }
     return { messageId: id, gloss: result.gloss, cached: result.cached };
   });
 

@@ -73,6 +73,8 @@ export type TranslateResult = {
   outputTokens: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
+  /** "max_tokens" means the English was cut off. */
+  stopReason?: string | null;
 };
 export type Translate = (args: { system: string; text: string; maxTokens: number }) => Promise<TranslateResult>;
 
@@ -109,6 +111,7 @@ export function createTranslator(cfg: Config): Translate {
       outputTokens: usage?.output_tokens ?? null,
       cacheReadTokens: usage?.cache_read_input_tokens ?? null,
       cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+      stopReason: message.stop_reason ?? null,
     };
   };
 }
