@@ -61,7 +61,12 @@ export function createSpeechJobs(deps: {
         });
         return result;
       },
-      stream: (input: string, onStart: (start: StreamStart) => void, onChunk: (chunk: Buffer) => void) =>
+      stream: (
+        input: string,
+        onStart: (start: StreamStart) => void,
+        onChunk: (chunk: Buffer) => void,
+        signal?: AbortSignal,
+      ) =>
         voice.speakStream(
           input,
           profile.voiceId,
@@ -72,6 +77,7 @@ export function createSpeechJobs(deps: {
           onStart,
           onChunk,
           delivery,
+          signal,
         ),
     };
   }

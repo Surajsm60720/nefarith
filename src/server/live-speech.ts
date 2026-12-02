@@ -3,13 +3,15 @@ import type { StreamResult, StreamStart } from "./voice.ts";
 
 /**
  * Renders one clip, streaming audio as the model produces it: `onStart` once
- * with the format, then `onChunk` per piece.
+ * with the format, then `onChunk` per piece. `signal` aborts when the reply is
+ * stopped; pass it to the voice request so the voice server stops too.
  */
 export type RenderClip = (
   text: string,
   emotion: Emotion,
   onStart: (start: StreamStart) => void,
   onChunk: (chunk: Buffer) => void,
+  signal: AbortSignal,
 ) => Promise<StreamResult>;
 
 /** A clip of a reply: audio grows while it renders; readers follow along. */
@@ -78,6 +80,10 @@ type Session = {
   wake: () => void;
   changed: Promise<void>;
   createdAt: number;
+  /** Aborts the render under way (and the voice server's work on it). */
+  abort: AbortController;
+  /** The chat it belongs to, so a new turn there can stop it. */
+  group: string | null;
 };
 
 /**
@@ -88,15 +94,31 @@ type Session = {
 export function createLiveSpeech() {
   const sessions = new Map<string, Session>();
   const aliases = new Map<string, string>();
-  /** Sessions whose chat was deleted: nothing more renders for them. */
+  /** Sessions stopped or whose chat was deleted: nothing more renders for them. */
   const cancelled = new WeakSet<Session>();
 
-  function newSession(): Session {
+  function newSession(group: string | null): Session {
     let wake = () => {};
     const changed = new Promise<void>((resolve) => {
       wake = resolve;
     });
-    return { clips: [], done: false, wake, changed, createdAt: Date.now() };
+    return { clips: [], done: false, wake, changed, createdAt: Date.now(), abort: new AbortController(), group };
+  }
+
+  /** Still has audio to render (the reply is streaming, or a clip is unfinished). */
+  const rendering = (session: Session) => !session.done || session.clips.some((clip) => !clip.done);
+
+  /** Stop a session for good: the render under way aborts, the rest never start, readers get a 404. */
+  function drop(target: string) {
+    const session = sessions.get(target);
+    if (session) {
+      cancelled.add(session);
+      session.abort.abort();
+      session.done = true;
+      notify(session);
+    }
+    sessions.delete(target);
+    for (const [alias, sessionId] of aliases) if (sessionId === target) aliases.delete(alias);
   }
 
   function notify(session: Session) {
@@ -117,9 +139,9 @@ export function createLiveSpeech() {
   }
 
   return {
-    /** Start a session. `render` streams one clip of text as audio. */
-    start(id: string, render: RenderClip, onClip?: (clip: LiveClip) => void) {
-      const session = newSession();
+    /** Start a session. `render` streams one clip of text as audio. `group` is its chat. */
+    start(id: string, render: RenderClip, onClip?: (clip: LiveClip) => void, group: string | null = null) {
+      const session = newSession(group);
       sessions.set(id, session);
       evict();
       let pending = "";
@@ -137,7 +159,7 @@ export function createLiveSpeech() {
         // Render strictly in order: the voice server does one clip at a time anyway.
         chain = chain.then(async () => {
           try {
-            if (cancelled.has(session)) throw new Error("This chat was deleted");
+            if (cancelled.has(session)) throw new Error("This reply was stopped");
             clip.result = await render(
               text,
               emotion,
@@ -151,6 +173,7 @@ export function createLiveSpeech() {
                 clip.chunks.push(chunk);
                 clip.notify();
               },
+              session.abort.signal,
             );
             // Logged even when cancelled: the render was paid for.
             onClip?.(clip);
@@ -205,15 +228,34 @@ export function createLiveSpeech() {
       for (const messageId of messageIds) {
         const target = aliases.get(messageId) ?? messageId;
         aliases.delete(messageId);
-        const session = sessions.get(target);
-        if (session) {
-          cancelled.add(session);
-          session.done = true;
-          notify(session);
-        }
-        sessions.delete(target);
-        for (const [alias, sessionId] of aliases) if (sessionId === target) aliases.delete(alias);
+        drop(target);
       }
+    },
+
+    /**
+     * The owner interrupted: stop these replies (live speech ids or message
+     * ids) if they are still rendering, so the voice server is free for the
+     * next one. A reply already fully rendered keeps its clips for replay; a
+     * stopped one is forgotten, so a replay renders it whole. Returns how many
+     * were stopped.
+     */
+    stop(ids: Iterable<string>): number {
+      let stopped = 0;
+      for (const id of ids) {
+        const target = aliases.get(id) ?? id;
+        const session = sessions.get(target);
+        if (session && rendering(session)) {
+          drop(target);
+          stopped += 1;
+        }
+      }
+      return stopped;
+    },
+
+    /** A new turn in this chat: stop its earlier replies that are still rendering. */
+    stopGroup(group: string): number {
+      const ids = [...sessions.entries()].filter(([, session]) => session.group === group).map(([id]) => id);
+      return this.stop(ids);
     },
 
     /** Clip `index`, waiting for it to be queued; null once the reply has no more. */

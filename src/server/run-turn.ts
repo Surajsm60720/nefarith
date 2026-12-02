@@ -127,6 +127,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
   return async function runTurn(input: TurnInput): Promise<void> {
     const { thread, content, source, speak, emit } = input;
+    // A new turn supersedes the chat's earlier replies: stop any still rendering
+    // so the voice server is free for this one.
+    deps.liveSpeech.stopGroup(thread.id);
     const previousAgent = activeAgentFor(agents, thread.active_agent_id);
     const called = castFor(content, previousAgent.id);
     const agent = called[0] ? requireAgent(agents, called[0]) : previousAgent;

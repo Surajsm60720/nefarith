@@ -603,11 +603,17 @@ class Handler(BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
                 # Past the deadline: end the reply with what was said so far.
+            except OSError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — headers are sent; end the reply, don't crash the handler
+                print(f"stream failed mid-reply, ending it with what was sent: {exc!r}", flush=True)
+                pieces.close()
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
-        except OSError:
+        except OSError as exc:
             # The hub stopped listening (owner interrupted) or stalled past the
             # socket timeout; drop the connection and release the reply.
+            print(f"stream cut (cancelled): the client hung up ({exc.__class__.__name__})", flush=True)
             self.close_connection = True
             pieces.close()
 

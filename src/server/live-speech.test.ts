@@ -42,10 +42,10 @@ describe("live speech", () => {
   it("marks a failed clip without ending the reply, and replays by message id", async () => {
     const live = createLiveSpeech();
     let calls = 0;
-    const session = live.start("s2", async (text, emotion, onStart, onChunk) => {
+    const session = live.start("s2", async (text, emotion, onStart, onChunk, signal) => {
       calls += 1;
       if (calls === 1) throw new Error("voice down");
-      return fake(text, emotion, onStart, onChunk);
+      return fake(text, emotion, onStart, onChunk, signal);
     });
     session.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
     session.push({ text: "Second clip goes on for a while, honestly, really quite a long while, so that it flushes on its own at the size limit for later clips in a reply.", emotion: "default" });
@@ -54,6 +54,68 @@ describe("live speech", () => {
     const failed = await live.get("msg-1", 0);
     await assert.rejects(read(failed), /voice down/);
     assert.match(await read(await live.get("msg-1", 1)), /^Second clip/);
+  });
+});
+
+/** A render that streams one piece, then waits until it is aborted (a long reply mid-render). */
+function hanging(started: string[], aborted: string[]): RenderClip {
+  return (text, _emotion, onStart, onChunk, signal) =>
+    new Promise((_resolve, reject) => {
+      started.push(text);
+      onStart({ contentType: "audio/pcm", sampleRate: 24000 });
+      onChunk(Buffer.from("a"));
+      signal.addEventListener("abort", () => {
+        aborted.push(text);
+        reject(new Error("Speech was stopped"));
+      });
+    });
+}
+
+const LONG = "Second clip goes on for a while, honestly, really quite a long while, so that it flushes on its own at the size limit for later clips in a reply.";
+
+describe("stopping live speech", () => {
+  it("aborts the render under way, never starts the rest, and forgets the reply", async () => {
+    const live = createLiveSpeech();
+    const started: string[] = [];
+    const aborted: string[] = [];
+    const session = live.start("s3", hanging(started, aborted), undefined, "chat-1");
+    session.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    session.push({ text: LONG, emotion: "default" });
+    session.finish();
+    live.alias("msg-3", "s3");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(started.length, 1);
+    assert.equal(live.stop(["msg-3"]), 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(aborted, [started[0]]);
+    assert.equal(started.length, 1, "the second clip never renders");
+    assert.equal(live.has("msg-3"), false);
+    assert.equal(await live.get("s3", 0), undefined);
+  });
+
+  it("keeps a fully rendered reply for replay, and a new turn stops only its own chat", async () => {
+    const live = createLiveSpeech();
+    const done = live.start("done", fake, undefined, "chat-1");
+    done.push({ text: "All said already.", emotion: "default" });
+    done.finish();
+    await read(await live.get("done", 0));
+    assert.equal(live.stop(["done"]), 0);
+    assert.equal(live.has("done"), true);
+
+    const started: string[] = [];
+    const aborted: string[] = [];
+    const mine = live.start("mine", hanging(started, aborted), undefined, "chat-1");
+    const other = live.start("other", hanging(started, aborted), undefined, "chat-2");
+    mine.push({ text: "Mine, still rendering.", emotion: "default" });
+    other.push({ text: "Another chat, still rendering.", emotion: "default" });
+    mine.finish();
+    other.finish();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(live.stopGroup("chat-1"), 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(aborted, ["Mine, still rendering."]);
+    assert.equal(live.has("other"), true);
+    assert.equal(live.has("done"), true);
   });
 });
 

@@ -186,6 +186,8 @@ export default function App() {
   /** Live clips play one reply after another; bumping the token cancels the queue. */
   const speechQueue = useRef<Promise<void>>(Promise.resolve());
   const speechToken = useRef(0);
+  /** Live speech ids queued or playing since the last stop; the hub stops their renders on interrupt. */
+  const liveIds = useRef(new Set<string>());
   const playerRef = useRef<StreamPlayer | null>(null);
   const sampleToken = useRef(0);
   const activeIdRef = useRef(activeId);
@@ -867,6 +869,17 @@ export default function App() {
   /** Stop whatever is speaking and drop queued replies. */
   function stopAllSpeech() {
     speechToken.current += 1;
+    if (liveIds.current.size) {
+      // Free the voice server: a reply nobody will hear stops rendering. Best effort.
+      const ids = [...liveIds.current].slice(-50);
+      liveIds.current.clear();
+      void fetch("/api/speech/stop", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids }),
+        keepalive: true,
+      }).catch(() => undefined);
+    }
     playerRef.current?.stop();
     playerRef.current = null;
     setCaption("");
@@ -882,6 +895,7 @@ export default function App() {
    * one plays. Returns false if the hub has no live clips for this id.
    */
   async function playLive(id: string, agentId: string | null, token: number): Promise<boolean> {
+    if (token === speechToken.current) liveIds.current.add(id);
     const ctx = await unlockAudio();
     if (token !== speechToken.current) return true;
     const player = new StreamPlayer(ctx);
@@ -952,6 +966,7 @@ export default function App() {
     // Voice may have been turned off after a typed message was sent; spoken ones always get spoken replies.
     if (!always && !voiceOnRef.current) return;
     const token = speechToken.current;
+    liveIds.current.add(id);
     pendingSpeech.current += 1;
     setSpeechPending(true);
     const settled = () => {

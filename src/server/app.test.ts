@@ -68,6 +68,14 @@ describe("fastify routes", () => {
     assert.ok(daily.json().summary.handoffs >= 1);
   });
 
+  it("stops live speech the page was playing, and rejects a bad stop request", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["no-such-reply"] } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json(), { stopped: 0 });
+    assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: [] } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: {} })).statusCode, 400);
+  });
+
   it("serves the cast VRM manifest", async () => {
     const res = await app.inject({ method: "GET", url: "/vrm/manifest.json" });
     assert.equal(res.statusCode, 200);

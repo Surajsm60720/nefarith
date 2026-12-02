@@ -224,7 +224,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const live = speakLive
       ? liveSpeech.start(
           speechId,
-          (text, emotion, onStart, onChunk) => {
+          (text, emotion, onStart, onChunk, signal) => {
             const job = speech.speechJob(
               {
                 id: speechId,
@@ -236,7 +236,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               speaker,
               voiceLocale,
             );
-            return job.stream(text, onStart, onChunk);
+            return job.stream(text, onStart, onChunk, signal);
           },
           (clip) =>
             logUsage({
@@ -254,6 +254,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${replyMood.mood} ${replyMood.intensity}`,
               meta: JSON.stringify({ speechId, live: true, billable: true }),
             }),
+          thread.id,
         )
       : null;
 

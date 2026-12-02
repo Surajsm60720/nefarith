@@ -85,6 +85,7 @@ const memoryPatch = z
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), { message: "nothing to change" });
 
+const speechStopBody = z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(50) });
 const speakBody = z.object({
   messageId: z.string().optional(),
   voiceLocale: z.enum(["en", "jp"]).optional(),
@@ -439,6 +440,17 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       release();
       sse.end();
     }
+  });
+
+  /**
+   * The owner interrupted (talk, another chat, a new message, voice off): stop these
+   * replies' live speech if it is still rendering, so the voice server is free
+   * for what comes next. Ids are the live speech ids the page was playing.
+   */
+  app.post("/api/speech/stop", async (request, reply) => {
+    const parsed = speechStopBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "ids required" });
+    return { stopped: liveSpeech.stop(parsed.data.ids) };
   });
 
   /**

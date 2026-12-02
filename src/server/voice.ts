@@ -47,6 +47,19 @@ function mapNetworkError(error: unknown): SpeechError {
   return { status: 502, message: `ElevenLabs unreachable: ${message}` };
 }
 
+/** Raised when the caller aborted: the owner interrupted, so this isn't a voice failure. */
+export const SPEECH_STOPPED: SpeechError = { status: 499, message: "Speech was stopped" };
+
+function stopped(): Error {
+  return Object.assign(new Error(SPEECH_STOPPED.message), { speech: SPEECH_STOPPED });
+}
+
+/** The request's own timeout, plus the caller's stop signal when there is one. */
+function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
 function kokoroUnreachable(error: unknown): SpeechError {
   const message = error instanceof Error ? error.message : String(error);
   if (/ECONNREFUSED|fetch failed|timed out|TimeoutError/i.test(message)) {
@@ -92,6 +105,7 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
       segments?: SpeechSegment[],
       design?: VoiceDesignRef,
       delivery?: SpeechDelivery,
+      signal?: AbortSignal,
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
@@ -119,9 +133,11 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
             ...(delivery ? { delivery } : {}),
           }),
           // Qwen renders slower than Kokoro; long replies need the headroom.
-          signal: AbortSignal.timeout(engine === "qwen" ? 180_000 : 60_000),
+          // Aborting closes the connection, and the voice server stops rendering.
+          signal: requestSignal(engine === "qwen" ? 180_000 : 60_000, signal),
         });
       } catch (error) {
+        if (signal?.aborted) throw stopped();
         const mapped = kokoroUnreachable(error);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
@@ -141,7 +157,13 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         const mapped: SpeechError = { status: res.status >= 400 ? res.status : 502, message };
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
-      const audio = Buffer.from(await res.arrayBuffer());
+      let audio: Buffer;
+      try {
+        audio = Buffer.from(await res.arrayBuffer());
+      } catch (error) {
+        if (signal?.aborted) throw stopped();
+        throw error;
+      }
       const used = res.headers.get("x-speech-engine");
       return {
         audio,
@@ -166,6 +188,7 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
       onStart: (start: StreamStart) => void,
       onChunk: (chunk: Buffer) => void,
       delivery?: SpeechDelivery,
+      signal?: AbortSignal,
     ): Promise<StreamResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
@@ -190,9 +213,10 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
             ...(engine === "qwen" && design ? { design } : {}),
             ...(delivery ? { delivery } : {}),
           }),
-          signal: AbortSignal.timeout(180_000),
+          signal: requestSignal(180_000, signal),
         });
       } catch (error) {
+        if (signal?.aborted) throw stopped();
         const mapped = kokoroUnreachable(error);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
@@ -207,10 +231,15 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         sampleRate: Number(res.headers.get("x-sample-rate")) || 24000,
       });
       const reader = res.body.getReader();
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value?.length) onChunk(Buffer.from(value));
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value?.length) onChunk(Buffer.from(value));
+        }
+      } catch (error) {
+        if (signal?.aborted) throw stopped();
+        throw error;
       }
       return {
         wallMs: Math.round(performance.now() - started),
@@ -260,6 +289,7 @@ export function createVoice(cfg: Config) {
       _segments?: SpeechSegment[],
       _design?: VoiceDesignRef,
       _delivery?: SpeechDelivery,
+      signal?: AbortSignal,
     ): Promise<SpeechResult> {
       const input = text.trim().slice(0, TEXT_LIMIT);
       if (!input) {
@@ -298,8 +328,10 @@ export function createVoice(cfg: Config) {
             text: input,
             model_id: cfg.elevenLabsModelId,
           }),
+          signal,
         });
       } catch (error) {
+        if (signal?.aborted) throw stopped();
         const mapped = mapNetworkError(error);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
@@ -347,8 +379,10 @@ export function createVoice(cfg: Config) {
       design: VoiceDesignRef | undefined,
       onStart: (start: StreamStart) => void,
       onChunk: (chunk: Buffer) => void,
+      _delivery?: SpeechDelivery,
+      signal?: AbortSignal,
     ): Promise<StreamResult> {
-      const result = await this.speak(text, voiceId, langCode, speed, segments, design);
+      const result = await this.speak(text, voiceId, langCode, speed, segments, design, undefined, signal);
       onStart({ contentType: result.contentType, sampleRate: null });
       onChunk(result.audio);
       return { wallMs: result.wallMs, voiceId: result.voiceId, chars: result.chars };

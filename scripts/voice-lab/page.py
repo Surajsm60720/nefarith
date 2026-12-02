@@ -128,32 +128,61 @@ def build(args) -> None:
 
 
 class Handler(SimpleHTTPRequestHandler):
+    port = 8798
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(PAGE), **kw)
 
-    def do_POST(self) -> None:
-        if self.path != "/results":
-            self.send_error(404)
-            return
-        n = int(self.headers.get("content-length") or 0)
-        if n <= 0 or n > 2_000_000:
-            self.send_error(400)
-            return
-        body = json.loads(self.rfile.read(n))
-        RESULTS.mkdir(parents=True, exist_ok=True)
-        path = RESULTS / f"listen-{time.strftime('%Y%m%d-%H%M%S')}.json"
-        path.write_text(json.dumps(body, indent=1, ensure_ascii=False))
-        out = json.dumps({"saved": str(path)}).encode()
-        self.send_response(200)
+    def _same_origin(self) -> bool:
+        """Only the page itself may save results: the Host must be this server
+        (no DNS rebinding) and a browser's Origin, when sent, must match it."""
+        allowed = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        if (self.headers.get("host") or "") not in allowed:
+            return False
+        origin = self.headers.get("origin")
+        return origin is None or origin in {f"http://{host}" for host in allowed}
+
+    def _reply(self, status: int, payload: dict) -> None:
+        out = json.dumps(payload).encode()
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
 
+    def do_POST(self) -> None:
+        if self.path != "/results":
+            self._reply(404, {"error": "Not found"})
+            return
+        if not self._same_origin():
+            self._reply(403, {"error": "Results can only be saved from the listening page"})
+            return
+        try:
+            n = int(self.headers.get("content-length") or "")
+        except ValueError:
+            n = -1
+        if n <= 0 or n > 2_000_000:
+            self.close_connection = True
+            self._reply(400, {"error": "A JSON body under 2 MB with a Content-Length is required"})
+            return
+        try:
+            body = json.loads(self.rfile.read(n))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._reply(400, {"error": "Body is not JSON"})
+            return
+        if not isinstance(body, dict) or not isinstance(body.get("answers"), dict):
+            self._reply(400, {"error": "Expected {build, answers}"})
+            return
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        path = RESULTS / f"listen-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.json"
+        path.write_text(json.dumps(body, indent=1, ensure_ascii=False))
+        self._reply(200, {"saved": str(path)})
+
 
 def serve(args) -> None:
     if args.port == 8792:
         raise SystemExit("8792 is the speech server's port.")
+    Handler.port = args.port
     print(f"Listening test on http://127.0.0.1:{args.port}  (answers save to {RESULTS})")
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
