@@ -1,4 +1,4 @@
-import { DISTRESS, frightKind, isEmergency, lowNews } from "./hard-moments.ts";
+import { DISTRESS, emergencyKind, frightKind, isEmergency, lowNews } from "./hard-moments.ts";
 import { NEUTRAL, moodFor, type ReplyMood } from "./mood.ts";
 
 /**
@@ -195,10 +195,13 @@ export function gushesAbout(agentId: string, ownerText: string): string | null {
  * and "I want to die lol" are emergencies. A fright with a danger word in it
  * (fire, a knife, not breathing…) outside a film or a dream is one too.
  */
-export function hardMoment(ownerText: string): "emergency" | "fright" | "hurting" | null {
+export type HardMoment = "self-harm" | "emergency" | "fright" | "hurting";
+
+export function hardMoment(ownerText: string): HardMoment | null {
   const text = ownerText.trim();
   if (!text) return null;
-  if (isEmergency(text)) return "emergency";
+  const emergency = emergencyKind(text);
+  if (emergency) return emergency;
   const fright = frightKind(text);
   if (fright === "emergency") return "emergency";
   if (LAUGHING.test(text) || NEGATED.test(text) || jokeShaped(text)) return null;

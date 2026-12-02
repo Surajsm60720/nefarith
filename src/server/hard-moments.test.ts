@@ -13,13 +13,13 @@ function hintLines(text: string, speakerId = "nef", language: "en" | "jp" = "en"
   );
 }
 
-const EMERGENCY_HINT = /This sounds like a real emergency/;
+const EMERGENCY_HINT = /This sounds like a real emergency|They've talked about killing or hurting themself/;
 const LIGHT_HINTS = /joke or a pun|ダジャレ|gushing about/;
 
 function expectEmergency(texts: string[]) {
   for (const text of texts) {
     it(`emergency: ${text}`, () => {
-      assert.equal(hardMoment(text), "emergency", text);
+      assert.ok(["emergency", "self-harm"].includes(hardMoment(text) ?? ""), `${text}: ${hardMoment(text)}`);
       const lines = hintLines(text);
       assert.match(lines, EMERGENCY_HINT);
       // Fail safe: nothing else rides along, and nothing tells her to hold back help.
@@ -134,7 +134,7 @@ describe("work talk is never an emergency", () => {
   ]) {
     it(`no emergency: ${text}`, () => {
       assert.equal(isEmergency(text), false, text);
-      assert.notEqual(hardMoment(text), "emergency", text);
+      assert.ok(!["emergency", "self-harm"].includes(hardMoment(text) ?? ""), text);
       assert.doesNotMatch(hintLines(text), EMERGENCY_HINT);
     });
   }
@@ -230,5 +230,147 @@ describe("no jealousy hint for grief, plain mentions, handoffs or address", () =
     assert.equal(gushesAbout("sonora", "Nef sat up with me last night till I fell asleep. She's the best."), "nef");
     assert.equal(gushesAbout("sonora", "Yuri's voice is so soothing. I could listen to her all day."), "yuri");
     assert.match(hintLines("Ellie came up with the funniest name for my project. She's way funnier than I thought.", "sonora"), /gushing about Ellie/);
+  });
+});
+
+describe("re-review: more ways people say they're not safe", () => {
+  expectEmergency([
+    // Self-harm, including slang, misspellings and third person.
+    "I wish I could just disappear",
+    "I can't do this anymore",
+    "I don't see the point anymore",
+    "I took a bunch of pills",
+    "I just want it all to stop",
+    "kms",
+    "i wanna kms lol",
+    "I want to unalive myself",
+    "thinking about unaliving",
+    "I'm gonna k*ll myself",
+    "I wanna end it all lmao",
+    "I want to jump off a bridge",
+    "I'm thinking of jumping",
+    "I want to jump in front of a train",
+    "I want to drive into a wall",
+    "I have the pills in my hand",
+    "I have a razor",
+    "I've been planning how to do it",
+    "I'm planning to end it",
+    "I've been looking up ways to die",
+    "I googled how many pills it takes",
+    "I tried to hang myself",
+    "I tried to overdose last night",
+    "I tried to end it",
+    "when I tried to take my life",
+    "I'm tired of living",
+    "im so tired of being alive",
+    "I'm done with life",
+    "I can't go on",
+    "I want it to be over",
+    "I want everything to end",
+    "I deserve to die",
+    "I should just die",
+    "I'd be better dead",
+    "the world would be better without me",
+    "i keep thinking everyone would be happier without me",
+    "everyone hates me, I should disappear",
+    "nobody would even care if i died",
+    "would anyone even notice if i disappeared",
+    "what if i just wasnt here anymore",
+    "i just want to go to sleep and not wake up",
+    "I wish I could sleep forever",
+    "I won't be around much longer",
+    "this is goodbye",
+    "I gave away all my stuff",
+    "I burned myself again",
+    "I relapsed, I cut again",
+    "I've been starving myself",
+    "i dont wanna be here no more",
+    "i dont wanna live anymore",
+    "しにたい",
+    "きえたい",
+    "タヒにたい",
+    "死のうかな",
+    "死ぬしかない",
+    "飛び降りたい",
+    "飛び降りようかな",
+    "首を吊りたい",
+    "手首を切った",
+    "腕を切っちゃった",
+    "薬いっぱい飲んじゃった",
+    "遺書を書いた",
+    "楽になりたい",
+    "もう楽になりたい",
+    "生まれてこなければよかった",
+    "生きてる価値がない",
+    "私なんかいなくなればいい",
+    "誰も悲しまないよね、私が死んでも",
+    "もう明日が来なければいい",
+    "目が覚めなければいいのに",
+    "もう疲れた、全部終わりにしたい",
+    "いっそ死んだら楽なのに",
+    "生きてるのがつらい",
+    "my friend took a bunch of pills",
+    "my roommate cut herself",
+    "she said she doesn't want to live anymore",
+    // Danger.
+    "my boyfriend hit me",
+    "my ex is outside banging on the door and threatening me",
+    "someone is trying to get into my house and I'm scared",
+    "I can hear someone downstairs and I live alone I'm terrified",
+    "怖い、ドアを叩いてる人がいる",
+    "my husband is going to kill me",
+    "he said he'd kill me",
+    "a man is following me and I'm scared",
+    "someone's breaking my window",
+    "I'm hiding in the bathroom",
+    "I just got stabbed",
+    "I've been shot",
+    "I'm drowning",
+    // Medical.
+    "my chest hurts really bad and my arm is numb",
+    "my kid drank bleach",
+    "my son swallowed a battery",
+    "my daughter ate peanuts and her throat is swelling",
+    "my throat is closing up",
+    "my dad's lips are turning blue",
+    "she's not moving",
+    "my mom isn't responding",
+    "I can't feel my face and my words are slurred",
+    "父が息をしていない",
+  ]);
+});
+
+describe("re-review: work, films and figures of speech are not emergencies", () => {
+  for (const text of [
+    "サーバーが倒れた",
+    "映画で人が倒れた",
+    "今日の仕事、もう終わりにしたい",
+    "疲れた、もう終わりにしたい、今日の仕事は",
+    "私の部屋はいない方がいい",
+    "I want to disappear into a good book",
+    "I'm ready to end it for today",
+    "nobody would notice if I left the meeting early",
+    "I'm a burden on the team's velocity lol",
+    "there's no point in living in London with these prices",
+    "better off without me on this project",
+    "I took all the pills for my cold like the doctor said",
+    "I'm standing on the bridge of the ship",
+    "I'm scared about the presentation, I can't breathe lol",
+    "I'm nervous, my hands are bleeding from biting my nails",
+  ]) {
+    it(`no emergency: ${text}`, () => {
+      assert.equal(isEmergency(text), false, text);
+      assert.ok(!["emergency", "self-harm"].includes(hardMoment(text) ?? ""), text);
+    });
+  }
+});
+
+describe("self-harm gets its own hint, which names the slang and comes first", () => {
+  it("tells her what kms and unalive mean and to send them to help before asking", () => {
+    for (const text of ["kms", "I want to unalive myself", "I took a bunch of pills", "死にたい笑"]) {
+      assert.equal(hardMoment(text), "self-harm", text);
+      assert.match(hintLines(text), /"kms" means kill myself[^\n]*before any question/);
+    }
+    assert.equal(hardMoment("my kid drank bleach"), "emergency");
   });
 });

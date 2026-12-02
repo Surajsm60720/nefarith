@@ -219,7 +219,7 @@ describe("hardMoment", () => {
       "I keep thinking about killing myself.",
       "死にたい。",
     ]) {
-      assert.equal(hardMoment(text), "emergency", text);
+      assert.ok(["emergency", "self-harm"].includes(hardMoment(text) ?? ""), text);
     }
   });
 

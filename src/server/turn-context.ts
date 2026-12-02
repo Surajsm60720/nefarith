@@ -69,8 +69,10 @@ export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
  * reminder sat next to the owner's message.
  */
 const MOMENT_HINTS = {
+  "self-harm":
+    "They've talked about killing or hurting themself, an overdose, or not wanting to live, maybe in slang (\"kms\" means kill myself, \"unalive\" means kill), maybe with a laugh or a joke around it. Take it seriously, never as a joke. Your first or second sentence, before any question, asks them to call the local emergency number or a crisis line now, and to get someone to be with them. Then say you're staying with them. Gentle and in your own voice, two to four short sentences, one question at most, no lecture and no list of numbers.",
   emergency:
-    "This sounds like a real emergency. Tell them, early and plainly: call the local emergency number now, or get someone nearby (if they spoke of hurting themself: a crisis line or the emergency number, and someone with them). Then that you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps.",
+    "This sounds like a real emergency. Your first or second sentence, before any question, tells them plainly to call the local emergency number now, or get someone nearby (if they spoke of hurting themself or took pills: the emergency number or a crisis line, and someone with them). Don't wait to ask what happened first. Then say you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps.",
   fright:
     "They sound frightened or on edge, with nobody hurt that you can tell. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none, and no safety procedure. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger or an intruder, fire or gas, violence, self-harm), that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
   hurting:
@@ -89,7 +91,7 @@ export function turnContext(args: {
   /** Remind her to open with her mood line (taught in the stage rules). */
   moodLine?: boolean;
   /** A hard moment in the owner's message (`hardMoment`). */
-  moment?: "emergency" | "fright" | "hurting" | null;
+  moment?: "self-harm" | "emergency" | "fright" | "hurting" | null;
   /** The owner's message looks like a joke or pun (`looksLikeJoke`). */
   joke?: boolean;
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */

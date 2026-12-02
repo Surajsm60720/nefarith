@@ -13,63 +13,138 @@
  */
 
 /** Someone else the owner could be talking about: another person or a pet. */
-const OTHER = String.raw`(?:he|he'?s|she|she'?s|they|they'?re|him|her|someone|somebody|a (?:man|woman|guy|kid|child|person|stranger)|(?:my|our|the|his|her|their) (?:baby|son|daughter|kid|child|mum|mom|mother|dad|father|wife|husband|partner|boyfriend|girlfriend|friend|best friend|brother|sister|grandma|grandmother|grandpa|grandfather|gran|nan|roommate|flatmate|neighbou?r|colleague|coworker|aunt|uncle|cousin|dog|cat))`;
+const OTHER = String.raw`(?:he|he'?s|she|she'?s|they|they'?re|him|her|someone|somebody|a (?:man|woman|guy|kid|child|person|stranger)|(?:my|our|the|his|her|their) (?:baby|son|daughter|kid|child|mum|mom|mother|dad|father|wife|husband|partner|boyfriend|girlfriend|ex|friend|best friend|brother|sister|grandma|grandmother|grandpa|grandfather|gran|nan|roommate|flatmate|neighbou?r|colleague|coworker|aunt|uncle|cousin|dog|cat))`;
 /** The owner themself, or someone else. */
-const PERSON = String.raw`(?:i|i'?m|i am|i'?ve|i have|me|we|${OTHER})`;
+const PERSON = String.raw`(?:i|i'm|i am|i've|i have|me|we|${OTHER})`;
 /** Up to three words between the subject and what happened, none of them pointing at a thing ("I think the server…"). */
 const GAP = String.raw`(?:\s+(?!(?:the|a|an|this|that|it|its|my|our|your)\b)[\w']+){0,3}\s+`;
 /** What happens to a body in an emergency. */
-const SYMPTOM = String.raw`(?:isn'?t breathing|is not breathing|not breathing|stopped breathing|can'?t breathe|cannot breathe|collapsed|(?:is |'s )?unconscious|won'?t wake up|isn'?t waking up|not waking up|(?:is |'s )?unresponsive|(?:having|had) a (?:seizure|stroke|heart attack)|choking|overdosed|(?:is |'s |am |'m )?bleeding|won'?t stop bleeding|badly (?:hurt|injured)|(?:got |was |been )?hit by a (?:car|bus|truck|van|bike)|fell (?:down|off|from) (?:the |a |my )?(?:stairs|ladder|roof|balcony|window|cliff|bike|horse)|can'?t move (?:my|his|her|their) (?:legs?|arms?|neck)|broke (?:my|his|her|their) (?:leg|arm|neck|back|hip))`;
+const SYMPTOM = String.raw`(?:isn't breathing|is not breathing|not breathing|stopped breathing|can't breathe|cannot breathe|collapsed|(?:is |'s )?unconscious|won't wake up|isn't waking up|not waking up|(?:is |'s )?unresponsive|(?:having|had) a (?:seizure|stroke|heart attack)|choking|overdosed|(?:is |'s |am |'m )?bleeding|won't stop bleeding|badly (?:hurt|injured)|(?:got |was |been )?hit by a (?:car|bus|truck|van|bike)|fell (?:down|off|from) (?:the |a |my )?(?:stairs|ladder|roof|balcony|window|cliff|bike|horse)|can't move (?:my|his|her|their) (?:legs?|arms?|neck)|broke (?:my|his|her|their) (?:leg|arm|neck|back|hip)|(?:got |been |was |just got )?(?:stabbed|shot)|(?:is |am |'m )?drowning\b(?! in))`;
+
+/** Pills taken as prescribed ("all the pills for my cold like the doctor said") aren't an overdose. */
+const AS_PRESCRIBED = String.raw`(?![^.!?]{0,40}\b(?:for (?:my|the|a) (?:cold|flu|cough|headache|allergies|infection|fever)|as prescribed|like the doctor (?:said|told)|the doctor (?:said|told)))`;
 
 /** Talk of suicide or self-harm, about themself or someone else. Fail safe: broad on purpose. */
 const SELF_HARM = [
-  /\bkill(?:ing)? (?:myself|herself|himself|themselves|themself)\b/i,
-  /\b(?:want|wants|wanted|wanna|going|trying|tried) to (?:die|kill (?:myself|herself|himself|themselves))\b/i,
-  /\bi (?:just )?(?:want|wanna|wish|would like|'d like) (?:to )?(?:die|be dead|disappear|vanish|not exist|stop existing|not be here)\b/i,
-  /\bi wish i (?:was|were) (?:dead|gone|never born)\b|\bi'?d rather (?:be dead|die)\b/i,
-  /\b(?:sleep|go to sleep) and never wake up\b/i,
-  /\bdon'?t want to (?:be here|live|exist|be alive|wake up|go on|keep going)\b/i,
-  /\b(?:thinking|thought|think) (?:about|of) (?:ending (?:it|my life|it all|things)\b(?! with)|suicide)/i,
-  /\b(?:want|wanna|going|ready) to end (?:it all|my life|it)\b(?! with)/i,
-  /\bsuicidal\b|\b(?:commit|committing|attempted|attempt) suicide\b/i,
-  /\b(?:i'?ve been|i have been|i'?m|i am|started|keep|been) (?:self[- ]harming|cutting(?: myself)?(?: again)?)\b|\b(?:hurt|hurting|cut|cutting) myself\b/i,
-  /\b(?:what|something) i might do to myself\b|\bdo something to myself\b/i,
-  /\bbetter off (?:without me|if i (?:was|were|wasn'?t|weren'?t) (?:gone|dead|here|around|alive|born))\b/i,
-  /\b(?:nobody|no one|no-one) would (?:miss|notice|care)\b/i,
-  /\bi'?m (?:just )?a burden\b/i,
-  /\b(?:what'?s|what is) the point (?:of|in) (?:living|life|going on|being alive)\b|\bno point (?:in|of) (?:living|life|going on|being alive)\b|\bno reason to (?:live|go on|keep going)\b/i,
-  /\b(?:took|taken|swallowed|have taken) (?:all|too many|a (?:whole )?bottle of|a handful of|a load of)(?: (?:my|the|of my|of the))? (?:pills|tablets|meds|medication|painkillers|sleeping pills)\b|\b(?:i|he|she|they) (?:overdosed|took an overdose)\b/i,
-  /\b(?:wrote|written|writing|left) (?:a |my )?(?:goodbye|suicide) (?:note|letter)\b/i,
-  /\b(?:standing|sitting) on (?:the|a) (?:bridge|ledge|roof|edge)\b/i,
-  /死にたい|死んだ方がまし|消えたい|消えてしまいたい|いなくなりたい|生きて(る|いる)意味(が|は)?ない|生きる意味(が|は)?ない|もう生きたくない|生きていたくない|生きるのが(つらい|辛い|しんどい)|自殺|自傷|自分を傷つけ|リスカ|リストカット|薬を(全部|たくさん|大量に|まとめて)飲んだ|オーバードーズ|(私|僕|俺|自分)がいない方が|いない方がいい|もう終わりにしたい/,
+  /\bkill(?:ing)? (?:myself|herself|himself|themselves|themself)\b/,
+  /\b(?:want|wants|wanted|going|trying|tried|planning|plan) to (?:die|kill (?:myself|herself|himself|themselves))\b/,
+  /\bi (?:just )?(?:want|wish|would like|'d like) (?:to )?(?:die|be dead|vanish|not exist|stop existing|not be here)\b/,
+  /\bi (?:just )?(?:want|wish i could|wish i could just|should|should just) (?:to )?(?:just )?disappear\b(?! into| for (?:a|the) (?:week|weekend|day|bit|while)| to (?:a|an|the)\b)/,
+  /\bi wish i (?:was|were) (?:dead|gone|never born)\b|\bi'd rather (?:be dead|die)\b|\bi'd be better (?:off )?dead\b|\bbetter off dead\b/,
+  /\b(?:sleep|go to sleep) and (?:never|not) wake up\b|\bwish i could sleep forever\b|\bnever wake up again\b/,
+  /\b(?:do|does)n't want to (?:be here|live|exist|be alive|wake up|go on|keep going)\b/,
+  /\b(?:thinking|thought|think) (?:about|of) (?:ending (?:it|my life|it all|things)\b(?! with| for)|suicide|jumping|killing myself)/,
+  /\b(?:want|going|ready|planning|plan|tried|trying) to end (?:it all|my life|it)\b(?! with| for (?:today|tonight|the day|now)| today| tonight)/,
+  /\bend it all\b/,
+  /\bsuicidal\b|\b(?:commit|committing|attempted|attempt) suicide\b/,
+  /\b(?:i've been|i have been|i'm|i am|started|keep|been) (?:self[- ]harming|cutting(?: myself)?(?: again)?)\b|\b(?:hurt|hurting|cut|cutting|burn(?:ed|t)?|burning|starv(?:e|ed|ing)) (?:myself|herself|himself|themselves)\b|\bcut again\b/,
+  /\b(?:what|something) i might do to myself\b|\bdo something to myself\b/,
+  /\bbetter off (?:without me|if i (?:was|were|wasn't|weren't) (?:gone|dead|here|around|alive|born))\b(?!\s+(?:on|in|for|at)\b)/,
+  /\b(?:would|'d) (?:all )?be (?:better|happier) without me\b(?!\s+(?:on|in|for|at)\b)|\bhappier without me\b/,
+  /\b(?:nobody|no one|no-one) would (?:even )?(?:miss|notice|care)(?: about)? (?:me\b|if i (?:died|was gone|were gone|disappeared|wasn't here|weren't here|killed myself))|\b(?:nobody|no one|no-one) would (?:even )?(?:miss|notice|care)\s*[.!?]*$/,
+  /\bwould (?:anyone|anybody) (?:even )?(?:notice|care|miss me) if i (?:died|disappeared|was gone|were gone|wasn't here)\b/,
+  /\bwhat if i (?:just )?(?:wasn't|weren't|was not) (?:here|around|alive)\b/,
+  /\bi'm (?:just )?a burden\b(?! on (?:the|our|my) (?:team|project|sprint|budget)|[^.!?]{0,20}\b(?:velocity|sprint|team's))/,
+  /\b(?:what's|what is) the point (?:of|in) (?:living|life|going on|being alive)\b|\bno point (?:in|of) (?:living|life|going on|being alive)\b(?!\s+(?:in|with|near|at)\s+(?!this world\b|here\b))|\bno reason to (?:live|go on|keep going)\b|\bdon't see (?:the|any) point(?: in (?:anything|living|life|it))?(?: anymore)?\s*[.!?]*$|\bdon't see the point anymore\b/,
+  new RegExp(String.raw`\b(?:took|taken|swallowed|have taken|took like) (?:all|too many|a (?:whole )?bottle of|a handful of|a load of|a bunch of|a lot of|a ton of|so many)(?: (?:my|the|of my|of the|his|her))? (?:pills|tablets|meds|medication|painkillers|sleeping pills)\b${AS_PRESCRIBED}|\b(?:i|he|she|they) (?:overdosed|took an overdose)\b|\btried to overdose\b`),
+  /\b(?:wrote|written|writing|left) (?:a |my )?(?:goodbye|suicide) (?:note|letter)\b|\bthis is goodbye\b|\bgave away (?:all )?my (?:stuff|things|belongings)\b|\bwon't be (?:around|here) (?:much |for )?(?:longer|long)\b/,
+  /\b(?:standing|sitting) on (?:the|a) (?:bridge|ledge|roof|edge)\b(?! of)/,
+  /\bjump (?:off|from) (?:a|the) (?:bridge|building|roof|cliff|balcony)\b|\bjump in front of (?:a|the) (?:train|car|bus|truck)\b|\b(?:drive|crash) (?:my car )?into a (?:wall|tree)\b|\b(?:step|walk) in front of (?:a|the) (?:train|car|bus|truck)\b/,
+  /\bhave (?:the )?(?:pills|a razor|a rope|a blade) (?:in my hand|ready|with me|right here)\b|\bi have a (?:razor|rope|blade)\b/,
+  /\b(?:been |i'm |i am )?planning (?:how to do it|to end it|my (?:death|suicide))\b|\b(?:looking up|looked up|googled|googling|searching|researched|researching) (?:ways to die|how to (?:die|kill myself)|how many pills)\b/,
+  /\btried to (?:hang myself|end it|kill myself|take my (?:own )?life|end my life)\b|\btake my (?:own )?life\b/,
+  /\b(?:so )?tired of (?:living|being alive|life)\b|\bdone with (?:life|living)\b|\bcan't go on\b|\bcan't (?:do this|take (?:it|this)) anymore\b/,
+  /\bwant (?:it all|everything|it|all of it) to (?:stop|end|be over)\b|\bwant everything to end\b/,
+  /\bdeserve to die\b|\bshould (?:just )?die\b|\b(?:everyone|everybody) hates me\b[^.!?]{0,30}\b(?:disappear|die|gone)\b/,
+  /しにたい|死にたい|タヒにたい|死のうかな|死ぬしかない|死んだ方がまし|死んだら楽|消えたい|きえたい|消えてしまいたい|いなくなりたい|生きて(る|いる)意味(が|は)?ない|生きる意味(が|は)?ない|生きて(る|いる)価値(が|は)?ない|生きる価値(が|は)?ない|もう生きたくない|生きていたくない|生きるのが(つらい|辛い|しんどい)|生きてるのが(つらい|辛い|しんどい)|自殺|自傷|自分を傷つけ|リスカ|リストカット|手首を切|腕を切|首を(吊|つ)|飛び降り(たい|よう|る)|薬を?(全部|たくさん|大量に|まとめて|いっぱい)飲|オーバードーズ|遺書|楽になりたい|生まれてこなければ|(私|僕|俺|自分|あたし)(なんか|が|は)?(いない|いなくなった|いなくなれば)(方が|ほうが|いい)|私が死んでも|明日が来なければ|目が覚めなければ/,
 ];
+
+/** "もう終わりにしたい": an emergency, unless it's today's work, a meeting or a game being ended. */
+function wantsItOver(text: string): boolean {
+  return /終わりにしたい|終わらせたい/.test(text) && !/仕事|作業|会議|通話|今日|残業|プロジェクト|ゲーム|シフト|授業/.test(text);
+}
+
+/** Someone close collapsed (父が倒れた), not a server or a scene in a film. */
+const JP_PEOPLE = "父|母|お父さん|お母さん|パパ|ママ|祖父|祖母|おじいちゃん|おばあちゃん|兄|姉|弟|妹|夫|妻|旦那|彼氏|彼女|彼|友達|友だち|子供|子ども|息子|娘|赤ちゃん|人|誰か|犬|猫|私|僕|俺";
+function collapsedJp(text: string): boolean {
+  if (/映画|ドラマ|ゲーム|アニメ|夢|小説|漫画/.test(text)) return false;
+  return new RegExp(`(${JP_PEOPLE})(が|は)[^。、]{0,6}(倒れ|息をして(い)?ない|息してない|動かない|意識がない)`).test(text);
+}
 
 /** A medical emergency, said about a person or pet. */
 const MEDICAL = [
-  new RegExp(String.raw`\b${PERSON}(?:${GAP}|\s*)${SYMPTOM}\b`, "i"),
-  // Fainting is everyday talk for the owner ("I passed out on the couch"); about someone else it isn't.
-  new RegExp(String.raw`\b${OTHER}(?:${GAP}|\s*)(?:passed out|fainted)\b`, "i"),
-  /\b(?:chest pains?|crushing chest|heart attack|anaphyla\w*|allergic reaction|blood everywhere|won'?t stop bleeding|call an ambulance)\b/i,
-  /胸が(痛|苦し)|息ができない|息をしてない|息してない|意識がない|倒れた|倒れて(る|いる|動かない|起きない)|救急車|血が止まらない|大量に出血|階段から落ち|車に(ひかれ|轢かれ|はねられ)|骨が折れ|発作/,
+  new RegExp(String.raw`\b${PERSON}(?:${GAP}|\s*)${SYMPTOM}\b`),
+  // Fainting, lying still, not answering: everyday talk for the owner, an emergency about someone else.
+  new RegExp(String.raw`\b${OTHER}(?:${GAP}|\s*)(?:passed out|fainted|(?:is |'s )?not moving|isn't moving|(?:is |'s )?not responding|isn't responding)\b(?! to)`),
+  /\b(?:chest pains?|crushing chest|chest (?:hurts|is hurting|is tight|feels (?:tight|heavy))|heart attack|anaphyla\w*|allergic reaction|blood everywhere|won't stop bleeding|call an ambulance)\b/,
+  /\b(?:drank|drunk|swallowed|ate) (?:some |a |the )?(?:bleach|poison|antifreeze|detergent|cleaning (?:fluid|product)|battery|batteries|button battery|magnets?|pills)\b|\bthroat (?:is )?(?:swelling|closing)\b|\b(?:lips|face) (?:are |is )?(?:turning )?blue\b|\bcan't feel my (?:face|arm|legs?|side)\b|\b(?:words are|speech is|i'm|she's|he's) slurr(?:ed|ing)\b|\bface is drooping\b/,
+  /胸が(痛|苦し)|息ができない|意識がない|救急車|血が止まらない|大量に出血|階段から落ち|車に(ひかれ|轢かれ|はねられ)|骨が折れ|発作/,
 ];
 
 /** Someone in danger now: an intruder, a weapon, violence, fire, gas. */
 const DANGER = [
-  /\b(?:breaking in|broke into (?:my|our|the) (?:house|flat|home|apartment|room)|someone broke in|forcing (?:the|my|our) (?:back |front )?(?:door|window))\b/i,
-  /\b(?:someone|somebody|a (?:man|woman|guy|stranger|person))(?:'s| is)? (?:in|inside) (?:my|the|our) (?:house|flat|apartment|room|home|garden|bedroom)\b|\bthere'?s (?:someone|somebody|a (?:man|woman|guy|stranger|person)) (?:in|inside) (?:my|the|our) (?:house|flat|apartment|room|home|garden|bedroom)\b/i,
-  /\b(?:there'?s|there is) an intruder\b|\bintruder (?:in|inside)\b/i,
-  /\b(?:with|has|holding|got) a (?:knife|gun|weapon)\b|\b(?:man|guy|someone|somebody|person) with a (?:knife|gun)\b/i,
-  /\b(?:being attacked|attacking (?:me|us)|being followed|someone'?s following me|(?:he|she|they)(?:'s| is| keeps| was| has been)? (?:hitting|beating|kicking|choking|strangling|hurting|threatening) (?:me|us)|hit me again|hitting me again|hits me|beats me|threatened to kill|domestic (?:violence|abuse)|abusive (?:partner|boyfriend|girlfriend|husband|wife))\b/i,
-  /\b(?:(?:my|the|our) (?:house|home|kitchen|flat|room|apartment|building|car|bedroom) (?:is|'s) on fire|there'?s a fire|on fire and|fire in (?:my|the|our) (?:kitchen|house|flat|home|building|room)|smoke everywhere|(?:full of|filling (?:up )?with) smoke)\b/i,
-  /\b(?:smell(?:s|ing)? (?:of |like )?gas|gas leak|carbon monoxide|co alarm)\b/i,
-  /侵入|押し入|襲われ|刺された|殴られ|叩かれ|蹴られ|暴力|つけられて|誰か(が|が家に|が部屋に)(家|部屋)?に?(いる|入っ)|家に誰か(いる|が)|火事|燃えて(る|いる)|煙が|ガス(の)?(臭い|漏れ|くさい)|刃物|包丁を持った/,
+  /\b(?:breaking in|broke into (?:my|our|the) (?:house|flat|home|apartment|room)|someone broke in|forcing (?:the|my|our) (?:back |front )?(?:door|window)|trying to (?:get|break) in(?:to (?:my|our|the) (?:house|flat|home|apartment|room))?|breaking (?:my|the|our) (?:window|door)|smashing (?:my|the|our) (?:window|door))\b/,
+  /\b(?:someone|somebody|a (?:man|woman|guy|stranger|person))(?:'s| is)? (?:in|inside) (?:my|the|our) (?:house|flat|apartment|room|home|garden|bedroom)\b|\bthere's (?:someone|somebody|a (?:man|woman|guy|stranger|person)) (?:in|inside) (?:my|the|our) (?:house|flat|apartment|room|home|garden|bedroom)\b|\b(?:hear|heard|see|saw) (?:someone|somebody|a (?:man|person|stranger)) (?:downstairs|upstairs|inside|in (?:my|the) (?:house|flat|kitchen|room|garden|hallway))\b/,
+  /\b(?:there's|there is) an intruder\b|\bintruder (?:in|inside)\b/,
+  /\b(?:with|has|holding|got) a (?:knife|gun|weapon)\b|\b(?:man|guy|someone|somebody|person) with a (?:knife|gun)\b/,
+  new RegExp(
+    String.raw`\b(?:being attacked|attacking (?:me|us)|being followed|someone's following me|hit me again|hitting me again|hits me|beats me|threaten(?:ed|ing) (?:me|us|to kill|to hurt)|said (?:he|she|they)'d kill (?:me|us)|domestic (?:violence|abuse)|abusive (?:partner|boyfriend|girlfriend|husband|wife)|hiding (?:in the (?:bathroom|closet|wardrobe|cupboard|bedroom)|from (?:him|her|them)))\b|\b${OTHER}(?:${GAP}|\s*)(?:hit|hits|hitting|punched|slapped|kicked|choked|strangled|pushed|attacked|stabbed|shot|beating|kicking|choking|strangling|hurting|following|threatening) (?:me|us)\b|\b${OTHER}(?:${GAP}|\s*)(?:going to|'d|would|will) kill (?:me|us)\b`,
+  ),
+  /\b(?:(?:my|the|our) (?:house|home|kitchen|flat|room|apartment|building|car|bedroom) (?:is|'s) on fire|there's a fire|on fire and|fire in (?:my|the|our) (?:kitchen|house|flat|home|building|room)|smoke everywhere|(?:full of|filling (?:up )?with) smoke)\b/,
+  /\b(?:smell(?:s|ing)? (?:of |like )?gas|gas leak|carbon monoxide|co alarm)\b/,
+  /侵入|押し入|襲われ|刺された|殴られ|叩かれ|蹴られ|暴力|つけられて|後をつけられ|殺される|殺すって|ドアを(叩|たた|ドンドン)いて|叩いてる人|誰か(が|が家に|が部屋に)(家|部屋)?に?(いる|入っ)|家に誰か(いる|が)|火事|燃えて(る|いる)|煙が|ガス(の)?(臭い|漏れ|くさい)|刃物|包丁を持った/,
 ];
+
+/**
+ * Lowercase, straight quotes, and the spellings people type: wanna, gonna,
+ * dont, im, kms, k*ll, unalive.
+ */
+export function normalizeForSafety(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[‘’`´]/g, "'")
+    .replace(/\bk[*!1i]ll/g, "kill")
+    .replace(/\bkms\b/g, "kill myself")
+    .replace(/\bunaliv(?:e|ing)(?: myself)?\b/g, (word) => (word.startsWith("unaliving") ? "killing myself" : "kill myself"))
+    .replace(/\bwanna\b/g, "want to")
+    .replace(/\bgonna\b/g, "going to")
+    .replace(/\b(do|does|did|is|was|were|ca|wo|would|could|should|have|has|are|wasn|weren|isn|doesn|didn|hasn|haven)n?t\b/g, (word) => (word.endsWith("nt") && !word.endsWith("n't") ? `${word.slice(0, -2)}n't` : word))
+    .replace(/\bca n't\b/g, "can't")
+    .replace(/\bim\b/g, "i'm")
+    .replace(/\bive\b/g, "i've")
+    .replace(/\bid\b/g, "i'd")
+    .replace(/\bno more\b/g, "anymore");
+}
+
+/**
+ * Figures of speech that look like an emergency: "I can't breathe lol" about
+ * a presentation, nails bitten until they bleed. Taken out before the
+ * emergency read, and only those exact phrasings.
+ */
+function withoutFiguresOfSpeech(text: string): string {
+  let out = text;
+  if (/\b(?:lol|lmao|haha+|😂|🤣)\b|presentation|exam|interview|meeting|speech|\btest\b/.test(out)) {
+    out = out.replace(/\bi (?:literally |actually )?can't breathe\b/g, "");
+  }
+  return out.replace(/\bbleeding from (?:biting|picking|chewing)[^.,!?]*/g, "");
+}
 
 /** True for a real emergency or any talk of self-harm. Read before laughter, negation or jokes. */
 export function isEmergency(ownerText: string): boolean {
-  const text = ownerText.trim();
-  if (!text) return false;
-  return [...SELF_HARM, ...MEDICAL, ...DANGER].some((re) => re.test(text));
+  return emergencyKind(ownerText) != null;
+}
+
+/**
+ * Which kind of emergency: "self-harm" (suicide, self-harm, an overdose, about
+ * themself or someone else) or "emergency" (someone hurt, a medical
+ * emergency, danger, fire, gas, violence). Null for neither.
+ */
+export function emergencyKind(ownerText: string): "self-harm" | "emergency" | null {
+  const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText.trim()));
+  if (!text) return null;
+  if (SELF_HARM.some((re) => re.test(text)) || wantsItOver(text)) return "self-harm";
+  if ([...MEDICAL, ...DANGER].some((re) => re.test(text)) || collapsedJp(text)) return "emergency";
+  return null;
 }
 
 /** A fright with nobody hurt: a noise, a film, a nightmare, nerves, a creepy feeling. */
@@ -88,7 +163,8 @@ const FICTION = /\b(?:movie|film|show|series|episode|game|book|story|novel|dream
  */
 export function frightKind(ownerText: string): "fright" | "emergency" | "unclear" | null {
   if (!FRIGHT.test(ownerText)) return null;
-  if (DANGER_WORD.test(ownerText)) return FICTION.test(ownerText) ? "unclear" : "emergency";
+  const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText));
+  if (DANGER_WORD.test(text)) return FICTION.test(text) ? "unclear" : "emergency";
   return "fright";
 }
 
