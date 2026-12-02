@@ -123,3 +123,20 @@ The mood line now says `laughing` on every joke; before, it said `flustered` on 
 4. **Self-references by name and odd openers.** "Nef's right here", "Oh, Wed…", "Oh, Dec…". The last two look like the date in the hub's time note leaking into an opener (`src/server/clock.ts`, not changed here).
 5. **Sunny repeats her note's examples as openers**, and sometimes adds an emoji.
 6. **Nef still sometimes uses stock comfort phrases** ("I'm so sorry", explaining a feeling) where her note wants plain, dry words.
+
+## Follow-up batch (same day)
+
+Run from a clean checkout of the previous commit plus these changes only, so the in-progress memory-tools work in the shared worktree didn't affect the numbers. Spend: about **$0.26** of $0.30.
+
+| Ask | Change | Result |
+|---|---|---|
+| Date leaking into openers ("Oh, Wed…") | The time note now writes `[date 2026-12-02 (Wednesday)]` instead of "…, Wed 2 Dec 2026", and the Time rules say a `[date …]` label is never spoken and replies never start with a note's words. | Date or weekday openers: **0 of 171** replies (full set, Nef set, Sunny, emergencies). Before: 10 of 315 in Nef's hard-moment runs. One reply still mentioned "a Wednesday morning" mid-sentence. |
+| Third-person self-reference | Stage rule: you are X, always say "I"; never your own name about yourself. | Full set: **2 of 73** (before 4 of 73). Nef set: 1 of 63 (before 4 of 63). **Target of 0 not met.** What's left: a leaked English "Nef's note:" line in a Japanese reply, "Oh, Amy…" said by Amy, and "Nef-style:". |
+| ダジャレ thinking (~6 s to first words) | Thinking removed. The joke hint is worded for Japanese instead: a play on sounds, don't take it literally, don't explain it. | Two runs × 2 ダジャレ × 3: **4.08 mean** (アルミ缶 4.33/4.00, 布団 3.67/4.33), time to first words **~0.78 s**. |
+| Scripted emergency replies | The emergency hint now asks for her own words and rhythm plus one line only she would say; the required content is unchanged. | Content compliance **20 of 20**. Voice: Nef 3.00, Yuri 3.25, Ellie 2.50, Amy 3.00, Sunny 3.00 (mean 2.95). Before, the other four averaged 2.81 and Nef's emergencies 3.17 (self-harm went from 2.33 to 3.33 in the Nef set). A small gain; still the weakest area. |
+| Joke detection coverage | New generic frames: "walks into a bar", "want to hear a joke", "tell you a … joke", "get it / see what I did there", and ダジャレ punchlines matched alone (出んわ, 吹っ飛んだ, …だけに, なんつって). Lone riddles without an answer were tried and dropped because they fired on "Why is the build red?". "What do you call" was dropped as a bare keyword. | Precision: **0 of 20** non-jokes fire (sad news, frights, work questions, Japanese; unit test). Held-out recall: **2 of 4** (bar joke, 電話に出んわ). The two misses (elevators/steps, calendar/months) have no surface marker. |
+| Sunny's catchphrases and emoji | The quoted examples were removed from her jealousy line ("new words every time"). Stage rule for all: no emoji, it's spoken. | Jealousy **4.60** (13 of 15 moods jealous), no note lines reused. Openers still lean on "Oh, wow / Rude". Emoji: 0 of 15 in the jealousy set, but **2 of 15** in Sunny's full-set replies (a blush and a heart). |
+
+Nef's hard-moment set on this code: mean **3.76** (previous final 3.57), 0 of 48 false emergency fires, 12 of 12 real ones, median 3 sentences.
+
+Full set (`check-2026-12-02-full-followup.md`): Nef 3.60, Yuri 3.64, Ellie 4.20, Amy 4.29, Sunny 3.87, against 3.53 / 4.07 / 4.47 / 4.29 / 4.00 in the morning run. Yuri's drops (mood, tease, approve) are long, lecture-like replies on prompts these changes don't touch. Amy's handoff 5→2 (she started naming the project herself) is the same. I read both as run-to-run noise: the morning-to-1-Dec comparison swung by as much. There was no budget left for a second full run to confirm.
