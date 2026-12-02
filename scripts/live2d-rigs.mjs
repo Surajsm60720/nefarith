@@ -4,8 +4,8 @@
 //
 // For each companion assigned a model below, writes assets/vrm/live2d/rigs/<id>/<id>.model3.json
 // pointing at the untouched originals in imported/<slug>/original/, with textures either the
-// originals (models whose licence forbids edits) or recoloured, downscaled copies made by
-// scripts/live2d_rig_recolor.py (licences that allow recolouring). Then adds the model, its rig
+// originals or recoloured, downscaled copies made by
+// scripts/live2d_mesh_recolor.py or scripts/live2d_rig_recolor.py. Then adds the model and its rig
 // profile id (web/src/live2d/rigs.ts) to cast/index.json. Model credits: web/src/live2d/README.md. Everything here
 // is generated and gitignored; nothing from the models is committed.
 import { spawnSync } from "node:child_process";
@@ -38,8 +38,7 @@ const ASSIGNMENTS = {
   amethyst: { folder: "IceGirl_Live2d/IceGIrl Live2D", rig: "ice", mesh: ["ice", "amethyst"], texture: 4096 },
   // The owner's model of unknown source: local testing only until its licence is known.
   yuri: { folder: "YELLOW_HAIR_GIRL", rig: "yellow", mesh: ["yellow", "yuri"], texture: 4096 },
-  // Her licence forbids modifying the model data: used as shipped, scaled only in memory at load.
-  sonora: { slug: "tubasa-014", rig: "tubasa" },
+  sonora: { slug: "tubasa-014", rig: "tubasa", mesh: ["tubasa", "sonora"], texture: 4096 },
   // Imported but not used: Narielle (was Amy), Kuro-chan (was Yuri).
 };
 

@@ -69,6 +69,12 @@ LAYOUTS: dict[str, dict[str, str]] = {
         "Part34": "wings",
         **{p: "face" for p in ("Part35", "Part71", "Part72", "Part95", "Part96", "Part101", "Part103", "Part104", "Part105", "Part106", "Part107", "Part108")},
     },
+    # TUBASA_014 (BTRP / BTraphen), for Sunny. Most pieces sit outside any part; see DRAWABLE_ROLES.
+    "tubasa": {
+        "Part12": "hair", "Part3": "hair",
+        "Part4": "eye", "Part": "eye", "Part10": "eye", "Part11": "eye", "Part5": "eye", "Part6": "eye",
+        "Part9": "face", "Part7": "face", "Mouth": "mouth", "Part8": "face", "ear": "face", "Part2": "body",
+    },
     # The owner's yellow-haired model (source unknown; local testing only).
     "yellow": {
         "Part01HairFront001": "hair", "Part01HairSide001": "hair", "Part01HairBack001": "hair",
@@ -116,6 +122,18 @@ PALETTES: dict[str, dict] = {
         "legs": ["#2A1F55", "#4A3A8A", "#8A76C8"],
         "wings": ["#B8B0C8", "#F0ECF8", "#FFFFFF"],
     },
+    "sonora": {
+        "hair": ["#8A4E14", "#E8A048", "#FFE2A0"],
+        "iris": "#E0A030",
+        "liner": ["#2A1608", "#4A2A12", "#6E4420"],
+        "brow": ["#7A4416", "#A8682A", "#D49A50"],
+        "fabric": ["#C4B08E", "#F4EAD6", "#FFFCF4"],
+        "accent": ["#8A3A08", "#E07A1E", "#FAB860"],
+        "dark": ["#24160C", "#4A2E1A", "#7A5232"],
+        "backskirt": ["#4A2E1A", "#7A5232", "#A87A50"],
+        "legs": ["#24160C", "#4A2E1A", "#7A5232"],
+        "wings": ["#C4B08E", "#F4EAD6", "#FFFCF4"],
+    },
     "yuri": {
         "hair": ["#1E0F24", "#5A3A5E", "#A586B8"],
         "hairGamma": 1.4,
@@ -139,7 +157,35 @@ DRAWABLE_ROLES: dict[str, dict[str, str]] = {
     "ice": {
         **{d: "hair" for d in ("ArtMesh", "ArtMesh317", "ArtMesh99", "ArtMesh237", "ArtMesh326", "ArtMesh79", "ArtMesh381", "ArtMesh236")},
         **{d: "face" for d in ("ArtMesh308", "ArtMesh85", "ArtMesh84", "ArtMesh67", "ArtMesh342")},
-    }
+    },
+    "tubasa": {
+        # Loose hair strands, the blue streak and inner layer: all hair.
+        **{d: "hair" for d in ("ArtMesh50", "ArtMesh51", "ArtMesh15", "ArtMesh17", "ArtMesh8", "ArtMesh70")},
+        # The bunny-ribbon headpiece and headband, ear cuffs and drop earrings: accents.
+        **{d: "ribbon" for d in ("ArtMesh0", "ArtMesh1", "ArtMesh3", "ArtMesh5", "ArtMesh6", "ArtMesh", "ArtMesh47", "ArtMesh48", "ArtMesh49", "Sizuku", "ArtMesh90", "ArtMesh43")},
+        # The skin-coloured shadow under the fringe, blush glows, small face marks.
+        **{d: "face" for d in ("ArtMesh18", "ArtMesh40", "ArtMesh41", "ArtMesh9", "ArtMesh19", "ArtMesh99", "ArtMesh103", "ArtMesh94", "ArtMesh102", "ArtMesh91", "ArtMesh44", "ArtMesh42", "ArtMesh89")},
+        **{d: "face" for d in ("Flush1", "Flush2", "Flush3", "Flush4", "Flush5", "Flush6", "Flush7")},
+        # Irises (filed outside the eye parts).
+        "ArtMesh80": "eye",
+    },
+}
+
+# Per-model colour handling: which hue counts as the source model's accent (pink by
+# default), whether hair keeps accent pixels apart (hair ties), a lightness below
+# which body pixels are "dark fabric", and ear pieces trimmed to a rounded ear.
+OPTIONS: dict[str, dict] = {
+    "tubasa": {
+        "accentHue": (215, 32, 46),
+        "accentSat": (0.28, 0.4),
+        # Only the bright blue is trim; navy is dark fabric.
+        "accentLight": (0.3, 0.4),
+        "hairAccent": False,
+        "darkBelow": 0.34,
+        # Elf ears → human ears: in each ear drawable's UV box (fractions), keep an ellipse
+        # (centre x, y, radius x, y) and feather the pointed tip away to transparent.
+        "earTrim": {"ArtMesh46": (0.80, 0.52, 0.27, 0.62, 0.05), "ArtMesh92": (0.80, 0.52, 0.27, 0.62, 0.05)},
+    },
 }
 
 # Parts holding the eyebrows (they take the palette's brow ramp).
@@ -239,9 +285,15 @@ def is_skin_drawable(rgb: np.ndarray, alpha: np.ndarray) -> bool:
     return 3 <= hue <= 45 and 0.035 <= sat <= 0.3 and lum > 0.72
 
 
-def accent_weight(h: np.ndarray, s: np.ndarray) -> np.ndarray:
-    """Pink and red (ribbons, bows, trims, the heart): the source model's accent colours."""
-    return hue_near(h, 350, 18, 26) * smooth(0.14, 0.24, s)
+def accent_weight(h: np.ndarray, s: np.ndarray, opts: dict | None = None, lum: np.ndarray | None = None) -> np.ndarray:
+    """The source model's accent colour (pink and red by default: ribbons, bows, trims, the heart)."""
+    centre, inner, outer = (opts or {}).get("accentHue", (350, 18, 26))
+    lo, hi = (opts or {}).get("accentSat", (0.14, 0.24))
+    w = hue_near(h, centre, inner, outer) * smooth(lo, hi, s)
+    if lum is not None and "accentLight" in (opts or {}):
+        a, b = opts["accentLight"]
+        w = w * smooth(a, b, lum)
+    return w
 
 
 def classify_eye(rgb: np.ndarray, alpha: np.ndarray) -> str:
@@ -263,7 +315,8 @@ def classify_eye(rgb: np.ndarray, alpha: np.ndarray) -> str:
     return "keep"  # lid shading, skin-coloured pieces
 
 
-def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, pal: dict) -> np.ndarray:
+def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, pal: dict, opts: dict | None = None) -> np.ndarray:
+    opts = opts or {}
     h, s, v = hsv(rgb)
     lum = luminance(rgb)
     opaque = (alpha > 0.5).astype(np.float32)
@@ -277,7 +330,9 @@ def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, 
             return ramp(lum, pal["brow"], span_of(lum, opaque, (0.1, 0.7)))
         return ramp(lum, pal["liner"], span_of(lum, opaque, (0.05, 0.6)))
     skin = skin_weight(h, s, lum)
-    accent = accent_weight(h, s) * (1 - skin)
+    accent = accent_weight(h, s, opts, lum) * (1 - skin)
+    if role == "hair" and not opts.get("hairAccent", True):
+        return ramp(lum, pal["hair"], span_of(lum, opaque, (0.3, 0.95)), pal.get("hairGamma", 1.0))
     if role == "hair":
         base = ramp(lum, pal["hair"], span_of(lum, opaque, (0.3, 0.95)), pal.get("hairGamma", 1.0))
         tie = ramp(lum, pal["accent"], span_of(lum, accent, (0.3, 0.9)))
@@ -288,11 +343,16 @@ def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, 
     region = {"wings": "wings", "backskirt": "backskirt", "legs": "legs"}.get(role, "fabric")
     if kind == "silver":
         region = "silver"
-    fabric_w = opaque * (1 - skin) * (1 - accent)
+    dark = np.zeros_like(lum)
+    if "darkBelow" in opts and "dark" in pal and region == "fabric":
+        cut = opts["darkBelow"]
+        dark = (1 - smooth(cut - 0.06, cut + 0.04, lum)) * (1 - skin) * (1 - accent)
+    fabric_w = opaque * (1 - skin) * (1 - accent) * (1 - dark)
     fabric = ramp(lum, pal[region], span_of(lum, fabric_w, (0.45, 1.0)))
     acc = ramp(lum, pal["accent"], span_of(lum, accent, (0.3, 0.9)))
-    ws, wa = skin[..., None], accent[..., None]
-    return rgb * ws + acc * wa + fabric * np.clip(1 - ws - wa, 0, 1)
+    drk = ramp(lum, pal["dark"], span_of(lum, dark * opaque, (0.05, 0.35))) if dark.any() else fabric
+    ws, wa, wd = skin[..., None], accent[..., None], dark[..., None]
+    return rgb * ws + acc * wa + drk * wd + fabric * np.clip(1 - ws - wa - wd, 0, 1)
 
 
 def rasterise(d: dict, size: int) -> tuple[tuple[int, int, int, int], np.ndarray] | None:
@@ -326,6 +386,7 @@ def main() -> None:
     silver = SILVER_PIECES.get(layout_id, set())
     fabric_ids = FABRIC_PIECES.get(layout_id, set())
     brow_parts = BROW_PARTS.get(layout_id, set())
+    opts = OPTIONS.get(layout_id, {})
     out.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     for ti, path in enumerate(textures):
@@ -372,10 +433,24 @@ def main() -> None:
             elif role in ("body", "legs") and d["id"] not in fabric_ids and is_skin_drawable(sub_rgb, sub_a):
                 kind = "keep"
             counts[f"{role}:{kind}"] = counts.get(f"{role}:{kind}", 0) + 1
-            new = recolour_drawable(sub_rgb, sub_a, role, kind, pal)
+            new = recolour_drawable(sub_rgb, sub_a, role, kind, pal, opts)
             region = result[y0:y1, x0:x1]
             region[sel] = new[sel]
         img[..., :3] = np.clip(result * 255 + 0.5, 0, 255).astype(np.uint8)
+        for idx, d, role, (x0, y0, x1, y1), m in pieces:
+            trim = opts.get("earTrim", {}).get(d["id"])
+            if not trim:
+                continue
+            cx, cy, rx, ry, feather = trim
+            ys, xs = np.mgrid[y0:y1, x0:x1]
+            u = (xs - x0) / max(x1 - x0, 1)
+            v = (ys - y0) / max(y1 - y0, 1)
+            dist = np.sqrt(((u - cx) / rx) ** 2 + ((v - cy) / ry) ** 2)
+            keep = 1 - smooth(1 - feather / max(rx, 1e-3), 1 + feather / max(rx, 1e-3), dist)
+            sel = owner[y0:y1, x0:x1] == idx
+            a = img[y0:y1, x0:x1, 3].astype(np.float32)
+            img[y0:y1, x0:x1, 3] = np.where(sel, a * keep, a).astype(np.uint8)
+            counts["ear-trim"] = counts.get("ear-trim", 0) + 1
         Image.fromarray(img, "RGBA").save(out / f"texture_{ti:02d}.png")
         print(f"  {palette_id} on {layout_id}: texture_{ti:02d}.png {im.width}×{im.height}")
     print("  roles: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))

@@ -145,9 +145,9 @@ export const NARIELLE_RIG: RigProfile = {
 };
 
 /**
- * TUBASA_014, for Sunny, used exactly as shipped (her licence forbids
- * changing the model data). Brows are split L/R under non-standard ids;
- * ParamCheek is her blush; Param87 her angry face.
+ * TUBASA_014, for Sunny (recoloured honey and amber, rounded ears; see
+ * scripts/live2d_mesh_recolor.py). Brows are split L/R under non-standard
+ * ids; ParamCheek is her blush; Param87 her angry face.
  */
 export const TUBASA_RIG: RigProfile = {
   id: "tubasa",
