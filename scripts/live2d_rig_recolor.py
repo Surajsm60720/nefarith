@@ -15,6 +15,7 @@ own lightness (shading kept) or swaps its hue (saturation and value kept).
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -87,12 +88,14 @@ RECIPES: dict[str, list[dict]] = {
     # pink ribbons and bows to gold, the violet-pink irises to teal.
     "angel-nef": [
         # The irises (two pieces of the atlas, by position: any saturated colour there is iris).
-        {"rects": [(0.73, 0.665, 0.78, 0.715), (0.755, 0.205, 0.805, 0.25), (0.772, 0.115, 0.787, 0.245), (0.724, 0.213, 0.735, 0.243)], "sat": (0.15, 1), "light": (0.05, 1.01), "swap": 178, "satScale": 0.85},
+        {"rects": [(0.73, 0.665, 0.78, 0.715), (0.755, 0.205, 0.805, 0.25), (0.772, 0.115, 0.787, 0.245), (0.724, 0.213, 0.735, 0.243), (0.466, 0.263, 0.479, 0.372)], "sat": (0.15, 1), "light": (0.05, 1.01), "swap": 178, "satScale": 0.85},
         # The face base carries its own soft nose and mouth marks: leave that piece alone.
         {"rects": [(0.18, 0.715, 0.265, 0.795), (0.735, 0.098, 0.758, 0.118)], "sat": (0, 1), "light": (0, 1.01), "keep": True},
         # Hair, dress and wings are big pieces; tiny ones (nose and eye highlights, teeth) keep their colour.
         {"sat": (0, 0.14), "light": (0, 0.88), "ramp": ["#0B0C0F", "#17181D", "#333948"], "span": (0.3, 1.0), "skipSmall": True},
         {"sat": (0, 0.16), "light": (0.88, 1.01), "ramp": ["#121116", "#24222B", "#4A4654"], "span": (0.84, 1.0), "skipSmall": True},
+        # The eyeliner and lash shading pieces share the ribbons' pink: keep their own warm tone rather than gold.
+        {"rects": [(0.14, 0.31, 0.26, 0.34)], "sat": (0, 1), "light": (0, 1.01), "keep": True},
         {"hue": (318, 12), "sat": (0.12, 1), "light": (0.25, 1.01), "ramp": ["#6E4F17", "#B88A2E", "#F3DC8C"], "span": (0.35, 0.95)},
         {"hue": (180, 260), "sat": (0.12, 0.45), "light": (0.5, 1.01), "ramp": ["#0C3A3A", "#2E7C7A", "#7FC4C0"], "span": (0.5, 1.0)},
     ],
@@ -167,6 +170,12 @@ def recolour(img: np.ndarray, rules: list[dict]) -> np.ndarray:
             continue
         out = hue_swap(src, rule["swap"], rule.get("satScale", 1.0)) if "swap" in rule else ramp(src, rule["ramp"], rule["span"])
         rgb[mask] = out[mask]
+        probe = os.environ.get("RECOLOR_PROBE")  # dev: "rule index:x0,y0,x1,y1" paints that rule's pixels green there
+        if probe and probe.split(":")[0] == str(rules.index(rule)):
+            x0, y0, x1, y1 = (float(v) for v in probe.split(":")[1].split(","))
+            area = np.zeros_like(mask)
+            area[int(y0 * height) : int(y1 * height), int(x0 * width) : int(x1 * width)] = True
+            rgb[mask & area] = (0, 1, 0)
         claimed |= mask
     img = img.copy()
     img[..., :3] = np.clip(rgb * 255 + 0.5, 0, 255).astype(np.uint8)

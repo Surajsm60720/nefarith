@@ -32,7 +32,7 @@ const ASSIGNMENTS = {
   amethyst: {
     slug: "narielle",
     rig: "narielle",
-    credit: "Model: Narielle",
+    credit: "Model: momomizuvt",
     recolour: process.env.LIVE2D_STOCK ? null : "narielle-amy",
     texture: 4096,
   },
@@ -44,7 +44,7 @@ const ASSIGNMENTS = {
     texture: 4096,
   },
   // Her licence forbids modifying the model data: used as shipped, scaled only in memory at load.
-  sonora: { slug: "tubasa-014", rig: "tubasa", credit: "Model: TUBASA_014", recolour: null },
+  sonora: { slug: "tubasa-014", rig: "tubasa", credit: "Model: BTRP (BTraphen)", recolour: null },
 };
 
 const url = (from, to) => relative(from, to).split(/[\\/]/).join(posix.sep);
