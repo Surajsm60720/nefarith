@@ -7,12 +7,25 @@ import type { createSpeechCache } from "./speech-cache.ts";
 import { isMostlyJapanese } from "./turn-context.ts";
 import type { createVoice, StreamStart } from "./voice.ts";
 
-type SpeechMessage = Pick<Message, "id" | "content" | "sentences" | "mood" | "mood_intensity">;
+type SpeechMessage = Pick<Message, "id" | "content" | "sentences" | "mood" | "mood_intensity"> & { thread_id?: string };
+
+/** One reply's audio actually rendered (a cache miss): what a paid voice bills for. */
+export type SpeechRender = {
+  messageId: string;
+  threadId: string | null;
+  agentId: string;
+  voiceId: string;
+  chars: number;
+  wallMs: number;
+  locale: VoiceLocale;
+};
 
 export function createSpeechJobs(deps: {
   cfg: Pick<Config, "speech">;
   voice: ReturnType<typeof createVoice>;
   speechCache: ReturnType<typeof createSpeechCache>;
+  /** Told once per real render, so cost is logged where it is spent (never for a cache hit). */
+  onRender?: (render: SpeechRender) => void;
 }) {
   const { cfg, voice, speechCache } = deps;
 
@@ -33,8 +46,19 @@ export function createSpeechJobs(deps: {
       locale,
       // A changed voice description must not replay audio cached for the old one.
       key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}`,
-      speak: (input: string) =>
-        voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent), delivery),
+      speak: async (input: string) => {
+        const result = await voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent), delivery);
+        deps.onRender?.({
+          messageId: message.id,
+          threadId: message.thread_id ?? null,
+          agentId: agent.id,
+          voiceId: result.voiceId,
+          chars: result.chars,
+          wallMs: result.wallMs,
+          locale,
+        });
+        return result;
+      },
       stream: (input: string, onStart: (start: StreamStart) => void, onChunk: (chunk: Buffer) => void) =>
         voice.speakStream(
           input,

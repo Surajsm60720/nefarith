@@ -126,7 +126,28 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const liveSpeech = createLiveSpeech();
   const app = Fastify({ logger: false });
   const logUsage = createUsageLog(db);
-  const speech = createSpeechJobs({ cfg, voice, speechCache });
+  const speech = createSpeechJobs({
+    cfg,
+    voice,
+    speechCache,
+    // The render is what a paid voice charges for; a later Play from the cache logs as not billable.
+    onRender: (render) =>
+      logUsage({
+        kind: "tts",
+        thread_id: render.threadId,
+        message_id: render.messageId,
+        agent_id: render.agentId,
+        provider: cfg.speech,
+        model: render.voiceId,
+        latency_ms: render.wallMs,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: render.chars,
+        detail: `render voice=${render.voiceId} locale=${render.locale}`,
+        meta: JSON.stringify({ render: true, billable: true, locale: render.locale }),
+      }),
+  });
   const { speechJob, prepareSpeech } = speech;
   const runTurn = createTurnRunner({
     cfg,
@@ -643,8 +664,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         output_tokens: null,
         chars: spoken.chars,
         detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${job.locale} speed=${profile.speed}`,
+        // A playback record: the render itself was logged (billable) when it happened.
         meta: JSON.stringify({
           cache: spoken.cache,
+          billable: false,
           contentType: spoken.contentType,
           locale: job.locale,
           speed: profile.speed,

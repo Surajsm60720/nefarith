@@ -231,7 +231,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               output_tokens: null,
               chars: clip.text.length,
               detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${replyMood.mood} ${replyMood.intensity}`,
-              meta: JSON.stringify({ speechId, live: true }),
+              meta: JSON.stringify({ speechId, live: true, billable: true }),
             }),
         )
       : null;

@@ -104,6 +104,23 @@ export function createUsageLog(sink: { addUsageEvent(event: UsageEventInput): vo
   };
 }
 
+/**
+ * Did this speech event cost a render? Renders and live clips do; a Play
+ * served from the cache (or waiting on a render already logged) doesn't.
+ * Events from before `billable` was recorded: anything but a cache hit or wait.
+ */
+export function ttsBillable(event: { kind: string; ok: number; meta?: string | null }): boolean {
+  if (event.kind !== "tts" || !event.ok) return false;
+  let meta: { billable?: unknown; cache?: unknown } = {};
+  try {
+    meta = event.meta ? (JSON.parse(event.meta) as typeof meta) : {};
+  } catch {
+    // Unreadable meta: count it, so cost is never under-reported.
+  }
+  if (typeof meta.billable === "boolean") return meta.billable;
+  return meta.cache !== "hit" && meta.cache !== "wait";
+}
+
 export function summarizeDaily(
   events: Array<{
     kind: string;
@@ -113,6 +130,8 @@ export function summarizeDaily(
     output_tokens: number | null;
     chars: number | null;
     model: string | null;
+    provider?: string | null;
+    meta?: string | null;
   }>,
 ) {
   let llm = 0;
@@ -124,6 +143,9 @@ export function summarizeDaily(
   let ttsChars = 0;
   let llmMs = 0;
   let ttsMs = 0;
+  let ttsPlays = 0;
+  /** Billable characters per speech provider: what a paid voice charges by. */
+  const ttsCharsByProvider: Record<string, number> = {};
   let estUsd = 0;
 
   for (const event of events) {
@@ -135,9 +157,15 @@ export function summarizeDaily(
       llmMs += event.latency_ms ?? 0;
       estUsd += estimateLlmUsd(event.model, event.input_tokens, event.output_tokens) ?? 0;
     } else if (event.kind === "tts") {
+      if (!ttsBillable(event)) {
+        ttsPlays += 1;
+        continue;
+      }
       tts += 1;
       ttsChars += event.chars ?? 0;
       ttsMs += event.latency_ms ?? 0;
+      const provider = event.provider ?? "unknown";
+      ttsCharsByProvider[provider] = (ttsCharsByProvider[provider] ?? 0) + (event.chars ?? 0);
     } else if (event.kind === "handoff") {
       handoff += 1;
     }
@@ -145,7 +173,10 @@ export function summarizeDaily(
 
   return {
     llmTurns: llm,
+    /** Paid renders only; plays from the cache are `ttsPlays`. */
     ttsCalls: tts,
+    ttsPlays,
+    ttsCharsByProvider,
     handoffs: handoff,
     errors,
     inputTokens,

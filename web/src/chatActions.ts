@@ -20,13 +20,60 @@ export type ChatActionDeps = {
   setChats: (update: ChatSummary[] | ((current: ChatSummary[]) => ChatSummary[])) => void;
   /** Stop what's playing and open this chat. */
   openChat: (id: string) => Promise<void>;
+  /** Where the moved-away record lives across a reload; defaults to sessionStorage. */
+  storage?: Pick<Storage, "getItem" | "setItem"> | null;
 };
+
+const MOVED_KEY = "nef.movedAway";
+/** Enough for any run of deletes inside one undo window. */
+const MOVED_KEEP = 20;
+type MovedAway = { from: string; fresh: string | null };
+
+function sessionStore(): Pick<Storage, "getItem" | "setItem"> | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+}
 
 const statusOf = (error: unknown) => (error as { status?: number } | null)?.status;
 
 export function createChatActions(deps: () => ChatActionDeps) {
-  /** Open chats that were deleted, newest last, and the empty chat made to stand in, if any. */
-  const movedAway: { from: string; fresh: string | null }[] = [];
+  /**
+   * Open chats that were deleted, newest last, and the empty chat made to
+   * stand in, if any. Kept in this tab's sessionStorage, so Undo after a
+   * reload still goes back to the chat you were in.
+   */
+  const store = () => {
+    const chosen = deps().storage;
+    return chosen === undefined ? sessionStore() : chosen;
+  };
+  const movedAway: MovedAway[] = [];
+  let loaded = false;
+  const moved = (): MovedAway[] => {
+    if (loaded) return movedAway;
+    loaded = true;
+    try {
+      const saved = JSON.parse(store()?.getItem(MOVED_KEY) ?? "[]") as unknown;
+      if (Array.isArray(saved)) {
+        for (const entry of saved) {
+          if (entry && typeof entry.from === "string") movedAway.push({ from: entry.from, fresh: typeof entry.fresh === "string" ? entry.fresh : null });
+        }
+      }
+    } catch {
+      // Nothing saved, or unreadable: start empty.
+    }
+    return movedAway;
+  };
+  const saveMoved = () => {
+    movedAway.splice(0, Math.max(0, movedAway.length - MOVED_KEEP));
+    try {
+      store()?.setItem(MOVED_KEY, JSON.stringify(movedAway));
+    } catch {
+      // Private mode or full: Undo still works, it just won't reopen the chat after a reload.
+    }
+  };
 
   const loadChats = async () => ((await deps().api("/api/threads")).threads ?? []) as ChatSummary[];
 
@@ -72,7 +119,8 @@ export function createChatActions(deps: () => ChatActionDeps) {
         next = fresh = created.thread.id as string;
         list = await loadChats();
       }
-      movedAway.push({ from: openId, fresh });
+      moved().push({ from: openId, fresh });
+      saveMoved();
       setChats(list);
       await openChat(next);
       return outcome;
@@ -99,9 +147,11 @@ export function createChatActions(deps: () => ChatActionDeps) {
     }
     const back = new Set(restored);
     // Return to the most recently left chat that actually came back.
-    const returning = [...movedAway].reverse().find((entry) => back.has(entry.from)) ?? null;
-    const settled = movedAway.filter((entry) => back.has(entry.from));
-    for (const entry of settled) movedAway.splice(movedAway.indexOf(entry), 1);
+    const stack = moved();
+    const returning = [...stack].reverse().find((entry) => back.has(entry.from)) ?? null;
+    const settled = stack.filter((entry) => back.has(entry.from));
+    for (const entry of settled) stack.splice(stack.indexOf(entry), 1);
+    if (settled.length) saveMoved();
     try {
       let list = await loadChats();
       if (returning && !busy()) {
@@ -130,7 +180,7 @@ export function createChatActions(deps: () => ChatActionDeps) {
     return { hubNow: data.now as string, undoMs: data.undoMs as number, deleted: (data.deleted ?? []) as PendingDeletion[] };
   }
 
-  return { remove, restore, pending, movedAway: () => movedAway.map((entry) => ({ ...entry })) };
+  return { remove, restore, pending, movedAway: () => moved().map((entry) => ({ ...entry })) };
 }
 
 export type ChatActions = ReturnType<typeof createChatActions>;

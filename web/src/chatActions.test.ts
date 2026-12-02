@@ -6,7 +6,13 @@ const chat = (id: string, message_count = 2): ChatSummary => ({ id, title: id, l
 const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 /** A pretend hub: chats on the server, calls recorded, failures on demand. */
-function setup(initial: string[], open: string | null) {
+type Store = Pick<Storage, "getItem" | "setItem">;
+const memoryStore = (): Store => {
+  const data = new Map<string, string>();
+  return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => void data.set(key, value) };
+};
+
+function setup(initial: string[], open: string | null, storage: Store | null = null) {
   const hub = { live: initial.map((id) => chat(id)), deleted: [] as ChatSummary[], failList: false, failRestore: null as number | null, nextId: 1 };
   const calls: string[] = [];
   let shown: ChatSummary[] = [...hub.live];
@@ -44,7 +50,8 @@ function setup(initial: string[], open: string | null) {
     }
     throw new Error(`unexpected ${method} ${path}`);
   };
-  const actions = createChatActions(() => ({
+  const make = () => createChatActions(() => ({
+    storage,
     api,
     activeId: () => active,
     busy: () => false,
@@ -57,7 +64,8 @@ function setup(initial: string[], open: string | null) {
       opened.push(id);
     },
   }));
-  return { hub, actions, calls, opened, shown: () => shown.map((c) => c.id), active: () => active };
+  const actions = make();
+  return { hub, actions, make, calls, opened, shown: () => shown.map((c) => c.id), active: () => active };
 }
 
 describe("deleting chats", () => {
@@ -133,5 +141,36 @@ describe("undoing deletes", () => {
     const before = t.calls.length;
     await expect(t.actions.restore(["a"])).rejects.toThrow("Already back, or gone for good.");
     expect(t.calls.slice(before)).toContain("GET /api/threads");
+  });
+});
+
+describe("Undo after a reload", () => {
+  it("still goes back to the chat you were in, and drops the empty stand-in", async () => {
+    const storage = memoryStore();
+    const t = setup(["a"], "a", storage);
+    await t.actions.remove({ ids: ["a"] });
+    expect(t.active()).toBe("fresh-1");
+
+    const reloaded = t.make(); // a new page: only sessionStorage carried over
+    expect(reloaded.movedAway()).toEqual([{ from: "a", fresh: "fresh-1" }]);
+    await reloaded.restore(["a"]);
+    expect(t.active()).toBe("a");
+    expect(t.calls).toContain("DELETE /api/threads/fresh-1");
+    expect(t.make().movedAway()).toEqual([]);
+  });
+
+  it("works without storage, and with storage that throws", async () => {
+    const broken: Store = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    };
+    const t = setup(["a", "b"], "a", broken);
+    await t.actions.remove({ ids: ["a"] });
+    await t.actions.restore(["a"]);
+    expect(t.active()).toBe("a");
   });
 });
