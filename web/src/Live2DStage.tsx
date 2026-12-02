@@ -5,7 +5,7 @@ import { GazeController, gazeTarget } from "./gaze.ts";
 import { armParts, armsCrossedFor, haruValues, restMouthFor, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
 import { ArmLatch, MoodTracker, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
 import { rigExpressionWeights, rigExtras, rigFor, rigValues, HARU_RIG } from "./live2d/rigs.ts";
-import { castModels, castModelUrl, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
+import { castModels, castModelUrl, faceMatrix, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
@@ -33,6 +33,10 @@ type Props = {
 };
 
 type Variant = "cast" | "stock";
+
+/** Every model's face takes this share of the stage height, centred this far down, so the cast reads at one height. */
+const FACE_SHARE = 0.24;
+const FACE_Y = 0.35;
 
 /** Arm-set cross-fade: short enough that the two sets barely overlap (~7 frames). */
 const POSE_FADE_SECONDS = 0.12;
@@ -145,7 +149,12 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         canvas.width = width;
         canvas.height = height;
       }
-      if (haru) mvp = portraitMatrix(haru.bounds, width / height, haru.rig.framing.top, haru.rig.framing.span);
+      if (haru) {
+        const f = haru.rig.framing;
+        mvp = haru.face
+          ? faceMatrix(haru.face, width / height, FACE_SHARE * (f.faceScale ?? 1), FACE_Y + (f.faceY ?? 0))
+          : portraitMatrix(haru.bounds, width / height, f.top, f.span);
+      }
     }
     const observer = new ResizeObserver(() => resize());
     observer.observe(mount);
@@ -351,7 +360,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const values = withPersona(blushed, persona, weights);
       haru.apply(
         { ...rigValues(rig, values), ...force },
-        rigExtras(rig, weights),
+        rigExtras(rig, weights, mood.tears),
         rigExpressionWeights(rig, blush.blush, mood.tears, weights),
       );
       haru.draw(dt, mvp, canvas.width, canvas.height);

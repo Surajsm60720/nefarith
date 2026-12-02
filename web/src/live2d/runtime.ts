@@ -34,6 +34,8 @@ type CubismModel = {
   setPartOpacityById(id: IdHandle, opacity: number): void;
   getDrawableCount(): number;
   getDrawableVertices(index: number): Float32Array;
+  /** The Core's model, for part membership of drawables. */
+  getModel(): { drawables: { parentPartIndices: Int32Array }; parts: { ids: string[]; parentIndices: Int32Array } };
   getDrawableOpacity(index: number): number;
   update(): void;
 };
@@ -323,6 +325,8 @@ export class HaruModel {
   /** The rig's exp3 expressions by name. */
   readonly expressions = new Map<string, ExpressionParam[]>();
   readonly bounds: Bounds;
+  /** Bounds of the face (the rig's face parts), for framing every model at one head height; null if none. */
+  readonly face: Bounds | null;
 
   private constructor(
     private readonly gl: WebGLRenderingContext | WebGL2RenderingContext,
@@ -334,6 +338,7 @@ export class HaruModel {
     this.ids = fw.CubismFramework.getIdManager();
     this.matrix = new fw.CubismMatrix44();
     this.bounds = HaruModel.measure(model);
+    this.face = HaruModel.measure(model, rig.faceParts);
   }
 
   private index(id: string): number {
@@ -401,11 +406,31 @@ export class HaruModel {
     }
   }
 
-  private static measure(model: CubismModel): Bounds {
+  private static measure(model: CubismModel): Bounds;
+  private static measure(model: CubismModel, parts: readonly string[] | undefined): Bounds | null;
+  private static measure(model: CubismModel, parts?: readonly string[]): Bounds | null {
     model.update();
+    let inParts: ((d: number) => boolean) | null = null;
+    if (parts) {
+      if (!parts.length) return null;
+      const core = model.getModel();
+      const want = new Set(parts);
+      const hit = new Map<number, boolean>();
+      const partHit = (i: number): boolean => {
+        if (i < 0) return false;
+        let v = hit.get(i);
+        if (v === undefined) {
+          v = want.has(core.parts.ids[i]!) || partHit(core.parts.parentIndices[i]!);
+          hit.set(i, v);
+        }
+        return v;
+      };
+      inParts = (d) => partHit(core.drawables.parentPartIndices[d]!);
+    }
     const bounds: Bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
     for (let d = 0; d < model.getDrawableCount(); d += 1) {
       if (model.getDrawableOpacity(d) <= 0.01) continue;
+      if (inParts && !inParts(d)) continue;
       const v = model.getDrawableVertices(d);
       for (let i = 0; i + 1 < v.length; i += 2) {
         const x = v[i]!;
@@ -416,6 +441,7 @@ export class HaruModel {
         if (y > bounds.maxY) bounds.maxY = y;
       }
     }
+    if (parts && !Number.isFinite(bounds.minX)) return null;
     return bounds;
   }
 
@@ -535,6 +561,29 @@ export class HaruModel {
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;
   }
+}
+
+/**
+ * Framing by the face, so every model on stage reads at one height whatever its
+ * canvas: the face's height takes `faceShare` of the view's height and its
+ * centre sits `faceY` from the top. Narrow screens scale down a little to keep
+ * the shoulders in, as the portrait framing does. Column-major.
+ */
+export function faceMatrix(face: Bounds, aspect: number, faceShare = 0.15, faceY = 0.33): Float32Array {
+  const height = Math.max(face.maxY - face.minY, 1e-6);
+  const narrow = Math.min(1, aspect * 1.25);
+  const sy = ((2 * faceShare) / height) * narrow;
+  const sx = sy / Math.max(aspect, 1e-3);
+  const cx = (face.minX + face.maxX) / 2;
+  const cy = (face.minY + face.maxY) / 2;
+  const m = new Float32Array(16);
+  m[0] = sx;
+  m[5] = sy;
+  m[10] = 1;
+  m[12] = -sx * cx;
+  m[13] = 1 - 2 * faceY * (aspect < 0.8 ? 0.9 : 1) - sy * cy;
+  m[15] = 1;
+  return m;
 }
 
 /**

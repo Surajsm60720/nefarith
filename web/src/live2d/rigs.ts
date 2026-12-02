@@ -33,8 +33,16 @@ export type RigProfile = {
   armPose?: boolean;
   /** Haru's Blushing exp3 uses Haru's ids, so it's applied in Haru space (withBlush). */
   haruBlushing?: boolean;
-  /** Portrait framing: fraction of the model height above the hair (negative = room) and how much shows. */
-  framing: { top: number; span: number };
+  /**
+   * Framing. Models with `faceParts` are framed by their face so the whole cast
+   * reads at one head height (`faceScale` / `faceY` trim it per rig); `top` and
+   * `span` frame the whole model when no face is found.
+   */
+  framing: { top: number; span: number; faceScale?: number; faceY?: number };
+  /** Part ids whose drawables make up the face (skin only, not hair), for framing. */
+  faceParts?: string[];
+  /** Parameters driven by tears 0..1 (value at full tears). */
+  tearsParams?: Record<string, number>;
   /** Largest texture edge uploaded to the GPU on a desktop (larger ones are scaled down while decoding; phones cap at 2048). */
   maxTexture: number;
 };
@@ -74,6 +82,7 @@ export const HARU_RIG: RigProfile = {
   params: same(HARU_PARAMS, (id) => id),
   armPose: true,
   haruBlushing: true,
+  faceParts: ["PARTS_01_FACE_001"],
   framing: { top: -0.07, span: 0.74 },
   maxTexture: 1024,
 };
@@ -93,6 +102,7 @@ export const ANGEL_RIG: RigProfile = {
     PARAM_BROW_L_ANGLE: [],
     PARAM_BROW_R_ANGLE: [],
   },
+  faceParts: ["Part13"],
   moodParams: {
     heartbroken: { Param12: 1, Param14: 0.35 },
     angry: { Param14: 0.4 },
@@ -147,6 +157,7 @@ export const TUBASA_RIG: RigProfile = {
     PARAM_BROW_L_ANGLE: [{ id: "ParamBrowRAngle2" }],
     PARAM_BROW_R_ANGLE: [{ id: "ParamBrowRAngle" }],
   },
+  faceParts: ["Part7"],
   moodParams: {
     angry: { Param87: 1 },
     tsundere: { Param87: 0.35 },
@@ -167,7 +178,44 @@ export const KURO_RIG: RigProfile = {
   maxTexture: 4096,
 };
 
+/**
+ * Epsilon (Live2D's sample, for Amy). Haru's parameter ids, plus her own tears
+ * (PARAM_TEAR), anger mark (PARAM_RAGE) and sweat drop (PARAM_SWEAT); blush
+ * through her Blushing expression, as Haru's.
+ */
+export const EPSILON_RIG: RigProfile = {
+  id: "epsilon",
+  params: same(
+    HARU_PARAMS.filter((id) => !id.startsWith("PARAM_ARM_")),
+    (id) => id,
+  ),
+  haruBlushing: true,
+  tearsParams: { PARAM_TEAR: 1 },
+  moodParams: {
+    angry: { PARAM_RAGE: 1 },
+    scared: { PARAM_SWEAT: 0.8 },
+    flustered: { PARAM_SWEAT: 0.4 },
+  },
+  faceParts: ["PARTS_01_FACE_001"],
+  framing: { top: -0.06, span: 0.6 },
+  maxTexture: 1024,
+};
+
+/**
+ * The owner's yellow-haired model (source unknown, local testing only), for
+ * Yuri. Standard ids; ParamCheek is the blush.
+ */
+export const YELLOW_RIG: RigProfile = {
+  id: "yellow",
+  params: { ...STANDARD },
+  faceParts: ["Part01Face001"],
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
 export const RIGS: Readonly<Record<string, RigProfile>> = {
+  epsilon: EPSILON_RIG,
+  yellow: YELLOW_RIG,
   kuro: KURO_RIG,
   haru: HARU_RIG,
   angel: ANGEL_RIG,
@@ -191,8 +239,9 @@ export function rigValues(rig: RigProfile, values: Partial<HaruValues>): Record<
 }
 
 /** The rig's toggles plus its mood parameters at each mood's weight. */
-export function rigExtras(rig: RigProfile, weights: Partial<Record<Mood, number>>): Record<string, number> {
+export function rigExtras(rig: RigProfile, weights: Partial<Record<Mood, number>>, tears = 0): Record<string, number> {
   const out: Record<string, number> = { ...rig.constants };
+  if (tears > 1e-4) for (const [id, v] of Object.entries(rig.tearsParams ?? {})) out[id] = (out[id] ?? 0) + v * Math.min(1, tears);
   for (const [mood, params] of Object.entries(rig.moodParams ?? {}) as [Mood, Record<string, number>][]) {
     const w = weights[mood] ?? 0;
     if (w <= 1e-4) continue;

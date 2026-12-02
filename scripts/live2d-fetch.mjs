@@ -40,6 +40,26 @@ const CORE_SHA256 = "25ae938cb4fe282ce189b357bcc97e603d1e1f7ec78bf04150d401c23cd
 // "haru" to this zip. Not the CubismWebSamples "Haru", which is the greeter.
 const HARU_ZIP_URL = "https://cubism.live2d.com/sample-data/bin/haru/haru_ja.zip";
 const HARU_ZIP_SHA256 = "3686daa9ed014d0d56c623ef66ba85132fbee3558d2e3e34a154d833c86cebdd";
+const EPSILON_ZIP_URL = "https://cubism.live2d.com/sample-data/bin/epsilon/epsilon_ja.zip";
+const EPSILON_ZIP_SHA256 = "a2e4d747bb0fca4f5920637ac8acc350b08c46e3275344a273cb9c37d405f9e1";
+const EPSILON_FILES = {
+  "Epsilon.1024/texture_00.png": "d97e575caa2f5c0a44b124ab55fded9cb8183b0206c8be3d8f4c7e53a2f59887",
+  "Epsilon.1024/texture_01.png": "5d00e2c5a06630525e5b18467eadf7edd3a14c51a1b0ab07fe29667a1ca74625",
+  "Epsilon.1024/texture_02.png": "cfebaa0f3b9f85d71950273af75bf85193158e3031c51dd461358c8df6920fd6",
+  "Epsilon.cdi3.json": "b3bff9e15ae7e1f3c6feec80e448a61e9d50a74403d6d6fb5f738cda4ee1a5ea",
+  "Epsilon.moc3": "7546feaa1f7ce8e95ee7f287d223deb1ac8f532fc065517c50e8fcedbf032a72",
+  "Epsilon.model3.json": "60af1776ef48f1742910d74ae0c27376f90fd9c740fee56e1cdaeb2971d586ae",
+  "Epsilon.physics3.json": "57b15e55f96f8fd5ce1ad1e2c971d2e8c2ca5cbed36d5c5dc29e195992992150",
+  "expressions/Angry.exp3.json": "d0aa3da9d7219ea89be995bed05375f25760233065d7b02bcda92b272609d581",
+  "expressions/Blushing.exp3.json": "1a89579c7828f1bab8d245d8e9bbb67265ea84c1d9a748b9ac97f2c4743a2c04",
+  "expressions/f01.exp3.json": "db6e232a3aa41d0e060f68f337c6ddc7bcc5f4df6be2747050bc4142d6b42f4f",
+  "expressions/f02.exp3.json": "c071cef07b95c52502d184138b028f45e77b336878963a23a3a5fb1c37cc9261",
+  "expressions/Normal.exp3.json": "2082b9a8b3860f52a9ae7abdd76461e8855cf32dffa6dc75e850b2d6a1a4405f",
+  "expressions/Sad.exp3.json": "aa5124de441ed9ff25492bc4ae553efd6e523e6d3c777ba177206d9f4d2d767d",
+  "expressions/Smile.exp3.json": "b1d5e026b3d8dd5ff987ceff02ed43ef2033b42ff4cc7f3801680854a6690aa5",
+  "expressions/Surprised.exp3.json": "a78b51b483cb922b4d7e015bb192364ebf8975371841cf61ef576ccde837db1b"
+};
+
 // SHA-256 of each file taken from the zip's runtime/ folder (voice clips and the
 // editor sources .cmo3/.can3 are left out).
 const HARU_FILES = {
@@ -108,42 +128,52 @@ function save(path, data) {
   writeFileSync(path, data);
 }
 
-function haruIntact(dir) {
-  return Object.entries(HARU_FILES).every(([file, expected]) => {
+/** Live2D's sample models: zip URL and checksum, where its runtime sits in the zip, and each runtime file's checksum. */
+const SAMPLES = {
+  haru: { label: "Haru", url: HARU_ZIP_URL, sha256: HARU_ZIP_SHA256, runtime: "runtime/", files: HARU_FILES, model3: "haru.model3.json" },
+  // Epsilon (Amy's 2D model): a Live2D original under the same Free Material License and
+  // Sample Data Terms as Haru. The PRO runtime (expressions incl. tears); motions, editor
+  // sources and the free variant are left in the zip.
+  epsilon: { label: "Epsilon", url: EPSILON_ZIP_URL, sha256: EPSILON_ZIP_SHA256, runtime: "epsilon_pro/runtime/", files: EPSILON_FILES, model3: "Epsilon.model3.json" },
+};
+
+function sampleIntact(dir, files) {
+  return Object.entries(files).every(([file, expected]) => {
     const target = join(dir, file);
     return existsSync(target) && sha256(readFileSync(target)) === expected;
   });
 }
 
-async function fetchHaru() {
-  const dir = join(OUT, "haru");
+async function fetchSample(id) {
+  const sample = SAMPLES[id];
+  const dir = join(OUT, id);
   // The greeter Haru this folder used to hold (CubismWebSamples) is removed with anything stale.
-  if (!force && haruIntact(dir) && !existsSync(join(dir, "Haru.2048"))) {
-    console.log("Haru: already here");
+  if (!force && sampleIntact(dir, sample.files) && !existsSync(join(dir, "Haru.2048"))) {
+    console.log(`${sample.label}: already here`);
   } else {
-    const work = mkdtempSync(join(tmpdir(), "live2d-haru-"));
+    const work = mkdtempSync(join(tmpdir(), `live2d-${id}-`));
     try {
-      const zip = join(work, "haru_ja.zip");
-      const data = await download(HARU_ZIP_URL);
-      if (sha256(data) !== HARU_ZIP_SHA256) throw new Error("Haru: the downloaded zip doesn't match its pinned checksum; refusing it.");
+      const zip = join(work, "sample.zip");
+      const data = await download(sample.url);
+      if (sha256(data) !== sample.sha256) throw new Error(`${sample.label}: the downloaded zip doesn't match its pinned checksum; refusing it.`);
       writeFileSync(zip, data);
       const unpacked = join(work, "unpacked");
       mkdirSync(unpacked);
-      const files = Object.keys(HARU_FILES).map((file) => `runtime/${file}`);
+      const files = Object.keys(sample.files).map((file) => sample.runtime + file);
       const unzip = spawnSync("unzip", ["-q", "-o", zip, ...files, "-d", unpacked], { stdio: "inherit" });
-      if (unzip.status !== 0) throw new Error("Haru: could not unpack the zip");
-      for (const [file, expected] of Object.entries(HARU_FILES)) {
-        if (sha256(readFileSync(join(unpacked, "runtime", file))) !== expected) throw new Error(`Haru: ${file} doesn't match its pinned checksum.`);
+      if (unzip.status !== 0) throw new Error(`${sample.label}: could not unpack the zip`);
+      for (const [file, expected] of Object.entries(sample.files)) {
+        if (sha256(readFileSync(join(unpacked, sample.runtime, file))) !== expected) throw new Error(`${sample.label}: ${file} doesn't match its pinned checksum.`);
       }
       rmSync(dir, { recursive: true, force: true });
-      rmSync(join(OUT, "nef-haru"), { recursive: true, force: true });
-      cpSync(join(unpacked, "runtime"), dir, { recursive: true });
-      console.log(`Haru: fetched ${Object.keys(HARU_FILES).length} files from haru_ja.zip`);
+      if (id === "haru") rmSync(join(OUT, "nef-haru"), { recursive: true, force: true });
+      cpSync(join(unpacked, sample.runtime), dir, { recursive: true });
+      console.log(`${sample.label}: fetched ${Object.keys(sample.files).length} files`);
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
   }
-  return JSON.parse(readFileSync(join(dir, "haru.model3.json"), "utf8"));
+  return JSON.parse(readFileSync(join(dir, sample.model3), "utf8"));
 }
 
 async function fetchCore() {
@@ -265,7 +295,8 @@ function recolour(settings) {
 }
 
 mkdirSync(OUT, { recursive: true });
-const settings = await fetchHaru();
+const settings = await fetchSample("haru");
+await fetchSample("epsilon");
 await fetchCore();
 await buildFramework();
 recolour(settings);

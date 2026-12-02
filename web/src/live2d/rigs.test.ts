@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, MoodMixer } from "../moods.ts";
 import { haruValues, type HaruPose } from "./haruParams.ts";
-import { ANGEL_RIG, HARU_RIG, KURO_RIG, NARIELLE_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
-import { deviceTextureCap, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
+import { ANGEL_RIG, EPSILON_RIG, HARU_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
+import { deviceTextureCap, faceMatrix, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
 
 const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, arms: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
 const CLOSED = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
@@ -25,7 +25,7 @@ describe("rig profiles", () => {
 
   it("standard rigs get lip sync, blink, gaze, head and breath on Cubism's standard ids", () => {
     const v = values("neutral", 0.8);
-    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG]) {
+    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG, YELLOW_RIG]) {
       const out = rigValues(rig, v);
       expect(out.ParamMouthOpenY, rig.id).toBeGreaterThan(0.5);
       expect(out.ParamEyeLOpen, rig.id).toBeCloseTo(v.PARAM_EYE_L_OPEN);
@@ -110,3 +110,29 @@ describe("texture sizing", () => {
     expect(deviceTextureCap(2560, 16)).toBe(Infinity);
   });
 });
+
+describe("Epsilon and framing", () => {
+  it("Epsilon takes Haru's ids, minus Haru's arm sets, and adds tears, anger and sweat", () => {
+    const v = values("neutral", 0.6);
+    const out = rigValues(EPSILON_RIG, v);
+    expect(out.PARAM_MOUTH_OPEN_Y).toBeCloseTo(v.PARAM_MOUTH_OPEN_Y);
+    expect(out.PARAM_ARM_L_A).toBeUndefined();
+    expect(rigExtras(EPSILON_RIG, {}, 0.8).PARAM_TEAR).toBeCloseTo(0.8);
+    expect(rigExtras(EPSILON_RIG, { angry: 1 }).PARAM_RAGE).toBe(1);
+    expect(rigExtras(EPSILON_RIG, {}, 0).PARAM_TEAR).toBeUndefined();
+  });
+
+  it("every model's face lands at the same height and size on stage", () => {
+    const small = { minX: -0.1, maxX: 0.1, minY: 0.5, maxY: 0.7 };
+    const large = { minX: -10, maxX: 10, minY: 30, maxY: 50 };
+    for (const face of [small, large]) {
+      const m = faceMatrix(face, 1.6, 0.24, 0.35);
+      const top = m[5]! * face.maxY + m[13]!;
+      const bottom = m[5]! * face.minY + m[13]!;
+      expect(top - bottom).toBeCloseTo(0.48);
+      expect((top + bottom) / 2).toBeCloseTo(1 - 0.7);
+      expect(m[0]! * ((face.minX + face.maxX) / 2) + m[12]!).toBeCloseTo(0);
+    }
+  });
+});
+

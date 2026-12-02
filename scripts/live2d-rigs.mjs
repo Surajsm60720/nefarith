@@ -1,4 +1,4 @@
-// Wire third-party Live2D models (unpacked by `npm run live2d:import`) into the 2D cast.
+// Wire Live2D models (imports, Live2D samples, owner folders) into the 2D cast.
 //
 //   npm run live2d:rigs
 //
@@ -9,43 +9,60 @@
 // profile id (web/src/live2d/rigs.ts) and the creator credit to cast/index.json. Everything here
 // is generated and gitignored; nothing from the models is committed.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
+
+import { dumpModel } from "./live2d-mesh-dump.mjs";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const LIVE2D = join(ROOT, "assets/vrm/live2d");
 const IMPORTED = join(LIVE2D, "imported");
 
+const STOCK = Boolean(process.env.LIVE2D_STOCK);
+const SAMPLE_CREDIT = "This content uses sample data owned and copyrighted by Live2D Inc.";
+
 /**
- * Who wears which model. `recolour` names a recipe in scripts/live2d_rig_recolor.py, or null
- * to use the textures exactly as shipped. `texture` is the edge the recoloured copies are
- * scaled to (the stage also caps uploads per rig, in memory).
+ * Who wears which model. A model comes from an import (`slug`, its report.json from
+ * `npm run live2d:import`), a fetched Live2D sample (`sample`), or a folder the owner dropped
+ * in as is (`folder`, read-only inventory via the importer's report logic).
+ *
+ * `mesh` recolours with scripts/live2d_mesh_recolor.py (layout id, palette id): the moc3's own
+ * drawables decide what is hair, eyeliner, iris, skin, dress… `recolour` names an older
+ * colour-keyed recipe in scripts/live2d_rig_recolor.py. Neither: the textures are used exactly
+ * as shipped. `texture` is the edge the recoloured copies are scaled to.
  */
 const ASSIGNMENTS = {
-  nef: {
-    slug: "model-7cb5e918",
-    rig: "angel",
-    credit: "Model: dreamboxworkshop",
-    recolour: process.env.LIVE2D_STOCK ? null : "angel-nef",
-    texture: 4096,
-  },
-  amethyst: {
-    slug: "narielle",
-    rig: "narielle",
-    credit: "Model: momomizuvt",
-    recolour: process.env.LIVE2D_STOCK ? null : "narielle-amy",
-    texture: 4096,
-  },
-  yuri: {
-    slug: "kuroch",
-    rig: "kuro",
-    credit: "Model: kuroch",
-    recolour: process.env.LIVE2D_STOCK ? null : "kuro-yuri",
-    texture: 4096,
-  },
+  nef: { slug: "model-7cb5e918", rig: "angel", credit: "Model: dreamboxworkshop", mesh: ["angel", "nef"], texture: 4096 },
+  capella: { slug: "model-7cb5e918", rig: "angel", credit: "Model: dreamboxworkshop", mesh: ["angel", "capella"], texture: 4096 },
+  // Live2D's own sample: the same notice as Haru.
+  amethyst: { sample: "epsilon", rig: "epsilon", credit: SAMPLE_CREDIT, mesh: ["epsilon", "amethyst"], texture: 1024 },
+  // The owner's model of unknown source: local testing only until its licence is known.
+  yuri: { folder: "YELLOW_HAIR_GIRL", rig: "yellow", credit: "Model: unknown source", mesh: ["yellow", "yuri"], texture: 4096 },
   // Her licence forbids modifying the model data: used as shipped, scaled only in memory at load.
-  sonora: { slug: "tubasa-014", rig: "tubasa", credit: "Model: BTRP (BTraphen)", recolour: null },
+  sonora: { slug: "tubasa-014", rig: "tubasa", credit: "Model: BTRP (BTraphen)" },
+  // Imported but not used: Narielle (was Amy), Kuro-chan (was Yuri).
 };
+
+/** The model3.json for an assignment, or null with a reason. */
+async function sourceFor(a) {
+  if (a.sample) {
+    const dir = join(LIVE2D, a.sample);
+    const file = existsSync(dir) ? readdirSync(dir).find((f) => f.endsWith(".model3.json")) : null;
+    return file ? join(dir, file) : `sample ${a.sample} not fetched (npm run live2d:fetch)`;
+  }
+  if (a.folder) {
+    const dir = join(LIVE2D, a.folder);
+    const file = existsSync(dir) ? readdirSync(dir).find((f) => f.endsWith(".model3.json")) : null;
+    if (!file) return `${a.folder} has no model3.json`;
+    const version = readFileSync(join(dir, JSON.parse(readFileSync(join(dir, file), "utf8")).FileReferences.Moc))[4];
+    return version >= 1 && version <= 5 ? join(dir, file) : `${a.folder}: moc3 v${version} needs a newer Core`;
+  }
+  const reportPath = join(IMPORTED, a.slug, "report.json");
+  if (!existsSync(reportPath)) return `${a.slug} not imported yet`;
+  const found = JSON.parse(readFileSync(reportPath, "utf8")).models?.[0];
+  if (!found?.loadsWithCore510) return `${a.slug} has no model the public Core loads`;
+  return join(IMPORTED, a.slug, "original", found.model3);
+}
 
 const url = (from, to) => relative(from, to).split(/[\\/]/).join(posix.sep);
 
@@ -58,19 +75,11 @@ const index = JSON.parse(readFileSync(indexPath, "utf8"));
 index.models = {};
 
 for (const [agent, a] of Object.entries(ASSIGNMENTS)) {
-  const reportPath = join(IMPORTED, a.slug, "report.json");
-  if (!existsSync(reportPath)) {
-    console.log(`${agent}: ${a.slug} not imported yet; stays on Haru.`);
+  const model3Path = await sourceFor(a);
+  if (!model3Path.endsWith(".model3.json")) {
+    console.log(`${agent}: ${model3Path}; stays on Haru.`);
     continue;
   }
-  const report = JSON.parse(readFileSync(reportPath, "utf8"));
-  const found = report.models?.[0];
-  if (!found?.loadsWithCore510) {
-    console.log(`${agent}: ${a.slug} has no model the public Core loads; stays on Haru.`);
-    continue;
-  }
-  const original = join(IMPORTED, a.slug, "original");
-  const model3Path = join(original, found.model3);
   const settings = JSON.parse(readFileSync(model3Path, "utf8"));
   const srcDir = dirname(model3Path);
   const outDir = join(LIVE2D, "rigs", agent);
@@ -79,19 +88,21 @@ for (const [agent, a] of Object.entries(ASSIGNMENTS)) {
   const back = (file) => (file ? url(outDir, join(srcDir, file)) : file);
 
   let textures = refs.Textures.map(back);
-  if (a.recolour) {
-    const python = join(ROOT, "tmp/kokoro/venv/bin/python");
-    const run = spawnSync(
-      existsSync(python) ? python : "python3",
-      ["-I", join(ROOT, "scripts/live2d_rig_recolor.py"), a.recolour, String(a.texture), join(outDir, "textures"), ...refs.Textures.map((t) => join(srcDir, t))],
-      { stdio: "inherit" },
-    );
-    if (run.status !== 0) {
-      console.warn(`${agent}: recolour failed; using the original textures.`);
-    } else {
-      textures = refs.Textures.map((_t, i) => `textures/texture_${String(i).padStart(2, "0")}.png`);
-    }
+  const python = join(ROOT, "tmp/kokoro/venv/bin/python");
+  const py = existsSync(python) ? python : "python3";
+  const sources = refs.Textures.map((t) => join(srcDir, t));
+  let run = null;
+  if (a.mesh && !STOCK) {
+    const meshPath = join(outDir, "mesh.json");
+    writeFileSync(meshPath, JSON.stringify(await dumpModel(model3Path)));
+    run = spawnSync(py, ["-I", join(ROOT, "scripts/live2d_mesh_recolor.py"), a.mesh[0], a.mesh[1], String(a.texture), meshPath, join(outDir, "textures"), ...sources], {
+      stdio: "inherit",
+    });
+  } else if (a.recolour && !STOCK) {
+    run = spawnSync(py, ["-I", join(ROOT, "scripts/live2d_rig_recolor.py"), a.recolour, String(a.texture), join(outDir, "textures"), ...sources], { stdio: "inherit" });
   }
+  if (run && run.status !== 0) console.warn(`${agent}: recolour failed; using the original textures.`);
+  else if (run) textures = refs.Textures.map((_t, i) => `textures/texture_${String(i).padStart(2, "0")}.png`);
   const model = {
     ...settings,
     FileReferences: {
@@ -108,7 +119,8 @@ for (const [agent, a] of Object.entries(ASSIGNMENTS)) {
   };
   writeFileSync(join(outDir, `${agent}.model3.json`), JSON.stringify(model, null, 2));
   index.models[agent] = { url: `rigs/${agent}/${agent}.model3.json`, rig: a.rig, credit: a.credit };
-  console.log(`${agent}: ${a.slug} as rig "${a.rig}"${a.recolour ? ` (recoloured: ${a.recolour})` : " (as shipped)"}`);
+  const how = STOCK || !(a.mesh || a.recolour) ? "as shipped" : a.mesh ? `mesh recolour: ${a.mesh.join(" → ")}` : `recolour: ${a.recolour}`;
+  console.log(`${agent}: ${a.slug ?? a.sample ?? a.folder} as rig "${a.rig}" (${how})`);
 }
 
 writeFileSync(indexPath, JSON.stringify(index, null, 2));
