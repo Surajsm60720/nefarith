@@ -5,11 +5,11 @@ Requests may carry `segments`: [{text, speed, instruct}]. Each segment is one
 mood run of a reply. Kokoro uses `speed`; Qwen uses `instruct`, a plain-language
 voice description plus mood. Segments are joined with a short pause.
 
-Requests may also carry `delivery`: {tempo, gain}, the reply's mood as pace
-and volume. Every engine takes the gain. Kokoro already speaks at the mood's
-pace (its segment speeds); the Qwen clone can't take a speed or a style
-instruction, so its audio is time-stretched to the tempo, pitch kept, which
-leaves the voice itself untouched.
+Requests may also carry `delivery`: {tempo, gain, pitch}, the reply's mood as
+pace, volume and a small pitch shift in semitones (dsp.py). Every engine takes
+the gain and pitch. Kokoro already speaks at the mood's pace (its segment
+speeds); the Qwen clone can't take a speed or a style instruction, so its
+audio is time-stretched to the tempo, pitch kept.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 import threading
 import time
 import wave
@@ -28,6 +29,10 @@ import numpy as np
 
 # Versioned code lives here; HF cache + wav clips live under tmp/kokoro.
 CODE_ROOT = Path(__file__).resolve().parent
+# `python -I` leaves the script's folder off the path; the DSP lives beside it.
+if str(CODE_ROOT) not in sys.path:
+    sys.path.insert(0, str(CODE_ROOT))
+from dsp import Shaper, clamp_delivery  # noqa: E402
 ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
 ROOT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
@@ -448,117 +453,23 @@ def _stream_audio(
             raise RuntimeError("Kokoro produced no audio")
 
 
-def clamp_delivery(value: object) -> tuple[float, float]:
-    """(tempo, gain) from a request's `delivery`. Anything missing or odd means no change."""
-    if not isinstance(value, dict):
-        return 1.0, 1.0
-
-    def number(key: str) -> float:
-        try:
-            n = float(value.get(key, 1.0))  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return 1.0
-        return n if np.isfinite(n) else 1.0
-
-    return max(0.7, min(1.3, number("tempo"))), max(0.2, min(1.0, number("gain")))
-
-
-class Stretcher:
-    """Streaming WSOLA time stretch: changes pace, keeps pitch, so the voice stays hers.
-
-    Feed audio with push() as it renders and call flush() at the end. Output
-    length is about input / tempo. Frames are 40 ms with 50% overlap; each one
-    is taken from within +-10 ms of its ideal spot, wherever it best continues
-    the previous frame, so pitch periods line up and nothing warbles.
-    """
-
-    FRAME = 960
-    HOP = 480
-    SEEK = 240
-
-    def __init__(self, tempo: float) -> None:
-        self.tempo = tempo
-        n = np.arange(self.FRAME)
-        # Periodic Hann: at 50% overlap the windows sum to exactly 1.
-        self.window = (0.5 - 0.5 * np.cos(2 * np.pi * n / self.FRAME)).astype(np.float32)
-        self.buf = np.zeros(0, dtype=np.float32)
-        self.pos = 0.0  # ideal start of the next frame, in buf samples
-        self.prev: int | None = None  # start of the last frame used, in buf samples
-        self.acc = np.zeros(self.FRAME, dtype=np.float32)
-        self.taken = 0  # samples pushed in
-        self.given = 0  # samples handed out
-
-    def _run(self, end: int) -> np.ndarray:
-        out: list[np.ndarray] = []
-        while True:
-            ideal = int(round(self.pos))
-            if ideal >= end:
-                break
-            if self.prev is None:
-                start = ideal
-                need = start + self.FRAME
-            else:
-                lo = max(0, ideal - self.SEEK)
-                hi = ideal + self.SEEK
-                natural = self.prev + self.HOP
-                need = max(hi, natural) + self.FRAME
-            if need > self.buf.size:
-                break
-            if self.prev is not None:
-                template = self.buf[natural : natural + self.FRAME]
-                region = self.buf[lo : hi + self.FRAME]
-                start = lo + int(np.argmax(np.correlate(region, template, "valid")))
-            self.acc += self.buf[start : start + self.FRAME] * self.window
-            out.append(self.acc[: self.HOP].copy())
-            self.acc = np.concatenate([self.acc[self.HOP :], np.zeros(self.HOP, dtype=np.float32)])
-            self.prev = start
-            self.pos += self.HOP * self.tempo
-        # Drop input no later frame can reach.
-        if self.prev is not None:
-            drop = max(0, min(self.prev + self.HOP, int(self.pos) - self.SEEK))
-            if drop:
-                self.buf = self.buf[drop:]
-                self.pos -= drop
-                self.prev -= drop
-        return np.concatenate(out) if out else np.zeros(0, dtype=np.float32)
-
-    def push(self, samples: np.ndarray) -> np.ndarray:
-        samples = np.asarray(samples, dtype=np.float32).reshape(-1)
-        self.taken += samples.size
-        self.buf = np.concatenate([self.buf, samples])
-        out = self._run(self.buf.size)
-        self.given += out.size
-        return out
-
-    def flush(self) -> np.ndarray:
-        end = self.buf.size
-        self.buf = np.concatenate([self.buf, np.zeros(self.FRAME + 2 * self.SEEK + self.HOP, dtype=np.float32)])
-        tail = np.concatenate([self._run(end), self.acc[: self.HOP]])
-        # The padding only finishes the last frames; don't hand back its silence.
-        want = max(0, int(round(self.taken / self.tempo)) - self.given)
-        return tail[:want]
-
-
-def stretch(samples: np.ndarray, tempo: float) -> np.ndarray:
-    if abs(tempo - 1.0) < 0.005:
-        return samples
-    s = Stretcher(tempo)
-    return np.concatenate([s.push(samples), s.flush()])
+def shaper_for(delivery: dict | None, used: str) -> Shaper:
+    """The delivery stage for a reply. Kokoro already speaks at the mood's pace
+    (its segment speeds), so it only takes pitch and gain from here."""
+    tempo, gain, semitones = clamp_delivery(delivery)
+    return Shaper(tempo if used == "qwen" else 1.0, semitones, gain, SAMPLE_RATE)
 
 
 def shape_stream(pieces, delivery: dict | None):
     """Apply a reply's delivery to streamed (samples, engine) pieces."""
-    tempo, gain = clamp_delivery(delivery)
-    stretcher: Stretcher | None = None
+    shaper: Shaper | None = None
+    used = "kokoro"
     try:
         for samples, used in pieces:
-            # Kokoro already speaks at the mood's pace (segment speed).
-            if used == "qwen" and abs(tempo - 1.0) >= 0.005:
-                stretcher = stretcher or Stretcher(tempo)
-                samples = stretcher.push(samples)
-            yield samples * gain, used
-        if stretcher is not None:
-            yield stretcher.flush() * gain, "qwen"
+            shaper = shaper or shaper_for(delivery, used)
+            yield shaper.push(samples), used
+        if shaper is not None:
+            yield shaper.flush(), used
     finally:
         close = getattr(pieces, "close", None)
         if close:
@@ -586,10 +497,8 @@ def synth_segments(
     """
     with tts_lock:
         audio, used = _synth_segments(segments, engine, voice, lang, speed, design)
-    tempo, gain = clamp_delivery(delivery)
-    if used == "qwen":
-        audio = stretch(audio, tempo)
-    return audio * gain, used
+    shaper = shaper_for(delivery, used)
+    return np.concatenate([shaper.push(audio), shaper.flush()]), used
 
 
 def _synth_segments(

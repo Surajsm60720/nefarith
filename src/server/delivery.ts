@@ -1,4 +1,4 @@
-import type { AgentRecord, VoiceLocale, VoiceProfile } from "./agents.ts";
+import type { AgentId, AgentRecord, VoiceLocale, VoiceProfile } from "./agents.ts";
 import { clampIntensity, isMood, type Mood, type ReplyMood } from "./mood.ts";
 import { isEmotion, type Emotion } from "./sentences.ts";
 
@@ -20,37 +20,101 @@ const KOKORO_MOOD_SPEED: Record<Emotion, number> = {
 };
 
 /**
- * How a whole reply is delivered: `tempo` (pace, pitch kept) and `gain`
- * (volume). Kokoro gets the tempo through each segment's speed; the Qwen clone
- * can't take a speed, so the speech server time-stretches its audio instead.
- * One mood per reply: the voice never changes mid-reply.
+ * How a whole reply is delivered: `tempo` (pace, pitch kept), `gain` (volume)
+ * and `pitch` (semitones, pace kept). Kokoro gets the tempo through each
+ * segment's speed; the Qwen clone can't take a speed, so the speech server
+ * time-stretches its audio instead. Pitch and gain are applied by the speech
+ * server for both (scripts/kokoro/dsp.py). One mood per reply: the voice never
+ * changes mid-reply.
  */
-export type SpeechDelivery = { tempo: number; gain: number };
+export type SpeechDelivery = { tempo: number; gain: number; pitch: number };
 
-/** Each mood at full intensity. Never louder than normal: a boost would clip. */
-const MOOD_DELIVERY: Record<Mood, SpeechDelivery> = {
-  neutral: { tempo: 1, gain: 1 },
-  happy: { tempo: 1.05, gain: 1 },
-  laughing: { tempo: 1.08, gain: 1 },
-  tsundere: { tempo: 1.08, gain: 1 },
-  flustered: { tempo: 1.07, gain: 0.9 },
-  jealous: { tempo: 0.96, gain: 0.92 },
-  angry: { tempo: 1.06, gain: 1 },
-  heartbroken: { tempo: 0.88, gain: 0.78 },
-  scared: { tempo: 1.1, gain: 0.88 },
-  whisper: { tempo: 0.84, gain: 0.5 },
+/** Which mood table the voice uses: `NEF_MOOD_DELIVERY=classic` brings back the first one. */
+export type DeliveryTableName = "classic" | "tuned";
+
+/**
+ * Per-companion limits on a mood's pitch change, by direction. The cast sits on
+ * a pitch ladder (Nef lowest, then Yuri, Amethyst, Capella, Sonora highest), and
+ * shifting a voice toward her neighbour makes her sound like the neighbour
+ * (voice lab: Nef at +1.5 st reads as Yuri; Amethyst at -1 st as Nef).
+ */
+export type DeliveryTweak = { pitchUpScale?: number; pitchDownScale?: number };
+
+export type DeliveryTable = {
+  moods: Record<Mood, SpeechDelivery>;
+  agents?: Partial<Record<AgentId, DeliveryTweak>>;
 };
+
+/**
+ * Each mood at full intensity. `classic` is the first table (pace and volume
+ * only, never louder); `tuned` is from the voice lab (docs/voice/mood-delivery.md).
+ */
+export const DELIVERY_TABLES: Record<DeliveryTableName, DeliveryTable> = {
+  classic: {
+    moods: {
+      neutral: { tempo: 1, gain: 1, pitch: 0 },
+      happy: { tempo: 1.05, gain: 1, pitch: 0 },
+      laughing: { tempo: 1.08, gain: 1, pitch: 0 },
+      tsundere: { tempo: 1.08, gain: 1, pitch: 0 },
+      flustered: { tempo: 1.07, gain: 0.9, pitch: 0 },
+      jealous: { tempo: 0.96, gain: 0.92, pitch: 0 },
+      angry: { tempo: 1.06, gain: 1, pitch: 0 },
+      heartbroken: { tempo: 0.88, gain: 0.78, pitch: 0 },
+      scared: { tempo: 1.1, gain: 0.88, pitch: 0 },
+      whisper: { tempo: 0.84, gain: 0.5, pitch: 0 },
+    },
+  },
+  tuned: {
+    // Speed-ups stay clean to 1.2; slow-downs past ~0.86 start to buzz (WSOLA
+    // repeats pitch periods), so slow moods lean on volume and a little pitch.
+    // Qwen peaks near 0.5, so loud moods get up to +2 dB (limited, never clipped).
+    moods: {
+      neutral: { tempo: 1, gain: 1, pitch: 0 },
+      happy: { tempo: 1.1, gain: 1.08, pitch: 0.8 },
+      laughing: { tempo: 1.14, gain: 1.12, pitch: 1 },
+      tsundere: { tempo: 1.12, gain: 1.06, pitch: 0.7 },
+      flustered: { tempo: 1.14, gain: 0.86, pitch: 1 },
+      jealous: { tempo: 0.9, gain: 0.85, pitch: -0.6 },
+      angry: { tempo: 1.1, gain: 1.25, pitch: 0 },
+      heartbroken: { tempo: 0.86, gain: 0.66, pitch: -0.8 },
+      scared: { tempo: 1.16, gain: 0.8, pitch: 1.2 },
+      whisper: { tempo: 0.84, gain: 0.42, pitch: -0.5 },
+    },
+    agents: {
+      nef: { pitchUpScale: 0.3 },
+      yuri: { pitchUpScale: 0.55 },
+      capella: { pitchUpScale: 0.35 },
+      amethyst: { pitchDownScale: 0.5 },
+    },
+  },
+};
+
+/** The table named by NEF_MOOD_DELIVERY (`classic` or `tuned`, the default). */
+export function deliveryTableName(env: Record<string, string | undefined> = process.env): DeliveryTableName {
+  return env.NEF_MOOD_DELIVERY?.trim().toLowerCase() === "classic" ? "classic" : "tuned";
+}
 
 /**
  * Delivery for a reply's mood. Intensity scales the change, from 40% of it at
  * a flicker to all of it when strong. A whisper is always clearly a whisper.
  */
-export function deliveryFor(mood: ReplyMood): SpeechDelivery {
-  const full = MOOD_DELIVERY[mood.mood];
+export function deliveryFor(
+  mood: ReplyMood,
+  agentId?: string,
+  table: DeliveryTableName = deliveryTableName(),
+): SpeechDelivery {
+  const { moods, agents } = DELIVERY_TABLES[table];
+  const full = moods[mood.mood];
+  const tweak: DeliveryTweak = (agentId && agents?.[agentId as AgentId]) || {};
   const floor = mood.mood === "whisper" ? 0.75 : 0.4;
   const k = floor + (1 - floor) * clampIntensity(mood.intensity);
   const round = (n: number) => Math.round(n * 100) / 100;
-  return { tempo: round(1 + (full.tempo - 1) * k), gain: round(1 + (full.gain - 1) * k) };
+  const pitchScale = full.pitch > 0 ? (tweak.pitchUpScale ?? 1) : (tweak.pitchDownScale ?? 1);
+  return {
+    tempo: round(1 + (full.tempo - 1) * k),
+    gain: round(1 + (full.gain - 1) * k),
+    pitch: round(full.pitch * k * pitchScale),
+  };
 }
 
 /** The mood stored on a reply, if it has one (replies from before moods don't). */
@@ -100,7 +164,7 @@ export function segmentsFor(
   sentencesJson?: string | null,
   mood?: ReplyMood | null,
 ): SpeechSegment[] {
-  const tempo = mood ? deliveryFor(mood).tempo : null;
+  const tempo = mood ? deliveryFor(mood, agent.id).tempo : null;
   const sentences = storedSentences(sentencesJson);
   const runs = sentences.length ? sentences : [{ text: content.trim(), emotion: "default" as Emotion }];
   const merged: { text: string; emotion: Emotion }[] = [];

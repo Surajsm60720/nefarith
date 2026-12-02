@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mood voice blind test</title>
+<style>
+  :root {
+    --bg: #eef2f2; --panel: #ffffff; --ink: #14201f; --muted: #5b6b6a; --line: #d3dcdb;
+    --accent: #0a5c5c; --accent-ink: #ffffff; --chosen: #d7ecea; --warn: #8a4b0f;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1615; --panel: #172120; --ink: #e4eeed; --muted: #94a7a5; --line: #2a3938;
+      --accent: #4fb3ad; --accent-ink: #062120; --chosen: #1f3b39; --warn: #e3a35b;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 1.15rem; margin: 0; }
+  .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin: 12px 0 24px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+  .ask { font-size: 1.2rem; font-weight: 600; margin: 0 0 6px; }
+  .line { color: var(--muted); margin: 0 0 18px; font-style: italic; }
+  .clips { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); margin-bottom: 18px; }
+  .clip { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
+  .clip { align-content: start; }
+  .clips.rank { grid-template-columns: 1fr; }
+  .clips.rank .clip .rate { display: grid; gap: 4px; }
+  @media (min-width: 640px) {
+    .clips.rank .clip { grid-template-columns: 130px 1fr 1fr; align-items: end; gap: 14px; }
+  }
+  .clip .head { display: grid; gap: 8px; }
+  .clip h3 { margin: 0; font-size: .95rem; display: flex; justify-content: space-between; }
+  .clip h3 kbd { color: var(--muted); font: inherit; font-size: .8rem; }
+  button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
+    border-radius: 8px; min-height: 44px; padding: 8px 14px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button.play { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.play.playing { opacity: .75; }
+  button[aria-pressed="true"] { background: var(--chosen); border-color: var(--accent); font-weight: 600; }
+  fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+  legend { font-weight: 600; margin-bottom: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .scale { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+  .scale button { padding: 8px 0; }
+  .hint { color: var(--muted); font-size: .85rem; margin: 6px 0 0; }
+  nav { display: flex; justify-content: space-between; gap: 8px; margin-top: 18px; }
+  nav .next { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  nav .next:disabled { opacity: .4; cursor: not-allowed; }
+  .done p { margin: 0 0 12px; }
+  .status { color: var(--muted); min-height: 1.5em; }
+  .warn { color: var(--warn); }
+  @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Mood voice blind test</h1>
+    <span class="count" id="count"></span>
+  </header>
+  <div class="bar"><i id="bar"></i></div>
+  <section class="card" id="card" aria-live="polite"></section>
+  <p class="hint">Keys: 1–4 play a clip (R the neutral one), A/B choose, Enter next. Answers save in this browser as you go.</p>
+</main>
+<script>
+const DATA = __TRIALS__;
+const STORE = `mood-voice-test-${DATA.build}`;
+let state = { index: 0, answers: {} };
+try { const saved = JSON.parse(localStorage.getItem(STORE) || "null"); if (saved) state = saved; } catch {}
+// ?t=N opens trial N (to look at a trial again); answers are kept.
+const jump = Number(new URLSearchParams(location.search).get("t"));
+if (Number.isInteger(jump) && jump > 0) state.index = Math.min(jump - 1, DATA.trials.length - 1);
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch {} };
+
+const card = document.getElementById("card");
+const audio = new Audio();
+let playingBtn = null;
+audio.addEventListener("ended", () => { playingBtn?.classList.remove("playing"); playingBtn = null; });
+
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "on") for (const [ev, fn] of Object.entries(v)) n.addEventListener(ev, fn);
+    else if (v !== undefined && v !== null) n.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return n;
+}
+
+function play(id, btn) {
+  playingBtn?.classList.remove("playing");
+  audio.pause();
+  audio.src = `a/${id}.wav`;
+  audio.currentTime = 0;
+  audio.play().catch(() => {});
+  playingBtn = btn; btn.classList.add("playing");
+}
+
+function choice(name, options, current, onPick) {
+  return el("div", { class: "row", role: "group", "aria-label": name },
+    options.map(([value, label]) => el("button", {
+      "aria-pressed": String(current === value),
+      on: { click: () => { onPick(value); render(); } },
+    }, label)));
+}
+
+function scale(current, onPick) {
+  return el("div", { class: "scale" }, [1, 2, 3, 4, 5].map((n) =>
+    el("button", { "aria-pressed": String(current === n), "aria-label": String(n), on: { click: () => { onPick(n); render(); } } }, n)));
+}
+
+const LETTERS = ["A", "B", "C", "D"];
+const answer = (t) => (state.answers[t.id] ??= {});
+
+function complete(t) {
+  const a = state.answers[t.id] || {};
+  if (t.type === "pair") return a.pick !== undefined && a.processed !== undefined;
+  if (t.type === "processed") return a.pick !== undefined;
+  if (t.type === "rank") return t.clips.every((_, i) => a.ratings?.[i]?.mood && a.ratings?.[i]?.natural);
+  return false;
+}
+
+function clipBoxes(t, extra) {
+  return el("div", { class: extra ? "clips rank" : "clips" }, [
+    ...(t.reference ? [el("div", { class: "clip" }, el("div", { class: "head" }, el("h3", {}, "Neutral", el("kbd", {}, "R")),
+      el("button", { class: "play", "data-key": "r", on: { click: (e) => play(t.reference, e.currentTarget) } }, "Play neutral")))] : []),
+    ...t.clips.map((id, i) => el("div", { class: "clip" },
+      el("div", { class: "head" }, el("h3", {}, LETTERS[i], el("kbd", {}, i + 1)),
+        el("button", { class: "play", "data-key": String(i + 1), on: { click: (e) => play(id, e.currentTarget) } }, `Play ${LETTERS[i]}`)),
+      extra ? extra(i) : [])),
+  ]);
+}
+
+function render() {
+  const total = DATA.trials.length;
+  document.getElementById("count").textContent = `${Math.min(state.index + 1, total)} of ${total}`;
+  document.getElementById("bar").style.width = `${(100 * Object.keys(state.answers).filter((id) => complete(DATA.trials.find((t) => t.id === id) || {})).length) / total}%`;
+  card.replaceChildren();
+  if (state.index >= total) return renderDone();
+  const t = DATA.trials[state.index];
+  const a = answer(t);
+  if (t.type === "pair") {
+    card.append(
+      el("p", { class: "ask" }, `One of these may be ${t.mood}. Which one?`),
+      el("p", { class: "line" }, `“${t.text}”`),
+      clipBoxes(t),
+      el("fieldset", {}, el("legend", {}, `Which sounds ${t.mood}?`),
+        choice("pick", [[0, "A"], [1, "B"], ["none", "Can't tell"]], a.pick, (v) => (a.pick = v))),
+      el("fieldset", {}, el("legend", {}, "Does either sound processed (robotic, warbly, echoey, chipmunk)?"),
+        choice("processed", [["none", "Neither"], [0, "A"], [1, "B"], ["both", "Both"]], a.processed, (v) => (a.processed = v))),
+    );
+  } else if (t.type === "rank") {
+    a.ratings ??= {};
+    card.append(
+      el("p", { class: "ask" }, `${t.clips.length} versions of ${t.mood}. Rate each.`),
+      el("p", { class: "line" }, `“${t.text}”`),
+      clipBoxes(t, (i) => {
+        const r = (a.ratings[i] ??= {});
+        return [el("div", { class: "rate" }, el("span", {}, "Mood comes through"), scale(r.mood, (n) => (r.mood = n))),
+                el("div", { class: "rate" }, el("span", {}, "Natural, still her"), scale(r.natural, (n) => (r.natural = n)))];
+      }),
+      el("p", { class: "hint" }, "1 = not at all, 5 = completely. Neutral is the same take with no mood."),
+    );
+  } else {
+    card.append(
+      el("p", { class: "ask" }, "Is one of these processed? Which one?"),
+      el("p", { class: "line" }, `“${t.text}”`),
+      clipBoxes(t),
+      el("fieldset", {}, el("legend", {}, "Processed"),
+        choice("pick", [[0, "A"], [1, "B"], ["neither", "Can't hear a difference"]], a.pick, (v) => (a.pick = v))),
+    );
+  }
+  card.append(el("nav", {},
+    el("button", { on: { click: () => { state.index = Math.max(0, state.index - 1); save(); render(); } }, disabled: state.index === 0 ? "" : null }, "Back"),
+    el("button", { class: "next", disabled: complete(t) ? null : "", on: { click: next } }, state.index === total - 1 ? "Finish" : "Next")));
+  save();
+}
+
+function next() {
+  const t = DATA.trials[state.index];
+  if (!t || !complete(t)) return;
+  audio.pause();
+  state.index += 1; save(); render();
+}
+
+function results() {
+  return { build: DATA.build, finished: new Date().toISOString(), answers: state.answers };
+}
+
+function renderDone() {
+  const status = el("p", { class: "status" });
+  card.append(el("div", { class: "done" },
+    el("p", { class: "ask" }, "Done. Thank you."),
+    el("p", {}, "Save your answers, then send the file back."),
+    el("div", { class: "row" },
+      el("button", { class: "play", on: { click: async () => {
+        try {
+          const res = await fetch("results", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(results()) });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          status.textContent = `Saved to ${(await res.json()).saved}`;
+        } catch (err) {
+          status.className = "status warn";
+          status.textContent = "Couldn't save through the lab server (open it with page.py serve). Use Download instead.";
+        }
+      } } }, "Save to the lab"),
+      el("button", { on: { click: () => {
+        const blob = new Blob([JSON.stringify(results(), null, 1)], { type: "application/json" });
+        const link = el("a", { href: URL.createObjectURL(blob), download: `mood-voice-results-${DATA.build}.json` });
+        document.body.append(link); link.click(); link.remove();
+      } } }, "Download JSON"),
+      el("button", { on: { click: () => { state.index = 0; save(); render(); } } }, "Review answers")),
+    status));
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const btn = card.querySelector(`[data-key="${k}"]`);
+  if (btn) { btn.click(); return; }
+  const t = DATA.trials[state.index];
+  if (!t) return;
+  if ((k === "a" || k === "b") && t.type !== "rank") { answer(t).pick = k === "a" ? 0 : 1; render(); }
+  if (k === "enter" && !(e.target instanceof HTMLButtonElement)) next();
+});
+
+render();
+</script>
+</body>
+</html>

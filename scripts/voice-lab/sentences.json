@@ -1,0 +1,16 @@
+[
+  { "id": "short", "lang": "en", "text": "Okay. I'm here." },
+  { "id": "question", "lang": "en", "text": "Wait, did you really finish the whole report before lunch?" },
+  { "id": "exclaim", "lang": "en", "text": "That's amazing! You actually did it!" },
+  { "id": "long", "lang": "en", "text": "I went through everything you sent this morning, and honestly, most of it is in good shape, but the second section still needs a careful pass before anyone else sees it." },
+  { "id": "list", "lang": "en", "text": "We need three things: the invoice, the signed contract, and a date for the call." },
+  { "id": "laugh", "lang": "en", "text": "Haha, no way, you named the cat after me?" },
+  { "id": "whisper", "lang": "en", "text": "Come closer. I'll tell you a secret, just between us." },
+  { "id": "numbers", "lang": "en", "text": "Your flight leaves at 6:45 on March 12th, gate 23, and it costs 418 dollars." },
+  { "id": "names", "lang": "en", "text": "Priya and Mr. Okonkwo said Sonora should call Yuri in Kyoto tomorrow." },
+  { "id": "soft", "lang": "en", "text": "I'm sorry. I didn't mean to hurt you." },
+  { "id": "command", "lang": "en", "text": "Stop. Put the phone down and listen to me." },
+  { "id": "jp_greet", "lang": "jp", "text": "おかえりなさい。今日はどうだった？" },
+  { "id": "jp_tsun", "lang": "jp", "text": "べ、別にあんたのために待ってたわけじゃないんだから！" },
+  { "id": "jp_long", "lang": "jp", "text": "明日の会議は十時からだから、資料を三部だけ印刷しておいてね。" }
+]

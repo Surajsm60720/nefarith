@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { speechCacheKey, voiceFor, type AgentRecord, type VoiceLocale } from "./agents.ts";
 import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
-import { deliveryFor, designFor, replyMoodOf, segmentsFor } from "./delivery.ts";
+import { deliveryFor, deliveryTableName, designFor, replyMoodOf, segmentsFor } from "./delivery.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { isMostlyJapanese } from "./turn-context.ts";
 import type { createVoice, StreamStart } from "./voice.ts";
@@ -40,12 +40,14 @@ export function createSpeechJobs(deps: {
     const profile = voiceFor(agent, locale);
     const mood = replyMoodOf(message);
     const segments = segmentsFor(agent, locale, profile, message.content, message.sentences, mood);
-    const delivery = mood ? deliveryFor(mood) : undefined;
+    const delivery = mood ? deliveryFor(mood, agent.id) : undefined;
+    // Switching mood tables (NEF_MOOD_DELIVERY) must not replay audio cached for the other one.
+    const shaped = delivery ? `:${deliveryTableName()}:${delivery.tempo}/${delivery.gain}/${delivery.pitch}` : "";
     return {
       profile,
       locale,
       // A changed voice description must not replay audio cached for the old one.
-      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}`,
+      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}${shaped}`,
       speak: async (input: string) => {
         const result = await voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent), delivery);
         deps.onRender?.({

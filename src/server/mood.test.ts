@@ -61,15 +61,20 @@ describe("moods", () => {
 
 describe("delivery", () => {
   it("makes a whisper clearly softer and slower, even a faint one", () => {
-    const faint = deliveryFor({ mood: "whisper", intensity: 0.2 });
-    assert.ok(faint.gain <= 0.65 && faint.tempo <= 0.9, JSON.stringify(faint));
-    const full = deliveryFor({ mood: "whisper", intensity: 1 });
-    assert.deepEqual(full, { tempo: 0.84, gain: 0.5 });
+    for (const table of ["classic", "tuned"] as const) {
+      const faint = deliveryFor({ mood: "whisper", intensity: 0.2 }, undefined, table);
+      assert.ok(faint.gain <= 0.65 && faint.tempo <= 0.9, JSON.stringify(faint));
+    }
+    const full = deliveryFor({ mood: "whisper", intensity: 1 }, undefined, "classic");
+    assert.deepEqual(full, { tempo: 0.84, gain: 0.5, pitch: 0 });
   });
 
-  it("never boosts volume, and neutral changes nothing", () => {
-    assert.deepEqual(deliveryFor({ mood: "neutral", intensity: 1 }), { tempo: 1, gain: 1 });
-    for (const mood of MOODS) assert.ok(deliveryFor({ mood, intensity: 1 }).gain <= 1, mood);
+  it("boosts volume only a little, and neutral changes nothing", () => {
+    assert.deepEqual(deliveryFor({ mood: "neutral", intensity: 1 }), { tempo: 1, gain: 1, pitch: 0 });
+    for (const mood of MOODS) {
+      assert.ok(deliveryFor({ mood, intensity: 1 }, undefined, "classic").gain <= 1, mood);
+      assert.ok(deliveryFor({ mood, intensity: 1 }, undefined, "tuned").gain <= 1.25, mood);
+    }
     assert.ok(deliveryFor({ mood: "laughing", intensity: 0.9 }).tempo > 1);
   });
 
@@ -82,7 +87,8 @@ describe("delivery", () => {
     ]);
     const whisper = segmentsFor(capella, "en", profile, "Hmph. Fine.", sentences, { mood: "whisper", intensity: 1 });
     assert.equal(whisper.length, 1);
-    assert.equal(whisper[0]?.speed, Math.round(profile.speed * 0.84 * 100) / 100);
+    const tempo = deliveryFor({ mood: "whisper", intensity: 1 }, "capella").tempo;
+    assert.equal(whisper[0]?.speed, Math.round(profile.speed * tempo * 100) / 100);
     const old = segmentsFor(capella, "en", profile, "Hmph. Fine.", sentences);
     assert.ok((old[0]?.speed ?? 0) > profile.speed);
     assert.deepEqual(replyMoodOf({ mood: "angry", mood_intensity: 0.4 }), { mood: "angry", intensity: 0.4 });
