@@ -27,7 +27,7 @@
     "tights": ["#0E0C10", "#1A171C", "#3A3440"]
   },
   "capella": {
-    "design": "Cherry hair, green eyes, ivory party dress with cherry-wine waistband and hem bands, black hairband.",
+    "design": "Cherry hair, green eyes, ivory party dress with cherry-wine waistband, hem bands and ribbon (her black hairband can't be added to the mesh).",
     "hair": ["#4A1019", "#9A2B3E", "#D9687A"],
     "eyes": "#4E9E4A",
     "skirt": ["#B4A894", "#EDE4D2", "#FBF7EE"],
@@ -36,7 +36,7 @@
     "collar": ["#B4A894", "#EDE4D2", "#FBF7EE"],
     "sleeves": ["#B4A894", "#EDE4D2", "#FBF7EE"],
     "cuffs": ["#3E0F1A", "#7A2236", "#B0485C"],
-    "ribbon": ["#0C0A0C", "#1A1618", "#3A3236"],
+    "ribbon": ["#3E0F1A", "#7A2236", "#B0485C"],
     "tights": ["#1E0A10", "#3A1620", "#5E2A38"]
   },
   "amethyst": {

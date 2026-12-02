@@ -3,6 +3,7 @@ import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
 import { armParts, armsCrossedFor, haruValues, restMouthFor, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
+import { ArmLatch, MoodTracker, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
 import { castModelUrl, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
@@ -31,6 +32,9 @@ type Props = {
 };
 
 type Variant = "cast" | "stock";
+
+/** Arm-set cross-fade: short enough that the two sets barely overlap (~7 frames). */
+const POSE_FADE_SECONDS = 0.12;
 
 /** `?haru=stock` shows Live2D's unmodified Haru, for comparing against the recolours. */
 function variantFromUrl(): Variant {
@@ -108,6 +112,11 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     let mixer = new MoodMixer(agentRef.current.id);
     let eyes = new GazeController();
     let restMouth = restMouthFor(agentRef.current.id);
+    // Live2D-only character (Ellie's folded arms, look-away, fast blush); null for most.
+    let persona = personaFor(agentRef.current.id);
+    let tracker = new MoodTracker(agentRef.current.id);
+    let arms = new ArmLatch();
+    let snapArms = true;
     let moodSeq = -1;
     let fallbackEmotion: string | null = null;
 
@@ -179,6 +188,12 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           mixer = new MoodMixer(who.id);
           eyes = new GazeController();
           restMouth = restMouthFor(who.id);
+          persona = personaFor(who.id);
+          tracker = new MoodTracker(who.id);
+          arms = new ArmLatch();
+          snapArms = true;
+          // A short arm cross-fade: Haru's default 0.5 s shows both arm sets half-transparent.
+          loaded.setPoseFade(POSE_FADE_SECONDS);
           moodSeq = -1;
           fallbackEmotion = null;
           resize();
@@ -222,6 +237,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         moodSeq = stored.seq;
         fallbackEmotion = null;
         mixer.set(stored.mood, stored.intensity, now);
+        tracker.set(stored.mood, stored.intensity, now);
         eyes.react(now);
         return;
       }
@@ -230,6 +246,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       fallbackEmotion = emotionNow;
       const fallback = moodForEmotion(emotionNow);
       mixer.set(fallback.mood, fallback.intensity, now);
+      tracker.set(fallback.mood, fallback.intensity, now);
     }
 
     const tick = (now: number) => {
@@ -246,12 +263,21 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const speaking = devTalkRef.current || state === "speaking";
       const still = reducedRef.current;
       syncMood(t, emotionNow);
+      // A mood she slips out of on her own (Ellie cuts a laugh short).
+      const next = tracker.due(persona, t);
+      if (next) {
+        mixer.set(next.mood, next.intensity, t);
+        tracker.set(next.mood, next.intensity, t);
+      }
+      const weights = tracker.weights(t);
+      const liveMood = tracker.live(t);
       const mood = mixer.sample(t);
       const body = mood.body;
       const energy = still ? 0 : profile.energy * Math.max(0.2, body.energy);
       const speed = profile.tempo;
 
-      const look = eyes.update(t, dt, mood.gaze, { thinking: state === "thinking", still });
+      const look = eyes.update(t, dt, personaGaze(mood.gaze, persona, weights), { thinking: state === "thinking", still });
+      const head = personaHead(persona, weights);
       // Blinks stay under reduced motion: they're small, and a face that never blinks reads as wrong.
       if (look.blink && t - lastBlink > 0.6) {
         lastBlink = t;
@@ -281,9 +307,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         eyePitch: look.eyePitch + viewer.pitch,
         headYaw: look.headYaw + viewer.yaw * 0.4,
         headPitch: look.headPitch + viewer.pitch * 0.4,
-        chin: smooth("chin", profile.chin + body.chin + (state === "thinking" ? 0.06 : 0), 3, dt),
+        chin: smooth("chin", profile.chin + body.chin + head.chin + (state === "thinking" ? 0.06 : 0), 3, dt),
         tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt),
-        turn: smooth("turn", body.turn * eyes.side, 2.5, dt),
+        turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt),
         lean: smooth("lean", body.lean, 3, dt),
         arms: smooth("arms", body.arms, 3, dt),
         breathe: Math.sin(t * 1.5 * speed) * Math.min(1, energy + (still ? 0.3 : 0)),
@@ -294,9 +320,16 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
 
       const force = picker ? (window as unknown as { __live2dForce?: Record<string, number> }).__live2dForce : undefined;
       // Arms fold for the cross moods; the pose cross-fades the arm parts (~0.5 s).
-      const crossed = armsCrossedFor(mood.dominant);
+      // Held for a moment before switching, so a passing blend doesn't flick them.
+      const crossed = arms.update(personaCrossed(persona, mood.dominant, armsCrossedFor(mood.dominant)), t);
       haru.setParts(armParts(crossed));
-      haru.apply({ ...withBlush(haruValues(face, pose, crossed, restMouth), haru.blushing, mood.blush), ...force });
+      if (snapArms) {
+        haru.snapPose();
+        snapArms = false;
+      }
+      const blush = personaBlush(mood.blush, persona, weights, liveMood);
+      const values = withPersona(withBlush(haruValues(face, pose, crossed, restMouth), haru.blushing, blush.blush, blush.face), persona, weights);
+      haru.apply({ ...values, ...force });
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {

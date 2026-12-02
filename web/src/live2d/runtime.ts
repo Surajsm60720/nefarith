@@ -58,7 +58,7 @@ type CubismUserModel = {
   release(): void;
   // Protected in the framework; the stage runs physics and pose itself.
   _physics: { evaluate(model: CubismModel, dt: number): void } | null;
-  _pose: { updateParameters(model: CubismModel, dt: number): void } | null;
+  _pose: { updateParameters(model: CubismModel, dt: number): void; _fadeTimeSeconds: number } | null;
 };
 
 type Framework = {
@@ -350,6 +350,20 @@ export class HaruModel {
       }
       this.model.setParameterValueByIndex(index, value, 1);
     }
+  }
+
+  /**
+   * How long the pose cross-fades between arm sets. Haru's pose3 leaves it at
+   * the framework's 0.5 s, long enough to see both arm sets half-transparent;
+   * the stage shortens it.
+   */
+  setPoseFade(seconds: number) {
+    if (this.user._pose) this.user._pose._fadeTimeSeconds = Math.max(0, seconds);
+  }
+
+  /** Settle the pose at once (on load, so she starts in her resting arm set without a fade). */
+  snapPose() {
+    this.user._pose?.updateParameters(this.model, 10);
   }
 
   /** Physics (hair), pose (arm part switching), then deform and draw. */

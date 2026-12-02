@@ -172,13 +172,13 @@ export const REST_MOUTH = 0.35;
 
 /**
  * Each companion's resting mouth, from her character note: Nef dry and
- * knowing, Yuri a calm warmth, Ellie a "hmph" just short of a frown, Amy a
+ * knowing, Yuri a calm warmth, Ellie a "hmph", corners just down, Amy a
  * shy small smile, Sunny a big bright one.
  */
 export const REST_MOUTHS: Readonly<Record<string, number>> = {
   nef: REST_MOUTH,
   yuri: 0.55,
-  capella: 0.05,
+  capella: -0.1,
   amethyst: 0.4,
   sonora: 0.9,
 };
@@ -262,14 +262,14 @@ export function withExpression(values: HaruValues, expression: readonly Expressi
 
 /**
  * Blush through Haru's Blushing expression: its PARAM_TERE (the cheek flush)
- * follows the blush fully; the rest of it (a shy face) at half weight, so a
+ * follows the blush fully; the rest of it (a shy face) at `faceWeight` (half by default), so a
  * blushing tsundere still looks cross.
  */
-export function withBlush(values: HaruValues, blushing: readonly ExpressionParam[] | null, blush: number): HaruValues {
+export function withBlush(values: HaruValues, blushing: readonly ExpressionParam[] | null, blush: number, faceWeight = 0.5): HaruValues {
   if (!blushing) return { ...values, PARAM_TERE: clamp(blush, 0, 1) };
   const tere = blushing.filter((p) => p.Id === "PARAM_TERE");
   const face = blushing.filter((p) => p.Id !== "PARAM_TERE");
-  return withExpression(withExpression(values, tere, blush), face, blush * 0.5);
+  return withExpression(withExpression(values, tere, blush), face, blush * faceWeight);
 }
 
 /**
