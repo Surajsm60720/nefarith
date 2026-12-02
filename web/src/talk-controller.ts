@@ -40,6 +40,8 @@ export type TalkContext = {
   /** Something else has the screen (the menu). */
   paused: boolean;
   visible: boolean;
+  /** The owner is typing a message: conversation mode stops listening until it's sent or cleared. */
+  typing: boolean;
 };
 
 export type TalkDeps = {
@@ -56,20 +58,22 @@ export type TalkDeps = {
 };
 
 /**
- * The mic's state machine: tap to talk, hold Space, and conversation mode,
- * with every way a capture can end early. No React or DOM here, so the races
- * are testable; useTalk wires it to the page.
+ * The mic's state machine: the mic button turns conversation mode on and off
+ * (hands-free: listens, sends on a pause, listens again after the reply), and
+ * outside it Space can be held to say one thing. Every way a capture can end
+ * early is here. No React or DOM, so the races are testable; useTalk wires it
+ * to the page.
  */
 export class TalkController {
   private state: TalkState = {
     phase: "idle",
-    mode: "tap",
+    mode: "conversation",
     transcribing: false,
     notice: null,
     conversation: false,
     micHeld: false,
   };
-  private ctx: TalkContext = { canTalk: false, busy: false, paused: false, visible: true };
+  private ctx: TalkContext = { canTalk: false, busy: false, paused: false, visible: true, typing: false };
   private readonly listeners = new Set<() => void>();
   /** The mic recording right now. */
   private capture: Mic | null = null;
@@ -102,31 +106,47 @@ export class TalkController {
   }
 
   setContext(next: Partial<TalkContext>) {
-    const wasPaused = this.ctx.paused;
+    const was = this.ctx;
     this.ctx = { ...this.ctx, ...next };
-    if (this.ctx.paused && !wasPaused) {
+    if (this.ctx.paused && !was.paused) {
       // The menu opened: stop listening and let go of the mic until it closes.
       this.holding = false;
       this.cancel();
       this.closeSession();
+    } else if (this.ctx.typing && !was.typing && this.state.conversation && this.isCapturing()) {
+      // Typing instead: stop listening (the mic stays held) until the message is sent or cleared.
+      this.cancel();
     }
     this.sync();
   }
 
-  /** The mic button. */
+  /**
+   * The mic button: conversation mode on or off. Off lets go of the mic but
+   * leaves a clip that's already sent to be answered. Outside conversation
+   * mode it also ends a Space hold's capture that is still opening or being
+   * transcribed.
+   */
   tap() {
-    const { phase } = this.state;
+    if (this.state.conversation) {
+      this.stopAll();
+      this.set({ notice: null });
+      return;
+    }
+    const { phase, transcribing } = this.state;
     if (phase === "listening") void this.finish();
     else if (phase === "opening") this.cancel();
-    else if (phase === "sending") this.abortSending();
-    else if (this.ctx.canTalk && !this.ctx.paused) {
-      this.deps.beforeListen();
-      void this.start(this.state.conversation ? "conversation" : "tap");
-    }
+    else if (phase === "sending" && transcribing) this.abortSending();
+    else if (!this.ctx.paused) this.conversationOn();
+  }
+
+  /** Is conversation mode on? Space doesn't talk then: the owner just talks. */
+  get inConversation(): boolean {
+    return this.state.conversation;
   }
 
   holdStart() {
-    if (this.holding || this.state.phase !== "idle" || !this.ctx.canTalk || this.ctx.paused) return;
+    if (this.holding || this.state.conversation) return;
+    if (this.state.phase !== "idle" || !this.ctx.canTalk || this.ctx.paused) return;
     this.holding = true;
     this.deps.beforeListen();
     void this.start("hold");
@@ -162,16 +182,21 @@ export class TalkController {
     this.stopAll();
   }
 
-  toggleConversation() {
-    if (this.state.conversation) {
-      this.stopAll();
-      this.set({ notice: null });
-      return;
-    }
-    this.set({ notice: null, conversation: true });
-    // Unlock sound now, inside the click; listening starts when the stage is quiet.
+  private conversationOn() {
+    // Unlock sound now, inside the click. Listening starts right away on a
+    // quiet stage, else when she's done.
     if (!this.ctx.busy) this.deps.beforeListen();
-    this.sync();
+    this.set({ notice: null, conversation: true, mode: "conversation" });
+    if (this.state.phase === "idle" && this.mayListen()) {
+      this.clearReopen();
+      void this.start("conversation");
+    }
+  }
+
+  /** Conversation mode may listen now. */
+  private mayListen() {
+    const { busy, paused, canTalk, visible, typing } = this.ctx;
+    return !busy && !paused && canTalk && visible && !typing;
   }
 
   dismissNotice() {
@@ -202,14 +227,17 @@ export class TalkController {
   }
 
   /** Timers that follow from the current state: reopening the mic, and letting go of an idle one. */
-  private sync() {
+  private clearReopen() {
     if (this.reopenTimer !== null) {
       this.clearTimer(this.reopenTimer);
       this.reopenTimer = null;
     }
+  }
+
+  private sync() {
+    this.clearReopen();
     const { conversation, phase } = this.state;
-    const { busy, paused, canTalk, visible } = this.ctx;
-    if (conversation && phase === "idle" && !busy && !paused && canTalk && visible) {
+    if (conversation && phase === "idle" && this.mayListen()) {
       this.reopenTimer = this.setTimer(() => {
         this.reopenTimer = null;
         void this.start("conversation");

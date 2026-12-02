@@ -77,7 +77,7 @@ function setup(options: { openMic?: () => Promise<Mic>; submit?: TalkDeps["submi
     },
     clearTimer: (id) => timers.delete(id as number),
   });
-  controller.setContext({ canTalk: true, busy: false, paused: false, visible: true });
+  controller.setContext({ canTalk: true, busy: false, paused: false, visible: true, typing: false });
   /** Move the clock on, running any timers that come due. */
   const advance = async (ms: number) => {
     now += ms;
@@ -158,7 +158,7 @@ describe("pausing and stopping", () => {
 
   it("Escape stops conversation mode even with the menu open", async () => {
     const { controller, advance, state } = setup();
-    controller.toggleConversation();
+    controller.tap();
     controller.setContext({ paused: true });
     await advance(REOPEN_MS);
     assert.equal(state().phase, "idle"); // paused: doesn't listen
@@ -178,8 +178,7 @@ describe("pausing and stopping", () => {
     });
     controller.tap();
     await tick();
-    mics[0]!.feed(0.08, 600);
-    controller.tap(); // send
+    speak(mics[0]!); // a pause sends it
     await tick();
     assert.equal(state().phase, "sending");
     assert.equal(state().transcribing, true);
@@ -192,34 +191,58 @@ describe("pausing and stopping", () => {
     assert.equal(state().notice, null);
   });
 
-  it("tapping the mic while transcribing cancels too, but not once the reply is under way", async () => {
+  it("tapping the mic while a Space clip is transcribed cancels it", async () => {
+    let signal: AbortSignal | null = null;
+    const { controller, mics, state } = setup({
+      submit: (_clip, _h, s) => {
+        signal = s;
+        return deferred<SubmitResult>().promise;
+      },
+    });
+    controller.holdStart();
+    await tick();
+    mics[0]!.feed(0.08, 600);
+    controller.holdEnd();
+    await tick();
+    assert.equal(state().transcribing, true);
+    controller.tap();
+    assert.equal(signal!.aborted, true);
+    assert.equal(state().phase, "idle");
+    assert.equal(state().conversation, false);
+  });
+
+  it("once a Space clip's reply is under way, tapping the mic turns conversation on for after it", async () => {
     let heard: () => void = () => undefined;
     let signal: AbortSignal | null = null;
     const pending = deferred<SubmitResult>();
-    const { controller, mics, state } = setup({
+    const { controller, mics, advance, state } = setup({
       submit: (_clip, h, s) => {
         heard = h;
         signal = s;
         return pending.promise;
       },
     });
-    controller.tap();
+    controller.holdStart();
     await tick();
     mics[0]!.feed(0.08, 600);
-    controller.tap();
+    controller.holdEnd();
     await tick();
     heard(); // words are back; the turn is running
+    controller.setContext({ busy: true });
     controller.tap();
     assert.equal(signal!.aborted, false);
+    assert.equal(state().conversation, true);
     assert.equal(state().phase, "sending");
     pending.resolve("replied");
     await tick();
-    assert.equal(state().phase, "idle");
+    controller.setContext({ busy: false });
+    await advance(REOPEN_MS);
+    assert.equal(state().phase, "listening");
   });
 
   it("hiding the tab stops everything", async () => {
     const { controller, mics, advance, state } = setup();
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     assert.equal(state().phase, "listening");
     controller.hidden();
@@ -229,10 +252,102 @@ describe("pausing and stopping", () => {
   });
 });
 
+describe("the mic button is conversation mode", () => {
+  it("one tap turns it on and listens straight away; another turns it off and lets go of the mic", async () => {
+    const { controller, mics, submitted, state } = setup();
+    controller.tap();
+    await tick();
+    assert.equal(state().conversation, true);
+    assert.equal(state().phase, "listening");
+    assert.equal(state().micHeld, true);
+    controller.tap();
+    assert.equal(state().conversation, false);
+    assert.equal(state().phase, "idle");
+    assert.equal(state().micHeld, false);
+    assert.equal(mics[0]!.closed, true);
+    assert.equal(submitted.length, 0);
+  });
+
+  it("turned on while she's speaking, it listens once she's done", async () => {
+    const { controller, advance, state } = setup();
+    controller.setContext({ busy: true });
+    controller.tap();
+    await advance(REOPEN_MS * 3);
+    assert.equal(state().conversation, true);
+    assert.equal(state().phase, "idle");
+    controller.setContext({ busy: false });
+    await advance(REOPEN_MS);
+    assert.equal(state().phase, "listening");
+  });
+
+  it("turned off while a clip is out, the clip is still answered but listening doesn't come back", async () => {
+    let signal: AbortSignal | null = null;
+    const pending = deferred<SubmitResult>();
+    const { controller, mics, advance, state } = setup({
+      submit: (_clip, heard, s) => {
+        signal = s;
+        heard();
+        return pending.promise;
+      },
+    });
+    controller.tap();
+    await tick();
+    speak(mics[0]!);
+    await tick();
+    assert.equal(state().phase, "sending");
+    controller.tap();
+    assert.equal(signal!.aborted, false);
+    assert.equal(state().conversation, false);
+    assert.equal(mics[0]!.closed, true);
+    pending.resolve("replied");
+    await advance(REOPEN_MS * 2);
+    assert.equal(state().phase, "idle");
+  });
+
+  it("Space doesn't talk while it's on", async () => {
+    const { controller, mics, state } = setup();
+    controller.tap();
+    await tick();
+    speak(mics[0]!);
+    await tick();
+    controller.holdStart();
+    assert.equal(controller.isHolding, false);
+    assert.equal(controller.inConversation, true);
+    assert.equal(state().mode, "conversation");
+  });
+
+  it("typing pauses listening, without sending, until the message is sent or cleared", async () => {
+    const { controller, mics, submitted, advance, state } = setup();
+    controller.tap();
+    await tick();
+    mics[0]!.feed(0.08, 400); // half a word when they start typing instead
+    controller.setContext({ typing: true });
+    assert.equal(state().phase, "idle");
+    assert.equal(state().conversation, true);
+    assert.equal(mics[0]!.closed, false); // held, for a quick return
+    await advance(REOPEN_MS * 4);
+    assert.equal(state().phase, "idle");
+    assert.equal(submitted.length, 0);
+    controller.setContext({ typing: false });
+    await advance(REOPEN_MS);
+    assert.equal(state().phase, "listening");
+    assert.equal(mics.length, 1);
+  });
+
+  it("Escape turns it off", async () => {
+    const { controller, state } = setup();
+    controller.tap();
+    await tick();
+    assert.equal(controller.escape(), true);
+    assert.equal(state().conversation, false);
+    assert.equal(state().micHeld, false);
+  });
+});
+
 describe("conversation mode", () => {
   it("keeps one mic open across turns, listening again only when the stage is quiet", async () => {
     const { controller, mics, submitted, advance, state } = setup();
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     assert.equal(state().phase, "listening");
     assert.equal(state().micHeld, true);
@@ -258,7 +373,7 @@ describe("conversation mode", () => {
 
   it("lets go of the mic after a long stretch without listening", async () => {
     const { controller, mics, advance, state } = setup();
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     speak(mics[0]!);
     await tick();
@@ -277,10 +392,10 @@ describe("conversation mode", () => {
   it("closes a mic that opens after conversation mode was turned off", async () => {
     const opening = deferred<Mic>();
     const { controller, advance, state } = setup({ openMic: () => opening.promise });
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     assert.equal(state().phase, "opening");
-    controller.toggleConversation();
+    controller.tap();
     const late = new FakeMic();
     opening.resolve(late);
     await tick();
@@ -293,7 +408,7 @@ describe("conversation mode", () => {
     const { controller, mics, advance, state } = setup({
       submit: async () => results.shift()!,
     });
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     speak(mics[0]!);
     await tick();
@@ -309,7 +424,7 @@ describe("conversation mode", () => {
 
   it("gives up after a quiet stretch and says so", async () => {
     const { controller, mics, advance, state } = setup();
-    controller.toggleConversation();
+    controller.tap();
     await advance(REOPEN_MS);
     mics[0]!.feed(0.002, 2100);
     assert.equal(state().notice, "quiet");

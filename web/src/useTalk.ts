@@ -10,6 +10,8 @@ type Options = {
   busy: boolean;
   /** Something else has the screen (the menu). */
   paused: boolean;
+  /** The owner is typing: conversation mode stops listening until the message is sent or cleared. */
+  typing: boolean;
   /** Runs inside the owner's tap or key press: stop her speech, unlock sound for the reply. */
   beforeListen: () => void;
   /** Send the clip; call `heard` once the words are back. */
@@ -22,7 +24,7 @@ const INTERACTIVE =
   'button, a[href], input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="tab"], [role="switch"], [role="checkbox"], [role="menuitem"]';
 
 /**
- * Does holding Space here mean "talk"? Yes on the page itself and on
+ * Outside conversation mode, does holding Space here mean "talk"? Yes on the page itself and on
  * non-interactive parts of it (stage, script), and in the message box while
  * it's empty. No in any other control (a focused button keeps Space), and
  * never inside the menu.
@@ -53,8 +55,13 @@ export function useTalk(options: Options) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
 
   useEffect(() => {
-    controller.setContext({ canTalk: options.canTalk, busy: options.busy, paused: options.paused });
-  }, [controller, options.canTalk, options.busy, options.paused]);
+    controller.setContext({
+      canTalk: options.canTalk,
+      busy: options.busy,
+      paused: options.paused,
+      typing: options.typing,
+    });
+  }, [controller, options.canTalk, options.busy, options.paused, options.typing]);
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
@@ -64,6 +71,8 @@ export function useTalk(options: Options) {
         return;
       }
       if (event.code !== "Space" || event.isComposing || event.keyCode === 229) return;
+      // In conversation mode the owner just talks: Space types and scrolls as usual.
+      if (controller.inConversation) return;
       if (event.metaKey || event.ctrlKey || event.altKey || !spaceTalks(event.target)) return;
       // Holding Space talks here, so it mustn't type or scroll.
       event.preventDefault();
@@ -101,7 +110,6 @@ export function useTalk(options: Options) {
   return {
     ...state,
     toggleMic: () => controller.tap(),
-    toggleConversation: () => controller.toggleConversation(),
     dismissNotice: () => controller.dismissNotice(),
   };
 }

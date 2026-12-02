@@ -19,52 +19,72 @@ export function MicGlyph({ className }: { className?: string }) {
 
 type MicButtonProps = {
   phase: TalkPhase;
-  /** Sent, words not back yet: tapping calls it off. */
+  /** Sent, words not back yet. */
   transcribing: boolean;
+  /** Conversation mode is on: the button turns it off. */
+  conversation: boolean;
+  /** A companion is thinking or speaking: listening waits for her. */
+  herTurn: boolean;
+  /** The owner is typing: listening waits for the message. */
+  typing: boolean;
+  speakerName: string;
   disabled: boolean;
   onToggle: () => void;
   /** Receives `--mic-level` while listening. */
   meterRef: Ref<HTMLButtonElement>;
 };
 
-/** Tap to talk; tap again to send. The button is the mic's light. */
-export function MicButton({ phase, transcribing, disabled, onToggle, meterRef }: MicButtonProps) {
-  const live = phase === "listening";
-  const cancellable = phase === "opening" || (phase === "sending" && transcribing);
-  const label = live ? "Send what you said" : cancellable ? "Cancel" : phase === "sending" ? "Waiting for the reply" : "Talk";
+/** Where the mic is, for its look (`data-state`) and what it says it does. */
+export type MicState = "off" | "opening" | "listening" | "hearing" | "her-turn" | "paused" | "on" | "holding";
+
+export function micState(props: Pick<MicButtonProps, "phase" | "transcribing" | "conversation" | "herTurn" | "typing">): MicState {
+  const { phase, transcribing, conversation, herTurn, typing } = props;
+  if (!conversation) {
+    // Outside conversation mode the mic only runs for a Space hold.
+    if (phase === "opening" || phase === "listening") return "holding";
+    if (phase === "sending" && transcribing) return "hearing";
+    return "off";
+  }
+  if (phase === "opening") return "opening";
+  if (phase === "listening") return "listening";
+  if (phase === "sending" && transcribing) return "hearing";
+  if (typing) return "paused";
+  if (herTurn || phase === "sending") return "her-turn";
+  return "on";
+}
+
+/**
+ * The mic button turns conversation mode on and off: once on, it listens,
+ * sends when you pause, and listens again after the reply. Its look says
+ * which of those it's doing.
+ */
+export function MicButton(props: MicButtonProps) {
+  const { disabled, onToggle, meterRef, speakerName } = props;
+  const state = micState(props);
+  const label: Record<MicState, string> = {
+    off: "Start talking",
+    holding: "Listening while you hold Space",
+    opening: "Conversation on, opening the mic. Tap to stop",
+    listening: "Conversation on, listening. Tap to stop",
+    hearing: props.conversation ? "Conversation on, catching what you said. Tap to stop" : "Cancel",
+    "her-turn": `Conversation on, ${speakerName} is answering. Tap to stop`,
+    paused: "Conversation on, paused while you type. Tap to talk instead",
+    on: "Conversation on. Tap to stop",
+  };
   return (
     <button
       ref={meterRef}
       type="button"
       className="mic"
-      data-phase={phase}
-      aria-pressed={live || phase === "opening"}
-      aria-label={label}
-      title={phase === "idle" ? "Talk (or hold Space)" : label}
-      disabled={disabled || (phase === "sending" && !transcribing)}
+      data-phase={props.phase}
+      data-state={state}
+      aria-pressed={props.conversation}
+      aria-label={label[state]}
+      title={state === "off" ? "Talk hands-free (or hold Space to say one thing)" : label[state]}
+      disabled={disabled}
       onClick={onToggle}
     >
       <MicGlyph />
-    </button>
-  );
-}
-
-/**
- * Conversation mode: listening resumes after each reply. While it's on the
- * mic stays open between turns, and the toggle says so.
- */
-export function ConversationToggle({ on, micHeld, onToggle }: { on: boolean; micHeld: boolean; onToggle: () => void }) {
-  return (
-    <button
-      type="button"
-      className={`talk-mode${on ? " on" : ""}${micHeld ? " held" : ""}`}
-      aria-pressed={on}
-      title={micHeld ? "The mic stays on while Conversation is on" : undefined}
-      onClick={onToggle}
-    >
-      {micHeld ? <MicGlyph className="talk-mode-mic" /> : <span className="voice-dot" aria-hidden="true" />}
-      Conversation
-      {micHeld ? <span className="talk-mode-note">mic on</span> : null}
     </button>
   );
 }

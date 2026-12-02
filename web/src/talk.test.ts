@@ -4,7 +4,7 @@ import { isTalkError, talkLine, type TalkView } from "./talk.ts";
 
 const base: TalkView = {
   phase: "idle",
-  mode: "tap",
+  mode: "conversation",
   transcribing: false,
   notice: null,
   conversation: false,
@@ -20,7 +20,6 @@ describe("talkLine", () => {
 
   it("tells you how to finish, per way of talking", () => {
     assert.match(talkLine({ ...base, phase: "listening", mode: "hold" }), /Let go of Space/);
-    assert.match(talkLine({ ...base, phase: "listening", mode: "tap" }), /Tap the mic again/);
     assert.match(talkLine({ ...base, phase: "listening", mode: "conversation" }), /Pause when you're done/);
   });
 
@@ -46,5 +45,10 @@ describe("talkLine", () => {
     assert.match(talkLine({ ...base, conversation: true, thinking: true }), /Ellie is thinking. Listening resumes/);
     assert.match(talkLine({ ...base, conversation: true, speaking: true }), /Listening resumes when Ellie is done/);
     assert.equal(talkLine({ ...base, speaking: true }), "");
+  });
+
+  it("says listening is paused while the owner types in conversation mode", () => {
+    assert.match(talkLine({ ...base, conversation: true, typing: true }), /paused while you type/);
+    assert.equal(talkLine({ ...base, typing: true }), "");
   });
 });

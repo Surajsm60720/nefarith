@@ -56,7 +56,7 @@ It also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz
 
 Without the voice server, chat still works; **Say that** has nothing to play.
 
-With transcription ready you can talk instead of typing: tap the mic beside the message box (tap again to send), or hold Space while the message box is empty (once it has text, Space types). **Conversation** reopens the mic after each spoken reply and sends when you pause; Escape or leaving the tab stops it. What you say is saved as your message, marked with a small mic; the audio isn't kept.
+With transcription ready you can talk instead of typing: tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type in the box; tap it again, press Escape or leave the tab to stop. Outside that, hold Space while the message box is empty to say one thing (once it has text, Space types). Speech is heard as English or Japanese only, and calling a companion by name ("Hey Amy", "can I talk to Yuri", 「ユリ、ちょっと見て」) brings her on stage. What you say is saved as your message, marked with a small mic; the audio isn't kept.
 
 ### Companion models (optional)
 

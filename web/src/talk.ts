@@ -1,8 +1,8 @@
 /** Talking to the cast: states and what the owner is told about them. */
 
 export type TalkPhase = "idle" | "opening" | "listening" | "sending";
-/** tap: tap to start and stop. hold: hold Space. conversation: ends on silence, reopens after replies. */
-export type TalkMode = "tap" | "hold" | "conversation";
+/** hold: hold Space to say one thing. conversation: the mic button's hands-free mode; ends on a pause, reopens after replies. */
+export type TalkMode = "hold" | "conversation";
 
 /** Why the last attempt didn't go through, or something worth saying about it. */
 export type TalkNotice =
@@ -59,6 +59,8 @@ export type TalkView = {
   transcribing: boolean;
   notice: TalkNotice | null;
   conversation: boolean;
+  /** The owner is typing instead, so conversation mode isn't listening. */
+  typing?: boolean;
   /** A companion is thinking or speaking. */
   thinking: boolean;
   speaking: boolean;
@@ -71,11 +73,11 @@ export function talkLine(view: TalkView): string {
   if (phase === "opening") return "Opening the mic…";
   if (phase === "listening") {
     if (mode === "hold") return "Listening. Let go of Space to send.";
-    if (mode === "tap") return "Listening. Tap the mic again to send.";
-    return notice === "silence" ? "Didn't catch that. Go ahead." : "Listening. Pause when you're done.";
+    return notice === "silence" ? "Didn't catch that. Go ahead." : "Listening. Pause when you're done, tap the mic to stop.";
   }
   if (phase === "sending" && view.transcribing) return "Catching what you said…";
   if (notice) return noticeLine(notice, mode);
+  if (view.conversation && view.typing) return "Listening paused while you type. Send it, clear the box, or tap the mic to talk again.";
   if (view.conversation && view.thinking) return `${speakerName} is thinking. Listening resumes when she's done.`;
   if (view.conversation && view.speaking) return `Listening resumes when ${speakerName} is done.`;
   return "";
@@ -108,7 +110,7 @@ function noticeLine(notice: TalkNotice, mode: TalkMode): string {
     case "silence":
       return "Didn't catch that. Try again.";
     case "too-short":
-      return mode === "hold" ? "Hold Space while you talk." : "Too short. Tap, talk, then tap again.";
+      return mode === "hold" ? "Hold Space while you talk." : "Too short. Say it again.";
     case "quiet":
       return "Stopped listening after a quiet half minute. Tap the mic to talk.";
   }

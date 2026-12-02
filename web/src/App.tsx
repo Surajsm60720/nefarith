@@ -32,7 +32,7 @@ import { Stage, type PresenceState } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
-import { ConversationToggle, MicButton } from "./TalkControls.tsx";
+import { MicButton } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
 
@@ -109,6 +109,8 @@ export default function App() {
   const [longSession, setLongSession] = useState(false);
   const [voiceLocale, setVoiceLocale] = useState<VoiceLocale>("en");
   const [draft, setDraft] = useState("");
+  /** Typing during conversation mode: listening waits until the message is sent, or the box is cleared and left. */
+  const [typingPause, setTypingPause] = useState(false);
   const [status, setStatus] = useState("");
   const [statusError, setStatusError] = useState(false);
   const [health, setHealth] = useState("Checking…");
@@ -690,6 +692,7 @@ export default function App() {
     }
     setStreaming(true);
     setDraft("");
+    setTypingPause(false);
     setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
     try {
@@ -1094,6 +1097,7 @@ export default function App() {
     canTalk: Boolean(activeId) && !streaming,
     busy: streaming || speaking || speechPending,
     paused: railOpen,
+    typing: typingPause,
     beforeListen() {
       stopSample();
       stopAllSpeech();
@@ -1103,6 +1107,11 @@ export default function App() {
     submit: sendVoice,
     levelRef: micRef,
   });
+
+  // Conversation mode ended (the mic, Escape, a quiet stretch): nothing left to pause.
+  useEffect(() => {
+    if (!talk.conversation) setTypingPause(false);
+  }, [talk.conversation]);
 
   talkSendingRef.current = talk.phase === "sending";
   const busyNow = streaming || talk.phase === "sending";
@@ -1116,6 +1125,7 @@ export default function App() {
   const micLive = talk.phase === "listening" || talk.phase === "opening";
   const talkText = talkLine({
     ...talk,
+    typing: typingPause,
     thinking: streaming,
     speaking: speaking || speechPending,
     speakerName,
@@ -1450,8 +1460,16 @@ export default function App() {
             <MicButton
               phase={talk.phase}
               transcribing={talk.transcribing}
-              disabled={!activeId || (streaming && talk.phase === "idle")}
-              onToggle={talk.toggleMic}
+              conversation={talk.conversation}
+              herTurn={streaming || speaking || speechPending}
+              typing={typingPause}
+              speakerName={speakerName}
+              disabled={!activeId}
+              onToggle={() => {
+                // Paused for typing: the mic means "talk now", so listening comes back.
+                if (talk.conversation && typingPause) setTypingPause(false);
+                else talk.toggleMic();
+              }}
               meterRef={micRef}
             />
             <label className="sr-only" htmlFor="prompt">
@@ -1461,10 +1479,14 @@ export default function App() {
               id="prompt"
               ref={promptRef}
               rows={1}
-              placeholder={micLive ? "Listening…" : `Or type to ${speakerName}…`}
+              placeholder={micLive ? "Listening… or type" : `Or type to ${speakerName}…`}
               value={draft}
+              onBlur={(event) => {
+                if (!event.target.value.trim()) setTypingPause(false);
+              }}
               onChange={(event) => {
                 setDraft(event.target.value);
+                if (talk.conversation && event.target.value.trim()) setTypingPause(true);
                 // iOS Safari and Firefox lack field-sizing: grow by hand.
                 const area = event.target;
                 if (!CSS.supports("field-sizing", "content")) {
@@ -1483,12 +1505,14 @@ export default function App() {
             <p className={`status${statusIsError ? " error" : ""}`} role="status">
               {statusText}
             </p>
-            {statusText ? null : (
+            {statusText || talk.conversation ? null : (
               <p className="talk-hint" aria-hidden="true">
-                Hold Space to talk while the message box is empty.
+                <span className="talk-hint-touch">Tap the mic to talk hands-free.</span>
+                <span className="talk-hint-keys">
+                  Tap the mic to talk hands-free, or hold Space to say one thing.
+                </span>
               </p>
             )}
-            <ConversationToggle on={talk.conversation} micHeld={talk.micHeld} onToggle={talk.toggleConversation} />
           </div>
           {scriptOpen ? null : (
             <p className="sr-only" aria-live="polite">

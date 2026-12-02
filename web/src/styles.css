@@ -1230,59 +1230,32 @@ button {
   opacity: 0.8;
 }
 
-.talk-mode {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--night-line);
-  border-radius: 999px;
-  background: transparent;
+/* Conversation on but not recording (her turn, catching what you said, paused for typing):
+   the mic is still held, so the button keeps a red ring. */
+.mic[data-state="her-turn"],
+.mic[data-state="hearing"],
+.mic[data-state="paused"],
+.mic[data-state="on"] {
+  border: 2px solid var(--danger);
+  background: color-mix(in oklab, var(--danger) 22%, var(--night));
+  color: white;
+}
+
+.mic[data-state="paused"] {
+  border-style: dashed;
   color: var(--moon-dim);
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
-.talk-mode:hover,
-.talk-mode:focus-visible {
-  border-color: var(--glow-soft);
-  color: var(--moon);
-  outline: none;
+.mic[data-state="her-turn"]:hover,
+.mic[data-state="hearing"]:hover,
+.mic[data-state="paused"]:hover,
+.mic[data-state="on"]:hover {
+  background: color-mix(in oklab, var(--danger) 36%, var(--night));
 }
 
-.talk-mode:focus-visible {
-  outline: 2px solid var(--glow);
-  outline-offset: 1px;
-}
-
-.talk-mode.on {
-  border-color: color-mix(in oklab, #2e9a6a 70%, var(--night-line));
-  color: var(--moon);
-}
-
-.talk-mode.on .voice-dot {
-  background: #2e9a6a;
-  opacity: 1;
-  box-shadow: 0 0 6px #6fd6a6;
-}
-
-/* Conversation mode holding the mic: say so on the toggle itself. */
-.talk-mode.held {
-  border-color: color-mix(in oklab, var(--danger) 70%, var(--night-line));
-}
-
-.talk-mode-mic {
-  width: 14px;
-  height: 14px;
-  color: color-mix(in oklab, var(--danger) 40%, white);
-}
-
-.talk-mode-note {
-  color: color-mix(in oklab, var(--danger) 40%, white);
-  font-weight: 700;
+/* Touch screens have no Space bar to hold. */
+.talk-hint-touch {
+  display: none;
 }
 
 .mic[data-phase="sending"]:not(:disabled) {
@@ -1554,14 +1527,16 @@ button {
   .pill,
   .segmented button,
   .replay,
-  .rail-tab,
-  .talk-mode {
+  .rail-tab {
     min-height: 44px;
   }
 
-  /* No Space bar to hold on a phone. */
-  .talk-hint {
-    visibility: hidden;
+  .talk-hint-touch {
+    display: inline;
+  }
+
+  .talk-hint-keys {
+    display: none;
   }
 
   .segmented button {
