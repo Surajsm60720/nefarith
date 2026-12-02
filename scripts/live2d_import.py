@@ -45,14 +45,19 @@ def decode_names(zf: zipfile.ZipFile) -> tuple[list[str], str]:
     infos = zf.infolist()
     if all(info.flag_bits & 0x800 for info in infos):
         return [info.filename for info in infos], "utf-8"
-    raw = [info.filename.encode("cp437") if not info.flag_bits & 0x800 else info.filename.encode("utf-8") for info in infos]
+    # Entries flagged UTF-8 are already right; only unflagged ones need a codec guess.
+    # (Archives often mix both: plain-ASCII entries carry no flag.)
+    flagged = [bool(info.flag_bits & 0x800) for info in infos]
+    raw = [None if f else info.filename.encode("cp437") for info, f in zip(infos, flagged)]
+    def build(codec: str) -> list[str]:
+        return [info.filename if f else b.decode(codec) for info, f, b in zip(infos, flagged, raw)]
     for codec in CODECS:
         try:
-            names = [b.decode(codec) for b in raw]
+            names = build(codec)
         except UnicodeDecodeError:
             continue
-        return names, codec
-    return [b.decode("cp437") for b in raw], "cp437"
+        return names, codec if not any(flagged) else f"utf-8+{codec}"
+    return build("cp437"), "cp437"
 
 
 def safe_path(name: str) -> PurePosixPath | None:
