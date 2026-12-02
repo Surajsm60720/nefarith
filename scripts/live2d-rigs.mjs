@@ -32,14 +32,13 @@ const STOCK = Boolean(process.env.LIVE2D_STOCK);
  */
 const ASSIGNMENTS = {
   nef: { slug: "model-7cb5e918", rig: "angel", mesh: ["angel", "nef"], texture: 4096 },
-  capella: { slug: "model-7cb5e918", rig: "angel", mesh: ["angel", "capella"], texture: 4096 },
+  capella: { folder: "CincauCincai01_vts", rig: "cincau", mesh: ["cincau", "capella"], texture: 4096 },
   // Live2D's own sample: the same notice as Haru.
   // IceGirl, bought by the owner (commercial and personal use granted). Epsilon stays fetched but unused.
   amethyst: { folder: "IceGirl_Live2d/IceGIrl Live2D", rig: "ice", mesh: ["ice", "amethyst"], texture: 4096 },
-  // The owner's model of unknown source: local testing only until its licence is known.
-  yuri: { folder: "YELLOW_HAIR_GIRL", rig: "yellow", mesh: ["yellow", "yuri"], texture: 4096 },
+  yuri: { folder: "Alexia", rig: "alexia", mesh: ["alexia", "yuri"], texture: 4096 },
   sonora: { slug: "tubasa-014", rig: "tubasa", mesh: ["tubasa", "sonora"], texture: 4096 },
-  // Imported but not used: Narielle (was Amy), Kuro-chan (was Yuri).
+  // Not used: Narielle, Kuro-chan, the yellow-haired model, Epsilon.
 };
 
 /** The model3.json for an assignment, or null with a reason. */

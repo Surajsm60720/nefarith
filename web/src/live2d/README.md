@@ -5,8 +5,8 @@ The 2D stage shows no creator lines; credits for every model are kept here. None
 | Companion | Model | Creator / source |
 | --- | --- | --- |
 | Nef | Strawberry Angel | dreamboxworkshop (booth.pm, zuzuhousech/items/8015663) |
-| Yuri | Yellow-haired model | Source pending |
-| Ellie | Strawberry Angel | dreamboxworkshop (booth.pm, zuzuhousech/items/8015663) |
+| Yuri | Alexia | Source pending |
+| Ellie | CincauCincai | Source pending |
 | Amy | IceGirl | TianyeLulu (tianyelulu.booth.pm/items/5973194) |
 | Sunny | TUBASA_014 | BTRP (BTraphen) (booth.pm/en/items/7115784) |
 
@@ -18,6 +18,7 @@ Fallback and unused models:
 | Epsilon | Live2D Inc. sample data. This content uses sample data owned and copyrighted by Live2D Inc. | Fetched, not used |
 | Narielle | momomizuvt (booth.pm/en/items/6918227) | Imported, not used |
 | Kuro-chan | kuroch (kuroch.booth.pm/items/8747146) | Imported, not used |
+| Yellow-haired model | Source pending | Local, not used |
 
 Live2D's Sample Data Terms require the notice above to be shown while Haru or Epsilon is on stage, so the stage still shows it then (and only then).
 

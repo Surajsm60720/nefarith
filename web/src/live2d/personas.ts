@@ -109,7 +109,31 @@ export const ELLIE: Persona = {
   },
 };
 
-const PERSONAS: Readonly<Record<string, Persona>> = { capella: ELLIE };
+/**
+ * Yuri, the calm older sister: soft half-lidded eyes and a gentle small smile
+ * at rest, steady eye contact with slow, few saccades, chin level.
+ */
+export const YURI: Persona = {
+  rest: {
+    crossed: false,
+    chin: 0.01,
+    turn: 0,
+    offsets: {
+      PARAM_EYE_L_OPEN: -0.22,
+      PARAM_EYE_R_OPEN: -0.22,
+      PARAM_MOUTH_FORM: 0.12,
+      PARAM_BROW_L_Y: 0.08,
+      PARAM_BROW_R_Y: 0.08,
+    },
+    gaze: { avert: 0.1, saccades: 0.7, headFollow: 0.45 },
+  },
+  moods: {
+    // A warm, unhurried laugh rather than a burst.
+    laughing: { then: { after: 1.8, mood: "happy", intensity: 0.6 } },
+  },
+};
+
+const PERSONAS: Readonly<Record<string, Persona>> = { capella: ELLIE, yuri: YURI };
 
 export function personaFor(agentId: string): Persona | null {
   return PERSONAS[agentId] ?? null;

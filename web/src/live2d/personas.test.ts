@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, MoodMixer, RECIPES, type Mood } from "../moods.ts";
 import { haruValues, restMouthFor, withBlush, type HaruPose } from "./haruParams.ts";
-import { ArmLatch, ELLIE, MoodTracker, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./personas.ts";
+import { ArmLatch, ELLIE, MoodTracker, YURI, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./personas.ts";
 
 const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, arms: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
 const CLOSED = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
@@ -24,9 +24,10 @@ function frame(agentId: string, mood: Mood, at = 5, intensity = 1) {
 }
 
 describe("personas", () => {
-  it("only Ellie has one; everyone else is untouched", () => {
+  it("Ellie and Yuri have one; everyone else is untouched", () => {
     expect(personaFor("capella")).toBe(ELLIE);
-    for (const id of ["nef", "yuri", "amethyst", "sonora"]) expect(personaFor(id)).toBeNull();
+    expect(personaFor("yuri")).toBe(YURI);
+    for (const id of ["nef", "amethyst", "sonora"]) expect(personaFor(id)).toBeNull();
     const base = RECIPES.neutral.gaze;
     expect(personaGaze(base, null, { neutral: 1 })).toBe(base);
     expect(personaHead(null, {})).toEqual({ turn: 0, chin: 0 });
@@ -137,3 +138,16 @@ describe("ArmLatch", () => {
     expect(latch.update(false, 3)).toBe(false);
   });
 });
+
+describe("Yuri at rest", () => {
+  it("soft half-lidded eyes, a gentle small smile, steady unhurried gaze", () => {
+    const yuri = frame("yuri", "neutral");
+    const nef = frame("nef", "neutral");
+    expect(yuri.values.PARAM_EYE_L_OPEN).toBeLessThan(0.85);
+    expect(yuri.values.PARAM_EYE_L_OPEN).toBeGreaterThan(0.6);
+    expect(yuri.values.PARAM_MOUTH_FORM).toBeGreaterThan(nef.values.PARAM_MOUTH_FORM);
+    expect(yuri.gaze.saccades).toBeLessThan(nef.gaze.saccades);
+    expect(yuri.gaze.avert).toBeLessThan(0.2);
+  });
+});
+

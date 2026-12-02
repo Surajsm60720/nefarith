@@ -492,6 +492,11 @@ export class HaruModel {
    * Pose part switches (haru.pose3.json groups). The framework's pose reads
    * these each frame and cross-fades the parts, so changing them is smooth.
    */
+  /** Hide the rig's parts that have no switch (set every frame, before deforming). */
+  private hideParts() {
+    for (const id of this.rig.hiddenParts ?? []) this.model.setPartOpacityById(this.ids.getId(id), 0);
+  }
+
   setParts(values: Record<string, number>) {
     for (const [id, value] of Object.entries(values)) {
       const index = this.index(id);
@@ -517,6 +522,7 @@ export class HaruModel {
   draw(dt: number, mvp: Float32Array, width: number, height: number) {
     this.user._physics?.evaluate(this.model, dt);
     this.user._pose?.updateParameters(this.model, dt);
+    this.hideParts();
     this.model.update();
     const gl = this.gl;
     gl.viewport(0, 0, width, height);

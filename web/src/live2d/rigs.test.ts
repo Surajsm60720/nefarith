@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, MoodMixer } from "../moods.ts";
 import { haruValues, type HaruPose } from "./haruParams.ts";
-import { ANGEL_RIG, EPSILON_RIG, HARU_RIG, ICE_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
+import { ALEXIA_RIG, ANGEL_RIG, CINCAU_RIG, EPSILON_RIG, HARU_RIG, ICE_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
 import { deviceTextureCap, faceMatrix, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
 
 const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, arms: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
@@ -144,6 +144,33 @@ describe("IceGirl", () => {
     expect(extras.Param33).toBe(1);
     expect(extras.Param44).toBeCloseTo(0.7);
     expect(rigValues(ICE_RIG, { ...values(), PARAM_TERE: 0.6 }).Param31).toBeCloseTo(0.6);
+  });
+});
+
+describe("Cincau and Alexia", () => {
+  it("Ellie's Cincau: dress on, beret and bald off; heavy blush for blush, her mad brows for anger", () => {
+    const extras = rigExtras(CINCAU_RIG, { angry: 1, heartbroken: 1 }, 0.5);
+    expect(extras.Param9).toBe(1);
+    expect(extras.Param10).toBe(0);
+    expect(extras.Param12).toBe(0);
+    expect(extras.Param13).toBe(1);
+    expect(extras.Param8).toBeCloseTo(0.55);
+    expect(extras.Param).toBeCloseTo(0.5);
+    const v = rigValues(CINCAU_RIG, { ...values("neutral", 0.7), PARAM_TERE: 0.8 });
+    expect(v.Param7).toBeCloseTo(0.8);
+    expect(v.ParamMouthOpen).toBeGreaterThan(0.4);
+  });
+
+  it("Yuri's Alexia: one eye colour, no sunglasses, glasses or pose; ears and tail hidden; 0..30 switches", () => {
+    const extras = rigExtras(ALEXIA_RIG, { angry: 1 }, 1);
+    expect(extras.Param62).toBe(30);
+    expect(extras.Param63).toBe(30);
+    expect(extras.Param11).toBe(0);
+    expect(extras.Param64).toBe(0);
+    expect(extras.Param57).toBe(14);
+    expect(extras.Param59).toBe(30);
+    expect(ALEXIA_RIG.hiddenParts).toEqual(expect.arrayContaining(["Part21", "Part22", "Part15", "ArtMesh202_Skinning", "Part9"]));
+    expect(rigValues(ALEXIA_RIG, { ...values(), PARAM_TERE: 0.5 }).Param58).toBeCloseTo(15);
   });
 });
 

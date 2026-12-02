@@ -43,6 +43,8 @@ export type RigProfile = {
   framing: { top: number; span: number; faceScale?: number; faceY?: number };
   /** Part ids whose drawables make up the face (skin only, not hair), for framing. */
   faceParts?: string[];
+  /** Parts never shown (pieces the model has no switch for), hidden every frame. */
+  hiddenParts?: string[];
   /** Parameters driven by tears 0..1 (value at full tears). */
   tearsParams?: Record<string, number>;
   /** Largest texture edge uploaded to the GPU on a desktop (larger ones are scaled down while decoding; phones cap at 2048). */
@@ -242,7 +244,64 @@ export const ICE_RIG: RigProfile = {
   maxTexture: 4096,
 };
 
+/**
+ * CincauCincai, for Ellie. Standard angles and eyes; her own switches: Param6
+ * normal blush (on at rest), Param7 heavy blush, Param13/16/14 the mad brows
+ * and eyes, Param8 gloom lines, Param3 confusion, Param tears, Param15 shock
+ * eyes. Param9/Param10 dress and beret, Param12 must stay 0.
+ */
+export const CINCAU_RIG: RigProfile = {
+  id: "cincau",
+  params: {
+    ...STANDARD,
+    PARAM_MOUTH_OPEN_Y: [{ id: "ParamMouthOpen" }],
+    PARAM_EYE_L_SMILE: [],
+    PARAM_EYE_R_SMILE: [{ id: "ParamEyeRSmile" }],
+    PARAM_TERE: [{ id: "Param7" }],
+  },
+  // Dress on, beret off (she reads as herself in the dress; no hairband exists to keep).
+  constants: { Param9: 1, Param10: 0, Param12: 0 },
+  tearsParams: { Param: 1 },
+  moodParams: {
+    angry: { Param13: 1, Param16: 1, Param14: 1 },
+    tsundere: { Param13: 0.45, Param16: 0.45, Param14: 0.35 },
+    heartbroken: { Param8: 0.55 },
+    flustered: { Param3: 0.8 },
+    scared: { Param15: 0.8 },
+  },
+  faceParts: ["Wajah"],
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
+/**
+ * Alexia, for Yuri. Her toggles run 0..30. Standard face ids plus her own:
+ * Param58 blush, Param59 tears, Param57/Param53 anger, Param44 sweat,
+ * Param43 question mark. Sunglasses, glasses, the cigarette pose and the
+ * eye-colour switches are held off or set in `constants`; her animal ears are
+ * hidden by part.
+ */
+export const ALEXIA_RIG: RigProfile = {
+  id: "alexia",
+  params: { ...STANDARD, PARAM_TERE: [{ id: "Param58", scale: 30 }] },
+  // Both eye-colour switches on: one colour for both eyes (recoloured violet). Sunglasses, glasses, arms-crossed pose off.
+  constants: { Param11: 0, Param64: 0, Param61: 0, Param62: 30, Param63: 30 },
+  // No switch for these: animal ears (head and hood), tail, sunglasses, the hand-to-mouth action pose.
+  hiddenParts: ["Part21", "Part22", "Part15", "ArtMesh202_Skinning", "Part9", "Part10", "Part13"],
+  tearsParams: { Param59: 30 },
+  moodParams: {
+    angry: { Param57: 14 },
+    scared: { Param44: 30 },
+    flustered: { Param44: 12 },
+  },
+  faceParts: ["Part38"],
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
 export const RIGS: Readonly<Record<string, RigProfile>> = {
+  cincau: CINCAU_RIG,
+  alexia: ALEXIA_RIG,
   ice: ICE_RIG,
   epsilon: EPSILON_RIG,
   yellow: YELLOW_RIG,

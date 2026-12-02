@@ -22,6 +22,7 @@ allow recolouring).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -75,6 +76,26 @@ LAYOUTS: dict[str, dict[str, str]] = {
         "Part4": "eye", "Part": "eye", "Part10": "eye", "Part11": "eye", "Part5": "eye", "Part6": "eye",
         "Part9": "face", "Part7": "face", "Mouth": "mouth", "Part8": "face", "ear": "face", "Part2": "body",
     },
+    # CincauCincai, for Ellie (dress on, beret off).
+    "cincau": {
+        "Part2": "hair", "Part31": "hair", "Twintails": "hair",
+        "Part3": "ribbon", "Part4": "ribbon", "Beret": "ribbon",
+        "Mata": "eye", "Part5": "eye", "Part8": "eye", "Part6": "eye", "Part9": "eye", "Part7": "eye", "Part10": "eye",
+        "Wajah": "face", "Hidung": "face", "Part16": "face", "Leher": "face", "Part15": "face", "Part12": "face",
+        "Part11": "mouth", "Part13": "mouth", "Part14": "mouth",
+        "Kerah": "body", "Dress": "body", "Dress2": "body", "Part24": "body", "Part27": "body", "Rok": "body",
+        "Part28": "legs",
+    },
+    # Alexia, for Yuri. Sunglasses, the action pose, the pyjama set, animal ears and tail stay hidden.
+    "alexia": {
+        "Part37": "hair", "Part28": "hair", "ArtMesh45_Skinning": "hair",
+        "Part66": "eye", "Part67": "eye", "Part68": "eye",
+        "Part38": "face", "Part41": "face", "Part3": "face", "Part2": "face", "Part5": "face", "Part8": "face", "Part4": "face",
+        "Part39": "mouth", "Part40": "mouth",
+        "Part47": "ribbon", "Part48": "ribbon", "Part49": "ribbon", "Part44": "ribbon", "ArtMesh135_Skinning": "hair", "ArtMesh136_Skinning": "hair",
+        "Part42": "body", "Part43": "body", "Part45": "body", "Part46": "body", "Part50": "body", "Part51": "body",
+        "Part52": "body", "Part53": "body", "Part54": "body", "Part55": "body", "Part56": "body", "Part57": "body", "Part58": "body",
+    },
     # The owner's yellow-haired model (source unknown; local testing only).
     "yellow": {
         "Part01HairFront001": "hair", "Part01HairSide001": "hair", "Part01HairBack001": "hair",
@@ -110,6 +131,7 @@ PALETTES: dict[str, dict] = {
         "backskirt": ["#4A121E", "#7A2236", "#A84A5C"],
         "legs": ["#2A0C14", "#4A1A24", "#7A3442"],
         "wings": ["#C8B8A4", "#F2E8D8", "#FFFDF8"],
+        "dark": ["#2A0810", "#5A1626", "#8E3446"],
     },
     "amethyst": {
         "hair": ["#3A2C5C", "#7E6AB0", "#C8B8EC"],
@@ -135,12 +157,13 @@ PALETTES: dict[str, dict] = {
         "wings": ["#C4B08E", "#F4EAD6", "#FFFCF4"],
     },
     "yuri": {
-        "hair": ["#1E0F24", "#5A3A5E", "#A586B8"],
+        "hair": ["#1E0F24", "#5A3A5E", "#94729F"],
         "hairGamma": 1.4,
         "iris": "#8A73B0",
         "liner": ["#160C1A", "#2E1E34", "#4E3A56"],
         "brow": ["#2A1A2E", "#4A2E52", "#76587E"],
-        "fabric": ["#2A1832", "#583A64", "#9A7CA8"],
+        "fabric": ["#7E7A8C", "#C8C4D4", "#F4F2FA"],
+        "dark": ["#1E1024", "#4A2C55", "#86689A"],
         "silver": ["#7E7A8C", "#C8C4D4", "#F4F2FA"],
         "accent": ["#62626E", "#B4B4C2", "#F2F2F8"],
         "backskirt": ["#22132A", "#4A2C55", "#7E5E8C"],
@@ -158,6 +181,8 @@ DRAWABLE_ROLES: dict[str, dict[str, str]] = {
         **{d: "hair" for d in ("ArtMesh", "ArtMesh317", "ArtMesh99", "ArtMesh237", "ArtMesh326", "ArtMesh79", "ArtMesh381", "ArtMesh236")},
         **{d: "face" for d in ("ArtMesh308", "ArtMesh85", "ArtMesh84", "ArtMesh67", "ArtMesh342")},
     },
+    "alexia": {"ArtMesh129": "hair", "ArtMesh200": "hair", "ArtMesh201": "hair"},
+    "cincau": {"ArtMesh6": "ribbon"},
     "tubasa": {
         # Loose hair strands, the blue streak and inner layer: all hair.
         **{d: "hair" for d in ("ArtMesh50", "ArtMesh51", "ArtMesh15", "ArtMesh17", "ArtMesh8", "ArtMesh70")},
@@ -175,6 +200,11 @@ DRAWABLE_ROLES: dict[str, dict[str, str]] = {
 # default), whether hair keeps accent pixels apart (hair ties), a lightness below
 # which body pixels are "dark fabric", and ear pieces trimmed to a rounded ear.
 OPTIONS: dict[str, dict] = {
+    # Ellie on Cincau: the teal dress and white blouse go ivory; navy straps, cuffs and the skirt wine;
+    # gold trim and buttons wine as well.
+    "cincau": {"accentHue": (48, 22, 32), "accentSat": (0.3, 0.45), "darkBelow": 0.32, "hairSpan": (0.2, 0.85)},
+    # Yuri on Alexia: the black top and jacket take the plum ramp through "dark"; greys go silver.
+    "alexia": {"darkBelow": 0.42, "hairSpan": (0.45, 0.95)},
     "tubasa": {
         "accentHue": (215, 32, 46),
         "accentSat": (0.28, 0.4),
@@ -190,6 +220,8 @@ OPTIONS: dict[str, dict] = {
 
 # Parts holding the eyebrows (they take the palette's brow ramp).
 BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}, "yellow": {"Part01Brow001"}, "epsilon": {"PARTS_01_BROW_001"}}
+# Eyebrow drawables by id prefix, for models whose brows share a part with the eyes.
+BROW_PREFIXES: dict[str, tuple[str, ...]] = {"cincau": ("Alis",)}
 
 # Light, warm drawables are taken as skin and kept whole; these are fabric despite their
 # warm cream colour (the sweater pieces of the yellow-haired model).
@@ -331,10 +363,13 @@ def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, 
         return ramp(lum, pal["liner"], span_of(lum, opaque, (0.05, 0.6)))
     skin = skin_weight(h, s, lum)
     accent = accent_weight(h, s, opts, lum) * (1 - skin)
+    # Hair across all its pieces shares one lightness span when the model sets one, so a darker
+    # piece (shadow under a hat) stays only as much darker as it was.
+    hair_span = opts.get("hairSpan") or span_of(lum, opaque, (0.3, 0.95))
     if role == "hair" and not opts.get("hairAccent", True):
-        return ramp(lum, pal["hair"], span_of(lum, opaque, (0.3, 0.95)), pal.get("hairGamma", 1.0))
+        return ramp(lum, pal["hair"], hair_span, pal.get("hairGamma", 1.0))
     if role == "hair":
-        base = ramp(lum, pal["hair"], span_of(lum, opaque, (0.3, 0.95)), pal.get("hairGamma", 1.0))
+        base = ramp(lum, pal["hair"], hair_span, pal.get("hairGamma", 1.0))
         tie = ramp(lum, pal["accent"], span_of(lum, accent, (0.3, 0.9)))
         w = accent[..., None]
         return base * (1 - w) + tie * w
@@ -355,16 +390,16 @@ def recolour_drawable(rgb: np.ndarray, alpha: np.ndarray, role: str, kind: str, 
     return rgb * ws + acc * wa + drk * wd + fabric * np.clip(1 - ws - wa - wd, 0, 1)
 
 
-def rasterise(d: dict, size: int) -> tuple[tuple[int, int, int, int], np.ndarray] | None:
+def rasterise(d: dict, width: int, height: int) -> tuple[tuple[int, int, int, int], np.ndarray] | None:
     uv = d["uvs"]
-    pts = [(uv[2 * k] * size, (1 - uv[2 * k + 1]) * size) for k in range(len(uv) // 2)]
+    pts = [(uv[2 * k] * width, (1 - uv[2 * k + 1]) * height) for k in range(len(uv) // 2)]
     if not pts or not d["indices"]:
         return None
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
     pad = 4
     x0, y0 = max(int(min(xs)) - pad, 0), max(int(min(ys)) - pad, 0)
-    x1, y1 = min(int(max(xs)) + pad + 1, size), min(int(max(ys)) + pad + 1, size)
+    x1, y1 = min(int(max(xs)) + pad + 1, width), min(int(max(ys)) + pad + 1, height)
     if x1 <= x0 or y1 <= y0:
         return None
     m = Image.new("L", (x1 - x0, y1 - y0), 0)
@@ -406,7 +441,7 @@ def main() -> None:
             if d["texture"] != ti:
                 continue
             role = DRAWABLE_ROLES.get(layout_id, {}).get(d["id"]) or next((layout[p] for p in d["parts"] if p in layout), "body")
-            r = rasterise(d, size)
+            r = rasterise(d, im.width, im.height)
             if r is None:
                 continue
             (x0, y0, x1, y1), m = r
@@ -425,8 +460,9 @@ def main() -> None:
             sub_a = alpha[y0:y1, x0:x1] * sel
             kind = "fabric"
             if role == "eye":
-                kind = "brow" if any(p in brow_parts for p in d["parts"]) else classify_eye(sub_rgb, sub_a)
-                if kind == "brow" and classify_eye(sub_rgb, sub_a) == "keep" and layout_id not in ("ice",):
+                is_brow = any(p in brow_parts for p in d["parts"]) or d["id"].startswith(BROW_PREFIXES.get(layout_id, ("\0",)))
+                kind = "brow" if is_brow else classify_eye(sub_rgb, sub_a)
+                if kind == "brow" and classify_eye(sub_rgb, sub_a) == "keep" and layout_id not in ("ice", "cincau"):
                     kind = "keep"
             if d["id"] in silver:
                 kind = "silver"
@@ -434,6 +470,9 @@ def main() -> None:
                 kind = "keep"
             counts[f"{role}:{kind}"] = counts.get(f"{role}:{kind}", 0) + 1
             new = recolour_drawable(sub_rgb, sub_a, role, kind, pal, opts)
+            probe = os.environ.get("MESH_PROBE")  # dev: "role:<r>" or "id:<a,b>" paints those drawables green
+            if probe and ((probe.startswith("role:") and role != probe[5:]) or (probe.startswith("id:") and d["id"] in probe[3:].split(","))):
+                new = np.zeros_like(new) + np.array([0, 1, 0], dtype=np.float32)
             region = result[y0:y1, x0:x1]
             region[sel] = new[sel]
         img[..., :3] = np.clip(result * 255 + 0.5, 0, 255).astype(np.uint8)
