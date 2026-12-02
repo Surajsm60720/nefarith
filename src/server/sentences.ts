@@ -320,6 +320,13 @@ export function createSpeechReader() {
     finish() {
       return step(true);
     },
+    /**
+     * The reply pauses (a tool round): hand out the sentence in progress as
+     * finished, so it's spoken now. More text may follow; nothing is said twice.
+     */
+    flush() {
+      return step(true);
+    },
   };
 }
 

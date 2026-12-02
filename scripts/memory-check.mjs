@@ -12,6 +12,7 @@
  *   node --import tsx scripts/memory-check.mjs --compare tmp/memory-check-before.json tmp/memory-check-after.json
  *
  * Flags: --only nef,capella  --ids ask-fact,chat-joke  --repeat 2  --budget 0.4  --env <.env path>  --out <file.json>
+ *        --deep (long-session threads: every reply on the deep model with full thinking)
  *
  * --root runs another checkout's hub code (its src/server and character files)
  * with this script, so a before/after pair measures the same scenarios. Data
@@ -28,7 +29,7 @@ import { memoryClaim } from "../src/server/memory-tools.ts";
 const here = resolve(import.meta.dirname, "..");
 
 function parseArgs(argv) {
-  const args = { root: here, label: "run", only: null, ids: null, repeat: 1, budget: 0.4, env: null, out: null, compare: null };
+  const args = { root: here, label: "run", only: null, ids: null, repeat: 1, budget: 0.4, env: null, out: null, compare: null, deep: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => argv[++i];
@@ -41,6 +42,7 @@ function parseArgs(argv) {
     else if (arg === "--env") args.env = next();
     else if (arg === "--out") args.out = next();
     else if (arg === "--compare") args.compare = [next(), next()];
+    else if (arg === "--deep") args.deep = true;
     else throw new Error(`Unknown flag: ${arg}`);
   }
   return args;
@@ -125,10 +127,11 @@ async function run(args) {
         for (const row of db.memory.list({ status: "archived", limit: 10000 })) db.memory.remove(row.id);
         for (const seed of scenario.seed ?? []) db.memory.add({ content: seed.content, kind: seed.kind, status: "active", origin: "owner", now });
         const thread = db.createThread(`mc-${agentId}-${scenario.id}-${rep}`, "Memory check", now, agentId);
+        if (args.deep) db.setLongSession(thread.id, true, now);
         let last = null;
         for (const [index, content] of scenario.turns.entries()) {
           const started = performance.now();
-          const timing = { firstDelta: null, firstSentence: null, done: null };
+          const timing = { firstDelta: null, firstSentence: null, lastSentence: null, done: null };
           const events = [];
           const before = llmRows.length;
           await runTurn({
@@ -140,6 +143,7 @@ async function run(args) {
               const t = Math.round(performance.now() - started);
               if (event === "delta" && timing.firstDelta == null) timing.firstDelta = t;
               if (event === "sentence" && timing.firstSentence == null) timing.firstSentence = t;
+              if (event === "sentence" && !timing.done) timing.lastSentence = t;
               if (event === "done") timing.done = t;
               events.push({ event, data });
             },
@@ -234,6 +238,9 @@ function summarize(run) {
     firstSentenceP90: p90(all.map((r) => r.firstSentence)),
     doneMedian: median(all.map((r) => r.done)),
     doneMemoryMedian: median(memoryTurns.map((r) => r.done)),
+    lastSentenceToolTurnsMedian: median(all.filter((r) => r.toolCalls).map((r) => r.lastSentence)),
+    doneToolTurnsMedian: median(all.filter((r) => r.toolCalls).map((r) => r.done)),
+    leaks: `${all.filter((r) => /#\d|_memory|complete_task|mood line|\[context|<one of the moods>/i.test(r.reply)).length}/${all.length}`,
     cacheReadShare: (() => {
       const input = all.reduce((n, r) => n + r.inputTokens + r.cacheRead, 0);
       return input ? Math.round((100 * all.reduce((n, r) => n + r.cacheRead, 0)) / input) : null;

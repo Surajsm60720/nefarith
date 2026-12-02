@@ -9,14 +9,14 @@ import {
   type HandoffAction,
   type VoiceLocale,
 } from "./agents.ts";
-import type { createAnthropic } from "./anthropic.ts";
+import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, hardMoment, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
-import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
+import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
 import { ownerAskedToRemember, ownerCorrects } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
@@ -24,7 +24,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropNarration, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropNarratedLines, dropNarration, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -330,8 +330,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const box = toolbox!;
       box.applyLines(parsed);
       const { remembered, completed, updated } = box.effects;
-      // She said she'd keep something (or asked to) and, even after one nudge, saved nothing: tell the owner.
-      const missed = Boolean(memoryCheck) && box.saveAttempts() === 0 && parsed.memories.length === 0;
+      // She said she'd keep something (or asked to) and nothing landed, even after the nudge (a refused save
+      // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
+      // Their yes just accepted what she offered: "it's saved" is true.
+      const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText);
+      const missed = Boolean(claimed) && !remembered.length && !completed.length && !updated.length;
       const memoryLog = (detail: string, memory: { id: number; content: string }) =>
         logUsage({
           kind: "info",
@@ -461,26 +464,57 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
     });
+    // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
+    const toolsFirst = hidesWordsBetweenTools(useDeep ? cfg.modelDeep : cfg.modelFast)
+      ? "[context] If you use a memory tool this turn, call it first, before you say anything; then say your reply."
+      : "";
+    /** Memories this reply touched, when no reply gets stored: shown as a notice, with no message to point at. */
+    const reportOrphans = () => {
+      const { remembered, completed, updated } = box.effects;
+      if (!remembered.length && !completed.length && !updated.length) return;
+      db.memory.detachMessage(assistantId);
+      emit("memory", {
+        remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
+        completed: completed.map(({ id, content }) => ({ id, content })),
+        updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
+      });
+    };
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;
     const attempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
-      trailingContext: retry
-        ? `${trailing ?? ""}\n[context] Your last try had only the mood line and no words. Write the mood line, then your reply.`.trim()
-        : trailing,
+      trailingContext: [
+        trailing ?? "",
+        toolsFirst,
+        retry ? "[context] Your last try had only the mood line and no words. Write the mood line, then your reply." : "",
+      ]
+        .filter(Boolean)
+        .join("\n") || undefined,
       history,
       deep: useDeep,
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
       tools: MEMORY_TOOLS,
-      onToolCalls: (calls) => {
+      onToolCalls: (calls, info) => {
+        // Her last sentence goes to the voice now, not after the next request.
+        emitStep(reader.flush());
         const results = calls.map((call) => box.apply(call));
-        // Saved and already said: end the reply here instead of waiting on her last word.
-        return { results, stop: roundSettled(results, parseHandoffDirective(gate.raw()).cleanText) };
+        // A summon written before the call stays the last line, whatever she says after it.
+        gate.lift();
+        const spoken = gate.spoken();
+        const handedOn = gate.liftedLines().some((line) => /^(?:summon|hand_back)\b/i.test(line));
+        // Saved and already said: her words after it are dropped (a summon she owes is kept), or, with a summon
+        // already written, the reply ends here.
+        const settled = !info.hiddenWords && roundSettled(results, spoken);
+        const next = settled ? (handedOn ? "stop" : "quiet") : "speak";
+        const last = results.length - 1;
+        results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}` };
+        return { results, next };
       },
+      onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => isDirective(line))),
       onEndTurn: () => {
         // Once per owner message: a retry after a mood-only reply doesn't get a second nudge.
-        if (memoryCheck || box.saveAttempts() > 0) return null;
+        if (memoryCheck || box.saveAttempts() > 0 || box.effects.completed.length || box.effects.updated.length) return null;
         // Their yes just accepted what she offered: "it's saved" is true.
         if (recallAlso?.length) return null;
         const said = parseHandoffDirective(gate.raw());
@@ -488,6 +522,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const claim = memoryClaim(said.cleanText);
         if (!claim) return null;
         memoryCheck = { claim, retried: true };
+        emitStep(reader.flush());
         return correctiveNote(claim);
       },
       handlers: {
@@ -523,6 +558,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           });
         },
         onError: (error, timing) => {
+          if (finished) return;
           finished = true;
           logUsage({
             kind: "error",
@@ -540,6 +576,24 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             detail: error.message,
             meta: null,
           });
+          // Cut off after she'd already spoken: keep what was said (and what it saved) as her reply.
+          if (gate.spoken()) {
+            const rest = gate.finish();
+            settleMood();
+            if (rest) emitStep(reader.push(rest));
+            const final = reader.finish();
+            emitStep(final);
+            persistAssistant(final.text, final.allSentences, useDeep ? cfg.modelDeep : cfg.modelFast, {
+              latencyMs: timing?.latencyMs ?? null,
+              ttftMs: timing?.ttftMs ?? null,
+              inputTokens: null,
+              outputTokens: null,
+              ok: false,
+              errorDetail: `cut off: ${error.message}`,
+            });
+            return;
+          }
+          reportOrphans();
           emit("error", { error: error.message });
           live?.finish();
         },
@@ -571,6 +625,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           detail: "reply had only a mood line, twice",
           meta: null,
         });
+        reportOrphans();
         emit("error", { error: `${speaker.shortName} didn't find any words. Try again?` });
         live?.finish();
         return null;
@@ -580,7 +635,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const spoken = dropNarration(stripSelfLabels(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, selfNames(speaker.id)), true);
+      const spoken = dropNarration(dropNarratedLines(stripSelfLabels(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, selfNames(speaker.id)), true), true);
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }

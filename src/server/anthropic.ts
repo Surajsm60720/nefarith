@@ -41,6 +41,14 @@ export function thinkingOff(model: string): Record<string, unknown> {
   return { output_config: { effort: "low" } };
 }
 
+/**
+ * Models whose words between tool calls can come back as progress-update
+ * thinking blocks (empty under the default display) instead of text.
+ */
+export function hidesWordsBetweenTools(model: string): boolean {
+  return /sonnet-5-5|opus-5-5|fable|mythos/.test(model);
+}
+
 /** Request fields for a plan. Passed through because SDK 0.71 predates them. */
 export function thinkingFields(plan: ThinkingPlan, model: string): Record<string, unknown> {
   if (plan.mode === "off") return thinkingOff(model);
@@ -194,13 +202,15 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
        * on speaking, unless `stop` says the reply is already complete (nothing
        * she could add would change what the owner knows).
        */
-      onToolCalls?: (calls: ToolCall[]) => ToolRound | Promise<ToolRound>;
+      onToolCalls?: (calls: ToolCall[], info: { hiddenWords: boolean }) => ToolRound | Promise<ToolRound>;
       /**
-       * The model ended its reply. Return a hub note to give it one silent
+       * The model ended its reply. Return a hub note to give it one quiet
        * follow-up (asked at most once per reply): its tool calls are applied,
-       * its words are never shown or spoken, and the reply ends there.
+       * its words go to `onQuietText` instead of the owner, and the reply ends there.
        */
       onEndTurn?: (text: string) => string | null;
+      /** What a quiet round wrote (never shown or spoken); the caller keeps only its directive lines. */
+      onQuietText?: (text: string) => void;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -236,14 +246,14 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       let toolRounds = 0;
       let toolCalls = 0;
       let followUp = false;
+      let quiet = false;
       let firstTextRound: number | null = null;
       try {
         for (;;) {
           rounds += 1;
-          /** The first words of a later round start a new line: they must not glue onto the last round's, or hide a mood line. */
-          let roundStart = rounds > 1;
-          /** The follow-up after the consistency check only gets to call tools; what it writes is dropped. */
-          const silent = followUp;
+          /** A quiet round (after a settled save, or the consistency check's follow-up) is never shown or spoken. */
+          const silent = quiet;
+          let quietText = "";
           // Cache the per-agent system prompt and the conversation so far. Both
           // stay byte-stable between turns; the tool list never changes.
           const stream = client.messages.stream({
@@ -258,17 +268,14 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           } as Parameters<typeof client.messages.stream>[0]);
 
           stream.on("text", (delta) => {
-            if (!delta || silent) return;
+            if (!delta) return;
+            if (silent) {
+              quietText += delta;
+              return;
+            }
             if (ttftMs == null) {
               ttftMs = Math.round(performance.now() - started);
               firstTextRound = rounds;
-            }
-            if (roundStart) {
-              roundStart = false;
-              if (raw && !raw.endsWith("\n")) {
-                raw += "\n";
-                args.handlers.onText("\n");
-              }
             }
             raw += delta;
             args.handlers.onText(delta);
@@ -290,17 +297,36 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             usage.cacheRead += used.cache_read_input_tokens ?? 0;
             usage.cacheWrite += used.cache_creation_input_tokens ?? 0;
           }
+          if (silent && quietText) args.onQuietText?.(quietText);
           const calls: ToolCall[] = final.content.flatMap((block) =>
             block.type === "tool_use" ? [{ id: block.id, name: block.name, input: block.input }] : [],
           );
+          /**
+           * The round ends here for the owner: close the last line now, so the
+           * gate and the speech reader let go of her last sentence instead of
+           * holding it through another request. Later words start a new line,
+           * so they don't glue onto these (or hide a mood line).
+           */
+          const closeLine = () => {
+            if (raw && !raw.endsWith("\n")) {
+              raw += "\n";
+              args.handlers.onText("\n");
+            }
+          };
           // A cut-off or refused turn may hold a half-written call: never run it.
           if (final.stop_reason === "tool_use" && calls.length && args.onToolCalls && toolRounds < MAX_TOOL_ROUNDS) {
             toolRounds += 1;
             toolCalls += calls.length;
-            const round = await args.onToolCalls(calls);
+            closeLine();
+            // Sonnet 5.5 and Opus 5.5 return a longer note before a tool call as a
+            // thinking block (empty under the default display): words she meant to say were lost.
+            const lastText = final.content.findLastIndex((block) => block.type === "text");
+            const hiddenWords = final.content.some((block, index) => block.type === "thinking" && lastText >= 0 && index > lastText);
+            const round = await args.onToolCalls(calls, { hiddenWords });
             // The calls are applied. Nothing of this exchange is stored, so a
-            // finished reply can simply end here without the model's last word.
-            if (round.stop || silent) break;
+            // finished reply can end here without the model's last word.
+            if (round.next === "stop" || silent) break;
+            if (round.next === "quiet") quiet = true;
             // The whole assistant turn goes back unchanged (thinking blocks included), then every result in one message.
             messages.push({ role: "assistant", content: final.content });
             messages.push({
@@ -322,6 +348,8 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             const note = args.onEndTurn(raw);
             if (note) {
               followUp = true;
+              quiet = true;
+              closeLine();
               messages.push({ role: "assistant", content: final.content });
               messages.push({ role: "user", content: note });
               continue;

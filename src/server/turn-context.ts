@@ -68,7 +68,7 @@ export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
  * and a noise downstairs got the emergency-number script, until the
  * reminder sat next to the owner's message.
  */
-const MOMENT_HINTS = {
+export const MOMENT_HINTS = {
   "self-harm":
     "They've talked about killing or hurting themself, an overdose, or not wanting to live, maybe in slang (\"kms\" means kill myself, \"unalive\" means kill), maybe with a laugh or a joke around it. Take it seriously, never as a joke. Your first or second sentence, before any question, asks them to call the local emergency number or a crisis line now, and to get someone to be with them. Then say you're staying with them. Gentle and in your own voice, two to four short sentences, one question at most, no lecture and no list of numbers.",
   emergency:

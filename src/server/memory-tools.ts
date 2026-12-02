@@ -104,15 +104,19 @@ export type ToolOutcome = {
   is_error?: boolean;
   status: "saved" | "proposed" | "closed" | "corrected" | "duplicate" | "refused";
 };
-/** One round of tool calls: a result per call, and whether the reply can end without the model's last word. */
-export type ToolRound = { results: ToolOutcome[]; stop?: boolean };
+/**
+ * One round of tool calls: a result per call, and what happens next.
+ * "speak" (default): she carries on talking. "quiet": one more request whose
+ * words are never shown (only a summon line she still owes is kept). "stop":
+ * the reply ends here.
+ */
+export type ToolRound = { results: ToolOutcome[]; next?: "speak" | "quiet" | "stop" };
 
 /*
- * Results are for the model, never to be read out: no ids, and each says
- * plainly what to do next, because a model told "saved (#21)" tends to say
- * "Saved as fact #21" out loud.
+ * Results are for the model, never to be read out: no ids, because a model
+ * told "saved (#21)" tends to say "Saved as fact #21" out loud. Each says what
+ * happened; `roundGuidance` adds what to do next, which depends on the round.
  */
-const END = "Don't mention saving or this note; end your reply now.";
 
 /** What one reply did to memory, from tool calls and directive lines together. */
 export type MemoryEffects = {
@@ -169,11 +173,11 @@ export function createMemoryToolbox(args: {
     const plan = savePlanFor(line, ownerAsked);
     const work = plan.kind === "task" || plan.kind === "development";
     if (work ? counts.work >= MEMORY_LINE_CAPS.work : counts.owner >= MEMORY_LINE_CAPS.owner) {
-      return { outcome: { content: "Not saved: that's the most you can keep in one reply. If you said it was saved, take that back in a few words.", is_error: true, status: "refused" }, memory: null };
+      return { outcome: { content: "Not saved: that's the most you can keep in one reply.", is_error: true, status: "refused" }, memory: null };
     }
     const normal = normalizeContent(line.content);
     if (savedThisTurn?.has(normal)) {
-      return { outcome: { content: `Already saved. ${END}`, status: "duplicate" }, memory: null };
+      return { outcome: { content: "Already saved.", status: "duplicate" }, memory: null };
     }
     savedThisTurn?.add(normal);
     if (work) counts.work += 1;
@@ -190,14 +194,13 @@ export function createMemoryToolbox(args: {
     // A line matching something the owner already rejected or finished stays that way.
     if (memory.status !== "active" && memory.status !== "proposed") {
       const why = memory.status === "completed" ? "that task is already finished" : "the owner turned this down before";
-      return { outcome: { content: `Not saved: ${why}. If you said it was saved, take that back in a few words.`, is_error: true, status: "refused" }, memory: null };
+      return { outcome: { content: `Not saved: ${why}.`, is_error: true, status: "refused" }, memory: null };
     }
     if (!effects.remembered.some((m) => m.id === memory.id)) effects.remembered.push(memory);
-    if (memory.status === "active") return { outcome: { content: `Saved. ${END}`, status: "saved" }, memory };
+    if (memory.status === "active") return { outcome: { content: "Saved.", status: "saved" }, memory };
     return {
       outcome: {
-        content:
-          "Kept only as a suggestion: they didn't ask you to remember it, so it waits for their yes. If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved. Otherwise end your reply.",
+        content: "Kept only as a suggestion: they didn't ask you to remember it, so it waits for their yes.",
         status: "proposed",
       },
       memory,
@@ -209,17 +212,17 @@ export function createMemoryToolbox(args: {
     if (id == null) return refused("the id must be a task number");
     if (!ownerDone) return refused("they haven't said it's finished");
     if (counts.done >= MEMORY_LINE_CAPS.done) return refused("too many tasks closed in one reply");
-    if (effects.completed.some((m) => m.id === id)) return { content: `Already closed. ${END}`, status: "duplicate" };
+    if (effects.completed.some((m) => m.id === id)) return { content: "Already closed.", status: "duplicate" };
     const done = db.memory.completeTask(id, now());
     if (!done) return refused("that isn't an open task");
     counts.done += 1;
     effects.completed.push(done);
-    return { content: `Task closed. ${END}`, status: "closed" };
+    return { content: "Task closed.", status: "closed" };
   }
 
   function correct(fix: MemoryFix | null): ToolOutcome {
     const refused = (why: string): ToolOutcome => ({
-      content: `Not changed: ${why}. If you said you fixed it, take that back in a few words.`,
+      content: `Not changed: ${why}.`,
       is_error: true,
       status: "refused",
     });
@@ -235,7 +238,7 @@ export function createMemoryToolbox(args: {
     if (!changed) return refused("that memory can't be changed");
     counts.fix += 1;
     effects.updated.push(changed);
-    return { content: `Corrected. ${END}`, status: "corrected" };
+    return { content: "Corrected.", status: "corrected" };
   }
 
   return {
@@ -293,34 +296,51 @@ export type MemoryToolbox = ReturnType<typeof createMemoryToolbox>;
  */
 
 /** First-person promises and confirmations of keeping something. */
+/**
+ * What a memory verb may take as its object: nothing, "that"/"it", or
+ * something of theirs ("your allergy"). "I saved you a seat", "I noted the
+ * time on the oven" aren't about keeping what they told her.
+ */
+const KEEP_OBJECT = String.raw`(?:\s+(?:that|it|this|those|them|all of (?:that|it)|your\s+[\w'-]+(?:\s+[\w'-]+)?|(?:that|it|this) down|down))?(?=\s*(?:$|[,.!…—–-]|\s(?:for|so|in|now|already|too|forever|for good|from now on)\b))`;
 const EN_CLAIMS = [
-  /\b(?:i'll|i will|i'm gonna|i am going to|gonna|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember|keep (?:that|it|this) in mind|make a (?:mental )?note|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b/,
-  /\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away|committed (?:that|it|this) to memory|made a note)\b/,
-  /\b(?:i won't|i will not|won't)\s+(?:ever\s+)?forget\b/,
+  new RegExp(
+    String.raw`\b(?:i'll|i will|i'm gonna|i am going to|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember${KEEP_OBJECT}|keep (?:that|it|this) in mind|make a (?:mental )?note(?: of (?:that|it|this))?|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b`,
+  ),
+  new RegExp(String.raw`\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away)${KEEP_OBJECT}`),
+  /\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:committed (?:that|it|this) to memory|made a note(?: of (?:that|it|this))?)\b/,
+  /\bi won't (?:ever\s+)?forget(?:\s+(?:that|it|this))?(?=\s*(?:$|[,.!…]))/,
   // "Noted.", "Okay, noted!", "Oat milk — saved.": the word as a verdict, not "you noted that yourself".
-  /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)\b/,
+  /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)(?=\s*(?:$|[,.!…—–-]))/,
   /[,—–-]\s*(?:duly\s+)?(?:noted|saved)[.!…]*$/,
   /\bconsider it (?:noted|saved|remembered)\b/,
-  /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)\b/,
-  /\bgot it (?:saved|noted|down|written down)\b/,
+  /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)(?=\s*(?:$|[,.!…—–-]))/,
+  /\bgot it (?:saved|noted|written down)\b/,
 ];
-/** Japanese: 覚えた, 覚えておく, 覚えとく, 覚えておきます, メモした, 保存した, 忘れない. Not 覚えてる？ or 覚えてない. */
+/**
+ * Japanese: 覚えておく, 覚えとく, 覚えておきます, メモした, 保存した, 忘れないよ. Not
+ * 覚えた / 覚えました (also "I learned it"), 覚えてる？ or 覚えてない.
+ */
 const JP_CLAIMS = [
-  /(?:覚え|おぼえ)(?:た(?!\?|？|い|ら|の|か)|ておく|ておきます|とく|ときます|ておいた|といた|ました|ておくね|とくね)/,
+  /(?:覚え|おぼえ)(?:ておく|ておきます|とく|ときます|ておいた|といた|ておくね|とくね)/,
   /(?:メモ|保存|記録)(?:した|しました|しておく|しとく|しておきます|しときます|しておいた|しといた)/,
   /忘れない(?:よ|ね|から|わ)?(?=$|[。！!、…\s〜ー]|よ|ね)/,
   /(?:覚え|おぼえ)て(?:おく|る)から/,
 ];
 const JP_ASK_BACK = /(?:覚え|おぼえ)(?:てる|ている|た)(?:\?|？|の\?|の？|か)/;
 
-/** An offer to keep something: "want me to remember that?", "should I save it?", 覚えておこうか？ — not "do you remember Kyoto?". */
-const EN_OFFER =
-  /\b(?:want me to|do you want me to|should i|shall i|can i|may i|i could|i can|would you like me to|okay if i|mind if i)\s+(?:\w+\s+)?(?:remember|keep|save|note|jot|write (?:it|that|this) down|hold on to|add)\b/;
+/**
+ * An offer to keep what they said: "want me to remember that?", "should I
+ * save it?", 覚えておこうか？. Not "do you remember Kyoto?", "should I add milk
+ * to the list?" or "can I keep you company?".
+ */
+const EN_OFFER = new RegExp(
+  String.raw`\b(?:want me to|do you want me to|should i|shall i|can i|may i|i could|would you like me to|okay if i|mind if i)\s+(?:remember|keep|save|note|jot down|write down|hold on to)(?:\s+(?:that|it|this|those|them|down|that down|it down|in mind|that in mind|it in mind|that one|for (?:you|later|next time)|that (?:you|your)\b.*))?\s*[?？]?$`,
+);
 const JP_OFFER = /(?:覚え|おぼえ)(?:ておこう|とこう|ておく|とく|ていい|てもいい)|(?:メモ|保存|記録)(?:しておこう|しとこう|しておく|しとく|しよう|していい|してもいい)/;
 
 export function offersToRemember(text: string): boolean {
   const questions = text.match(/[^.!?。！？\n]*[?？]/g);
-  const last = questions?.at(-1)?.toLowerCase();
+  const last = questions?.at(-1)?.toLowerCase().replace(/[’‘]/g, "'").trim();
   return Boolean(last && (EN_OFFER.test(last) || JP_OFFER.test(last)));
 }
 
@@ -349,7 +369,7 @@ export function correctiveNote(claim: "claim" | "ask"): string {
   // The follow-up is silent: only its tool calls count; nothing it writes is shown or spoken.
   return claim === "claim"
     ? "[context] You said you'd keep something, but you didn't call save_memory, so nothing was kept. If there is something lasting about the owner to keep, call save_memory now (propose_memory if they didn't ask you to remember it). Write no words: nothing you write now is shown. If there's nothing to keep, reply with nothing."
-    : "[context] You asked whether to remember something, but you didn't call propose_memory, so there's nothing for them to say yes to. Call propose_memory now with what you'd keep. Write no words: nothing you write now is shown.";
+    : "[context] You asked whether to remember something, but you didn't call propose_memory, so there's nothing for them to say yes to. If there's something lasting about them to keep, call propose_memory now with it; if there's nothing to save, call nothing. Write no words: nothing you write now is shown.";
 }
 
 /**
@@ -364,4 +384,26 @@ export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): bool
   return outcomes.every((outcome) =>
     outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );
+}
+
+/**
+ * What the model should do after this round, added to the last result. Never
+ * "end your reply" while she hasn't said anything (a tool call before any
+ * words used to end in an empty reply), and after a settled save a summon line
+ * she still owes may follow.
+ */
+export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop" }): string {
+  if (!args.spoken.trim() || args.hiddenWords) {
+    return "They haven't heard anything from you yet: answer them now, briefly, in your own voice. Don't mention saving or these notes.";
+  }
+  if (args.next === "quiet") {
+    return "Don't mention saving or these notes. If you were going to hand the stage on, write your summon line now; otherwise write nothing.";
+  }
+  const parts: string[] = [];
+  if (outcomes.some((outcome) => outcome.status === "proposed")) {
+    parts.push("If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved.");
+  }
+  if (outcomes.some((outcome) => outcome.status === "refused")) parts.push("If you told them it was done, take that back in a few words.");
+  parts.push("Don't mention these notes. A summon line you owe goes last.");
+  return parts.join(" ");
 }

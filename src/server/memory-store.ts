@@ -465,6 +465,11 @@ export function createMemoryStore(db: DatabaseSync) {
       });
     },
 
+    /** A reply that wrote memories was never stored: let go of its id so nothing points at a missing message. */
+    detachMessage(messageId: string): number {
+      return Number(db.prepare(`UPDATE memories SET message_id = NULL WHERE message_id = ?`).run(messageId).changes);
+    },
+
     /** Proposals still waiting that these replies wrote. */
     proposalsFrom(messageIds: string[]): Memory[] {
       if (!messageIds.length) return [];

@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropNarration, narrationHold, selfLabelHold, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropNarratedLines, dropNarration, narratedLineHold, narrationHold, selfLabelHold, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -107,6 +107,10 @@ const LEAD_TAG = new RegExp(
 /** Could still become a name label; hold it until it's clear. */
 const LEAD_TAG_PARTIAL = /^\s*(?:\[[a-z ]{0,16}|#{1,3}[^\n]{0,24}|\*\*[a-z:]{0,12}|[a-z]{1,9})$/i;
 
+function minOf(a: number | null, b: number | null): number | null {
+  return a == null ? b : b == null ? a : Math.min(a, b);
+}
+
 export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let raw = "";
   /**
@@ -123,6 +127,12 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let clean = "";
   let forwarded = 0;
   let leadChecked = false;
+  /**
+   * Directive lines lifted out of the text between tool rounds: a summon
+   * written before a tool call must stay the last line, not get buried (and
+   * spoken) under what she says after it. Parsed at the end, never shown.
+   */
+  const lifted: string[] = [];
 
   /** Offset where the trailing directive block in `text` starts, or null if there is none. */
   function blockStart(text: string): { offset: number; complete: boolean } | null {
@@ -152,7 +162,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const open = final ? null : CONTROL_OPEN.exec(base);
     if (open) base = base.slice(0, open.index);
     const found = extractMoodLines(base, options.moodFor, final);
-    clean = dropNarration(stripSelfLabels(found.text, names), final);
+    clean = dropNarration(dropNarratedLines(stripSelfLabels(found.text, names), final), final);
     mood = found.mood;
     written = found.written;
   }
@@ -178,7 +188,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     // A line or sentence that could still become her own name label ("Nef's no…") waits for its colon.
     const label = final ? null : selfLabelHold(clean, names);
     // A companion's sentence that opens like bookkeeping ("Task #5 is…") waits until it ends: it may be dropped.
-    const narration = final || !options.moodFor ? null : narrationHold(clean);
+    const narration = final || !options.moodFor ? null : minOf(narrationHold(clean), narratedLineHold(clean));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
@@ -201,8 +211,34 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
       refresh(true);
       return release(true);
     },
-    /** Everything the model wrote, minus control tags and mood lines, for parsing directives. */
-    raw: () => clean,
+    /** Everything the model wrote, minus control tags and mood lines, for parsing directives (lifted lines last). */
+    raw: () => (lifted.length ? `${clean.replace(/\s+$/, "")}\n${lifted.join("\n")}` : clean),
+    /** Words she has said so far, without any directive lines. */
+    spoken: () => {
+      const block = blockStart(clean);
+      return (block?.complete ? clean.slice(0, block.offset) : clean).trim();
+    },
+    /** Take the trailing directive block out of the text (to be parsed at the end), so more words can follow. */
+    lift(): string[] {
+      const lines = raw.split("\n");
+      let end = lines.length;
+      while (end > 0 && isFenceOrBlank(lines[end - 1] ?? "")) end -= 1;
+      let start = end;
+      while (start > 0 && isDirective(lines[start - 1] ?? "")) start -= 1;
+      if (start === end) return [];
+      const taken = lines.slice(start, end).map((line) => line.trim());
+      lifted.push(...taken);
+      raw = lines.slice(0, start).join("\n") + (start > 0 ? "\n" : "");
+      refresh(false);
+      forwarded = Math.min(forwarded, clean.length);
+      return taken;
+    },
+    /** Directive lines found elsewhere (a quiet round's words), parsed with the rest. */
+    addLines(lines: string[]) {
+      lifted.push(...lines.map((line) => line.trim()).filter(Boolean));
+    },
+    /** Directive lines lifted or added so far. */
+    liftedLines: () => [...lifted],
     /** The mood her first line gave: undefined until known, null when it had none. */
     mood: () => mood,
     /** That mood as she wrote it ("happy 0.6"), for replaying her history. */

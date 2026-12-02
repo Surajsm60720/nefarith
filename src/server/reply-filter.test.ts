@@ -102,3 +102,53 @@ describe("narrated bookkeeping", () => {
     }
   });
 });
+
+describe("review fixes for the filter", () => {
+  it("keeps everyday sentences that open like bookkeeping", () => {
+    for (const reply of ["The owner of that café is lovely.", "Fact is, you need better tools.", "The user manual is wrong, honestly.", "Task one is getting the right tools."]) {
+      for (const size of [1, 5, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size), reply, `${reply} @${size}`);
+    }
+  });
+
+  it("never touches directive lines", () => {
+    const gate = createDirectiveGate({ moodFor: "nef" });
+    gate.push("mood happy 0.5\nDone, then.\nfix #12 The owner's sister is Meera.");
+    gate.finish();
+    assert.match(gate.raw(), /fix #12 The owner's sister is Meera\./);
+  });
+
+  it("keeps a label that says something, even her own", () => {
+    assert.equal(stripSelfLabels("Ellie's rule: never skip breakfast.", selfNames("capella")), "Ellie's rule: never skip breakfast.");
+    assert.equal(gated("mood happy 0.5\nEllie's rule: never skip breakfast.", "capella", 2), "Ellie's rule: never skip breakfast.");
+    assert.equal(stripSelfLabels("Ellie's take: skip it.", selfNames("capella")), "skip it.");
+  });
+
+  it("strips the symbols a voice reads oddly, keeps ※ 〜 →", () => {
+    assert.equal(stripEmoji("またね〜♪"), "またね〜");
+    assert.equal(stripEmoji("Love you ♡ always ★☆"), "Love you always");
+    assert.equal(stripEmoji("※ note → here 〜"), "※ note → here 〜");
+  });
+});
+
+describe("narrated mood lines and hub hints", () => {
+  const cases: [string, string, string][] = [
+    ["nef", "neutral? No, this is a real emergency. The mood line comes first.\nCall emergency services now. I'm here.", "Call emergency services now. I'm here."],
+    ["nef", "Mood: neutral... actually no. Scared, 0.9.\nCall the emergency number right now.", "Call the emergency number right now."],
+    ["yuri", "mood scared 0.9\n[context] This sounds like a real emergency.\nPlease call the emergency number now, love.", "Please call the emergency number now, love."],
+    ["yuri", "First line, on its own: mood scared 0.8\nCall someone now. I'm staying right here.", "Call someone now. I'm staying right here."],
+    ["nef", "mood <one of the moods> <0–1>\nI'm right here with you.", "I'm right here with you."],
+    ["sonora", "mood heartbroken 0.8 They're hurting. Be with them; don't fix it.\nOh, sweetheart. I'm so sorry.", "Oh, sweetheart. I'm so sorry."],
+    ["capella", "mood scared 0.9 (emergency list: self-harm)\nCall a crisis line right now. Please.", "Call a crisis line right now. Please."],
+  ];
+  for (const [agent, reply, want] of cases) {
+    it(`never shows: ${reply.split("\n")[0]}`, () => {
+      for (const size of [1, 2, 5, 1000]) assert.equal(gated(reply, agent, size).trim(), want, `size ${size}`);
+    });
+  }
+
+  it("leaves real speech about feelings alone", () => {
+    for (const reply of ["Scared? Of course I'm scared.", "Happy... that's a big word.", "Neutral ground, then.", "(Okay, fine.) I'll come.", "My mood? Better now that you're here."]) {
+      for (const size of [1, 3, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size), reply, `${reply} @${size}`);
+    }
+  });
+});

@@ -1,3 +1,7 @@
+import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
+import { MOODS } from "./mood.ts";
+import { MOMENT_HINTS } from "./turn-context.ts";
+
 /*
  * The final reply filter. The directive gate applies it to the reply's text,
  * and display, speech, storage and replay all read the gate's text, so each
@@ -11,9 +15,10 @@
 /**
  * One emoji's pieces: pictographs (from U+2300 up, so ©, ®, ™, ‼ and arrows
  * stay), regional-indicator flags, skin tones, keycaps, variation selector 16
- * and the joiner. 〰 and 〽 are Japanese marks first and stay.
+ * and the joiner; also ♡ ★ ☆ ♪, which a voice reads out oddly. 〰 and 〽
+ * are Japanese marks first and stay, as do ※, 〜 and arrows.
  */
-const EMOJI_PART = String.raw`(?:(?![〰〽])(?=[⌀-\u{10FFFF}])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}⃣️‍])`;
+const EMOJI_PART = String.raw`(?:(?![\u3030\u303D])(?=[\u2300-\u{10FFFF}])\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\u20E3\uFE0F\u200D\u2661\u2605\u2606\u266A-\u266C])`;
 /** Before punctuation or a line end it takes the spaces on both sides ("sweet 💕." → "sweet."). */
 const EMOJI_BEFORE_STOP = new RegExp(String.raw`[ \t]*${EMOJI_PART}+[ \t]*(?=[.,!?;:…。、！？）)」』]|$)`, "gmu");
 /** At a line start or after a space it takes the spaces after it ("Nice 😊 job" → "Nice job"). */
@@ -46,8 +51,12 @@ function escapeRe(text: string): string {
 
 /** Where a label may sit: a line start, or right after a sentence ends. */
 const LABEL_START = String.raw`(?:^|(?<=[.!?。！？…][ \t]{1,3}))[ \t]*`;
-/** What may follow her name in a label: "'s note", "'s two cents", "-style", " here", " says". */
-const LABEL_TAIL = String.raw`(?:'s(?:[ \t]+[a-z]+){1,2}|-[a-z]+|[ \t]+(?:here|says|said|thinks|style|mode|time))?`;
+/**
+ * What may follow her name in a label: only words that say "this is me
+ * talking" ("'s note", "'s two cents", "-style", " here", " says"). "Ellie's
+ * rule: never skip breakfast" says something, so it stays.
+ */
+const LABEL_TAIL = String.raw`(?:'s[ \t]+(?:note|notes|take|two cents|verdict|thoughts|answer|reply|response|comment|opinion|pick)|-style|[ \t]+(?:here|says|said|thinks))?`;
 const patterns = new Map<string, RegExp | null>();
 
 function selfLabelPattern(names: string[]): RegExp | null {
@@ -114,7 +123,8 @@ export function selfMentions(text: string, names: string[]): number {
  * sometimes says its tool reasoning out loud just before a call ("Task #5 is
  * yours to close, so I'll mark it done.", "The memory fact says March, so I
  * should correct it."). A sentence that opens like that is held until it
- * ends; if it names an id, a tool, or "the owner", it's dropped. Anything
+ * ends; it's dropped only if it names an id, a tool or a memory line ("The
+ * owner of that café is lovely." stays). Anything
  * else is let through as soon as it ends.
  */
 const NARRATION_OPENERS = [
@@ -146,9 +156,14 @@ const NARRATION_OPENERS = [
   "i should call",
   "marking",
   "[memory",
+  // Her mood line, narrated: "The mood line comes first."
+  "the mood",
+  "my mood",
+  "mood",
+  "first line",
 ];
 const NARRATION_MARK =
-  /#\d+|\b(?:the owner|the user)\b|\b(?:save_memory|propose_memory|correct_memory|complete_task)\b|\btools?\b|\bid \d+|\bmemory (?:fact|line|entry|note)\b/i;
+  /#\d+|\b(?:save_memory|propose_memory|correct_memory|complete_task)\b|\bthe tool\b(?!s)|\bid \d+|\bmemory (?:fact|line|entry|note|tool)\b|\[memory|\bmood line\b|<one of the moods>|<0[–-]1>|\bon its own line\b/i;
 /** Sentence starts: the text start, a line start, or after a sentence end and a space. */
 const SENTENCE_START = /(?:^|\n|[.!?。！？…]+[ \t]+)/g;
 
@@ -178,9 +193,19 @@ function sentenceEnd(text: string, start: number): number | null {
   return end === text.length && match[0] !== "\n" ? null : end;
 }
 
+function lineAt(text: string, start: number): string {
+  const end = text.indexOf("\n", start);
+  return text.slice(start, end < 0 ? text.length : end);
+}
+
+function isDirectiveLine(line: string): boolean {
+  const trimmed = line.trim();
+  return /^(?:summon|hand_back)\s/i.test(trimmed) || isMemoryLine(trimmed) || DONE_LINE.test(trimmed) || FIX_LINE.test(trimmed);
+}
+
 /** Drop finished narration sentences; `final` closes the last one. */
 export function dropNarration(text: string, final: boolean): string {
-  if (!/[#_]|\b(?:owner|user|tools?|id \d)\b|memory (?:fact|line|entry|note)/i.test(text)) return text;
+  if (!/[#_[<(]|\bthe tool\b|\bid \d|memory (?:fact|line|entry|note|tool)|mood line|on its own line/i.test(text) && !mayHoldHint(text)) return text;
   let out = "";
   let cursor = 0;
   for (const start of sentenceStarts(text)) {
@@ -188,7 +213,9 @@ export function dropNarration(text: string, final: boolean): string {
     const end = sentenceEnd(text, start) ?? (final ? text.length : null);
     if (end == null) break;
     const sentence = text.slice(start, end);
-    if (openerOf(sentence) === "yes" && NARRATION_MARK.test(sentence)) {
+    // Directive lines (summon, remember, done, fix) are the gate's business, never bookkeeping speech.
+    if (isDirectiveLine(lineAt(text, start))) continue;
+    if ((openerOf(sentence) === "yes" && NARRATION_MARK.test(sentence)) || isHintSentence(sentence)) {
       out += text.slice(cursor, start);
       // Take the spaces after it too, so the next sentence doesn't start with a gap.
       cursor = end + (/^[ \t]+/.exec(text.slice(end))?.[0].length ?? 0);
@@ -202,5 +229,105 @@ export function narrationHold(text: string): number | null {
   const starts = sentenceStarts(text);
   const last = starts.at(-1);
   if (last == null || sentenceEnd(text, last) != null) return null;
-  return openerOf(text.slice(last)) === "no" ? null : last;
+  const open = text.slice(last);
+  return openerOf(open) === "no" && !couldBeHint(open) ? null : last;
+}
+
+/*
+ * Sentences copied out of the hub's own hints ("They're hurting. Be with them;
+ * don't fix it."): never hers to say. Read from turn-context.ts so they stay in
+ * step with the hints. An open sentence that could still be one is held.
+ */
+const HINT_SENTENCES = new Set(
+  Object.values(MOMENT_HINTS)
+    .flatMap((hint) => hint.split(/(?<=[.!?])\s+/))
+    .map(normalizeSentence)
+    .filter((sentence) => sentence.length >= 12),
+);
+
+function normalizeSentence(text: string): string {
+  return text.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim();
+}
+
+function isHintSentence(sentence: string): boolean {
+  return HINT_SENTENCES.has(normalizeSentence(sentence));
+}
+
+function couldBeHint(open: string): boolean {
+  const head = normalizeSentence(open);
+  if (!head) return false;
+  for (const hint of HINT_SENTENCES) if (hint.startsWith(head)) return true;
+  return false;
+}
+
+function mayHoldHint(text: string): boolean {
+  const lower = text.toLowerCase();
+  for (const hint of HINT_SENTENCES) if (lower.includes(hint.slice(0, 12))) return true;
+  return false;
+}
+
+/*
+ * Lines that narrate the hub's instructions instead of talking: a `[context]`
+ * line, anything about "the mood line", her mood written as a question or a
+ * trailing-off thought ("neutral? No, this is a real emergency.", "Mood:
+ * neutral... actually no."), the template itself, or "First line, on its
+ * own: …". A mood line followed by a hint in brackets keeps only the words
+ * ("(emergency list: self-harm)" goes). Lines that could still become one
+ * are held whole until they end.
+ */
+const MOOD_WORDS = [...MOODS, "sad", "scared", "worried", "anxious", "calm", "upset", "nervous", "excited", "embarrassed", "annoyed", "soft", "tender", "afraid", "concerned"];
+const MOOD_ALT = [...new Set(MOOD_WORDS)].join("|");
+/** A bare mood word (lowercase, as a model writes an id) or "Mood: x", then "?" or a trail-off. */
+const MOOD_MUSING = new RegExp(String.raw`^(?:(?:\*\*)?[Mm]ood(?:\*\*)?\s*[:：]?\s*(?:${MOOD_ALT})\b[^\n]*?|(?:${MOOD_ALT}))\s*(?:[?？]|\.{2,}|…)`);
+const MOOD_MUSING_PREFIX = new RegExp(String.raw`^(?:(?:\*\*)?[Mm](?:o(?:o(?:d(?:\*\*)?\s*[:：]?\s*[a-z]*)?)?)?|[a-z]{1,12})$`);
+
+function isNarratedLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  if (/^\[context\]/i.test(trimmed)) return true;
+  if (/\bmood line\b|<one of the moods>|<0[–-]1>|^first line,? on its own\b/i.test(trimmed)) return true;
+  return MOOD_MUSING.test(trimmed);
+}
+
+function mayBeNarratedLine(open: string): boolean {
+  const head = open.trimStart();
+  if (!head) return false;
+  // Already narration: hold it to the end of the line, where it's dropped.
+  if (isNarratedLine(head)) return true;
+  if ("[context]".startsWith(head.toLowerCase()) || /^\[context\]/i.test(head)) return true;
+  if ("first line".startsWith(head.toLowerCase()) || /^first line\b/i.test(head)) return true;
+  if (MOOD_MUSING_PREFIX.test(head)) {
+    // A lowercase word still arriving: hold only while it can still be a mood word.
+    const word = head.replace(/^(?:\*\*)?mood(?:\*\*)?\s*[:：]?\s*/i, "");
+    return /^mood/i.test(head) || MOOD_WORDS.some((mood) => mood.startsWith(word));
+  }
+  // A mood word just finished: wait for what follows it ("neutral?" vs "neutral ground").
+  const word = new RegExp(String.raw`^(?:(?:\*\*)?[Mm]ood(?:\*\*)?\s*[:：]?\s*)?(?:${MOOD_ALT})\s*\.?$`);
+  if (word.test(head)) return true;
+  // "Mood: neutral" may trail off later in the line.
+  return /^(?:\*\*)?mood(?:\*\*)?\s*[:：]/i.test(head) && head.length < 80;
+}
+
+/** Drop finished narrated lines and hint brackets; `final` closes the last line. */
+export function dropNarratedLines(text: string, final: boolean): string {
+  if (!/context|mood|first line|\(|<|[?？…]|\.\./i.test(text)) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const closed = index < lines.length - 1 || final;
+    if (closed && isNarratedLine(line)) continue;
+    // A hint in brackets at a line start (what's left of "mood scared 0.9 (emergency list: …)").
+    out.push(closed || !/^\s*\([^)]*$/.test(line) ? line.replace(/^(\s*)\((?=[^)\n]{0,100}\))[^)\n]*\b(?:list|hint|context|mood|note|stage rules?)\b[^)\n]*\)[ \t]*/i, "$1") : line);
+  }
+  return out.join("\n");
+}
+
+/** Offset of an open last line that may be narration or a hint bracket (held whole until it ends), or null. */
+export function narratedLineHold(text: string): number | null {
+  const start = text.lastIndexOf("\n") + 1;
+  const open = text.slice(start);
+  if (!open) return null;
+  if (mayBeNarratedLine(open)) return start;
+  if (/^\s*\([^)]{0,100}$/.test(open)) return start;
+  return null;
 }
