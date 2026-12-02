@@ -234,11 +234,13 @@ To try a new table, edit `tuned` in `src/server/delivery.ts`, rerun
   needs a pitch-synchronous method.
 - **WSOLA thins breathiness slightly**, about 1 SD of flatness. Amethyst is
   the one most likely to notice.
-- **A runaway Qwen take.** One of about 290 renders (Amethyst, the Japanese
-  tsundere line) did not end within 5 minutes and held the speech lock. The
-  same request then rendered in 2.5 s three times. The hub's 180 s timeout
-  drops the client, but the server keeps generating until the model stops.
-  The clone call needs a max-token or wall-clock cap.
+- **A runaway Qwen take (fixed).** One of about 290 renders (Amethyst, the
+  Japanese tsundere line) did not end within 5 minutes and held the speech
+  lock. Every render is now bounded (`scripts/kokoro/render_guard.py`): a
+  token cap from the text's length (4 s + 0.35 s per character, at most the
+  model's 2048), a wall-clock deadline (20 s + that, at most 150 s, under the
+  hub's 180 s), and a hang-up check between chunks. A cut whole-clip render
+  answers 504; a cut stream ends with what was said so far.
 - **The speaker encoder is a proxy for whether it still sounds like her.** It
   already confuses Nef with Yuri on 12% of raw takes. Treat the listening test
   as the judge.

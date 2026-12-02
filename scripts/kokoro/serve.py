@@ -33,6 +33,7 @@ CODE_ROOT = Path(__file__).resolve().parent
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 from dsp import Shaper, clamp_delivery  # noqa: E402
+from render_guard import RenderCut, RenderGuard, client_gone, locked as locked_by  # noqa: E402
 ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
 ROOT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
@@ -120,17 +121,9 @@ SOCKET_TIMEOUT_S = float(os.environ.get("NEF_KOKORO_SOCKET_TIMEOUT", "30"))
 
 
 def locked(gen):
-    """Step a model generator one chunk at a time under the model lock."""
-    try:
-        while True:
-            with lock:
-                try:
-                    item = next(gen)
-                except StopIteration:
-                    return
-            yield item
-    finally:
-        gen.close()
+    """Step a model generator one chunk at a time under the model lock
+    (released before the chunk is shaped or sent; see render_guard.locked)."""
+    return locked_by(gen, lock)
 print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
 
 QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
@@ -294,8 +287,9 @@ def clamp_speed(value: object) -> float:
     return max(0.5, min(2.0, speed))
 
 
-def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED) -> np.ndarray:
-    chunks = list(synth_chunks(text, voice, lang, speed))
+def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED, guard: RenderGuard | None = None) -> np.ndarray:
+    gen = synth_chunks(text, voice, lang, speed)
+    chunks = list(guard.watch(gen) if guard else gen)
     if not chunks:
         raise RuntimeError("Kokoro produced no audio")
     return np.concatenate(chunks)
@@ -370,19 +364,31 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     return path
 
 
-def synth_clone(text: str, ref: Path, lang: str) -> np.ndarray:
-    chunks = [
-        np.asarray(r.audio, dtype=np.float32).reshape(-1)
-        for r in locked(
-            qwen_clone.generate(  # type: ignore[union-attr]
-                text=text,
-                ref_audio=str(ref),
-                ref_text=REF_TEXT,
-                lang_code="japanese" if lang == "j" else "english",
-                split_pattern="",
-            )
-        )
-    ]
+def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s: float):
+    """Qwen clone audio in streamed chunks, bounded by the guard: the model
+    stops at the text's token cap, and the deadline or a hang-up is checked
+    between chunks (closing the model generator, which frees both locks)."""
+    gen = qwen_clone.generate(  # type: ignore[union-attr]
+        text=text,
+        ref_audio=str(ref),
+        ref_text=REF_TEXT,
+        lang_code="japanese" if lang == "j" else "english",
+        split_pattern="",
+        max_tokens=guard.max_tokens,
+        stream=True,
+        streaming_interval=interval_s,
+    )
+    for result in guard.watch(locked(gen)):
+        yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
+
+
+# The whole-clip path still renders in chunks (so it can be cut), but long
+# ones, so the decoder joins as few pieces as possible.
+WHOLE_INTERVAL_S = 2.0
+
+
+def synth_clone(text: str, ref: Path, lang: str, guard: RenderGuard | None = None) -> np.ndarray:
+    chunks = list(clone_chunks(text, ref, lang, guard or RenderGuard(text), WHOLE_INTERVAL_S))
     if not chunks:
         raise RuntimeError("Qwen3-TTS produced no audio")
     return np.concatenate(chunks)
@@ -399,20 +405,22 @@ def stream_audio(
     speed: float,
     design: dict | None,
     delivery: dict | None = None,
+    cancelled=None,
 ):
     """Yield float32 audio pieces as the model produces them, plus the engine used.
 
     Qwen streams roughly every STREAM_INTERVAL_S of audio, so playback can
     start long before a clip finishes rendering. Kokoro yields per model chunk.
     The reply lock is held for the whole clip so replies never interleave; the
-    model lock only while a chunk renders, never while it is being sent.
+    model lock only while a chunk renders, never while it is shaped or sent.
+    A render past its deadline, or whose client hung up, raises RenderCut.
     """
     with tts_lock:
-        yield from shape_stream(_stream_audio(segments, engine, voice, lang, speed, design), delivery)
+        yield from shape_stream(_stream_audio(segments, engine, voice, lang, speed, design, cancelled), delivery)
 
 
 def _stream_audio(
-    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ):
     if engine == "qwen" and qwen_clone is not None and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
@@ -423,20 +431,12 @@ def _stream_audio(
         except (TypeError, ValueError):
             target = 0.0
         ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
-        for result in locked(
-            qwen_clone.generate(
-                text=text,
-                ref_audio=str(ref),
-                ref_text=REF_TEXT,
-                lang_code="japanese" if lang == "j" else "english",
-                split_pattern="",
-                stream=True,
-                streaming_interval=STREAM_INTERVAL_S,
-            )
-        ):
-            yield np.asarray(result.audio, dtype=np.float32).reshape(-1), "qwen"
+        guard = RenderGuard(text, cancelled)
+        for samples in clone_chunks(text, ref, lang, guard, STREAM_INTERVAL_S):
+            yield samples, "qwen"
         return
     gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
+    guard = RenderGuard(" ".join(str(seg.get("text") or "") for seg in segments), cancelled)
     first = True
     for segment in segments:
         text = str(segment.get("text") or "").strip()[:LIMIT]
@@ -446,7 +446,7 @@ def _stream_audio(
             yield gap, "kokoro"
         first = False
         produced = False
-        for chunk in synth_chunks(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))):
+        for chunk in guard.watch(synth_chunks(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed)))):
             produced = True
             yield chunk, "kokoro"
         if not produced:
@@ -488,6 +488,7 @@ def synth_segments(
     speed: float,
     design: dict | None = None,
     delivery: dict | None = None,
+    cancelled=None,
 ) -> tuple[np.ndarray, str]:
     """Render a reply. Returns audio and the engine used.
 
@@ -496,13 +497,14 @@ def synth_segments(
     at its own pace and the runs are joined.
     """
     with tts_lock:
-        audio, used = _synth_segments(segments, engine, voice, lang, speed, design)
+        audio, used = _synth_segments(segments, engine, voice, lang, speed, design, cancelled)
+    # Shaping runs after both locks are released.
     shaper = shaper_for(delivery, used)
     return np.concatenate([shaper.push(audio), shaper.flush()]), used
 
 
 def _synth_segments(
-    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None
+    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ) -> tuple[np.ndarray, str]:
     if engine == "qwen" and qwen_clone is not None and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
@@ -513,15 +515,16 @@ def _synth_segments(
         except (TypeError, ValueError):
             target = 0.0
         ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
-        return synth_clone(text, ref, lang), "qwen"
+        return synth_clone(text, ref, lang, RenderGuard(text, cancelled)), "qwen"
     # Kokoro: each mood run at its own pace, joined with a short pause.
     gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
     parts: list[np.ndarray] = []
+    guard = RenderGuard(" ".join(str(seg.get("text") or "") for seg in segments), cancelled)
     for segment in segments:
         text = str(segment.get("text") or "").strip()[:LIMIT]
         if not text:
             continue
-        parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed))))
+        parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed)), guard=guard))
         parts.append(gap)
     if not parts:
         raise RuntimeError("Nothing to say")
@@ -563,11 +566,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _stream(self, segments, engine, voice, lang, speed, design, delivery=None) -> None:
         """Raw 16-bit mono PCM, sent in HTTP chunks as the model produces it."""
-        pieces = stream_audio(segments, engine, voice, lang, speed, design, delivery)
+        pieces = stream_audio(segments, engine, voice, lang, speed, design, delivery, self._client_gone)
         try:
             first, used = next(pieces)
         except StopIteration:
             self._json(500, {"error": "No audio"})
+            return
+        except RenderCut as cut:
+            self._cut(cut)
             return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
@@ -588,8 +594,15 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             write(first)
-            for samples, _ in pieces:
-                write(samples)
+            try:
+                for samples, _ in pieces:
+                    write(samples)
+            except RenderCut as cut:
+                print(f"stream cut ({cut.reason}): {cut}", flush=True)
+                if cut.reason == "cancelled":
+                    self.close_connection = True
+                    return
+                # Past the deadline: end the reply with what was said so far.
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except OSError:
@@ -597,6 +610,17 @@ class Handler(BaseHTTPRequestHandler):
             # socket timeout; drop the connection and release the reply.
             self.close_connection = True
             pieces.close()
+
+    def _client_gone(self) -> bool:
+        return client_gone(self.connection)
+
+    def _cut(self, cut: RenderCut) -> None:
+        """Answer a render that was stopped before any audio was sent."""
+        print(f"render cut ({cut.reason}): {cut}", flush=True)
+        self.close_connection = True
+        if cut.reason == "cancelled":
+            return  # nobody is listening
+        self._json(504, {"error": str(cut)})
 
     def log_message(self, fmt: str, *args) -> None:
         print(f"{self.address_string()} {fmt % args}", flush=True)
@@ -726,9 +750,13 @@ class Handler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         try:
             audio, used = synth_segments(
-                segments, engine=engine, voice=voice, lang=lang, speed=speed, design=design, delivery=delivery
+                segments, engine=engine, voice=voice, lang=lang, speed=speed, design=design, delivery=delivery,
+                cancelled=self._client_gone,
             )
             body = wav_bytes(audio)
+        except RenderCut as cut:
+            self._cut(cut)
+            return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
             return
