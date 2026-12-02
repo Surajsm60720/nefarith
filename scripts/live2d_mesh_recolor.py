@@ -96,14 +96,6 @@ LAYOUTS: dict[str, dict[str, str]] = {
         "Part42": "body", "Part43": "body", "Part45": "body", "Part46": "body", "Part50": "body", "Part51": "body",
         "Part52": "body", "Part53": "body", "Part54": "body", "Part55": "body", "Part56": "body", "Part57": "body", "Part58": "body",
     },
-    # The owner's yellow-haired model (source unknown; local testing only).
-    "yellow": {
-        "Part01HairFront001": "hair", "Part01HairSide001": "hair", "Part01HairBack001": "hair",
-        "Part01Eye001": "eye", "Part01EyeBall001": "eye", "Part01Brow001": "eye",
-        "Part01Face001": "face", "Part01Nose001": "face", "Part01Ear001": "face", "Part01Neck": "face",
-        "Part01Mouth001": "mouth",
-        "Part01Body": "body", "Part5": "body", "Part6": "body", "Part7": "body",
-    },
 }
 
 # ---------- companion palettes ----------
@@ -173,7 +165,7 @@ PALETTES: dict[str, dict] = {
 }
 
 # Drawables (by id) that take a palette's "silver" ramp instead of "fabric" (trim pieces).
-SILVER_PIECES: dict[str, set[str]] = {"yellow": {"ArtMesh8"}}
+SILVER_PIECES: dict[str, set[str]] = {}
 
 # Single drawables whose role their parts don't tell (a hair piece filed under the head).
 DRAWABLE_ROLES: dict[str, dict[str, str]] = {
@@ -219,13 +211,13 @@ OPTIONS: dict[str, dict] = {
 }
 
 # Parts holding the eyebrows (they take the palette's brow ramp).
-BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}, "yellow": {"Part01Brow001"}, "epsilon": {"PARTS_01_BROW_001"}}
+BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}, "epsilon": {"PARTS_01_BROW_001"}}
 # Eyebrow drawables by id prefix, for models whose brows share a part with the eyes.
 BROW_PREFIXES: dict[str, tuple[str, ...]] = {"cincau": ("Alis",)}
 
-# Light, warm drawables are taken as skin and kept whole; these are fabric despite their
-# warm cream colour (the sweater pieces of the yellow-haired model).
-FABRIC_PIECES: dict[str, set[str]] = {"yellow": {"ArtMesh8", "ArtMesh10", "ArtMesh11", "ArtMesh27", "ArtMesh28"}}
+# Light, warm drawables are taken as skin and kept whole; list any that are fabric despite a
+# warm cream colour, by model.
+FABRIC_PIECES: dict[str, set[str]] = {}
 
 
 def hexrgb(value: str) -> np.ndarray:

@@ -208,18 +208,6 @@ export const EPSILON_RIG: RigProfile = {
 };
 
 /**
- * The owner's yellow-haired model (source unknown, local testing only), for
- * Yuri. Standard ids; ParamCheek is the blush.
- */
-export const YELLOW_RIG: RigProfile = {
-  id: "yellow",
-  params: { ...STANDARD },
-  faceParts: ["Part01Face001"],
-  framing: { top: -0.04, span: 0.5 },
-  maxTexture: 4096,
-};
-
-/**
  * IceGirl (TianyeLulu), for Amy. Standard face ids, plus her own switches:
  * Param31 blush, Param44 tears, Param33 anger mark, Param50 embarrassed
  * lines, Param34 question mark, JingYa surprised mouth, WaiZui crooked mouth.
@@ -304,7 +292,6 @@ export const RIGS: Readonly<Record<string, RigProfile>> = {
   alexia: ALEXIA_RIG,
   ice: ICE_RIG,
   epsilon: EPSILON_RIG,
-  yellow: YELLOW_RIG,
   kuro: KURO_RIG,
   haru: HARU_RIG,
   angel: ANGEL_RIG,

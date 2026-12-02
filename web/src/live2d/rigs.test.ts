@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, MoodMixer } from "../moods.ts";
 import { haruValues, type HaruPose } from "./haruParams.ts";
-import { ALEXIA_RIG, ANGEL_RIG, CINCAU_RIG, EPSILON_RIG, HARU_RIG, ICE_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
+import { ALEXIA_RIG, ANGEL_RIG, CINCAU_RIG, EPSILON_RIG, HARU_RIG, ICE_RIG, KURO_RIG, NARIELLE_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
 import { deviceTextureCap, faceMatrix, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
 
 const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, arms: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
@@ -25,7 +25,7 @@ describe("rig profiles", () => {
 
   it("standard rigs get lip sync, blink, gaze, head and breath on Cubism's standard ids", () => {
     const v = values("neutral", 0.8);
-    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG, YELLOW_RIG, ICE_RIG]) {
+    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG, ICE_RIG]) {
       const out = rigValues(rig, v);
       expect(out.ParamMouthOpenY, rig.id).toBeGreaterThan(0.5);
       expect(out.ParamEyeLOpen, rig.id).toBeCloseTo(v.PARAM_EYE_L_OPEN);

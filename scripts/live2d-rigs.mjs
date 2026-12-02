@@ -38,7 +38,7 @@ const ASSIGNMENTS = {
   amethyst: { folder: "IceGirl_Live2d/IceGIrl Live2D", rig: "ice", mesh: ["ice", "amethyst"], texture: 4096 },
   yuri: { folder: "Alexia", rig: "alexia", mesh: ["alexia", "yuri"], texture: 4096 },
   sonora: { slug: "tubasa-014", rig: "tubasa", mesh: ["tubasa", "sonora"], texture: 4096 },
-  // Not used: Narielle, Kuro-chan, the yellow-haired model, Epsilon.
+  // Not used: Narielle, Kuro-chan, Epsilon.
 };
 
 /** The model3.json for an assignment, or null with a reason. */
