@@ -966,9 +966,15 @@ button {
   background: var(--muted);
 }
 
-.note-rejected .note-mark {
+.note-rejected .note-mark,
+.note-missed .note-mark {
   background: transparent;
   border: 1.5px solid var(--muted);
+}
+
+/* She said she'd keep it and didn't: worth reading, so it isn't greyed out. */
+.note-missed .note-text {
+  color: var(--ink);
 }
 
 .note-ask {

@@ -1,0 +1,367 @@
+import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents.ts";
+import type { Db } from "./db.ts";
+import { correctionCount, fixFits, ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
+
+/**
+ * Memory writes as real tool calls. The model calls a tool; the hub applies
+ * it through the same consent rules the directive lines use (memory-intent.ts)
+ * and answers with what actually happened, so a save either happens or the
+ * model is told plainly that it didn't.
+ *
+ * The definitions are a constant, in a fixed order, sent on every reply by
+ * every companion: tools render before the system prompt, so any change here
+ * moves the whole prompt cache.
+ *
+ * Not `strict`: on Haiku 5.5 through the gateway, strict tools added about
+ * 0.7 s to the first words of every reply, tool call or not (measured
+ * 2 Dec 2026). The schemas are closed and small, and `apply` checks every
+ * input itself.
+ */
+
+export type ToolDefinition = {
+  name: string;
+  description: string;
+  input_schema: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required: string[];
+    additionalProperties: false;
+  };
+};
+
+export const MEMORY_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory"] as const;
+export type MemoryToolName = (typeof MEMORY_TOOL_NAMES)[number];
+
+const KIND_PROPERTY = {
+  type: "string",
+  enum: [...MEMORY_KINDS],
+  description:
+    "fact: something lasting about the owner. preference: a lasting like, dislike or setting (give a key). task: house work still open. development: a real outcome (a decision made, a thing finished).",
+};
+const CONTENT_PROPERTY = {
+  type: "string",
+  description: 'One plain sentence about the owner, e.g. "The owner is allergic to peanuts." Use "they" unless the owner has told you their pronouns.',
+};
+const KEY_PROPERTY = {
+  type: "string",
+  description: "Preferences only: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, language.",
+};
+
+export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
+  {
+    name: "save_memory",
+    description:
+      "Keep something the owner asked you to remember (\"remember…\", \"can you remember…\", 覚えて), or house work: an open task or a development. Call it whenever you tell them you'll remember or have noted something; saying so without this call keeps nothing. The result says whether it was saved or kept as a suggestion that waits for their yes.",
+    input_schema: {
+      type: "object",
+      properties: { kind: KIND_PROPERTY, content: CONTENT_PROPERTY, key: KEY_PROPERTY },
+      required: ["kind", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "propose_memory",
+    description:
+      "The owner mentioned something lasting about themselves but didn't ask you to keep it. Call this only when you also ask them out loud in this reply whether to remember it (\"Want me to remember that?\"). It's kept once they say yes.",
+    input_schema: {
+      type: "object",
+      properties: { kind: { ...KIND_PROPERTY, enum: ["fact", "preference"] }, content: CONTENT_PROPERTY, key: KEY_PROPERTY },
+      required: ["kind", "content"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "complete_task",
+    description: "The owner says an open task is finished. The id is the number in its [memory task #id] line.",
+    input_schema: {
+      type: "object",
+      properties: { id: { type: "integer", description: "The task's id from its [memory task #id] line." } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "correct_memory",
+    description:
+      "Only when the owner says something you remember is wrong (\"that's wrong\", \"not March, it's April\", 違う). The id is the number in that [memory … #id] line; content is the whole corrected sentence. Never to add something new.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "integer", description: "The id from the [memory … #id] line being corrected." },
+        content: { type: "string", description: "The whole corrected sentence." },
+      },
+      required: ["id", "content"],
+      additionalProperties: false,
+    },
+  },
+] satisfies ToolDefinition[]);
+
+export type ToolCall = { id: string; name: string; input: unknown };
+/** What a call did: the model reads `content`; the hub reads `status` to decide whether the reply is complete. */
+export type ToolOutcome = {
+  content: string;
+  is_error?: boolean;
+  status: "saved" | "proposed" | "closed" | "corrected" | "duplicate" | "refused";
+};
+/** One round of tool calls: a result per call, and whether the reply can end without the model's last word. */
+export type ToolRound = { results: ToolOutcome[]; stop?: boolean };
+
+/*
+ * Results are for the model, never to be read out: no ids, and each says
+ * plainly what to do next, because a model told "saved (#21)" tends to say
+ * "Saved as fact #21" out loud.
+ */
+const END = "Don't mention saving or this note; end your reply now.";
+
+/** What one reply did to memory, from tool calls and directive lines together. */
+export type MemoryEffects = {
+  remembered: Memory[];
+  completed: Memory[];
+  updated: { memory: Memory; before: string }[];
+};
+
+function str(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+}
+
+function isKind(value: unknown): value is MemoryKind {
+  return typeof value === "string" && (MEMORY_KINDS as readonly string[]).includes(value);
+}
+
+function intId(value: unknown): number | null {
+  const n = typeof value === "string" ? Number(value.replace(/^#/, "")) : value;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Applies one reply's memory writes. Built before the reply streams; the
+ * assistant message id is fixed up front so a proposal made mid-stream points
+ * at the reply that asked (a spoken "yes" finds it that way).
+ */
+export function createMemoryToolbox(args: {
+  db: Db;
+  /** The owner's message this reply answers: the only source of consent. */
+  ownerText: string;
+  agentId: string;
+  threadId: string;
+  messageId: string;
+  /** Memories this turn's context showed her: the only ones a correction may touch. */
+  recalledIds: Set<number>;
+  /** What the correction check compares against (the owner's message and the last lines). */
+  recallText: string;
+  /** Normalised lines already saved by an earlier speaker in this owner turn. */
+  savedThisTurn?: Set<string>;
+  now?: () => string;
+}) {
+  const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
+  const now = args.now ?? (() => new Date().toISOString());
+  const ownerAsked = ownerAskedToRemember(ownerText);
+  const ownerDone = ownerSaysDone(ownerText);
+  const corrections = correctionCount(ownerText);
+  const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
+  const counts = { owner: 0, work: 0, done: 0, fix: 0 };
+  /** Save and propose calls the model made this reply (applied or not): the consistency check reads this. */
+  let saveAttempts = 0;
+  let toolCalls = 0;
+
+  function remember(line: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
+    const plan = savePlanFor(line, ownerAsked);
+    const work = plan.kind === "task" || plan.kind === "development";
+    if (work ? counts.work >= MEMORY_LINE_CAPS.work : counts.owner >= MEMORY_LINE_CAPS.owner) {
+      return { outcome: { content: "Not saved: that's the most you can keep in one reply. If you said it was saved, take that back in a few words.", is_error: true, status: "refused" }, memory: null };
+    }
+    const normal = normalizeContent(line.content);
+    if (savedThisTurn?.has(normal)) {
+      return { outcome: { content: `Already saved. ${END}`, status: "duplicate" }, memory: null };
+    }
+    savedThisTurn?.add(normal);
+    if (work) counts.work += 1;
+    else counts.owner += 1;
+    const memory = db.memory.add({
+      content: line.content,
+      ...plan,
+      agentId,
+      threadId,
+      messageId,
+      origin: ownerAsked ? "owner" : "companion",
+      now: now(),
+    });
+    // A line matching something the owner already rejected or finished stays that way.
+    if (memory.status !== "active" && memory.status !== "proposed") {
+      const why = memory.status === "completed" ? "that task is already finished" : "the owner turned this down before";
+      return { outcome: { content: `Not saved: ${why}. If you said it was saved, take that back in a few words.`, is_error: true, status: "refused" }, memory: null };
+    }
+    if (!effects.remembered.some((m) => m.id === memory.id)) effects.remembered.push(memory);
+    if (memory.status === "active") return { outcome: { content: `Saved. ${END}`, status: "saved" }, memory };
+    return {
+      outcome: {
+        content:
+          "Kept only as a suggestion: they didn't ask you to remember it, so it waits for their yes. If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved. Otherwise end your reply.",
+        status: "proposed",
+      },
+      memory,
+    };
+  }
+
+  function complete(id: number | null): ToolOutcome {
+    const refused = (why: string): ToolOutcome => ({ content: `Not closed: ${why}.`, is_error: true, status: "refused" });
+    if (id == null) return refused("the id must be a task number");
+    if (!ownerDone) return refused("they haven't said it's finished");
+    if (counts.done >= MEMORY_LINE_CAPS.done) return refused("too many tasks closed in one reply");
+    if (effects.completed.some((m) => m.id === id)) return { content: `Already closed. ${END}`, status: "duplicate" };
+    const done = db.memory.completeTask(id, now());
+    if (!done) return refused("that isn't an open task");
+    counts.done += 1;
+    effects.completed.push(done);
+    return { content: `Task closed. ${END}`, status: "closed" };
+  }
+
+  function correct(fix: MemoryFix | null): ToolOutcome {
+    const refused = (why: string): ToolOutcome => ({
+      content: `Not changed: ${why}. If you said you fixed it, take that back in a few words.`,
+      is_error: true,
+      status: "refused",
+    });
+    if (!fix || !fix.content) return refused("give the id and the whole corrected sentence");
+    if (!corrections) return refused("they didn't say anything you remember is wrong");
+    if (counts.fix >= Math.min(corrections, MEMORY_LINE_CAPS.fix)) return refused("one correction per thing they said was wrong");
+    if (!recalledIds.has(fix.id)) return refused("that isn't one of the memories in front of you");
+    const current = db.memory.get(fix.id);
+    if (!current || !fixFits({ before: current.content, after: fix.content, ownerText, recentText: recallText })) {
+      return refused("that doesn't fit what they corrected");
+    }
+    const changed = db.memory.correct(fix.id, fix.content, now());
+    if (!changed) return refused("that memory can't be changed");
+    counts.fix += 1;
+    effects.updated.push(changed);
+    return { content: `Corrected. ${END}`, status: "corrected" };
+  }
+
+  return {
+    effects,
+    /** One tool call from the model, through the consent gates. Never throws. */
+    apply(call: ToolCall): ToolOutcome {
+      toolCalls += 1;
+      const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+      try {
+        switch (call.name) {
+          case "save_memory":
+          case "propose_memory": {
+            saveAttempts += 1;
+            const content = str(input.content);
+            const kind = isKind(input.kind) ? input.kind : null;
+            if (!content || !kind) return { content: "Not saved: give a kind and one plain sentence.", is_error: true, status: "refused" };
+            if (call.name === "propose_memory" && kind !== "fact" && kind !== "preference") {
+              return { content: "Not saved: only facts and preferences are proposed.", is_error: true, status: "refused" };
+            }
+            const key = kind === "preference" ? str(input.key) || null : null;
+            return remember({ content: content.slice(0, 500), kind, key, propose: call.name === "propose_memory" }).outcome;
+          }
+          case "complete_task":
+            return complete(intId(input.id));
+          case "correct_memory": {
+            const id = intId(input.id);
+            return correct(id == null ? null : { id, content: str(input.content) });
+          }
+          default:
+            return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
+        }
+      } catch (error) {
+        return { content: `Not saved: ${error instanceof Error ? error.message : String(error)}`, is_error: true, status: "refused" };
+      }
+    },
+    /** Directive lines written as text (the old way, kept while models move over): same gates, same caps. */
+    applyLines(lines: { memories: MemoryDirective[]; done: number[]; fixes: MemoryFix[] }) {
+      for (const line of lines.memories) remember(line);
+      for (const id of lines.done) complete(id);
+      for (const fix of lines.fixes) correct(fix);
+    },
+    saveAttempts: () => saveAttempts,
+    toolCalls: () => toolCalls,
+    ownerAsked,
+  };
+}
+
+export type MemoryToolbox = ReturnType<typeof createMemoryToolbox>;
+
+/*
+ * The consistency check: a reply that says it kept something ("I'll
+ * remember", "noted", 覚えておく) or asks whether to ("want me to remember
+ * that?") without a save or propose call kept nothing. Read narrowly: a false
+ * alarm costs one more short model call, a miss is what the check exists for.
+ */
+
+/** First-person promises and confirmations of keeping something. */
+const EN_CLAIMS = [
+  /\b(?:i'll|i will|i'm gonna|i am going to|gonna|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember|keep (?:that|it|this) in mind|make a (?:mental )?note|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b/,
+  /\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away|committed (?:that|it|this) to memory|made a note)\b/,
+  /\b(?:i won't|i will not|won't)\s+(?:ever\s+)?forget\b/,
+  // "Noted.", "Okay, noted!", "Oat milk — saved.": the word as a verdict, not "you noted that yourself".
+  /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)\b/,
+  /[,—–-]\s*(?:duly\s+)?(?:noted|saved)[.!…]*$/,
+  /\bconsider it (?:noted|saved|remembered)\b/,
+  /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)\b/,
+  /\bgot it (?:saved|noted|down|written down)\b/,
+];
+/** Japanese: 覚えた, 覚えておく, 覚えとく, 覚えておきます, メモした, 保存した, 忘れない. Not 覚えてる？ or 覚えてない. */
+const JP_CLAIMS = [
+  /(?:覚え|おぼえ)(?:た(?!\?|？|い|ら|の|か)|ておく|ておきます|とく|ときます|ておいた|といた|ました|ておくね|とくね)/,
+  /(?:メモ|保存|記録)(?:した|しました|しておく|しとく|しておきます|しときます|しておいた|しといた)/,
+  /忘れない(?:よ|ね|から|わ)?(?=$|[。！!、…\s〜ー]|よ|ね)/,
+  /(?:覚え|おぼえ)て(?:おく|る)から/,
+];
+const JP_ASK_BACK = /(?:覚え|おぼえ)(?:てる|ている|た)(?:\?|？|の\?|の？|か)/;
+
+/** An offer to keep something: "want me to remember that?", "should I save it?", 覚えておこうか？ — not "do you remember Kyoto?". */
+const EN_OFFER =
+  /\b(?:want me to|do you want me to|should i|shall i|can i|may i|i could|i can|would you like me to|okay if i|mind if i)\s+(?:\w+\s+)?(?:remember|keep|save|note|jot|write (?:it|that|this) down|hold on to|add)\b/;
+const JP_OFFER = /(?:覚え|おぼえ)(?:ておこう|とこう|ておく|とく|ていい|てもいい)|(?:メモ|保存|記録)(?:しておこう|しとこう|しておく|しとく|しよう|していい|してもいい)/;
+
+export function offersToRemember(text: string): boolean {
+  const questions = text.match(/[^.!?。！？\n]*[?？]/g);
+  const last = questions?.at(-1)?.toLowerCase();
+  return Boolean(last && (EN_OFFER.test(last) || JP_OFFER.test(last)));
+}
+
+/** What a reply says about memory: it claims it kept something, asks whether to, or neither. */
+export function memoryClaim(reply: string): "claim" | "ask" | null {
+  const text = reply.replace(/\[emotion:[a-z]+\]/gi, "").replace(/[’‘]/g, "'");
+  const lower = text.toLowerCase();
+  // Each sentence on its own; a question claims nothing ("did I save it?"), except the offer below.
+  const sentences = lower.match(/[^.!?。！？\n]+(?:[.!?。！？…]+|$)/g) ?? [lower];
+  for (const raw of sentences) {
+    const sentence = raw.trim();
+    if (!sentence || /[?？]$/.test(sentence)) continue;
+    if (/(?:don't|do not|didn't|never|not)\s+(?:\w+\s+)?(?:remember|save|note)\b/.test(sentence) && !/\bwon't forget\b/.test(sentence)) {
+      continue;
+    }
+    if (JP_ASK_BACK.test(sentence)) continue;
+    // "If you tell me, I'll make a note": a promise for later, not a claim about now.
+    if (/\b(?:if|when|once|whenever|next time)\b|もし|たら|なら/.test(sentence)) continue;
+    if (EN_CLAIMS.some((pattern) => pattern.test(sentence)) || JP_CLAIMS.some((pattern) => pattern.test(sentence))) return "claim";
+  }
+  return offersToRemember(text) ? "ask" : null;
+}
+
+/** The hub note for the one corrective follow-up. */
+export function correctiveNote(claim: "claim" | "ask"): string {
+  // The follow-up is silent: only its tool calls count; nothing it writes is shown or spoken.
+  return claim === "claim"
+    ? "[context] You said you'd keep something, but you didn't call save_memory, so nothing was kept. If there is something lasting about the owner to keep, call save_memory now (propose_memory if they didn't ask you to remember it). Write no words: nothing you write now is shown. If there's nothing to keep, reply with nothing."
+    : "[context] You asked whether to remember something, but you didn't call propose_memory, so there's nothing for them to say yes to. Call propose_memory now with what you'd keep. Write no words: nothing you write now is shown.";
+}
+
+/**
+ * Whether a round of tool calls leaves the reply complete, so the hub can end
+ * it without another model request: she has already said something, and
+ * every call landed (saved, closed, corrected), or was only a suggestion she
+ * has already asked about out loud. A refusal or an unasked suggestion goes
+ * back to her so she can say so.
+ */
+export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
+  if (!spokenSoFar.trim()) return false;
+  return outcomes.every((outcome) =>
+    outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+  );
+}

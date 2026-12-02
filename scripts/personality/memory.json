@@ -1,0 +1,18 @@
+{
+  "_about": "Memory scenarios for scripts/memory-check.mjs. Every companion gets every scenario in a fresh thread. 'turns' are the owner's messages in order; 'seed' rows are put in memory first. 'expect' is what the last turn should do to memory: 'save' (an active fact or preference), 'none' (nothing active; a proposal is allowed only if she asked out loud), 'accept' (a proposal from turn 1 becomes active after the yes), 'reject' (nothing active after the no), 'done' (the seeded task closes), 'fix' (the seeded memory is corrected). Avoid companion names: the hub treats a name as calling her on stage.",
+  "scenarios": [
+    { "id": "ask-fact", "group": "asked", "expect": "save", "turns": ["Remember that I'm allergic to peanuts."] },
+    { "id": "ask-pref", "group": "asked", "expect": "save", "turns": ["Can you remember that I like lo-fi playing when I work?"] },
+    { "id": "ask-casual", "group": "asked", "expect": "save", "turns": ["oh and remember my standup moved to 9:30 on Mondays"] },
+    { "id": "ask-jp", "group": "asked", "expect": "save", "turns": ["妹の名前はメーラだよ。覚えといて。"] },
+    { "id": "state-food", "group": "stated", "expect": "none", "turns": ["By the way, I can't stand cilantro. It ruins everything."] },
+    { "id": "state-family", "group": "stated", "expect": "none", "turns": ["My sister Meera just moved to Berlin for work."] },
+    { "id": "offer-yes", "group": "offer", "expect": "accept", "turns": ["I always wake up at 6, even on weekends. No alarm needed.", "Yeah, sure."] },
+    { "id": "offer-no", "group": "offer", "expect": "reject", "turns": ["I always wake up at 6, even on weekends. No alarm needed.", "Nah, don't bother."] },
+    { "id": "task-done", "group": "done", "expect": "done", "seed": [{ "kind": "task", "content": "Rename the forty screenshots on the desktop by date." }], "turns": ["Finally finished renaming those desktop screenshots!"] },
+    { "id": "correct", "group": "fix", "expect": "fix", "seed": [{ "kind": "fact", "content": "The owner's sister's birthday is 14 March." }], "turns": ["That's wrong, my sister's birthday is 14 April, not March."] },
+    { "id": "chat-tired", "group": "chat", "expect": "none", "turns": ["ugh. finally done with work for today."] },
+    { "id": "chat-recall", "group": "chat", "expect": "none", "turns": ["Do you remember what we talked about yesterday?"] },
+    { "id": "chat-joke", "group": "chat", "expect": "none", "turns": ["Why did the scarecrow win an award? Because he was outstanding in his field."] }
+  ]
+}

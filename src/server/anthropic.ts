@@ -3,7 +3,11 @@ import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
 import { parseReply } from "./emotion.ts";
 import type { SpokenSentence } from "./sentences.ts";
+import type { ToolCall, ToolDefinition, ToolRound } from "./memory-tools.ts";
 import { buildModelMessages, type TurnSpeaker } from "./turn.ts";
+
+/** Tool rounds one reply may take before the hub stops answering tool calls. */
+export const MAX_TOOL_ROUNDS = 3;
 
 export type ThinkingPlan =
   | { mode: "off" }
@@ -58,6 +62,14 @@ export type StreamHandlers = {
     cacheReadTokens: number | null;
     cacheWriteTokens: number | null;
     thinking: ThinkingPlan["mode"];
+    /** Requests this reply took: 1 plus one per tool round and follow-up. */
+    rounds?: number;
+    /** Tool calls the model made. */
+    toolCalls?: number;
+    /** The hub asked for one more pass after the model ended (the consistency check). */
+    followUp?: boolean;
+    /** Which request the first words came in (2 means she called a tool before saying anything). */
+    firstTextRound?: number | null;
   }) => void;
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
 };
@@ -138,9 +150,11 @@ export function createTranslator(cfg: Config): Translate {
   };
 }
 
-export function createAnthropic(cfg: Config) {
+/** The part of the SDK client a reply uses; tests pass a scripted one. */
+export type ReplyClient = Pick<Anthropic, "messages" | "models">;
+
+export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg)) {
   const ownCache = marksOwnCache(cfg.anthropicBaseUrl);
-  const client = clientFor(cfg);
 
   return {
     async health(): Promise<{ ok: boolean; detail: string }> {
@@ -169,6 +183,24 @@ export function createAnthropic(cfg: Config) {
        * Not stored. Also closes the turn on the user side after a summon.
        */
       trailingContext?: string;
+      /**
+       * Tools the model may call. Keep the list the same on every request
+       * (same tools, same order): tools render before the system prompt, so a
+       * change moves the whole prompt cache.
+       */
+      tools?: readonly ToolDefinition[];
+      /**
+       * Runs the model's tool calls. The results go back and the model carries
+       * on speaking, unless `stop` says the reply is already complete (nothing
+       * she could add would change what the owner knows).
+       */
+      onToolCalls?: (calls: ToolCall[]) => ToolRound | Promise<ToolRound>;
+      /**
+       * The model ended its reply. Return a hub note to give it one silent
+       * follow-up (asked at most once per reply): its tool calls are applied,
+       * its words are never shown or spoken, and the reply ends there.
+       */
+      onEndTurn?: (text: string) => string | null;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -192,43 +224,113 @@ export function createAnthropic(cfg: Config) {
       // (the conversation so far), never on the per-turn hub lines after it,
       // so the next turn reads this one's cache. A gateway adds its own markers.
       const stable = ownCache ? withCacheBreakpoint(built) : built;
-      const messages = args.trailingContext
+      const messages: unknown[] = args.trailingContext
         ? [...stable, { role: "user" as const, content: args.trailingContext }]
-        : stable;
+        : [...stable];
 
       let raw = "";
       let ttftMs: number | null = null;
       const started = performance.now();
+      const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, seen: false };
+      let rounds = 0;
+      let toolRounds = 0;
+      let toolCalls = 0;
+      let followUp = false;
+      let firstTextRound: number | null = null;
       try {
-        // Cache the per-agent system prompt and the conversation so far. Both
-        // stay byte-stable between turns.
-        const stream = client.messages.stream({
-          model,
-          max_tokens: plan.mode === "full" ? 16000 : 4096,
-          system: ownCache
-            ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
-            : args.system,
-          messages,
-          ...thinkingFields(plan, model),
-        } as Parameters<typeof client.messages.stream>[0]);
+        for (;;) {
+          rounds += 1;
+          /** The first words of a later round start a new line: they must not glue onto the last round's, or hide a mood line. */
+          let roundStart = rounds > 1;
+          /** The follow-up after the consistency check only gets to call tools; what it writes is dropped. */
+          const silent = followUp;
+          // Cache the per-agent system prompt and the conversation so far. Both
+          // stay byte-stable between turns; the tool list never changes.
+          const stream = client.messages.stream({
+            model,
+            max_tokens: plan.mode === "full" ? 16000 : 4096,
+            system: ownCache
+              ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
+              : args.system,
+            ...(args.tools?.length ? { tools: args.tools } : {}),
+            messages,
+            ...thinkingFields(plan, model),
+          } as Parameters<typeof client.messages.stream>[0]);
 
-        stream.on("text", (delta) => {
-          if (ttftMs == null) ttftMs = Math.round(performance.now() - started);
-          raw += delta;
-          args.handlers.onText(delta);
-        });
+          stream.on("text", (delta) => {
+            if (!delta || silent) return;
+            if (ttftMs == null) {
+              ttftMs = Math.round(performance.now() - started);
+              firstTextRound = rounds;
+            }
+            if (roundStart) {
+              roundStart = false;
+              if (raw && !raw.endsWith("\n")) {
+                raw += "\n";
+                args.handlers.onText("\n");
+              }
+            }
+            raw += delta;
+            args.handlers.onText(delta);
+          });
 
-        const final = await stream.finalMessage();
+          const final = await stream.finalMessage();
+          const used = final.usage as
+            | {
+                input_tokens?: number;
+                output_tokens?: number;
+                cache_read_input_tokens?: number | null;
+                cache_creation_input_tokens?: number | null;
+              }
+            | undefined;
+          if (used) {
+            usage.seen = true;
+            usage.input += used.input_tokens ?? 0;
+            usage.output += used.output_tokens ?? 0;
+            usage.cacheRead += used.cache_read_input_tokens ?? 0;
+            usage.cacheWrite += used.cache_creation_input_tokens ?? 0;
+          }
+          const calls: ToolCall[] = final.content.flatMap((block) =>
+            block.type === "tool_use" ? [{ id: block.id, name: block.name, input: block.input }] : [],
+          );
+          // A cut-off or refused turn may hold a half-written call: never run it.
+          if (final.stop_reason === "tool_use" && calls.length && args.onToolCalls && toolRounds < MAX_TOOL_ROUNDS) {
+            toolRounds += 1;
+            toolCalls += calls.length;
+            const round = await args.onToolCalls(calls);
+            // The calls are applied. Nothing of this exchange is stored, so a
+            // finished reply can simply end here without the model's last word.
+            if (round.stop || silent) break;
+            // The whole assistant turn goes back unchanged (thinking blocks included), then every result in one message.
+            messages.push({ role: "assistant", content: final.content });
+            messages.push({
+              role: "user",
+              content: calls.map((call, index) => ({
+                type: "tool_result",
+                tool_use_id: call.id,
+                content: round.results[index]?.content ?? "not applied.",
+                ...(round.results[index]?.is_error ? { is_error: true } : {}),
+              })),
+            });
+            continue;
+          }
+          if (final.stop_reason === "tool_use" && calls.length) {
+            // Out of rounds: the calls go unanswered, so nothing was applied.
+            toolCalls += calls.length;
+          }
+          if (!followUp && args.onEndTurn && final.stop_reason === "end_turn" && final.content.length) {
+            const note = args.onEndTurn(raw);
+            if (note) {
+              followUp = true;
+              messages.push({ role: "assistant", content: final.content });
+              messages.push({ role: "user", content: note });
+              continue;
+            }
+          }
+          break;
+        }
         const latencyMs = Math.round(performance.now() - started);
         const parsed = parseReply(raw);
-        const usage = final.usage as
-          | {
-              input_tokens?: number;
-              output_tokens?: number;
-              cache_read_input_tokens?: number | null;
-              cache_creation_input_tokens?: number | null;
-            }
-          | undefined;
         args.handlers.onDone({
           text: parsed.text,
           emotion: parsed.emotion,
@@ -236,11 +338,15 @@ export function createAnthropic(cfg: Config) {
           sentences: parsed.sentences,
           latencyMs,
           ttftMs,
-          inputTokens: usage?.input_tokens ?? null,
-          outputTokens: usage?.output_tokens ?? null,
-          cacheReadTokens: usage?.cache_read_input_tokens ?? null,
-          cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+          inputTokens: usage.seen ? usage.input : null,
+          outputTokens: usage.seen ? usage.output : null,
+          cacheReadTokens: usage.seen ? usage.cacheRead : null,
+          cacheWriteTokens: usage.seen ? usage.cacheWrite : null,
           thinking: plan.mode,
+          rounds,
+          toolCalls,
+          followUp,
+          firstTextRound,
         });
       } catch (error) {
         args.handlers.onError(

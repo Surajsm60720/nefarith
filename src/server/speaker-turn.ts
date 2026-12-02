@@ -15,8 +15,8 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { correctionCount, fixFits, ownerAskedToRemember, ownerCorrects, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
-import { normalizeContent } from "./memory-store.ts";
+import { ownerAskedToRemember, ownerCorrects } from "./memory-intent.ts";
+import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
@@ -24,6 +24,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
+import { dropNarration, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -85,6 +86,9 @@ type ReplyTiming = {
   cacheReadTokens?: number | null;
   cacheWriteTokens?: number | null;
   thinking?: string;
+  rounds?: number;
+  toolCalls?: number;
+  firstTextRound?: number | null;
   ok?: boolean;
   errorDetail?: string;
 };
@@ -197,8 +201,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       emit("mood", { agentId: speaker.id, mood: replyMood.mood, intensity: replyMood.intensity });
     };
     const speechId = randomUUID();
-    /** Memories this turn's context showed her: the only ones a `fix #id` may touch. */
-    let recalledIds = new Set<number>();
+    /** Fixed before the reply streams: a memory saved by a tool call mid-reply points at it. */
+    const assistantId = randomUUID();
+    /** Applies her memory tool calls and directive lines; set once recall is known. */
+    let toolbox: MemoryToolbox | null = null;
+    /**
+     * The consistency check: what the reply claimed about memory with no save
+     * behind it, and whether the one corrective pass fixed it.
+     */
+    let memoryCheck: { claim: "claim" | "ask"; retried: boolean } | null = null;
     // Each finished sentence goes to the voice while the rest is still streaming.
     const live = speakLive
       ? liveSpeech.start(
@@ -296,7 +307,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         });
       }
       const assistant: Message = {
-        id: randomUUID(),
+        id: assistantId,
         thread_id: thread.id,
         role: "assistant",
         content: cleanText,
@@ -315,33 +326,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (live) liveSpeech.alias(assistant.id, speechId);
       // Live clips already cover this reply; don't render it a second time.
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
-      // Only the owner's own words in this message make a companion's line active.
-      const ownerAsked = ownerAskedToRemember(content);
-      const remembered = parsed.memories
-        .filter((line) => {
-          // Two speakers in one turn writing the same thing save it once.
-          const normal = normalizeContent(line.content);
-          if (savedThisTurn?.has(normal)) return false;
-          savedThisTurn?.add(normal);
-          return true;
-        })
-        .map((line) =>
-          db.memory.add({
-            content: line.content,
-            ...savePlanFor(line, ownerAsked),
-            agentId: speaker.id,
-            threadId: thread.id,
-            messageId: assistant.id,
-            origin: ownerAsked ? "owner" : "companion",
-            now: assistant.created_at,
-          }),
-        )
-        // A line matching something the owner already rejected or finished stays that way.
-        .filter((memory) => memory.status === "active" || memory.status === "proposed");
-      // `done <id>` only counts when the owner just said it's finished.
-      const completed = ownerSaysDone(content)
-        ? parsed.done.flatMap((id) => db.memory.completeTask(id, assistant.created_at) ?? [])
-        : [];
+      // Tool calls were applied as they came; directive lines written as text go through the same gates.
+      const box = toolbox!;
+      box.applyLines(parsed);
+      const { remembered, completed, updated } = box.effects;
+      // She said she'd keep something (or asked to) and, even after one nudge, saved nothing: tell the owner.
+      const missed = Boolean(memoryCheck) && box.saveAttempts() === 0 && parsed.memories.length === 0;
       const memoryLog = (detail: string, memory: { id: number; content: string }) =>
         logUsage({
           kind: "info",
@@ -362,17 +352,6 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         memoryLog(memory.status === "proposed" ? `proposed ${memory.kind}` : `remembered ${memory.kind}`, memory);
       }
       for (const memory of completed) memoryLog("task done", memory);
-      // `fix #<id>` only counts when the owner just said a memory is wrong, only for one she was shown,
-      // only when it's about what was just said, and one per correction the owner made.
-      const corrections = correctionCount(content);
-      const updated = parsed.fixes
-        .filter((fix) => {
-          if (!corrections || !recalledIds.has(fix.id)) return false;
-          const current = db.memory.get(fix.id);
-          return Boolean(current) && fixFits({ before: current!.content, after: fix.content, ownerText: content, recentText: recallText });
-        })
-        .slice(0, corrections)
-        .flatMap((fix) => db.memory.correct(fix.id, fix.content, assistant.created_at) ?? []);
       for (const { memory, before } of updated) memoryLog(`corrected ${memory.kind} (was: ${before})`, memory);
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,
@@ -405,6 +384,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           // The analyzer's call; only auto-tier companions have one worth showing.
           tier: speaker.modelTier === "auto" ? tier : null,
           thinking: timing?.thinking ?? null,
+          rounds: timing?.rounds ?? null,
+          toolCalls: timing?.toolCalls ?? null,
+          firstTextRound: timing?.firstTextRound ?? null,
+          memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
+          // Her own name in her words (labels already taken out): third-person slips, measured.
+          selfMentions: selfMentions(cleanText, selfNames(speaker.id)),
           cacheReadTokens: timing?.cacheReadTokens ?? null,
           cacheWriteTokens: timing?.cacheWriteTokens ?? null,
         }),
@@ -415,6 +400,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
+        missed: missed ? [{ content: content.trim().slice(0, 160) }] : [],
         activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
         usage: {
           latencyMs: timing?.latencyMs ?? null,
@@ -449,7 +435,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     const gushedAbout = gushesAbout(speaker.id, content);
     const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
-    recalledIds = new Set(recalled.map((memory) => memory.id));
+    toolbox = createMemoryToolbox({
+      db,
+      ownerText: content,
+      agentId: speaker.id,
+      threadId: thread.id,
+      messageId: assistantId,
+      recalledIds: new Set(recalled.map((memory) => memory.id)),
+      recallText,
+      savedThisTurn,
+    });
+    const box = toolbox;
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -476,6 +472,24 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       deep: useDeep,
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
+      tools: MEMORY_TOOLS,
+      onToolCalls: (calls) => {
+        const results = calls.map((call) => box.apply(call));
+        // Saved and already said: end the reply here instead of waiting on her last word.
+        return { results, stop: roundSettled(results, parseHandoffDirective(gate.raw()).cleanText) };
+      },
+      onEndTurn: () => {
+        // Once per owner message: a retry after a mood-only reply doesn't get a second nudge.
+        if (memoryCheck || box.saveAttempts() > 0) return null;
+        // Their yes just accepted what she offered: "it's saved" is true.
+        if (recallAlso?.length) return null;
+        const said = parseHandoffDirective(gate.raw());
+        if (said.memories.length) return null;
+        const claim = memoryClaim(said.cleanText);
+        if (!claim) return null;
+        memoryCheck = { claim, retried: true };
+        return correctiveNote(claim);
+      },
       handlers: {
         onText: (delta) => {
           assembled += delta;
@@ -503,6 +517,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             cacheReadTokens: extra.cacheReadTokens,
             cacheWriteTokens: extra.cacheWriteTokens,
             thinking: extra.thinking,
+            rounds: extra.rounds,
+            toolCalls: extra.toolCalls,
+            firstTextRound: extra.firstTextRound,
           });
         },
         onError: (error, timing) => {
@@ -563,7 +580,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const spoken = extractMoodLines(stripControlTags(assembled), speaker.id, true).text;
+      const spoken = dropNarration(stripSelfLabels(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, selfNames(speaker.id)), true);
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }

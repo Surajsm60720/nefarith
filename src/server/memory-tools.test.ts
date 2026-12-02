@@ -1,0 +1,500 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import { loadAgents } from "./agents.ts";
+import { createAnthropic, MAX_TOOL_ROUNDS, type ReplyClient } from "./anthropic.ts";
+import { loadConfig } from "./config.ts";
+import { openDb, type Db } from "./db.ts";
+import { createLiveSpeech } from "./live-speech.ts";
+import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim } from "./memory-tools.ts";
+import { createTurnRunner } from "./run-turn.ts";
+import { createSpeechCache } from "./speech-cache.ts";
+import { createSpeechJobs } from "./speech-job.ts";
+import { createUsageLog } from "./usage.ts";
+import { createVoice } from "./voice.ts";
+
+const baseCfg = loadConfig();
+
+describe("memory tool definitions", () => {
+  it("are closed, small, and in a fixed order", () => {
+    assert.deepEqual(
+      MEMORY_TOOLS.map((tool) => tool.name),
+      ["save_memory", "propose_memory", "complete_task", "correct_memory"],
+    );
+    for (const tool of MEMORY_TOOLS) {
+      assert.equal("strict" in tool, false, "strict tools cost ~0.7 s to first words");
+      assert.equal(tool.input_schema.additionalProperties, false);
+      for (const name of tool.input_schema.required) assert.ok(name in tool.input_schema.properties, `${tool.name}.${name}`);
+    }
+    assert.ok(Object.isFrozen(MEMORY_TOOLS));
+    // Byte-stable between calls: the prompt cache keys on it.
+    assert.equal(JSON.stringify(MEMORY_TOOLS), JSON.stringify(MEMORY_TOOLS));
+  });
+});
+
+describe("memory tools through the consent gates", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-memory-tools-"));
+  let db: Db;
+  beforeAll(() => {
+    db = openDb({ ...baseCfg, dataDir: dir, dbPath: join(dir, "test.sqlite") });
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const box = (ownerText: string, extra: Partial<Parameters<typeof createMemoryToolbox>[0]> = {}) =>
+    createMemoryToolbox({
+      db,
+      ownerText,
+      agentId: "nef",
+      threadId: "t1",
+      messageId: `m-${Math.random()}`,
+      recalledIds: new Set(),
+      recallText: ownerText,
+      ...extra,
+    });
+  const call = (name: string, input: unknown) => ({ id: `toolu_${Math.random()}`, name, input });
+
+  it("saves now when the owner asked", () => {
+    const tools = box("remember I'm allergic to peanuts");
+    const out = tools.apply(call("save_memory", { kind: "fact", content: "The owner is allergic to peanuts." }));
+    assert.match(out.content, /^Saved\. /);
+    assert.doesNotMatch(out.content, /#\d/, "no ids for the model to read out");
+    assert.equal(tools.effects.remembered[0]?.status, "active");
+    assert.equal(tools.saveAttempts(), 1);
+  });
+
+  it("keeps it as a suggestion when they didn't ask, and tells the model to ask", () => {
+    const tools = box("I love jazz");
+    const out = tools.apply(call("save_memory", { kind: "preference", key: "music.likes", content: "The owner loves jazz." }));
+    assert.match(out.content, /only as a suggestion.*ask now.*don't say it's saved/);
+    assert.equal(tools.effects.remembered[0]?.status, "proposed");
+    assert.equal(tools.effects.remembered[0]?.key, "music.likes");
+  });
+
+  it("a yes is never an ask, and propose_memory always waits", () => {
+    const yes = box("sure");
+    yes.apply(call("save_memory", { kind: "fact", content: "The owner has a cat called Miso." }));
+    assert.equal(yes.effects.remembered[0]?.status, "proposed");
+    const asked = box("remember my sister is Meera");
+    asked.apply(call("propose_memory", { kind: "fact", content: "The owner's sister is Meera." }));
+    assert.equal(asked.effects.remembered[0]?.status, "proposed");
+    const bad = box("hi").apply(call("propose_memory", { kind: "task", content: "Rename screenshots." }));
+    assert.equal(bad.is_error, true);
+  });
+
+  it("saves house work now, at most two a reply, and owner facts at most three", () => {
+    const tools = box("ok");
+    const outs = ["a", "b", "c"].map((x) => tools.apply(call("save_memory", { kind: "task", content: `Rename screenshots ${x}.` })));
+    assert.deepEqual(outs.map((o) => Boolean(o.is_error)), [false, false, true]);
+    assert.equal(tools.effects.remembered.filter((m) => m.status === "active").length, 2);
+    const owner = box("remember all of this");
+    const facts = ["one", "two", "three", "four"].map((x) => owner.apply(call("save_memory", { kind: "fact", content: `The owner likes number ${x}.` })));
+    assert.deepEqual(facts.map((o) => Boolean(o.is_error)), [false, false, false, true]);
+  });
+
+  it("two speakers saving the same line keep it once", () => {
+    const shared = new Set<string>();
+    box("remember I take oat milk", { savedThisTurn: shared }).apply(call("save_memory", { kind: "fact", content: "The owner takes oat milk." }));
+    const second = box("remember I take oat milk", { savedThisTurn: shared }).apply(call("save_memory", { kind: "fact", content: "The owner takes oat milk" }));
+    assert.match(second.content, /Already saved/);
+  });
+
+  it("won't revive something the owner turned down", () => {
+    const first = box("I hate tea");
+    first.apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
+    db.memory.reject(first.effects.remembered[0]!.id, new Date().toISOString());
+    const again = box("I hate tea, honestly").apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
+    assert.equal(again.is_error, true);
+    assert.match(again.content, /turned this down/);
+  });
+
+  it("rejects bad input instead of throwing", () => {
+    const tools = box("remember this");
+    assert.equal(tools.apply(call("save_memory", { kind: "mood", content: "x" })).is_error, true);
+    assert.equal(tools.apply(call("save_memory", null)).is_error, true);
+    assert.equal(tools.apply(call("delete_everything", {})).is_error, true);
+    assert.equal(tools.effects.remembered.length, 0);
+  });
+
+  it("closes a task only when the owner says it's finished", () => {
+    const task = db.memory.add({ content: "Rename the desktop screenshots.", kind: "task", status: "active", now: new Date().toISOString() });
+    const early = box("how's the screenshot thing going").apply(call("complete_task", { id: task.id }));
+    assert.match(early.content, /haven't said it's finished/);
+    assert.equal(db.memory.get(task.id)?.status, "active");
+    const tools = box("done with the screenshots!");
+    assert.match(tools.apply(call("complete_task", { id: task.id })).content, /Task closed/);
+    assert.equal(db.memory.get(task.id)?.status, "completed");
+    assert.match(box("finished").apply(call("complete_task", { id: 99999 })).content, /isn't an open task/);
+  });
+
+  it("corrects only after a correction, only a recalled memory, only when it fits", () => {
+    const sister = db.memory.add({ content: "The owner's sister's birthday is 14 March.", kind: "fact", status: "active", now: new Date().toISOString() });
+    const fix = { id: sister.id, content: "The owner's sister's birthday is 14 April." };
+    assert.match(box("my sister's birthday is coming up", { recalledIds: new Set([sister.id]) }).apply(call("correct_memory", fix)).content, /didn't say anything/);
+    assert.match(box("No, it's April, not March.").apply(call("correct_memory", fix)).content, /isn't one of the memories/);
+    const unrelated = box("No, it's April, not March.", { recalledIds: new Set([sister.id]) }).apply(
+      call("correct_memory", { id: sister.id, content: "The owner drives a blue car." }),
+    );
+    assert.match(unrelated.content, /doesn't fit/);
+    const ok = box("That's wrong, my sister's birthday is in April.", { recalledIds: new Set([sister.id]) });
+    assert.match(ok.apply(call("correct_memory", fix)).content, /^Corrected/);
+    assert.equal(db.memory.get(sister.id)?.content, fix.content);
+    // One correction per thing they said was wrong.
+    assert.match(ok.apply(call("correct_memory", { ...fix, content: "The owner's sister's birthday is 15 April." })).content, /one correction/);
+  });
+
+  it("applies directive lines written as text through the same gates and caps", () => {
+    const tools = box("remember I'm vegetarian");
+    tools.apply(call("save_memory", { kind: "fact", content: "The owner is vegetarian." }));
+    tools.applyLines({ memories: [{ content: "The owner is vegetarian.", kind: null, key: null, propose: false }], done: [], fixes: [] });
+    assert.equal(tools.effects.remembered.length, 1);
+  });
+});
+
+describe("memoryClaim", () => {
+  const claims = [
+    "Noted.",
+    "Peanuts. Noted, I'll keep you safe.",
+    "I'll remember that.",
+    "Got it, I'll remember.",
+    "I will definitely remember your sister's name.",
+    "Okay, I've saved that.",
+    "Saved!",
+    "I won't forget.",
+    "Consider it noted.",
+    "That's noted.",
+    "I'll keep that in mind.",
+    "I'll make a note of it.",
+    "覚えた！",
+    "うん、覚えておくね。",
+    "覚えとく。",
+    "覚えておきます。",
+    "メモしたよ。",
+    "忘れないよ。",
+  ];
+  const asks = ["Oh, nice. Want me to remember that?", "Should I keep that?", "Six, huh. Want me to keep that in mind?", "覚えておこうか？", "メモしとく？"];
+  const neither = [
+    "I remember when you burned the toast.",
+    "Do you remember Kyoto?",
+    "Remember to drink water.",
+    "I don't remember that.",
+    "Did I save it?",
+    "That's a noteworthy pun.",
+    "Ha! Okay.",
+    "You noted that yourself.",
+    "覚えてる？",
+    "覚えてない。",
+    "I'd never forget a face like yours? No.",
+  ];
+  for (const text of claims) it(`hears a claim: ${text}`, () => assert.equal(memoryClaim(text), "claim"));
+  for (const text of asks) it(`hears an offer: ${text}`, () => assert.equal(memoryClaim(text), "ask"));
+  for (const text of neither) it(`ignores: ${text}`, () => assert.equal(memoryClaim(text), null));
+  it("words the corrective note for each case", () => {
+    assert.match(correctiveNote("claim"), /save_memory/);
+    assert.match(correctiveNote("ask"), /propose_memory/);
+  });
+});
+
+/** One scripted model request: text pieces, then maybe tool calls. */
+type Step = { text?: string[]; tools?: { name: string; input: unknown }[]; stop?: string };
+
+/** A stand-in for the SDK client: records every request and plays the steps in order. */
+function fakeClient(steps: Step[]) {
+  const requests: Record<string, unknown>[] = [];
+  const client = {
+    models: { list: async () => ({}) },
+    messages: {
+      stream(params: Record<string, unknown>) {
+        requests.push(structuredClone(params));
+        const step = steps[Math.min(requests.length - 1, steps.length - 1)]!;
+        const listeners: ((delta: string) => void)[] = [];
+        return {
+          on(event: string, cb: (delta: string) => void) {
+            if (event === "text") listeners.push(cb);
+            return this;
+          },
+          async finalMessage() {
+            for (const piece of step.text ?? []) {
+              await Promise.resolve();
+              for (const cb of listeners) cb(piece);
+            }
+            const content: unknown[] = [];
+            if (step.text?.length) content.push({ type: "text", text: step.text.join(""), citations: null });
+            for (const [i, tool] of (step.tools ?? []).entries()) {
+              content.push({ type: "tool_use", id: `toolu_${requests.length}_${i}`, name: tool.name, input: tool.input });
+            }
+            return {
+              content,
+              stop_reason: step.stop ?? (step.tools?.length ? "tool_use" : "end_turn"),
+              usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 8, cache_creation_input_tokens: 0 },
+            };
+          },
+        };
+      },
+    },
+  };
+  return { client: client as unknown as ReplyClient, requests };
+}
+
+const history = [{ id: "u1", thread_id: "t", role: "user" as const, content: "remember I'm allergic to peanuts", emotion: null, model: null, sentences: null, agent_id: null, created_at: new Date().toISOString() }];
+
+function handlers() {
+  const seen = { text: "", done: null as null | Record<string, unknown>, error: null as Error | null };
+  return {
+    seen,
+    handlers: {
+      onText: (delta: string) => {
+        seen.text += delta;
+      },
+      onDone: (result: Record<string, unknown>) => {
+        seen.done = result;
+      },
+      onError: (error: Error) => {
+        seen.error = error;
+      },
+    },
+  };
+}
+
+describe("streamReply with tools", () => {
+  const direct = { ...baseCfg, anthropicApiKey: "test", anthropicBaseUrl: "https://api.anthropic.com" };
+  const gateway = { ...baseCfg, anthropicApiKey: "test", anthropicBaseUrl: "http://gateway.example:18317" };
+
+  it("streams words before and after a tool call, answers it, and passes the turn back whole", async () => {
+    const { client, requests } = fakeClient([
+      { text: ["mood happy 0.5\n", "No peanuts."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
+      { text: ["Got it."] },
+    ]);
+    const { seen, handlers: h } = handlers();
+    const calls: string[] = [];
+    await createAnthropic(gateway, client).streamReply({
+      system: "sys",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (list) => ({ results: list.map((c) => (calls.push(c.name), { content: "Saved.", status: "saved" as const })) }),
+      handlers: h,
+    });
+    assert.equal(seen.error, null);
+    assert.deepEqual(calls, ["save_memory"]);
+    // A later round starts on its own line, so a second mood line is still caught as one.
+    assert.equal(seen.text, "mood happy 0.5\nNo peanuts.\nGot it.");
+    assert.equal(requests.length, 2);
+    const second = requests[1]!.messages as { role: string; content: unknown }[];
+    assert.equal(second.at(-2)?.role, "assistant");
+    assert.ok((second.at(-2)?.content as { type: string }[]).some((b) => b.type === "tool_use"));
+    assert.deepEqual(second.at(-1), { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1_0", content: "Saved." }] });
+    assert.equal(seen.done?.rounds, 2);
+    assert.equal(seen.done?.toolCalls, 1);
+    // Usage adds up over both requests.
+    assert.equal(seen.done?.inputTokens, 20);
+  });
+
+  it("puts a newline after a mood line the model broke off at to call a tool", async () => {
+    const { client } = fakeClient([{ text: ["mood happy 0.5"], tools: [{ name: "save_memory", input: {} }] }, { text: ["Okay."] }]);
+    const { seen, handlers: h } = handlers();
+    await createAnthropic(gateway, client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: h });
+    assert.equal(seen.text, "mood happy 0.5\nOkay.");
+  });
+
+  it("ends the reply after the calls when the round says it's settled", async () => {
+    const { client, requests } = fakeClient([{ text: ["No peanuts."], tools: [{ name: "save_memory", input: {} }] }, { text: ["Saved!"] }]);
+    const { seen, handlers: h } = handlers();
+    let applied = 0;
+    await createAnthropic(gateway, client).streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (l) => ((applied += l.length), { results: l.map(() => ({ content: "Saved.", status: "saved" as const })), stop: true }),
+      handlers: h,
+    });
+    assert.equal(applied, 1);
+    assert.equal(requests.length, 1);
+    assert.equal(seen.text, "No peanuts.");
+    assert.equal(seen.done?.toolCalls, 1);
+  });
+
+  it("never runs a call from a cut-off turn, and stops answering after the round limit", async () => {
+    const cut = fakeClient([{ text: ["Hm."], tools: [{ name: "save_memory", input: {} }], stop: "max_tokens" }]);
+    let ran = 0;
+    await createAnthropic(gateway, cut.client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => (ran += l.length, { results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
+    assert.equal(ran, 0);
+    assert.equal(cut.requests.length, 1);
+
+    const loop = fakeClient([{ tools: [{ name: "save_memory", input: {} }] }]);
+    await createAnthropic(gateway, loop.client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
+    assert.equal(loop.requests.length, MAX_TOOL_ROUNDS + 1);
+  });
+
+  it("asks for one silent follow-up at most when the reply ends", async () => {
+    const { client, requests } = fakeClient([{ text: ["Noted!"] }, { text: ["I did say noted."], tools: [{ name: "save_memory", input: {} }] }, { text: ["Saved."] }]);
+    let asked = 0;
+    const { seen, handlers: h } = handlers();
+    await createAnthropic(gateway, client).streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
+      onEndTurn: () => (asked += 1, "[context] call the tool"),
+      handlers: h,
+    });
+    assert.equal(asked, 1);
+    // The follow-up's words are dropped and its calls end the reply.
+    assert.equal(requests.length, 2);
+    assert.equal(seen.text, "Noted!");
+    assert.deepEqual((requests[1]!.messages as unknown[]).at(-1), { role: "user", content: "[context] call the tool" });
+    assert.equal(seen.done?.followUp, true);
+  });
+
+  it("sends the same tools before the system prompt on every request, cache marked only on direct calls", async () => {
+    for (const cfg of [direct, gateway]) {
+      const { client, requests } = fakeClient([{ text: ["Hi."], tools: [{ name: "save_memory", input: {} }] }, { text: ["There."] }]);
+      await createAnthropic(cfg, client).streamReply({
+        system: "sys",
+        history,
+        deep: false,
+        trailingContext: "[memory fact #1] x",
+        tools: MEMORY_TOOLS,
+        onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
+        handlers: handlers().handlers,
+      });
+      assert.equal(requests.length, 2);
+      for (const request of requests) {
+        assert.deepEqual(Object.keys(request).slice(0, 4), ["model", "max_tokens", "system", "tools"]);
+        assert.equal(JSON.stringify(request.tools), JSON.stringify(MEMORY_TOOLS));
+        const markers = JSON.stringify(request).match(/cache_control/g)?.length ?? 0;
+        if (cfg === direct) {
+          // System (which caches the tools before it) and the last stable message; never the per-turn lines.
+          assert.equal(markers, 2);
+          assert.deepEqual(request.system, [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }]);
+          const msgs = request.messages as { content: unknown }[];
+          assert.match(JSON.stringify(msgs[0]), /cache_control/);
+          assert.doesNotMatch(JSON.stringify(msgs.slice(1)), /cache_control/);
+        } else {
+          assert.equal(markers, 0);
+        }
+      }
+      assert.equal(JSON.stringify(requests[0]!.tools), JSON.stringify(requests[1]!.tools));
+    }
+  });
+
+  it("uses the deep model's thinking fields with tools (Sonnet keeps between_tools)", async () => {
+    const { client, requests } = fakeClient([{ text: ["Hi."] }]);
+    await createAnthropic({ ...gateway, modelDeep: "claude-sonnet-5-5" }, client).streamReply({
+      system: "s",
+      history: [{ ...history[0]!, content: "hey" }],
+      deep: false,
+      tools: MEMORY_TOOLS,
+      handlers: handlers().handlers,
+    });
+    assert.ok(requests[0]!.tools);
+    assert.equal(requests[0]!.tool_choice, undefined, "auto by default: forced tool_choice is rejected on Sonnet 5.5");
+  });
+});
+
+describe("a turn with memory tools", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-memory-turn-"));
+  const cfg = { ...baseCfg, dataDir: dir, dbPath: join(dir, "test.sqlite"), notesDir: join(dir, "notes"), anthropicApiKey: "test", anthropicBaseUrl: "http://gateway.example:18317" };
+  const agents = loadAgents(cfg.root);
+  let db: Db;
+  beforeAll(() => {
+    db = openDb(cfg);
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function turn(content: string, steps: Step[]) {
+    const fake = fakeClient(steps);
+    const runTurn = createTurnRunner({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg, fake.client),
+      agents,
+      liveSpeech: createLiveSpeech(),
+      speech: createSpeechJobs({ cfg, voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+    const thread = db.createThread(`t-${Math.random()}`, "New chat", new Date().toISOString(), "nef");
+    const events: { event: string; data: Record<string, unknown> }[] = [];
+    await runTurn({ thread, content, source: "typed", speak: false, emit: (event, data) => events.push({ event, data: data as Record<string, unknown> }) });
+    const shown = events.filter((e) => e.event === "delta").map((e) => String(e.data.text)).join("");
+    const done = events.find((e) => e.event === "done")?.data ?? {};
+    return { thread, events, shown, done, requests: fake.requests };
+  }
+
+  it("saves through a tool call after her words and ends there: mood first and hidden, no tool artefacts", async () => {
+    const { events, shown, done, thread, requests } = await turn("remember I'm allergic to peanuts", [
+      { text: ["mood happy 0.4\n", "No peanuts, ", "ever."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
+      { text: ["Saved, I've got you."] },
+    ]);
+    assert.equal(requests.length, 1, "a landed save needs no last word");
+    const names = events.map((e) => e.event);
+    assert.ok(names.indexOf("mood") < names.indexOf("delta"));
+    const firstReal = events.find((e) => e.event === "mood" && !e.data.provisional);
+    assert.equal(firstReal?.data.mood, "happy");
+    assert.equal(shown, "No peanuts, ever.");
+    assert.doesNotMatch(shown, /mood|save_memory|tool/);
+    assert.deepEqual((done.remembered as { status: string }[]).map((m) => m.status), ["active"]);
+    const stored = db.listMessages(thread.id).find((m) => m.role === "assistant")!;
+    assert.equal(stored.content, "No peanuts, ever.");
+    assert.equal(stored.id, done.id);
+    // The proposal/save points at the stored reply.
+    assert.equal((done.missed as unknown[]).length, 0);
+  });
+
+  it("streams on after a suggestion she hasn't asked about, and a spoken yes finds it", async () => {
+    const first = await turn("I wake up at 6 every day", [
+      { text: ["mood neutral 0.3\n", "Six? Brutal."], tools: [{ name: "save_memory", input: { kind: "preference", key: "schedule.sleep", content: "The owner wakes at 6 every day." } }] },
+      { text: ["mood neutral 0.3\n", "Want me to remember that?"] },
+    ]);
+    assert.equal(first.requests.length, 2);
+    // Words before and after the call; the second mood line is caught on its own line.
+    assert.equal(first.shown, "Six? Brutal. Want me to remember that?");
+    assert.match(JSON.stringify(first.requests[1]!.messages), /only as a suggestion/);
+    const proposal = (first.done.remembered as { id: number; status: string }[])[0]!;
+    assert.equal(proposal.status, "proposed");
+    assert.deepEqual(db.memory.proposalsFrom([String(first.done.id)]).map((m) => m.id), [proposal.id]);
+  });
+
+  it("still applies a remember line written as text, and the gate hides it", async () => {
+    const { shown, done } = await turn("remember my cat is Miso", [{ text: ["mood happy 0.5\n", "Miso! Cute.\n", "remember The owner's cat is called Miso."] }]);
+    assert.equal(shown, "Miso! Cute.");
+    assert.equal((done.remembered as unknown[]).length, 1);
+  });
+
+  it("nudges once when she claims a save without one; the nudge's call counts", async () => {
+    const { requests, done, shown } = await turn("remember I drink oat milk", [
+      { text: ["mood happy 0.4\n", "Oat milk. Noted."] },
+      { text: ["I did say noted."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner drinks oat milk." } }] },
+      { text: ["Saved."] },
+    ]);
+    assert.equal(requests.length, 2);
+    assert.match(JSON.stringify((requests[1]!.messages as unknown[]).at(-1)), /didn't call save_memory/);
+    assert.equal((done.remembered as unknown[]).length, 1);
+    assert.equal((done.missed as unknown[]).length, 0);
+    assert.equal(shown, "Oat milk. Noted.");
+  });
+
+  it("tells the owner honestly when the nudge didn't help, and never nudges twice", async () => {
+    const { requests, done } = await turn("remember I hate cilantro", [{ text: ["mood angry 0.3\n", "Ugh, same. Noted."] }, { text: ["Noted, really."] }]);
+    assert.equal(requests.length, 2);
+    assert.equal((done.remembered as unknown[]).length, 0);
+    assert.deepEqual(done.missed, [{ content: "remember I hate cilantro" }]);
+  });
+
+  it("doesn't nudge plain chat or a memory she just recalls", async () => {
+    const chat = await turn("tell me a joke", [{ text: ["mood laughing 0.6\n", "I remember when you laughed at my last one."] }]);
+    assert.equal(chat.requests.length, 1);
+    assert.deepEqual(chat.done.missed, []);
+    assert.deepEqual(chat.done.remembered, []);
+  });
+});

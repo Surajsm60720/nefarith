@@ -197,7 +197,8 @@ export function alreadyHandled(status: number, message = ""): boolean {
 
 // ---------- In-chat notices ----------
 
-export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated";
+/** `missed`: she said she'd keep something but saved nothing, even after the hub asked once more. */
+export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated" | "missed";
 
 export type MemoryNotice = {
   /** `kind:memory id`, stable for React and for deduping the same item arriving twice. */
@@ -248,7 +249,7 @@ export function noticesFrom(
       id: `${kind}:${item.id ?? item.content}`,
       kind,
       content: item.content,
-      agentId: kind === "proposed" ? agentId : null,
+      agentId: kind === "proposed" || kind === "missed" ? agentId : null,
       afterId,
     });
   };
@@ -256,6 +257,7 @@ export function noticesFrom(
   for (const item of items(body.completed)) push("done", item);
   for (const item of items(body.accepted)) push("accepted", item);
   for (const item of items(body.rejected)) push("rejected", item);
+  for (const item of items(body.missed)) push("missed", item);
   if (Array.isArray(body.updated)) {
     for (const raw of body.updated as { id?: unknown; before?: unknown; after?: unknown }[]) {
       if (!raw || typeof raw.after !== "string" || !raw.after.trim()) continue;
@@ -325,6 +327,8 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "updated":
       if (notice.undone) return `Changed back: ${notice.before ?? notice.content}`;
       return notice.before ? `Updated: ${notice.before} → ${notice.content}` : `Updated: ${notice.content}`;
+    case "missed":
+      return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't save that.`;
   }
 }
 
@@ -334,6 +338,7 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
  * it's waiting. Null means no link on this one.
  */
 export function noticeAsk(notice: MemoryNotice, all: MemoryNotice[]): { before: string; link: string } | null {
+  if (notice.kind === "missed") return { before: "Say “remember …” again, or add it in", link: "Memory" };
   if (notice.kind !== "proposed") return null;
   if (notice.stale) return { before: "Waiting in", link: "Memory" };
   const open = all.filter((other) => other.kind === "proposed" && !other.stale);

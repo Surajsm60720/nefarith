@@ -1,6 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
+import { dropNarration, narrationHold, selfLabelHold, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -115,6 +116,8 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
    * one is her mood: undefined while that's unknown, null when she wrote none.
    */
   let mood: ReplyMood | null | undefined = options.moodFor ? undefined : null;
+  /** Her own names: a label made of one ("Nef's note:") is taken out. */
+  const names = selfNames(options.moodFor ?? "");
   let written: string | null = null;
   /** `raw` without control tags (and mood lines); everything below reads this. */
   let clean = "";
@@ -139,6 +142,8 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
 
   function refresh(final: boolean) {
     let base = final ? stripControlTags(raw).replace(/<\/?[a-z_:]*$/i, "") : stripControlTags(raw, false);
+    // Emoji never reach display, speech or storage; half an emoji (a lone high surrogate) waits for the rest.
+    base = stripEmoji(final ? base : base.replace(/[\uD800-\uDBFF]$/, ""));
     if (!options.moodFor) {
       clean = base;
       return;
@@ -147,7 +152,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const open = final ? null : CONTROL_OPEN.exec(base);
     if (open) base = base.slice(0, open.index);
     const found = extractMoodLines(base, options.moodFor, final);
-    clean = found.text;
+    clean = dropNarration(stripSelfLabels(found.text, names), final);
     mood = found.mood;
     written = found.written;
   }
@@ -170,7 +175,13 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     // Hold back a control tag that hasn't closed yet; it disappears once it does.
     const open = final ? null : CONTROL_OPEN.exec(clean);
     const tool = final ? null : TOOL_START.exec(clean);
-    let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length);
+    // A line or sentence that could still become her own name label ("Nef's no…") waits for its colon.
+    const label = final ? null : selfLabelHold(clean, names);
+    // A companion's sentence that opens like bookkeeping ("Task #5 is…") waits until it ends: it may be dropped.
+    const narration = final || !options.moodFor ? null : narrationHold(clean);
+    // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
+    const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
+    let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
     // A directive may sit just before that tag.
     const block = blockStart(clean.slice(0, upto));
     // Hold the block and the newline before it while it could still be one.

@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { createDirectiveGate } from "./directive-gate.ts";
+import { selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+
+/** Push `text` through a gate in pieces of `size`, return everything it let out. */
+function gated(text: string, agentId: string, size: number): string {
+  const gate = createDirectiveGate({ moodFor: agentId });
+  let out = "";
+  for (let i = 0; i < text.length; i += size) out += gate.push(text.slice(i, i + size));
+  return out + gate.finish();
+}
+
+describe("stripEmoji", () => {
+  const cases: [string, string][] = [
+    ["Nice 😊 job", "Nice job"],
+    ["😊 Morning!", "Morning!"],
+    ["Ha!😂", "Ha!"],
+    ["Love it ❤️ really", "Love it really"],
+    ["Family 👨‍👩‍👧 night", "Family night"],
+    ["Thumbs 👍🏽 up", "Thumbs up"],
+    ["Japan 🇯🇵 trip", "Japan trip"],
+    ["Press 1️⃣ now", "Press 1 now"],
+    ["That's sweet 💕.", "That's sweet."],
+    ["Okay 👍\nNext", "Okay\nNext"],
+    ["sparkles ✨✨ everywhere", "sparkles everywhere"],
+  ];
+  for (const [input, want] of cases) it(`strips: ${input}`, () => assert.equal(stripEmoji(input), want));
+
+  it("keeps punctuation, symbols people type, and Japanese", () => {
+    for (const text of ["Wait‼ What⁉", "© 2026 ™ ®", "a → b", "今日はいい天気だね〜！", "ねえ、聞いて…", "〰 〽", "50% off, $3 — fine.", "「うん」"]) {
+      assert.equal(stripEmoji(text), text);
+    }
+  });
+
+  it("filters the same streamed in any chunk size as whole", () => {
+    const reply = "mood happy 0.6\nOh 😊 that's sweet 💕. I'm 🙈 not blushing.";
+    const whole = gated(reply, "nef", 1000);
+    assert.equal(whole, "Oh that's sweet. I'm not blushing.");
+    for (const size of [1, 2, 3, 5]) assert.equal(gated(reply, "nef", size), whole, `size ${size}`);
+  });
+});
+
+describe("her own name as a label", () => {
+  it("strips her own label at a line or sentence start", () => {
+    const nef = selfNames("nef");
+    assert.equal(stripSelfLabels("Nef's note: sleep first.", nef), "sleep first.");
+    assert.equal(stripSelfLabels("Fine. Nef-style: delete it.", nef), "Fine. delete it.");
+    assert.equal(stripSelfLabels("Okay.\nNef's two cents: ship it.", nef), "Okay.\nship it.");
+    assert.equal(stripSelfLabels("**Nef:** no.", nef), "no.");
+    assert.equal(stripSelfLabels("ネフ：寝なさい。", nef), "寝なさい。");
+    assert.equal(stripSelfLabels("Amy thinks: yes.", selfNames("amethyst")), "yes.");
+    assert.equal(stripSelfLabels("Ellie's verdict: done.", selfNames("capella")), "done.");
+  });
+
+  it("leaves other companions' names, the owner's name and ordinary words alone", () => {
+    const nef = selfNames("nef");
+    for (const text of ["Yuri's note: be gentle.", "Sunny: hi!", "Raj's note: buy milk.", "Nefarious: a word.", "Note: Nef is busy.", "My name, Nef, is short."]) {
+      assert.equal(stripSelfLabels(text, nef), text);
+    }
+  });
+
+  it("holds a line that could still become her label, then lets it go", () => {
+    const nef = selfNames("nef");
+    assert.equal(selfLabelHold("Fine. Nef's no", nef), 6);
+    assert.equal(selfLabelHold("Ne", nef), 0);
+    assert.equal(selfLabelHold("Nef thinks you're right", nef), null);
+    assert.equal(selfLabelHold("Yuri's no", nef), null);
+  });
+
+  it("never shows a streamed label, at any chunk size", () => {
+    const reply = "mood neutral 0.4\nRight. Nef's note: sleep. Yuri's note: be kind.";
+    for (const size of [1, 2, 4, 1000]) assert.equal(gated(reply, "nef", size), "Right. sleep. Yuri's note: be kind.", `size ${size}`);
+  });
+
+  it("counts third-person slips without rewriting them", () => {
+    assert.equal(selfMentions("Oh, Amy… Amy thinks you're right.", selfNames("amethyst")), 2);
+    assert.equal(selfMentions("Nefarith says no. Nef means it.", selfNames("nef")), 2);
+    assert.equal(selfMentions("Yuri and Sunny agree.", selfNames("nef")), 0);
+    assert.equal(selfMentions("ネファリスは眠い。", selfNames("nef")), 1);
+    assert.equal(gated("mood neutral 0.4\nAmy thinks you're right.", "amethyst", 3), "Amy thinks you're right.");
+  });
+});
+
+describe("narrated bookkeeping", () => {
+  const leaks = [
+    "Oh, well done.\n\nTask #5 is yours to close, so I'll mark it done.",
+    "Nice. Task #17 is one you set, so I'm closing it out now.",
+    "The memory fact says March, and the owner says it's 14 April, so I should correct it. Correcting is what the tool is for.",
+    "The owner is correcting a memory: fact #43 says 14 March. This is a correction, so I'll use correct_memory on id 43.",
+  ];
+  const kept = ["Oh, well done.", "Nice.", "", ""];
+  for (const [i, reply] of leaks.entries()) {
+    it(`drops: ${reply.slice(0, 40)}`, () => {
+      for (const size of [1, 3, 7, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size).trim(), kept[i], `size ${size}`);
+    });
+  }
+
+  it("lets ordinary sentences through, even ones that open the same way", () => {
+    for (const reply of ["Task done? Nice, you earned a break.", "Memory is a funny thing.", "The task list can wait till tomorrow.", "Fact: you need sleep.", "I'll call it a win."]) {
+      for (const size of [1, 4, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size), reply, `${reply} @${size}`);
+    }
+  });
+});

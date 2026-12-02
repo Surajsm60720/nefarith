@@ -120,6 +120,13 @@ describe("noticesFrom", () => {
     expect(notices.map((n) => n.kind)).toEqual(["accepted", "rejected"]);
   });
 
+  it("says honestly when she claimed a save and kept nothing", () => {
+    const notices = noticesFrom({ missed: [{ content: "my sister is Meera" }] }, at);
+    expect(notices.map((n) => [n.kind, n.agentId])).toEqual([["missed", "nef"]]);
+    expect(noticeText(notices[0]!, () => "Nef")).toBe("Nef didn't save that.");
+    expect(noticeAsk(notices[0]!, notices)).toEqual({ before: "Say “remember …” again, or add it in", link: "Memory" });
+  });
+
   it("reads a correction as Updated: before → after", () => {
     const notices = noticesFrom(
       { updated: [{ id: 7, before: "Meera's birthday is 14 March.", after: "Meera's birthday is 14 April." }, { id: 8 }] },

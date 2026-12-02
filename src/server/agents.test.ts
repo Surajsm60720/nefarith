@@ -82,21 +82,23 @@ describe("cast voices", () => {
     const agents = loadAgents(loadConfig().root);
     for (const agent of agents.values()) {
       const prompt = systemPromptFor(agent, "en", agents);
-      assert.match(prompt, /You have no tools or commands here; never write tool calls[^\n]*fake results[^\n]*summon line, if it's someone else's/);
+      assert.match(prompt, /Your memory tools are your only tools here; never write tool calls as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
       assert.match(prompt, /end with exactly one line/);
     }
   });
 
-  it("teaches the memory lines: keys, asking out loud before proposing, and closing tasks", () => {
+  it("teaches the memory tools: keys, asking out loud before proposing, closing tasks, speaking first", () => {
     const agents = loadAgents(loadConfig().root);
     const prompt = systemPromptFor(agents.get("sonora")!, "en", agents);
     const remembering = prompt.slice(prompt.indexOf("## Remembering"), prompt.indexOf("## Time"));
     for (const key of ["name", "pronouns", "music.likes", "music.avoid", "food.likes", "food.avoid", "schedule.sleep", "wake.<id>", "language"]) {
       assert.ok(remembering.includes(key), key);
     }
-    assert.match(remembering, /propose_remember[^\n]*question out loud in this same reply[^\n]*never silently/);
-    assert.match(remembering, /`done <id>`[^\n]*\[memory task #id\]/);
-    assert.match(remembering, /At most two a reply/);
+    assert.match(remembering, /`propose_memory`[^\n]*question out loud in this same reply[^\n]*never silently/);
+    assert.match(remembering, /`complete_task`[^\n]*\[memory task #id\]/);
+    assert.match(remembering, /At most two tasks or developments a reply/);
+    assert.match(remembering, /Speak first, then call the tool/);
+    assert.match(remembering, /without a call keeps nothing/);
   });
 });
 

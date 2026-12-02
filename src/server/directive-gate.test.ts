@@ -32,8 +32,9 @@ describe("directive gate", () => {
 
   it("passes ordinary text straight through", () => {
     const gate = createDirectiveGate();
-    assert.equal(gate.push("Hi there. "), "Hi there. ");
-    assert.equal(gate.push("Bye."), "Bye.");
+    // A trailing space waits for the next word (an emoji after it would take it away).
+    assert.equal(gate.push("Hi there. "), "Hi there.");
+    assert.equal(gate.push("Bye."), " Bye.");
   });
 });
 
