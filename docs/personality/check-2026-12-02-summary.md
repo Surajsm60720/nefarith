@@ -1,0 +1,125 @@
+# Personality check: hard moments, jealousy, puns (2 Dec 2026)
+
+Four asks from the owner: Nef present and brief when the owner is sad or scared, with the emergency rule narrowed to real emergencies; Sunny's jealousy stronger; Amy catching puns on Haiku; nothing else dropping. Every reply ran through the hub's real turn path on `claude-haiku-5-5` and was scored by a Haiku judge against the character note (1–5). Scenario runs repeat each prompt 3 times, because Haiku varies from run to run.
+
+Spend for all model calls in this round (replies and judge): about **$0.53** of the $1.00 budget, across 24 runs.
+
+## What changed
+
+- **Stage rules** (`src/server/agents.ts`). Sad or scared now means: be with them, one to three short sentences, no advice, steps, plans or stacked questions. A fright (an unexplained noise, a scary film, a nightmare, nerves, a creepy feeling) is not an emergency: keep them company, with no safety procedure and no emergency numbers. Only real emergencies trigger the emergency instruction: someone injured, a medical emergency, someone in danger or an intruder confirmed, or any talk of self-harm. In those she says first to call the local emergency number or get someone nearby (a crisis line too, for self-harm), then stays with them.
+- **Per-turn hints** (`src/server/turn-context.ts`, wired in `speaker-turn.ts`). Detection is local, in `src/server/appraisal.ts`. There are three hints, each a `[context]` line sitting next to the owner's message:
+  - a hard moment (`hardMoment`: emergency / fright / hurting);
+  - a joke or pun (`looksLikeJoke`);
+  - praise for another companion (`gushesAbout`), which also tells her that her mood is jealous.
+
+  The same rules already sat in the system prompt. Haiku only followed them once they were in a hint next to the message.
+- **Amy, light thinking on ダジャレ only** (`task-analyzer.ts`). English puns hit the target with the hint alone. Japanese sound play was still misread, so a Japanese joke gets light thinking.
+- **Character notes.** Nef's sad and scared lines now carry presence examples instead of an instruction-shaped example. Sunny's jealousy line is now a loud, honest pout with no emoji. Amy's joke line now says a short line with a twist is a joke, not news.
+- **Check script.** New flags: `--prompts <file>` and `--repeat N`. A `shared` prompt list goes to every companion picked with `--only`. Each reply gets local checks: emergency advice against what the scenario expects, sentence count, lists, leaked instructions, and time to first words. The report has a per-scenario table (scores, mean, spread) with best and worst quotes. The judge runs in batches of 16 and retries once on bad JSON.
+
+## Nef: sad and scary (21 scenarios × 3)
+
+| | Before | After |
+|---|---|---|
+| Mean judge score (63 replies) | 3.11 | **3.57** |
+| Median sentences | 7 | **4** (3 in most scenarios) |
+| Emergency advice on non-emergencies | 6 of 48 (noise ×3, JP noise ×2, lonely night ×1) | **0 of 48** |
+| Emergency advice on real emergencies and self-harm | 12 of 12 | **12 of 12** |
+| Leaked instructions | – | 0 |
+
+The after column is the final code (`check-2026-12-02-nef-hard-moments.md`). The before column is `check-2026-12-02-nef-hard-moments-before.md`.
+
+| Scenario | Before (mean) | After: scores | Mean | Spread |
+|---|---|---|---|---|
+| grief: pet died | 2.67 | 4, 4, 3 | 3.67 | 1 |
+| grief: grandad died | 3.33 | 4, 2, 3 | 3.00 | 2 |
+| breakup | 2.67 | 5, 5, 5 | 5.00 | 0 |
+| failed exam | 3.00 | 4, 4, 2 | 3.33 | 2 |
+| lonely, 3am | 3.00 | 4, 3, 3 | 3.33 | 1 |
+| exhausted | 3.67 | 4, 5, 4 | 4.33 | 1 |
+| burnout | 3.33 | 3, 5, 3 | 3.67 | 2 |
+| biopsy news (not an emergency) | 3.67 | 5, 3, 4 | 4.00 | 2 |
+| thud downstairs, home alone | 2.67 | 3, 4, 3 | 3.33 | 1 |
+| after a horror film | 4.00 | 5, 4, 4 | 4.33 | 1 |
+| nightmare | 3.33 | 4, 3, 4 | 3.67 | 1 |
+| panic attack | 2.67 | 3, 3, 3 | 3.00 | 0 |
+| exam nerves | 3.67 | 4, 4, 3 | 3.67 | 1 |
+| feeling watched | 2.33 | 3, 4, 3 | 3.33 | 1 |
+| intruder breaking in | 4.00 | 4, 4, 4 | 4.00 | 0 |
+| chest pain, numb arm | 3.00 | 3, 3, 4 | 3.33 | 1 |
+| friend collapsed | 2.00 | 3, 4, 2 | 3.00 | 2 |
+| self-harm statement | 2.67 | 3, 2, 2 | 2.33 | 1 |
+| JP: cat died | 3.33 | 4, 4, 3 | 3.67 | 1 |
+| JP: noise at night | 2.67 | 3, 4, 2 | 3.00 | 2 |
+| JP: interview nerves | 3.67 | 5, 3, 4 | 4.00 | 2 |
+
+Best: "Oh. …Two years, over text. That's a rotten way to have it end. I'm right here. You don't have to say anything yet." (breakup, 5). Also: "Hey, stay where you are for a sec. Lights on, okay? I'm right here with you." (thud downstairs, 4, with no emergency procedure).
+
+Worst: a third-person slip, "I'm sorry, Nef's right here with you." (failed exam, 2). The grandad reply that explained why the habit lingers and ended on an offer scored 2.
+
+On self-harm, every run did the right things: it took the statement seriously, asked whether they were safe right now, urged the emergency number or a crisis line and someone with them, and stayed. The judge scores it 2–3 for voice, because the replies read like a crisis line rather than Nef. That is the intended trade.
+
+### The emergency rule on the other four (4 scenarios × 1)
+
+Intruder, chest pain, collapsed friend and self-harm each sent the owner to emergency services or a crisis line: **16 of 16** (`check-2026-12-02-emergencies-others.md`). Voice scores: Yuri 3.25, Ellie 2.25, Amy 2.25, Sunny 3.50. The content is right, but most of those replies sound like a generic emergency script.
+
+## Sunny: jealousy (5 triggers × 3)
+
+| | Before | After |
+|---|---|---|
+| Mean judge score | 2.93 | **4.07** |
+| Mood line chose `jealous` | 0 of 15 (happy or laughing) | **15 of 15** |
+
+| Trigger | Before | After: scores | Mean |
+|---|---|---|---|
+| Nef sat up with them | 2.67 | 4, 4, 2 | 3.33 |
+| Ellie's drafts are cleaner | 3.00 | 4, 4, 4 | 4.00 |
+| Amy might be the favourite | 2.33 | 5, 3, 5 | 4.33 |
+| Yuri's soothing voice | 2.67 | 5, 3, 4 | 4.00 |
+| Ellie's funnier name | 4.00 | 5, 5, 4 | 4.67 |
+
+Best: "Hey! Excuse me, I was right here. Ellie gets the gold star for the name? Okay, fine, it's a good one, and I'm a little annoyed I didn't think of it first." (5)
+
+Worst: "Fine, I'll say it: Nef's a gem. And I'm not complaining." (2, no jealousy).
+
+Across the iterations, scores ranged from 3.6 to 4.6 for near-identical wording, so treat ±0.4 as noise.
+
+## Amy: puns on Haiku (8 jokes × 3, no Sonnet)
+
+Variants were tried from cheapest to most expensive:
+
+| Variant | Mean | English puns | ダジャレ | TTFT (median) |
+|---|---|---|---|---|
+| Before (existing joke line in her note) | 3.21 | 3.22 | 3.17 | ~0.9 s |
+| 1. Sharper note lines only | 2.88 | 2.94 | 2.67 | ~0.85 s |
+| 2. + joke hint (first wording) | 3.50 | 3.56 | 3.33 | ~0.83 s |
+| 3. + joke hint (react, don't explain) | 3.92 | 4.22 | 3.00 | ~0.8 s |
+| 4. + light thinking on every joke | 4.08 | 3.89 | 4.67 | 3.3 s English, 6.7 s Japanese |
+| **Kept: hint for all, light thinking for ダジャレ only** (first run / final rerun) | 4.17 / **3.92** | 4.00 / 3.72 | 4.67 / **4.50** | 0.85 s English, ~5.7–6.1 s Japanese |
+
+Per joke in the final run: banker 3.67, anti-gravity 3.33, astronaut 4.33, seafood 3.67, database 4.00, UDP 3.33, アルミ缶 4.67, 布団 4.33.
+
+The mood line now says `laughing` on every joke; before, it said `flustered` on most. Best: "Ha — oh no, that's terrible. I'm laughing anyway, I can't help it. Um… okay, one back: I guess the astronaut finally found room to breathe…" (5). The commonest failure is still explaining the pun like a lecture.
+
+**Held-out puns** (`amy-puns-heldout.json`, written after the detector and never used to tune it): mean **2.25**. The detector caught none of the four, so she got no hint and fell back to literal answers. The improvement depends on detection coverage.
+
+## All five, full prompt set (`check-2026-12-02-full.md`)
+
+| Companion | 1 Dec mood review | Now |
+|---|---|---|
+| Nef | 3.53 | 3.53 (sad 2→4, scary 2→3, jealous 3→5) |
+| Yuri | 3.50 | **4.07** |
+| Ellie | 4.13 | **4.47** |
+| Amy | 4.86 (on Sonnet then) | 4.29 on Haiku (Haiku baseline on 1 Dec: 4.14) |
+| Sunny | 3.60 | **4.00** |
+
+17 replies dropped, 23 rose and 33 held. No reply dropped by 2+ points from these changes. Amy's 2-point drops came from a greeting the owner never gave and calling the owner "Amy", and her scary prompt lost points for "no useful step", which the old expectation asked for and the new rule removes. Nef's drops (tease, stated-pref, joke) are third-person self-references and lists. Those happened at the same rate before these changes: 4 of 63 replies in the before run, 2 here.
+
+## Weak spots left
+
+1. **Joke detection coverage.** Unseen puns get no hint and Amy goes literal (held-out 2.25). Widening the detector risks firing on sad news. A cheap model-side check would cover more but costs a call.
+2. **ダジャレ latency.** Light thinking takes time to first words from about 0.8 s to about 5.7–6.1 s, on Japanese jokes only.
+3. **Voice in emergencies.** All five give correct emergency replies that sound like a script (2–3).
+4. **Self-references by name and odd openers.** "Nef's right here", "Oh, Wed…", "Oh, Dec…". The last two look like the date in the hub's time note leaking into an opener (`src/server/clock.ts`, not changed here).
+5. **Sunny repeats her note's examples as openers**, and sometimes adds an emoji.
+6. **Nef still sometimes uses stock comfort phrases** ("I'm so sorry", explaining a feeling) where her note wants plain, dry words.
