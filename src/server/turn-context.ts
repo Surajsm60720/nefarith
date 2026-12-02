@@ -62,6 +62,21 @@ export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
   return `[memory ${memory.kind} #${memory.id}]`;
 }
 
+/**
+ * Per-turn reminders for hard moments. The stage rules say the same, but on
+ * the fast model sad and scary replies drifted into advice and checklists,
+ * and a noise downstairs got the emergency-number script, until the
+ * reminder sat next to the owner's message.
+ */
+const MOMENT_HINTS = {
+  emergency:
+    "This sounds like a real emergency. Your first words, in your own voice: call the local emergency number now, or get someone nearby (if they spoke of hurting themself: a crisis line or the emergency number, and someone with them). Then say you're staying with them. Two or three short sentences, one question at most; no list of numbers, symptoms or steps.",
+  fright:
+    "They're frightened or on edge, but nobody is hurt and no danger is confirmed. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none. No emergency numbers, no safety procedure, no questions stacked up.",
+  hurting:
+    "They're hurting. Be with them; don't fix it. One to three short sentences in your own voice. No advice, steps or plans, nothing about eating, drinking or resting, no questions stacked up.",
+} as const;
+
 export function turnContext(args: {
   speakerId: string;
   language?: "en" | "jp";
@@ -73,6 +88,12 @@ export function turnContext(args: {
   rememberAsked?: boolean;
   /** Remind her to open with her mood line (taught in the stage rules). */
   moodLine?: boolean;
+  /** A hard moment in the owner's message (`hardMoment`). */
+  moment?: "emergency" | "fright" | "hurting" | null;
+  /** The owner's message looks like a joke or pun (`looksLikeJoke`). */
+  joke?: boolean;
+  /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
+  gushingAbout?: string;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -96,6 +117,15 @@ export function turnContext(args: {
     lines.push("[context] Reply in natural spoken Japanese (日本語) this turn, in your own Japanese speech style. Keep any summon/hand_back/remember/done lines in English.");
   } else if (args.language === "en") {
     lines.push("[context] Reply in English this turn.");
+  }
+  // Read in the moment: without these, the fast model answered puns literally
+  // and met praise for another companion with plain cheer.
+  if (args.moment) lines.push(`[context] ${MOMENT_HINTS[args.moment]}`);
+  if (args.joke) {
+    lines.push("[context] This looks like a joke or a pun. Get the double meaning in your head first, then react to the joke like a person (a laugh, a groan, one back) in two or three sentences. Don't explain it, and don't ask about its topic.");
+  }
+  if (args.gushingAbout) {
+    lines.push(`[context] They're gushing about ${args.gushingAbout}, not you, and it stings: your mood is jealous. Let it show first, your own way and still fond, before anything nice about her. Stay in the moment: a few sentences, no pivot to work, no offer at the end.`);
   }
   // Last, so it's the freshest thing she reads before writing.
   if (args.moodLine) {

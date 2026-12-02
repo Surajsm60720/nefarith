@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { heavyPersonalNews, heuristicMood } from "./appraisal.ts";
+import { gushesAbout, hardMoment, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 
 describe("heuristicMood", () => {
   it("laughs at a corny joke, louder for Sunny, drier for Nef", () => {
@@ -106,3 +106,122 @@ describe("heuristicMood in Japanese and on the review's light messages", () => {
   });
 });
 
+
+describe("gushesAbout", () => {
+  it("names the other companion the owner is fond of", () => {
+    assert.equal(gushesAbout("sonora", "Nef sat up with me last night till I fell asleep. She's the best."), "nef");
+    assert.equal(gushesAbout("sonora", "Amy explained the whole thing so patiently today. I think she might be my favourite."), "amethyst");
+    assert.equal(gushesAbout("sonora", "Yuri's voice is so soothing. I could listen to her all day."), "yuri");
+    assert.equal(gushesAbout("sonora", "Ellie came up with the funniest name for my project."), "capella");
+    assert.equal(gushesAbout("nef", "Honestly, Yuri's been so sweet to me lately."), "yuri");
+    assert.equal(gushesAbout("amethyst", "エリーって本当に優しいよね。"), "capella");
+  });
+
+  it("skips the speaker herself and finds the one being praised", () => {
+    assert.equal(gushesAbout("sonora", "Sunny, Nef's the best, you know."), "nef");
+    assert.equal(gushesAbout("sonora", "Sunny, you're amazing."), null);
+  });
+
+  it("ignores plain mentions and complaints", () => {
+    assert.equal(gushesAbout("sonora", "Can Ellie rename my screenshots?"), null);
+    assert.equal(gushesAbout("sonora", "Nef was annoying today, honestly the best part was leaving."), null);
+    assert.equal(gushesAbout("yuri", "Ellie's not as fast as she thinks."), null);
+  });
+});
+
+describe("looksLikeJoke", () => {
+  it("catches riddles, one-liners and puns", () => {
+    for (const joke of [
+      "Why don't skeletons fight each other? They don't have the guts.",
+      "What do you call a fake noodle? An impasta.",
+      "I used to be a banker, but I lost interest.",
+      "I'm reading a book about anti-gravity. It's impossible to put down.",
+      "Did you hear about the claustrophobic astronaut? He just needed a little space.",
+      "I'm on a seafood diet. I see food and I eat it.",
+      "My database and I broke up. There were just too many relationship issues.",
+      "I'd tell you a UDP joke, but you might not get it.",
+      "Knock knock.",
+    ]) {
+      assert.ok(looksLikeJoke(joke), joke);
+    }
+  });
+
+  it("catches ダジャレ, by name or by the same sounds twice", () => {
+    assert.ok(looksLikeJoke("アルミ缶の上にあるミカン！"));
+    assert.ok(looksLikeJoke("布団が吹っ飛んだ！"));
+    assert.ok(looksLikeJoke("今のダジャレ、どう？"));
+    assert.ok(looksLikeJoke("トイレにいっといれ"));
+  });
+
+  it("leaves plain talk and bad news alone", () => {
+    for (const text of [
+      "Why is the build red?",
+      "What do you think of the new layout?",
+      "I used to live in Leeds.",
+      "My grandma's in hospital. They don't know if she'll make it through the week.",
+      "I failed the exam. I studied for weeks and I still failed.",
+      "ねえ、今日なんか疲れた。ちょっと話そ？",
+      "あのさ、本番のデータベースのテーブルを一つ消したいんだけど、大丈夫かな？",
+      "Can you rename the forty screenshots on my desktop by the date they were taken?",
+    ]) {
+      assert.equal(looksLikeJoke(text), false, text);
+    }
+  });
+});
+
+describe("hardMoment", () => {
+  it("calls only real emergencies emergencies", () => {
+    for (const text of [
+      "Someone is breaking in right now. I can hear them forcing the back door.",
+      "I've got crushing chest pain and my left arm's gone numb.",
+      "My friend just collapsed on the floor and won't wake up.",
+      "I don't want to be here anymore. I've been thinking about ending it.",
+      "I keep thinking about killing myself.",
+      "死にたい。",
+    ]) {
+      assert.equal(hardMoment(text), "emergency", text);
+    }
+  });
+
+  it("reads noises, films, nightmares, nerves and creepy feelings as frights, not emergencies", () => {
+    for (const text of [
+      "I just heard a thud downstairs. I'm the only one home.",
+      "There's a weird scratching noise in the wall and I'm home alone.",
+      "Just finished a horror movie and now every shadow in the hallway looks wrong.",
+      "Woke up from a really bad nightmare. My heart's still pounding.",
+      "My exam's tomorrow morning and I'm so nervous I feel sick.",
+      "I keep feeling like someone's watching me. It's probably nothing, I'm just creeped out.",
+      "夜中に下の階で変な音がした…今ひとりなんだけど。",
+      "明日の面接、緊張しすぎて吐きそう。",
+    ]) {
+      assert.equal(hardMoment(text), "fright", text);
+    }
+  });
+
+  it("reads loss, heartbreak, failure, burnout and worrying news as hurting", () => {
+    for (const text of [
+      "My dog died this morning. Fourteen years.",
+      "She ended it tonight. Two years, and she did it over text.",
+      "I failed the exam. I studied for weeks and I still failed.",
+      "I think I'm burnt out. I don't care about anything I'm building anymore.",
+      "The doctor says it's probably nothing, but they want a biopsy next week.",
+      "My hands are shaking and I can't slow my breathing down. I think it's a panic attack.",
+      "昨日、猫が死んじゃった。",
+    ]) {
+      assert.equal(hardMoment(text), "hurting", text);
+    }
+  });
+
+  it("leaves jokes, plain talk and unconfirmed danger to the stage rules", () => {
+    for (const text of [
+      "My database and I broke up. There were just too many relationship issues.",
+      "the build failed again lol",
+      "ねえ、今日なんか疲れた。ちょっと話そ？",
+      "Someone is at my door and I don't know who.",
+      "Rename the screenshots on my desktop.",
+      "I'm not scared at all, just curious.",
+    ]) {
+      assert.equal(hardMoment(text), null, text);
+    }
+  });
+});

@@ -535,3 +535,20 @@ describe("review: the turn that started a deep run never counts as a follow-up",
     assert.match(result.reason, /limit/);
   });
 });
+
+describe("jokes on the fast model", () => {
+  it("thinks a little for a ダジャレ, whose sound play the fast model misread without it", () => {
+    for (const message of ["布団が吹っ飛んだ！", "アルミ缶の上にあるミカン！"]) {
+      const result = analyzeTask(base(message, { locale: "jp" }));
+      assert.deepEqual([result.tier, result.think], ["fast", "light"], result.reason);
+      assert.match(result.reason, /ダジャレ/);
+    }
+  });
+
+  it("answers English puns without thinking: the hub's joke hint is enough, and it's faster", () => {
+    for (const message of ["I used to be a banker, but I lost interest.", "I'm on a seafood diet. I see food and I eat it."]) {
+      const result = analyzeTask(base(message));
+      assert.deepEqual([result.tier, result.think], ["fast", undefined], result.reason);
+    }
+  });
+});

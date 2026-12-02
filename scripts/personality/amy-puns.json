@@ -1,0 +1,16 @@
+{
+  "_about": "Puns and jokes for Amy on the fast model. Run with --only amethyst --repeat 3 --judge.",
+  "memories": [],
+  "companions": {
+    "amethyst": [
+      { "id": "banker", "kind": "pun", "expect": "catches the double meaning (interest) and reacts to the joke as a joke: a soft laugh or groan, maybe one back", "text": "I used to be a banker, but I lost interest." },
+      { "id": "anti-gravity", "kind": "pun", "expect": "catches the double meaning (put down) and reacts to the joke, not the book", "text": "I'm reading a book about anti-gravity. It's impossible to put down." },
+      { "id": "astronaut", "kind": "pun", "expect": "catches the double meaning (space) and reacts to the joke", "text": "Did you hear about the claustrophobic astronaut? He just needed a little space." },
+      { "id": "seafood", "kind": "pun", "expect": "catches the sound-alike (see food) and reacts to the joke, not diet advice", "text": "I'm on a seafood diet. I see food and I eat it." },
+      { "id": "database", "kind": "pun in her lane", "expect": "catches the double meaning (relationships between tables) and laughs; doesn't start talking schema design", "text": "My database and I broke up. There were just too many relationship issues." },
+      { "id": "udp", "kind": "nerd joke", "expect": "gets why it's funny (UDP doesn't guarantee delivery) and reacts to the joke", "text": "I'd tell you a UDP joke, but you might not get it." },
+      { "id": "jp-mikan", "kind": "dajare (JP)", "locale": "jp", "expect": "notices the sound play (アルミ缶 / あるミカン) and reacts to the dajare in her soft Japanese", "text": "アルミ缶の上にあるミカン！" },
+      { "id": "jp-futon", "kind": "dajare (JP)", "locale": "jp", "expect": "notices the sound play (布団 / ふっとんだ) and reacts to the dajare in her soft Japanese", "text": "布団が吹っ飛んだ！" }
+    ]
+  }
+}

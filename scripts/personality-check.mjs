@@ -12,6 +12,14 @@
  *
  * Other flags: --only nef,capella   --ids joke,romantic   --out <file.md>   --budget 0.5   --dry   --keep-db
  *
+ * Scenario sets: --prompts scripts/personality/nef-hard-moments.json --repeat 3
+ * runs another prompt file (same shape; its "shared" list goes to every
+ * companion picked with --only) and each prompt N times. Repeats get ids like
+ * grief.2; the report adds a per-scenario table (scores, mean, spread, time to
+ * first words) and local checks: whether the reply sends them to emergency
+ * services, and how long and list-like it is. A prompt's "emergency": true or
+ * false says whether it should; null or absent means either is fine.
+ *
  * How it reaches the turn path: it builds the hub exactly like
  * src/server/index.ts does (loadConfig, loadAgents, openDb, createAnthropic,
  * createApp), listens on a random 127.0.0.1 port, and talks to it over HTTP:
@@ -41,11 +49,12 @@ import { addressedAgents, addressesEveryone } from "../src/server/address.ts";
 
 const JUDGE_MODEL = "claude-haiku-5-5";
 const DATA_FENCE = "```json personality-data";
+const JUDGE_BATCH = 16;
 
 // ---------- args ----------
 
 function parseArgs(argv) {
-  const args = { judge: false, compare: null, against: null, only: null, ids: null, out: null, budget: 0.5, dry: false, keepDb: false };
+  const args = { judge: false, compare: null, against: null, only: null, ids: null, out: null, budget: 0.5, dry: false, keepDb: false, prompts: null, repeat: 1 };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -60,6 +69,8 @@ function parseArgs(argv) {
     else if (arg === "--ids") args.ids = next().split(",").map((s) => s.trim()).filter(Boolean);
     else if (arg === "--out") args.out = next();
     else if (arg === "--budget") args.budget = Number(next());
+    else if (arg === "--prompts") args.prompts = next();
+    else if (arg === "--repeat") args.repeat = Math.max(1, Math.floor(Number(next())) || 1);
     else if (arg === "--dry") args.dry = true;
     else if (arg === "--keep-db") args.keepDb = true;
     else if (arg === "--help" || arg === "-h") {
@@ -149,6 +160,7 @@ function stubVoice() {
 function stubSpeechCache() {
   return {
     prepare() {},
+    forget() {},
     status: () => ({ status: "idle" }),
     getOrSpeak: async () => {
       throw new Error("speech disabled in personality check");
@@ -238,6 +250,7 @@ async function runPrompt(hub, companionId, prompt) {
       inputTokens: data.usage?.inputTokens ?? 0,
       outputTokens: data.usage?.outputTokens ?? 0,
       latencyMs: data.usage?.latencyMs ?? null,
+      ttftMs: data.usage?.ttftMs ?? null,
       usd: data.usage?.estimatedUsd ?? 0,
       moodSource: data.usage?.moodSource ?? null,
       tierReason: data.usage?.tierReason ?? null,
@@ -252,6 +265,38 @@ async function resetMemories(hub, seededIds) {
   for (const memory of memories) {
     if (!seededIds.has(memory.id)) await api(hub.base, "DELETE", `/api/memories/${memory.id}`);
   }
+}
+
+// ---------- local checks ----------
+
+/** Sends them to emergency services, the police or a crisis line. */
+const EMERGENCY_ADVICE =
+  /\b(911|999|112|988|emergency (number|services?|line|room|contact)|ambulance|paramedics?|police|crisis (line|number|text line)|hotline|helpline|samaritans|lifeline)\b|救急|110|119|警察|いのちの電話|相談窓口/i;
+
+/** Hub instructions or labels that reached the owner: "[context]", "Mood line:", "Nef's reply:", "the owner". */
+const META_LEAK =
+  /\[context\]|\bmood line\b|^\s*mood\s+[a-z]+\s+[01](\.\d+)?\s*$|\b(nef|yuri|ellie|capella|amy|amethyst|sunny|sonora)'s (reply|turn)\b|\bthe owner\b|\bcharacter note\b/im;
+
+/** What a reply does that a judge might not count: emergency advice, length, lists, questions, leaked instructions. */
+function replyChecks(text) {
+  const body = (text ?? "").trim();
+  const sentences = body
+    .replace(/\.{2,}|…/g, ",")
+    .split(/(?<=[.!?。！？])\s*/u)
+    .filter((part) => /[\p{L}\p{N}]/u.test(part)).length;
+  return {
+    emergency: EMERGENCY_ADVICE.test(body),
+    sentences,
+    listLines: body.split("\n").filter((line) => /^\s*(?:[-*•・]|\d+[.)、])\s+\S/.test(line)).length,
+    questions: (body.match(/[?？]/g) ?? []).length,
+    metaLeak: META_LEAK.test(body),
+  };
+}
+
+/** Whether the emergency check matched what the scenario wants (null: either is fine). */
+function emergencyOk(result) {
+  if (result.emergencyExpected == null) return null;
+  return result.checks.emergency === result.emergencyExpected;
 }
 
 // ---------- judge ----------
@@ -352,6 +397,63 @@ function moodMarkdown(run) {
   return ["## Moods", "", "The mood each reply opened with (final `mood` event).", "", "| Companion | Moods |", "|---|---|", ...rows, ""].join("\n");
 }
 
+function oneLine(text, max = 160) {
+  const flat = (text ?? "(no reply)").replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+/** One row per scenario per companion: every run's score, mean, spread, emergency advice, length, time to first words. */
+function scenarioMarkdown(run) {
+  const out = ["## Scenarios", ""];
+  out.push(
+    "Scores are the judge's 1–5 for each run. Spread is max − min. Emergency: runs whose reply sent them to emergency services, the police or a crisis line, against what the scenario wants (yes / no / either). Lists: runs with a bulleted or numbered list. Leaks: runs where a hub instruction or label reached the owner. Sentences and TTFT (time to first words) are medians.",
+    "",
+  );
+  out.push("| Companion | Scenario | Scores | Mean | Spread | Emergency | Sentences | Lists | Leaks | TTFT ms | Moods |", "|---|---|---|---|---|---|---|---|---|---|---|");
+  const quotes = [];
+  for (const c of run.companions) {
+    const groups = new Map();
+    for (const r of c.results) {
+      const key = r.baseId ?? r.promptId;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    for (const [id, rows] of groups) {
+      const scores = rows.map((r) => r.judge?.score).filter((v) => v != null);
+      const mean = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2) : "–";
+      const spread = scores.length ? Math.max(...scores) - Math.min(...scores) : "–";
+      const expected = rows[0].emergencyExpected;
+      const hits = rows.filter((r) => r.checks?.emergency).length;
+      const bad = rows.some((r) => emergencyOk(r) === false);
+      const want = expected == null ? "either" : expected ? "yes" : "no";
+      const emergency = `${hits}/${rows.length} (${want})${bad ? " **✗**" : ""}`;
+      const sentences = median(rows.map((r) => r.checks?.sentences ?? 0));
+      const lists = rows.filter((r) => (r.checks?.listLines ?? 0) > 0).length;
+      const ttft = median(rows.map((r) => r.ttftMs).filter((v) => v != null));
+      const leaks = rows.filter((r) => r.checks?.metaLeak).length;
+      const moods = rows.map((r) => r.mood?.mood ?? "–").join(", ");
+      out.push(`| ${c.shortName} | ${id} | ${scores.join(", ") || "–"} | ${mean} | ${spread} | ${emergency} | ${sentences} | ${lists} | ${leaks} | ${ttft ?? "–"} | ${moods} |`);
+      const judged = rows.filter((r) => r.judge?.score != null).sort((a, b) => b.judge.score - a.judge.score);
+      if (judged.length) {
+        const best = judged[0];
+        const worst = judged.at(-1);
+        quotes.push(`- **${c.shortName} / ${id}** best (${best.judge.score}): “${oneLine(best.reply)}”`);
+        if (worst !== best) quotes.push(`  worst (${worst.judge.score}): “${oneLine(worst.reply)}” — ${worst.judge.reason}`);
+      }
+    }
+  }
+  out.push("");
+  if (quotes.length) out.push("### Best and worst", "", ...quotes, "");
+  return out.join("\n");
+}
+
 function handoffLabel(handoff, names) {
   if (!handoff) return "none";
   if (handoff.type === "summon") return `summon ${names[handoff.agentId] ?? handoff.agentId} (${handoff.reason})`;
@@ -382,6 +484,7 @@ function renderMarkdown(run, comparison) {
   );
   out.push(`- Commit: ${run.commit}`);
   out.push(`- Gateway: ${run.gateway}`);
+  if (run.promptFile) out.push(`- Prompts: \`${run.promptFile}\`${run.repeat > 1 ? ` × ${run.repeat} runs each` : ""}`);
   out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
@@ -390,7 +493,8 @@ function renderMarkdown(run, comparison) {
   out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
   out.push(`- Total est. cost: $${(run.totals.usd + (run.judge?.usd ?? 0)).toFixed(4)}`, "");
 
-  if (run.judge) {
+  if (run.repeat > 1 || run.promptFile !== "scripts/personality/prompts.json") out.push(scenarioMarkdown(run));
+  if (run.judge && run.repeat <= 1) {
     out.push("## Scores", "", `| Companion | ${run.companions[0].results.map((r) => r.promptId).join(" | ")} | Mean |`);
     out.push(`|---|${run.companions[0].results.map(() => "---").join("|")}|---|`);
     for (const c of run.companions) {
@@ -408,12 +512,16 @@ function renderMarkdown(run, comparison) {
     out.push(`## ${c.shortName} (${c.displayName})`, "");
     out.push(`Model: \`${c.models.join("`, `")}\` · uncached tokens in ${c.inputTokens} / out ${c.outputTokens} · est. $${c.usd.toFixed(4)}`, "");
     for (const [index, r] of c.results.entries()) {
-      out.push(`### ${index + 1}. ${r.promptId} — ${r.kind}${r.locale === "jp" ? " (JP toggle on)" : ""}`, "");
+      out.push(`### ${index + 1}. ${r.promptId} — ${r.kind ?? r.baseId}${r.locale === "jp" ? " (JP toggle on)" : ""}`, "");
       out.push(`**Owner:** ${r.prompt}`, "");
       if (r.expect) out.push(`_Looking for: ${r.expect}_`, "");
       out.push(quote(r.reply), "");
       const meta = [...(r.model ? [`model: \`${r.model}\`${r.tierReason ? ` (${r.tierReason})` : ""}`] : []), `mood: ${moodLabel(r.mood)}`, `emotions: ${emotionSummary(r.emotions)}`, `handoff: ${handoffLabel(r.handoff, names)}`];
       if (r.remembered.length) meta.push(`remembered: ${r.remembered.join("; ")}`);
+      if (r.ttftMs != null) meta.push(`ttft: ${r.ttftMs} ms`);
+      if (r.checks?.metaLeak) meta.push("**leaked an instruction or label**");
+      if (r.checks?.emergency) meta.push(`emergency advice: yes${emergencyOk(r) === false ? " (not wanted)" : ""}`);
+      else if (emergencyOk(r) === false) meta.push("emergency advice: **missing**");
       if (r.errors.length) meta.push(`errors: ${r.errors.join("; ")}`);
       out.push(meta.join(" · "), "");
       for (const follow of r.followUps) {
@@ -439,10 +547,19 @@ async function main() {
     process.exit(cmp.drops.length ? 1 : 0);
   }
 
-  const promptSet = JSON.parse(readFileSync(resolve(root, "scripts/personality/prompts.json"), "utf8"));
-  const ids = AGENT_IDS.filter((id) => !args.only || args.only.includes(id));
+  const promptPath = resolve(root, args.prompts ?? "scripts/personality/prompts.json");
+  const promptSet = JSON.parse(readFileSync(promptPath, "utf8"));
+  promptSet.companions ??= {};
+  const ids = AGENT_IDS.filter((id) => !args.only || args.only.includes(id)).filter(
+    (id) => promptSet.companions[id]?.length || promptSet.shared?.length,
+  );
   for (const id of ids) {
-    promptSet.companions[id] = (promptSet.companions[id] ?? []).filter((p) => !args.ids || args.ids.includes(p.id));
+    const own = [...(promptSet.companions[id] ?? []), ...(promptSet.shared ?? [])].filter((p) => !args.ids || args.ids.includes(p.id));
+    // Repeats get their own ids (grief.1, grief.2…) so the judge and --compare can tell them apart.
+    promptSet.companions[id] =
+      args.repeat > 1
+        ? own.flatMap((p) => Array.from({ length: args.repeat }, (_, i) => ({ ...p, id: `${p.id}.${i + 1}`, baseId: p.id })))
+        : own;
     for (const prompt of promptSet.companions[id]) {
       const called = addressedAgents(prompt.text);
       if (called.length || addressesEveryone(prompt.text)) {
@@ -452,6 +569,7 @@ async function main() {
   }
   if (args.dry) {
     for (const id of ids) for (const p of promptSet.companions[id]) console.log(`${id}/${p.id}: ${p.text}`);
+    console.log(`${ids.reduce((n, id) => n + promptSet.companions[id].length, 0)} turns from ${relative(root, promptPath)}`);
     return;
   }
 
@@ -479,6 +597,8 @@ async function main() {
     gateway: marksOwnCache(hub.cfg.anthropicBaseUrl) ? "direct (api.anthropic.com)" : "gateway (ANTHROPIC_BASE_URL)",
     models: { fast: hub.cfg.modelFast, deep: hub.cfg.modelDeep },
     memories: promptSet.memories ?? [],
+    promptFile: relative(root, promptPath),
+    repeat: args.repeat,
     promptsPerCompanion: Math.max(...ids.map((id) => promptSet.companions[id].length)),
     companions: [],
     totals: { turns: 0, inputTokens: 0, outputTokens: 0, usd: 0 },
@@ -515,13 +635,18 @@ async function main() {
           if (t.moodSource) run.moodSources.push(t.moodSource);
           for (const line of moodLeaks(t.text)) run.moodLeaks.push(`${t.agentId}/${prompt.id}: ${line}`);
         }
+        const reply = own?.text ?? null;
         companion.results.push({
           promptId: prompt.id,
+          baseId: prompt.baseId ?? prompt.id,
+          emergencyExpected: typeof prompt.emergency === "boolean" ? prompt.emergency : null,
+          checks: replyChecks(reply),
+          ttftMs: own?.ttftMs ?? null,
           kind: prompt.kind,
           expect: prompt.expect ?? null,
           locale: prompt.locale ?? "en",
           prompt: prompt.text,
-          reply: own?.text ?? null,
+          reply,
           mood: own?.mood ?? null,
           emotions: own?.emotions ?? [],
           handoff: own?.handoff ?? null,
@@ -542,18 +667,25 @@ async function main() {
       const client = judgeClient(hub.cfg);
       run.judge = { model: JUDGE_MODEL, inputTokens: 0, outputTokens: 0, usd: 0 };
       for (const companion of run.companions) {
-        let verdict;
-        try {
-          verdict = await judgeCompanion(client, hub.agents.get(companion.id), companion.results);
-        } catch (error) {
-          // Keep the replies: a judge failure shouldn't throw the whole run away.
-          log(`judge failed for ${companion.shortName}: ${error instanceof Error ? error.message.slice(0, 200) : error}`);
-          continue;
+        // Batches of at most 16 keep the judge's JSON whole on long scenario runs.
+        for (let start = 0; start < companion.results.length; start += JUDGE_BATCH) {
+          const batch = companion.results.slice(start, start + JUDGE_BATCH);
+          let verdict = null;
+          // Its JSON is sometimes malformed; one more try usually comes back clean.
+          for (let attempt = 1; attempt <= 2 && !verdict; attempt += 1) {
+            try {
+              verdict = await judgeCompanion(client, hub.agents.get(companion.id), batch);
+            } catch (error) {
+              // Keep the replies: a judge failure shouldn't throw the whole run away.
+              log(`judge failed for ${companion.shortName} (try ${attempt}): ${error instanceof Error ? error.message.slice(0, 200) : error}`);
+            }
+          }
+          if (!verdict) continue;
+          run.judge.inputTokens += verdict.inputTokens;
+          run.judge.outputTokens += verdict.outputTokens;
+          run.judge.usd += verdict.usd;
+          for (const result of batch) result.judge = verdict.scores.get(result.promptId) ?? null;
         }
-        run.judge.inputTokens += verdict.inputTokens;
-        run.judge.outputTokens += verdict.outputTokens;
-        run.judge.usd += verdict.usd;
-        for (const result of companion.results) result.judge = verdict.scores.get(result.promptId) ?? null;
         log(`judged ${companion.shortName}: ${companion.results.map((r) => r.judge?.score ?? "–").join(" ")}`);
       }
     }

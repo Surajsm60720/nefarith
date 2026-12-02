@@ -10,7 +10,7 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import type { createAnthropic } from "./anthropic.ts";
-import { heavyPersonalNews, heuristicMood } from "./appraisal.ts";
+import { gushesAbout, hardMoment, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, stripControlTags } from "./directive-gate.ts";
@@ -447,6 +447,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     } catch (error) {
       log.warn({ err: error }, "notes sync failed");
     }
+    const gushedAbout = gushesAbout(speaker.id, content);
     const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
     recalledIds = new Set(recalled.map((memory) => memory.id));
     const trailing = turnContext({
@@ -460,6 +461,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
+      moment: hardMoment(content),
+      joke: looksLikeJoke(content),
+      gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
     });
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;

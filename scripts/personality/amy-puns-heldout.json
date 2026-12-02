@@ -1,0 +1,12 @@
+{
+  "_about": "Held-out puns for Amy, written after the joke detector and never used to tune it. Run with --only amethyst --repeat 3 --judge.",
+  "memories": [],
+  "companions": {
+    "amethyst": [
+      { "id": "elevators", "kind": "pun", "expect": "catches the double meaning (taking steps) and reacts to the joke", "text": "I'm afraid of elevators, so I'm taking steps to avoid them." },
+      { "id": "tense", "kind": "pun", "expect": "catches the double meaning (tense) and reacts to the joke", "text": "The past, the present and the future walked into a bar. It was tense." },
+      { "id": "calendar", "kind": "pun", "expect": "catches the double meaning (days are numbered) and reacts to the joke", "text": "I stole a calendar. Got twelve months." },
+      { "id": "jp-denwa", "kind": "dajare (JP)", "locale": "jp", "expect": "notices the sound play and reacts to the dajare in her soft Japanese", "text": "電話に誰も出んわ。" }
+    ]
+  }
+}

@@ -200,6 +200,23 @@ describe("turn context", () => {
   });
 });
 
+describe("turn context hints", () => {
+  const base = { speakerId: "sonora", memories: [], notes: [] };
+  it("tells her about a joke, a hard moment, and praise for someone else only when there is one", () => {
+    assert.doesNotMatch(turnContext(base) ?? "", /joke|emergency|hurting|frightened|gushing/);
+    assert.match(turnContext({ ...base, joke: true }) ?? "", /joke or a pun/);
+    assert.match(turnContext({ ...base, gushingAbout: "Nef" }) ?? "", /gushing about Nef, not you[^\n]*jealous/);
+    assert.match(turnContext({ ...base, moment: "emergency" }) ?? "", /emergency number now/);
+    assert.match(turnContext({ ...base, moment: "fright" }) ?? "", /nobody is hurt[^\n]*No emergency numbers/);
+    assert.match(turnContext({ ...base, moment: "hurting" }) ?? "", /They're hurting[^\n]*No advice/);
+  });
+
+  it("keeps the mood-line reminder last, after the hints", () => {
+    const lines = (turnContext({ ...base, moment: "hurting", joke: true, moodLine: true }) ?? "").split("\n");
+    assert.match(lines.at(-1) ?? "", /mood <one of the moods>/);
+  });
+});
+
 describe("reply language", () => {
   it("follows the toggle or the owner's Japanese", async () => {
     const { replyLanguage, isMostlyJapanese } = await import("./turn-context.ts");

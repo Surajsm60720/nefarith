@@ -14,8 +14,12 @@
  *     Substantive ones (results, errors, the task's own words) always do;
  *     filler ("ok", "go on") does at most MAX_STICKY times in a row.
  *  6. Otherwise fast; with a little thinking when the message touches her
- *     lane, asks for writing or an explanation, or is a personal moment.
+ *     lane, asks for writing or an explanation, is a personal moment, or is
+ *     a ダジャレ.
  */
+
+import { looksLikeJoke } from "./appraisal.ts";
+import { isMostlyJapanese } from "./turn-context.ts";
 
 export type ModelTier = "fast" | "deep";
 
@@ -390,6 +394,11 @@ export function analyzeTask(input: TaskAnalysisInput): TaskAnalysis {
 
   const chat = own.signals.length ? `chat: ${own.signals.join(", ")}` : "chat";
   if (personalMoment(message)) return { tier: "fast", think: "light", reason: `${chat} (personal moment, light thinking)`, score: own.score };
+  // English puns land on the fast model with the hub's joke hint alone; a ダジャレ's sound play
+  // was misread even then, so those get a moment's thought (time to first words ~0.8s -> ~4s).
+  if (looksLikeJoke(message) && isMostlyJapanese(message)) {
+    return { tier: "fast", think: "light", reason: `${chat} (ダジャレ, light thinking)`, score: own.score };
+  }
   // Near her lane or asking for writing: Haiku, but never with thinking off.
   if (own.domain > 0 || WRITE_OR_EXPLAIN.test(message)) {
     return { tier: "fast", think: "light", reason: `${chat} (light thinking)`, score: own.score };
