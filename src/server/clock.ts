@@ -114,9 +114,11 @@ export function withTimeNotes<
     if (message.role !== "user") return { ...message };
     const sent = message.created_at ? new Date(message.created_at) : now;
     const when = Number.isNaN(sent.getTime()) ? now : sent;
-    const day = new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "short", year: "numeric" }).format(when);
+    // An ISO date and a full weekday in brackets: "Wed 2 Dec" right after a comma
+    // read like the start of a sentence and leaked into replies ("Oh, Wed…").
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(when);
     // The weekday rides along with the date so nobody has to guess it ("a Saturday night" on a Monday).
-    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short" }).format(when);
+    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long" }).format(when);
     const slot = presenceFor(when, timeZone).slot;
     // Part of day, not the clock: an exact "8:56 pm" got read out loud. Only
     // late at night does the hour itself matter (2 a.m. means sleep).
@@ -129,9 +131,9 @@ export function withTimeNotes<
     // A message asking the time or day carries the exact clock. It depends only
     // on that message, so its note never changes and the prompt cache holds.
     const exact = ASKS_TIME.test(message.content)
-      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}${day !== lastDay ? "" : `, ${weekday} ${day}`}.`
+      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}${day !== lastDay ? "" : ` [date ${day} (${weekday})]`}.`
       : "";
-    const note = `sent ${at}${day !== lastDay ? `, ${weekday} ${day}` : ""}.${late}${exact}`;
+    const note = `sent ${at}${day !== lastDay ? ` [date ${day} (${weekday})]` : ""}.${late}${exact}`;
     lastDay = day;
     return { ...message, content: `${message.content}\n\n[context] ${note}` };
   });

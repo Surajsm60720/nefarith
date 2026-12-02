@@ -12,6 +12,7 @@ const base = (message: string, extra: Partial<TaskAnalysisInput> = {}): TaskAnal
   ...extra,
 });
 
+const isJp = (text: string) => /[\u3040-\u30ff]/.test(text);
 const tierOf = (message: string, extra: Partial<TaskAnalysisInput> = {}) => analyzeTask(base(message, extra)).tier;
 
 /** One message on a fresh thread, as typed or as a voice transcript. */
@@ -537,17 +538,9 @@ describe("review: the turn that started a deep run never counts as a follow-up",
 });
 
 describe("jokes on the fast model", () => {
-  it("thinks a little for a ダジャレ, whose sound play the fast model misread without it", () => {
-    for (const message of ["布団が吹っ飛んだ！", "アルミ缶の上にあるミカン！"]) {
-      const result = analyzeTask(base(message, { locale: "jp" }));
-      assert.deepEqual([result.tier, result.think], ["fast", "light"], result.reason);
-      assert.match(result.reason, /ダジャレ/);
-    }
-  });
-
-  it("answers English puns without thinking: the hub's joke hint is enough, and it's faster", () => {
-    for (const message of ["I used to be a banker, but I lost interest.", "I'm on a seafood diet. I see food and I eat it."]) {
-      const result = analyzeTask(base(message));
+  it("never think: light thinking took a ダジャレ from ~0.8 s to ~6 s before the first word", () => {
+    for (const message of ["布団が吹っ飛んだ！", "アルミ缶の上にあるミカン！", "I used to be a banker, but I lost interest.", "I'm on a seafood diet. I see food and I eat it."]) {
+      const result = analyzeTask(base(message, { locale: isJp(message) ? "jp" : "en" }));
       assert.deepEqual([result.tier, result.think], ["fast", undefined], result.reason);
     }
   });

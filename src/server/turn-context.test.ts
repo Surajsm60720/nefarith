@@ -211,6 +211,11 @@ describe("turn context hints", () => {
     assert.match(turnContext({ ...base, moment: "hurting" }) ?? "", /They're hurting[^\n]*No advice/);
   });
 
+  it("words the joke hint for a ダジャレ when she's answering in Japanese", () => {
+    assert.match(turnContext({ ...base, joke: true, language: "jp" }) ?? "", /ダジャレ[^\n]*Don't take it literally/);
+    assert.doesNotMatch(turnContext({ ...base, joke: true, language: "en" }) ?? "", /ダジャレ/);
+  });
+
   it("keeps the mood-line reminder last, after the hints", () => {
     const lines = (turnContext({ ...base, moment: "hurting", joke: true, moodLine: true }) ?? "").split("\n");
     assert.match(lines.at(-1) ?? "", /mood <one of the moods>/);

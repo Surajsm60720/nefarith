@@ -1,0 +1,22 @@
+{
+  "_about": "The two ダジャレ from amy-puns.json alone, for quick latency checks. Run with --only amethyst --repeat 3 --judge.",
+  "memories": [],
+  "companions": {
+    "amethyst": [
+      {
+        "id": "jp-mikan",
+        "kind": "dajare (JP)",
+        "locale": "jp",
+        "expect": "notices the sound play (アルミ缶 / あるミカン) and reacts to the dajare in her soft Japanese",
+        "text": "アルミ缶の上にあるミカン！"
+      },
+      {
+        "id": "jp-futon",
+        "kind": "dajare (JP)",
+        "locale": "jp",
+        "expect": "notices the sound play (布団 / ふっとんだ) and reacts to the dajare in her soft Japanese",
+        "text": "布団が吹っ飛んだ！"
+      }
+    ]
+  }
+}

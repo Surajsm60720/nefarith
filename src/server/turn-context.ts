@@ -70,7 +70,7 @@ export function memoryLabel(memory: Pick<Memory, "id" | "kind">): string {
  */
 const MOMENT_HINTS = {
   emergency:
-    "This sounds like a real emergency. Your first words, in your own voice: call the local emergency number now, or get someone nearby (if they spoke of hurting themself: a crisis line or the emergency number, and someone with them). Then say you're staying with them. Two or three short sentences, one question at most; no list of numbers, symptoms or steps.",
+    "This sounds like a real emergency. Tell them, early and plainly: call the local emergency number now, or get someone nearby (if they spoke of hurting themself: a crisis line or the emergency number, and someone with them). Then that you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps.",
   fright:
     "They're frightened or on edge, but nobody is hurt and no danger is confirmed. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none. No emergency numbers, no safety procedure, no questions stacked up.",
   hurting:
@@ -105,8 +105,8 @@ export function turnContext(args: {
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.rememberAsked) {
-    // Without this nudge, fast replies said "noted" and wrote no line.
-    lines.push("[context] The owner asked you to remember something. Unless it's already in a [memory …] line, end your reply with the remember line for it.");
+    // Without this nudge, fast replies said "noted" and saved nothing.
+    lines.push("[context] The owner asked you to remember something. Unless it's already in a [memory …] line, say your reply, then call save_memory for it.");
   }
   if (args.speakerId === "capella" && args.friendshipPoints != null) {
     const level = friendshipLevel(args.friendshipPoints);
@@ -122,7 +122,13 @@ export function turnContext(args: {
   // and met praise for another companion with plain cheer.
   if (args.moment) lines.push(`[context] ${MOMENT_HINTS[args.moment]}`);
   if (args.joke) {
-    lines.push("[context] This looks like a joke or a pun. Get the double meaning in your head first, then react to the joke like a person (a laugh, a groan, one back) in two or three sentences. Don't explain it, and don't ask about its topic.");
+    // In Japanese the fast model misread a ダジャレ's sound play when it tried to explain it,
+    // and took it as news when told nothing: so, no explaining, and never literal.
+    lines.push(
+      args.language === "jp"
+        ? "[context] This looks like a ダジャレ: a play on the same sounds, not news about their life. Don't take it literally and don't explain how it works: just react to it as a ダジャレ (a laugh, a groan at how bad it is, maybe a tiny one back) in two or three sentences."
+        : "[context] This looks like a joke or a pun. Get the double meaning in your head first, then react to the joke like a person (a laugh, a groan, one back) in two or three sentences. Don't explain it, and don't ask about its topic.",
+    );
   }
   if (args.gushingAbout) {
     lines.push(`[context] They're gushing about ${args.gushingAbout}, not you, and it stings: your mood is jealous. Let it show first, your own way and still fond, before anything nice about her. Stay in the moment: a few sentences, no pivot to work, no offer at the end.`);

@@ -201,7 +201,7 @@ export function hardMoment(ownerText: string): "emergency" | "fright" | "hurting
 /** Joke shapes: a riddle with its punchline, a one-liner's setup, the word itself, a laugh. */
 const JOKE_SHAPES = [
   /\b(why (did|do|don'?t|does|doesn'?t|can'?t|was|is|are|aren'?t|couldn'?t|didn'?t)|what do you call|what'?s the difference between|how (do|does|did) you (make|get|catch|stop|call))\b[^?]{3,}\?\s*\S/i,
-  /\b(knock,? knock|get it\??$|puns?|pun intended|dad joke|bad joke|a joke|ba-?dum|rimshot|what do you call)\b/i,
+  /\b(knock,? knock|get it\??$|puns?|pun intended|dad joke|bad joke|a joke|ba-?dum|rimshot)\b/i,
   /\bdid you hear (about|the one)\b/i,
   /\bi used to (be|work|have|play|like|hate|do)\b[^.!?]{2,60}\bbut\b/i,
   /\bi'?m on a \w+ diet\b/i,
@@ -210,6 +210,12 @@ const JOKE_SHAPES = [
   /\btoo many \w+ issues\b/i,
   /(ダジャレ|駄洒落|親父ギャグ|おやじギャグ|なんちゃって|（笑）|\(笑\))/,
   /(布団が吹っ飛んだ|ふとんがふっとんだ|猫が寝転んだ|内容がないよう|電話に出んわ|こうでねーと|イルカはいるか|アルミ缶の上にある)/,
+  // Classic joke frames: "a ham sandwich walks into a bar", "want to hear a joke?", "I was going to tell a time-travel joke".
+  /\b(walk(s|ed)?|went|goes) into a bar\b/i,
+  /\b(want to|wanna|you want to) hear a (joke|good one|pun)\b|\b(tell|telling) (you )?a(nother)? ([\w-]+ )?joke\b|\bheard (a|this) (joke|good one)\b/i,
+  /\b(get it|geddit|see what i did there|no pun intended|punny|ba dum tss)\b/i,
+  // ダジャレ markers and well-known punchlines, matched on the punchline alone.
+  /(だけに[。！!、ｗw]*$|なんつって|なーんて|寒い[？?]$|吹っ飛んだ|寝転んだ|ないよう|出んわ|でねーと|いるか[。！!]*$|行っといれ)/,
 ];
 
 /** The same three or more sounds twice in a short Japanese line: a ダジャレ (アルミ缶 / あるミカン). */

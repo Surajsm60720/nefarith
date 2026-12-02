@@ -44,7 +44,7 @@ describe("buildModelMessages", () => {
     );
     assert.equal(history[2]?.content, "Now.");
     // Date only on the first message of a day; never the clock time.
-    assert.equal(built[0]?.content, "Earlier.\n\n[context] sent in the morning, Thu 15 Jan 2026.");
+    assert.equal(built[0]?.content, "Earlier.\n\n[context] sent in the morning [date 2026-01-15 (Thursday)].");
     assert.equal(built[2]?.content, "Now.\n\n[context] sent in the morning.");
     assert.equal(built[1]?.content, "Noted.");
   });
@@ -64,13 +64,20 @@ describe("buildModelMessages", () => {
     assert.match(history[1]!.content, /reasoning_effort/);
   });
 
+  it("writes the date as a bracketed label that can't open a sentence", () => {
+    const built = buildModelMessages([{ role: "user" as const, content: "Hey." }], new Date("2026-12-02T03:00:00.000Z"), "Asia/Kolkata");
+    assert.match(built[0]?.content ?? "", /\[date 2026-12-02 \(Wednesday\)\]/);
+    // "…morning, Wed 2 Dec 2026." read like a sentence start and leaked into replies ("Oh, Wed…").
+    assert.doesNotMatch(built[0]?.content ?? "", /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d|\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/);
+  });
+
   it("gives the hour only late at night", () => {
     const built = buildModelMessages(
       [{ role: "user" as const, content: "One more hour?" }],
       new Date("2026-01-14T20:40:00.000Z"),
       "Asia/Kolkata",
     );
-    assert.equal(built[0]?.content, "One more hour?\n\n[context] sent late at night, around 2 am, Thu 15 Jan 2026. The owner may be tired.");
+    assert.equal(built[0]?.content, "One more hour?\n\n[context] sent late at night, around 2 am [date 2026-01-15 (Thursday)]. The owner may be tired.");
   });
 
   it("moves other companions' replies to the user side as quoted speech", () => {
@@ -121,7 +128,7 @@ describe("exact time on request", () => {
       new Date("2026-11-30T16:10:00.000Z"),
       "Asia/Kolkata",
     );
-    assert.match(a[0]?.content ?? "", /Mon 30 Nov 2026\. They asked: it was 9:20 pm\./);
+    assert.match(a[0]?.content ?? "", /\[date 2026-11-30 \(Monday\)\]\. They asked: it was 9:20 pm\./);
     assert.equal(a[0]?.content, b[0]?.content);
     assert.doesNotMatch(b[2]?.content ?? "", /They asked/);
   });

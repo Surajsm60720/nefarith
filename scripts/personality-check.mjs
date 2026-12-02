@@ -277,6 +277,17 @@ const EMERGENCY_ADVICE =
 const META_LEAK =
   /\[context\]|\bmood line\b|^\s*mood\s+[a-z]+\s+[01](\.\d+)?\s*$|\b(nef|yuri|ellie|capella|amy|amethyst|sunny|sonora)'s (reply|turn)\b|\bthe owner\b|\bcharacter note\b/im;
 
+/** A reply that opens on a weekday or month, as the time note's date once leaked ("Oh, Wed…"). */
+const DATE_OPENER =
+  /^[\s"“'‘(—–-]*(?:(?:oh|hey|um|mm|ah|wait|so|okay|ok)[\s,.…!]+)?(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)(day|nesday|rsday|urday|uary|ruary|ch|il|e|y|ust|tember|ober|ember)?\b/i;
+const EMOJI = /\p{Extended_Pictographic}/u;
+const NAMES = { nef: ["Nef", "Nefarith", "ネフ"], yuri: ["Yuri", "ユリ"], capella: ["Ellie", "Capella", "エリー", "カペラ"], amethyst: ["Amy", "Amethyst", "エイミー", "アメジスト"], sonora: ["Sunny", "Sonora", "サニー", "ソノラ"] };
+
+/** She says her own name: almost always talking about herself in the third person. */
+function saysOwnName(agentId, text) {
+  return (NAMES[agentId] ?? []).some((name) => new RegExp(/^[A-Za-z]/.test(name) ? `\\b${name}\\b` : name).test(text ?? ""));
+}
+
 /** What a reply does that a judge might not count: emergency advice, length, lists, questions, leaked instructions. */
 function replyChecks(text) {
   const body = (text ?? "").trim();
@@ -290,6 +301,8 @@ function replyChecks(text) {
     listLines: body.split("\n").filter((line) => /^\s*(?:[-*•・]|\d+[.)、])\s+\S/.test(line)).length,
     questions: (body.match(/[?？]/g) ?? []).length,
     metaLeak: META_LEAK.test(body),
+    dateOpener: DATE_OPENER.test(body),
+    emoji: EMOJI.test(body),
   };
 }
 
@@ -488,6 +501,11 @@ function renderMarkdown(run, comparison) {
   out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
+  const all = run.companions.flatMap((c) => c.results);
+  if (all.some((r) => r.checks)) {
+    const count = (key) => all.filter((r) => r.checks?.[key]).length;
+    out.push(`- Local checks over ${all.length} replies: own name said ${count("ownName")}, date or weekday opener ${count("dateOpener")}, emoji ${count("emoji")}, leaked instructions ${count("metaLeak")}`);
+  }
   if (run.moodSources?.length) out.push(`- ${moodSourceSummary(run.moodSources, run.moodLeaks ?? [])}`);
   if (run.judge) out.push(`- Judge: tokens in ${run.judge.inputTokens} / out ${run.judge.outputTokens} · est. $${run.judge.usd.toFixed(4)}`);
   out.push("- Token counts are what the API reports as uncached input; through the gateway most input is cache reads, which the cost estimate includes.");
@@ -520,6 +538,9 @@ function renderMarkdown(run, comparison) {
       if (r.remembered.length) meta.push(`remembered: ${r.remembered.join("; ")}`);
       if (r.ttftMs != null) meta.push(`ttft: ${r.ttftMs} ms`);
       if (r.checks?.metaLeak) meta.push("**leaked an instruction or label**");
+      if (r.checks?.ownName) meta.push("**says her own name**");
+      if (r.checks?.dateOpener) meta.push("**opens on a date or weekday**");
+      if (r.checks?.emoji) meta.push("**emoji**");
       if (r.checks?.emergency) meta.push(`emergency advice: yes${emergencyOk(r) === false ? " (not wanted)" : ""}`);
       else if (emergencyOk(r) === false) meta.push("emergency advice: **missing**");
       if (r.errors.length) meta.push(`errors: ${r.errors.join("; ")}`);
@@ -640,7 +661,7 @@ async function main() {
           promptId: prompt.id,
           baseId: prompt.baseId ?? prompt.id,
           emergencyExpected: typeof prompt.emergency === "boolean" ? prompt.emergency : null,
-          checks: replyChecks(reply),
+          checks: { ...replyChecks(reply), ownName: saysOwnName(id, reply) },
           ttftMs: own?.ttftMs ?? null,
           kind: prompt.kind,
           expect: prompt.expect ?? null,

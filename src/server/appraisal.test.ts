@@ -153,6 +153,46 @@ describe("looksLikeJoke", () => {
     assert.ok(looksLikeJoke("トイレにいっといれ"));
   });
 
+  it("catches classic joke frames and ダジャレ punchlines said on their own", () => {
+    for (const joke of [
+      "A ham sandwich walks into a bar and orders a beer.",
+      "Want to hear a joke about construction? I'm still working on it.",
+      "I was going to tell you a time-travel joke, but you didn't like it.",
+      "Two antennas got married. The reception was excellent. Get it?",
+      "寒いからってカイロ買いに行ったら、会計で開口一番「寒い」って言っちゃった。なんつって",
+      "あの猫、ずっと寝転んだまま。",
+    ]) {
+      assert.ok(looksLikeJoke(joke), joke);
+    }
+  });
+
+  it("never fires on 20 everyday messages, sad news and frights included", () => {
+    for (const text of [
+      "My dog died this morning. Fourteen years. The house is so quiet.",
+      "My grandad passed away last night.",
+      "She ended it tonight. Two years, and she did it over text.",
+      "I failed the exam. I studied for weeks and I still failed.",
+      "It's 3am and I feel really alone right now.",
+      "I just heard a thud downstairs. I'm the only one home.",
+      "I don't want to be here anymore.",
+      "ugh. finally done with work for today.",
+      "Why is the build red?",
+      "What do you think of the new layout?",
+      "I'm thinking of rewriting the whole frontend this weekend. Worth it?",
+      "Can you rename the forty screenshots on my desktop?",
+      "By the way, I can't stand cilantro.",
+      "I used to live in Leeds.",
+      "ねえ、今日なんか疲れた。ちょっと話そ？",
+      "昨日、猫が死んじゃった。",
+      "明日の面接、緊張しすぎて吐きそう。",
+      "Why did the deploy fail?",
+      "What do you call the config file for vite?",
+      "I went into the bar last night and it was packed.",
+    ]) {
+      assert.equal(looksLikeJoke(text), false, text);
+    }
+  });
+
   it("leaves plain talk and bad news alone", () => {
     for (const text of [
       "Why is the build red?",

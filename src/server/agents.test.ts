@@ -53,6 +53,14 @@ describe("cast voices", () => {
     assert.match(systemPromptFor(agents.get("capella")!, "en", agents), /hand_back/);
   });
 
+  it("tells each companion to say I, never her own name, and to keep emoji out of speech", () => {
+    const agents = loadAgents(loadConfig().root);
+    const nef = systemPromptFor(agents.get("nef")!, "en", agents);
+    assert.match(nef, /You are Nef, so you always say "I" and "me"\. Never say your own name \(Nef or Nefarith\)/);
+    assert.match(systemPromptFor(agents.get("yuri")!, "en", agents), /Never say your own name about yourself/);
+    assert.match(nef, /No emoji/);
+  });
+
   it("tells each companion her own lane and shows a handoff to someone else", () => {
     const agents = loadAgents(loadConfig().root);
     for (const agent of agents.values()) {
@@ -66,7 +74,7 @@ describe("cast voices", () => {
       // Feelings and venting stay with whoever is on stage; no lane claims them.
       for (const other of agents.values()) assert.doesNotMatch(other.lane, /feelings/);
       // The clock is for reading the room, not reading out.
-      assert.match(prompt, /never quote them or mention "the note"/);
+      assert.match(prompt, /never quote them, start a reply with their words, or mention "the note"/);
     }
   });
 
