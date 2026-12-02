@@ -207,8 +207,8 @@ describe("turn context hints", () => {
     assert.match(turnContext({ ...base, joke: true }) ?? "", /joke or a pun/);
     assert.match(turnContext({ ...base, gushingAbout: "Nef" }) ?? "", /gushing about Nef, not you[^\n]*jealous/);
     assert.match(turnContext({ ...base, moment: "emergency" }) ?? "", /emergency number now/);
-    assert.match(turnContext({ ...base, moment: "fright" }) ?? "", /nobody is hurt[^\n]*No emergency numbers/);
-    assert.match(turnContext({ ...base, moment: "hurting" }) ?? "", /They're hurting[^\n]*No advice/);
+    assert.match(turnContext({ ...base, moment: "fright" }) ?? "", /nobody hurt[^\n]*emergency list[^\n]*comes first/);
+    assert.match(turnContext({ ...base, moment: "hurting" }) ?? "", /They're hurting[^\n]*emergency list[^\n]*comes first/);
   });
 
   it("words the joke hint for a ダジャレ when she's answering in Japanese", () => {

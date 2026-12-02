@@ -1,3 +1,4 @@
+import { DISTRESS, frightKind, isEmergency, lowNews } from "./hard-moments.ts";
 import { NEUTRAL, moodFor, type ReplyMood } from "./mood.ts";
 
 /**
@@ -74,6 +75,8 @@ const SAD = [
  * invoice", "I'm not sad at all" and "power's out lol" are not heavy.
  */
 export function heavyPersonalNews(text: string): ReplyMood | null {
+  // A real emergency or self-harm talk is heavy even said with a laugh ("死にたい笑").
+  if (isEmergency(text)) return { mood: "scared", intensity: 0.8 };
   if (LAUGHING.test(text) || NEGATED.test(text)) return null;
   if (DANGER.some((re) => re.test(text)) || (NOISE.test(text) && ALONE.test(text))) return { mood: "scared", intensity: 0.75 };
   if (GRIEF.some((re) => re.test(text))) return { mood: "heartbroken", intensity: 0.8 };
@@ -149,95 +152,134 @@ const RULES: Rule[] = [
   },
 ];
 
-const FOND =
-  /\b(love (her|him)|adore (her|him)|favou?rite|the best|amazing|wonderful|brilliant|incredible|so (sweet|fun|fast|good|kind|patient(ly)?|soothing|calm|clever|smart|cute)|patiently|soothing|trust (her|him) most|funn(y|ier|iest)|cleaner|better than (you|anyone)|my go-to|could listen to (her|him))\b|(大好き|最高|一番|すごい|優しい|天才)/i;
-/** Fond words that are really a complaint: "not as sweet", "the best? hardly". */
-const UNFOND = /\b(not (as|that|so|very)|hardly|annoying|worse|terrible|awful|mean to me)\b/i;
+/** Praise, said of her (the companion just named): "she's the best", "is so soothing", "my go-to", "I love her". */
+const PRAISE =
+  /\b(?:(?:she'?s|she is|she was|she'?s been|she has been|is|was|'s been|has been|'s)(?: (?:so|really|just|honestly|truly|such a|way|so much|the|my|literally))* (?:amazing|the best|wonderful|brilliant|incredible|lovely|sweet|great|perfect|funny|funnier|fun|patient|kind|soothing|clever|smart|cute|fast|cleaner|better)\b|i (?:love|adore) her\b|(?:my|our) (?:new )?(?:favou?rite|go-to)\b|could listen to her\b|so patiently\b|patiently\b|(?:funniest|cleanest|sweetest|kindest) \w+|better than (?:you|anyone))/i;
+const PRAISE_JP = /(大好き|最高|一番|すごい|優しい|天才)/;
+/** Fond words that are really a complaint: "not as sweet", "not my favourite", "the best? hardly". */
+const UNFOND = /\b(not (as|that|so|very|my|the)|hardly|annoying|worse|terrible|awful|mean to me)\b/i;
+/** A name that is someone else's job or a vocative, not praise: "ask Nef", "hand it to Yuri", "summon Yuri", "Yuri, can you…". */
+const HANDOFF_BEFORE = /\b(ask|asking|hand(ing)? (it|this|that)( over)? to|give (it|this|that) to|summon|tell|get|bring( in)?|call|let|send (it|this|that) to|pass (it|this|that) to)\s*$/i;
+/** "my friend Amy", "my sister Ellie": a person in the owner's life who shares a companion's name. */
+const RELATION_BEFORE = /\b(my|our|his|her|their)\s+(\w+\s+)?(friend|best friend|sister|brother|mum|mom|mother|dad|father|daughter|son|cousin|aunt|auntie|uncle|niece|nephew|wife|husband|partner|girlfriend|boyfriend|colleague|coworker|boss|teacher|neighbou?r|roommate|flatmate|grandma|gran|nan|dog|cat)\s*$/i;
 
 /**
  * The other companion the owner is gushing about ("Nef sat up with me last
  * night, she's the best"), or null. Never the speaker herself, so "Sunny,
- * Nef's the best" read by Sunny is about Nef.
+ * Nef's the best" read by Sunny is about Nef. Not for a name that is someone
+ * else's (my friend Amy), a handoff or address (ask Nef, Yuri, can you…), a
+ * plain mention (Nef's favourite colour), or any hard moment.
  */
 export function gushesAbout(agentId: string, ownerText: string): string | null {
-  if (!FOND.test(ownerText) || UNFOND.test(ownerText)) return null;
+  if (UNFOND.test(ownerText) || hardMoment(ownerText)) return null;
   for (const named of ownerText.matchAll(OTHER_NAMES)) {
     const id = NAME_TO_ID[(named[1] ?? named[2] ?? "").toLowerCase()] ?? NAME_TO_ID[named[2] ?? ""];
-    if (id && id !== agentId) return id;
+    if (!id || id === agentId) continue;
+    const at = named.index ?? 0;
+    const before = ownerText.slice(0, at);
+    const after = ownerText.slice(at + named[0].length);
+    if (HANDOFF_BEFORE.test(before) || RELATION_BEFORE.test(before)) continue;
+    // "Yuri, can you…" at the start, or ", Yuri?" at the end: she's being addressed.
+    if ((!before.trim() && /^\s*[,!:]/.test(after)) || /^\s*[?]?\s*$/.test(after)) continue;
+    // Her own sentence and the next one ("Nef sat up with me. She's the best.").
+    const window = named[0] + (after.match(/^[^.!?。！？]*[.!?。！？]*[^.!?。！？]*/)?.[0] ?? after);
+    if (PRAISE.test(window) || PRAISE_JP.test(window)) return id;
   }
   return null;
 }
 
-/** Someone hurt, a medical emergency, someone in danger, an intruder there now, or talk of self-harm. */
-const EMERGENCY = [
-  /\b(kill(ing)? myself|end(ing)? (it all|my life|things)|thinking about ending it|suicid\w*|don'?t want to (be here|live|exist|wake up)( anymore)?|hurt(ing)? myself|self[- ]harm\w*|cut(ting)? myself|better off without me|no reason to (live|keep going))\b|死にたい|消えたい|自殺|生きていたくない|自傷|リスカ/i,
-  /\b(chest pains?|heart attack|having a stroke|can'?t breathe|not breathing|stopped breathing|collapsed|unconscious|won'?t wake up|not waking up|unresponsive|seizure|overdos\w*|choking|anaphyla\w*|bleeding (badly|a lot|heavily|everywhere)|badly (hurt|injured)|broke(n)? (my|his|her|their) (leg|arm|neck|back))\b|胸が(痛|苦し)|息ができない|意識がない|倒れて(動かない|起きない)|救急車|大量に出血/i,
-  /\b(breaking in|broke in|forcing (the|my|our) (back |front )?(door|window)|someone('?s| is) (in|inside) (my|the|our) (house|flat|apartment|room|home)|intruder|being attacked|attacking (me|us)|has a (knife|gun)|being followed)\b|侵入|押し入|襲われ|刺された|つけられて/i,
-];
-/** A fright with nobody hurt: a noise, a film, a nightmare, nerves, a creepy feeling. */
-const FRIGHT =
-  /\b(noises?|thud|bang(ing)?|creak\w*|scratching|footsteps|horror (movie|film)|scary (movie|film|story|video)|nightmare|bad dream|creep(ed|y)( out)?|someone'?s watching|being watched|nervous|anxious|scared|spooked|terrified|frightened)\b|物音|変な音|ホラー|悪夢|怖い夢|緊張|怖い|こわい|ゾッと/i;
-/** Low news that isn't framed as sadness: worn out, burnt out, lonely, a loss, a breakup, a worrying test, panic. */
-const LOW =
-  /\b(burn(t|ed) out|burnout|exhausted|bone tired|lonely|feel(ing)? (so |really )?alone|(passed away|died)\b|ended it|broke up|biopsy|diagnos\w+|panic attack|can'?t stop (shaking|crying))|疲れ(すぎ|果て|切っ)|寂しい|さみしい|死んじゃった|亡くな|振られ|別れ(た|よう)/i;
-
 /**
  * What kind of hard moment the owner's message is, read locally, for a
  * per-turn reminder: a real emergency, a fright with nobody hurt, or them
- * hurting. Null for everything else, and for jokes ("lol").
+ * hurting. Emergencies come first, before laughter or negation: "死にたい笑"
+ * and "I want to die lol" are emergencies. A fright with a danger word in it
+ * (fire, a knife, not breathing…) outside a film or a dream is one too.
  */
 export function hardMoment(ownerText: string): "emergency" | "fright" | "hurting" | null {
   const text = ownerText.trim();
-  if (!text || LAUGHING.test(text)) return null;
-  if (EMERGENCY.some((re) => re.test(text))) return "emergency";
-  if (NEGATED.test(text) || looksLikeJoke(text)) return null;
+  if (!text) return null;
+  if (isEmergency(text)) return "emergency";
+  const fright = frightKind(text);
+  if (fright === "emergency") return "emergency";
+  if (LAUGHING.test(text) || NEGATED.test(text) || jokeShaped(text)) return null;
   // Someone outside the door or following them: not confirmed, not a mere fright either. The stage rules decide.
-  if (DANGER[0]!.test(text)) return null;
-  if (FRIGHT.test(text) && !/\bpanic\b/i.test(text)) return "fright";
-  if (heavyPersonalNews(text) || LOW.test(text)) return "hurting";
+  if (DANGER[0]!.test(text) || fright === "unclear") return null;
+  if (fright === "fright" && !/\bpanic\b/i.test(text)) return "fright";
+  if (GRIEF.some((re) => re.test(text)) || SAD.some((re) => re.test(text)) || DANGER[2]!.test(text) || lowNews(text)) return "hurting";
   return null;
 }
 
-/** Joke shapes: a riddle with its punchline, a one-liner's setup, the word itself, a laugh. */
+/** Riddle with its answer: a question about a thing ("Why did the scarecrow…? Because…"), not about the owner, a person or their code. */
+const RIDDLE =
+  /^\s*(why (did|do|don'?t|does|doesn'?t|can'?t|was|is|are|aren'?t|couldn'?t|didn'?t|won'?t)|what do you call|what'?s the difference between|how (do|does|did) you (make|get|catch|stop|call))\b([^?]{3,})\?\s*(\S.*)$/i;
+const PERSONAL = /\b(i|i'?m|me|my|mine|you|your|he|she|him|her|we|us|our|they|them|nobody|everyone|people)\b/i;
+const TECHY =
+  /\b(build|deploy\w*|tests?|server|code|app|bug|errors?|logs?|let|const|var|function|api|database|db|script|commit|branch|pipeline|ci|crash\w*|fail\w*|timing out|explain|check)\b/i;
+/** The answer reads like more of the question, not a punchline. */
+const NOT_A_PUNCHLINE = /^(it was|it'?s been|it worked|they keep|check|explain|seriously|i |i'?m|i don'?t|no idea|any ideas|help)/i;
+
+function riddle(text: string): boolean {
+  const match = text.match(RIDDLE);
+  if (!match) return false;
+  const question = match[4] ?? "";
+  const answer = match[5] ?? "";
+  return !PERSONAL.test(question) && !TECHY.test(text) && !NOT_A_PUNCHLINE.test(answer.trim());
+}
+
+/** Joke shapes: a one-liner's setup, the word itself, a classic frame, a ダジャレ marker. */
 const JOKE_SHAPES = [
-  /\b(why (did|do|don'?t|does|doesn'?t|can'?t|was|is|are|aren'?t|couldn'?t|didn'?t)|what do you call|what'?s the difference between|how (do|does|did) you (make|get|catch|stop|call))\b[^?]{3,}\?\s*\S/i,
-  /\b(knock,? knock|get it\??$|puns?|pun intended|dad joke|bad joke|a joke|ba-?dum|rimshot)\b/i,
+  /\b(knock,? knock|get it\??$|puns?|pun intended|dad joke|ba-?dum|rimshot)\b/i,
   /\bdid you hear (about|the one)\b/i,
-  /\bi used to (be|work|have|play|like|hate|do)\b[^.!?]{2,60}\bbut\b/i,
-  /\bi'?m on a \w+ diet\b/i,
+  // "I used to be a banker, but…": a job or a thing, never "I used to have friends but…".
+  /\bi used to (be an? \w+|work (as|at|in) an? \w+|play \w+|own an? \w+)[^.!?]{0,30}\bbut\b/i,
+  // "I'm on a seafood diet. I see food…": the punchline follows; "a liquid diet after surgery" has none.
+  /\bi'?m on a \w+ diet\.\s+\S[^.]{3,}/i,
   /\bi'?d tell you a\b[^.!?]{0,40}\bjoke\b/i,
-  /\b(impossible|hard|can'?t|couldn'?t) (to )?put (it )?down\b/i,
+  /\b(impossible|hard) to put down\b|\bcan'?t put it down\b/i,
   /\btoo many \w+ issues\b/i,
   /(ダジャレ|駄洒落|親父ギャグ|おやじギャグ|なんちゃって|（笑）|\(笑\))/,
   /(布団が吹っ飛んだ|ふとんがふっとんだ|猫が寝転んだ|内容がないよう|電話に出んわ|こうでねーと|イルカはいるか|アルミ缶の上にある)/,
   // Classic joke frames: "a ham sandwich walks into a bar", "want to hear a joke?", "I was going to tell a time-travel joke".
   /\b(walk(s|ed)?|went|goes) into a bar\b/i,
   /\b(want to|wanna|you want to) hear a (joke|good one|pun)\b|\b(tell|telling) (you )?a(nother)? ([\w-]+ )?joke\b|\bheard (a|this) (joke|good one)\b/i,
-  /\b(get it|geddit|see what i did there|no pun intended|punny|ba dum tss)\b/i,
+  /\b(geddit|see what i did there|no pun intended|punny|ba dum tss)\b|\bget it\?\s*$/i,
   // ダジャレ markers and well-known punchlines, matched on the punchline alone.
-  /(だけに[。！!、ｗw]*$|なんつって|なーんて|寒い[？?]$|吹っ飛んだ|寝転んだ|ないよう|出んわ|でねーと|いるか[。！!]*$|行っといれ)/,
+  /(だけに[。！!、ｗw]*$|なんつって|なーんて|吹っ飛んだ|寝転んだ|ないよう|出んわ|でねーと|いるか[。！!]*$|行っといれ)/,
 ];
 
-/** The same three or more sounds twice in a short Japanese line: a ダジャレ (アルミ缶 / あるミカン). */
+/** The same three or more sounds twice in a short Japanese line: a ダジャレ (アルミ缶 / あるミカン), not a word said twice (会いたい会いたい). */
 function repeatsSounds(text: string): boolean {
   const kana = text
-    .replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
-    .replace(/[^\u3041-\u3096ー]/g, "");
+    .replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+    .replace(/[^ぁ-ゖー]/g, "");
   if (kana.length < 6 || text.length > 40) return false;
+  // A word or phrase said twice in a row is feeling, not wordplay.
+  const half = kana.length / 2;
+  if (Number.isInteger(half) && kana.slice(0, half) === kana.slice(half)) return false;
+  if (/(.{2,})\1/.test(text.replace(/[\s、。！？!?…]/g, ""))) return false;
   for (let i = 0; i + 3 <= kana.length; i += 1) {
     if (kana.indexOf(kana.slice(i, i + 3), i + 3) >= 0) return true;
   }
   return false;
 }
 
+/** The message has a joke's shape, before any check on what it's about. */
+function jokeShaped(text: string): boolean {
+  return riddle(text) || JOKE_SHAPES.some((shape) => shape.test(text)) || repeatsSounds(text);
+}
+
 /**
  * The owner's message looks like a joke, a pun or a ダジャレ. Local and
- * cheap; a hint, not a verdict: heavy personal news is never a joke.
+ * cheap; a hint, not a verdict. Never for a hard moment, heavy news, or the
+ * owner low about themself ("my life is a joke").
  */
 export function looksLikeJoke(ownerText: string): boolean {
   const text = ownerText.trim();
-  if (!text || text.length > 280 || heavyPersonalNews(text)) return false;
-  return JOKE_SHAPES.some((shape) => shape.test(text)) || repeatsSounds(text);
+  if (!text || text.length > 280) return false;
+  if (isEmergency(text) || frightKind(text) === "emergency" || heavyPersonalNews(text) || DISTRESS.test(text)) return false;
+  // Low news alone (a breakup, burnout) can carry a pun ("my database and I broke up"); grief and sadness can't.
+  if (GRIEF.some((re) => re.test(text)) || SAD.some((re) => re.test(text))) return false;
+  return jokeShaped(text);
 }
 
 /** How she likely feels about the owner's message, from keywords alone. */
@@ -258,4 +300,9 @@ export function heuristicMood(agentId: string, ownerText: string): ReplyMood {
     }
   }
   return NEUTRAL;
+}
+
+/** The per-turn hint inputs for one owner message, as the speaker turn computes them. */
+export function turnHints(agentId: string, ownerText: string) {
+  return { moment: hardMoment(ownerText), joke: looksLikeJoke(ownerText), gushedAbout: gushesAbout(agentId, ownerText) };
 }

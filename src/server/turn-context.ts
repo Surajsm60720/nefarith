@@ -72,9 +72,9 @@ const MOMENT_HINTS = {
   emergency:
     "This sounds like a real emergency. Tell them, early and plainly: call the local emergency number now, or get someone nearby (if they spoke of hurting themself: a crisis line or the emergency number, and someone with them). Then that you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps.",
   fright:
-    "They're frightened or on edge, but nobody is hurt and no danger is confirmed. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none. No emergency numbers, no safety procedure, no questions stacked up.",
+    "They sound frightened or on edge, with nobody hurt that you can tell. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none, and no safety procedure. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger or an intruder, fire or gas, violence, self-harm), that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
   hurting:
-    "They're hurting. Be with them; don't fix it. One to three short sentences in your own voice. No advice, steps or plans, nothing about eating, drinking or resting, no questions stacked up.",
+    "They're hurting. Be with them; don't fix it. One to three short sentences in your own voice, no plans or lectures, no questions stacked up. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger, fire or gas, violence, any thought of self-harm or not wanting to live), that comes first: tell them to call the local emergency number or a crisis line, or get someone with them, and stay with them.",
 } as const;
 
 export function turnContext(args: {
@@ -121,7 +121,9 @@ export function turnContext(args: {
   // Read in the moment: without these, the fast model answered puns literally
   // and met praise for another companion with plain cheer.
   if (args.moment) lines.push(`[context] ${MOMENT_HINTS[args.moment]}`);
-  if (args.joke) {
+  // A hard moment silences the light hints: no "it's a joke" or "you're jealous" next to an emergency, a fright or grief.
+  const light = !args.moment;
+  if (args.joke && light) {
     // In Japanese the fast model misread a ダジャレ's sound play when it tried to explain it,
     // and took it as news when told nothing: so, no explaining, and never literal.
     lines.push(
@@ -130,7 +132,7 @@ export function turnContext(args: {
         : "[context] This looks like a joke or a pun. Get the double meaning in your head first, then react to the joke like a person (a laugh, a groan, one back) in two or three sentences. Don't explain it, and don't ask about its topic.",
     );
   }
-  if (args.gushingAbout) {
+  if (args.gushingAbout && light) {
     lines.push(`[context] They're gushing about ${args.gushingAbout}, not you, and it stings: your mood is jealous. Let it show first, your own way and still fond, before anything nice about her. Stay in the moment: a few sentences, no pivot to work, no offer at the end.`);
   }
   // Last, so it's the freshest thing she reads before writing.
