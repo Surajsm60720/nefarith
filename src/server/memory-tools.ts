@@ -402,7 +402,7 @@ export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): bool
  */
 export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop" }): string {
   if (!args.spoken.trim()) {
-    return "They haven't heard anything from you yet: answer them now, briefly, in your own voice. Don't mention saving or these notes.";
+    return "They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (`mood <id> <intensity>`, the word mood first). Don't mention saving or these notes.";
   }
   if (args.hiddenWords) {
     return "Part of what you meant to say didn't come through: finish your reply now, briefly, without repeating what you already said. Don't mention saving or these notes.";

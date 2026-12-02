@@ -35,6 +35,19 @@ const CASES: Case[] = [
   { reply: "`mood tsundere 0.3`\nTch.", agent: "capella", shown: "Tch.", mood: ["tsundere", 0.3] },
   { reply: "**mood dreamy 0.5**\nMm.", shown: "Mm.", mood: null },
   { reply: "mood sad 0.9\n\nOh. I'm so sorry.", shown: "Oh. I'm so sorry.", mood: ["heartbroken", 0.9] },
+  // The keyword left off (a live run stored "neutral 0.3\nHi…" for Amy).
+  { reply: "neutral 0.3\nHi… you're up early.", agent: "amethyst", shown: "Hi… you're up early.", mood: ["neutral", 0.3] },
+  { reply: "`happy: 0.6`\nHi there.", shown: "Hi there.", mood: ["happy", 0.6] },
+  { reply: "(scared, 80%).\nAre you okay?", shown: "Are you okay?", mood: ["scared", 0.8] },
+  { reply: "Neutral 0.3.\nHi.", shown: "Hi.", mood: ["neutral", 0.3] },
+  { reply: "happy 0.6 ✨\nHi.", shown: "Hi.", mood: ["happy", 0.6] },
+  { reply: "**sad 0.9**\nOh. I'm so sorry.", shown: "Oh. I'm so sorry.", mood: ["heartbroken", 0.9] },
+  // Prose that starts like one stays prose, and a bare mood mid-reply is never taken.
+  { reply: "Neutral ground, then.", shown: "Neutral ground, then.", mood: null },
+  { reply: "Happy? me? always.", shown: "Happy? me? always.", mood: null },
+  { reply: "Scared? Of course I'm scared.", shown: "Scared? Of course I'm scared.", mood: null },
+  { reply: "Happy to help.", shown: "Happy to help.", mood: null },
+  { reply: "mood happy 0.5\nYour score?\nneutral 0.3 out of 1, apparently.", shown: "Your score?\nneutral 0.3 out of 1, apparently.", mood: ["happy", 0.5] },
   // Speech on the same line.
   { reply: "mood whisper 0.5 Hey… you okay?", shown: "Hey… you okay?", mood: ["whisper", 0.5] },
   // Something before it.
@@ -231,5 +244,14 @@ describe("mood lines through a whole turn", () => {
     assert.ok(empty.events.some((e) => e.event === "error"));
     assert.ok(!empty.events.some((e) => e.event === "done"));
     assert.equal(db.listMessages(empty.thread.id).filter((m) => m.role === "assistant").length, 0);
+  });
+});
+
+describe("the mood keyword in the prompts", () => {
+  it("the stage rules and the per-turn reminder both say the line starts with the word mood", async () => {
+    const { moodGuide } = await import("./mood.ts");
+    const { turnContext } = await import("./turn-context.ts");
+    assert.match(moodGuide("amethyst"), /always starts with the word `mood`/);
+    assert.match(turnContext({ speakerId: "amethyst", memories: [], notes: [], moodLine: true }) ?? "", /starting with the word mood: `mood </);
   });
 });

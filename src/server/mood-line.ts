@@ -146,6 +146,11 @@ export function classifyLine(line: string, complete: boolean, lenient: boolean):
   const s = line.slice(junk.length);
   const keyword = KEYWORDS.find((k) => s.toLowerCase().startsWith(k.toLowerCase()));
   if (!keyword) {
+    // On the first line only: "neutral 0.3", "`happy: 0.6`", "(scared, 80%)." with the word "mood" left off.
+    if (lenient) {
+      const bare = bareMoodLine(s, complete);
+      if (bare) return bare;
+    }
     if (complete) return { kind: "speech" };
     if (!s) return { kind: "pending" };
     if (KEYWORDS.some((k) => k.toLowerCase().startsWith(s.toLowerCase()))) return { kind: "pending" };
@@ -184,6 +189,46 @@ export function classifyLine(line: string, complete: boolean, lenient: boolean):
     if (!lenient || rest) return { kind: "speech" };
   }
   return { kind: "mood", word: mood, intensity: toIntensity(number[1], Boolean(number[2])), rest };
+}
+
+/** Between a bare mood word and its number: spaces, a colon or comma, an opening bracket. */
+const BARE_NUMBER =
+  /^[ \t]*[:：,、]?[ \t]*[(\[（]?[ \t]*(0?[.,．][0-9０-９]+|[01０１](?:[.,．][0-9０-９]+)?|[0-9０-９]{1,3}[ \t]*[%％])[ \t]*[)\]）]?/;
+const BARE_NUMBER_PARTIAL = /^[ \t]*[:：,、]?[ \t]*[(\[（]?[ \t]*[0-9０-９.,．]*[ \t]*[%％]?[ \t]*[)\]）]?$/;
+
+/**
+ * A first line that is her mood without the keyword: a mood id or synonym and
+ * an intensity, nothing else ("neutral 0.3", "`happy: 0.6`", "(scared, 80%)."),
+ * null when it isn't one. Prose stays prose: "Neutral ground, then.",
+ * "Happy? me? always.", "Scared? Of course I'm scared." all have words after.
+ */
+function bareMoodLine(s: string, complete: boolean): LineVerdict | null {
+  const open = /^[(\[（][ \t]*/.exec(s)?.[0] ?? "";
+  const body = s.slice(open.length);
+  const wordMatch = WORD.exec(body);
+  // A lone opening bracket may still open "(scared, 80%)".
+  if (!wordMatch) return !complete && open && !body ? { kind: "pending" } : null;
+  const word = wordMatch[1]!;
+  const after = body.slice(word.length);
+  const mood = moodWord(word);
+  if (!complete && !after) {
+    // Still arriving: hold only while it can still be a mood word.
+    const lower = word.toLowerCase();
+    return KNOWN.some((k) => k.startsWith(lower) || k.startsWith(word)) ? { kind: "pending" } : null;
+  }
+  if (!mood) return null;
+  const number = BARE_NUMBER.exec(after);
+  if (!number) {
+    if (!complete && BARE_NUMBER_PARTIAL.test(after)) return { kind: "pending" };
+    return null;
+  }
+  const afterNumber = after.slice(number[0].length);
+  if (!complete && TRAILER_PARTIAL.test(afterNumber)) return { kind: "pending" };
+  const trailer = TRAILER.exec(afterNumber)?.[0] ?? "";
+  if (afterNumber.slice(trailer.length).trim()) return null;
+  const raw = number[1]!.replace(/[ \t]/g, "");
+  const percent = /[%％]$/.test(raw);
+  return { kind: "mood", word: mood, intensity: toIntensity(raw.replace(/[%％]$/, ""), percent), rest: "" };
 }
 
 /** A line with nothing to say: blank, a fence, tags only, or a name label. */

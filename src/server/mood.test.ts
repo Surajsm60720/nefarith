@@ -55,7 +55,7 @@ describe("moods", () => {
     assert.match(sunny, /flirt back/);
     assert.match(sunny, /opening mood line/);
     const context = turnContext({ speakerId: "nef", language: "en", memories: [], notes: [], moodLine: true }) ?? "";
-    assert.match(context.split("\n").at(-1) ?? "", /First line, on its own: `mood <one of the moods> <0–1>`/);
+    assert.match(context.split("\n").at(-1) ?? "", /First line, on its own, starting with the word mood: `mood <one of the moods> <0–1>`/);
   });
 });
 
@@ -181,7 +181,7 @@ describe("mood plumbing through a turn", () => {
     assert.ok(order.lastIndexOf("mood") < order.indexOf("delta"), "final mood before the first words");
     const said = events.filter((e) => e.event === "delta").map((e) => (e.data as { text: string }).text).join("");
     assert.doesNotMatch(said, /mood|flustered|0\.9/);
-    assert.match(contexts[0] ?? "", /First line, on its own: `mood <one of the moods> <0–1>`/);
+    assert.match(contexts[0] ?? "", /First line, on its own, starting with the word mood: `mood <one of the moods> <0–1>`/);
     for (const e of events.filter((e) => e.event === "sentence")) {
       assert.equal((e.data as { emotion: string }).emotion, "bright", "the face follows the mood, not the tag");
     }

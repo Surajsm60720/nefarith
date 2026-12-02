@@ -102,7 +102,7 @@ export function moodGuide(agentId: string): string {
 
 \`mood <id> <intensity>\`
 
-The id is one of the moods below and the intensity a number from 0 to 1, nothing more on the line. Nobody sees or hears that line; it sets your face and your voice. Your reply starts on the next line, in that mood. Write it in English, every reply, even in Japanese.
+The line always starts with the word \`mood\` (never just "neutral 0.3"), then the id, one of the moods below, and the intensity, a number from 0 to 1, nothing more on the line. Nobody sees or hears that line; it sets your face and your voice. Your reply starts on the next line, in that mood. Write it in English, every reply, even in Japanese.
 
 The moods:
 - \`neutral\`: plain requests, logistics, nothing personal or emotional in it.
