@@ -80,7 +80,10 @@ describe("POST /api/threads/:id/listen", () => {
   let app: FastifyInstance;
   let voiceServer: Server;
   /** What the mock voice server answers next, and what it was asked. */
-  let next: { status: number; body: unknown; delayMs?: number } = { status: 200, body: { text: "", lang: "en", ms: 5 } };
+  type Answer = { status: number; body: unknown; delayMs?: number };
+  let next: Answer = { status: 200, body: { text: "", lang: "en", ms: 5 } };
+  /** Answers for the next requests, in order, before falling back to `next`. */
+  const queue: Answer[] = [];
   const asked: Array<{ url: string; bytes: number; type: string }> = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
@@ -115,7 +118,7 @@ describe("POST /api/threads/:id/listen", () => {
           bytes: Buffer.concat(chunks).length,
           type: String(req.headers["content-type"]),
         });
-        const answer = next;
+        const answer = queue.shift() ?? next;
         setTimeout(() => {
           res.writeHead(answer.status, { "content-type": "application/json" });
           res.end(JSON.stringify(answer.body));
@@ -146,7 +149,11 @@ describe("POST /api/threads/:id/listen", () => {
 
   beforeEach(() => {
     asked.length = 0;
+    queue.length = 0;
   });
+
+  const path = (url: string) => url.split("?")[0];
+  const query = (url: string) => new URLSearchParams(url.split("?")[1] ?? "");
 
   async function newThread(): Promise<string> {
     const res = await app.inject({ method: "POST", url: "/api/threads", payload: {} });
@@ -172,7 +179,12 @@ describe("POST /api/threads/:id/listen", () => {
     const res = await listen(id, clip);
     assert.equal(res.statusCode, 200);
     assert.match(String(res.headers["content-type"]), /text\/event-stream/);
-    assert.deepEqual(asked, [{ url: "/v1/audio/transcribe", bytes: clip.length, type: "audio/wav" }]);
+    assert.equal(asked.length, 1);
+    assert.deepEqual({ ...asked[0], url: path(asked[0]!.url) }, { url: "/v1/audio/transcribe", bytes: clip.length, type: "audio/wav" });
+    // The thread's language breaks ties and the cast's names are hotwords.
+    assert.equal(query(asked[0]!.url).get("lang"), null);
+    assert.equal(query(asked[0]!.url).get("prefer"), "ja");
+    assert.match(query(asked[0]!.url).get("names") ?? "", /Nef,.*Yuri,.*Ellie,.*Amy,.*Sunny,.*ユリ/);
 
     const seen = events(res.body);
     assert.deepEqual(seen[0], { event: "heard", data: { text: "おはよう", lang: "ja", ms: 120 } });
@@ -203,8 +215,55 @@ describe("POST /api/threads/:id/listen", () => {
     next = { status: 200, body: { text: "hello there", lang: "english", ms: 80, wait_ms: 4 } };
     const res = await listen(id, wav(0.6));
     assert.equal(res.statusCode, 200);
-    assert.equal(asked[0]?.url, "/v1/audio/transcribe");
+    assert.equal(path(asked[0]?.url ?? ""), "/v1/audio/transcribe");
+    assert.equal(query(asked[0]?.url ?? "").get("prefer"), "en");
     assert.deepEqual(events(res.body)[0], { event: "heard", data: { text: "hello there", lang: null, ms: 80 } });
+    // Latin text is no sign of a mishearing: heard once.
+    assert.equal(asked.length, 1);
+  });
+
+  it("hears Chinese-looking text again kept to English, and calls the companion it names", async () => {
+    const id = await newThread();
+    queue.push(
+      { status: 200, body: { text: "有 Amy，有 Rick。", lang: null, ms: 90 } },
+      { status: 200, body: { text: "Hey Amy, hi Yuri.", lang: "en", ms: 110 } },
+    );
+    const res = await listen(id, wav(1));
+    assert.equal(res.statusCode, 200);
+    assert.equal(asked.length, 2);
+    assert.equal(query(asked[0]!.url).get("lang"), null);
+    assert.equal(query(asked[1]!.url).get("lang"), "en");
+    const seen = events(res.body);
+    assert.deepEqual(seen[0], { event: "heard", data: { text: "Hey Amy, hi Yuri.", lang: "en", ms: 200 } });
+    const thread = await app.inject({ method: "GET", url: `/api/threads/${id}` });
+    assert.equal(thread.json().messages[0].content, "Hey Amy, hi Yuri.");
+    // Amy and Yuri were both called and answer in that order.
+    const speakers = seen.filter((e) => e.event === "agent").map((e) => e.data.id);
+    assert.deepEqual(speakers, ["amethyst", "yuri"]);
+  });
+
+  it("keeps a JP thread's mishearing to Japanese", async () => {
+    const id = await newThread();
+    await app.inject({ method: "PATCH", url: `/api/threads/${id}`, payload: { voiceLocale: "jp" } });
+    queue.push(
+      { status: 200, body: { text: "油资料看看", lang: null, ms: 50 } },
+      { status: 200, body: { text: "ユリ、ちょっと見て", lang: "ja", ms: 60 } },
+    );
+    const res = await listen(id, wav(1));
+    assert.equal(query(asked[1]!.url).get("lang"), "ja");
+    assert.deepEqual(events(res.body)[0]?.data, { text: "ユリ、ちょっと見て", lang: "ja", ms: 110 });
+  });
+
+  it("keeps the first hearing when the second is worse or fails", async () => {
+    const id = await newThread();
+    queue.push(
+      { status: 200, body: { text: "嗨，Amy。", lang: null, ms: 50 } },
+      { status: 500, body: { error: "boom" } },
+    );
+    const res = await listen(id, wav(1));
+    assert.equal(res.statusCode, 200);
+    assert.equal(asked.length, 2);
+    assert.deepEqual(events(res.body)[0]?.data, { text: "嗨，Amy。", lang: null, ms: 50 });
   });
 
   it("runs no turn when nothing was heard", async () => {

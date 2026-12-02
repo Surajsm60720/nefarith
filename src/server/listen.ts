@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { addressedAgents, SPOKEN_NAMES } from "./address.ts";
 import type { Config } from "./config.ts";
 import type { Db, Thread } from "./db.ts";
 import type { RunTurn } from "./run-turn.ts";
@@ -19,6 +20,43 @@ const TRANSCRIBE_TIMEOUT_MS = 45_000;
 export type UnheardReason = "loading" | "down" | "bad-audio" | "failed";
 
 export type Transcript = { text: string; lang: "en" | "ja" | null; ms: number };
+
+/** What the transcriber is told about the conversation it is hearing. */
+export type HearingHints = {
+  /** The thread's language: breaks the tie when the model hears neither English nor Japanese. */
+  prefer?: "en" | "ja";
+  /** Names to listen for (hotwords), so "Ellie" isn't written "Ali". */
+  names?: readonly string[];
+};
+
+/**
+ * Text in a script that is neither English nor Japanese: Chinese characters
+ * with no kana, Hangul, Cyrillic, Arabic, Thai, Devanagari… The app speaks
+ * only English and Japanese, so this is a mishearing ("有 Amy，有 Rick。").
+ */
+export function foreignScript(text: string): boolean {
+  if (/[\u3040-\u30ff]/.test(text)) return false;
+  return /[\u4e00-\u9fff\uac00-\ud7af\u1100-\u11ff\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f]/.test(text);
+}
+
+/** How well a transcript fits the app: a cast name heard, and a script that matches its language. */
+function fit(heard: Transcript): number {
+  let score = 0;
+  if (addressedAgents(heard.text).length) score += 2;
+  if (!foreignScript(heard.text)) score += 1;
+  if (heard.lang === "en" && /^[\p{Script=Latin}\p{N}\p{P}\p{Zs}\p{S}]+$/u.test(heard.text)) score += 1;
+  if (heard.lang === "ja" && /[\u3040-\u30ff]/.test(heard.text)) score += 1;
+  return score;
+}
+
+/**
+ * Pick between the free transcript and one kept to the thread's language,
+ * when the free one came back in neither English nor Japanese.
+ */
+export function betterTranscript(free: Transcript, kept: Transcript): Transcript {
+  if (!kept.text) return free;
+  return fit(kept) >= fit(free) ? kept : free;
+}
 
 export class TranscribeError extends Error {
   constructor(
@@ -76,55 +114,73 @@ export function createTranscriber(cfg: Pick<Config, "kokoroUrl">, timeoutMs = TR
   const base = cfg.kokoroUrl.replace(/\/$/, "");
   return {
     /**
-     * No language hint: the model detects English and Japanese on its own, and
-     * a hint that doesn't match the speech makes it translate instead.
+     * No language hint by default: the model detects English or Japanese on
+     * its own (the voice server keeps it to those two), and a hint that
+     * doesn't match the speech makes it translate instead. If what comes back
+     * is still in another script (an older voice server, or another model),
+     * it is heard once more kept to the thread's language, and the better fit
+     * wins.
      */
-    async transcribe(wav: Buffer): Promise<Transcript> {
-      let res: Response;
-      try {
-        res = await fetch(`${base}/v1/audio/transcribe`, {
-          method: "POST",
-          headers: { "content-type": "audio/wav" },
-          body: new Uint8Array(wav),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (error) {
-        const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-        if (name === "TimeoutError") {
-          throw new TranscribeError(504, "failed", "Transcription took too long");
-        }
-        throw new TranscribeError(503, "down", "The voice server isn't running");
-      }
-      const body = (await res.json().catch(() => ({}))) as {
-        text?: unknown;
-        lang?: unknown;
-        ms?: unknown;
-        error?: unknown;
-        status?: unknown;
-      };
-      if (res.status === 503) {
-        const status = typeof body.status === "string" ? body.status : "";
-        if (status === "off") throw new TranscribeError(503, "down", "Transcription is turned off on the voice server");
-        if (status.startsWith("failed")) {
-          throw new TranscribeError(503, "down", `Transcription failed to load: ${status.slice(7).trim()}`);
-        }
-        throw new TranscribeError(503, "loading", "Transcription is still loading");
-      }
-      if (res.status === 400 || res.status === 413) {
-        throw new TranscribeError(400, "bad-audio", typeof body.error === "string" ? body.error : "Bad audio");
-      }
-      if (!res.ok) {
-        const detail = typeof body.error === "string" ? body.error : `status ${res.status}`;
-        throw new TranscribeError(502, "failed", `Transcription failed: ${detail}`);
-      }
-      return {
-        text: typeof body.text === "string" ? body.text.trim() : "",
-        lang: body.lang === "en" || body.lang === "ja" ? body.lang : null,
-        // Model time, for display and logs only.
-        ms: typeof body.ms === "number" ? body.ms : 0,
-      };
+    async transcribe(wav: Buffer, hints: HearingHints = {}): Promise<Transcript> {
+      const prefer = hints.prefer ?? "en";
+      const names = [...(hints.names ?? SPOKEN_NAMES)];
+      const free = await request(wav, { prefer, names });
+      if (!free.text || free.lang !== null || !foreignScript(free.text)) return free;
+      const kept = await request(wav, { prefer, names, lang: prefer }).catch(() => null);
+      if (!kept) return free;
+      const best = betterTranscript(free, kept);
+      return { ...best, ms: free.ms + kept.ms };
     },
   };
+
+  async function request(wav: Buffer, query: { prefer: "en" | "ja"; names: string[]; lang?: "en" | "ja" }) {
+    const params = new URLSearchParams({ prefer: query.prefer });
+    if (query.names.length) params.set("names", query.names.join(","));
+    if (query.lang) params.set("lang", query.lang);
+    let res: Response;
+    try {
+      res = await fetch(`${base}/v1/audio/transcribe?${params}`, {
+        method: "POST",
+        headers: { "content-type": "audio/wav" },
+        body: new Uint8Array(wav),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+      if (name === "TimeoutError") {
+        throw new TranscribeError(504, "failed", "Transcription took too long");
+      }
+      throw new TranscribeError(503, "down", "The voice server isn't running");
+    }
+    const body = (await res.json().catch(() => ({}))) as {
+      text?: unknown;
+      lang?: unknown;
+      ms?: unknown;
+      error?: unknown;
+      status?: unknown;
+    };
+    if (res.status === 503) {
+      const status = typeof body.status === "string" ? body.status : "";
+      if (status === "off") throw new TranscribeError(503, "down", "Transcription is turned off on the voice server");
+      if (status.startsWith("failed")) {
+        throw new TranscribeError(503, "down", `Transcription failed to load: ${status.slice(7).trim()}`);
+      }
+      throw new TranscribeError(503, "loading", "Transcription is still loading");
+    }
+    if (res.status === 400 || res.status === 413) {
+      throw new TranscribeError(400, "bad-audio", typeof body.error === "string" ? body.error : "Bad audio");
+    }
+    if (!res.ok) {
+      const detail = typeof body.error === "string" ? body.error : `status ${res.status}`;
+      throw new TranscribeError(502, "failed", `Transcription failed: ${detail}`);
+    }
+    return {
+      text: typeof body.text === "string" ? body.text.trim() : "",
+      lang: body.lang === "en" || body.lang === "ja" ? body.lang : null,
+      // Model time, for display and logs only.
+      ms: typeof body.ms === "number" ? body.ms : 0,
+    } satisfies Transcript;
+  }
 }
 
 export type Transcriber = ReturnType<typeof createTranscriber>;
@@ -139,7 +195,8 @@ type ListenDeps = {
 
 /**
  * POST /api/threads/:id/listen — the owner spoke. Body: a 16 kHz mono 16-bit
- * PCM WAV (audio/wav). Transcribes it (language detected, no hint), then runs
+ * PCM WAV (audio/wav). Transcribes it (English or Japanese detected, no hint;
+ * the thread's language breaks a tie, the cast's names are hotwords), then runs
  * the same turn as a typed message, spoken back.
  *
  * Before the stream opens, failures are JSON `{error, reason}`:
@@ -208,7 +265,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       });
     let heard: Transcript;
     try {
-      heard = await transcriber.transcribe(wav);
+      heard = await transcriber.transcribe(wav, { prefer: thread.voice_locale === "jp" ? "ja" : "en" });
     } catch (error) {
       const failure =
         error instanceof TranscribeError

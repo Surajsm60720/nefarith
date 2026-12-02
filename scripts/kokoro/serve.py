@@ -34,6 +34,7 @@ if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 from dsp import Shaper, clamp_delivery  # noqa: E402
 from render_guard import RenderCut, RenderGuard, client_gone, locked as locked_by  # noqa: E402
+from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
 ROOT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
@@ -251,28 +252,67 @@ def read_pcm_wav(body: bytes) -> np.ndarray:
     return samples
 
 
-def transcribe(samples: np.ndarray, lang: str | None) -> tuple[str, str | None, int, int]:
-    """Return text, the language heard (en/ja, else None), and the ms spent
-    waiting for the model lock and running the model."""
+def can_gate(model) -> bool:
+    """Qwen3-ASR (and models shaped like it) can be kept to English and Japanese."""
+    return all(hasattr(model, attr) for attr in ("stream_generate", "extract_language", "_tokenizer"))
+
+
+def gated_transcribe(samples: np.ndarray, prefer: str, names: list[str], max_tokens: int) -> tuple[str, str | None, str | None]:
+    """Auto-detect between English and Japanese only (see asr_lang.py). Returns
+    text, the language written (model name, or None for no speech) and the
+    language the model would have picked on its own."""
+    import mlx.core as mx
+    from mlx_audio.stt.utils import merge_hotwords
+
+    gate = LanguageGate(stt._tokenizer, prefer)  # type: ignore[union-attr]
+    tokens = [
+        int(token)
+        for token, _ in stt.stream_generate(  # type: ignore[union-attr]
+            samples, max_tokens=max_tokens, logits_processors=[gate], system_prompt=merge_hotwords(None, names)
+        )
+    ]
+    mx.clear_cache()
+    heard, text = stt.extract_language(stt._tokenizer.decode(tokens, skip_special_tokens=True))  # type: ignore[union-attr]
+    return str(text or "").strip(), heard, gate.detected
+
+
+def transcribe(
+    samples: np.ndarray, lang: str | None, prefer: str = "en", names: list[str] | None = None
+) -> tuple[str, str | None, int, int, str | None]:
+    """Return text, the language heard (en/ja, else None), the ms spent
+    waiting for the model lock and running the model, and the language the
+    model detected before it was kept to English or Japanese (for logs)."""
     if float(np.max(np.abs(samples))) < STT_SILENCE_PEAK:
-        return "", lang, 0, 0
+        return "", lang, 0, 0, None
+    names = names or []
     kwargs = stt_lang_kwargs(lang)
+    max_tokens = 32 + int(samples.size / STT_RATE * 10)
     if "whisper" not in STT_ID.lower():
         # Bound decoding so a repetition loop can't hold the lock: ~10 tokens/s
         # of audio is well above normal speech in either language.
-        kwargs["max_tokens"] = 32 + int(samples.size / STT_RATE * 10)
+        kwargs["max_tokens"] = max_tokens
+    gate = lang is None and can_gate(stt)
+    if not gate and names and can_gate(stt):
+        kwargs["hotwords"] = names
+    detected: str | None = None
     queued = time.perf_counter()
     with lock:
         started = time.perf_counter()
-        result = stt.generate(samples, **kwargs)  # type: ignore[union-attr]
+        if gate:
+            text, heard, detected = gated_transcribe(samples, prefer, names, max_tokens)
+            if names and looks_like_echo(text, names):
+                # The model read the name list back instead of hearing speech.
+                text, heard, detected = gated_transcribe(samples, prefer, [], max_tokens)
+        else:
+            result = stt.generate(samples, **kwargs)  # type: ignore[union-attr]
+            text, heard = str(result.text or "").strip(), getattr(result, "language", None)
         done = time.perf_counter()
-    heard = getattr(result, "language", None) or ""
     if isinstance(heard, (list, tuple)):  # Qwen3-ASR reports one language per chunk
         heard = heard[0] if heard else ""
-    heard = str(heard).strip().lower()
+    heard = str(heard or "").strip().lower()
     heard_code = {"english": "en", "japanese": "ja", "en": "en", "ja": "ja"}.get(heard)
     wait_ms, ms = round((started - queued) * 1000), round((done - started) * 1000)
-    return str(result.text or "").strip(), lang or heard_code, ms, wait_ms
+    return text, lang or heard_code, ms, wait_ms, detected
 
 
 if stt_status == "loading":
@@ -678,13 +718,18 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "Not found"})
 
     def _transcribe(self) -> None:
-        """POST /v1/audio/transcribe[?lang=en|ja] with a 16 kHz mono 16-bit WAV body.
+        """POST /v1/audio/transcribe[?lang=en|ja][&prefer=en|ja][&names=Nef,Yuri,…]
+        with a 16 kHz mono 16-bit WAV body.
 
-        Replies {text, lang, ms, wait_ms}: `lang` is the hint, else the language
-        heard (en/ja, or null); `ms` is model time and `wait_ms` time spent
-        queued behind other model work. Leave `lang` off to auto-detect: a
-        hint that doesn't match the speech makes the model translate rather
-        than transcribe. The audio is never written to disk.
+        Replies {text, lang, ms, wait_ms, detected}: `lang` is the hint, else
+        the language heard (en/ja, or null for no speech); `ms` is model time
+        and `wait_ms` time spent queued behind other model work; `detected` is
+        what the model would have picked before it was kept to English or
+        Japanese. Leave `lang` off to auto-detect: a hint that doesn't match
+        the speech makes the model translate rather than transcribe. `prefer`
+        breaks the tie when the model hears neither English nor Japanese
+        (asr_lang.py); `names` are hotwords that help it spell the cast. The
+        audio is never written to disk.
         """
         query = parse_qs(urlsplit(self.path).query)
         lang = (query.get("lang") or [""])[0].strip().lower() or None
@@ -692,6 +737,12 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._json(400, {"error": "lang must be en or ja"})
             return
+        prefer = (query.get("prefer") or ["en"])[0].strip().lower() or "en"
+        if prefer not in STT_LANGS:
+            self.close_connection = True
+            self._json(400, {"error": "prefer must be en or ja"})
+            return
+        names = clean_names((query.get("names") or [""])[0])
         if stt is None:
             self.close_connection = True
             self._json(503, {"error": "Transcription is not ready", "status": stt_status})
@@ -710,11 +761,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
         try:
-            text, heard, ms, wait_ms = transcribe(samples, lang)
+            text, heard, ms, wait_ms, detected = transcribe(samples, lang, prefer, names)
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
             return
-        self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms})
+        self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms, "detected": detected})
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]

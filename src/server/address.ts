@@ -1,79 +1,234 @@
 import type { AgentId } from "./agents.ts";
 
-/** Every name the owner might use for a companion. */
-const NAMES: Record<string, AgentId> = {
-  nef: "nef",
-  nefarith: "nef",
-  yuri: "yuri",
-  capella: "capella",
-  ellie: "capella",
-  amethyst: "amethyst",
-  amy: "amethyst",
-  sonora: "sonora",
-  sunny: "sonora",
+/**
+ * Every name the owner might use for a companion, including what speech-to-text
+ * commonly makes of them. `common` marks names that are also everyday words
+ * ("sunny", "sony", "ally"): they need clearer address before they count.
+ */
+const ALIASES: Record<string, { id: AgentId; common?: boolean }> = {
+  nef: { id: "nef" },
+  neff: { id: "nef" },
+  nev: { id: "nef" },
+  neph: { id: "nef" },
+  nefarith: { id: "nef" },
+  nepharith: { id: "nef" },
+  yuri: { id: "yuri" },
+  yury: { id: "yuri" },
+  yuli: { id: "yuri" },
+  uri: { id: "yuri" },
+  capella: { id: "capella" },
+  capela: { id: "capella" },
+  kapella: { id: "capella" },
+  ellie: { id: "capella" },
+  elly: { id: "capella" },
+  elli: { id: "capella" },
+  eli: { id: "capella" },
+  ally: { id: "capella", common: true },
+  amethyst: { id: "amethyst" },
+  amy: { id: "amethyst" },
+  amie: { id: "amethyst" },
+  aimee: { id: "amethyst" },
+  aimie: { id: "amethyst" },
+  ami: { id: "amethyst" },
+  sonora: { id: "sonora" },
+  sunny: { id: "sonora", common: true },
+  sonny: { id: "sonora", common: true },
+  sony: { id: "sonora", common: true },
 };
 
-const NAME = `(${Object.keys(NAMES).join("|")})`;
+/** Japanese forms, katakana and hiragana. */
+const JA_ALIASES: Record<string, AgentId> = {
+  ネファリス: "nef",
+  ネフ: "nef",
+  ユリ: "yuri",
+  ゆり: "yuri",
+  カペラ: "capella",
+  エリー: "capella",
+  アメジスト: "amethyst",
+  エイミー: "amethyst",
+  アミー: "amethyst",
+  ソノラ: "sonora",
+  サニー: "sonora",
+};
+
+/**
+ * The cast's names as the transcriber should spell them (its hotwords): the
+ * short and full English names, and the Japanese forms.
+ */
+export const SPOKEN_NAMES: readonly string[] = [
+  "Nef", "Nefarith", "Yuri", "Ellie", "Capella", "Amy", "Amethyst", "Sunny", "Sonora",
+  "ネフ", "ユリ", "エリー", "エイミー", "サニー",
+];
+
+const byLength = (a: string, b: string) => b.length - a.length;
+const NAME = `(${Object.keys(ALIASES).sort(byLength).join("|")})`;
+const JA_NAME = `(${Object.keys(JA_ALIASES).sort(byLength).join("|")})`;
 /** Words that usually follow a name when someone is talking *to* her. */
 const ADDRESS_FOLLOW =
-  "(?:you|u|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|do|get|hear|listen|wake|i|we|look|check|tell|got|ready|there|any|anything|thoughts|both|y'all|guys|too)\\b";
-/** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy". */
-const NAME_LIST = `${NAME}(?:\\s*(?:,|&|\\+|and|or|n)\\s*${NAME})+`;
-const PATTERNS: RegExp[] = [
-  // "summon yuri", "can you get Ellie", "let me talk to Amy", "pass this to sunny"
-  new RegExp(
-    `\\b(?:summon|call(?:\\s+in)?|get|bring(?:\\s+in)?|switch\\s+to|talk\\s+to|speak\\s+to|pass(?:\\s+(?:it|this))?\\s+to|hand(?:\\s+(?:it|this))?\\s+(?:over\\s+)?to|over\\s+to|i\\s+want|i\\s+need)\\s+(?:in\\s+)?${NAME}\\b(?!')`,
-    "gi",
-  ),
-  // "Sonora, you up??", "amy, please"
-  new RegExp(`\\b${NAME}\\s*[,:!]\\s*${ADDRESS_FOLLOW}`, "gi"),
-  // A name opening a sentence or clause: "yo capella you…", "…, amy pleaes hear me out"
-  new RegExp(`(?:^|[,.!?;:\\n]\\s*)(?:(?:hey|hi|hello|yo|oi|ok|okay|so|and|oh)\\s+)?${NAME}\\b(?!')(?=\\s*(?:[,!?:]|$|\\s+${ADDRESS_FOLLOW}))`, "gi"),
-  // "…what do you think, ellie?"
-  new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*$`, "gi"),
-];
+  "(?:you|u|ya|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|where|do|did|get|hear|listen|wake|i|i'm|im|we|let's|lets|look|check|tell|got|ready|there|any|anything|thoughts|both|y'all|guys|too|over|here|quick|real|is\\s+that|have|need|want)\\b";
+/** What may follow a name after a soft verb ("get Yuri", "I want Nef"), so "get Sony headphones" doesn't count. */
+const AFTER_SOFT = `(?=\\s*(?:[,.!?:;~]|$|\\s+(?:to|for|now|here|please|pls|back|in|on|over|again|instead|real|quick|too|and|or|already|right|then|this)\\b|\\s+${ADDRESS_FOLLOW}))`;
+/** What closes a name said on its own. A full stop only counts for names that aren't everyday words. */
+const CLOSE = "(?:[,!?:;~]|\\.|$)";
+const GREET = "(?:hey|hi|hello|hiya|yo|oi|oy|ok|okay|morning|evening)";
+const SOFT_LEAD = "(?:so|and|oh|um|uh|well|excuse\\s+me|sorry|ah|wait)";
+
+/** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy", "Amy Yuri." (speech-to-text drops the comma). */
+const NAME_LIST = `${NAME}(?:(?:\\s*(?:,|&|\\+|and|or|n)\\s*|\\s+)${NAME})+`;
 
 /** A list of names being talked to: at a clause start, or followed by a comma or an address word. */
 const LIST_PATTERN = new RegExp(
-  `(?:^|[,.!?;:\\n]\\s*|\\b(?:hey|hi|hello|yo|oi|ok|okay|so|and|oh)\\s+)(${NAME_LIST})(?=\\s*(?:[,!?:]|$|\\s+${ADDRESS_FOLLOW}))`,
+  `(?:^|[,.!?;:\\n]\\s*|\\b(?:${GREET}|${SOFT_LEAD})\\s+)(${NAME_LIST})(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
   "gi",
 );
 
-/** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!". */
+type Pattern = { re: RegExp; kind: "strong" | "soft" | "standalone" | "follow" };
+type Kind = Pattern["kind"] | "list";
+const PATTERNS: Pattern[] = [
+  // "summon yuri", "let me talk to Amy", "switch to nef", "pass this to sunny"
+  {
+    kind: "strong",
+    re: new RegExp(
+      `\\b(?:summon|call\\s+in|bring\\s+in|switch\\s+(?:over\\s+)?to|talk\\s+(?:to|with)|speak\\s+(?:to|with)|chat\\s+with|pass(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|hand(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|over\\s+to)\\s+${NAME}\\b(?!')`,
+      "gi",
+    ),
+  },
+  // "get Ellie", "I want Nef", "where's Yuri", "is Amy there?"
+  {
+    kind: "soft",
+    re: new RegExp(
+      `\\b(?:get(?:\\s+me)?|call|bring(?:\\s+(?:me|back))?|i\\s+want|i\\s+need|i'?d\\s+like|put|let\\s+me\\s+see|where(?:'s|s|\\s+is|\\s+are)|wheres|where'd)\\s+(?:in\\s+)?${NAME}\\b(?!')${AFTER_SOFT}`,
+      "gi",
+    ),
+  },
+  {
+    kind: "soft",
+    re: new RegExp(`\\b(?:is|are)\\s+${NAME}\\s+(?:there|around|here|awake|up|free|in|available|on)\\b`, "gi"),
+  },
+  // "Sonora, you up??", "amy, please", "Yuri: thoughts?"
+  { kind: "follow", re: new RegExp(`\\b${NAME}\\s*[,:!?]\\s*${ADDRESS_FOLLOW}`, "gi") },
+  // A greeting then a name, anywhere: "ok cool, hey amy what's up", "Hey Amy."
+  {
+    kind: "standalone",
+    re: new RegExp(`\\b${GREET}\\s*,?\\s+${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`, "gi"),
+  },
+  // A name opening a sentence or clause: "Ellie!", "yo capella you…", "…, amy pleaes hear me out"
+  {
+    kind: "standalone",
+    re: new RegExp(
+      `(?:^|[,.!?;:\\n]\\s*)(?:${SOFT_LEAD}\\s*,?\\s+)?${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
+      "gi",
+    ),
+  },
+  // "…what do you think, ellie?"
+  { kind: "standalone", re: new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*(?:$|[!?.]\\s)`, "gi") },
+  // A message that opens with a name and goes on in Japanese: "Yuri ちょっと見た。"
+  { kind: "strong", re: new RegExp(`^\\s*${NAME}\\s*(?=[\\u3040-\\u309f\\u30a0-\\u30ff\\u4e00-\\u9fff])(?!の)`, "gi") },
+];
+
+const JA_BEFORE = "(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]|ねえ|ねぇ|おい|ほら|やあ)";
+const HONORIFIC = "(?:ちゃん|さん|くん|様)?";
+const JA_PATTERNS: RegExp[] = [
+  // 「ユリ、ちょっと見て」「エリー！」「ねえサニー」
+  new RegExp(`(?:^|(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]))(?:ねえ|ねぇ|おい|ほら|やあ)?${JA_NAME}${HONORIFIC}(?=\\s*(?:[,.!?~]|$))`, "g"),
+  // 「エイミーを呼んで」「ユリと話したい」「サニーいる？」「ネフはどこ」
+  new RegExp(
+    `${JA_BEFORE}${JA_NAME}${HONORIFIC}(?:を|に|と|は)?\\s*(?:呼んで|よんで|呼べ|来て|きて|出て|話したい|話させて|はなしたい|代わって|かわって|替わって|変わって|いる[?か]|いますか|どこ)`,
+    "g",
+  ),
+  // A message that opens with a katakana name: 「ユリちょっと見て」 (speech-to-text drops the comma).
+  // Not 「ユリの…」 (her something) and not the start of a longer word.
+  new RegExp(`^\\s*(?:ねえ|ねぇ|おい)?\\s*(ネファリス|ネフ|ユリ|カペラ|エリー|アメジスト|エイミー|アミー|ソノラ|サニー)${HONORIFIC}(?![\\u30a0-\\u30ffの])`, "g"),
+];
+
+/** Words before an everyday-word name that make it the word, not the name: "it's sunny, can we go out". */
+const COMMON_WORD_BEFORE =
+  /\b(?:so|very|too|really|pretty|quite|it'?s|its|is|was|be|been|looks?|seems?|a|an|the|and|nice|bright|warm|hot|my|our|your|his|her|their)\s*,?\s*$/i;
+
+/** Japanese and full-width punctuation to plain ASCII, and curly apostrophes to straight. */
+function normalize(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[。｡]/g, ". ")
+    .replace(/[、､]/g, ", ")
+    .replace(/[「」『』]/g, " ")
+    .replace(/[‘’]/g, "'")
+    .replace(/…/g, "...");
+}
+
+/** A proper surname right after the name ("Amy Winehouse") means a different person. */
+function followedBySurname(text: string, end: number): boolean {
+  const next = /^\s+([A-Z][a-z]+)/.exec(text.slice(end));
+  if (!next?.[1]) return false;
+  const word = next[1].toLowerCase();
+  return !(word in ALIASES) && !new RegExp(`^${ADDRESS_FOLLOW}`, "i").test(word);
+}
+
+/** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!", 「みんな」. */
 const EVERYONE: RegExp[] = [
   /\b(?:all of you|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|the (?:whole )?(?:gang|crew|squad|team))\b/i,
   /\b(?:hey|hi|hello|morning|evening|night|yo|ok|okay|oi|listen)\s+(?:everyone|everybody|all|guys|girls|ladies|team|gang)\b/i,
   /(?:^|[,.!?;:]\s*)(?:everyone|everybody|guys|girls|ladies)\s*[,!?:]/i,
   /,\s*(?:everyone|everybody|guys|girls|ladies)\s*[!?.~]*\s*$/i,
+  /(?:^|[,.!?]\s*)(?:ねえ|おい)?\s*(?:みんな|皆|皆さん|みなさん)(?:[,.!?]|$)/,
 ];
 
 export function addressesEveryone(text: string): boolean {
-  return EVERYONE.some((pattern) => pattern.test(text));
+  const clean = normalize(text);
+  return EVERYONE.some((pattern) => pattern.test(clean));
 }
 
 /**
  * Every companion the owner is talking to by name in this message, in the
  * order they were named. Mentions ("Ellie's checklist", "Capella would be good
- * for this") don't count.
+ * for this", "my friend amy") don't count, and neither does an everyday word
+ * that happens to be a name ("a sunny afternoon", "it's sunny").
  */
 export function addressedAgents(text: string): AgentId[] {
+  const clean = normalize(text);
   const hits: { index: number; id: AgentId }[] = [];
-  const add = (name: string | undefined, index: number) => {
-    const id = name ? NAMES[name.toLowerCase()] : undefined;
-    if (id) hits.push({ index, id });
+  const atStart = (index: number) => /^\s*(?:(?:hey|hi|hello|yo|oi|ok|okay)\s*,?\s*)?$/i.test(clean.slice(0, index));
+
+  const addLatin = (name: string, index: number, kind: Kind, matchEnd: number) => {
+    const alias = ALIASES[name.toLowerCase()];
+    if (!alias) return;
+    const end = index + name.length;
+    if (followedBySurname(clean, end)) return;
+    // In a list of names ("yuri and sunny, thoughts?") the word before is the list itself.
+    if (alias.common && kind !== "list") {
+      if (COMMON_WORD_BEFORE.test(clean.slice(0, index))) return;
+      // "How's the weather? Sunny." is the weather; "Sunny." alone or "hey sunny." is her.
+      const rest = clean.slice(end, Math.max(end, matchEnd) + 2);
+      const greeted = new RegExp(`\\b${GREET}\\s*,?\\s*$`, "i").test(clean.slice(0, index));
+      if (kind === "standalone" && /^\s*\.(?!\.)/.test(rest) && !greeted && !atStart(index)) return;
+    }
+    hits.push({ index, id: alias.id });
   };
-  for (const pattern of PATTERNS) {
-    pattern.lastIndex = 0;
-    for (const match of text.matchAll(pattern)) {
+
+  for (const { re, kind } of PATTERNS) {
+    re.lastIndex = 0;
+    for (const match of clean.matchAll(re)) {
       const name = match[1];
-      if (name) add(name, (match.index ?? 0) + match[0].toLowerCase().lastIndexOf(name.toLowerCase()));
+      if (!name) continue;
+      const start = (match.index ?? 0) + match[0].toLowerCase().lastIndexOf(name.toLowerCase());
+      addLatin(name, start, kind, (match.index ?? 0) + match[0].length);
     }
   }
   LIST_PATTERN.lastIndex = 0;
-  for (const match of text.matchAll(LIST_PATTERN)) {
+  for (const match of clean.matchAll(LIST_PATTERN)) {
     const list = match[1] ?? "";
     const start = (match.index ?? 0) + match[0].indexOf(list);
-    for (const name of list.matchAll(new RegExp(NAME, "gi"))) add(name[1], start + (name.index ?? 0));
+    for (const name of list.matchAll(new RegExp(NAME, "gi"))) {
+      if (name[1]) addLatin(name[1], start + (name.index ?? 0), "list", start + list.length);
+    }
+  }
+  for (const re of JA_PATTERNS) {
+    re.lastIndex = 0;
+    for (const match of clean.matchAll(re)) {
+      const name = match[1];
+      const id = name ? JA_ALIASES[name] : undefined;
+      if (name && id) hits.push({ index: (match.index ?? 0) + match[0].indexOf(name), id });
+    }
   }
   const order: AgentId[] = [];
   for (const hit of hits.sort((a, b) => a.index - b.index)) if (!order.includes(hit.id)) order.push(hit.id);
