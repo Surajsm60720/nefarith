@@ -1,34 +1,3 @@
-/*
- * Live2D's required credit while Haru is on stage: small and quiet, in the
- * stage's top-left corner on wide screens, clear of the cast row, the 3D/2D
- * switch, and the dialogue box.
- */
-.live2d-notice {
-  position: absolute;
-  top: 18px;
-  left: calc(14px + var(--safe-left));
-  z-index: 2;
-  max-width: min(30ch, calc(50% - 200px));
-  margin: 0;
-  font-size: 0.7rem;
-  line-height: 1.35;
-  color: color-mix(in oklab, var(--moon) 78%, var(--moon-dim));
-  text-shadow: 0 1px 2px rgb(0 0 0 / 0.6);
-  overflow-wrap: anywhere;
-  pointer-events: none;
-}
-
-@media (max-width: 900px) {
-  /* The cast row reaches the corners: sit under the 3D/2D switch, beside her hair. */
-  .live2d-notice {
-    top: 142px;
-    left: auto;
-    right: calc(14px + var(--safe-right));
-    max-width: min(12ch, calc(50% - 100px));
-    text-align: right;
-  }
-}
-
 /* Lost its graphics context or failed to load: a quiet way back, above the dialogue box. */
 .live2d-retry {
   position: absolute;

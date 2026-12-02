@@ -1,21 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, FACE_MORPHS, MoodMixer, type FaceMorph, type FaceOutput } from "../moods.ts";
-import {
-  armParts,
-  armsCrossedFor,
-  CROSSED_ARM_L,
-  CROSSED_ARM_R,
-  HARU_PARAMS,
-  haruValues,
-  mouthFor,
-  REST_MOUTH,
-  restMouthFor,
-  viewerAngles,
-  withBlush,
-  withExpression,
-  type ExpressionParam,
-  type HaruPose,
-} from "./haruParams.ts";
+import { HARU_PARAMS, haruValues, mouthFor, REST_MOUTH, restMouthFor, viewerAngles, type HaruPose } from "./haruParams.ts";
 import { parseCastIndex, portraitMatrix } from "./runtime.ts";
 import { figureFor, hasLive2D, rendererFor } from "./renderMode.ts";
 
@@ -28,7 +13,6 @@ const REST: HaruPose = {
   tilt: 0,
   turn: 0,
   lean: 0,
-  arms: 0,
   breathe: 0,
   sway: 0,
   hop: 0,
@@ -42,24 +26,13 @@ function face(entries: Partial<Record<FaceMorph, number>> = {}, extra: Partial<F
   return { morphs, blink: 0, visemes: { ...CLOSED }, ...extra };
 }
 
-// Haru's Blushing.exp3.json (standard Haru), as the stage loads it.
-const BLUSHING: ExpressionParam[] = [
-  { Id: "PARAM_EYE_L_OPEN", Value: -0.1, Blend: "Add" },
-  { Id: "PARAM_EYE_R_OPEN", Value: -0.1, Blend: "Add" },
-  { Id: "PARAM_EYE_FORM", Value: 0.3, Blend: "Add" },
-  { Id: "PARAM_BROW_L_ANGLE", Value: 0.25, Blend: "Add" },
-  { Id: "PARAM_BROW_R_ANGLE", Value: 0.25, Blend: "Add" },
-  { Id: "PARAM_MOUTH_FORM", Value: -0.5, Blend: "Add" },
-  { Id: "PARAM_TERE", Value: 1, Blend: "Add" },
-];
-
-/** Haru's values for a mood after it has settled. */
+/** The stage's values for a mood after it has settled. */
 function settled(mood: Parameters<MoodMixer["set"]>[0], intensity = 1) {
   const mixer = new MoodMixer("nef");
   mixer.set(mood, intensity, 0);
   const frame = mixer.sample(5);
   const out = composeFace(frame.face, { blink: 0, open: 0, visemes: CLOSED, laughPulse: 0 }, frame.visemeScale);
-  return withBlush(haruValues(out, REST, armsCrossedFor(frame.dominant)), BLUSHING, frame.blush);
+  return haruValues(out, REST, REST_MOUTH, frame.blush);
 }
 
 describe("haruValues", () => {
@@ -75,21 +48,19 @@ describe("haruValues", () => {
     expect(v.PARAM_MOUTH_FORM).toBeCloseTo(REST_MOUTH);
     expect(v.PARAM_TERE).toBe(0);
     expect(v.PARAM_ANGLE_X).toBe(0);
-    expect(v.PARAM_ARM_L_A).toBe(0.5);
-    expect(v.PARAM_ARM_L_B).toBe(0);
   });
 
   it("closes the eyes for a blink", () => {
     expect(haruValues(face({}, { blink: 1 }), REST).PARAM_EYE_L_OPEN).toBe(0);
   });
 
-  it("happy smiles; angry and heartbroken turn the mouth down (as Angry/Sad.exp3)", () => {
+  it("happy smiles; angry and heartbroken turn the mouth down", () => {
     expect(settled("happy").PARAM_MOUTH_FORM).toBeGreaterThan(0.8);
     expect(settled("angry").PARAM_MOUTH_FORM).toBeLessThan(-0.3);
     expect(settled("heartbroken").PARAM_MOUTH_FORM).toBeLessThan(0);
   });
 
-  it("laughing closes the eyes into smile arcs and opens the mouth (as Smile.exp3)", () => {
+  it("laughing closes the eyes into smile arcs and opens the mouth", () => {
     const v = settled("laughing");
     expect(v.PARAM_EYE_L_SMILE).toBeGreaterThan(0.8);
     expect(v.PARAM_EYE_L_OPEN).toBeLessThan(0.2);
@@ -105,13 +76,13 @@ describe("haruValues", () => {
     expect(sad.PARAM_EYE_FORM).toBeGreaterThan(0);
   });
 
-  it("flustered and tsundere blush through the Blushing expression", () => {
+  it("flustered and tsundere blush", () => {
     expect(settled("flustered").PARAM_TERE).toBeGreaterThan(0.6);
     expect(settled("tsundere").PARAM_TERE).toBeGreaterThan(0.4);
     expect(settled("happy").PARAM_TERE).toBe(0);
   });
 
-  it("scared widens the eyes and shrinks the pupils (as Surprised.exp3)", () => {
+  it("scared widens the eyes and shrinks the pupils", () => {
     const v = settled("scared");
     expect(v.PARAM_EYE_L_OPEN).toBeGreaterThan(1);
     expect(v.PARAM_EYE_BALL_FORM).toBeLessThan(-0.3);
@@ -123,71 +94,18 @@ describe("haruValues", () => {
     expect(v.PARAM_EYE_L_OPEN).toBeGreaterThan(0.1);
   });
 
-  it("keeps head and body inside Haru's ranges", () => {
-    const wild: HaruPose = { ...REST, headYaw: 3, turn: 3, chin: -3, tilt: 3, lean: 3, arms: 9, hop: 1, shiver: 1 };
-    const v = haruValues(face(), wild);
+  it("keeps head and body inside the usual Cubism ranges, and blush inside 0..1", () => {
+    const wild: HaruPose = { ...REST, headYaw: 3, turn: 3, chin: -3, tilt: 3, lean: 3, hop: 1, shiver: 1 };
+    const v = haruValues(face(), wild, REST_MOUTH, 2);
     for (const id of ["PARAM_ANGLE_X", "PARAM_ANGLE_Y", "PARAM_ANGLE_Z"] as const) expect(Math.abs(v[id])).toBeLessThanOrEqual(30);
     for (const id of ["PARAM_BODY_ANGLE_X", "PARAM_BODY_ANGLE_Y", "PARAM_BODY_ANGLE_Z"] as const) expect(Math.abs(v[id])).toBeLessThanOrEqual(10);
-    expect(Math.abs(v.PARAM_ARM_L_A)).toBeLessThanOrEqual(1);
-    expect(withBlush(v, BLUSHING, 2).PARAM_TERE).toBe(1);
+    expect(v.PARAM_TERE).toBe(1);
   });
 
   it("follows the eyes: screen right is +EyeBallX, up is +EyeBallY, capped at 1", () => {
     const v = haruValues(face(), { ...REST, eyeYaw: 0.175, eyePitch: -0.6 });
     expect(v.PARAM_EYE_BALL_X).toBeCloseTo(0.5);
     expect(v.PARAM_EYE_BALL_Y).toBe(-1);
-  });
-});
-
-describe("arm pose", () => {
-  it("folds the arms for tsundere, jealous, and angry only", () => {
-    expect(armsCrossedFor("tsundere")).toBe(true);
-    expect(armsCrossedFor("jealous")).toBe(true);
-    expect(armsCrossedFor("angry")).toBe(true);
-    for (const mood of ["neutral", "happy", "laughing", "flustered", "heartbroken", "scared", "whisper"] as const) {
-      expect(armsCrossedFor(mood)).toBe(false);
-    }
-  });
-
-  it("switches the pose3 arm parts (the framework cross-fades them)", () => {
-    expect(armParts(false)).toEqual({
-      PARTS_01_ARM_L_A_001: 1,
-      PARTS_01_ARM_R_A_001: 1,
-      PARTS_01_ARM_L_B_001: 0,
-      PARTS_01_ARM_R_B_001: 0,
-    });
-    expect(armParts(true).PARTS_01_ARM_L_B_001).toBe(1);
-    expect(armParts(true).PARTS_01_ARM_L_A_001).toBe(0);
-  });
-
-  it("holds the fold from Haru's own crossed-arm motion while crossed", () => {
-    const v = settled("tsundere");
-    expect(v.PARAM_ARM_L_B).toBeCloseTo(CROSSED_ARM_L, 0);
-    expect(v.PARAM_ARM_R_B).toBeCloseTo(CROSSED_ARM_R, 0);
-  });
-});
-
-describe("withExpression", () => {
-  it("adds, multiplies, and overwrites by weight, ignoring ids it doesn't drive", () => {
-    const base = haruValues(face(), REST);
-    const out = withExpression(
-      base,
-      [
-        { Id: "PARAM_EYE_FORM", Value: 1, Blend: "Add" },
-        { Id: "PARAM_EYE_L_OPEN", Value: 0, Blend: "Multiply" },
-        { Id: "PARAM_ANGLE_X", Value: 10, Blend: "Overwrite" },
-        { Id: "PARAM_NOT_HERE", Value: 5, Blend: "Add" },
-      ],
-      0.5,
-    );
-    expect(out.PARAM_EYE_FORM).toBeCloseTo(0.5);
-    expect(out.PARAM_EYE_L_OPEN).toBeCloseTo(0.5);
-    expect(out.PARAM_ANGLE_X).toBeCloseTo(5);
-    expect("PARAM_NOT_HERE" in out).toBe(false);
-  });
-
-  it("without the Blushing file, blush still drives the cheek flush", () => {
-    expect(withBlush(haruValues(face(), REST), null, 0.6).PARAM_TERE).toBeCloseTo(0.6);
   });
 });
 
@@ -269,7 +187,7 @@ describe("resting mouths", () => {
     expect(restMouthFor("yuri")).toBeGreaterThan(restMouthFor("nef"));
     expect(restMouthFor("nef")).toBeGreaterThan(restMouthFor("capella"));
     expect(restMouthFor("someone-new")).toBe(REST_MOUTH);
-    const v = haruValues(face(), REST, false, restMouthFor("sonora"));
+    const v = haruValues(face(), REST, restMouthFor("sonora"));
     expect(v.PARAM_MOUTH_FORM).toBeCloseTo(0.9);
   });
 

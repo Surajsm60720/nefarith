@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
-import { armParts, armsCrossedFor, haruValues, restMouthFor, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
-import { ArmLatch, MoodTracker, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
-import { rigExpressionWeights, rigExtras, rigFor, rigValues, HARU_RIG } from "./live2d/rigs.ts";
-import { castModels, castModelUrl, faceMatrix, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
+import { haruValues, restMouthFor, viewerAngles, type HaruPose } from "./live2d/haruParams.ts";
+import { MoodTracker, personaBlush, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
+import { rigExtras, rigFor, rigValues } from "./live2d/rigs.ts";
+import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
@@ -32,20 +32,9 @@ type Props = {
   onStatus?: (status: StageStatus, detail: string) => void;
 };
 
-type Variant = "cast" | "stock";
-
 /** Every model's face takes this share of the stage height, centred this far down, so the cast reads at one height. */
 const FACE_SHARE = 0.24;
 const FACE_Y = 0.35;
-
-/** Arm-set cross-fade: short enough that the two sets barely overlap (~7 frames). */
-const POSE_FADE_SECONDS = 0.12;
-
-/** `?haru=stock` shows Live2D's unmodified Haru, for comparing against the recolours. */
-function variantFromUrl(): Variant {
-  if (typeof window === "undefined") return "cast";
-  return new URLSearchParams(window.location.search).get("haru") === "stock" ? "stock" : "cast";
-}
 
 /** Dev timing for the performance check: when each companion's model was asked for and when she was drawn. */
 type SwapTiming = { agentId: string; requested: number; ready: number; cold: boolean };
@@ -62,14 +51,14 @@ function fakeMouth(t: number): Mouth {
 }
 
 /**
- * The cast as Live2D portraits: Live2D's sample model Haru, recoloured per
- * companion, driven by the same mood blend, gaze, blink, and lip sync as the
- * 3D stage. Loads the Live2D runtime on first use.
+ * The cast as Live2D portraits: each companion's licensed model, recoloured
+ * to her design (`npm run live2d:rigs`), driven by the same mood blend, gaze,
+ * blink, and lip sync as the 3D stage. Loads the Live2D runtime on first use.
  *
  * One canvas and GL context live as long as the 2D stage does. A handoff
- * swaps only the model: the new companion's set loads (from memory after the
- * first time), the outgoing one stays drawn until it's ready, then its
- * textures are released, so only one set is ever on the GPU.
+ * swaps only the model: the new companion's model loads (from memory after
+ * the first time), the outgoing one stays drawn until it's ready, then its
+ * textures are released, so only one model is ever on the GPU.
  */
 export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -79,11 +68,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   const onStatusRef = useRef(onStatus);
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
-  // A Live2D sample model (Haru, Epsilon) is on stage: Live2D's Sample Data Terms require their notice while it shows.
-  // Every other model's credit lives in web/src/live2d/README.md, not on stage.
-  const [sampleShown, setSampleShown] = useState(false);
   const [picker] = useState(moodPickerEnabled);
-  const [variant] = useState(variantFromUrl);
   // Bumped to rebuild the stage: after a lost GL context is restored, or from "Try again".
   const [attempt, setAttempt] = useState(0);
   const [devTalking, setDevTalking] = useState(false);
@@ -110,7 +95,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
 
     let disposed = false;
     let frame = 0;
-    let haru: HaruModel | null = null;
+    let haru: Live2DModel | null = null;
     let mvp: Float32Array | null = null;
     // Who is drawn, and whose model is on its way.
     let shownId: string | null = null;
@@ -120,11 +105,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     let mixer = new MoodMixer(agentRef.current.id);
     let eyes = new GazeController();
     let restMouth = restMouthFor(agentRef.current.id);
-    // Live2D-only character (Ellie's folded arms, look-away, fast blush); null for most.
+    // 2D-only character (Ellie's look-away and fast blush, Yuri's calm); null for the others.
     let persona = personaFor(agentRef.current.id);
     let tracker = new MoodTracker(agentRef.current.id);
-    let arms = new ArmLatch();
-    let snapArms = true;
     let moodSeq = -1;
     let fallbackEmotion: string | null = null;
 
@@ -185,15 +168,13 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const requested = performance.now();
       const cold = !seen.has(who.id);
       if (!haru) report("loading", `Loading ${who.shortName} (Live2D)…`);
-      const source =
-        variant === "stock"
-          ? Promise.resolve({ url: STOCK_MODEL, rig: HARU_RIG })
-          : castModels().then((models) => {
-              const entry = models.get(who.id);
-              return { url: entry?.url ?? castModelUrl(who.id), rig: rigFor(entry?.rig) };
-            });
-      source
-        .then(({ url, rig }) => HaruModel.load(gl, url, rig))
+      castModels()
+        .then((models) => {
+          const entry = models.get(who.id);
+          const rig = rigFor(entry?.rig);
+          if (!entry || !rig) throw new Error(`404: no 2D model for ${who.shortName}`);
+          return Live2DModel.load(gl, entry.url, rig);
+        })
         .then((loaded) => {
           if (disposed || loadingId !== who.id) {
             loaded.release();
@@ -211,15 +192,10 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           restMouth = restMouthFor(who.id);
           persona = personaFor(who.id);
           tracker = new MoodTracker(who.id);
-          arms = new ArmLatch();
-          snapArms = true;
-          // A short arm cross-fade: Haru's default 0.5 s shows both arm sets half-transparent.
-          loaded.setPoseFade(POSE_FADE_SECONDS);
           moodSeq = -1;
           fallbackEmotion = null;
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
-          setSampleShown(loaded.rig.liveSample === true);
           report("ready", `${who.shortName} on stage (Live2D)`);
         })
         .catch((error: unknown) => {
@@ -230,7 +206,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           haru?.release();
           haru = null;
           shownId = null;
-          if (/404/.test(message)) report("missing", `No 2D set for ${who.shortName} (npm run live2d:fetch)`);
+          if (/404/.test(message)) report("missing", `No 2D model for ${who.shortName} (npm run live2d:rigs)`);
           else report("error", message || "Live2D model didn't load");
         });
     }
@@ -333,7 +309,6 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt),
         turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt),
         lean: smooth("lean", body.lean, 3, dt),
-        arms: smooth("arms", body.arms, 3, dt),
         breathe: Math.sin(t * 1.5 * speed) * Math.min(1, energy + (still ? 0.3 : 0)),
         sway: Math.sin(t * 0.6 * speed) * energy,
         hop: laugh * Math.abs(Math.sin(t * Math.PI * 4.6)) + (speaking && !devTalkRef.current ? level * 0.3 * energy : 0),
@@ -341,27 +316,11 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       };
 
       const force = picker ? (window as unknown as { __live2dForce?: Record<string, number> }).__live2dForce : undefined;
-      // Arms fold for the cross moods; the pose cross-fades the arm parts (~0.5 s).
-      // Held for a moment before switching, so a passing blend doesn't flick them.
       const rig = haru.rig;
-      const crossed = rig.armPose ? arms.update(personaCrossed(persona, mood.dominant, armsCrossedFor(mood.dominant)), t) : false;
-      if (rig.armPose) {
-        haru.setParts(armParts(crossed));
-        if (snapArms) {
-          haru.snapPose();
-          snapArms = false;
-        }
-      }
       const blush = personaBlush(mood.blush, persona, weights, liveMood);
-      // Values in Haru's space, then onto this rig's own parameters, toggles, and expressions.
-      const base = haruValues(face, pose, crossed, restMouth);
-      const blushed = rig.haruBlushing ? withBlush(base, haru.blushing, blush.blush, blush.face) : { ...base, PARAM_TERE: blush.blush };
-      const values = withPersona(blushed, persona, weights);
-      haru.apply(
-        { ...rigValues(rig, values), ...force },
-        rigExtras(rig, weights, mood.tears),
-        rigExpressionWeights(rig, blush.blush, mood.tears, weights),
-      );
+      // The stage's values, then onto this rig's own parameters and switches.
+      const values = withPersona(haruValues(face, pose, restMouth, blush), persona, weights);
+      haru.apply({ ...rigValues(rig, values), ...force }, rigExtras(rig, weights, mood.tears));
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {
@@ -397,7 +356,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       if (canvas.parentElement === mount) mount.removeChild(canvas);
     };
-  }, [picker, variant, attempt]);
+  }, [picker, attempt]);
 
   return (
     <div className="vrm-stage live2d-stage" data-status={status} data-renderer="live2d">
@@ -415,7 +374,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
               {status === "loading"
                 ? `${agent.shortName} is getting ready…`
                 : status === "missing"
-                  ? "Live2D files aren't fetched yet."
+                  ? "Her 2D model isn't built yet."
                   : "Her Live2D model didn't load."}
             </p>
           ) : null}
@@ -425,9 +384,6 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         <button type="button" className="live2d-retry" onClick={() => setAttempt((n) => n + 1)}>
           Try again
         </button>
-      ) : null}
-      {status === "ready" && sampleShown ? (
-        <p className="live2d-notice">This content uses sample data owned and copyrighted by Live2D Inc.</p>
       ) : null}
     </div>
   );

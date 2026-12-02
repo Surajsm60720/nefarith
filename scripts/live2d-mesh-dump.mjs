@@ -3,13 +3,13 @@
 //
 //   node scripts/live2d-mesh-dump.mjs <model3.json> <out.json>
 //
-// Runs the fetched Cubism Core (assets/vrm/live2d/core/) in Node on the model's moc3. The
+// Runs the fetched Cubism Core (assets/vrm/live2d/vendor/core/) in Node on the model's moc3. The
 // moc3 is data to the Core, not code; nothing from the model folder is executed.
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const CORE = join(ROOT, "assets/vrm/live2d/core/live2dcubismcore.min.js");
+const CORE = join(ROOT, "assets/vrm/live2d/vendor/core/live2dcubismcore.min.js");
 
 export async function loadCore() {
   if (!globalThis.Live2DCubismCore) {

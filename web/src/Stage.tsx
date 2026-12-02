@@ -11,7 +11,7 @@ const VrmStage = lazy(async () => {
   return { default: mod.VrmStage };
 });
 
-// Live2D (a 2D set per companion, for comparing against the VRM): loaded only when picked.
+// Live2D: each companion's 2D model, loaded only when the 2D view is picked.
 const Live2DStage = lazy(async () => {
   const mod = await import("./Live2DStage.tsx");
   return { default: mod.Live2DStage };

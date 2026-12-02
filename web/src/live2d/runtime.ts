@@ -1,28 +1,20 @@
 /**
- * Loads the Live2D runtime on demand and wraps one Haru model.
+ * Loads the Live2D runtime on demand and wraps one Live2D model.
  *
  * Nothing here is bundled: the Cubism Core (Live2D Proprietary Software
  * License) and the official Cubism Web Framework (built into one ES module by
- * `npm run live2d:fetch`) live in assets/vrm/live2d/, gitignored, and are
- * loaded only when the 2D stage first opens. The types below describe the
- * part of the framework the stage uses.
+ * `npm run live2d:fetch`) live in assets/vrm/live2d/vendor/, the companions'
+ * models in assets/vrm/live2d/build/ (`npm run live2d:rigs`), all gitignored,
+ * and are loaded only when the 2D stage first opens. The types below describe
+ * the part of the framework the stage uses.
  */
 
-import type { ExpressionParam } from "./haruParams.ts";
-import { HARU_RIG, type RigProfile } from "./rigs.ts";
+import type { RigProfile } from "./rigs.ts";
 
 export const LIVE2D_ROOT = "/vrm/live2d/";
-const CORE_URL = `${LIVE2D_ROOT}core/live2dcubismcore.min.js`;
-const FRAMEWORK_URL = `${LIVE2D_ROOT}framework/framework.mjs`;
-
-/** The standard stock Haru, for comparison (`?haru=stock`). */
-export const STOCK_MODEL = `${LIVE2D_ROOT}haru/haru.model3.json`;
-const CAST_INDEX = `${LIVE2D_ROOT}cast/index.json`;
-
-/** A companion's 2D set: Haru's shared runtime with her own textures. */
-export function castModelUrl(agentId: string): string {
-  return `${LIVE2D_ROOT}cast/${encodeURIComponent(agentId)}/haru.model3.json`;
-}
+const CORE_URL = `${LIVE2D_ROOT}vendor/core/live2dcubismcore.min.js`;
+const FRAMEWORK_URL = `${LIVE2D_ROOT}vendor/framework/framework.mjs`;
+const CAST_INDEX = `${LIVE2D_ROOT}build/index.json`;
 
 type IdHandle = object;
 
@@ -62,7 +54,7 @@ type CubismUserModel = {
   release(): void;
   // Protected in the framework; the stage runs physics and pose itself.
   _physics: { evaluate(model: CubismModel, dt: number): void } | null;
-  _pose: { updateParameters(model: CubismModel, dt: number): void; _fadeTimeSeconds: number } | null;
+  _pose: { updateParameters(model: CubismModel, dt: number): void } | null;
 };
 
 type Framework = {
@@ -142,7 +134,7 @@ export function loadFramework(): Promise<Framework> {
   return frameworkPromise;
 }
 
-/** Parse the cast index: the companion ids that have a 2D set. Anything malformed means none. */
+/** Parse the cast index: the companion ids that have a 2D model. Anything malformed means none. */
 export function parseCastIndex(body: unknown): Set<string> {
   const agents = (body as { agents?: unknown } | null)?.agents;
   return new Set(Array.isArray(agents) ? agents.filter((id): id is string => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)) : []);
@@ -152,8 +144,8 @@ export function parseCastIndex(body: unknown): Set<string> {
 export type CastModel = { url: string; rig: string };
 
 /**
- * The per-companion models in the cast index. A companion listed without an
- * entry uses her recoloured Haru. Paths must stay inside the Live2D folder.
+ * The per-companion models in the cast index. A companion is listed only with
+ * a model URL and a rig id; paths must stay inside the Live2D folder.
  */
 export function parseCastModels(body: unknown): Map<string, CastModel> {
   const out = new Map<string, CastModel>();
@@ -162,10 +154,8 @@ export function parseCastModels(body: unknown): Map<string, CastModel> {
   for (const id of ids) {
     const entry = models[id] as Partial<CastModel> | undefined;
     const url = typeof entry?.url === "string" && /^[^/\\]/.test(entry.url) && !entry.url.split("/").includes("..") ? entry.url : null;
-    out.set(id, {
-      url: url ? `${LIVE2D_ROOT}${url}` : castModelUrl(id),
-      rig: typeof entry?.rig === "string" ? entry.rig : "haru",
-    });
+    if (!url || typeof entry?.rig !== "string") continue;
+    out.set(id, { url: `${LIVE2D_ROOT}${url}`, rig: entry.rig });
   }
   return out;
 }
@@ -180,14 +170,14 @@ export async function castModels(): Promise<Map<string, CastModel>> {
 }
 
 /**
- * Which companions have a 2D set: reads cast/index.json (a missing file may
+ * Which companions have a 2D model: reads build/index.json (a missing file may
  * come back as the app's HTML, so it must parse) and checks the Core is served.
  */
 export async function live2dCast(): Promise<Set<string>> {
   try {
     const res = await fetch(CAST_INDEX, { cache: "no-store" });
     if (!res.ok) return new Set();
-    const ids = parseCastIndex(await res.json());
+    const ids = new Set(parseCastModels(await res.json()).keys());
     if (!ids.size) return ids;
     const core = await fetch(CORE_URL, { method: "HEAD", cache: "no-store" });
     return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "") ? ids : new Set();
@@ -197,10 +187,10 @@ export async function live2dCast(): Promise<Set<string>> {
 }
 
 /**
- * Files kept in memory for the page: the shared Haru runtime (moc, physics,
- * pose, expressions, ~0.25 MB) and each companion's compressed textures
- * (~1.2 MB a Haru set; files over 6 MB aren't kept). A handoff then decodes from memory
- * instead of the network; only the on-stage set is ever uploaded to the GPU.
+ * Files kept in memory for the page: each model's moc, physics and settings,
+ * and its compressed textures (files over 6 MB aren't kept). A handoff then
+ * decodes from memory instead of the network; only the on-stage model's
+ * textures are ever on the GPU.
  */
 const fileCache = new Map<string, Promise<Blob>>();
 
@@ -289,40 +279,22 @@ export function releaseShaders() {
   loadedFramework?.CubismRenderer_WebGL?.doStaticRelease();
 }
 
-/** Where the Blushing expression lives: listed in the settings, else beside the stock model. */
-function blushingFile(expressions: { Name: string; File: string }[] | undefined): string {
-  return expressions?.find((e) => e.Name === "Blushing")?.File ?? "expressions/Blushing.exp3.json";
-}
-
-async function loadExpression(url: string): Promise<ExpressionParam[] | null> {
-  try {
-    const body = JSON.parse(await (await cachedBlob(url)).text()) as { Parameters?: ExpressionParam[] };
-    return Array.isArray(body.Parameters) ? body.Parameters : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Model-space bounds of every drawable, to frame the portrait. */
 export type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
 
 /**
- * One Live2D model on one canvas, driven through its rig profile (Haru, or a
- * third-party rig). Parameters are addressed by the rig's own ids.
+ * One Live2D model on one canvas, driven through its rig profile.
+ * Parameters are addressed by the rig's own ids.
  */
-export class HaruModel {
+export class Live2DModel {
   private readonly indexCache = new Map<string, number>();
   private readonly defaults = new Map<number, number>();
-  /** Parameters set last frame only by extras or expressions; reset to rest before the next. */
+  /** Parameters set last frame only by extras; reset to rest before the next. */
   private loose = new Set<number>();
   private driven = new Set<number>();
   private readonly matrix: CubismMatrix44;
   private readonly textures: WebGLTexture[] = [];
   private readonly ids: { getId(id: string): IdHandle };
-  /** Haru's Blushing expression (exp3 parameters), for the blush; null if the file is missing. */
-  blushing: ExpressionParam[] | null = null;
-  /** The rig's exp3 expressions by name. */
-  readonly expressions = new Map<string, ExpressionParam[]>();
   readonly bounds: Bounds;
   /** Bounds of the face (the rig's face parts), for framing every model at one head height; null if none. */
   readonly face: Bounds | null;
@@ -336,8 +308,8 @@ export class HaruModel {
   ) {
     this.ids = fw.CubismFramework.getIdManager();
     this.matrix = new fw.CubismMatrix44();
-    this.bounds = HaruModel.measure(model);
-    this.face = HaruModel.measure(model, rig.faceParts);
+    this.bounds = Live2DModel.measure(model);
+    this.face = Live2DModel.measure(model, rig.faceParts);
   }
 
   private index(id: string): number {
@@ -350,7 +322,7 @@ export class HaruModel {
     return index;
   }
 
-  static async load(gl: WebGLRenderingContext | WebGL2RenderingContext, url: string, rig: RigProfile = HARU_RIG): Promise<HaruModel> {
+  static async load(gl: WebGLRenderingContext | WebGL2RenderingContext, url: string, rig: RigProfile): Promise<Live2DModel> {
     const fw = await loadFramework();
     const base = new URL(url, window.location.href);
     const at = (file: string) => new URL(file, base).toString();
@@ -386,14 +358,9 @@ export class HaruModel {
       renderer.setIsPremultipliedAlpha(true);
       textures.forEach((texture, i) => renderer.bindTexture(i, texture));
 
-      const haru = new HaruModel(gl, user, model, fw, rig);
-      haru.textures.push(...textures);
-      if (rig.haruBlushing) haru.blushing = await loadExpression(at(blushingFile(refs.Expressions)));
-      for (const [name, file] of Object.entries(rig.expressions ?? {})) {
-        const params = await loadExpression(at(file));
-        if (params) haru.expressions.set(name, params);
-      }
-      return haru;
+      const loaded = new Live2DModel(gl, user, model, fw, rig);
+      loaded.textures.push(...textures);
+      return loaded;
     } catch (error) {
       for (const texture of textures) gl.deleteTexture(texture);
       try {
@@ -446,12 +413,11 @@ export class HaruModel {
 
   /**
    * One frame of parameters, by the rig's ids: `driven` values are set
-   * outright; `extras` (toggles, mood switches) are added to rest; then each
-   * exp3 expression is blended in at its weight (Add, Multiply, Overwrite).
-   * Anything only extras or expressions touched goes back to rest next frame,
-   * so nothing accumulates.
+   * outright; `extras` (switches, mood parameters) are added to rest.
+   * Anything only extras touched goes back to rest next frame, so nothing
+   * accumulates.
    */
-  apply(driven: Record<string, number>, extras: Record<string, number> = {}, expressionWeights: Record<string, number> = {}) {
+  apply(driven: Record<string, number>, extras: Record<string, number> = {}) {
     const m = this.model;
     for (const index of this.loose) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
     // A value driven last frame but not this one (a dev force lifted) goes back to rest too.
@@ -471,54 +437,16 @@ export class HaruModel {
       m.setParameterValueByIndex(index, base + value, 1);
       if (!set.has(index)) loose.add(index);
     }
-    for (const [name, weight] of Object.entries(expressionWeights)) {
-      const params = this.expressions.get(name);
-      if (!params || weight <= 1e-4) continue;
-      for (const p of params) {
-        const index = this.index(p.Id);
-        if (index < 0) continue;
-        const current = m.getParameterValueByIndex(index);
-        const next =
-          p.Blend === "Multiply" ? current * (1 + (p.Value - 1) * weight) : p.Blend === "Overwrite" ? current + (p.Value - current) * weight : current + p.Value * weight;
-        m.setParameterValueByIndex(index, next, 1);
-        if (!set.has(index)) loose.add(index);
-      }
-    }
     this.loose = loose;
     this.driven = set;
   }
 
-  /**
-   * Pose part switches (haru.pose3.json groups). The framework's pose reads
-   * these each frame and cross-fades the parts, so changing them is smooth.
-   */
   /** Hide the rig's parts that have no switch (set every frame, before deforming). */
   private hideParts() {
     for (const id of this.rig.hiddenParts ?? []) this.model.setPartOpacityById(this.ids.getId(id), 0);
   }
 
-  setParts(values: Record<string, number>) {
-    for (const [id, value] of Object.entries(values)) {
-      const index = this.index(id);
-      this.model.setParameterValueByIndex(index, value, 1);
-    }
-  }
-
-  /**
-   * How long the pose cross-fades between arm sets. Haru's pose3 leaves it at
-   * the framework's 0.5 s, long enough to see both arm sets half-transparent;
-   * the stage shortens it.
-   */
-  setPoseFade(seconds: number) {
-    if (this.user._pose) this.user._pose._fadeTimeSeconds = Math.max(0, seconds);
-  }
-
-  /** Settle the pose at once (on load, so she starts in her resting arm set without a fade). */
-  snapPose() {
-    this.user._pose?.updateParameters(this.model, 10);
-  }
-
-  /** Physics (hair), pose (arm part switching), then deform and draw. */
+  /** Physics (hair), the model's pose groups if any, hidden parts, then deform and draw. */
   draw(dt: number, mvp: Float32Array, width: number, height: number) {
     this.user._physics?.evaluate(this.model, dt);
     this.user._pose?.updateParameters(this.model, dt);

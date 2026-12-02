@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 /** Which renderer shows the cast: VRM ("3d") or Live2D's Haru recoloured per companion ("2d"). */
 export type StageRenderer = "3d" | "2d";
 
-/** Companions whose 2D set was built (`npm run live2d:fetch`), or null while that's being checked. */
+/** Companions whose 2D model was built (`npm run live2d:rigs`), or null while that's being checked. */
 export type Live2DCast = ReadonlySet<string> | null;
 
 // One choice for the whole cast. The key predates the cast-wide switch (it was Nef's alone).

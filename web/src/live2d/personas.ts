@@ -1,5 +1,5 @@
 /**
- * Live2D-only character on top of the shared mood recipes: how a companion
+ * 2D-only character on top of the shared mood recipes: how a companion
  * carries herself on Haru when the mesh can't change. A persona sets her
  * resting pose (arm set, chin, head turn, resting brows and mouth, how often
  * her eyes come back to the viewer) and per-mood touches (extra parameter
@@ -16,26 +16,22 @@ import type { HaruParam, HaruValues } from "./haruParams.ts";
 export type Offsets = Partial<Record<HaruParam, number>>;
 
 export type PersonaMood = {
-  /** Haru parameter offsets added at this mood's weight. */
+  /** Stage-value offsets added at this mood's weight. */
   offsets?: Offsets;
   /** Gaze fields pulled toward these values at this mood's weight. */
   gaze?: Partial<GazeRecipe>;
   /** Extra head turn away (radians, toward the side her eyes avoid) and chin (+ up). */
   turn?: number;
   chin?: number;
-  /** Blush she reaches in this mood (0..1), how fast (seconds to full), and how much of Haru's Blushing face comes with it. */
+  /** Blush she reaches in this mood (0..1) and how fast (seconds to full). */
   blush?: number;
   blushAttack?: number;
-  blushFace?: number;
-  /** Arm set in this mood; unset follows her rest. */
-  crossed?: boolean;
   /** After `after` seconds in this mood she slips into another (a laugh she catches). */
   then?: { after: number; mood: Mood; intensity: number };
 };
 
 export type Persona = {
   rest: {
-    crossed: boolean;
     chin: number;
     turn: number;
     offsets: Offsets;
@@ -45,14 +41,13 @@ export type Persona = {
 };
 
 /**
- * Ellie (Capella), the tsundere: arms folded, chin up, head turned a little
+ * Ellie (Capella), the tsundere: chin up, head turned a little
  * away with her eyes sliding back to check on you; a "hmph" at rest, never
  * quite angry. Her tsundere is the strongest in the cast; she blushes fast;
  * she hides a smile by looking away and cuts a laugh short.
  */
 export const ELLIE: Persona = {
   rest: {
-    crossed: true,
     chin: 0.07,
     turn: 0.12,
     // Slightly lowered, angled brows and narrowed eyes: sulky, not cross.
@@ -83,13 +78,11 @@ export const ELLIE: Persona = {
       chin: 0.04,
       blush: 0.9,
       blushAttack: 0.3,
-      blushFace: 0.4,
     },
     flustered: {
       gaze: { avert: 0.85 },
       blush: 1,
       blushAttack: 0.05,
-      blushFace: 0.9,
     },
     // A reluctant small smile she hides by looking away.
     happy: {
@@ -103,9 +96,6 @@ export const ELLIE: Persona = {
     laughing: { then: { after: 1.1, mood: "tsundere", intensity: 0.45 }, blush: 0.4, blushAttack: 0.4 },
     jealous: { offsets: { PARAM_MOUTH_FORM: -0.25 }, turn: 0.06 },
     angry: { offsets: { PARAM_BROW_L_Y: -0.2, PARAM_BROW_R_Y: -0.2 } },
-    // Arms come down when she's frightened or hurt.
-    scared: { crossed: false },
-    heartbroken: { crossed: false },
   },
 };
 
@@ -115,7 +105,6 @@ export const ELLIE: Persona = {
  */
 export const YURI: Persona = {
   rest: {
-    crossed: false,
     chin: 0.01,
     turn: 0,
     offsets: {
@@ -233,7 +222,7 @@ export function personaHead(persona: Persona | null, weights: Weights): { turn: 
 }
 
 /**
- * Blush and how much of the Blushing face comes with it. A mood's own blush
+ * Her blush. A mood's own blush
  * rises over its `blushAttack` from the moment it starts (`age` seconds ago),
  * faster than the shared envelope, and never lowers what the recipe gives.
  */
@@ -242,19 +231,17 @@ export function personaBlush(
   persona: Persona | null,
   weights: Weights,
   live: { mood: Mood; age: number } | null,
-): { blush: number; face: number } {
-  if (!persona) return { blush: base, face: 0.5 };
+): number {
+  if (!persona) return base;
   let blush = base;
-  let face = 0.5;
   eachMood(persona, weights, (m, w) => {
     if (m.blush !== undefined) blush = Math.max(blush, m.blush * w);
-    if (m.blushFace !== undefined) face += (m.blushFace - face) * w;
   });
   const fast = live ? persona.moods[live.mood] : undefined;
   if (fast?.blush !== undefined && fast.blushAttack !== undefined && live) {
     blush = Math.max(blush, fast.blush * clamp01(live.age / fast.blushAttack));
   }
-  return { blush: clamp01(blush), face: clamp01(face) };
+  return clamp01(blush);
 }
 
 /** Parameter offsets: her resting brows (as much as no mood claims) plus each mood's own. */
@@ -267,36 +254,4 @@ export function withPersona(values: HaruValues, persona: Persona | null, weights
   add(persona.rest.offsets, weights.neutral ?? 1);
   eachMood(persona, weights, (m, w) => m.offsets && add(m.offsets, w));
   return out;
-}
-
-/** Whether her arms are folded for the mood showing most. */
-export function personaCrossed(persona: Persona | null, dominant: Mood, fallback: boolean): boolean {
-  if (!persona) return fallback;
-  return persona.moods[dominant]?.crossed ?? persona.rest.crossed;
-}
-
-/**
- * Debounces arm-set changes: the pose only switches after the wanted set has
- * held for `hold` seconds, so a passing blend of moods doesn't flick the arms.
- */
-export class ArmLatch {
-  private shown: boolean | null = null;
-  private wanted: boolean | null = null;
-  private since = 0;
-
-  constructor(private hold = 0.35) {}
-
-  update(want: boolean, t: number): boolean {
-    if (this.shown === null) {
-      this.shown = want;
-      this.wanted = want;
-      return want;
-    }
-    if (want !== this.wanted) {
-      this.wanted = want;
-      this.since = t;
-    }
-    if (want !== this.shown && t - this.since >= this.hold) this.shown = want;
-    return this.shown;
-  }
 }

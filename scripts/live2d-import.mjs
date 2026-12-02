@@ -1,24 +1,33 @@
-// Unpack third-party Live2D model zips (untrusted) and report what's inside.
-// Scans assets/vrm/live2d/incoming/*.zip and assets/vrm/live2d/*.zip, or takes zip paths as arguments.
-// Each lands in assets/vrm/live2d/imported/<slug>/original/ (gitignored) with a report.json.
-// Extraction and inspection are done by scripts/live2d_import.py; nothing from an archive is run.
+// Bring third-party Live2D models into assets/vrm/live2d/models/ (gitignored) and report what's inside.
+//
+//   npm run live2d:import              every zip in assets/vrm/live2d/models/ or assets/vrm/live2d/,
+//                                      and every model folder in models/ that has no report.json yet
+//   npm run live2d:import -- <path>…   specific zips or folders
+//
+// A zip (untrusted) is unpacked into its own new folder models/<slug>/; a folder that is already in
+// place is only inspected. Either way a report.json lists the model files, texture sizes,
+// expressions, VTube Studio hotkeys, and whether the moc3 loads with the public Cubism Core.
+// Extraction and inspection are done by scripts/live2d_import.py; nothing from a model is run.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const LIVE2D = join(ROOT, "assets/vrm/live2d");
-const zips = process.argv.slice(2).length
+const MODELS = join(LIVE2D, "models");
+const list = (dir) => (existsSync(dir) ? readdirSync(dir).map((f) => join(dir, f)) : []);
+const targets = process.argv.slice(2).length
   ? process.argv.slice(2).map((p) => resolve(p))
-  : [join(LIVE2D, "incoming"), LIVE2D].flatMap((dir) =>
-      existsSync(dir) ? readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".zip")).map((f) => join(dir, f)) : [],
-    );
-if (!zips.length) {
-  console.log("No zips in assets/vrm/live2d/incoming/ or assets/vrm/live2d/.");
+  : [
+      ...[MODELS, LIVE2D].flatMap(list).filter((f) => f.toLowerCase().endsWith(".zip")),
+      ...list(MODELS).filter((f) => statSync(f).isDirectory() && !existsSync(join(f, "report.json"))),
+    ];
+if (!targets.length) {
+  console.log("Nothing new: no zips, and every folder in assets/vrm/live2d/models/ has a report.json.");
   process.exit(0);
 }
 const python = join(ROOT, "tmp/kokoro/venv/bin/python");
-const run = spawnSync(existsSync(python) ? python : "python3", ["-I", join(ROOT, "scripts/live2d_import.py"), join(LIVE2D, "imported"), ...zips], {
+const run = spawnSync(existsSync(python) ? python : "python3", ["-I", join(ROOT, "scripts/live2d_import.py"), MODELS, ...targets], {
   stdio: "inherit",
 });
 process.exit(run.status ?? 1);

@@ -14,9 +14,9 @@ colour its pixels happen to be. The role of a drawable comes from its parts
 Within a role, colour changes are soft and luminance-preserving: each region keeps
 its own shading by mapping the drawable's lightness range onto a [shadow, mid,
 highlight] ramp, irises keep their value and take a new hue, and skin is detected
-per pixel (softly) and left alone. Alpha is never changed. Only colours and size
-change: no mesh, rig, or layout edits (the Strawberry Angel and sample-data terms
-allow recolouring).
+per pixel (softly) and left alone. Alpha is never changed, except where a layout
+asks for an ear tip to be faded out. No mesh, rig, or layout edits; the original
+files are only read.
 """
 
 from __future__ import annotations
@@ -47,16 +47,6 @@ LAYOUTS: dict[str, dict[str, str]] = {
         "Part22": "backskirt",
         "Part19": "legs", "Part20": "legs",
         "Part27": "wings",
-    },
-    # Live2D's Epsilon (sample data).
-    "epsilon": {
-        "PARTS_01_HAIR_BACK_001": "hair", "PARTS_01_HAIR_BACK_002": "hair", "PARTS_01_HAIR_SIDE_001": "hair",
-        "PARTS_01_HAIR_SIDE_002": "hair", "PARTS_01_HAIR_FRONT_001": "hair", "PARTS_01_HAIR_FRONT_002": "hair",
-        "PARTS_01_EYE_BALL_001": "eye", "PARTS_01_EYE_001": "eye", "PARTS_01_BROW_001": "eye",
-        "PARTS_01_FACE_001": "face", "PARTS_01_FACE_001_c": "face", "PARTS_01_EAR_001": "face", "PARTS_01_NOSE_001": "face",
-        "PARTS_01_HOHO": "face", "PARTS_01_EFFECT": "face", "PARTS_01_MOUTH_001": "mouth", "PARTS_01_NECK": "face",
-        "PARTS_01_CLOTHES": "body", "PARTS_01_BODY": "body", "PARTS_01_ARM_R": "body", "PARTS_01_ARM_L": "body",
-        "PARTS_01_FOOT": "legs",
     },
     # IceGirl (TianyeLulu). Crown and wings are hidden on stage by her own switches.
     "ice": {
@@ -211,7 +201,7 @@ OPTIONS: dict[str, dict] = {
 }
 
 # Parts holding the eyebrows (they take the palette's brow ramp).
-BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}, "epsilon": {"PARTS_01_BROW_001"}}
+BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}}
 # Eyebrow drawables by id prefix, for models whose brows share a part with the eyes.
 BROW_PREFIXES: dict[str, tuple[str, ...]] = {"cincau": ("Alis",)}
 

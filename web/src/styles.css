@@ -633,7 +633,7 @@ button {
   scrollbar-width: none;
 }
 
-/* 3D or 2D for Nef (Live2D comparison); only shown when the Live2D files are fetched. */
+/* 3D or 2D for the whole cast; shown for companions whose 2D model is built. */
 .renderer-switch {
   position: absolute;
   top: 18px;

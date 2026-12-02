@@ -6,7 +6,7 @@ Usage (paths are arguments; nothing is read from cwd):
 
 Each archive is untrusted data:
 - it is extracted with Python's zipfile into its own new, empty directory
-  (<out root>/<slug>/original/); nothing in it is ever executed or imported;
+  (<models root>/<slug>/); nothing in it is ever executed or imported;
 - entry names are decoded with the codec the archive was written in (UTF-8 if
   flagged, else CP936 / CP949 / Shift-JIS, whichever decodes every name), and
   any absolute path, `..`, drive letter, or symlink is refused;
@@ -211,38 +211,49 @@ def import_ok(report: dict) -> bool:
     )
 
 
+def print_report(report: dict) -> None:
+    for m in report["models"]:
+        ok = "loads with Core 5.1.0" if m["loadsWithCore510"] else "NEEDS a newer Core"
+        print(f"   model {m['model3']}: moc3 v{m['mocVersion']} (Cubism {m['mocVersionName']}) — {ok}")
+        for t in m["textures"]:
+            print(f"     texture {t['file']}: {t['size']} {t['bytes'] // 1024} KB")
+        print(f"     physics {m['physics']}, pose {m['pose']}, expressions {len(m['expressions'])}, motion groups {list(m['motions'])}")
+    for name, vt in report.get("vtube", {}).items():
+        print(f"   {name}: {len(vt['hotkeys'])} hotkeys, {len(vt['parameters'])} parameter mappings")
+    print(f"   exp3 {len(report['expressions'])}, motion3 {len(report['motions'])}, pinned items {report['pinned']}, other {report['other'][:8]}")
+
+
 def main() -> None:
     if len(sys.argv) < 3:
-        sys.exit("usage: live2d_import.py <out root> <zip> [<zip> ...]")
+        sys.exit("usage: live2d_import.py <models root> <zip or folder> [...]")
     out_root = Path(sys.argv[1])
     for arg in sys.argv[2:]:
-        zip_path = Path(arg)
-        slug = slug_for(zip_path)
-        dest = out_root / slug / "original"
-        print(f"== {zip_path.name} -> {dest}")
-        sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-        previous = read_json(out_root / slug / "report.json") or {}
+        src = Path(arg)
+        if src.is_dir():
+            # A model folder already in place (unpacked by hand): report on it, change nothing.
+            print(f"== {src.name} (folder)")
+            report = {"folder": src.name, **inventory(src)}
+            (src / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+            print_report(report)
+            continue
+        slug = slug_for(src)
+        dest = out_root / slug
+        print(f"== {src.name} -> {dest}")
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        previous = read_json(dest / "report.json") or {}
         if dest.exists() and any(dest.iterdir()):
             if previous.get("sha256") == sha and import_ok(previous):
                 print("   already imported cleanly; skipped")
                 continue
             # A broken or outdated import: keep it, moved aside, and unpack again.
             aside = out_root / f"{slug}.previous-{time.strftime('%Y%m%d-%H%M%S')}"
-            (out_root / slug).rename(aside)
+            dest.rename(aside)
             print(f"   earlier import was incomplete; moved it to {aside.name} and unpacking again")
-        info = extract(zip_path, dest)
-        report = {"archive": zip_path.name, "sha256": sha, "slug": slug, **info, **inventory(dest)}
-        (out_root / slug / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        info = extract(src, dest)
+        report = {"archive": src.name, "sha256": sha, "slug": slug, **info, **inventory(dest)}
+        (dest / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
         print(f"   names decoded as {info['codec']}; {len(info['files'])} files; refused: {info['refused'] or 'none'}")
-        for m in report["models"]:
-            ok = "loads with Core 5.1.0" if m["loadsWithCore510"] else "NEEDS a newer Core"
-            print(f"   model {m['model3']}: moc3 v{m['mocVersion']} (Cubism {m['mocVersionName']}) — {ok}")
-            for t in m["textures"]:
-                print(f"     texture {t['file']}: {t['size']} {t['bytes'] // 1024} KB")
-            print(f"     physics {m['physics']}, pose {m['pose']}, expressions {len(m['expressions'])}, motion groups {list(m['motions'])}")
-        for name, vt in report.get("vtube", {}).items():
-            print(f"   {name}: {len(vt['hotkeys'])} hotkeys, {len(vt['parameters'])} parameter mappings")
-        print(f"   exp3 {len(report['expressions'])}, motion3 {len(report['motions'])}, pinned items {report['pinned']}, other {report['other'][:8]}")
+        print_report(report)
 
 
 if __name__ == "__main__":
