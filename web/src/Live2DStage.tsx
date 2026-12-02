@@ -4,7 +4,8 @@ import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
 import { armParts, armsCrossedFor, haruValues, restMouthFor, viewerAngles, withBlush, type HaruPose } from "./live2d/haruParams.ts";
 import { ArmLatch, MoodTracker, personaBlush, personaCrossed, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
-import { castModelUrl, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
+import { rigExpressionWeights, rigExtras, rigFor, rigValues, HARU_RIG } from "./live2d/rigs.ts";
+import { castModels, castModelUrl, HaruModel, portraitMatrix, releaseShaders, STOCK_MODEL } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
@@ -74,6 +75,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   const onStatusRef = useRef(onStatus);
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
+  // Who made the model on stage: Live2D's sample notice for Haru, the creator for third-party models.
+  const [credit, setCredit] = useState<string | null>(null);
   const [picker] = useState(moodPickerEnabled);
   const [variant] = useState(variantFromUrl);
   // Bumped to rebuild the stage: after a lost GL context is restored, or from "Try again".
@@ -142,7 +145,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         canvas.width = width;
         canvas.height = height;
       }
-      if (haru) mvp = portraitMatrix(haru.bounds, width / height);
+      if (haru) mvp = portraitMatrix(haru.bounds, width / height, haru.rig.framing.top, haru.rig.framing.span);
     }
     const observer = new ResizeObserver(() => resize());
     observer.observe(mount);
@@ -172,7 +175,17 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const requested = performance.now();
       const cold = !seen.has(who.id);
       if (!haru) report("loading", `Loading ${who.shortName} (Live2D)…`);
-      HaruModel.load(gl, variant === "stock" ? STOCK_MODEL : castModelUrl(who.id))
+      let modelCredit: string | null = null;
+      const source =
+        variant === "stock"
+          ? Promise.resolve({ url: STOCK_MODEL, rig: HARU_RIG })
+          : castModels().then((models) => {
+              const entry = models.get(who.id);
+              modelCredit = entry?.credit ?? null;
+              return { url: entry?.url ?? castModelUrl(who.id), rig: rigFor(entry?.rig) };
+            });
+      source
+        .then(({ url, rig }) => HaruModel.load(gl, url, rig))
         .then((loaded) => {
           if (disposed || loadingId !== who.id) {
             loaded.release();
@@ -198,6 +211,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           fallbackEmotion = null;
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
+          setCredit(modelCredit);
           report("ready", `${who.shortName} on stage (Live2D)`);
         })
         .catch((error: unknown) => {
@@ -321,15 +335,25 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const force = picker ? (window as unknown as { __live2dForce?: Record<string, number> }).__live2dForce : undefined;
       // Arms fold for the cross moods; the pose cross-fades the arm parts (~0.5 s).
       // Held for a moment before switching, so a passing blend doesn't flick them.
-      const crossed = arms.update(personaCrossed(persona, mood.dominant, armsCrossedFor(mood.dominant)), t);
-      haru.setParts(armParts(crossed));
-      if (snapArms) {
-        haru.snapPose();
-        snapArms = false;
+      const rig = haru.rig;
+      const crossed = rig.armPose ? arms.update(personaCrossed(persona, mood.dominant, armsCrossedFor(mood.dominant)), t) : false;
+      if (rig.armPose) {
+        haru.setParts(armParts(crossed));
+        if (snapArms) {
+          haru.snapPose();
+          snapArms = false;
+        }
       }
       const blush = personaBlush(mood.blush, persona, weights, liveMood);
-      const values = withPersona(withBlush(haruValues(face, pose, crossed, restMouth), haru.blushing, blush.blush, blush.face), persona, weights);
-      haru.apply({ ...values, ...force });
+      // Values in Haru's space, then onto this rig's own parameters, toggles, and expressions.
+      const base = haruValues(face, pose, crossed, restMouth);
+      const blushed = rig.haruBlushing ? withBlush(base, haru.blushing, blush.blush, blush.face) : { ...base, PARAM_TERE: blush.blush };
+      const values = withPersona(blushed, persona, weights);
+      haru.apply(
+        { ...rigValues(rig, values), ...force },
+        rigExtras(rig, weights),
+        rigExpressionWeights(rig, blush.blush, mood.tears, weights),
+      );
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {
@@ -394,8 +418,10 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           Try again
         </button>
       ) : null}
-      {/* Required by Live2D's Sample Data Terms whenever Haru is shown. */}
-      <p className="live2d-notice">This content uses sample data owned and copyrighted by Live2D Inc.</p>
+      {/* Live2D's Sample Data Terms require their notice whenever Haru is shown; third-party models credit their creator. */}
+      {status === "ready" ? (
+        <p className="live2d-notice">{credit ?? "This content uses sample data owned and copyrighted by Live2D Inc."}</p>
+      ) : null}
     </div>
   );
 }

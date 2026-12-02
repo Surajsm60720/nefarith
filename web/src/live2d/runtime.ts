@@ -8,7 +8,8 @@
  * part of the framework the stage uses.
  */
 
-import { HARU_PARAMS, type ExpressionParam, type HaruParam, type HaruValues } from "./haruParams.ts";
+import type { ExpressionParam } from "./haruParams.ts";
+import { HARU_RIG, type RigProfile } from "./rigs.ts";
 
 export const LIVE2D_ROOT = "/vrm/live2d/";
 const CORE_URL = `${LIVE2D_ROOT}core/live2dcubismcore.min.js`;
@@ -28,6 +29,7 @@ type IdHandle = object;
 type CubismModel = {
   getParameterIndex(id: IdHandle): number;
   getParameterDefaultValue(index: number): number;
+  getParameterValueByIndex(index: number): number;
   setParameterValueByIndex(index: number, value: number, weight?: number): void;
   setPartOpacityById(id: IdHandle, opacity: number): void;
   getDrawableCount(): number;
@@ -144,6 +146,38 @@ export function parseCastIndex(body: unknown): Set<string> {
   return new Set(Array.isArray(agents) ? agents.filter((id): id is string => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)) : []);
 }
 
+/** One companion's 2D model: where it is, which rig profile drives it, and its creator credit. */
+export type CastModel = { url: string; rig: string; credit?: string };
+
+/**
+ * The per-companion models in the cast index. A companion listed without an
+ * entry uses her recoloured Haru. Paths must stay inside the Live2D folder.
+ */
+export function parseCastModels(body: unknown): Map<string, CastModel> {
+  const out = new Map<string, CastModel>();
+  const ids = parseCastIndex(body);
+  const models = (body as { models?: Record<string, unknown> } | null)?.models ?? {};
+  for (const id of ids) {
+    const entry = models[id] as Partial<CastModel> | undefined;
+    const url = typeof entry?.url === "string" && /^[^/\\]/.test(entry.url) && !entry.url.split("/").includes("..") ? entry.url : null;
+    out.set(id, {
+      url: url ? `${LIVE2D_ROOT}${url}` : castModelUrl(id),
+      rig: typeof entry?.rig === "string" ? entry.rig : "haru",
+      ...(typeof entry?.credit === "string" ? { credit: entry.credit.slice(0, 120) } : {}),
+    });
+  }
+  return out;
+}
+
+/** The cast's models, read once per page (the index is tiny and cached). */
+export async function castModels(): Promise<Map<string, CastModel>> {
+  try {
+    return parseCastModels(JSON.parse(await (await cachedBlob(CAST_INDEX)).text()));
+  } catch {
+    return new Map();
+  }
+}
+
 /**
  * Which companions have a 2D set: reads cast/index.json (a missing file may
  * come back as the app's HTML, so it must parse) and checks the Core is served.
@@ -164,10 +198,13 @@ export async function live2dCast(): Promise<Set<string>> {
 /**
  * Files kept in memory for the page: the shared Haru runtime (moc, physics,
  * pose, expressions, ~0.25 MB) and each companion's compressed textures
- * (~1.2 MB a set, five sets at most). A handoff then decodes from memory
+ * (~1.2 MB a Haru set; files over 6 MB aren't kept). A handoff then decodes from memory
  * instead of the network; only the on-stage set is ever uploaded to the GPU.
  */
 const fileCache = new Map<string, Promise<Blob>>();
+
+/** Files over this stay out of the memory cache (third-party atlases can be 10–20 MB each). */
+const CACHE_MAX_FILE = 6_000_000;
 
 function cachedBlob(url: string): Promise<Blob> {
   let hit = fileCache.get(url);
@@ -177,7 +214,7 @@ function cachedBlob(url: string): Promise<Blob> {
       return res.blob();
     });
     fileCache.set(url, hit);
-    hit.catch(() => fileCache.delete(url));
+    hit.then((blob) => blob.size > CACHE_MAX_FILE && fileCache.delete(url)).catch(() => fileCache.delete(url));
   }
   return hit;
 }
@@ -186,10 +223,49 @@ async function fetchBuffer(url: string): Promise<ArrayBuffer> {
   return (await cachedBlob(url)).arrayBuffer();
 }
 
-async function loadTexture(gl: WebGLRenderingContext, url: string): Promise<WebGLTexture> {
+/** A PNG's pixel size from its header, without decoding it. */
+export function pngSize(head: Uint8Array): { width: number; height: number } | null {
+  const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (head.length < 24 || sig.some((b, i) => head[i] !== b)) return null;
+  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
+}
+
+/** The size to decode a texture at: no edge over `max` (and the GPU's limit), aspect kept. */
+export function fitTexture(size: { width: number; height: number }, max: number): { width: number; height: number } {
+  const scale = Math.min(1, max / Math.max(size.width, size.height));
+  return { width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) };
+}
+
+/**
+ * The texture edge this device should get: phones and low-memory devices take
+ * 2048 (a 4096 set of four atlases is ~360 MB of GPU memory); desktops get
+ * what the rig asks for, which is sharper on a retina screen.
+ */
+export function deviceTextureCap(screenEdge: number, deviceMemoryGB: number | undefined): number {
+  if (screenEdge <= 1024 || (deviceMemoryGB !== undefined && deviceMemoryGB <= 4)) return 2048;
+  return Infinity;
+}
+
+function currentTextureCap(): number {
+  if (typeof window === "undefined") return Infinity;
+  const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return deviceTextureCap(Math.max(window.screen?.width ?? 0, window.screen?.height ?? 0), memory);
+}
+
+async function loadTexture(gl: WebGLRenderingContext, url: string, maxEdge: number): Promise<WebGLTexture> {
+  const blob = await cachedBlob(url);
+  const size = pngSize(new Uint8Array(await blob.slice(0, 24).arrayBuffer()));
+  const max = Math.min(maxEdge, currentTextureCap(), gl.getParameter(gl.MAX_TEXTURE_SIZE) as number);
+  const fit = size && Math.max(size.width, size.height) > max ? fitTexture(size, max) : null;
   // The renderer blends premultiplied colour. WebGL ignores UNPACK_PREMULTIPLY_ALPHA
-  // for ImageBitmaps, so premultiply while decoding.
-  const bitmap = await createImageBitmap(await cachedBlob(url), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
+  // for ImageBitmaps, so premultiply while decoding; oversized atlases are scaled
+  // down in the same step (in memory only; the files stay as they are).
+  const bitmap = await createImageBitmap(blob, {
+    premultiplyAlpha: "premultiply",
+    colorSpaceConversion: "none",
+    ...(fit ? { resizeWidth: fit.width, resizeHeight: fit.height, resizeQuality: "high" as const } : {}),
+  });
   const texture = gl.createTexture();
   if (!texture) throw new Error("Could not create a texture");
   gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -229,16 +305,23 @@ async function loadExpression(url: string): Promise<ExpressionParam[] | null> {
 /** Model-space bounds of every drawable, to frame the portrait. */
 export type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
 
-/** One Haru on one canvas. */
+/**
+ * One Live2D model on one canvas, driven through its rig profile (Haru, or a
+ * third-party rig). Parameters are addressed by the rig's own ids.
+ */
 export class HaruModel {
-  private readonly indices = new Map<HaruParam, number>();
-  private readonly defaults = new Map<HaruParam, number>();
+  private readonly indexCache = new Map<string, number>();
+  private readonly defaults = new Map<number, number>();
+  /** Parameters set last frame only by extras or expressions; reset to rest before the next. */
+  private loose = new Set<number>();
+  private driven = new Set<number>();
   private readonly matrix: CubismMatrix44;
   private readonly textures: WebGLTexture[] = [];
-  private readonly partParams = new Map<string, number>();
   private readonly ids: { getId(id: string): IdHandle };
   /** Haru's Blushing expression (exp3 parameters), for the blush; null if the file is missing. */
   blushing: ExpressionParam[] | null = null;
+  /** The rig's exp3 expressions by name. */
+  readonly expressions = new Map<string, ExpressionParam[]>();
   readonly bounds: Bounds;
 
   private constructor(
@@ -246,21 +329,24 @@ export class HaruModel {
     private readonly user: CubismUserModel,
     private readonly model: CubismModel,
     fw: Framework,
+    readonly rig: RigProfile,
   ) {
-    const ids = fw.CubismFramework.getIdManager();
-    for (const name of HARU_PARAMS) {
-      const index = model.getParameterIndex(ids.getId(name));
-      if (index >= 0) {
-        this.indices.set(name, index);
-        this.defaults.set(name, model.getParameterDefaultValue(index));
-      }
-    }
+    this.ids = fw.CubismFramework.getIdManager();
     this.matrix = new fw.CubismMatrix44();
-    this.ids = ids;
     this.bounds = HaruModel.measure(model);
   }
 
-  static async load(gl: WebGLRenderingContext | WebGL2RenderingContext, url: string): Promise<HaruModel> {
+  private index(id: string): number {
+    let index = this.indexCache.get(id);
+    if (index === undefined) {
+      index = this.model.getParameterIndex(this.ids.getId(id));
+      this.indexCache.set(id, index);
+      if (index >= 0) this.defaults.set(index, this.model.getParameterDefaultValue(index));
+    }
+    return index;
+  }
+
+  static async load(gl: WebGLRenderingContext | WebGL2RenderingContext, url: string, rig: RigProfile = HARU_RIG): Promise<HaruModel> {
     const fw = await loadFramework();
     const base = new URL(url, window.location.href);
     const at = (file: string) => new URL(file, base).toString();
@@ -272,7 +358,7 @@ export class HaruModel {
       fetchBuffer(at(refs.Moc)),
       refs.Physics ? fetchBuffer(at(refs.Physics)) : Promise.resolve(null),
       refs.Pose ? fetchBuffer(at(refs.Pose)) : Promise.resolve(null),
-      ...refs.Textures.map((file) => loadTexture(gl, at(file))),
+      ...refs.Textures.map((file) => loadTexture(gl, at(file), rig.maxTexture)),
     ]);
     const textures = textureResults.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value as WebGLTexture] : []));
     const failed = [mocResult, physicsResult, poseResult, ...textureResults].find((r) => r.status === "rejected");
@@ -286,7 +372,7 @@ export class HaruModel {
       user = new fw.CubismUserModel();
       user.loadModel(moc, true);
       const model = user.getModel();
-      if (!model) throw new Error("The Haru model didn't load (moc3 rejected by the Cubism Core)");
+      if (!model) throw new Error("The Live2D model didn't load (moc3 rejected by the Cubism Core)");
       if (physics) user.loadPhysics(physics, physics.byteLength);
       if (pose) user.loadPose(pose, pose.byteLength);
 
@@ -296,9 +382,13 @@ export class HaruModel {
       renderer.setIsPremultipliedAlpha(true);
       textures.forEach((texture, i) => renderer.bindTexture(i, texture));
 
-      const haru = new HaruModel(gl, user, model, fw);
+      const haru = new HaruModel(gl, user, model, fw, rig);
       haru.textures.push(...textures);
-      haru.blushing = await loadExpression(at(blushingFile(refs.Expressions)));
+      if (rig.haruBlushing) haru.blushing = await loadExpression(at(blushingFile(refs.Expressions)));
+      for (const [name, file] of Object.entries(rig.expressions ?? {})) {
+        const params = await loadExpression(at(file));
+        if (params) haru.expressions.set(name, params);
+      }
       return haru;
     } catch (error) {
       for (const texture of textures) gl.deleteTexture(texture);
@@ -329,12 +419,48 @@ export class HaruModel {
     return bounds;
   }
 
-  /** Set every driven parameter; ids the model lacks are skipped. */
-  apply(values: Partial<HaruValues>) {
-    for (const [name, index] of this.indices) {
-      const value = values[name];
-      this.model.setParameterValueByIndex(index, value ?? this.defaults.get(name) ?? 0, 1);
+  /**
+   * One frame of parameters, by the rig's ids: `driven` values are set
+   * outright; `extras` (toggles, mood switches) are added to rest; then each
+   * exp3 expression is blended in at its weight (Add, Multiply, Overwrite).
+   * Anything only extras or expressions touched goes back to rest next frame,
+   * so nothing accumulates.
+   */
+  apply(driven: Record<string, number>, extras: Record<string, number> = {}, expressionWeights: Record<string, number> = {}) {
+    const m = this.model;
+    for (const index of this.loose) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
+    // A value driven last frame but not this one (a dev force lifted) goes back to rest too.
+    for (const index of this.driven) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
+    const set = new Set<number>();
+    const loose = new Set<number>();
+    for (const [id, value] of Object.entries(driven)) {
+      const index = this.index(id);
+      if (index < 0) continue;
+      m.setParameterValueByIndex(index, value, 1);
+      set.add(index);
     }
+    for (const [id, value] of Object.entries(extras)) {
+      const index = this.index(id);
+      if (index < 0) continue;
+      const base = set.has(index) ? m.getParameterValueByIndex(index) : (this.defaults.get(index) ?? 0);
+      m.setParameterValueByIndex(index, base + value, 1);
+      if (!set.has(index)) loose.add(index);
+    }
+    for (const [name, weight] of Object.entries(expressionWeights)) {
+      const params = this.expressions.get(name);
+      if (!params || weight <= 1e-4) continue;
+      for (const p of params) {
+        const index = this.index(p.Id);
+        if (index < 0) continue;
+        const current = m.getParameterValueByIndex(index);
+        const next =
+          p.Blend === "Multiply" ? current * (1 + (p.Value - 1) * weight) : p.Blend === "Overwrite" ? current + (p.Value - current) * weight : current + p.Value * weight;
+        m.setParameterValueByIndex(index, next, 1);
+        if (!set.has(index)) loose.add(index);
+      }
+    }
+    this.loose = loose;
+    this.driven = set;
   }
 
   /**
@@ -343,11 +469,7 @@ export class HaruModel {
    */
   setParts(values: Record<string, number>) {
     for (const [id, value] of Object.entries(values)) {
-      let index = this.partParams.get(id);
-      if (index === undefined) {
-        index = this.model.getParameterIndex(this.ids.getId(id));
-        this.partParams.set(id, index);
-      }
+      const index = this.index(id);
       this.model.setParameterValueByIndex(index, value, 1);
     }
   }
@@ -383,11 +505,32 @@ export class HaruModel {
   }
 
   /**
+   * The framework (5-r.4) never deletes its clipping-mask textures and
+   * framebuffers when a renderer is released, so each model swap leaked a few
+   * on the shared context. Delete them here, before the model goes.
+   */
+  private releaseMasks() {
+    type Vec<T> = { getSize(): number; at(i: number): T } | null | undefined;
+    const manager = (this.user.getRenderer() as unknown as {
+      _clippingManager?: { _maskColorBuffers?: Vec<WebGLTexture>; _maskRenderTextures?: Vec<WebGLFramebuffer> } | null;
+    })._clippingManager;
+    const textures = manager?._maskColorBuffers;
+    const framebuffers = manager?._maskRenderTextures;
+    try {
+      for (let i = 0; textures && i < textures.getSize(); i += 1) this.gl.deleteTexture(textures.at(i));
+      for (let i = 0; framebuffers && i < framebuffers.getSize(); i += 1) this.gl.deleteFramebuffer(framebuffers.at(i));
+    } catch {
+      // A framework without these fields has nothing for us to free.
+    }
+  }
+
+  /**
    * Free the model and its textures. The framework's shader cache is shared by
    * every model on the context, so it's freed separately ({@link releaseShaders})
    * when the context itself goes away, not on a handoff.
    */
   release() {
+    this.releaseMasks();
     this.user.release();
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;

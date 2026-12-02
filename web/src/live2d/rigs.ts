@@ -1,0 +1,222 @@
+/**
+ * How each Live2D rig is driven. The stage computes one set of values in
+ * Haru's parameter space (haruParams.ts); a rig profile maps them onto that
+ * model's own parameter ids and adds what only it has: toggle constants,
+ * mood-specific parameters, and exp3 expressions for blush, tears, and moods.
+ *
+ * Ids and ranges were read from each model's cdi3.json / vtube.json and the
+ * moc3 (all standard Cubism ranges: angles ±30, body ±10, eyes 0..1 or 0..2,
+ * mouth form −1..1). Nothing of the models themselves is in this file.
+ */
+
+import type { Mood } from "../moods.ts";
+import { HARU_PARAMS, type HaruParam, type HaruValues } from "./haruParams.ts";
+
+/** One rig parameter fed from a Haru-space value: rig = offset + scale × value. */
+export type ParamTarget = { id: string; scale?: number; offset?: number };
+
+export type RigProfile = {
+  id: string;
+  /** Haru-space value → this rig's parameter(s). Unlisted values aren't driven. */
+  params: Partial<Record<HaruParam, ParamTarget[]>>;
+  /** Parameters held at a value every frame (toggles: colour sets, accessories). */
+  constants?: Record<string, number>;
+  /** Parameters added at a mood's weight (a rig's own "angry face" switch, tears, eye shapes). */
+  moodParams?: Partial<Record<Mood, Record<string, number>>>;
+  /** exp3 files (relative to the model3.json) by name. */
+  expressions?: Record<string, string>;
+  /** Which expression carries blush and tears, and which come in with a mood (at its weight × the given weight). */
+  blushExpression?: string;
+  tearsExpression?: string;
+  moodExpressions?: Partial<Record<Mood, { name: string; weight: number }[]>>;
+  /** Haru's arm-change pose (pose3 arm sets). */
+  armPose?: boolean;
+  /** Haru's Blushing exp3 uses Haru's ids, so it's applied in Haru space (withBlush). */
+  haruBlushing?: boolean;
+  /** Portrait framing: fraction of the model height above the hair (negative = room) and how much shows. */
+  framing: { top: number; span: number };
+  /** Largest texture edge uploaded to the GPU on a desktop (larger ones are scaled down while decoding; phones cap at 2048). */
+  maxTexture: number;
+};
+
+const same = (ids: readonly HaruParam[], map: (id: HaruParam) => string): Partial<Record<HaruParam, ParamTarget[]>> =>
+  Object.fromEntries(ids.map((id) => [id, [{ id: map(id) }]]));
+
+/** Cubism's standard ids (ParamAngleX, ParamEyeLOpen, …) for the Haru-space values that have one. */
+const STANDARD: Partial<Record<HaruParam, ParamTarget[]>> = {
+  PARAM_ANGLE_X: [{ id: "ParamAngleX" }],
+  PARAM_ANGLE_Y: [{ id: "ParamAngleY" }],
+  PARAM_ANGLE_Z: [{ id: "ParamAngleZ" }],
+  PARAM_BODY_ANGLE_X: [{ id: "ParamBodyAngleX" }],
+  PARAM_BODY_ANGLE_Y: [{ id: "ParamBodyAngleY" }],
+  PARAM_BODY_ANGLE_Z: [{ id: "ParamBodyAngleZ" }],
+  PARAM_EYE_L_OPEN: [{ id: "ParamEyeLOpen" }],
+  PARAM_EYE_R_OPEN: [{ id: "ParamEyeROpen" }],
+  PARAM_EYE_L_SMILE: [{ id: "ParamEyeLSmile" }],
+  PARAM_EYE_R_SMILE: [{ id: "ParamEyeRSmile" }],
+  PARAM_EYE_BALL_X: [{ id: "ParamEyeBallX" }],
+  PARAM_EYE_BALL_Y: [{ id: "ParamEyeBallY" }],
+  PARAM_BROW_L_Y: [{ id: "ParamBrowLY" }],
+  PARAM_BROW_R_Y: [{ id: "ParamBrowRY" }],
+  PARAM_BROW_L_ANGLE: [{ id: "ParamBrowLAngle" }],
+  PARAM_BROW_R_ANGLE: [{ id: "ParamBrowRAngle" }],
+  PARAM_BROW_L_FORM: [{ id: "ParamBrowLForm" }],
+  PARAM_BROW_R_FORM: [{ id: "ParamBrowRForm" }],
+  PARAM_MOUTH_FORM: [{ id: "ParamMouthForm" }],
+  PARAM_MOUTH_OPEN_Y: [{ id: "ParamMouthOpenY" }],
+  PARAM_BREATH: [{ id: "ParamBreath" }],
+  PARAM_TERE: [{ id: "ParamCheek" }],
+};
+
+/** Live2D's standard Haru: our values are already in her space. */
+export const HARU_RIG: RigProfile = {
+  id: "haru",
+  params: same(HARU_PARAMS, (id) => id),
+  armPose: true,
+  haruBlushing: true,
+  framing: { top: -0.07, span: 0.74 },
+  maxTexture: 1024,
+};
+
+/**
+ * Strawberry Angel (dreamboxworkshop), for Nef. No eye-smile or brow-angle
+ * parameters: laughing uses its "><" eyes (Param81), tears its crying layer
+ * (Param12), angry and heartbroken a touch of its gloom shading (Param14).
+ * ParamEyeForm/ParamEyeForm2 are per-eye shape keys; left at rest.
+ */
+export const ANGEL_RIG: RigProfile = {
+  id: "angel",
+  params: {
+    ...STANDARD,
+    PARAM_EYE_L_SMILE: [{ id: "Param81", scale: 0.9 }],
+    PARAM_EYE_R_SMILE: [],
+    PARAM_BROW_L_ANGLE: [],
+    PARAM_BROW_R_ANGLE: [],
+  },
+  moodParams: {
+    heartbroken: { Param12: 1, Param14: 0.35 },
+    angry: { Param14: 0.4 },
+    flustered: { ParamCheek2: 0.8 },
+  },
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
+/**
+ * Narielle, for Amy. Full standard face set; its exp3s carry blush, tears,
+ * and the scared and upset faces. Colour sets are parameters (Param clothes,
+ * Param3 hair, Param4 eyes); the stage picks the set nearest Amy's design.
+ */
+export const NARIELLE_RIG: RigProfile = {
+  id: "narielle",
+  params: { ...STANDARD, PARAM_TERE: [] },
+  // Its own colour sets: hair −1 is black with tinted tips (recoloured amethyst), eyes 2 violet.
+  constants: { Param3: -1, Param4: 2 },
+  expressions: {
+    blush: "blush.exp3.json",
+    cry: "cry.exp3.json",
+    scared: "scared.exp3.json",
+    upset: "upset.exp3.json",
+    squeezed: "squeezed eyes.exp3.json",
+  },
+  blushExpression: "blush",
+  tearsExpression: "cry",
+  moodExpressions: {
+    scared: [{ name: "scared", weight: 1 }],
+    heartbroken: [{ name: "upset", weight: 0.8 }],
+    angry: [{ name: "upset", weight: 0.6 }],
+    jealous: [{ name: "upset", weight: 0.35 }],
+  },
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
+/**
+ * TUBASA_014, for Sunny, used exactly as shipped (her licence forbids
+ * changing the model data). Brows are split L/R under non-standard ids;
+ * ParamCheek is her blush; Param87 her angry face.
+ */
+export const TUBASA_RIG: RigProfile = {
+  id: "tubasa",
+  params: {
+    ...STANDARD,
+    PARAM_BROW_L_Y: [{ id: "ParamBrowRY2" }],
+    PARAM_BROW_R_Y: [{ id: "ParamBrowRY" }],
+    PARAM_BROW_L_FORM: [{ id: "ParamBrowRForm3" }],
+    PARAM_BROW_R_FORM: [{ id: "ParamBrowRForm" }],
+    PARAM_BROW_L_ANGLE: [{ id: "ParamBrowRAngle2" }],
+    PARAM_BROW_R_ANGLE: [{ id: "ParamBrowRAngle" }],
+  },
+  moodParams: {
+    angry: { Param87: 1 },
+    tsundere: { Param87: 0.35 },
+    jealous: { Param87: 0.3 },
+  },
+  framing: { top: -0.06, span: 0.4 },
+  maxTexture: 4096,
+};
+
+/**
+ * Kuro-chan (kuroch), for Yuri. A standard face set with brow angles and
+ * eye smiles; ParamCheek is her blush. No tears or extra mood switches.
+ */
+export const KURO_RIG: RigProfile = {
+  id: "kuro",
+  params: { ...STANDARD },
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
+export const RIGS: Readonly<Record<string, RigProfile>> = {
+  kuro: KURO_RIG,
+  haru: HARU_RIG,
+  angel: ANGEL_RIG,
+  narielle: NARIELLE_RIG,
+  tubasa: TUBASA_RIG,
+};
+
+export function rigFor(id: string | undefined): RigProfile {
+  return (id && RIGS[id]) || HARU_RIG;
+}
+
+/** Map Haru-space values onto rig parameter values (id → value). */
+export function rigValues(rig: RigProfile, values: Partial<HaruValues>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [from, targets] of Object.entries(rig.params) as [HaruParam, ParamTarget[]][]) {
+    const v = values[from];
+    if (v === undefined) continue;
+    for (const t of targets) out[t.id] = (out[t.id] ?? 0) + (t.offset ?? 0) + (t.scale ?? 1) * v;
+  }
+  return out;
+}
+
+/** The rig's toggles plus its mood parameters at each mood's weight. */
+export function rigExtras(rig: RigProfile, weights: Partial<Record<Mood, number>>): Record<string, number> {
+  const out: Record<string, number> = { ...rig.constants };
+  for (const [mood, params] of Object.entries(rig.moodParams ?? {}) as [Mood, Record<string, number>][]) {
+    const w = weights[mood] ?? 0;
+    if (w <= 1e-4) continue;
+    for (const [id, v] of Object.entries(params)) out[id] = (out[id] ?? 0) + v * w;
+  }
+  return out;
+}
+
+/** Expression weights this frame: blush, tears, and each mood's own faces. */
+export function rigExpressionWeights(
+  rig: RigProfile,
+  blush: number,
+  tears: number,
+  weights: Partial<Record<Mood, number>>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const add = (name: string | undefined, w: number) => {
+    if (!name || w <= 1e-4) return;
+    out[name] = Math.min(1, (out[name] ?? 0) + w);
+  };
+  add(rig.blushExpression, blush);
+  add(rig.tearsExpression, tears);
+  for (const [mood, list] of Object.entries(rig.moodExpressions ?? {}) as [Mood, { name: string; weight: number }[]][]) {
+    for (const e of list) add(e.name, (weights[mood] ?? 0) * e.weight);
+  }
+  return out;
+}

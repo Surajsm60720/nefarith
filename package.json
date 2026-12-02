@@ -15,7 +15,8 @@
     "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py",
     "vrm:design": "tmp/kokoro/venv/bin/python -I scripts/vrm_design.py",
     "live2d:fetch": "node scripts/live2d-fetch.mjs",
-    "live2d:import": "node scripts/live2d-import.mjs"
+    "live2d:import": "node scripts/live2d-import.mjs",
+    "live2d:rigs": "node scripts/live2d-rigs.mjs"
   },
   "engines": {
     "node": ">=24"
