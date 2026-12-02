@@ -259,7 +259,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     liveSpeech.forget(purged.messageIds);
     return purged;
   };
-  const schedulePurge = () => {
+  const schedulePurge = (delayMs = undoMs) => {
     const timer = setTimeout(() => {
       purgeTimers.delete(timer);
       try {
@@ -267,10 +267,23 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       } catch (error) {
         app.log.error(error, "purge of deleted chats failed");
       }
-    }, undoMs + 50);
+    }, Math.max(0, delayMs) + 50);
     timer.unref();
     purgeTimers.add(timer);
   };
+  const purgeAtFor = (deletedAt: string) => new Date(Date.parse(deletedAt) + undoMs).toISOString();
+
+  // On start: what ran out while the hub was down goes now; the rest keeps the
+  // time it had left, so a restart never cuts an Undo short.
+  purgeExpired();
+  for (const pending of db.listDeletedThreads()) schedulePurge(Date.parse(pending.deleted_at) + undoMs - Date.now());
+
+  /** What can still be undone, so a reloaded page can offer Undo again for the time left. */
+  app.get("/api/threads/deleted", async () => ({
+    now: new Date().toISOString(),
+    undoMs,
+    deleted: db.listDeletedThreads().map((thread) => ({ ...thread, purgeAt: purgeAtFor(thread.deleted_at) })),
+  }));
   app.addHook("onClose", async () => {
     for (const timer of purgeTimers) clearTimeout(timer);
     purgeTimers.clear();

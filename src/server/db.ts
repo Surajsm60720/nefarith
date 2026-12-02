@@ -243,6 +243,13 @@ export function openDb(cfg: Config) {
       });
     },
 
+    /** Chats waiting out their undo window, oldest deletion first. */
+    listDeletedThreads(): { id: string; title: string; deleted_at: string }[] {
+      return db
+        .prepare(`SELECT id, title, deleted_at FROM threads WHERE deleted_at IS NOT NULL ORDER BY deleted_at ASC, id ASC`)
+        .all() as { id: string; title: string; deleted_at: string }[];
+    },
+
     /** Every message id in these chats, deleted or not. */
     messageIdsIn(threadIds: string[]): string[] {
       const of = db.prepare(`SELECT id FROM messages WHERE thread_id = ?`);
@@ -443,7 +450,7 @@ export function openDb(cfg: Config) {
     },
   };
 
-  // A chat deleted before the hub stopped is past its undo window now.
-  store.purgeDeletedThreads();
+  // Chats deleted before a restart are purged by the app on start, each when its
+  // own undo window ends (see createApp), so a restart never ends Undo early.
   return store;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, liveBatches, olderThan, undoAll, undoText, type UndoBatch } from "./chats.ts";
+import { batchEnds, batchesFromPending, chatsWord, cleanTitle, deletedText, focusAfterRemoval, lastActiveLabel, liveBatches, olderThan, undoAll, undoText, type UndoBatch } from "./chats.ts";
 
 const NOW = new Date(2026, 11, 1, 15, 0).getTime();
 const daysAgo = (n: number, hour = 12) => {
@@ -92,5 +92,37 @@ describe("undo batches", () => {
     const all = undoAll([batch(["a"], 0), batch(["b", "c"], 1)]);
     expect(all.ids).toEqual(["a", "b", "c"]);
     expect(all.titles.get("b")).toBe("B");
+  });
+});
+
+describe("Undo after a reload", () => {
+  const hubNow = "2026-12-02T10:00:20.000Z";
+  const row = (id: string, deletedAt: string) => ({
+    id,
+    title: id.toUpperCase(),
+    deleted_at: deletedAt,
+    purgeAt: new Date(Date.parse(deletedAt) + 30_000).toISOString(),
+  });
+
+  it("rebuilds one batch per delete, each with the time it has left", () => {
+    const local = 5_000_000;
+    const batches = batchesFromPending(
+      [row("a", "2026-12-02T10:00:00.000Z"), row("b", "2026-12-02T10:00:15.000Z"), row("c", "2026-12-02T10:00:15.000Z")],
+      hubNow,
+      30_000,
+      local,
+    );
+    expect(batches.map((batch) => batch.ids)).toEqual([["a"], ["b", "c"]]);
+    // a: 10 s left on the hub, so 9 s of Undo here; b+c: 25 s left, 24 s here.
+    expect(batchEnds(batches[0]!) - local).toBe(9_000);
+    expect(batchEnds(batches[1]!) - local).toBe(24_000);
+    expect(undoText(batches)).toBe("Deleted 2 chats and 1 more.");
+  });
+
+  it("skips what is about to go, and works when the page's clock is off", () => {
+    const batches = batchesFromPending([row("a", "2026-12-02T09:59:50.500Z")], hubNow, 30_000, 123);
+    expect(batches).toEqual([]);
+    const skewed = batchesFromPending([row("b", "2026-12-02T10:00:10.000Z")], hubNow, 30_000, 999_999_999);
+    expect(batchEnds(skewed[0]!) - 999_999_999).toBe(19_000);
   });
 });

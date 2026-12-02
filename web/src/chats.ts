@@ -112,3 +112,32 @@ export function undoAll(batches: UndoBatch[]): { ids: string[]; titles: Map<stri
   for (const batch of batches) batch.ids.forEach((id, i) => titles.set(id, batch.titles[i] ?? "Chat"));
   return { ids: [...titles.keys()], titles };
 }
+
+/** A deletion the hub is still holding, as GET /api/threads/deleted lists it. */
+export type PendingDeletion = { id: string; title: string; deleted_at: string; purgeAt: string };
+
+/**
+ * Undo batches rebuilt from the hub (after a reload, or another tab): one per
+ * delete (same deleted_at), each keeping the time it has left. Time is read
+ * off the hub's clock (`hubNow`) and placed on this page's (`localNow`).
+ */
+export function batchesFromPending(
+  pending: PendingDeletion[],
+  hubNow: string,
+  undoMs: number,
+  localNow = Date.now(),
+): UndoBatch[] {
+  const groups = new Map<string, PendingDeletion[]>();
+  for (const row of pending) groups.set(row.deleted_at, [...(groups.get(row.deleted_at) ?? []), row]);
+  const offset = localNow - Date.parse(hubNow);
+  return [...groups.entries()]
+    .sort(([a], [b]) => Date.parse(a) - Date.parse(b))
+    .map(([, rows]) => ({
+      ids: rows.map((row) => row.id),
+      titles: rows.map((row) => row.title),
+      // Ends where the hub says, moved onto this page's clock.
+      at: Date.parse(rows[0]!.purgeAt) + offset - undoMs,
+      undoMs,
+    }))
+    .filter((batch) => batchEnds(batch) > localNow);
+}

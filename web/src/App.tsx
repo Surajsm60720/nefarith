@@ -1410,6 +1410,7 @@ export default function App() {
               onNew={() => void createThread()}
               onDelete={chatActions.remove}
               onRestore={chatActions.restore}
+              onLoadPending={chatActions.pending}
               onRefresh={refreshChats}
               onRename={renameChat}
             >

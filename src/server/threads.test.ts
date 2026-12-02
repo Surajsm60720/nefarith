@@ -392,24 +392,78 @@ describe("work that finishes after a chat is deleted", () => {
   });
 });
 
-describe("a hub restart", () => {
-  it("purges chats deleted before it stopped", () => {
-    const dir = mkdtempSync(join(tmpdir(), "nef-restart-"));
-    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") };
-    try {
-      const first = openDb(cfg);
-      const now = new Date().toISOString();
-      first.createThread("gone", "Gone", now);
-      first.createThread("kept", "Kept", now);
-      first.softDeleteThreads(["gone"], now);
-      first.close();
+describe("Undo across a page reload or a hub restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-restart-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), notesDir: join(dir, "notes") };
+  const agents = loadAgents(cfg.root);
+  const WINDOW = 600;
+  const start = async (db: Db) =>
+    createApp({
+      cfg,
+      db,
+      anthropic: heldModel({ gate: null, started: () => {} }),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache: createSpeechCache(),
+      agents,
+      undoMs: WINDOW,
+    });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-      const second = openDb(cfg);
-      assert.equal(second.findThread("gone"), undefined);
-      assert.ok(second.getThread("kept"));
-      second.close();
+  it("lists what can still be undone, with when each one goes", async () => {
+    const db = openDb(cfg);
+    const app = await start(db);
+    try {
+      const now = new Date().toISOString();
+      db.createThread("r1", "Kept for undo", now);
+      db.createThread("r2", "Live", now);
+      await app.inject({ method: "DELETE", url: "/api/threads/r1", payload: {} });
+      const res = await app.inject({ method: "GET", url: "/api/threads/deleted" });
+      assert.equal(res.statusCode, 200);
+      const body = res.json() as { now: string; undoMs: number; deleted: { id: string; title: string; deleted_at: string; purgeAt: string }[] };
+      assert.equal(body.undoMs, WINDOW);
+      assert.deepEqual(body.deleted.map((row) => [row.id, row.title]), [["r1", "Kept for undo"]]);
+      const left = Date.parse(body.deleted[0]!.purgeAt) - Date.parse(body.now);
+      assert.ok(left > WINDOW - 200 && left <= WINDOW, `time left ${left}`);
+      // The chat list route isn't shadowed by it.
+      assert.equal((await app.inject({ method: "GET", url: "/api/threads/r2" })).statusCode, 200);
+
+      // Undone in another tab: gone from the pending list, and a second Undo says so.
+      assert.equal((await app.inject({ method: "POST", url: "/api/threads/restore", payload: { ids: ["r1"] } })).statusCode, 200);
+      assert.deepEqual((await app.inject({ method: "GET", url: "/api/threads/deleted" })).json().deleted, []);
+      const again = await app.inject({ method: "POST", url: "/api/threads/restore", payload: { ids: ["r1"] } });
+      assert.equal(again.statusCode, 404);
+      assert.equal(again.json().error, "Already back, or gone for good.");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      await app.close();
+      db.close();
+    }
+  });
+
+  it("a restart keeps each deletion's remaining time, and purges only what ran out", async () => {
+    let db = openDb(cfg);
+    let app = await start(db);
+    db.createThread("expired", "Ran out while down", new Date().toISOString());
+    db.createThread("pending", "Still undoable", new Date().toISOString());
+    db.softDeleteThreads(["expired"], new Date(Date.now() - WINDOW - 1000).toISOString());
+    await app.inject({ method: "DELETE", url: "/api/threads/pending", payload: {} });
+    await app.close();
+    db.close();
+
+    await wait(200); // the hub is down for part of the window
+    db = openDb(cfg);
+    assert.ok(db.findThread("pending")?.deleted_at, "opening the database purges nothing");
+    app = await start(db);
+    try {
+      assert.equal(db.findThread("expired"), undefined, "past its window: purged on start");
+      assert.ok(db.findThread("pending"), "inside its window: kept");
+      const pending = (await app.inject({ method: "GET", url: "/api/threads/deleted" })).json().deleted;
+      assert.deepEqual(pending.map((row: { id: string }) => row.id), ["pending"]);
+
+      await wait(WINDOW - 200 + 200);
+      assert.equal(db.findThread("pending"), undefined, "purged when its own window ended");
+    } finally {
+      await app.close();
+      db.close();
     }
   });
 });

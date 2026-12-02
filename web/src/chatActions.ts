@@ -4,7 +4,7 @@
  * to it. What the hub did is reported first; a failing follow-up (list
  * reload, opening a chat) becomes a warning, never a lost Undo.
  */
-import type { ChatSummary } from "./chats.ts";
+import type { ChatSummary, PendingDeletion } from "./chats.ts";
 
 export type DeleteRequest = { ids: string[] } | { olderThanDays: number };
 export type DeleteOutcome = { deleted: string[]; undoMs: number; warning?: string };
@@ -124,7 +124,13 @@ export function createChatActions(deps: () => ChatActionDeps) {
     }
   }
 
-  return { remove, restore, movedAway: () => movedAway.map((entry) => ({ ...entry })) };
+  /** Deletions the hub can still undo (survives a page reload). */
+  async function pending(): Promise<{ hubNow: string; undoMs: number; deleted: PendingDeletion[] }> {
+    const data = await deps().api("/api/threads/deleted");
+    return { hubNow: data.now as string, undoMs: data.undoMs as number, deleted: (data.deleted ?? []) as PendingDeletion[] };
+  }
+
+  return { remove, restore, pending, movedAway: () => movedAway.map((entry) => ({ ...entry })) };
 }
 
 export type ChatActions = ReturnType<typeof createChatActions>;

@@ -6,6 +6,7 @@ import {
   cleanTitle,
   deletedText,
   batchEnds,
+  batchesFromPending,
   focusAfterRemoval,
   lastActiveLabel,
   liveBatches,
@@ -13,6 +14,7 @@ import {
   undoAll,
   undoText,
   type ChatSummary,
+  type PendingDeletion,
   type UndoBatch,
 } from "./chats.ts";
 import type { DeleteOutcome, DeleteRequest, RestoreOutcome } from "./chatActions.ts";
@@ -27,6 +29,8 @@ type Props = {
   onNew: () => void;
   onDelete: (request: DeleteRequest) => Promise<DeleteOutcome>;
   onRestore: (ids: string[]) => Promise<RestoreOutcome>;
+  /** What the hub can still undo: Undo comes back after a reload or in another tab. */
+  onLoadPending: () => Promise<{ hubNow: string; undoMs: number; deleted: PendingDeletion[] }>;
   /** Reload the list from the hub (another tab may have changed it). */
   onRefresh: () => Promise<void>;
   onRename: (id: string, title: string) => Promise<void>;
@@ -69,7 +73,19 @@ function BinGlyph() {
 }
 
 /** Past chats: open, start, rename and delete them, one at a time or several at once. */
-export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onRestore, onRefresh, onRename, children }: Props) {
+export function ChatsPanel({
+  chats,
+  activeId,
+  busy,
+  onOpen,
+  onNew,
+  onDelete,
+  onRestore,
+  onLoadPending,
+  onRefresh,
+  onRename,
+  children,
+}: Props) {
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [pruneOpen, setPruneOpen] = useState(false);
@@ -80,6 +96,10 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
   /** Deletes that can still be undone, oldest first; each runs out on its own. */
   const [undos, setUndos] = useState<UndoBatch[]>([]);
   const undoBar = useRef<HTMLDivElement>(null);
+  /** Bumped by every delete or undo here, so an older read of the hub never overwrites it. */
+  const undoVersion = useRef(0);
+  const loadPending = useRef(onLoadPending);
+  loadPending.current = onLoadPending;
   const [said, setSaid] = useState("");
   const [error, setError] = useState("");
   /** Where focus goes once the list has re-rendered: a chat id, or "new". */
@@ -124,6 +144,33 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
     }
   }, [renamingId]);
 
+  // The hub holds deletions for their whole window, so Undo survives a reload,
+  // a tab switch, or a hub restart; coming back to the page picks up what
+  // another tab undid or deleted.
+  useEffect(() => {
+    let gone = false;
+    const sync = async () => {
+      const version = undoVersion.current;
+      try {
+        const { hubNow, undoMs, deleted } = await loadPending.current();
+        if (!gone && version === undoVersion.current) setUndos(batchesFromPending(deleted, hubNow, undoMs));
+      } catch {
+        // Undo just isn't offered again; nothing else depends on it.
+      }
+    };
+    void sync();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      gone = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, []);
+
   // Each delete leaves the bar a second before the hub purges it.
   useEffect(() => {
     if (!undos.length) return;
@@ -147,6 +194,7 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
     const order = chats.map((chat) => chat.id);
     const titles = new Map(chats.map((chat) => [chat.id, chat.title]));
     try {
+      undoVersion.current += 1;
       const outcome = await onDelete(request);
       if (!outcome.deleted.length) {
         say("Nothing to delete.");
@@ -176,6 +224,7 @@ export function ChatsPanel({ chats, activeId, busy, onOpen, onNew, onDelete, onR
     const live = liveBatches(undos);
     if (!live.length || pending) return;
     const all = undoAll(live);
+    undoVersion.current += 1;
     setPending(true);
     setError("");
     try {
