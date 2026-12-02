@@ -35,7 +35,8 @@ const ASSIGNMENTS = {
   nef: { slug: "model-7cb5e918", rig: "angel", credit: "Model: dreamboxworkshop", mesh: ["angel", "nef"], texture: 4096 },
   capella: { slug: "model-7cb5e918", rig: "angel", credit: "Model: dreamboxworkshop", mesh: ["angel", "capella"], texture: 4096 },
   // Live2D's own sample: the same notice as Haru.
-  amethyst: { sample: "epsilon", rig: "epsilon", credit: SAMPLE_CREDIT, mesh: ["epsilon", "amethyst"], texture: 1024 },
+  // IceGirl, bought by the owner (commercial and personal use granted). Epsilon stays fetched but unused.
+  amethyst: { folder: "IceGirl_Live2d/IceGIrl Live2D", rig: "ice", credit: "Model: TianyeLulu", mesh: ["ice", "amethyst"], texture: 4096 },
   // The owner's model of unknown source: local testing only until its licence is known.
   yuri: { folder: "YELLOW_HAIR_GIRL", rig: "yellow", credit: "Model: unknown source", mesh: ["yellow", "yuri"], texture: 4096 },
   // Her licence forbids modifying the model data: used as shipped, scaled only in memory at load.

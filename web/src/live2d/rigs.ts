@@ -213,7 +213,33 @@ export const YELLOW_RIG: RigProfile = {
   maxTexture: 4096,
 };
 
+/**
+ * IceGirl (TianyeLulu), for Amy. Standard face ids, plus her own switches:
+ * Param31 blush, Param44 tears, Param33 anger mark, Param50 embarrassed
+ * lines, Param34 question mark, JingYa surprised mouth, WaiZui crooked mouth.
+ * The crown (Param40) and ice wings (Param41) are switched off; Param51 0
+ * keeps her long loose hair (1 is twin tails).
+ */
+export const ICE_RIG: RigProfile = {
+  id: "ice",
+  params: { ...STANDARD, PARAM_TERE: [{ id: "Param31" }] },
+  // Param40/Param41 at 1 hide the crown and the ice wings; Param51 0 is her long loose hair.
+  constants: { Param40: 1, Param41: 1 },
+  tearsParams: { Param44: 1 },
+  moodParams: {
+    angry: { Param33: 1 },
+    scared: { JingYa: -0.8, Param50: 0.5 },
+    flustered: { Param50: 0.8 },
+    jealous: { WaiZui: 0.45 },
+    tsundere: { WaiZui: -0.35 },
+  },
+  faceParts: ["Part15"],
+  framing: { top: -0.04, span: 0.5 },
+  maxTexture: 4096,
+};
+
 export const RIGS: Readonly<Record<string, RigProfile>> = {
+  ice: ICE_RIG,
   epsilon: EPSILON_RIG,
   yellow: YELLOW_RIG,
   kuro: KURO_RIG,

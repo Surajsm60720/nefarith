@@ -57,6 +57,18 @@ LAYOUTS: dict[str, dict[str, str]] = {
         "PARTS_01_CLOTHES": "body", "PARTS_01_BODY": "body", "PARTS_01_ARM_R": "body", "PARTS_01_ARM_L": "body",
         "PARTS_01_FOOT": "legs",
     },
+    # IceGirl (TianyeLulu). Crown and wings are hidden on stage by her own switches.
+    "ice": {
+        **{p: "hair" for p in ("Part7", "Part8", "Part9", "Part32", "Part33", "ArtMesh99_Skinning", "Part36", "Part92", "Part56", "ArtMesh327_Skinning", "ArtMesh327_Skinning2")},
+        **{p: "eye" for p in ("Part14", "Part83", "Part84", "Part6")},
+        **{p: "face" for p in ("Part15", "Part13", "Part17", "Part18", "Part81", "Part82", "Part88", "Part90", "Part91", "Part85", "Part86", "Part89", "Part87", "Part97", "Part61", "Part62")},
+        **{p: "mouth" for p in ("Part12", "Part57", "Part58", "Part59", "Part60")},
+        **{p: "ribbon" for p in ("Part3", "Part10", "Part19", "Part20", "Part25", "Part30", "Part73", "Part21", "Part24", "Part16", "Part79", "Part80")},
+        **{p: "body" for p in ("Part22", "Part23", "Part26", "Part27", "Part28", "Part75", "Part76", "Part77", "Part78", "Part100", "Part98", "Part102", "Part99")},
+        **{p: "legs" for p in ("Part29", "Part31", "Part74")},
+        "Part34": "wings",
+        **{p: "face" for p in ("Part35", "Part71", "Part72", "Part95", "Part96", "Part101", "Part103", "Part104", "Part105", "Part106", "Part107", "Part108")},
+    },
     # The owner's yellow-haired model (source unknown; local testing only).
     "yellow": {
         "Part01HairFront001": "hair", "Part01HairSide001": "hair", "Part01HairBack001": "hair",
@@ -121,6 +133,17 @@ PALETTES: dict[str, dict] = {
 
 # Drawables (by id) that take a palette's "silver" ramp instead of "fabric" (trim pieces).
 SILVER_PIECES: dict[str, set[str]] = {"yellow": {"ArtMesh8"}}
+
+# Single drawables whose role their parts don't tell (a hair piece filed under the head).
+DRAWABLE_ROLES: dict[str, dict[str, str]] = {
+    "ice": {
+        **{d: "hair" for d in ("ArtMesh", "ArtMesh317", "ArtMesh99", "ArtMesh237", "ArtMesh326", "ArtMesh79", "ArtMesh381", "ArtMesh236")},
+        **{d: "face" for d in ("ArtMesh308", "ArtMesh85", "ArtMesh84", "ArtMesh67", "ArtMesh342")},
+    }
+}
+
+# Parts holding the eyebrows (they take the palette's brow ramp).
+BROW_PARTS: dict[str, set[str]] = {"ice": {"Part6"}, "yellow": {"Part01Brow001"}, "epsilon": {"PARTS_01_BROW_001"}}
 
 # Light, warm drawables are taken as skin and kept whole; these are fabric despite their
 # warm cream colour (the sweater pieces of the yellow-haired model).
@@ -302,6 +325,7 @@ def main() -> None:
     layout, pal = LAYOUTS[layout_id], PALETTES[palette_id]
     silver = SILVER_PIECES.get(layout_id, set())
     fabric_ids = FABRIC_PIECES.get(layout_id, set())
+    brow_parts = BROW_PARTS.get(layout_id, set())
     out.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     for ti, path in enumerate(textures):
@@ -320,7 +344,7 @@ def main() -> None:
         for idx, d in enumerate(mesh["drawables"]):
             if d["texture"] != ti:
                 continue
-            role = next((layout[p] for p in d["parts"] if p in layout), "body")
+            role = DRAWABLE_ROLES.get(layout_id, {}).get(d["id"]) or next((layout[p] for p in d["parts"] if p in layout), "body")
             r = rasterise(d, size)
             if r is None:
                 continue
@@ -340,8 +364,8 @@ def main() -> None:
             sub_a = alpha[y0:y1, x0:x1] * sel
             kind = "fabric"
             if role == "eye":
-                kind = "brow" if any("BROW" in p.upper() or p == "Part01Brow001" for p in d["parts"]) else classify_eye(sub_rgb, sub_a)
-                if kind == "brow" and classify_eye(sub_rgb, sub_a) == "keep":
+                kind = "brow" if any(p in brow_parts for p in d["parts"]) else classify_eye(sub_rgb, sub_a)
+                if kind == "brow" and classify_eye(sub_rgb, sub_a) == "keep" and layout_id not in ("ice",):
                     kind = "keep"
             if d["id"] in silver:
                 kind = "silver"

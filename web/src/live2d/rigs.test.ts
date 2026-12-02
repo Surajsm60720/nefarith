@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { composeFace, MoodMixer } from "../moods.ts";
 import { haruValues, type HaruPose } from "./haruParams.ts";
-import { ANGEL_RIG, EPSILON_RIG, HARU_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
+import { ANGEL_RIG, EPSILON_RIG, HARU_RIG, ICE_RIG, KURO_RIG, NARIELLE_RIG, YELLOW_RIG, rigExpressionWeights, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
 import { deviceTextureCap, faceMatrix, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
 
 const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, arms: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
@@ -25,7 +25,7 @@ describe("rig profiles", () => {
 
   it("standard rigs get lip sync, blink, gaze, head and breath on Cubism's standard ids", () => {
     const v = values("neutral", 0.8);
-    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG, YELLOW_RIG]) {
+    for (const rig of [ANGEL_RIG, NARIELLE_RIG, TUBASA_RIG, KURO_RIG, YELLOW_RIG, ICE_RIG]) {
       const out = rigValues(rig, v);
       expect(out.ParamMouthOpenY, rig.id).toBeGreaterThan(0.5);
       expect(out.ParamEyeLOpen, rig.id).toBeCloseTo(v.PARAM_EYE_L_OPEN);
@@ -133,6 +133,17 @@ describe("Epsilon and framing", () => {
       expect((top + bottom) / 2).toBeCloseTo(1 - 0.7);
       expect(m[0]! * ((face.minX + face.maxX) / 2) + m[12]!).toBeCloseTo(0);
     }
+  });
+});
+
+describe("IceGirl", () => {
+  it("keeps her crown and ice wings switched off, and maps blush, tears and the anger mark", () => {
+    const extras = rigExtras(ICE_RIG, { angry: 1 }, 0.7);
+    expect(extras.Param40).toBe(1);
+    expect(extras.Param41).toBe(1);
+    expect(extras.Param33).toBe(1);
+    expect(extras.Param44).toBeCloseTo(0.7);
+    expect(rigValues(ICE_RIG, { ...values(), PARAM_TERE: 0.6 }).Param31).toBeCloseTo(0.6);
   });
 });
 
