@@ -127,6 +127,15 @@ describe("noticesFrom", () => {
     expect(noticeAsk(notices[0]!, notices)).toEqual({ before: "Say “remember …” again, or add it in", link: "Memory" });
   });
 
+  it("flags a reply cut off, and a “noted” that is only waiting for an OK", () => {
+    const notices = noticesFrom({ cutOff: true, unconfirmed: true }, at);
+    expect(notices.map((n) => n.kind).sort()).toEqual(["cutoff", "unconfirmed"]);
+    const text = notices.map((n) => noticeText(n, () => "Nef"));
+    expect(text).toContain("Nef's reply was cut off.");
+    expect(text).toContain("Nef said it's kept, but it's waiting for your OK.");
+    expect(noticesFrom({ cutOff: false, unconfirmed: false }, at)).toEqual([]);
+  });
+
   it("reads a correction as Updated: before → after", () => {
     const notices = noticesFrom(
       { updated: [{ id: 7, before: "Meera's birthday is 14 March.", after: "Meera's birthday is 14 April." }, { id: 8 }] },

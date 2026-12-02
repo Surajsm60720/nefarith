@@ -167,6 +167,8 @@ export function createMemoryToolbox(args: {
   const counts = { owner: 0, work: 0, done: 0, fix: 0 };
   /** Save and propose calls the model made this reply (applied or not): the consistency check reads this. */
   let saveAttempts = 0;
+  /** Saves that were already there this turn (a companion asked alongside her saved it first): landed all the same. */
+  let duplicates = 0;
   let toolCalls = 0;
 
   function remember(line: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
@@ -177,6 +179,7 @@ export function createMemoryToolbox(args: {
     }
     const normal = normalizeContent(line.content);
     if (savedThisTurn?.has(normal)) {
+      duplicates += 1;
       return { outcome: { content: "Already saved.", status: "duplicate" }, memory: null };
     }
     savedThisTurn?.add(normal);
@@ -281,6 +284,8 @@ export function createMemoryToolbox(args: {
       for (const fix of lines.fixes) correct(fix);
     },
     saveAttempts: () => saveAttempts,
+    /** Anything that landed: saved, suggested, closed, corrected, or already saved this turn. */
+    landed: () => effects.remembered.length + effects.completed.length + effects.updated.length + duplicates,
     toolCalls: () => toolCalls,
     ownerAsked,
   };
@@ -297,31 +302,33 @@ export type MemoryToolbox = ReturnType<typeof createMemoryToolbox>;
 
 /** First-person promises and confirmations of keeping something. */
 /**
- * What a memory verb may take as its object: nothing, "that"/"it", or
- * something of theirs ("your allergy"). "I saved you a seat", "I noted the
- * time on the oven" aren't about keeping what they told her.
+ * What "saved"/"noted" may take as its object: nothing, "that"/"it", or
+ * something of theirs ("your allergy", "that you're vegan"). "I saved you a
+ * seat", "I noted the time on the oven" aren't about keeping what they said.
  */
-const KEEP_OBJECT = String.raw`(?:\s+(?:that|it|this|those|them|all of (?:that|it)|your\s+[\w'-]+(?:\s+[\w'-]+)?|(?:that|it|this) down|down))?(?=\s*(?:$|[,.!…—–-]|\s(?:for|so|in|now|already|too|forever|for good|from now on)\b))`;
+const KEPT_OBJECT = String.raw`(?:\s+(?:that|it|this|those|them|all of (?:that|it)|everything|your\b|what you\b|down|(?:that|it|this) down)[^.!?]*)?(?=\s*(?:$|[,.!…—–:-]|\s(?:for|so|in|now|already|too|forever|for good|from now on)\b))`;
+/** Any object after "remember" counts ("I'll remember the peanut thing"), only not a person to keep company. */
+const REMEMBER_OBJECT = String.raw`(?!\s+(?:to|when|how)\b)`;
 const EN_CLAIMS = [
   new RegExp(
-    String.raw`\b(?:i'll|i will|i'm gonna|i am going to|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember${KEEP_OBJECT}|keep (?:that|it|this) in mind|make a (?:mental )?note(?: of (?:that|it|this))?|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b`,
+    String.raw`\b(?:i'll|i will|i'm gonna|i am going to|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember${REMEMBER_OBJECT}|keep (?:that|it|this) in mind|make a (?:mental )?note(?: of (?:that|it|this))?|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b`,
   ),
-  new RegExp(String.raw`\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away)${KEEP_OBJECT}`),
+  new RegExp(String.raw`\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away)${KEPT_OBJECT}`),
   /\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:committed (?:that|it|this) to memory|made a note(?: of (?:that|it|this))?)\b/,
-  /\bi won't (?:ever\s+)?forget(?:\s+(?:that|it|this))?(?=\s*(?:$|[,.!…]))/,
-  // "Noted.", "Okay, noted!", "Oat milk — saved.": the word as a verdict, not "you noted that yourself".
-  /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)(?=\s*(?:$|[,.!…—–-]))/,
+  /\bi (?:won't|will not|will never|'ll never) (?:ever\s+)?forget\b/,
+  // "Noted.", "Okay, noted!", "Noted: oat milk.", "Saved it.": the word as a verdict, not "you noted that yourself".
+  /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)(?:\s+(?:it|that|this))?(?=\s*(?:$|[,.!…—–:-]))/,
   /[,—–-]\s*(?:duly\s+)?(?:noted|saved)[.!…]*$/,
   /\bconsider it (?:noted|saved|remembered)\b/,
-  /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)(?=\s*(?:$|[,.!…—–-]))/,
+  /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)(?=\s*(?:$|[,.!…—–:-]))/,
   /\bgot it (?:saved|noted|written down)\b/,
 ];
 /**
- * Japanese: 覚えておく, 覚えとく, 覚えておきます, メモした, 保存した, 忘れないよ. Not
+ * Japanese: 覚えておく, 覚えとく, 覚えたよ, メモした, 保存した, 忘れないよ. Not a bare
  * 覚えた / 覚えました (also "I learned it"), 覚えてる？ or 覚えてない.
  */
 const JP_CLAIMS = [
-  /(?:覚え|おぼえ)(?:ておく|ておきます|とく|ときます|ておいた|といた|ておくね|とくね)/,
+  /(?:覚え|おぼえ)(?:ておく|ておきます|とく|ときます|ておいた|といた|ておくね|とくね|たよ|たね|たわ|たぞ|たから)/,
   /(?:メモ|保存|記録)(?:した|しました|しておく|しとく|しておきます|しときます|しておいた|しといた)/,
   /忘れない(?:よ|ね|から|わ)?(?=$|[。！!、…\s〜ー]|よ|ね)/,
   /(?:覚え|おぼえ)て(?:おく|る)から/,
@@ -329,12 +336,13 @@ const JP_CLAIMS = [
 const JP_ASK_BACK = /(?:覚え|おぼえ)(?:てる|ている|た)(?:\?|？|の\?|の？|か)/;
 
 /**
- * An offer to keep what they said: "want me to remember that?", "should I
- * save it?", 覚えておこうか？. Not "do you remember Kyoto?", "should I add milk
- * to the list?" or "can I keep you company?".
+ * An offer to keep what they said: "want me to remember that?", "want me to
+ * remember your wake-up time?", "should I keep that in mind for next time?",
+ * 覚えておこうか？. Not "do you remember Kyoto?", "should I add milk to the
+ * list?" or "can I keep you company?".
  */
 const EN_OFFER = new RegExp(
-  String.raw`\b(?:want me to|do you want me to|should i|shall i|can i|may i|i could|would you like me to|okay if i|mind if i)\s+(?:remember|keep|save|note|jot down|write down|hold on to)(?:\s+(?:that|it|this|those|them|down|that down|it down|in mind|that in mind|it in mind|that one|for (?:you|later|next time)|that (?:you|your)\b.*))?\s*[?？]?$`,
+  String.raw`\b(?:want me to|do you want me to|should i|shall i|can i|may i|i could|would you like me to|okay if i|mind if i)\s+(?:remember\b(?!\s+(?:to|when|how)\b)|(?:keep|save|note|jot down|write down|hold on to)(?:\s+(?:that|it|this|those|them|your\b|down|in mind)|\s*[?？]|$))`,
 );
 const JP_OFFER = /(?:覚え|おぼえ)(?:ておこう|とこう|ておく|とく|ていい|てもいい)|(?:メモ|保存|記録)(?:しておこう|しとこう|しておく|しとく|しよう|していい|してもいい)/;
 
@@ -358,7 +366,7 @@ export function memoryClaim(reply: string): "claim" | "ask" | null {
     }
     if (JP_ASK_BACK.test(sentence)) continue;
     // "If you tell me, I'll make a note": a promise for later, not a claim about now.
-    if (/\b(?:if|when|once|whenever|next time)\b|もし|たら|なら/.test(sentence)) continue;
+    if (/\b(?:if|once|whenever)\b|\bwhen you\b|もし|たら|なら/.test(sentence)) continue;
     if (EN_CLAIMS.some((pattern) => pattern.test(sentence)) || JP_CLAIMS.some((pattern) => pattern.test(sentence))) return "claim";
   }
   return offersToRemember(text) ? "ask" : null;
@@ -393,8 +401,11 @@ export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): bool
  * she still owes may follow.
  */
 export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop" }): string {
-  if (!args.spoken.trim() || args.hiddenWords) {
+  if (!args.spoken.trim()) {
     return "They haven't heard anything from you yet: answer them now, briefly, in your own voice. Don't mention saving or these notes.";
+  }
+  if (args.hiddenWords) {
+    return "Part of what you meant to say didn't come through: finish your reply now, briefly, without repeating what you already said. Don't mention saving or these notes.";
   }
   if (args.next === "quiet") {
     return "Don't mention saving or these notes. If you were going to hand the stage on, write your summon line now; otherwise write nothing.";

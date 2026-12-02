@@ -198,7 +198,7 @@ export function alreadyHandled(status: number, message = ""): boolean {
 // ---------- In-chat notices ----------
 
 /** `missed`: she said she'd keep something but saved nothing, even after the hub asked once more. */
-export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated" | "missed";
+export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated" | "missed" | "unconfirmed" | "cutoff";
 
 export type MemoryNotice = {
   /** `kind:memory id`, stable for React and for deduping the same item arriving twice. */
@@ -258,6 +258,12 @@ export function noticesFrom(
   for (const item of items(body.accepted)) push("accepted", item);
   for (const item of items(body.rejected)) push("rejected", item);
   for (const item of items(body.missed)) push("missed", item);
+  // "Noted." with only a suggestion behind it; a reply cut off mid-way.
+  for (const kind of ["unconfirmed", "cutoff"] as const) {
+    if (body[kind === "cutoff" ? "cutOff" : kind] === true) {
+      notices.push({ id: `${kind}:${afterId ?? "end"}`, kind, content: kind, agentId, afterId });
+    }
+  }
   if (Array.isArray(body.updated)) {
     for (const raw of body.updated as { id?: unknown; before?: unknown; after?: unknown }[]) {
       if (!raw || typeof raw.after !== "string" || !raw.after.trim()) continue;
@@ -327,6 +333,10 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "updated":
       if (notice.undone) return `Changed back: ${notice.before ?? notice.content}`;
       return notice.before ? `Updated: ${notice.before} → ${notice.content}` : `Updated: ${notice.content}`;
+    case "unconfirmed":
+      return `${notice.agentId ? nameFor(notice.agentId) : "She"} said it's kept, but it's waiting for your OK.`;
+    case "cutoff":
+      return `${notice.agentId ? nameFor(notice.agentId) : "Her"} reply was cut off.`.replace(/^(\S+) reply/, (m, name) => (name === "Her" ? m : `${name}'s reply`));
     case "missed":
       return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't save that.`;
   }

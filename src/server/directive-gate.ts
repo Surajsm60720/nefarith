@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropNarratedLines, dropNarration, narratedLineHold, narrationHold, selfLabelHold, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropNarratedLines, dropNarration, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -107,6 +107,19 @@ const LEAD_TAG = new RegExp(
 /** Could still become a name label; hold it until it's clear. */
 const LEAD_TAG_PARTIAL = /^\s*(?:\[[a-z ]{0,16}|#{1,3}[^\n]{0,24}|\*\*[a-z:]{0,12}|[a-z]{1,9})$/i;
 
+/** Spoken ids become "it", line by line, leaving directive lines (and lines that may still become one) alone. */
+function stripIdsOutsideDirectives(text: string): string {
+  if (!text.includes("#")) return text;
+  const lines = text.split("\n");
+  return lines.map((line, index) => (isDirective(line) || (index === lines.length - 1 && mayBeDirective(line)) ? line : stripSpokenIds(line))).join("\n");
+}
+
+function idHoldOutsideDirectives(text: string): number | null {
+  const lineStart = text.lastIndexOf("\n") + 1;
+  if (mayBeDirective(text.slice(lineStart))) return null;
+  return spokenIdHold(text);
+}
+
 function minOf(a: number | null, b: number | null): number | null {
   return a == null ? b : b == null ? a : Math.min(a, b);
 }
@@ -162,7 +175,9 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const open = final ? null : CONTROL_OPEN.exec(base);
     if (open) base = base.slice(0, open.index);
     const found = extractMoodLines(base, options.moodFor, final);
-    clean = dropNarration(dropNarratedLines(stripSelfLabels(found.text, names), final), final);
+    const filtered = dropNarration(dropNarratedLines(stripSelfLabels(found.text, names), final), final);
+    // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
+    clean = stripIdsOutsideDirectives(filtered);
     mood = found.mood;
     written = found.written;
   }
@@ -188,7 +203,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     // A line or sentence that could still become her own name label ("Nef's no…") waits for its colon.
     const label = final ? null : selfLabelHold(clean, names);
     // A companion's sentence that opens like bookkeeping ("Task #5 is…") waits until it ends: it may be dropped.
-    const narration = final || !options.moodFor ? null : minOf(narrationHold(clean), narratedLineHold(clean));
+    const narration = final || !options.moodFor ? null : minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);

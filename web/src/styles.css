@@ -967,7 +967,9 @@ button {
 }
 
 .note-rejected .note-mark,
-.note-missed .note-mark {
+.note-missed .note-mark,
+.note-unconfirmed .note-mark,
+.note-cutoff .note-mark {
   background: transparent;
   border: 1.5px solid var(--muted);
 }

@@ -286,29 +286,37 @@ function displayDelta(previous: string, next: string): string {
 export function createSpeechReader() {
   let raw = "";
   let sentText = "";
+  /**
+   * What earlier segments said, frozen at a flush: a flush is a hard sentence
+   * boundary, so words after it never re-split what was already handed out
+   * ("No peanuts, ever" + " and that's final." stays two sentences).
+   */
+  let frozen: { text: string; sentences: SpokenSentence[]; emotion: Emotion } = { text: "", sentences: [], emotion: "default" };
   /** How many times each sentence text has been handed out (for speech). */
   const handedOut = new Map<string, number>();
 
   function step(final: boolean): SpeechStep {
     const parsed = parseSpeech(raw, final);
+    const all = [...frozen.sentences, ...parsed.sentences];
     // Track by content, not position: if later text re-splits earlier
     // sentences, nothing already spoken is spoken again.
     const seen = new Map<string, number>();
-    const sentences = parsed.sentences.filter((sentence) => {
+    const sentences = all.filter((sentence) => {
       const count = (seen.get(sentence.text) ?? 0) + 1;
       seen.set(sentence.text, count);
       if (count <= (handedOut.get(sentence.text) ?? 0)) return false;
       handedOut.set(sentence.text, count);
       return true;
     });
-    const delta = displayDelta(sentText, parsed.text);
-    sentText = parsed.text;
+    const text = [frozen.text, parsed.text].filter(Boolean).join(" ");
+    const delta = displayDelta(sentText, text);
+    sentText = text;
     return {
       displayDelta: delta,
       sentences,
-      text: parsed.text,
-      emotion: parsed.emotion,
-      allSentences: parsed.sentences,
+      text,
+      emotion: parsed.text ? parsed.emotion : frozen.emotion,
+      allSentences: all,
     };
   }
 
@@ -322,10 +330,15 @@ export function createSpeechReader() {
     },
     /**
      * The reply pauses (a tool round): hand out the sentence in progress as
-     * finished, so it's spoken now. More text may follow; nothing is said twice.
+     * finished, so it's spoken now, and start a new segment. Nothing is said twice.
      */
     flush() {
-      return step(true);
+      const result = step(true);
+      if (raw.trim()) {
+        frozen = { text: result.text, sentences: result.allSentences, emotion: result.emotion };
+        raw = "";
+      }
+      return result;
     },
   };
 }

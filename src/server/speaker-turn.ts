@@ -9,6 +9,7 @@ import {
   type HandoffAction,
   type VoiceLocale,
 } from "./agents.ts";
+import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, hardMoment, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 import type { Config } from "./config.ts";
@@ -31,6 +32,15 @@ import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
 export const LEAD_NAME_TAG =
   /^\s*(?:\[(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)(?: said)?\]|#{1,3}\s*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b[^\n]*\n|\*\*(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):?\*\*:?|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny):|(?:nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)[ \t]*\n)\s*/i;
+
+/** A job someone else might take: "can you rename…", "make a list", "ask Yuri", "can someone…". */
+const JOB_ASK =
+  /\b(?:can|could|would|will) (?:you|someone|somebody|anyone)\b[^.?!]*\b(?:make|write|draft|rename|fix|build|set up|book|plan|schedule|find|look up|organi[sz]e|clean|move|send|create|review|check|sort|draw|design|translate|summari[sz]e|research|code|debug)\b|^(?:please\s+)?(?:make|write|draft|rename|fix|build|set up|book|plan|schedule|find|look up|organi[sz]e|create|review|sort|draw|design|translate|summari[sz]e|research)\b|\b(?:ask|get|bring in|bring|call|have)\s+(?:someone|somebody|the others?|another|nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\b|\bsomeone else\b/i;
+
+export function mayHandOff(ownerText: string, speakerId: string): boolean {
+  if (addressedAgents(ownerText).some((id) => id !== speakerId)) return true;
+  return JOB_ASK.test(ownerText.trim());
+}
 
 /** Where the owner's words came from. Not used to branch yet. */
 export type InputSource = "typed" | "voice";
@@ -334,7 +344,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
       // Their yes just accepted what she offered: "it's saved" is true.
       const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText);
-      const missed = Boolean(claimed) && !remembered.length && !completed.length && !updated.length;
+      const missed = Boolean(claimed) && box.landed() === 0;
+      // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
+      const unconfirmed =
+        claimed === "claim" && remembered.length > 0 && remembered.every((memory) => memory.status === "proposed") && !completed.length && !updated.length;
       const memoryLog = (detail: string, memory: { id: number; content: string }) =>
         logUsage({
           kind: "info",
@@ -404,6 +417,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
         missed: missed ? [{ content: content.trim().slice(0, 160) }] : [],
+        unconfirmed,
+        cutOff: Boolean(timing?.errorDetail?.startsWith("cut off")),
         activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
         usage: {
           latencyMs: timing?.latencyMs ?? null,
@@ -468,6 +483,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const toolsFirst = hidesWordsBetweenTools(useDeep ? cfg.modelDeep : cfg.modelFast)
       ? "[context] If you use a memory tool this turn, call it first, before you say anything; then say your reply."
       : "";
+    /**
+     * Could this reply still owe a summon after a save? Only when another
+     * companion is named, someone is asked for, or the message reads like a
+     * job; never when the arrival note says to stay on stage.
+     */
+    const handoffPlausible = !(arrival?.together && arrival.together.length > 1) && mayHandOff(content, speaker.id);
     /** Memories this reply touched, when no reply gets stored: shown as a notice, with no message to point at. */
     const reportOrphans = () => {
       const { remembered, completed, updated } = box.effects;
@@ -506,12 +527,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // Saved and already said: her words after it are dropped (a summon she owes is kept), or, with a summon
         // already written, the reply ends here.
         const settled = !info.hiddenWords && roundSettled(results, spoken);
-        const next = settled ? (handedOn ? "stop" : "quiet") : "speak";
+        // The quiet round only exists for a summon she may still owe: when a handoff is plausible at all.
+        const next = settled ? (handedOn || !handoffPlausible ? "stop" : "quiet") : "speak";
         const last = results.length - 1;
         results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}` };
         return { results, next };
       },
-      onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => isDirective(line))),
+      // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
+      onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
         // Once per owner message: a retry after a mood-only reply doesn't get a second nudge.
         if (memoryCheck || box.saveAttempts() > 0 || box.effects.completed.length || box.effects.updated.length) return null;

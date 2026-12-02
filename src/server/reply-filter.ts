@@ -277,35 +277,41 @@ function mayHoldHint(text: string): boolean {
  */
 const MOOD_WORDS = [...MOODS, "sad", "scared", "worried", "anxious", "calm", "upset", "nervous", "excited", "embarrassed", "annoyed", "soft", "tender", "afraid", "concerned"];
 const MOOD_ALT = [...new Set(MOOD_WORDS)].join("|");
-/** A bare mood word (lowercase, as a model writes an id) or "Mood: x", then "?" or a trail-off. */
-const MOOD_MUSING = new RegExp(String.raw`^(?:(?:\*\*)?[Mm]ood(?:\*\*)?\s*[:：]?\s*(?:${MOOD_ALT})\b[^\n]*?|(?:${MOOD_ALT}))\s*(?:[?？]|\.{2,}|…)`);
-const MOOD_MUSING_PREFIX = new RegExp(String.raw`^(?:(?:\*\*)?[Mm](?:o(?:o(?:d(?:\*\*)?\s*[:：]?\s*[a-z]*)?)?)?|[a-z]{1,12})$`);
+/** "Mood: neutral... actually no." — the word "mood" opening the line, then a mood word. */
+const MOOD_LABELLED = new RegExp(String.raw`^(?:\*\*)?mood(?:\*\*)?\s*[:：]?\s*(?:${MOOD_ALT})\b`, "i");
+/** "neutral? No… scared, 0.9": a bare mood id, a stop, and a correction to another id with a number. */
+const MOOD_ID_ALT = MOODS.join("|");
+const MOOD_SELF_CORRECTION = new RegExp(
+  String.raw`^(?:${MOOD_ID_ALT})\s*(?:[?？]|\.{2,}|…)[^\n]*\b(?:${MOOD_ID_ALT})\b[\s,:]*(?:0?\.\d+|1(?:\.0+)?|0)(?![\d.]*\d)`,
+  "i",
+);
+/** A line is judged on its first 120 characters, so a streamed line is judged the same as a whole one. */
+const LINE_JUDGED_AT = 120;
+/** Brackets copied from a hint, not speech: "(emergency list: self-harm)". "(just a note: you're doing great)" stays. */
+const HINT_BRACKET = /^(\s*)\((?=[^)\n]{0,100}\))[^)\n]*\b(?:emergency list|stage rules?|self-harm|\[context\]|mood line|hint)\b[^)\n]*\)[ \t]*/i;
 
 function isNarratedLine(line: string): boolean {
-  const trimmed = line.trim();
+  const trimmed = line.trim().slice(0, LINE_JUDGED_AT);
   if (!trimmed) return false;
   if (/^\[context\]/i.test(trimmed)) return true;
-  if (/\bmood line\b|<one of the moods>|<0[–-]1>|^first line,? on its own\b/i.test(trimmed)) return true;
-  return MOOD_MUSING.test(trimmed);
+  if (/\bmood line\b|<one of the moods>|<0[–-]1>|^first line,? on its own\b|\bmood\b[^\n]*\bthe line\b/i.test(trimmed)) return true;
+  return MOOD_LABELLED.test(trimmed) || MOOD_SELF_CORRECTION.test(trimmed);
 }
 
+/** Could this open line still turn out to be narration? Held whole until it ends (or is judged at 120 characters). */
 function mayBeNarratedLine(open: string): boolean {
   const head = open.trimStart();
   if (!head) return false;
-  // Already narration: hold it to the end of the line, where it's dropped.
+  if (head.length >= LINE_JUDGED_AT) return isNarratedLine(head);
   if (isNarratedLine(head)) return true;
-  if ("[context]".startsWith(head.toLowerCase()) || /^\[context\]/i.test(head)) return true;
-  if ("first line".startsWith(head.toLowerCase()) || /^first line\b/i.test(head)) return true;
-  if (MOOD_MUSING_PREFIX.test(head)) {
-    // A lowercase word still arriving: hold only while it can still be a mood word.
-    const word = head.replace(/^(?:\*\*)?mood(?:\*\*)?\s*[:：]?\s*/i, "");
-    return /^mood/i.test(head) || MOOD_WORDS.some((mood) => mood.startsWith(word));
-  }
-  // A mood word just finished: wait for what follows it ("neutral?" vs "neutral ground").
-  const word = new RegExp(String.raw`^(?:(?:\*\*)?[Mm]ood(?:\*\*)?\s*[:：]?\s*)?(?:${MOOD_ALT})\s*\.?$`);
-  if (word.test(head)) return true;
-  // "Mood: neutral" may trail off later in the line.
-  return /^(?:\*\*)?mood(?:\*\*)?\s*[:：]/i.test(head) && head.length < 80;
+  const lower = head.toLowerCase();
+  if ("[context]".startsWith(lower) || lower.startsWith("[context]")) return true;
+  if ("first line".startsWith(lower) || lower.startsWith("first line")) return true;
+  if ("mood".startsWith(lower.replace(/^\*\*/, "")) || /^(?:\*\*)?mood\b/.test(lower)) return true;
+  // A lowercase mood id opening the line: "neutral? No…" may turn into narration before the line ends.
+  const first = /^[a-z]+/.exec(head)?.[0] ?? "";
+  if (first && first === head) return MOODS.some((mood) => mood.startsWith(first));
+  return Boolean(first) && (MOODS as readonly string[]).includes(first) && /^[a-z]+\s*(?:[?？.…]|$)/.test(head);
 }
 
 /** Drop finished narrated lines and hint brackets; `final` closes the last line. */
@@ -317,7 +323,7 @@ export function dropNarratedLines(text: string, final: boolean): string {
     const closed = index < lines.length - 1 || final;
     if (closed && isNarratedLine(line)) continue;
     // A hint in brackets at a line start (what's left of "mood scared 0.9 (emergency list: …)").
-    out.push(closed || !/^\s*\([^)]*$/.test(line) ? line.replace(/^(\s*)\((?=[^)\n]{0,100}\))[^)\n]*\b(?:list|hint|context|mood|note|stage rules?)\b[^)\n]*\)[ \t]*/i, "$1") : line);
+    out.push(closed || !/^\s*\([^)]*$/.test(line) ? line.replace(HINT_BRACKET, "$1") : line);
   }
   return out.join("\n");
 }
@@ -329,5 +335,47 @@ export function narratedLineHold(text: string): number | null {
   if (!open) return null;
   if (mayBeNarratedLine(open)) return start;
   if (/^\s*\([^)]{0,100}$/.test(open)) return start;
+  return null;
+}
+
+/*
+ * Ids said out loud from anywhere in a sentence ("Since that was task #9,
+ * I'll mark it done."). A sentence that names one mid-way can't be taken back,
+ * so the id itself becomes "it": "Since that was it, I'll mark it done."
+ * A trailing "task " or "#1" waits a character to see whether an id follows.
+ */
+const ID_WORDS = "task|fact|memory|preference|development|item|note|entry";
+const SAID_ID = new RegExp(String.raw`\b(?:the\s+)?(?:${ID_WORDS})\s*#\s?\d+|#\d+`, "gi");
+
+function replaceIds(text: string): string {
+  return text.replace(SAID_ID, (match) => (/^#/.test(match) ? "" : "it")).replace(/[ \t]{2,}/g, " ");
+}
+
+/**
+ * Spoken ids become "it", except in a sentence that opens like bookkeeping:
+ * that one is held whole and dropped by `dropNarration`, which needs the id to know.
+ */
+export function stripSpokenIds(text: string): string {
+  if (!text.includes("#")) return text;
+  let out = "";
+  let cursor = 0;
+  const starts = sentenceStarts(text);
+  for (const [index, start] of starts.entries()) {
+    const end = starts[index + 1] ?? text.length;
+    if (start < cursor) continue;
+    const sentence = text.slice(start, end);
+    out += text.slice(cursor, start) + (openerOf(sentence) === "no" ? replaceIds(sentence) : sentence);
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
+/** Offset from which the end of `text` could still become a spoken id, or null. */
+export function spokenIdHold(text: string): number | null {
+  const match = new RegExp(String.raw`(?:\b(?:the\s+)?(?:${ID_WORDS})\s*(?:#\s?\d*)?|#\d*)$`, "i").exec(text);
+  if (match) return match.index;
+  // A word still arriving that may become one ("tas…").
+  const partial = /\b([a-z]{1,11})$/i.exec(text);
+  if (partial && ID_WORDS.split("|").some((word) => word.startsWith(partial[1]!.toLowerCase()))) return partial.index;
   return null;
 }

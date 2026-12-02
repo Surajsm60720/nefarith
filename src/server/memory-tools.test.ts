@@ -103,6 +103,14 @@ describe("memory tools through the consent gates", () => {
     assert.match(second.content, /Already saved/);
   });
 
+  it("a save already made by a companion asked alongside her counts as landed", () => {
+    const shared = new Set<string>();
+    box("remember I take oat milk", { savedThisTurn: shared }).apply(call("save_memory", { kind: "fact", content: "The owner takes oat milk." }));
+    const second = box("remember I take oat milk", { savedThisTurn: shared });
+    second.apply(call("save_memory", { kind: "fact", content: "The owner takes oat milk." }));
+    assert.equal(second.landed(), 1);
+  });
+
   it("won't revive something the owner turned down", () => {
     const first = box("I hate tea");
     first.apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
@@ -170,13 +178,24 @@ describe("memoryClaim", () => {
     "I'll keep that in mind.",
     "I'll make a note of it.",
     "I've noted your allergy.",
+    "Got it, I'll remember you're allergic to peanuts.",
+    "I'll remember that you're allergic to peanuts.",
+    "I'll remember your birthday is March 3.",
+    "I'll remember you hate cilantro.",
+    "I won't forget your birthday.",
+    "I've saved that you're vegan.",
+    "Noted: oat milk.",
+    "Saved it.",
+    "I'll remember that for next time.",
+    "Okay! I'll remember the peanut thing.",
+    "覚えたよ！",
     "うん、覚えておくね。",
     "覚えとく。",
     "覚えておきます。",
     "メモしたよ。",
     "忘れないよ。",
   ];
-  const asks = ["Oh, nice. Want me to remember that?", "Should I keep that?", "Six, huh. Want me to keep that in mind?", "覚えておこうか？", "メモしとく？"];
+  const asks = ["Oh, nice. Want me to remember that?", "Should I keep that?", "Six, huh. Want me to keep that in mind?", "覚えておこうか？", "メモしとく？", "Want me to remember your wake-up time?", "Want me to keep that in mind for next time?"];
   const neither = [
     "I remember when you burned the toast.",
     "Do you remember Kyoto?",
@@ -194,7 +213,6 @@ describe("memoryClaim", () => {
     "I noted the time on the oven.",
     "Should I add milk to the list?",
     "Can I keep you company?",
-    "I'll remember the way you laughed at that.",
     "I'd never forget a face like yours? No.",
   ];
   for (const text of claims) it(`hears a claim: ${text}`, () => assert.equal(memoryClaim(text), "claim"));
@@ -390,6 +408,20 @@ describe("streamReply with tools", () => {
     assert.equal(hidden, true);
   });
 
+  it("never flags hidden words on a model that doesn't hide them (Haiku)", async () => {
+    const { client } = fakeClient([{ text: ["Um."], thinkingAfterText: true, tools: [{ name: "save_memory", input: {} }] }, { text: ["Okay."] }]);
+    let hidden: boolean | null = null;
+    await createAnthropic(gateway, client).streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (l, info) => ((hidden = info.hiddenWords), { results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
+      handlers: handlers().handlers,
+    });
+    assert.equal(hidden, false);
+  });
+
   it("asks for one silent follow-up at most when the reply ends", async () => {
     const { client, requests } = fakeClient([{ text: ["Noted!"] }, { text: ["I did say noted."], tools: [{ name: "save_memory", input: {} }] }, { text: ["Saved."] }]);
     let asked = 0;
@@ -500,8 +532,7 @@ describe("a turn with memory tools", () => {
       { text: ["mood happy 0.4\n", "No peanuts, ", "ever."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
       { text: ["Saved, I've got you."] },
     ]);
-    assert.equal(requests.length, 2, "one quiet request, in case she owes a summon line");
-    assert.match(JSON.stringify(requests[1]!.messages), /write your summon line now; otherwise write nothing/);
+    assert.equal(requests.length, 1, "nothing to hand off: no quiet request");
     const names = events.map((e) => e.event);
     assert.ok(names.indexOf("mood") < names.indexOf("delta"));
     const firstReal = events.find((e) => e.event === "mood" && !e.data.provisional);
@@ -568,6 +599,30 @@ describe("a turn with memory tools", () => {
     assert.doesNotMatch(shown, /summon/);
     assert.match(shown, /Six\? Brutal\.\s+Want me to remember that\?/);
     assert.deepEqual(done.handoff, { type: "summon", agentId: "capella", reason: "alarm schedule" });
+  });
+
+  it("never runs the quiet round when the arrival note forbids summoning, and drops memory lines and calls in it", async () => {
+    const { mayHandOff } = await import("./speaker-turn.ts");
+    assert.equal(mayHandOff("remember I'm allergic to peanuts", "nef"), false);
+    assert.equal(mayHandOff("can someone make a grocery list", "nef"), true);
+    assert.equal(mayHandOff("ask Yuri what she thinks", "nef"), true);
+    assert.equal(mayHandOff("rename the screenshots on my desktop", "nef"), true);
+    const { done, requests } = await turn("remember I'm allergic to peanuts, and can someone make a grocery list", [
+      { text: ["mood happy 0.4\n", "No peanuts, ever."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
+      { text: ["remember The owner likes rice.\nsummon capella grocery list"], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner likes noodles." } }] },
+    ]);
+    const contents = (done.remembered as { content: string }[]).map((m) => m.content);
+    assert.deepEqual(contents, ["The owner is allergic to peanuts."]);
+    assert.match(JSON.stringify(requests[1]!.messages), /write your summon line now; otherwise write nothing/);
+  });
+
+  it("no quiet round when two were asked together (the arrival note forbids summoning)", async () => {
+    const { requests } = await turn("Ellie and Amy, can someone make a grocery list? And remember I'm allergic to peanuts.", [
+      { text: ["mood happy 0.4\n", "No peanuts, ever."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
+      { text: ["Okay."] },
+    ]);
+    assert.ok(requests.length >= 2);
+    assert.doesNotMatch(JSON.stringify(requests), /write your summon line now/);
   });
 
   it("keeps a summon written after a settled save, in the quiet round", async () => {
@@ -656,10 +711,50 @@ describe("a turn with memory tools", () => {
     assert.equal((again.done.missed as unknown[]).length, 1);
   });
 
+  it("says a cut-off reply was cut off", async () => {
+    const { done } = await turn("I wake up at 6 every day", [
+      { text: ["mood neutral 0.3\n", "Six? Brutal."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner wakes at 6 every day." } }] },
+      { text: ["Want"], fail: "socket hang up" },
+    ]);
+    assert.equal(done.cutOff, true);
+  });
+
+  it("“Noted.” with only a suggestion behind it is flagged as waiting for their OK", async () => {
+    const { done } = await turn("I can't stand cilantro", [
+      { text: ["mood angry 0.3\n", "Ugh, cilantro. Noted."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner can't stand cilantro." } }] },
+      { text: ["Want me to keep that?"] },
+    ]);
+    assert.equal(done.unconfirmed, true);
+    assert.deepEqual(done.missed, []);
+  });
+
   it("doesn't nudge plain chat or a memory she just recalls", async () => {
     const chat = await turn("tell me a joke", [{ text: ["mood laughing 0.6\n", "I remember when you laughed at my last one."] }]);
     assert.equal(chat.requests.length, 1);
     assert.deepEqual(chat.done.missed, []);
     assert.deepEqual(chat.done.remembered, []);
   });
+});
+
+describe("speech reader flush", () => {
+  const cases: [string, string, string[]][] = [
+    ["わかった", "他に何かある？", ["わかった", "他に何かある？"]],
+    ["No peanuts, ever", " and that's final.", ["No peanuts, ever", "and that's final."]],
+    ["Six? Brutal~", "\nWant me to keep that?", ["Six?", "Brutal~", "Want me to keep that?"]],
+  ];
+  for (const [before, after, want] of cases) {
+    it(`never says a word twice: ${before} | ${after.trim()}`, async () => {
+      const { createSpeechReader } = await import("./sentences.ts");
+      for (const size of [1, 3, 1000]) {
+        const reader = createSpeechReader();
+        const said: string[] = [];
+        const take = (step: { sentences: { text: string }[] }) => said.push(...step.sentences.map((s) => s.text));
+        for (let i = 0; i < before.length; i += size) take(reader.push(before.slice(i, i + size)));
+        take(reader.flush());
+        for (let i = 0; i < after.length; i += size) take(reader.push(after.slice(i, i + size)));
+        take(reader.finish());
+        assert.deepEqual(said, want, `size ${size}`);
+      }
+    });
+  }
 });

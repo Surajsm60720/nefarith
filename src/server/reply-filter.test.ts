@@ -152,3 +152,37 @@ describe("narrated mood lines and hub hints", () => {
     }
   });
 });
+
+describe("re-review: lowercase feelings and brackets are speech", () => {
+  it("passes lowercase feeling words that aren't narration", () => {
+    for (const reply of ["annoyed? i'm not annoyed!", "happy? me? always.", "calm... i'm calm.", "sad... no, just tired.", "(just a note: you're doing great)"]) {
+      for (const size of [1, 2, 7, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size), reply, `${reply} @${size}`);
+    }
+  });
+
+  it("still drops a bare mood id corrected to another with a number", () => {
+    for (const size of [1, 3, 1000]) {
+      assert.equal(gated("neutral... no. scared, 0.9\nCall the emergency number now.", "nef", size).trim(), "Call the emergency number now.", `size ${size}`);
+    }
+  });
+});
+
+describe("ids said out loud", () => {
+  const cases: [string, string][] = [
+    ["Oh, well done.\n\nSince that was task #9, I'll mark it done.", "Oh, well done.\n\nSince that was it, I'll mark it done."],
+    ["Finished, huh? That was task #14, and I'm marking it done.", "Finished, huh? That was it, and I'm marking it done."],
+    ["The task list can wait.", "The task list can wait."],
+  ];
+  for (const [reply, want] of cases) {
+    it(`speaks no id: ${reply.slice(0, 30)}`, () => {
+      for (const size of [1, 2, 5, 1000]) assert.equal(gated(`mood happy 0.5\n${reply}`, "nef", size), want, `size ${size}`);
+    });
+  }
+  it("leaves done/fix directive lines parseable", () => {
+    const gate = createDirectiveGate({ moodFor: "nef" });
+    let shown = gate.push("mood happy 0.5\nNice work.\ndone #12");
+    shown += gate.finish();
+    assert.equal(shown, "Nice work.");
+    assert.match(gate.raw(), /done #12/);
+  });
+});
