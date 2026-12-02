@@ -17,14 +17,38 @@ export function MicGlyph({ className }: { className?: string }) {
   );
 }
 
+/** Her turn: three still bars, a voice, so "she's talking" doesn't rely on colour or motion. */
+function VoiceGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <rect x="5" y="9" width="3" height="6" rx="1.5" fill="currentColor" />
+      <rect x="10.5" y="5" width="3" height="14" rx="1.5" fill="currentColor" />
+      <rect x="16" y="8" width="3" height="8" rx="1.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Waiting on words: three dots. */
+function DotsGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <circle cx="6" cy="12" r="2" fill="currentColor" />
+      <circle cx="12" cy="12" r="2" fill="currentColor" />
+      <circle cx="18" cy="12" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+
 type MicButtonProps = {
   phase: TalkPhase;
   /** Sent, words not back yet. */
   transcribing: boolean;
-  /** Conversation mode is on: the button turns it off. */
+  /** Conversation mode is on. */
   conversation: boolean;
-  /** A companion is thinking or speaking: listening waits for her. */
-  herTurn: boolean;
+  /** A companion is thinking (her reply is still coming). */
+  thinking: boolean;
+  /** A companion is speaking (her words are in). */
+  speaking: boolean;
   /** The owner is typing: listening waits for the message. */
   typing: boolean;
   speakerName: string;
@@ -34,43 +58,62 @@ type MicButtonProps = {
   meterRef: Ref<HTMLButtonElement>;
 };
 
-/** Where the mic is, for its look (`data-state`) and what it says it does. */
-export type MicState = "off" | "opening" | "listening" | "hearing" | "her-turn" | "paused" | "on" | "holding";
+/** Where the mic is, for its look (`data-state`) and what a tap does. */
+export type MicState =
+  | "off"
+  | "holding"
+  | "opening"
+  | "listening"
+  | "hearing"
+  | "thinking"
+  | "speaking"
+  | "paused"
+  | "on";
 
-export function micState(props: Pick<MicButtonProps, "phase" | "transcribing" | "conversation" | "herTurn" | "typing">): MicState {
-  const { phase, transcribing, conversation, herTurn, typing } = props;
+type StateProps = Pick<MicButtonProps, "phase" | "transcribing" | "conversation" | "thinking" | "speaking" | "typing">;
+
+export function micState({ phase, transcribing, conversation, thinking, speaking, typing }: StateProps): MicState {
+  if (phase === "sending" && transcribing) return "hearing";
   if (!conversation) {
     // Outside conversation mode the mic only runs for a Space hold.
-    if (phase === "opening" || phase === "listening") return "holding";
-    if (phase === "sending" && transcribing) return "hearing";
-    return "off";
+    return phase === "opening" || phase === "listening" ? "holding" : "off";
   }
   if (phase === "opening") return "opening";
   if (phase === "listening") return "listening";
-  if (phase === "sending" && transcribing) return "hearing";
   if (typing) return "paused";
-  if (herTurn || phase === "sending") return "her-turn";
+  if (thinking || phase === "sending") return "thinking";
+  if (speaking) return "speaking";
   return "on";
 }
 
+/** What a tap does in each state, said as the button's tooltip (TalkController.tapAction agrees). */
+export function tapHint(state: MicState, conversation: boolean, speakerName: string): string {
+  switch (state) {
+    case "off":
+      return "Turn on conversation mode (or hold Space to say one thing)";
+    case "holding":
+      return "Send what you said";
+    case "hearing":
+      return conversation ? "Drop what you just said and keep listening" : "Cancel";
+    case "speaking":
+      return `Interrupt ${speakerName} and talk`;
+    case "paused":
+      return "Talk instead of typing";
+    default:
+      return "Turn off conversation mode";
+  }
+}
+
 /**
- * The mic button turns conversation mode on and off: once on, it listens,
- * sends when you pause, and listens again after the reply. Its look says
- * which of those it's doing.
+ * The mic button is conversation mode: on, it listens, sends when you pause,
+ * and listens again after the reply. Its name stays "Conversation mode" and
+ * aria-pressed says on or off; its look (shape and icon, not only colour)
+ * says what it's doing, and its tooltip what a tap does.
  */
 export function MicButton(props: MicButtonProps) {
-  const { disabled, onToggle, meterRef, speakerName } = props;
+  const { disabled, onToggle, meterRef, speakerName, conversation } = props;
   const state = micState(props);
-  const label: Record<MicState, string> = {
-    off: "Start talking",
-    holding: "Listening while you hold Space",
-    opening: "Conversation on, opening the mic. Tap to stop",
-    listening: "Conversation on, listening. Tap to stop",
-    hearing: props.conversation ? "Conversation on, catching what you said. Tap to stop" : "Cancel",
-    "her-turn": `Conversation on, ${speakerName} is answering. Tap to stop`,
-    paused: "Conversation on, paused while you type. Tap to talk instead",
-    on: "Conversation on. Tap to stop",
-  };
+  const hint = tapHint(state, conversation, speakerName);
   return (
     <button
       ref={meterRef}
@@ -78,13 +121,13 @@ export function MicButton(props: MicButtonProps) {
       className="mic"
       data-phase={props.phase}
       data-state={state}
-      aria-pressed={props.conversation}
-      aria-label={label[state]}
-      title={state === "off" ? "Talk hands-free (or hold Space to say one thing)" : label[state]}
+      aria-label="Conversation mode"
+      aria-pressed={conversation}
+      title={hint}
       disabled={disabled}
       onClick={onToggle}
     >
-      <MicGlyph />
+      {state === "speaking" ? <VoiceGlyph /> : state === "thinking" || state === "hearing" ? <DotsGlyph /> : <MicGlyph />}
     </button>
   );
 }

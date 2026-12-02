@@ -121,19 +121,24 @@ export function createTranscriber(cfg: Pick<Config, "kokoroUrl">, timeoutMs = TR
      * it is heard once more kept to the thread's language, and the better fit
      * wins.
      */
-    async transcribe(wav: Buffer, hints: HearingHints = {}): Promise<Transcript> {
+    async transcribe(wav: Buffer, hints: HearingHints = {}, signal?: AbortSignal): Promise<Transcript> {
       const prefer = hints.prefer ?? "en";
       const names = [...(hints.names ?? SPOKEN_NAMES)];
-      const free = await request(wav, { prefer, names });
+      const free = await request(wav, { prefer, names }, signal);
       if (!free.text || free.lang !== null || !foreignScript(free.text)) return free;
-      const kept = await request(wav, { prefer, names, lang: prefer }).catch(() => null);
+      if (signal?.aborted) return free;
+      const kept = await request(wav, { prefer, names, lang: prefer }, signal).catch(() => null);
       if (!kept) return free;
       const best = betterTranscript(free, kept);
       return { ...best, ms: free.ms + kept.ms };
     },
   };
 
-  async function request(wav: Buffer, query: { prefer: "en" | "ja"; names: string[]; lang?: "en" | "ja" }) {
+  async function request(
+    wav: Buffer,
+    query: { prefer: "en" | "ja"; names: string[]; lang?: "en" | "ja" },
+    signal?: AbortSignal,
+  ) {
     const params = new URLSearchParams({ prefer: query.prefer });
     if (query.names.length) params.set("names", query.names.join(","));
     if (query.lang) params.set("lang", query.lang);
@@ -143,10 +148,11 @@ export function createTranscriber(cfg: Pick<Config, "kokoroUrl">, timeoutMs = TR
         method: "POST",
         headers: { "content-type": "audio/wav" },
         body: new Uint8Array(wav),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+      if (signal?.aborted) throw new TranscribeError(499, "failed", "The page hung up");
       if (name === "TimeoutError") {
         throw new TranscribeError(504, "failed", "Transcription took too long");
       }
@@ -241,8 +247,13 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
   async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply) {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
+    // Hanging up also calls off the transcription (and any second hearing) on the voice server.
+    const hangUp = new AbortController();
     reply.raw.on("close", () => {
-      if (!reply.raw.writableFinished) hungUp = true;
+      if (!reply.raw.writableFinished) {
+        hungUp = true;
+        hangUp.abort();
+      }
     });
     const seconds = Math.round(audioSeconds * 10) / 10;
     const started = Date.now();
@@ -265,7 +276,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       });
     let heard: Transcript;
     try {
-      heard = await transcriber.transcribe(wav, { prefer: thread.voice_locale === "jp" ? "ja" : "en" });
+      heard = await transcriber.transcribe(wav, { prefer: thread.voice_locale === "jp" ? "ja" : "en" }, hangUp.signal);
     } catch (error) {
       const failure =
         error instanceof TranscribeError

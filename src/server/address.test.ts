@@ -88,7 +88,6 @@ describe("calling a companion from a realistic transcript", () => {
     // Mishearings
     ["Elly, can you check this?", ["capella"]],
     ["Eli, come here.", ["capella"]],
-    ["Ally, are you there?", ["capella"]],
     ["Sonny, I need a name.", ["sonora"]],
     ["Sony, can you help?", ["sonora"]],
     ["Neff, where are you?", ["nef"]],
@@ -116,6 +115,12 @@ describe("calling a companion from a realistic transcript", () => {
     ["ユリちゃん、見て", ["yuri"]],
     ["Yuri ちょっと見た。", ["yuri"]],
     ["エイミー生きて。", ["amethyst"]],
+    ["ユリ見て", ["yuri"]],
+    ["サニー名前が欲しい。", ["sonora"]],
+    ["Yuri 見て", ["yuri"]],
+    ["Amethyst, any thoughts?", ["amethyst"]],
+    ["Yuri!!!", ["yuri"]],
+    ["Nef, Yuri, Amy, Ellie, Sonora, come here.", ["nef", "yuri", "amethyst", "capella", "sonora"]],
     // Not calling anyone
     ["a sunny afternoon", []],
     ["A sunny afternoon, can we go out?", []],
@@ -138,6 +143,30 @@ describe("calling a companion from a realistic transcript", () => {
     ["ユリの花がきれい", []],
     ["サニーデイ", []],
     ["有 Amy，有 Rick。", []],
+    // Japanese words that start with a name
+    ["ユリ根を食べた", []],
+    ["ユリ科の植物", []],
+    ["ユリ子", []],
+    ["ユリ子さんが来た", []],
+    ["カペラ座の星", []],
+    ["ネフ子", []],
+    // Real people who share a name, and things that do
+    ["I want Amy to come to the party", []],
+    ["I need Amy to sign this", []],
+    ["I'd like Ellie to see it", []],
+    ["Put Amy on the list", []],
+    ["Bring Amy back some cake", []],
+    ["Call Ellie back tomorrow", []],
+    ["Call Amy now, she's waiting", []],
+    ["Call Amy, she's waiting", []],
+    ["I'm going to Sonora, any tips?", []],
+    ["Amethyst, any good for a ring?", []],
+    ["Sorry Amy, I forgot", []],
+    ["Amy, my coworker, is sick", []],
+    ["Ellie, my cousin, says hi", []],
+    ["Ally, can you believe it?", []],
+    ["Yuri!!! on Ice", []],
+    ["I watched Yuri!!! on Ice last night", []],
   ];
   for (const [text, expected] of calls) {
     it(`${JSON.stringify(text)} → ${expected.join(",") || "nobody"}`, () => {

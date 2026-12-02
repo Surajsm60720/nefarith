@@ -7,8 +7,6 @@ import { MAX_CLIP_SECONDS } from "./wav.ts";
 const MIN_SECONDS = 0.3;
 /** Pause after a companion stops before listening resumes, so her last word isn't caught. */
 export const REOPEN_MS = 350;
-/** Conversation mode lets go of the mic after this long without listening. */
-export const SESSION_IDLE_MS = 60_000;
 
 /** The part of a mic session the controller uses (see mic.ts). */
 export type Mic = {
@@ -32,6 +30,9 @@ export type TalkState = {
 };
 
 /** What the page says about itself; the controller decides when the mic may open. */
+/** What a tap on the mic does. */
+export type TapAction = "on" | "off" | "interrupt" | "cancel-clip" | "cancel" | "send";
+
 export type TalkContext = {
   /** A thread is open and no reply is streaming. */
   canTalk: boolean;
@@ -84,7 +85,6 @@ export class TalkController {
   private holding = false;
   private sending: AbortController | null = null;
   private reopenTimer: unknown = null;
-  private idleTimer: unknown = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (id: unknown) => void;
 
@@ -120,16 +120,42 @@ export class TalkController {
     this.sync();
   }
 
+  /** What tapping the mic does right now; the button's tooltip says the same. */
+  tapAction(): TapAction {
+    const { conversation, phase, transcribing, mode } = this.state;
+    if (phase === "sending" && transcribing) return conversation ? "cancel-clip" : "cancel";
+    if (!conversation) {
+      if (phase === "listening" && mode === "hold") return "send";
+      if (phase === "opening") return "cancel";
+      return "on";
+    }
+    // She's speaking (her words are in, so the page could talk): cut in and listen.
+    if (phase === "idle" && this.ctx.busy && this.ctx.canTalk && !this.ctx.paused) return "interrupt";
+    return "off";
+  }
+
   /**
-   * The mic button: conversation mode on or off. Off lets go of the mic but
-   * leaves a clip that's already sent to be answered. Outside conversation
-   * mode it also ends a Space hold's capture that is still opening or being
-   * transcribed.
+   * The mic button. Off: conversation mode on. On: off again, except while
+   * she's speaking (interrupt her and listen, still on) or while a clip is
+   * being transcribed (call it off, still on). Off lets go of the mic but
+   * leaves a clip that's already being answered. Outside conversation mode it
+   * also ends a Space hold's capture.
    */
   tap() {
-    if (this.state.conversation) {
+    const action = this.tapAction();
+    if (action === "off") {
       this.stopAll();
       this.set({ notice: null });
+      return;
+    }
+    if (action === "interrupt") {
+      this.deps.beforeListen(); // stops her speech, inside the tap
+      this.clearReopen();
+      void this.start("conversation");
+      return;
+    }
+    if (action === "cancel-clip") {
+      this.abortSending(); // still on: listening comes back
       return;
     }
     const { phase, transcribing } = this.state;
@@ -183,11 +209,13 @@ export class TalkController {
   }
 
   private conversationOn() {
-    // Unlock sound now, inside the click. Listening starts right away on a
-    // quiet stage, else when she's done.
-    if (!this.ctx.busy) this.deps.beforeListen();
+    // While she's still thinking, listening waits for her. Otherwise it starts
+    // now: inside the click, stop any speech (cutting in, like a tap while
+    // she speaks) and unlock sound for the reply.
+    const cutIn = this.ctx.busy && this.ctx.canTalk;
+    if (!this.ctx.busy || cutIn) this.deps.beforeListen();
     this.set({ notice: null, conversation: true, mode: "conversation" });
-    if (this.state.phase === "idle" && this.mayListen()) {
+    if (this.state.phase === "idle" && (this.mayListen() || (cutIn && !this.ctx.paused && !this.ctx.typing))) {
       this.clearReopen();
       void this.start("conversation");
     }
@@ -226,7 +254,6 @@ export class TalkController {
     for (const listener of this.listeners) listener();
   }
 
-  /** Timers that follow from the current state: reopening the mic, and letting go of an idle one. */
   private clearReopen() {
     if (this.reopenTimer !== null) {
       this.clearTimer(this.reopenTimer);
@@ -234,6 +261,11 @@ export class TalkController {
     }
   }
 
+  /**
+   * Reopening the mic follows from the state. Conversation mode's mic is held
+   * for as long as the mode is on (the button says so), never dropped on a
+   * timer: reopening it outside a tap can bring back the browser's prompt.
+   */
   private sync() {
     this.clearReopen();
     const { conversation, phase } = this.state;
@@ -243,23 +275,11 @@ export class TalkController {
         void this.start("conversation");
       }, REOPEN_MS);
     }
-    const idle = this.session !== null && this.capture === null;
-    if (idle && this.idleTimer === null) {
-      this.idleTimer = this.setTimer(() => {
-        this.idleTimer = null;
-        if (this.session && !this.capture) this.closeSession();
-      }, SESSION_IDLE_MS);
-    } else if (!idle && this.idleTimer !== null) {
-      this.clearTimer(this.idleTimer);
-      this.idleTimer = null;
-    }
   }
 
   private clearTimers() {
     if (this.reopenTimer !== null) this.clearTimer(this.reopenTimer);
-    if (this.idleTimer !== null) this.clearTimer(this.idleTimer);
     this.reopenTimer = null;
-    this.idleTimer = null;
   }
 
   private setConversation(on: boolean) {

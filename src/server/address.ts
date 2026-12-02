@@ -23,7 +23,6 @@ const ALIASES: Record<string, { id: AgentId; common?: boolean }> = {
   elly: { id: "capella" },
   elli: { id: "capella" },
   eli: { id: "capella" },
-  ally: { id: "capella", common: true },
   amethyst: { id: "amethyst" },
   amy: { id: "amethyst" },
   amie: { id: "amethyst" },
@@ -65,13 +64,23 @@ const NAME = `(${Object.keys(ALIASES).sort(byLength).join("|")})`;
 const JA_NAME = `(${Object.keys(JA_ALIASES).sort(byLength).join("|")})`;
 /** Words that usually follow a name when someone is talking *to* her. */
 const ADDRESS_FOLLOW =
-  "(?:you|u|ya|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|where|do|did|get|hear|listen|wake|i|i'm|im|we|let's|lets|look|check|tell|got|ready|there|any|anything|thoughts|both|y'all|guys|too|over|here|quick|real|is\\s+that|have|need|want)\\b";
+  "(?:you|u|ya|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|where|do|did|get|hear|listen|wake|i|i'm|im|we|let's|lets|look|check|tell|got|ready|there|any\\s+(?:thoughts|ideas?|news|updates?|questions|tips|suggestions)|anything|thoughts|both|y'all|guys|too|over|here|quick|real|is\\s+that|have|need|want)\\b";
 /** What may follow a name after a soft verb ("get Yuri", "I want Nef"), so "get Sony headphones" doesn't count. */
-const AFTER_SOFT = `(?=\\s*(?:[,.!?:;~]|$|\\s+(?:to|for|now|here|please|pls|back|in|on|over|again|instead|real|quick|too|and|or|already|right|then|this)\\b|\\s+${ADDRESS_FOLLOW}))`;
+const AFTER_SOFT = `(?=\\s*(?:[,.!?:;~]|$|\\s+(?:here|please|pls|over\\s+here|again|instead|real\\s+quick|too|already|right\\s+now|for\\s+(?:this|that|a\\s+(?:sec|second|minute|moment|bit)))\\b|\\s+${ADDRESS_FOLLOW}))`;
 /** What closes a name said on its own. A full stop only counts for names that aren't everyday words. */
 const CLOSE = "(?:[,!?:;~]|\\.|$)";
 const GREET = "(?:hey|hi|hello|hiya|yo|oi|oy|ok|okay|morning|evening)";
-const SOFT_LEAD = "(?:so|and|oh|um|uh|well|excuse\\s+me|sorry|ah|wait)";
+const SOFT_LEAD = "(?:so|and|oh|um|uh|well|excuse\\s+me|ah|wait)";
+/** Where a vocative can start: a sentence or clause, or after a greeting or filler word. */
+const VOCATIVE_START = `(?:^|[,.!?;:\\n]\\s*|\\b(?:${GREET}|${SOFT_LEAD})\\s*,?\\s+)`;
+/**
+ * What, right after a name, makes it a mention of someone, not a call: an
+ * apposition ("Amy, my coworker, is sick"), a third-person verb, a pronoun
+ * for her ("Call Amy, she's waiting"), a thing being asked about ("Amethyst,
+ * any good for a ring?") or a title going on ("Yuri!!! on Ice").
+ */
+const MENTION_AFTER =
+  /^[\s,:!?.~]*(?:(?:my|our|his|her|their|the|a|an|your)\s+[\w'-]+(?:\s+[\w'-]+)?\s*,|(?:is|was|says|said|has|had|does|did|isn't|wasn't|doesn't|she|she's|he|he's|they|they're|any\s+good|worth)\b)|^[!?.]+\s*(?:on|of|in|at)\s+[a-z]/i;
 
 /** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy", "Amy Yuri." (speech-to-text drops the comma). */
 const NAME_LIST = `${NAME}(?:(?:\\s*(?:,|&|\\+|and|or|n)\\s*|\\s+)${NAME})+`;
@@ -106,7 +115,7 @@ const PATTERNS: Pattern[] = [
     re: new RegExp(`\\b(?:is|are)\\s+${NAME}\\s+(?:there|around|here|awake|up|free|in|available|on)\\b`, "gi"),
   },
   // "Sonora, you up??", "amy, please", "Yuri: thoughts?"
-  { kind: "follow", re: new RegExp(`\\b${NAME}\\s*[,:!?]\\s*${ADDRESS_FOLLOW}`, "gi") },
+  { kind: "follow", re: new RegExp(`${VOCATIVE_START}${NAME}\\s*[,:!?]\\s*${ADDRESS_FOLLOW}`, "gi") },
   // A greeting then a name, anywhere: "ok cool, hey amy what's up", "Hey Amy."
   {
     kind: "standalone",
@@ -123,7 +132,10 @@ const PATTERNS: Pattern[] = [
   // "…what do you think, ellie?"
   { kind: "standalone", re: new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*(?:$|[!?.]\\s)`, "gi") },
   // A message that opens with a name and goes on in Japanese: "Yuri ちょっと見た。"
-  { kind: "strong", re: new RegExp(`^\\s*${NAME}\\s*(?=[\\u3040-\\u309f\\u30a0-\\u30ff\\u4e00-\\u9fff])(?!の)`, "gi") },
+  {
+    kind: "strong",
+    re: new RegExp(`^\\s*${NAME}(?:\\s+(?=[\\u3040-\\u309f\\u30a0-\\u30ff\\u4e00-\\u9fff])|(?=[\\u3040-\\u309f\\u30a0-\\u30ff]))(?!の)`, "gi"),
+  },
 ];
 
 const JA_BEFORE = "(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]|ねえ|ねぇ|おい|ほら|やあ)";
@@ -137,8 +149,13 @@ const JA_PATTERNS: RegExp[] = [
     "g",
   ),
   // A message that opens with a katakana name: 「ユリちょっと見て」 (speech-to-text drops the comma).
-  // Not 「ユリの…」 (her something) and not the start of a longer word.
-  new RegExp(`^\\s*(?:ねえ|ねぇ|おい)?\\s*(ネファリス|ネフ|ユリ|カペラ|エリー|アメジスト|エイミー|アミー|ソノラ|サニー)${HONORIFIC}(?![\\u30a0-\\u30ffの])`, "g"),
+  // Not 「ユリの…」 (her something), and not the start of a longer word: 「ユリカ」「ユリ根を」「ユリ子」「カペラ座の」.
+  // One kanji straight after counts only as a verb (kanji then okurigana): 「ユリ見て」「エイミー来て」;
+  // a longer kanji word is a new word: 「サニー名前が欲しい」.
+  new RegExp(
+    `^\\s*(?:ねえ|ねぇ|おい)?\\s*(ネファリス|ネフ|ユリ|カペラ|エリー|アメジスト|エイミー|アミー|ソノラ|サニー)${HONORIFIC}(?![\\u30a0-\\u30ffの])(?![\\u3400-\\u4dbf\\u4e00-\\u9fff](?:$|[^\\u3041-\\u3096\\u3400-\\u4dbf\\u4e00-\\u9fff]|[のをはがもにへとでさちくや]))`,
+    "g",
+  ),
 ];
 
 /** Words before an everyday-word name that make it the word, not the name: "it's sunny, can we go out". */
@@ -194,6 +211,7 @@ export function addressedAgents(text: string): AgentId[] {
     if (!alias) return;
     const end = index + name.length;
     if (followedBySurname(clean, end)) return;
+    if (kind !== "list" && kind !== "strong" && MENTION_AFTER.test(clean.slice(end))) return;
     // In a list of names ("yuri and sunny, thoughts?") the word before is the list itself.
     if (alias.common && kind !== "list") {
       if (COMMON_WORD_BEFORE.test(clean.slice(0, index))) return;

@@ -300,7 +300,7 @@ def transcribe(
         started = time.perf_counter()
         if gate:
             text, heard, detected = gated_transcribe(samples, prefer, names, max_tokens)
-            if names and looks_like_echo(text, names):
+            if names and looks_like_echo(text, names, samples.size / STT_RATE, float(np.max(np.abs(samples)))):
                 # The model read the name list back instead of hearing speech.
                 text, heard, detected = gated_transcribe(samples, prefer, [], max_tokens)
         else:

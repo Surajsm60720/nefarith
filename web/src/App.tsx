@@ -891,6 +891,10 @@ export default function App() {
     stopCurrentSpeech();
     setSpeaking(false);
     setSpeakingAgentId(null);
+    // Cut off mid-reply (the owner cut in): she stops speaking on stage too, not frozen on "Speaking…".
+    if (presenceMode.current === "speaking") {
+      showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+    }
   }
 
   /**
@@ -1108,9 +1112,18 @@ export default function App() {
     levelRef: micRef,
   });
 
-  // Conversation mode ended (the mic, Escape, a quiet stretch): nothing left to pause.
+  /** What screen readers hear about talking: conversation mode on or off, not every turn of it. */
+  const [talkSaid, setTalkSaid] = useState("");
+  const conversationSeen = useRef(false);
   useEffect(() => {
-    if (!talk.conversation) setTypingPause(false);
+    if (talk.conversation) {
+      conversationSeen.current = true;
+      setTalkSaid("Conversation mode on. Listening.");
+      return;
+    }
+    // Ended (the mic, Escape, a quiet stretch): nothing left to pause.
+    setTypingPause(false);
+    if (conversationSeen.current) setTalkSaid("Conversation mode off.");
   }, [talk.conversation]);
 
   talkSendingRef.current = talk.phase === "sending";
@@ -1461,7 +1474,8 @@ export default function App() {
               phase={talk.phase}
               transcribing={talk.transcribing}
               conversation={talk.conversation}
-              herTurn={streaming || speaking || speechPending}
+              thinking={streaming}
+              speaking={speaking || speechPending}
               typing={typingPause}
               speakerName={speakerName}
               disabled={!activeId}
@@ -1481,12 +1495,10 @@ export default function App() {
               rows={1}
               placeholder={micLive ? "Listening… or type" : `Or type to ${speakerName}…`}
               value={draft}
-              onBlur={(event) => {
-                if (!event.target.value.trim()) setTypingPause(false);
-              }}
               onChange={(event) => {
                 setDraft(event.target.value);
-                if (talk.conversation && event.target.value.trim()) setTypingPause(true);
+                // Typing pauses listening; an empty box lets it come back.
+                setTypingPause(talk.conversation && event.target.value.trim() !== "");
                 // iOS Safari and Firefox lack field-sizing: grow by hand.
                 const area = event.target;
                 if (!CSS.supports("field-sizing", "content")) {
@@ -1502,8 +1514,12 @@ export default function App() {
             </button>
           </form>
           <div className="talk-row">
-            <p className={`status${statusIsError ? " error" : ""}`} role="status">
+            {/* The line shows every step; screen readers get the line below: on/off and errors, not each turn. */}
+            <p className={`status${statusIsError ? " error" : ""}`} aria-hidden="true">
               {statusText}
+            </p>
+            <p className="sr-only" role="status">
+              {talkText && !statusIsError ? talkSaid : statusText}
             </p>
             {statusText || talk.conversation ? null : (
               <p className="talk-hint" aria-hidden="true">

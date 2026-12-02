@@ -1231,8 +1231,10 @@ button {
 }
 
 /* Conversation on but not recording (her turn, catching what you said, paused for typing):
-   the mic is still held, so the button keeps a red ring. */
-.mic[data-state="her-turn"],
+   the mic is still held, so the button keeps a red ring, hollow, with her voice or dots
+   instead of the mic. Listening is the filled red disc with the mic. */
+.mic[data-state="speaking"],
+.mic[data-state="thinking"],
 .mic[data-state="hearing"],
 .mic[data-state="paused"],
 .mic[data-state="on"] {
@@ -1246,7 +1248,8 @@ button {
   color: var(--moon-dim);
 }
 
-.mic[data-state="her-turn"]:hover,
+.mic[data-state="speaking"]:hover,
+.mic[data-state="thinking"]:hover,
 .mic[data-state="hearing"]:hover,
 .mic[data-state="paused"]:hover,
 .mic[data-state="on"]:hover {

@@ -81,25 +81,49 @@ class LanguageGate:
         return logits + mask
 
 
-_WORD = re.compile(r"[\w぀-ヿ一-鿿]+")
+_WORD = re.compile(r"[\w\u3040-\u30ff\u4e00-\u9fff]+")
+# Below this long, or this loud at peak, a clip that comes back as four
+# names is the model reading its list, not someone calling the cast.
+ECHO_SHORT_S = 1.0
+ECHO_QUIET_PEAK = 0.05
 
 
-def looks_like_echo(text: str, names: Iterable[str]) -> bool:
-    """True when the transcript is mostly the hotword list read back:
-    four or more different names that make up most of what was "heard"."""
+def _name_pattern(names: list[str]) -> re.Pattern[str]:
+    """Names as whole words ("Nef" is not in "benefit"); Japanese has no word gaps."""
+    parts = []
+    for name in sorted(names, key=len, reverse=True):
+        escaped = re.escape(name)
+        parts.append(rf"(?<![A-Za-z]){escaped}(?![A-Za-z])" if name.isascii() else escaped)
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
+def looks_like_echo(text: str, names: Iterable[str], seconds: float | None = None, peak: float | None = None) -> bool:
+    """True when the transcript is the hotword list read back, not speech.
+
+    Either the names come back in the list's own order (four or more in a
+    row) with next to nothing else, or a short or quiet clip came back as
+    four or more names and little else. A real roll call ("Nef, Yuri, Amy,
+    Ellie, Sonora, come here.") is neither.
+    """
     names = [n for n in names if n]
     if not text or len(names) < 4:
         return False
-    lowered = text.lower()
-    found = [n for n in names if n.lower() in lowered]
-    if len(found) < 4:
+    order = {n.lower(): i for i, n in enumerate(names)}
+    found = [m.group(0) for m in _name_pattern(names).finditer(text)]
+    if len({f.lower() for f in found}) < 4:
         return False
-    rest = lowered
-    for name in sorted(found, key=len, reverse=True):
-        rest = rest.replace(name.lower(), " ")
-    total = sum(len(w) for w in _WORD.findall(lowered))
-    left = sum(len(w) for w in _WORD.findall(rest))
-    return total > 0 and left / total < 0.3
+    rest = _name_pattern(names).sub(" ", text)
+    total = sum(len(w) for w in _WORD.findall(text))
+    left = sum(len(w) for w in _WORD.findall(rest)) / total if total else 1.0
+    run = best = 1
+    indexes = [order[f.lower()] for f in found]
+    for previous, current in zip(indexes, indexes[1:]):
+        run = run + 1 if current > previous else 1
+        best = max(best, run)
+    if best >= 4 and left <= 0.1:
+        return True
+    faint = (seconds is not None and seconds < ECHO_SHORT_S) or (peak is not None and peak < ECHO_QUIET_PEAK)
+    return faint and left < 0.3
 
 
 def clean_names(raw: str | None, limit: int = 24, longest: int = 40) -> list[str]:

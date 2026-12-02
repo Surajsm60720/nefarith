@@ -87,6 +87,19 @@ class Echo(unittest.TestCase):
         self.assertTrue(looks_like_echo("Nef, Nefarith, Yuri, Ellie, Capella, Amy, Amethyst, Sunny, Sonora.", NAMES))
         self.assertTrue(looks_like_echo("エリーユリ、エリー、エイミー、サニー、Sonora、ネフ、ユリ", NAMES))
 
+    def test_a_short_or_quiet_clip_of_names_is_an_echo(self) -> None:
+        self.assertTrue(looks_like_echo("Nef, Yuri, Amy, Ellie.", NAMES, seconds=0.6))
+        self.assertTrue(looks_like_echo("Nef, Yuri, Amy, Ellie.", NAMES, seconds=3.0, peak=0.02))
+        self.assertFalse(looks_like_echo("Nef, Yuri, Amy, Ellie.", NAMES, seconds=3.0, peak=0.4))
+
+    def test_a_roll_call_is_not_an_echo(self) -> None:
+        self.assertFalse(looks_like_echo("Nef, Yuri, Amy, Ellie, Sonora, come here.", NAMES, seconds=3.2, peak=0.5))
+        self.assertFalse(looks_like_echo("Nef, Yuri, Amy, Ellie, Sonora, come here.", NAMES))
+
+    def test_names_match_whole_words(self) -> None:
+        # "benefit", "Amyx", "sunnyside" hold no names.
+        self.assertFalse(looks_like_echo("benefit Yurist Amyx sunnyside capellas", NAMES, seconds=0.5))
+
     def test_leaves_real_speech_alone(self) -> None:
         self.assertFalse(looks_like_echo("Hey Amy, hi Yuri.", NAMES))
         self.assertFalse(looks_like_echo("Amy, Yuri, Ellie and Sunny, can you all look at the launch checklist with me?", NAMES))

@@ -254,6 +254,22 @@ describe("POST /api/threads/:id/listen", () => {
     assert.deepEqual(events(res.body)[0]?.data, { text: "ユリ、ちょっと見て", lang: "ja", ms: 110 });
   });
 
+  it("a hang-up calls off the hearing and never hears it a second time", async () => {
+    const port = (voiceServer.address() as AddressInfo).port;
+    const transcriber = createTranscriber({ kokoroUrl: `http://127.0.0.1:${port}` });
+    queue.push({ status: 200, body: { text: "有 Amy。", lang: null, ms: 5 }, delayMs: 400 });
+    const hangUp = new AbortController();
+    const started = Date.now();
+    setTimeout(() => hangUp.abort(), 50);
+    await assert.rejects(transcriber.transcribe(wav(0.5), {}, hangUp.signal), (error: { status: number }) => {
+      assert.equal(error.status, 499);
+      return true;
+    });
+    assert.ok(Date.now() - started < 350);
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    assert.equal(asked.length, 1);
+  });
+
   it("keeps the first hearing when the second is worse or fails", async () => {
     const id = await newThread();
     queue.push(
