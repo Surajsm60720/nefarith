@@ -304,7 +304,7 @@ writeFileSync(
   join(OUT, "README.txt"),
   [
     "Fetched by `npm run live2d:fetch`. Do not commit or share these files.",
-    "Haru: Live2D sample data (Free Material License + Sample Data Terms). This content uses sample data owned and copyrighted by Live2D Inc.",
+    "Haru and Epsilon: Live2D sample data (Free Material License + Sample Data Terms). Credits: web/src/live2d/README.md.",
     "Cubism Core: Live2D Proprietary Software License. Cubism Web Framework: Live2D Open Software License.",
     "",
   ].join("\n"),

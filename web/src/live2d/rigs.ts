@@ -31,6 +31,8 @@ export type RigProfile = {
   moodExpressions?: Partial<Record<Mood, { name: string; weight: number }[]>>;
   /** Haru's arm-change pose (pose3 arm sets). */
   armPose?: boolean;
+  /** One of Live2D's sample models (their Sample Data Terms require an on-stage notice while it shows). */
+  liveSample?: boolean;
   /** Haru's Blushing exp3 uses Haru's ids, so it's applied in Haru space (withBlush). */
   haruBlushing?: boolean;
   /**
@@ -79,6 +81,7 @@ const STANDARD: Partial<Record<HaruParam, ParamTarget[]>> = {
 /** Live2D's standard Haru: our values are already in her space. */
 export const HARU_RIG: RigProfile = {
   id: "haru",
+  liveSample: true,
   params: same(HARU_PARAMS, (id) => id),
   armPose: true,
   haruBlushing: true,
@@ -185,6 +188,7 @@ export const KURO_RIG: RigProfile = {
  */
 export const EPSILON_RIG: RigProfile = {
   id: "epsilon",
+  liveSample: true,
   params: same(
     HARU_PARAMS.filter((id) => !id.startsWith("PARAM_ARM_")),
     (id) => id,

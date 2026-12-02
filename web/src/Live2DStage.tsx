@@ -79,8 +79,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   const onStatusRef = useRef(onStatus);
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
-  // Who made the model on stage: Live2D's sample notice for Haru, the creator for third-party models.
-  const [credit, setCredit] = useState<string | null>(null);
+  // A Live2D sample model (Haru, Epsilon) is on stage: Live2D's Sample Data Terms require their notice while it shows.
+  // Every other model's credit lives in web/src/live2d/README.md, not on stage.
+  const [sampleShown, setSampleShown] = useState(false);
   const [picker] = useState(moodPickerEnabled);
   const [variant] = useState(variantFromUrl);
   // Bumped to rebuild the stage: after a lost GL context is restored, or from "Try again".
@@ -184,13 +185,11 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const requested = performance.now();
       const cold = !seen.has(who.id);
       if (!haru) report("loading", `Loading ${who.shortName} (Live2D)…`);
-      let modelCredit: string | null = null;
       const source =
         variant === "stock"
           ? Promise.resolve({ url: STOCK_MODEL, rig: HARU_RIG })
           : castModels().then((models) => {
               const entry = models.get(who.id);
-              modelCredit = entry?.credit ?? null;
               return { url: entry?.url ?? castModelUrl(who.id), rig: rigFor(entry?.rig) };
             });
       source
@@ -220,7 +219,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           fallbackEmotion = null;
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
-          setCredit(modelCredit);
+          setSampleShown(loaded.rig.liveSample === true);
           report("ready", `${who.shortName} on stage (Live2D)`);
         })
         .catch((error: unknown) => {
@@ -427,9 +426,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
           Try again
         </button>
       ) : null}
-      {/* Live2D's Sample Data Terms require their notice whenever Haru is shown; third-party models credit their creator. */}
-      {status === "ready" ? (
-        <p className="live2d-notice">{credit ?? "This content uses sample data owned and copyrighted by Live2D Inc."}</p>
+      {status === "ready" && sampleShown ? (
+        <p className="live2d-notice">This content uses sample data owned and copyrighted by Live2D Inc.</p>
       ) : null}
     </div>
   );

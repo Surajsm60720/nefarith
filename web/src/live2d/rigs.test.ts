@@ -75,12 +75,12 @@ describe("cast index models", () => {
     const models = parseCastModels({
       agents: ["nef", "yuri", "sonora", "amethyst"],
       models: {
-        nef: { url: "rigs/nef/nef.model3.json", rig: "angel", credit: "Model: dreamboxworkshop" },
+        nef: { url: "rigs/nef/nef.model3.json", rig: "angel" },
         sonora: { url: "../../etc/passwd", rig: "tubasa" },
         amethyst: { url: "/abs/path.json", rig: "narielle" },
       },
     });
-    expect(models.get("nef")).toEqual({ url: "/vrm/live2d/rigs/nef/nef.model3.json", rig: "angel", credit: "Model: dreamboxworkshop" });
+    expect(models.get("nef")).toEqual({ url: "/vrm/live2d/rigs/nef/nef.model3.json", rig: "angel" });
     expect(models.get("yuri")).toEqual({ url: "/vrm/live2d/cast/yuri/haru.model3.json", rig: "haru" });
     expect(models.get("sonora")?.url).toBe("/vrm/live2d/cast/sonora/haru.model3.json");
     expect(models.get("amethyst")?.url).toBe("/vrm/live2d/cast/amethyst/haru.model3.json");

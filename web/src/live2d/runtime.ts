@@ -148,8 +148,8 @@ export function parseCastIndex(body: unknown): Set<string> {
   return new Set(Array.isArray(agents) ? agents.filter((id): id is string => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)) : []);
 }
 
-/** One companion's 2D model: where it is, which rig profile drives it, and its creator credit. */
-export type CastModel = { url: string; rig: string; credit?: string };
+/** One companion's 2D model: where it is and which rig profile drives it. */
+export type CastModel = { url: string; rig: string };
 
 /**
  * The per-companion models in the cast index. A companion listed without an
@@ -165,7 +165,6 @@ export function parseCastModels(body: unknown): Map<string, CastModel> {
     out.set(id, {
       url: url ? `${LIVE2D_ROOT}${url}` : castModelUrl(id),
       rig: typeof entry?.rig === "string" ? entry.rig : "haru",
-      ...(typeof entry?.credit === "string" ? { credit: entry.credit.slice(0, 120) } : {}),
     });
   }
   return out;
