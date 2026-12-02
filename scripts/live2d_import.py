@@ -28,6 +28,7 @@ import re
 import stat
 import sys
 import unicodedata
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -202,6 +203,14 @@ def inventory(root: Path) -> dict:
     return report
 
 
+def import_ok(report: dict) -> bool:
+    """Every model's moc3 was read and every texture it names exists."""
+    models = report.get("models") or []
+    return bool(models) and all(
+        m.get("mocVersion") is not None and all(t.get("exists") for t in m.get("textures", [])) for m in models
+    )
+
+
 def main() -> None:
     if len(sys.argv) < 3:
         sys.exit("usage: live2d_import.py <out root> <zip> [<zip> ...]")
@@ -211,8 +220,18 @@ def main() -> None:
         slug = slug_for(zip_path)
         dest = out_root / slug / "original"
         print(f"== {zip_path.name} -> {dest}")
+        sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        previous = read_json(out_root / slug / "report.json") or {}
+        if dest.exists() and any(dest.iterdir()):
+            if previous.get("sha256") == sha and import_ok(previous):
+                print("   already imported cleanly; skipped")
+                continue
+            # A broken or outdated import: keep it, moved aside, and unpack again.
+            aside = out_root / f"{slug}.previous-{time.strftime('%Y%m%d-%H%M%S')}"
+            (out_root / slug).rename(aside)
+            print(f"   earlier import was incomplete; moved it to {aside.name} and unpacking again")
         info = extract(zip_path, dest)
-        report = {"archive": zip_path.name, "sha256": hashlib.sha256(zip_path.read_bytes()).hexdigest(), "slug": slug, **info, **inventory(dest)}
+        report = {"archive": zip_path.name, "sha256": sha, "slug": slug, **info, **inventory(dest)}
         (out_root / slug / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
         print(f"   names decoded as {info['codec']}; {len(info['files'])} files; refused: {info['refused'] or 'none'}")
         for m in report["models"]:
