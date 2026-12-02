@@ -13,7 +13,8 @@ You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`
 | Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
 | Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
 | ElevenLabs (optional) | Cloud TTS when you set `NEF_SPEECH=elevenlabs` |
-| VRM (`assets/vrm/`) | Optional faces — licensed / owner-made only |
+| VRM (`assets/vrm/`) | Optional 3D faces — licensed / owner-made only |
+| Live2D (`assets/vrm/live2d/`) | Optional 2D faces — licensed models you buy or download yourself |
 
 Product decisions live in [`V1-ARCHITECTURE.md`](V1-ARCHITECTURE.md). Build notes: [`BUILD-REFERENCE.md`](BUILD-REFERENCE.md).
 
@@ -70,6 +71,37 @@ npm run vrm:design -- nef      # palette, painted trim, and pieces built in code
 
 The recolour and design scripts use the voice venv's Python, so set that up first.
 
+### 2D companions (Live2D, optional)
+
+The stage can also show the cast as 2D Live2D models: a **3D / 2D** switch at the top right of the stage flips the whole cast between the VRMs and the Live2D models, and is remembered per browser. The 2D models are driven by the same moods, gaze, blink, breathing, and lip sync as the 3D ones; each model is recoloured to its companion's design when it's built.
+
+The models aren't in this repository and are never committed: each one is licensed from its creator. Get them from their listings:
+
+| Companion | Model | Creator | Listing |
+| --- | --- | --- | --- |
+| Nef | Strawberry Angel | dreamboxworkshop | [booth.pm/items/8015663](https://booth.pm/items/8015663) |
+| Yuri | Alexia | Kyoki Studio & DGstudio | [booth.pm/items/5576188](https://booth.pm/items/5576188) |
+| Ellie | Cincau Cincai | AoiKazuma46 | [booth.pm/items/8391687](https://booth.pm/items/8391687) |
+| Amy | IceGirl | TianyeLulu | [booth.pm/items/5973194](https://booth.pm/items/5973194) |
+| Sunny | TUBASA_014 | BTRP (BTraphen) | [booth.pm/en/items/7115784](https://booth.pm/en/items/7115784) |
+
+Credits: [`web/src/live2d/README.md`](web/src/live2d/README.md).
+
+Set up, with the voice venv's Python available (the build uses Pillow, numpy, and scipy from it):
+
+1. Put each model in `assets/vrm/live2d/models/<folder>/`, either as the unpacked folder (`strawberry-angel`, `alexia`, `cincau-cincai`, `icegirl`, `tubasa-014`) or as the zip, then run `npm run live2d:import`. It unpacks zips safely (nothing in them is run) and writes a `report.json` per model listing its files and whether it loads.
+2. `npm run live2d:fetch` downloads the Live2D Cubism Core for Web and the Cubism Web Framework into `assets/vrm/live2d/vendor/`.
+3. `npm run live2d:rigs` builds each companion's recoloured model into `assets/vrm/live2d/build/`.
+
+Companions without a built model stay 3D; the switch only appears for those that have one. Everything under `assets/vrm/live2d/` is gitignored.
+
+Troubleshooting:
+
+- **No 3D / 2D switch:** `assets/vrm/live2d/build/index.json` or the Core is missing. Run `npm run live2d:fetch` and `npm run live2d:rigs`, then reload.
+- **"No 2D model for her":** her model wasn't found under `models/`; `npm run live2d:rigs` says which one and why.
+- **`live2d:fetch` refuses the Core:** Live2D updated it and its checksum changed. Check their release notes, then run `npm run live2d:fetch -- --accept-core-update`.
+- **"Her model didn't load" / a blank stage:** WebGL is off or the GPU context was lost; use **Try again**, or check the browser console for `[live2d]` lines.
+
 ### Run the hub
 
 ```bash
@@ -117,6 +149,7 @@ node --import tsx scripts/e2e-kokoro-cast.mjs
 | `data/` | Local SQLite |
 | `tmp/` | Kokoro venv, HF cache, wav clips |
 | `*.vrm`, `*.safetensors`, `*.gguf`, audio | Models & meshes — place locally |
+| `assets/vrm/live2d/` | Live2D models, Cubism Core and framework, generated recolours — licences forbid redistribution |
 | `notes/**` | Private markdown (folder kept via `.gitkeep`) |
 
 VRM binaries: drop licensed files into `assets/vrm/` as named in that folder’s README. Only `manifest.json` is tracked.

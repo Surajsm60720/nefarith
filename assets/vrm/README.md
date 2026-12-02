@@ -32,3 +32,16 @@ Meshes or textures from Genshin Impact, Honkai: Star Rail, Wuthering Waves, Zenl
 - Prod (`npm start`): the hub serves `/vrm/*` from this folder
 
 Missing files fall back to the presence mark. Two VRMs are enough to test handoff load/dispose.
+
+## Live2D (2D view)
+
+`live2d/` holds the 2D companions, all gitignored:
+
+| Folder | What | Made by |
+| --- | --- | --- |
+| `live2d/models/<folder>/` | The licensed Live2D models, as bought (one folder each) | You place them; `npm run live2d:import` unpacks zips |
+| `live2d/vendor/` | Cubism Core for Web and the Cubism Web Framework | `npm run live2d:fetch` |
+| `live2d/build/` | Each companion's recoloured model and `index.json` | `npm run live2d:rigs` |
+
+Which model each companion uses, and where to get it: the main [`README.md`](../../README.md#2d-companions-live2d-optional). Credits: [`web/src/live2d/README.md`](../../web/src/live2d/README.md). Never commit anything from this folder.
+

@@ -194,6 +194,20 @@ Allowed stand-ins for early web / Mac / iOS load and handoff tests:
 
 Place files under `assets/vrm/<agent_id>.vrm` (gitignored binaries). Commit only license notes and paths, not stolen packs.
 
+### 2D stage (Live2D)
+
+Shipped 2 Dec 2026. The same companions can be shown as Live2D models instead of VRMs; one **3D / 2D** switch on the stage covers the whole cast, is remembered per browser, and survives handoffs. Companions without a built 2D model stay 3D.
+
+| Rule | Decision |
+| --- | --- |
+| Models | One licensed Live2D model per companion, bought or downloaded by the owner from its creator's listing (credits in `web/src/live2d/README.md`). Never committed: `assets/vrm/live2d/models/` is gitignored. |
+| Look | Each model is recoloured to her design (`character/appearance.md`) by `npm run live2d:rigs`: the moc3's own drawables decide what is hair, eyeliner, iris, skin, or dress, and only texture copies change. Switches a model offers (outfits, accessories) are set per companion; pieces with no switch can be hidden at runtime. Proportions and meshes are never edited. |
+| Runtime | Live2D's Cubism Core for Web and the official Cubism Web Framework (5-r.4), fetched by `npm run live2d:fetch` into `assets/vrm/live2d/vendor/` with pinned checksums; loaded only when the 2D view is first opened. |
+| Driving | `web/src/Live2DStage.tsx` reuses the 3D stage's mood mixer, gaze controller, blink, and lip sync. One stage value space (`web/src/live2d/haruParams.ts`) is mapped per model by a rig profile (`web/src/live2d/rigs.ts`): its parameter ids, held switches, mood parameters (blush, tears, anger marks), and face parts for framing. Personas (`personas.ts`) add 2D-only character, such as Ellie's look-away and Yuri's calm. |
+| Loading | One canvas and GL context for the 2D stage's life; a handoff swaps only the model, keeping the outgoing one drawn until the next is ready, so only one model's textures are on the GPU. Textures decode at 4096 on desktops and 2048 on phones or low-memory devices. |
+| Framing | Every model is framed by its face, so the cast stands at one head height. |
+| Failure | A missing or broken 2D model, a chunk that fails to load, or a lost GL context falls back to the VRM or a retry; the rest of the page keeps working. |
+
 ---
 
 ## Agent registry
@@ -300,3 +314,4 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 | 29 Nov 2026 | Persona notes hold character only; hub appends shared stage rules and cast roster |
 | 29 Nov 2026 | Thinking off for casual chat on fast agents, low effort for work-shaped messages, full for deep agents |
 | 29 Nov 2026 | Qwen3-TTS VoiceDesign is the default local voice, Kokoro the fallback |
+| 2 Dec 2026 | 2D view: licensed Live2D model per companion, recoloured to her design, behind a cast-wide 3D / 2D switch; model files and Live2D runtime never committed |

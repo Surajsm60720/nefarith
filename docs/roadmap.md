@@ -29,6 +29,8 @@ Typing stays available, but the normal session is spoken.
 6. **Action spine** — registry, confirm cards, audit table, kill switch (`NEF_BRIDGES=0`), taint flag; first write action `notes.create`.
 7. Then the review's M1 (notes, reminders, memory proposals) and onward. The menu-bar helper's first job is the global talk hotkey.
 
+A 2D view landed 2 Dec 2026: the cast as Live2D models (licensed per companion, recoloured to her design) behind a 3D / 2D switch, driven by the same moods, gaze, and lip sync as the VRMs. See `V1-ARCHITECTURE.md` (Face and motion).
+
 Memory proposals landed early (1 Dec 2026), ahead of the action spine: typed memories, proposals the owner accepts in the panel or by saying yes, tasks closed by voice. Since 2 Dec 2026 memory writes are real tool calls (`save_memory`, `propose_memory`, `complete_task`, `correct_memory`) in a tool loop inside the streamed reply — the tool-calling spike's loop, with write tools gated by the existing consent rules rather than confirm cards. Summon and hand_back are still text directives.
 
 ## Rules the action spine must keep
