@@ -10,7 +10,7 @@
  * without a persona look exactly as the shared recipes make them.
  */
 
-import { envelopeAt, intensityScale, recipeFor, RELEASE_SECONDS, type GazeRecipe, type Mood } from "../moods.ts";
+import { envelopeAt, intensityScale, recipeFor, RELEASE_SECONDS, RETUNE_SECONDS, type GazeRecipe, type Mood } from "../moods.ts";
 import type { HaruParam, HaruValues } from "./haruParams.ts";
 
 export type Offsets = Partial<Record<HaruParam, number>>;
@@ -132,7 +132,21 @@ function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-type Layer = { mood: Mood; intensity: number; start: number; releasedAt: number | null; chained: boolean };
+type Layer = {
+  mood: Mood;
+  intensity: number;
+  /** A retune glides from this level, as the mixer's does, so rig switches never pop. */
+  from: number;
+  retunedAt: number;
+  start: number;
+  releasedAt: number | null;
+  chained: boolean;
+};
+
+function levelAt(layer: Layer, t: number): number {
+  const x = clamp01((t - layer.retunedAt) / RETUNE_SECONDS);
+  return layer.from + (layer.intensity - layer.from) * (x * x * (3 - 2 * x));
+}
 
 /**
  * Mirrors the stage's mood changes and gives each mood's weight 0..1 at time
@@ -147,11 +161,17 @@ export class MoodTracker {
   set(mood: Mood, intensity: number, t: number) {
     const live = this.layers.find((l) => l.releasedAt === null);
     if (live && live.mood === mood) {
-      live.intensity = intensity;
+      if (Math.abs(live.intensity - intensity) > 1e-3) {
+        live.from = levelAt(live, t);
+        live.intensity = intensity;
+        live.retunedAt = t;
+      }
       return;
     }
     if (live) live.releasedAt = t;
-    if (mood !== "neutral" && intensity > 0) this.layers.push({ mood, intensity, start: t, releasedAt: null, chained: false });
+    if (mood !== "neutral" && intensity > 0) {
+      this.layers.push({ mood, intensity, from: intensity, retunedAt: t, start: t, releasedAt: null, chained: false });
+    }
   }
 
   /** The live mood and how long it has shown, or null at rest. */
@@ -168,7 +188,7 @@ export class MoodTracker {
     for (const l of this.layers) {
       const env = Math.min(1, envelopeAt(recipeFor(l.mood, this.agentId).envelope, t - l.start));
       const release = l.releasedAt === null ? 1 : Math.exp(-(t - l.releasedAt) / (RELEASE_SECONDS / 3));
-      const w = clamp01(env * release * Math.min(1, intensityScale(l.intensity)));
+      const w = clamp01(env * release * Math.min(1, intensityScale(levelAt(l, t))));
       out[l.mood] = Math.max(out[l.mood] ?? 0, w);
       total += w;
     }

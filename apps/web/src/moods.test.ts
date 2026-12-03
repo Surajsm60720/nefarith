@@ -6,6 +6,7 @@ import {
   FACE_MORPHS,
   intensityScale,
   isMood,
+  MIN_VISEME_SCALE,
   MOODS,
   MoodMixer,
   RECIPES,
@@ -235,10 +236,14 @@ describe("composeFace priorities", () => {
     expect(quiet.morphs.MTH_Small).toBe(1);
   });
 
-  it("whispering keeps lip sync small", () => {
-    const out = composeFace(faceOf({}), { ...NO_SPEECH, open: 1, visemes: { aa: 1, ih: 0, ou: 0, ee: 0, oh: 0.5 } }, 0.5);
-    expect(out.visemes.aa).toBe(0.5);
-    expect(out.visemes.oh).toBe(0.25);
+  it("a soft mood trims only the widest opening, never below the lip-sync floor", () => {
+    // Even a scale below the floor keeps 85% at full open, and mid openings almost whole.
+    const out = composeFace(faceOf({}), { ...NO_SPEECH, open: 1, visemes: { aa: 1, ih: 0, ou: 0, ee: 0, oh: 0.5 } }, 0.3);
+    expect(out.visemes.aa).toBeCloseTo(MIN_VISEME_SCALE);
+    expect(out.visemes.oh).toBeGreaterThan(0.5 * 0.92);
+    const whisper = composeFace(faceOf({}), { ...NO_SPEECH, open: 1, visemes: { aa: 1, ih: 0, ou: 0, ee: 0, oh: 0 } }, RECIPES.whisper.visemeScale);
+    expect(whisper.visemes.aa).toBeGreaterThanOrEqual(MIN_VISEME_SCALE);
+    expect(whisper.visemes.aa).toBeLessThan(1);
   });
 
   it("the laugh's ha-ha opens the mouth only when she isn't talking", () => {

@@ -16,7 +16,7 @@ const REST: HaruPose = {
   breathe: 0,
   sway: 0,
   hop: 0,
-  shiver: 0,
+  startle: 0,
 };
 const CLOSED = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
 
@@ -88,14 +88,14 @@ describe("haruValues", () => {
     expect(v.PARAM_EYE_BALL_FORM).toBeLessThan(-0.3);
   });
 
-  it("whisper half-closes the eyes", () => {
+  it("whisper softens the eyes without narrowing them to slits", () => {
     const v = settled("whisper");
-    expect(v.PARAM_EYE_L_OPEN).toBeLessThan(0.75);
-    expect(v.PARAM_EYE_L_OPEN).toBeGreaterThan(0.1);
+    expect(v.PARAM_EYE_L_OPEN).toBeLessThan(0.9);
+    expect(v.PARAM_EYE_L_OPEN).toBeGreaterThanOrEqual(0.65);
   });
 
   it("keeps head and body inside the usual Cubism ranges, and blush inside 0..1", () => {
-    const wild: HaruPose = { ...REST, headYaw: 3, turn: 3, chin: -3, tilt: 3, lean: 3, hop: 1, shiver: 1 };
+    const wild: HaruPose = { ...REST, headYaw: 3, turn: 3, chin: -3, tilt: 3, lean: 3, hop: 1, startle: 1 };
     const v = haruValues(face(), wild, REST_MOUTH, 2);
     for (const id of ["PARAM_ANGLE_X", "PARAM_ANGLE_Y", "PARAM_ANGLE_Z"] as const) expect(Math.abs(v[id])).toBeLessThanOrEqual(30);
     for (const id of ["PARAM_BODY_ANGLE_X", "PARAM_BODY_ANGLE_Y", "PARAM_BODY_ANGLE_Z"] as const) expect(Math.abs(v[id])).toBeLessThanOrEqual(10);

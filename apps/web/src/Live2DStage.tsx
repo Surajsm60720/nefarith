@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
-import { haruValues, restMouthFor, viewerAngles, type HaruPose } from "./live2d/haruParams.ts";
+import { haruValues, restMouthFor, viewerAngles, type HaruPose, type HaruValues } from "./live2d/haruParams.ts";
 import { MoodTracker, personaBlush, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
 import { rigExtras, rigFor, rigValues } from "./live2d/rigs.ts";
 import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
@@ -219,7 +219,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     else swapTo(agentRef.current);
 
     // Smoothed state, so nothing snaps.
-    const smoothed: Record<string, number> = {};
+    const smoothed: Record<string, number> = { breathRate: 1 };
     const smooth = (name: string, target: number, rate: number, dt: number) => {
       const next = approach(smoothed[name] ?? 0, target, rate, dt);
       smoothed[name] = next;
@@ -228,6 +228,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     let jaw = 0;
     let blinkAt = 1 + Math.random() * 2;
     let lastBlink = -10;
+    // Breathing phase, advanced by the mood's breathing tempo so a change of pace never jumps.
+    let breath = 0;
     let last = performance.now();
     let t = 0;
 
@@ -280,6 +282,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const body = mood.body;
       const energy = still ? 0 : profile.energy * Math.max(0.2, body.energy);
       const speed = profile.tempo;
+      breath += dt * 1.5 * speed * smooth("breathRate", body.breathRate, 1.5, dt);
 
       const look = eyes.update(t, dt, personaGaze(mood.gaze, persona, weights), { thinking: state === "thinking", still });
       const head = personaHead(persona, weights);
@@ -316,10 +319,12 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt),
         turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt),
         lean: smooth("lean", body.lean, 3, dt),
-        breathe: Math.sin(t * 1.5 * speed) * Math.min(1, energy + (still ? 0.3 : 0)),
+        breathe: Math.sin(breath) * Math.min(1, energy + (still ? 0.3 : 0)),
         sway: Math.sin(t * 0.6 * speed) * energy,
-        hop: laugh * Math.abs(Math.sin(t * Math.PI * 4.6)) + (speaking && !devTalkRef.current ? level * 0.3 * energy : 0),
-        shiver: still ? 0 : body.tremble * (Math.sin(t * 61) * 0.6 + Math.sin(t * 43) * 0.4),
+        // The laugh bounce is sin², not |sin|, so it eases through the bottom instead of a hard kink.
+        // Speech lifts her a little with the voice, smoothed so the raw level never jitters the head.
+        hop: laugh * Math.sin(t * Math.PI * 4.6) ** 2 + smooth("talkHop", speaking && !devTalkRef.current ? level * 0.3 * energy : 0, 6, dt),
+        startle: still ? 0 : body.startle,
       };
 
       const force = picker ? (window as unknown as { __live2dForce?: Record<string, number> }).__live2dForce : undefined;
@@ -327,7 +332,18 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       const blush = personaBlush(mood.blush, persona, weights, liveMood);
       // The stage's values, then onto this rig's own parameters and switches.
       const values = withPersona(haruValues(face, pose, restMouth, blush), persona, weights);
-      haru.apply({ ...rigValues(rig, values), ...force }, rigExtras(rig, weights, mood.tears));
+      const driven = { ...rigValues(rig, values), ...force };
+      haru.apply(driven, rigExtras(rig, weights, mood.tears));
+      if (picker) {
+        // Dev audition: a per-frame trace of the stage values, for the motion checks.
+        const trace = (window as unknown as { __live2dTrace?: { t: number; v: HaruValues; r: Record<string, number> }[] }).__live2dTrace;
+        if (trace) trace.push({ t, v: values, r: driven });
+        const w = window as unknown as { __live2dRanges?: Record<string, unknown>; __live2dRangesFor?: string };
+        if (w.__live2dRangesFor !== shownId) {
+          w.__live2dRangesFor = shownId ?? undefined;
+          w.__live2dRanges = Object.fromEntries(Object.keys(driven).map((id) => [id, haru!.range(id)]));
+        }
+      }
       haru.draw(dt, mvp, canvas.width, canvas.height);
 
       if (picker) {

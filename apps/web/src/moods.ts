@@ -73,8 +73,14 @@ export type BodyRecipe = {
   energy: number;
   /** Laugh bounce size (0 = none). Dropped under reduced motion. */
   bounce: number;
-  /** Fine trembling (0 = none). Dropped under reduced motion. */
-  tremble: number;
+  /**
+   * A one-off flinch when the mood arrives (0 = none): she pulls back for a
+   * moment and settles within {@link STARTLE_SECONDS}. Never a sustained
+   * tremble, which reads as a glitch on a 2D rig. Dropped under reduced motion.
+   */
+  startle: number;
+  /** Breathing tempo (1 = her usual): fear breathes quicker and shallower, grief slower. */
+  breathRate: number;
 };
 
 /** Where her eyes go. */
@@ -103,7 +109,10 @@ export type MoodRecipe = {
   tears: number;
   body: BodyRecipe;
   gaze: GazeRecipe;
-  /** How much lip sync opens the mouth (whispering keeps it small). */
+  /**
+   * How wide lip sync may open at the most (1 = fully). A soft mood trims only
+   * the widest opening; the movement itself stays (see {@link MIN_VISEME_SCALE}).
+   */
   visemeScale: number;
   /** Onset and settle: seconds to peak, overshoot, the level she settles to, and how fast. */
   envelope: Envelope;
@@ -111,7 +120,7 @@ export type MoodRecipe = {
 
 export type Envelope = { attack: number; peak: number; sustain: number; settle: number };
 
-const STILL_BODY: BodyRecipe = { chin: 0, tilt: 0, turn: 0, lean: 0, energy: 1, bounce: 0, tremble: 0 };
+const STILL_BODY: BodyRecipe = { chin: 0, tilt: 0, turn: 0, lean: 0, energy: 1, bounce: 0, startle: 0, breathRate: 1 };
 const EYE_CONTACT: GazeRecipe = { avert: 0.12, awayYaw: 0.28, awayPitch: 0.04, headFollow: 0.35, saccades: 1.6 };
 const EASE: Envelope = { attack: 0.25, peak: 1.05, sustain: 0.85, settle: 2 };
 
@@ -161,12 +170,12 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
     envelope: { attack: 0.2, peak: 1.1, sustain: 0.85, settle: 1.6 },
   }),
 
-  // Wide eyes, worried brows, a tiny mouth, a strong blush, and a glance down and away.
+  // Wide eyes, worried brows, a tiny mouth, a strong blush, a small flinch, and a glance down and away.
   flustered: recipe({
     face: { BRW_Sorrow: 1.1, BRW_Surprised: 0.3, EYE_Spread: 0.7, MTH_Small: 1.2, MTH_Angry: 0.35 },
     blush: 1,
-    body: { chin: -0.13, tilt: 0.09, turn: 0.16, lean: -0.01, energy: 0.8 },
-    gaze: { avert: 0.75, awayYaw: 0.38, awayPitch: -0.24, headFollow: 0.45, saccades: 2.4 },
+    body: { chin: -0.13, tilt: 0.09, turn: 0.16, lean: -0.01, energy: 0.8, startle: 0.3, breathRate: 1.15 },
+    gaze: { avert: 0.75, awayYaw: 0.38, awayPitch: -0.24, headFollow: 0.4, saccades: 1.4 },
     envelope: { attack: 0.12, peak: 1.15, sustain: 0.85, settle: 1.4 },
   }),
 
@@ -187,30 +196,35 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
     envelope: { attack: 0.18, peak: 1.12, sustain: 0.9, settle: 1.6 },
   }),
 
-  // Crumpled brows, wet eyes, trembling mouth, slumped and looking down.
+  // Crumpled brows, wet eyes, corners down, head a little bowed and leaning in,
+  // slow sighing breath. She still meets your eyes: grief here is shared, not
+  // turned away, so her face stays open and present.
   heartbroken: recipe({
-    face: { BRW_Sorrow: 1.4, EYE_Sorrow: 1.3, MTH_Angry: 0.6, MTH_Sorrow: 0.4 },
+    face: { BRW_Sorrow: 1.4, EYE_Sorrow: 1.1, MTH_Angry: 0.35, MTH_Sorrow: 0.55 },
     tears: 1,
-    body: { chin: -0.2, tilt: 0.08, lean: 0.05, energy: 0.55 },
-    gaze: { avert: 0.6, awayYaw: 0.18, awayPitch: -0.3, headFollow: 0.5, saccades: 0.7 },
+    body: { chin: -0.1, tilt: 0.08, lean: 0.06, energy: 0.6, breathRate: 0.75 },
+    gaze: { avert: 0.35, awayYaw: 0.16, awayPitch: -0.2, headFollow: 0.3, saccades: 0.6 },
     envelope: { attack: 0.7, peak: 1, sustain: 1, settle: 2 },
   }),
 
-  // Eyes thrown wide, brows up and pinched, small open mouth, pulled back and tense.
+  // A startle (eyes thrown wide, a flinch back) that settles within ~0.6 s into
+  // a still, attentive worry: brows up and pinched, eyes open on you, quick
+  // shallow breath. No trembling: held fear is stillness.
   scared: recipe({
-    face: { BRW_Surprised: 1, BRW_Sorrow: 0.9, EYE_Surprised: 1.4, EYE_Spread: 0.7, MTH_Surprised: 0.7, MTH_Small: 0.4 },
-    body: { chin: -0.09, lean: -0.14, energy: 0.6, tremble: 1 },
-    gaze: { avert: 0.35, awayYaw: 0.3, awayPitch: 0.02, headFollow: 0.25, saccades: 4 },
-    envelope: { attack: 0.1, peak: 1.15, sustain: 0.85, settle: 1.2 },
+    face: { BRW_Surprised: 0.8, BRW_Sorrow: 1, EYE_Surprised: 1.2, EYE_Spread: 0.6, MTH_Surprised: 0.6, MTH_Small: 0.4 },
+    body: { chin: -0.07, lean: -0.08, energy: 0.55, startle: 1, breathRate: 1.3 },
+    gaze: { avert: 0.15, awayYaw: 0.22, awayPitch: 0.02, headFollow: 0.2, saccades: 1.2 },
+    envelope: { attack: 0.1, peak: 1.15, sustain: 0.75, settle: 1.2 },
   }),
 
-  // Half-lidded, soft smile, small mouth, leaning in and holding your eyes.
+  // Soft eyes, a gentle smile, small mouth, leaning in and holding your eyes.
+  // Lip sync stays clear: only the widest opening is trimmed.
   whisper: recipe({
-    face: { EYE_Fun: 0.7, EYE_Close: 0.42, BRW_Fun: 0.6, BRW_Sorrow: 0.2, MTH_Small: 0.7, MTH_Fun: 0.6 },
+    face: { EYE_Fun: 0.4, EYE_Close: 0.12, BRW_Fun: 0.5, BRW_Sorrow: 0.3, MTH_Small: 0.45, MTH_Fun: 0.5 },
     blush: 0.2,
-    body: { chin: -0.04, tilt: 0.09, lean: 0.07, energy: 0.5 },
+    body: { chin: -0.03, tilt: 0.09, lean: 0.07, energy: 0.5, breathRate: 0.85 },
     gaze: { avert: 0.03, saccades: 0.5 },
-    visemeScale: 0.55,
+    visemeScale: 0.88,
     envelope: { attack: 0.45, peak: 1, sustain: 1, settle: 2 },
   }),
 };
@@ -289,6 +303,30 @@ export function envelopeAt(env: Envelope, age: number): number {
   const since = age - env.attack;
   return env.sustain + (env.peak - env.sustain) * Math.exp(-since / Math.max(0.05, env.settle / 3));
 }
+
+/** A startle is over by then: a flinch, then still. */
+export const STARTLE_SECONDS = 0.6;
+
+/**
+ * The startle's flinch 0..1 at `age` seconds into the mood: up in ~70 ms,
+ * then one smooth settle to rest by {@link STARTLE_SECONDS}. A single pulse,
+ * never an oscillation.
+ */
+export function startleAt(age: number): number {
+  const rise = 0.07;
+  if (age <= 0 || age >= STARTLE_SECONDS) return 0;
+  if (age < rise) {
+    const x = age / rise;
+    return x * x * (3 - 2 * x);
+  }
+  return 0.5 * (1 + Math.cos((Math.PI * (age - rise)) / (STARTLE_SECONDS - rise)));
+}
+
+/**
+ * Lip sync keeps at least this share of its opening in every mood, so speech
+ * always reads; a soft mood only trims the widest opening.
+ */
+export const MIN_VISEME_SCALE = 0.85;
 
 /** Seconds for a released mood to fade to ~5%. */
 export const RELEASE_SECONDS = 0.6;
@@ -410,7 +448,9 @@ export class MoodMixer {
       body.lean += r.body.lean * w;
       body.energy += (r.body.energy - 1) * w;
       body.bounce += r.body.bounce * w;
-      body.tremble += r.body.tremble * w;
+      // The flinch belongs to the onset only (a resumed mood doesn't replay it).
+      body.startle += r.body.startle * startleAt(t - layer.start) * release * intensityScale(level);
+      body.breathRate += (r.body.breathRate - 1) * Math.min(1, w);
       gaze.avert += r.gaze.avert * share;
       gaze.awayYaw += (r.gaze.awayYaw - EYE_CONTACT.awayYaw) * share;
       gaze.awayPitch += (r.gaze.awayPitch - EYE_CONTACT.awayPitch) * share;
@@ -434,9 +474,9 @@ export class MoodMixer {
       face,
       blush: clamp01(blush),
       tears: clamp01(tears),
-      body,
+      body: { ...body, startle: clamp01(body.startle) },
       gaze,
-      visemeScale: Math.max(0.3, 1 + visemeShift),
+      visemeScale: Math.max(MIN_VISEME_SCALE, Math.min(1, 1 + visemeShift)),
       laugh: clamp01(laugh),
       dominant,
     };
@@ -506,13 +546,18 @@ export function composeFace(face: Record<FaceMorph, number>, input: FaceInputs, 
   const blink = clamp01(input.blink) * (1 - closure);
   for (const name of EYE_WIDE) morphs[name] = morphs[name] * (1 - clamp01(input.blink));
 
-  const scale = Math.max(0, visemeScale);
+  // A soft ceiling: small and mid openings pass through, only the widest is trimmed.
+  const trim = 1 - Math.max(MIN_VISEME_SCALE, Math.min(1, visemeScale));
+  const soft = (v: number) => {
+    const x = clamp01(v);
+    return x * (1 - trim * x);
+  };
   const visemes: VisemeWeights = {
-    aa: clamp01(input.visemes.aa * scale),
-    ih: clamp01(input.visemes.ih * scale),
-    ou: clamp01(input.visemes.ou * scale),
-    ee: clamp01(input.visemes.ee * scale),
-    oh: clamp01(input.visemes.oh * scale),
+    aa: soft(input.visemes.aa),
+    ih: soft(input.visemes.ih),
+    ou: soft(input.visemes.ou),
+    ee: soft(input.visemes.ee),
+    oh: soft(input.visemes.oh),
   };
   if (open < 0.05 && input.laughPulse > 0) visemes.aa = Math.max(visemes.aa, clamp01(input.laughPulse) * 0.4);
   return { morphs, blink, visemes };

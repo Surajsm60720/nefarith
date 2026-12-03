@@ -65,9 +65,9 @@ export type HaruPose = {
   /** Breathing phase -1..1 and idle sway -1..1, already scaled by energy. */
   breathe: number;
   sway: number;
-  /** Laugh bounce 0..1 and fear trembling -1..1. */
+  /** Laugh bounce 0..1, and the startle's flinch 0..1 (one pulse, see moods.ts startleAt). */
   hop: number;
-  shiver: number;
+  startle: number;
 };
 
 const DEG = 180 / Math.PI;
@@ -88,12 +88,18 @@ export function browsFor(m: Morphs) {
   };
 }
 
+/** The most a mood's lowered lids close the eyes (0.4 leaves them 60% open): soft, never slits. */
+export const SOFT_LID_MAX = 0.4;
+
 /**
  * Eye openness, smile arcs, and shape. `blink` is what composeFace left for
  * the blink (it already gives way to mood closure).
  */
 export function eyesFor(m: Morphs, blink: number) {
-  const closure = clamp(m.EYE_Close + m.EYE_Joy + 0.5 * m.EYE_Fun + 0.3 * m.EYE_Angry + 0.25 * m.EYE_Sorrow, 0, 1);
+  // Lids lowered by a mood (sleepy, cross, sad) soften the eyes but never close
+  // them past SOFT_LID_MAX; only smile arcs (joy, fun) close them further.
+  const lids = Math.min(SOFT_LID_MAX, m.EYE_Close + 0.3 * m.EYE_Angry + 0.25 * m.EYE_Sorrow);
+  const closure = clamp(lids + m.EYE_Joy + 0.5 * m.EYE_Fun, 0, 1);
   const wide = clamp(0.6 * m.EYE_Spread + 0.8 * m.EYE_Surprised, 0, 1);
   // A blink closes what is left; wide eyes give way to it.
   const open = clamp((1 - closure) * (1 - blink) + wide * 0.4 * (1 - blink), 0, 1.4);
@@ -114,12 +120,11 @@ export function mouthFor(face: FaceOutput) {
   const m = face.morphs;
   const v = face.visemes;
   const speech = clamp(v.aa + v.ih + v.ou + v.ee + v.oh, 0, 1);
-  const open = Math.max(
-    speech * 1.05,
-    0.45 * m.MTH_Joy,
-    0.5 * m.MTH_Surprised,
-    0.35 * m.MTH_Large,
-  ) * (1 - 0.6 * m.MTH_Small * (1 - speech));
+  // A mood's own open mouth (a grin, a gasp) gives way once she speaks, so
+  // syllables still close; a small mouth narrows it, never speech.
+  const moodOpen =
+    Math.max(0.45 * m.MTH_Joy, 0.5 * m.MTH_Surprised, 0.35 * m.MTH_Large) * (1 - 0.6 * m.MTH_Small) * (1 - clamp(speech * 6, 0, 1));
+  const open = Math.max(speech * 1.05, moodOpen);
   const moodForm =
     1 * m.MTH_Fun + 0.8 * m.MTH_Joy + 0.6 * m.MTH_Up - 1 * m.MTH_Angry - 0.9 * m.MTH_Sorrow - 0.7 * m.MTH_Down -
     0.35 * m.MTH_Small - 0.5 * m.MTH_U - 0.6 * m.MTH_Surprised;
@@ -157,9 +162,10 @@ export function haruValues(face: FaceOutput, pose: HaruPose, restMouth = REST_MO
   const mouth = mouthFor(face);
 
   // Head turns ±30°. The eyes lead and the head follows (the gaze controller's headYaw).
-  const yaw = (pose.turn + pose.headYaw) * DEG * 0.9 + pose.sway * 3 + pose.shiver * 1.2;
-  const pitch = pose.chin * DEG * 1.1 + pose.headPitch * DEG * 0.9 + pose.hop * 4 + pose.breathe * 0.6;
-  const roll = -pose.tilt * DEG * 1.1 + pose.sway * 1.5 + pose.shiver * 0.8;
+  // The startle: a quick pull back, chin tucked a touch, shoulders drawn in; then gone.
+  const yaw = (pose.turn + pose.headYaw) * DEG * 0.9 + pose.sway * 3;
+  const pitch = pose.chin * DEG * 1.1 + pose.headPitch * DEG * 0.9 + pose.hop * 4 + pose.breathe * 0.6 - pose.startle * 3;
+  const roll = -pose.tilt * DEG * 1.1 + pose.sway * 1.5;
 
   return {
     PARAM_ANGLE_X: clamp(yaw, -30, 30),
@@ -187,9 +193,10 @@ export function haruValues(face: FaceOutput, pose: HaruPose, restMouth = REST_MO
     PARAM_MOUTH_OPEN_Y: mouth.open,
     // Body: a fraction of the head turn, the lean, and the idle sway (bodies turn ±10).
     PARAM_BODY_ANGLE_X: clamp(pose.turn * DEG * 0.35 + pose.sway * 2.5, -10, 10),
-    PARAM_BODY_ANGLE_Y: clamp(pose.lean * DEG * 1.2 + pose.hop * 3, -10, 10),
+    PARAM_BODY_ANGLE_Y: clamp(pose.lean * DEG * 1.2 + pose.hop * 3 - pose.startle * 4, -10, 10),
     PARAM_BODY_ANGLE_Z: clamp(-pose.tilt * DEG * 0.3 + pose.sway * 1.2, -10, 10),
-    PARAM_BREATH: clamp((pose.breathe + 1) / 2, 0, 1),
+    // A startle catches the breath: a quick gasp in.
+    PARAM_BREATH: clamp((pose.breathe + 1) / 2 + pose.startle * 0.5, 0, 1),
   };
 }
 

@@ -4,7 +4,7 @@ import { haruValues, type HaruPose } from "./haruParams.ts";
 import { ALEXIA_RIG, ANGEL_RIG, CINCAU_RIG, ICE_RIG, RIGS, rigExtras, rigFor, rigValues, TUBASA_RIG } from "./rigs.ts";
 import { deviceTextureCap, faceMatrix, fitTexture, parseCastModels, pngSize } from "./runtime.ts";
 
-const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, breathe: 0, sway: 0, hop: 0, shiver: 0 };
+const REST: HaruPose = { headYaw: 0, headPitch: 0, eyeYaw: 0, eyePitch: 0, chin: 0, tilt: 0, turn: 0, lean: 0, breathe: 0, sway: 0, hop: 0, startle: 0 };
 const CLOSED = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
 
 function values(mood: Parameters<MoodMixer["set"]>[0] = "neutral", open = 0) {

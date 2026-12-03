@@ -21,6 +21,8 @@ type IdHandle = object;
 type CubismModel = {
   getParameterIndex(id: IdHandle): number;
   getParameterDefaultValue(index: number): number;
+  getParameterMinimumValue(index: number): number;
+  getParameterMaximumValue(index: number): number;
   getParameterValueByIndex(index: number): number;
   setParameterValueByIndex(index: number, value: number, weight?: number): void;
   setPartOpacityById(id: IdHandle, opacity: number): void;
@@ -439,6 +441,17 @@ export class Live2DModel {
     }
     this.loose = loose;
     this.driven = set;
+  }
+
+  /** A parameter's range on this model (by the rig's id), or null if it has none. For dev checks. */
+  range(id: string): { min: number; max: number; rest: number } | null {
+    const index = this.index(id);
+    if (index < 0) return null;
+    return {
+      min: this.model.getParameterMinimumValue(index),
+      max: this.model.getParameterMaximumValue(index),
+      rest: this.defaults.get(index) ?? 0,
+    };
   }
 
   /** Hide the rig's parts that have no switch (set every frame, before deforming). */

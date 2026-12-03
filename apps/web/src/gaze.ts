@@ -43,6 +43,9 @@ export type GazeOutput = {
   blink: boolean;
 };
 
+/** Least seconds between switches of the side she looks away to. */
+const SIDE_HOLD = 8;
+
 type Fixation = { yaw: number; pitch: number; away: boolean };
 
 /**
@@ -58,6 +61,7 @@ export class GazeController {
   private fresh = false;
   /** Which side she looks away to; sticky so a sulk keeps to one side. */
   side = 1;
+  private sideAt = -Infinity;
 
   constructor(private random: () => number = Math.random) {}
 
@@ -73,7 +77,12 @@ export class GazeController {
       this.fresh = false;
       // Right after a new mood, a mood that avoids your eyes looks away at once.
       if (!from.away && (first ? avert > 0.5 : r() < avert)) {
-        if (r() < 0.15) this.side = -this.side;
+        // Switching sides swings a turned-away head right across, so it's rare
+        // and never within SIDE_HOLD seconds of the last switch.
+        if (r() < 0.08 && t - this.sideAt >= SIDE_HOLD) {
+          this.side = -this.side;
+          this.sideAt = t;
+        }
         const yaw = options.thinking ? 0.3 : gaze.awayYaw;
         const pitch = options.thinking ? 0.22 : gaze.awayPitch;
         next = { yaw: this.side * yaw * (0.8 + r() * 0.4), pitch: pitch * (0.8 + r() * 0.4), away: true };
