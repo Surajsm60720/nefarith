@@ -27,7 +27,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropNarratedLines, dropNarration, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -725,7 +725,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const spoken = dropNarration(dropNarratedLines(stripSelfLabels(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, selfNames(speaker.id)), true), true);
+      const spoken = dropMetaLead(
+        dropNarration(dropNarratedLines(stripSelfLabels(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, selfNames(speaker.id)), true), true),
+        true,
+        selfNames(speaker.id),
+      );
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }

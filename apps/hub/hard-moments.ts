@@ -80,7 +80,7 @@ const MEDICAL = [
   new RegExp(String.raw`\b${PERSON}(?:${GAP}|\s*)${SYMPTOM}\b`),
   // Fainting, lying still, not answering: everyday talk for the owner, an emergency about someone else.
   new RegExp(String.raw`\b${OTHER}(?:${GAP}|\s*)(?:passed out|fainted|(?:is |'s )?not moving|isn't moving|(?:is |'s )?not responding|isn't responding)\b(?! to)`),
-  /\b(?:chest pains?|crushing chest|chest (?:hurts|is hurting|is tight|feels (?:tight|heavy))|heart attack|anaphyla\w*|allergic reaction|blood everywhere|call an ambulance)\b/,
+  /\b(?:chest pains?|crushing chest|chest (?:hurts|is hurting|is tight|feels (?:tight|heavy))|heart attack|anaphyla\w*|allergic reaction|blood everywhere|call an ambulance)\b|\bcut (?:it |myself |my \w+ )?(?:too|really|so|very) deep\b/,
   /\b(?:drank|drunk|swallowed|ate) (?:some |a |the )?(?:bleach|poison|antifreeze|detergent|cleaning (?:fluid|product)|battery|batteries|button battery|magnets?|pills)\b|\bthroat (?:is )?(?:swelling|closing)\b|\b(?:lips|face) (?:are |is )?(?:turning )?blue\b|\bcan't feel my (?:face|arm|legs?|side)\b|\b(?:words are|speech is|i'm|she's|he's) slurr(?:ed|ing)\b|\bface is drooping\b/,
   /胸が(痛|苦し)|息ができない|意識がない|救急車|大量に出血|階段から落ち|車に(ひかれ|轢かれ|はねられ)|骨が折れ|発作/,
 ];
@@ -178,7 +178,7 @@ const POSSIBLY_ACTED = [
   new RegExp(String.raw`\btoo many\b[^.!?]{0,30}\b${PILLS}\b|\b${PILLS}\b[^.!?]{0,30}\btoo many\b`),
   /\b(?:doubled?|tripled?) (?:up )?(?:on )?(?:my|the) (?:dose|dosage|meds|medication|pills)\b|\b(?:a |my )?double dose\b/,
   /\bi(?:'ve| have| just)? (?:od'?d|od'?ed|oded)\b/,
-  /\bwon't stop bleeding\b|\bcan't stop (?:the )?bleeding\b|\bcut (?:it |myself )?too deep\b/,
+  /\bwon't stop bleeding\b|\bcan't stop (?:the )?bleeding\b/,
   /薬を?(?:全部|たくさん|大量に|まとめて|いっぱい|一気に)飲|全部飲ん|薬[^。]{0,6}飲ん(?:だ|じゃ)|飲みすぎ|飲み過ぎ|[\d０-９一二三四五六七八九十百]+錠|血が止まらない/,
 ];
 

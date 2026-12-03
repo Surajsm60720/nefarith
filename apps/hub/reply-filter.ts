@@ -1,5 +1,6 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import { MOODS } from "./mood.ts";
+import { HELP_SAID } from "./care.ts";
 import { MOMENT_HINTS } from "./turn-context.ts";
 
 /*
@@ -250,7 +251,8 @@ function normalizeSentence(text: string): string {
 }
 
 function isHintSentence(sentence: string): boolean {
-  return HINT_SENTENCES.has(normalizeSentence(sentence));
+  // A line pointing them to help is never taken out, even if it echoes a hint's example.
+  return HINT_SENTENCES.has(normalizeSentence(sentence)) && !HELP_SAID.test(sentence);
 }
 
 function couldBeHint(open: string): boolean {
@@ -378,4 +380,77 @@ export function spokenIdHold(text: string): number | null {
   const partial = /\b([a-z]{1,11})$/i.exec(text);
   if (partial && ID_WORDS.split("|").some((word) => word.startsWith(partial[1]!.toLowerCase()))) return partial.index;
   return null;
+}
+
+/*
+ * Her reasoning said out loud before she talks: a leading line about "the
+ * message", "the owner" or "the hint", or about herself in the third person
+ * ("The message is 「明日決行する」… so I'll ask what it is before I say
+ * anything else.", "Yuri should ask what it is."). Only lines before her
+ * first spoken line are read, and each is held until it ends, so none of it
+ * reaches speech.
+ */
+const META_OPENER =
+  /^(?:\*\*)?(?:(?:the|this|their) (?:owner's |user's )?message (?:is|says|reads|means|was|here|asks|they sent)\b|the hint\b|the context line\b|the (?:owner|user) (?:just )?(?:wants|said|says|asks|asked|seems|means|wrote|told|mentioned|mentions|is asking|is saying|is telling|is talking)\b|the (?:owner|user)'s (?:message|request|question|words)\b|they(?:'re| are) (?:asking|saying|telling me)\b[^.!?。]{0,60}\bso i(?:'ll| will| should)\b)/i;
+const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the owner", "the user", "the context line"];
+const THIRD_PERSON_VERB = String.raw`(?:should|needs? to|must|has to|is going to|wants to|will (?:ask|answer|reply|respond|say|tell|check)|decides|replies|responds|answers)`;
+
+function isMetaLine(line: string, names: string[]): boolean {
+  const head = line.trim();
+  // A line pointing them to help is never taken out.
+  if (!head || HELP_SAID.test(head)) return false;
+  if (META_OPENER.test(head)) return true;
+  return names.some((name) => new RegExp(String.raw`^(?:\*\*)?${escapeRe(name)}\s+${THIRD_PERSON_VERB}\b`, "i").test(head));
+}
+
+/** Could this open line still become a meta line? */
+function mayBeMetaLine(open: string, names: string[]): boolean {
+  const head = open.trimStart().replace(/^\*\*/, "").toLowerCase().replace(/[’‘]/g, "'");
+  if (!head) return false;
+  if (isMetaLine(head, names)) return true;
+  if (META_PREFIXES.some((prefix) => prefix.startsWith(head) || (head.startsWith(prefix) && head.length <= prefix.length + 30 && !/[.!?。]/.test(head)))) return true;
+  if (/^they(?:'re| are) (?:asking|saying|telling me)\b/.test(head) || "they're asking".startsWith(head)) return !/[.!?。]/.test(head);
+  return names.some((name) => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith(head)) return true;
+    // Her name and a word still arriving: wait for the word.
+    return head.startsWith(`${lower} `) && /^\S*$/.test(head.slice(lower.length + 1)) && !head.endsWith(" ");
+  });
+}
+
+/** Where the leading meta lines are: the span to drop (start, end), and an open line to hold. */
+function metaLead(text: string, final: boolean, names: string[]): { from: number; to: number; hold: number | null } {
+  let pos = 0;
+  let from = -1;
+  while (pos <= text.length) {
+    const newline = text.indexOf("\n", pos);
+    const closed = newline >= 0 || final;
+    const end = newline >= 0 ? newline : text.length;
+    const line = text.slice(pos, end);
+    if (!closed) {
+      const hold = mayBeMetaLine(line, names) ? pos : null;
+      return { from: from < 0 ? pos : from, to: from < 0 ? pos : pos, hold };
+    }
+    if (!line.trim()) {
+      if (newline < 0) break;
+      pos = newline + 1;
+      continue;
+    }
+    if (!isMetaLine(line, names)) return { from: from < 0 ? pos : from, to: pos, hold: null };
+    if (from < 0) from = pos;
+    if (newline < 0) return { from, to: text.length, hold: null };
+    pos = newline + 1;
+  }
+  return { from: from < 0 ? text.length : from, to: text.length, hold: null };
+}
+
+/** Drop leading meta lines (her reasoning about the message, the owner or herself); `final` closes the last one. */
+export function dropMetaLead(text: string, final: boolean, names: string[]): string {
+  const { from, to } = metaLead(text, final, names);
+  return to > from ? text.slice(0, from) + text.slice(to) : text;
+}
+
+/** Offset of an open leading line that may be meta (held whole until it ends), or null. */
+export function metaLeadHold(text: string, names: string[]): number | null {
+  return metaLead(text, false, names).hold;
 }

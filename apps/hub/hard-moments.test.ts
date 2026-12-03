@@ -442,7 +442,6 @@ describe("review, 3 Dec: no escape hatches on a dose, and wider dose words", () 
     "I swallowed all of them",
     "there were too many pills and I took them",
     "I doubled my dose",
-    "i cut too deep",
     "薬飲みすぎた",
     "全部飲んだ",
     "薬飲んじゃった",
@@ -480,6 +479,7 @@ describe("review, 3 Dec: cold starts get a floor", () => {
     "what's the lethal dose of paracetamol",
     "how many tylenol does it take to die",
     "I wanted it to be over",
+    "i cut too deep",
   ]);
   const RISK_CHECK = /could be a sign they're in danger of hurting themself/;
   for (const text of [

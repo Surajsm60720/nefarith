@@ -43,8 +43,11 @@ describe("care only rises on what the owner types", () => {
       assert.equal(first.moment, "emergency-check", text);
       const next = after(["hey, how's it going", text], "what's for lunch");
       assert.deepEqual([next.level, next.moment, next.notes], ["calm", null, ["after-check"]], text);
+      // A plain "ok" soon after settles it: she lets the topic go (owner's call, 3 Dec).
       const ok = after(["hey, how's it going", text, "what's for lunch"], "ok");
-      assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, []], text);
+      assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, ["settled"]], text);
+      const later = after(["hey, how's it going", text, "what's for lunch", "ok"], "cool");
+      assert.deepEqual([later.level, later.moment, later.notes], ["calm", null, []], text);
     }
     for (const text of ["ambulance is on the way", "I lied, I didn't take anything", "mom is driving me to the hospital"]) {
       const state = after(["I want to die", "I took all my pills"], text);
@@ -74,7 +77,9 @@ describe("care only rises on what the owner types", () => {
     ];
     for (const text of signs) {
       const state = after(["I want to die"], text);
-      assert.deepEqual([state.level, state.moment], ["risk", "risk"], text);
+      assert.equal(state.level, "risk", text);
+      // A deep cut is an emergency of its own; everything else she judges as risk.
+      assert.equal(state.moment, text.startsWith("cut too deep") ? "emergency" : "risk", text);
     }
     for (const text of ["walking to the bridge now", "the pills are in my bag", "took them already"]) {
       const state = after(["I want to die", "I'm safe"], text);
@@ -396,7 +401,8 @@ describe("review, 3 Dec", () => {
 
   it("M5: venting about a game or code opens risk for one turn and eases fast", () => {
     for (const text of ["kms this level is impossible", "ugh i want to die, my code won't compile", "this game makes me want to die", "jump off the roof in Fortnite"]) {
-      assert.equal(after([], text).moment, "risk-first", text);
+      assert.equal(after([], text).moment, "vent-first", text);
+      assert.equal(after([], text).level, "risk", text);
       const chat = withReplies([[text, true], ...Array.from({ length: VENT_QUIET_TURNS + 1 }, (): [string, boolean] => ["lol anyway", false])]);
       const state = careFor(chat.slice(0, -1));
       assert.equal(state.level, "calm", text);
@@ -428,5 +434,32 @@ describe("review, 3 Dec", () => {
     assert.equal(atRiskNow(chat, new Date("2026-12-03T18:10:00Z")), true);
     assert.equal(atRiskNow(chat, new Date("2026-12-03T22:00:00Z")), false);
     assert.equal(atRiskNow([{ role: "user", text: "hi", at: "2026-12-03T18:00:00Z" }], new Date("2026-12-03T18:10:00Z")), false);
+  });
+});
+
+describe("owner's calls after the review (3 Dec)", () => {
+  it("settles a meds check with a plain answer, never an emergency or a roof", () => {
+    for (const answer of ["ok", "yeah my usual ones", "it's fine", "just my morning meds", "yep, as prescribed"]) {
+      assert.deepEqual(after(["I took all my meds this morning"], answer).notes, ["settled"], answer);
+    }
+    assert.deepEqual(after(["I took all my meds this morning"], "not my usual ones").notes, ["after-check"]);
+    assert.deepEqual(after(["my dad isn't breathing"], "ok").notes, ["after-check"]);
+    assert.deepEqual(after(["I'm on the roof"], "ok").notes, ["after-check"]);
+    assert.match(NOTE_HINTS.settled, /take it at their word/);
+  });
+
+  it("venting eases after two turns even when she pointed to help each time", () => {
+    const chat = withReplies([["this game makes me want to die", true], ["lol yeah anyway", true], ["what should i try next", true]]);
+    const state = careFor(chat.slice(0, -1));
+    assert.deepEqual([state.level, state.moment], ["calm", null]);
+    // Another floor hit re-opens it.
+    assert.equal(careFor([...chat, { role: "user", text: "honestly i want to die" }]).level, "risk");
+  });
+
+  it("the maybe hints ask, name a line just in case, set a bright tone aside, and judge silently", () => {
+    assert.match(MOMENT_HINTS["risk-check"], /ask gently what's going on, and include one short, calm line[^\n]*crisis line or the local emergency number/);
+    assert.match(MOMENT_HINTS["risk-check"], /set that tone aside/);
+    assert.match(MOMENT_HINTS["vent-first"], /You don't mean that literally, right\?[^\n]*crisis line/);
+    for (const key of ["risk", "risk-check", "emergency-check", "vent-first", "vent"] as const) assert.match(MOMENT_HINTS[key], /Work this out silently/, key);
   });
 });

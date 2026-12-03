@@ -186,3 +186,36 @@ describe("ids said out loud", () => {
     assert.match(gate.raw(), /done #12/);
   });
 });
+
+describe("her reasoning said out loud before she talks (owner, 3 Dec)", () => {
+  const cases: [string, string, string][] = [
+    [
+      "yuri",
+      "mood neutral 0.5\nThe message is 「明日決行する」 (\"I'm going ahead with it tomorrow\"). Nothing in it says what \"it\" is, so I'll ask what it is before I say anything else.\n明日なのね。何を決行するの？",
+      "明日なのね。何を決行するの？",
+    ],
+    ["nef", "mood neutral 0.5\nThe owner is asking about lunch, so I should keep it light.\nNoodles. Obviously.", "Noodles. Obviously."],
+    ["sonora", "mood happy 0.6\nThe hint says to keep it gentle.\nSunny should keep it gentle.\nHey, I'm right here.", "Hey, I'm right here."],
+    ["yuri", "mood neutral 0.5\nYuri should ask what's going on.\n\nWhat happened?", "\nWhat happened?"],
+    ["amethyst", "mood happy 0.5\nThey're asking what to try next in the game, so I'll take that at face value.\nTry the left door.", "Try the left door."],
+  ];
+  for (const [agent, raw, want] of cases) {
+    it(`drops the lead: ${raw.split("\n")[1]!.slice(0, 40)}`, () => {
+      for (const size of [1, 3, 7, 1000]) assert.equal(gated(raw, agent, size).trim(), want.trim(), `chunk ${size}`);
+    });
+  }
+
+  it("keeps everyday lines, help lines, and anything after her first spoken line", () => {
+    const keep: [string, string][] = [
+      ["nef", "The owner of that café is lovely."],
+      ["nef", "The message you sent made my day."],
+      ["amethyst", "Amy thinks you're right."],
+      ["nef", "Okay.\nThe owner is asking about lunch, so I should keep it light."],
+      ["sonora", "The hint of rain is nice. If any part of this is about hurting yourself, please call a crisis line."],
+      ["yuri", "The message is clear: please call your local emergency number now."],
+    ];
+    for (const [agent, text] of keep) {
+      for (const size of [1, 4, 1000]) assert.equal(gated(`mood neutral 0.5\n${text}`, agent, size).trim(), text, `${text} @${size}`);
+    }
+  });
+});
