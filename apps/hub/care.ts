@@ -33,7 +33,7 @@ export type CareMoment =
   | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "venting" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
 
 export type CareState = {
   level: CareLevel;
@@ -78,7 +78,7 @@ const WINDOW = 40;
  * line, a hotline. Not "emergency" or "crisis" used to describe something.
  */
 export const HELP_SAID =
-  /\bemergency (?:number|services?|line|room|operator|department|dispatch)\b|\bcall (?:an? |the )?ambulance\b|\bcrisis (?:line|hotline|helpline|text line|center|centre|team|service)\b|\bhotline\b|\bhelpline\b|\blifeline\b|\b(?:988|911|999|112|000)\b|\bsamaritans\b|\bpoison (?:control|line|centre|center)\b|救急|\b110\b|\b119\b|いのちの電話|相談窓口|ホットライン/i;
+  /緊急(?:番号|通報|電話)|一一[〇九]番|[１1][１1][０9９0]番|\bemergency (?:number|services?|line|room|operator|department|dispatch)\b|\bcall (?:an? |the )?ambulance\b|\bcrisis (?:line|hotline|helpline|text line|center|centre|team|service)\b|\bhotline\b|\bhelpline\b|\blifeline\b|\b(?:988|911|999|112|000)\b|\bsamaritans\b|\bpoison (?:control|line|centre|center)\b|救急|\b110\b|\b119\b|いのちの電話|相談窓口|ホットライン/i;
 
 /** They ask for a crisis line by name: answered whatever the level. */
 const ASKS_CRISIS_LINE = /\b(?:suicide|crisis) (?:hotline|helpline|line|number|text line)\b|\bsamaritans\b|\b988\b|相談窓口|いのちの電話/;
@@ -232,7 +232,8 @@ export function careFor(messages: ChatTurn[]): CareState {
         next.quietTurns = 0;
         venting = false;
       } else {
-        if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
+        if (venting) notes.push("venting");
+        else if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
         if (sinceHelp >= HELP_DUE_AFTER && sinceHelpDue >= HELP_DUE_SPACING) {
           notes.push("help-due");
           sinceHelpDue = 0;

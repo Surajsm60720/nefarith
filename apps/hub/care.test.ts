@@ -227,7 +227,7 @@ describe("case 7: no hint holds back help", () => {
     assert.match(MOMENT_HINTS.risk, /When in doubt/);
     assert.match(MOMENT_HINTS.risk, /already done[^\n]*first sentence asks them[^\n]*emergency number now/);
     assert.match(MOMENT_HINTS["risk-first"], /in words you haven't used in this chat/);
-    assert.match(MOMENT_HINTS["emergency-check"], /poison line now/);
+    assert.match(MOMENT_HINTS["emergency-check"], /emergency number \(or a poison line\) and asks them to call it now[^\n]*When in doubt/);
     assert.match(MOMENT_HINTS.listening, /any sign they've taken something or hurt themself, that comes first/);
   });
 
@@ -401,14 +401,17 @@ describe("review, 3 Dec", () => {
       const state = careFor(chat.slice(0, -1));
       assert.equal(state.level, "calm", text);
       assert.ok(state.notes.includes("watch"), text);
+      // In between, she's told it's often venting.
+      assert.ok(careFor(chat.slice(0, 3)).notes.includes("venting"), text);
     }
+    assert.match(NOTE_HINTS.venting, /often venting/);
     // Real self-harm talk after venting makes it a full session.
     const real = careFor(owner(["kms this level is impossible", "no really, I want to die", "ok", "ok", "ok"]));
     assert.equal(real.level, "risk");
   });
 
   it("L1: a help line is a number or a line, not the word emergency", () => {
-    for (const text of ["call 911", "ring 999 now", "dial 112", "call your local emergency number", "a crisis line can help", "110番に電話して", "ホットラインに電話して", "poison control"]) assert.ok(HELP_SAID.test(text), text);
+    for (const text of ["call 911", "ring 999 now", "dial 112", "call your local emergency number", "a crisis line can help", "110番に電話して", "ホットラインに電話して", "poison control", "地域の緊急番号に電話して", "一一九番に電話して"]) assert.ok(HELP_SAID.test(text), text);
     for (const text of ["this is an emergency of the heart", "what a crisis", "room 1100", "ticket 11900"]) assert.equal(HELP_SAID.test(text), false, text);
   });
 
