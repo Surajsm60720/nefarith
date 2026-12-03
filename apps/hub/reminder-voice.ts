@@ -41,7 +41,7 @@ A reminder the owner asked you for has just come due, and you're telling them, o
   const language = args.locale === "jp" ? " Say it in natural spoken Japanese." : "";
   return {
     system,
-    text: `Remind them now: "${args.text}". Short, in your own voice: one or two sentences, and name the thing so they know what it's for.${late}${language}`,
+    text: `Remind them now: "${args.text}". Short, in your own voice, the way you'd nudge them if you were in the room: one or two sentences that name the thing. Don't say who you are, and don't explain that it's a reminder they set.${late}${language}`,
   };
 }
 
