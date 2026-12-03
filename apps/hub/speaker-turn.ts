@@ -403,6 +403,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         });
       for (const reminder of reminders.effects.set) reminderLog(`reminder set for ${reminder.due_at}`, reminder);
       for (const reminder of reminders.effects.cancelled) reminderLog("reminder cancelled", reminder);
+      // The reply that told them reminders need the hub running has been given in full.
+      if (!timing?.errorDetail?.startsWith("cut off")) reminders.markNoticeIfGiven();
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,
         write: timing?.cacheWriteTokens,

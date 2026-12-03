@@ -155,6 +155,8 @@ export function openDb(cfg: Config) {
     memory,
     glosses,
     reminders,
+    /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
+    inTransaction,
 
     /** Chats the owner can see, newest activity first. Deleted ones never show. */
     listThreads(): ThreadSummary[] {

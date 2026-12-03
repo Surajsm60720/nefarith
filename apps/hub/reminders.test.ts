@@ -21,8 +21,11 @@ import {
   mentionsReminders,
   REMINDER_TOOLS,
   resolveApiTime,
+  reminderEvent,
+  reminderLine,
   resolveReminderTime,
   startReminderScheduler,
+  asksCancel,
   type ReminderEvent,
 } from "./reminders.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -97,6 +100,9 @@ describe("reminder time resolution", () => {
     assert.deepEqual(resolveApiTime("2026-12-03T18:00:00-05:00", now, LONDON), { ok: true, dueMs: ms("2026-12-03T23:00:00Z") });
     assert.deepEqual(resolveApiTime("2026-12-03T23:00Z", now, NY), { ok: true, dueMs: ms("2026-12-03T23:00:00Z") });
     assert.deepEqual(resolveApiTime("2026-12-03T18:00", now, NY), { ok: true, dueMs: ms("2026-12-03T23:00:00Z") });
+    // A datetime-local input can send seconds; they're accepted and dropped.
+    assert.deepEqual(resolveApiTime("2026-12-03T18:00:00", now, NY), { ok: true, dueMs: ms("2026-12-03T23:00:00Z") });
+    assert.deepEqual(resolveApiTime("2026-12-03T18:00:45.120", now, NY), { ok: true, dueMs: ms("2026-12-03T23:00:00Z") });
   });
 });
 
@@ -117,6 +123,14 @@ describe("asksReminder", () => {
       "5分後に教えて",
       "18時に教えてね",
       "忘れないように言って",
+      "wake me up at 7",
+      "Wake me at 6:30 tomorrow",
+      "tell me at 6 to call mum",
+      "alert me at 6",
+      "6時に起こして",
+      "6時に声かけて",
+      "10分後に知らせて",
+      "明日の朝7時に教えて",
     ]) {
       assert.ok(asksReminder(text), text);
     }
@@ -131,6 +145,15 @@ describe("asksReminder", () => {
       "what reminders do I have?",
       "何時か教えて",
       "good morning",
+      "Remind me, what's your favourite food?",
+      "remind me later what the plan was",
+      "remind me your name again",
+      "明日の天気教えて",
+      "朝ごはん何がいいか教えて",
+      "その時の気持ち教えて",
+      "夜のおすすめ教えて",
+      "昼は何食べたか教えて",
+      "後でまた教えて",
     ]) {
       assert.equal(asksReminder(text), false, text);
     }
@@ -174,7 +197,8 @@ describe("reminder tools", () => {
   });
 
   it("sets one in the owner's time, says when in words, and gives the notice only once", () => {
-    const first = box("remind me to call mum at 6").apply(call("set_reminder", { text: "call mum", at: "2026-12-03T18:00" }));
+    const firstBox = box("remind me to call mum at 6");
+    const first = firstBox.apply(call("set_reminder", { text: "call mum", at: "2026-12-03T18:00" }));
     assert.equal(first.status, "saved");
     assert.equal(first.tellOwner, true);
     assert.match(first.content, /^Reminder #\d+ set for today at 6:00 pm \(in 2 h 10 min\)\. Reminders arrive while the hub is running/);
@@ -182,6 +206,11 @@ describe("reminder tools", () => {
     assert.deepEqual([reminder.text, reminder.due_at, reminder.agent_id, reminder.thread_id], ["call mum", "2026-12-03T18:00:00.000Z", "capella", "t1"]);
     // A settled save normally ends the reply; the notice keeps it open so she can say it.
     assert.equal(roundSettled([first], "Sure!"), false);
+    // Not heard until the reply carrying it finishes: a failed reply leaves it to be said next time.
+    assert.equal(db.reminders.noticeHeard(), false);
+    assert.equal(box("remind me in 5 minutes to sit up").apply(call("set_reminder", { text: "sit up", in_minutes: 5 })).tellOwner, true);
+    firstBox.markNoticeIfGiven();
+    assert.equal(db.reminders.noticeHeard(), true);
 
     const second = box("remind me in 20 minutes to stretch").apply(call("set_reminder", { text: "stretch", in_minutes: 20 }));
     assert.equal(second.status, "saved");
@@ -192,7 +221,8 @@ describe("reminder tools", () => {
     // The same reminder again (two companions answering together) is one reminder.
     const again = box("remind me in 20 minutes to stretch").apply(call("set_reminder", { text: "Stretch", in_minutes: 20 }));
     assert.equal(again.status, "duplicate");
-    assert.equal(db.reminders.pending().length, 2);
+    assert.equal(db.reminders.pending().length, 3);
+    db.reminders.cancel(db.reminders.pending().find((r) => r.text === "sit up")!.id, now.toISOString());
   });
 
   it("refuses a bad time with a plain reason", () => {
@@ -216,6 +246,20 @@ describe("reminder tools", () => {
     assert.equal(tools.effects.cancelled.length, 1);
     assert.equal(tools.apply(call("cancel_reminder", { id: first!.id })).status, "duplicate");
   });
+
+  it("cancels only when the owner's latest message asks to", () => {
+    const target = db.reminders.add({ text: "bins", dueAt: "2026-12-03T20:00:00.000Z", threadId: "t1", agentId: "nef", now: now.toISOString() });
+    for (const text of ["my alarm didn't go off", "set a timer for 10 minutes", "明日の天気教えて", "what reminders do I have?"]) {
+      const outcome = box(text, [target.id]).apply(call("cancel_reminder", { id: target.id }));
+      assert.equal(outcome.status, "refused", text);
+      assert.match(outcome.content, /didn't ask to cancel/);
+    }
+    assert.equal(db.reminders.get(target.id)?.status, "pending");
+    for (const text of ["never mind the bins", "don't remind me about the bins", "I no longer need that one", "delete it", "ゴミのリマインダー、キャンセルして", "それ消して", "もういらない", "やめて"]) {
+      assert.ok(asksCancel(text), text);
+    }
+    assert.equal(box("never mind the bins", [target.id]).apply(call("cancel_reminder", { id: target.id })).status, "cancelled");
+  });
 });
 
 describe("the reminder scheduler", () => {
@@ -229,9 +273,10 @@ describe("the reminder scheduler", () => {
   });
   const at = (iso: string) => new Date(iso);
 
-  it("fires on time once, into its chat, from the companion who set it", () => {
-    const thread = db.createThread("sched-1", "Chat", "2026-12-03T10:00:00Z", "nef");
-    const reminder = db.reminders.add({ text: "call mum", dueAt: "2026-12-03T18:00:00.000Z", threadId: thread.id, agentId: "capella", now: "2026-12-03T10:00:00Z" });
+  it("fires on time once, into its chat, said by the companion on stage there, not the setter", () => {
+    // Sunny set it; Yuri is on stage when it goes off.
+    const thread = db.createThread("sched-1", "Chat", "2026-12-03T10:00:00Z", "yuri");
+    const reminder = db.reminders.add({ text: "call mum", dueAt: "2026-12-03T18:00:00.000Z", threadId: thread.id, agentId: "sonora", now: "2026-12-03T10:00:00Z" });
     let clock = at("2026-12-03T17:59:50Z");
     const seen: ReminderEvent[] = [];
     vi.useFakeTimers();
@@ -251,15 +296,30 @@ describe("the reminder scheduler", () => {
       text: "call mum",
       dueAt: "2026-12-03T18:00:00.000Z",
       late: false,
-      agentId: "capella",
+      agentId: "yuri",
       threadId: thread.id,
       messageId: "",
       line: "It's time: call mum.",
     });
     const stored = db.reminders.get(reminder.id)!;
     assert.deepEqual([stored.status, stored.fired_at, stored.late, stored.message_id], ["fired", "2026-12-03T18:00:05.000Z", 0, event.messageId]);
+    // The setter stays the setter; who said it is kept beside it.
+    assert.deepEqual([stored.agent_id, stored.spoken_by], ["sonora", "yuri"]);
     const message = db.listMessages(thread.id).at(-1)!;
-    assert.deepEqual([message.id, message.role, message.agent_id, message.content], [event.messageId, "assistant", "capella", "It's time: call mum."]);
+    assert.deepEqual([message.id, message.role, message.agent_id, message.content], [event.messageId, "assistant", "yuri", "It's time: call mum."]);
+    // The re-send on reconnect names the same speaker, even after the stage has moved on.
+    db.setActiveAgent(thread.id, "capella", "2026-12-03T18:01:00Z");
+    assert.equal(reminderEvent(db, stored, LONDON).agentId, "yuri");
+  });
+
+  it("fires atomically: if the line can't be written, the reminder stays pending", () => {
+    const thread = db.createThread("sched-atomic", "Chat", "2026-12-03T10:00:00Z", "nef");
+    const reminder = db.reminders.add({ text: "atomic", dueAt: "2026-12-03T18:00:00.000Z", threadId: thread.id, agentId: null, now: "2026-12-03T10:00:00Z" });
+    const broken = { ...db, addMessage: () => { throw new Error("disk full"); } } as unknown as Db;
+    assert.throws(() => fireDueReminders({ db: broken, now: at("2026-12-03T18:00:05Z"), timeZone: LONDON }), /disk full/);
+    const stored = db.reminders.get(reminder.id)!;
+    assert.deepEqual([stored.status, stored.fired_at, stored.message_id], ["pending", null, null]);
+    assert.equal(fireDueReminders({ db, now: at("2026-12-03T18:00:06Z"), timeZone: LONDON }).some((e) => e.id === reminder.id), true);
   });
 
   it("fires everything overdue after a 3 h sleep, all late, and never a cancelled one", () => {
@@ -274,7 +334,7 @@ describe("the reminder scheduler", () => {
     // Asleep from noon; wakes at 4 pm.
     const events = fireDueReminders({ db, now: at("2026-12-04T16:00:00Z"), timeZone: LONDON });
     assert.deepEqual(events.map((e) => [e.id, e.late]), [[a.id, true], [b.id, true], [c.id, true]]);
-    assert.equal(events[0]!.line, "I missed the time while you were away — stretch was due at 1:00 pm.");
+    assert.equal(events[0]!.line, "This was due at 1:00 pm: stretch.");
     assert.deepEqual(fireDueReminders({ db, now: at("2026-12-04T16:00:15Z"), timeZone: LONDON }), []);
     assert.equal(db.reminders.get(cancelled.id)?.status, "cancelled");
     assert.equal(db.reminders.get(later.id)?.status, "pending");
@@ -283,6 +343,11 @@ describe("the reminder scheduler", () => {
     const close = add("close", "2026-12-04T16:30:00.000Z");
     assert.equal(fireDueReminders({ db, now: at("2026-12-04T16:31:59Z"), timeZone: LONDON })[0]?.late, false);
     assert.equal(db.reminders.get(close.id)?.status, "fired");
+  });
+
+  it("words a late one neutrally in Japanese too", () => {
+    const line = reminderLine({ text: "薬を飲む", late: true, dueMs: Date.parse("2026-12-04T13:00:00Z"), nowMs: Date.parse("2026-12-04T16:00:00Z"), timeZone: LONDON, locale: "jp" });
+    assert.equal(line, "今日の13:00の予定でした:薬を飲む。");
   });
 
   it("falls back to the newest chat when its own is gone, in Japanese when that chat is", () => {
@@ -430,7 +495,7 @@ describe("reminders over HTTP", () => {
   });
 
   it("pushes reminders as they fire, re-sends unseen ones on connect, and stops once seen", async () => {
-    const thread = db.createThread("events-1", "Chat", clock.toISOString(), "nef");
+    const thread = db.createThread("events-1", "Chat", clock.toISOString(), "yuri");
     const due = db.reminders.add({ text: "take the pasta off", dueAt: new Date(clock.getTime() + MIN).toISOString(), threadId: thread.id, agentId: "sonora", now: clock.toISOString() });
     // Connected while it comes due: it arrives live.
     const live = readEvents(`${base}/api/events`, 400);
@@ -442,7 +507,8 @@ describe("reminders over HTTP", () => {
     const payload = JSON.parse(livebody.split("event: reminder\ndata: ")[1]!.split("\n")[0]!);
     assert.deepEqual(Object.keys(payload).sort(), ["agentId", "dueAt", "id", "late", "line", "messageId", "text", "threadId"]);
     assert.equal(payload.id, due.id);
-    assert.equal(payload.agentId, "sonora");
+    // Sunny set it; Yuri, on stage, says it.
+    assert.equal(payload.agentId, "yuri");
     assert.equal(payload.line, "It's time: take the pasta off.");
 
     // The page reopens: the unseen nudge comes again.

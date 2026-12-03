@@ -24,7 +24,7 @@ export type Reminder = {
   /** ISO UTC. */
   due_at: string;
   thread_id: string | null;
-  /** The companion who set it, and who says it when it fires. */
+  /** The companion who set it (null: the owner, from the panel). Shown as "Sunny set this". */
   agent_id: string | null;
   created_at: string;
   status: ReminderStatus;
@@ -37,6 +37,8 @@ export type Reminder = {
   message_id: string | null;
   /** When it was cancelled; Restore works for REMINDER_UNDO_MS after. */
   cancelled_at: string | null;
+  /** Who said it when it fired: the companion on stage in its chat then, not necessarily the setter. */
+  spoken_by: string | null;
 };
 
 const MINUTE_MS = 60_000;
@@ -56,7 +58,7 @@ export type ReminderUpdateResult =
   | { ok: true; reminder: Reminder }
   | { ok: false; error: "not-found" | "not-pending" | "not-cancelled" | "expired" | "cancelled" };
 
-const COLUMNS = "id, text, due_at, thread_id, agent_id, created_at, status, fired_at, seen_at, late, message_id, cancelled_at";
+const COLUMNS = "id, text, due_at, thread_id, agent_id, created_at, status, fired_at, seen_at, late, message_id, cancelled_at, spoken_by";
 
 export function createReminderStore(db: DatabaseSync) {
   db.exec(`
@@ -77,6 +79,9 @@ export function createReminderStore(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS reminders_status_due ON reminders(status, due_at);
     CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
+  // Added after the first release: who said it when it fired.
+  const columns = (db.prepare(`PRAGMA table_info(reminders)`).all() as { name: string }[]).map((column) => column.name);
+  if (!columns.includes("spoken_by")) db.exec(`ALTER TABLE reminders ADD COLUMN spoken_by TEXT`);
 
   const get = (id: number): Reminder | null =>
     (db.prepare(`SELECT ${COLUMNS} FROM reminders WHERE id = ?`).get(id) as Reminder | undefined) ?? null;
@@ -146,8 +151,8 @@ export function createReminderStore(db: DatabaseSync) {
     },
 
     /** Where a fired reminder landed: the chat and the line. */
-    setDelivery(id: number, threadId: string, messageId: string): void {
-      db.prepare(`UPDATE reminders SET thread_id = ?, message_id = ? WHERE id = ?`).run(threadId, messageId, id);
+    setDelivery(id: number, threadId: string, messageId: string, spokenBy: string): void {
+      db.prepare(`UPDATE reminders SET thread_id = ?, message_id = ?, spoken_by = ? WHERE id = ?`).run(threadId, messageId, spokenBy, id);
     },
 
     markSeen(id: number, now: string): ReminderUpdateResult {
@@ -260,7 +265,8 @@ function zoneOffsetMs(ms: number, timeZone: string): number {
   return asUtc - Math.floor(ms / MINUTE_MS) * MINUTE_MS;
 }
 
-const LOCAL_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+/** Seconds, if given, are dropped: reminders go off on the minute. */
+const LOCAL_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
 
 export type LocalTimeResult = { ok: true; ms: number } | { ok: false; code: "invalid" | "ambiguous" | "nonexistent" };
 
@@ -332,7 +338,11 @@ export function resolveReminderTime(input: { at?: unknown; in_minutes?: unknown 
 
 const OFFSET_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
-/** A time from the page: ISO with an offset, or owner-local "YYYY-MM-DDTHH:MM". */
+/**
+ * A time from the page: ISO with an offset, or owner-local "YYYY-MM-DDTHH:MM".
+ * Stored as a fixed instant: if the owner's time zone changes later, it still
+ * goes off at that instant, not at the same wall-clock time in the new zone.
+ */
 export function resolveApiTime(at: string, nowMs: number, timeZone: string): ReminderTimeResult {
   const text = at.trim();
   if (OFFSET_PATTERN.test(text)) {
@@ -420,19 +430,20 @@ export function reminderContextLine(reminder: Pick<Reminder, "id" | "text" | "du
   return `[reminder #${reminder.id}] ${reminder.text} — ${localWhen(Date.parse(reminder.due_at), nowMs, timeZone)}`;
 }
 
-/** The chat line a fired reminder becomes. Templated: no model call. */
+/**
+ * The chat line a fired reminder becomes. Templated: no model call. A late
+ * one says plainly when it was due, without putting it on the owner.
+ */
 export function reminderLine(args: { text: string; late: boolean; dueMs: number; nowMs: number; timeZone: string; locale: VoiceLocale }): string {
   const text = args.text.trim().replace(/[.。!！]+$/u, "");
   if (args.locale === "jp") {
-    return args.late
-      ? `留守のあいだに時間を過ぎちゃった — 「${text}」は${localWhenJa(args.dueMs, args.nowMs, args.timeZone)}の予定だったよ。`
-      : `時間だよ:${text}。`;
+    return args.late ? `${localWhenJa(args.dueMs, args.nowMs, args.timeZone)}の予定でした:${text}。` : `時間だよ:${text}。`;
   }
   if (!args.late) return `It's time: ${text}.`;
   const days = dayDistance(args.nowMs, args.dueMs, args.timeZone);
   const clock = clockWords(args.dueMs, args.timeZone);
   const when = days === 0 ? clock : days === -1 ? `${clock} yesterday` : localWhen(args.dueMs, args.nowMs, args.timeZone).replace(/^on (.*) at (.*)$/, "$2 on $1");
-  return `I missed the time while you were away — ${text} was due at ${when}.`;
+  return `This was due at ${when}: ${text}.`;
 }
 
 // ---- Reading the owner's words ----
@@ -445,7 +456,8 @@ export function reminderLine(args: { text: string; late: boolean; dueMs: number;
  * do I have" (a question about the list).
  */
 const ASKS_EN = [
-  /\bremind\s+(?:me|us)\b(?!\s+(?:again\s+)?(?:what|who|whom|whose|where|which|why|how|whether|if|of)\b)/,
+  // Not recall: "remind me what…", "remind me, what's…", "remind me later what…", "remind me your name".
+  /\bremind\s+(?:me|us)\b(?!\s*,?\s*(?:again\s+|later\s+|quickly\s+)?(?:what|what's|who|who's|whom|whose|where|which|why|how|whether|if|of|your|my\s+name)\b)(?!\s*,[^.!]*\?)/,
   /\b(?:set|add|make|create|schedule|put in|need|want)\s+(?:me\s+)?(?:a|another|one more|the)\s+reminder\b/,
   /\breminder\s+(?:to|for|at|in|on|tomorrow|tonight)\b/,
   /^\s*reminder\s*:/,
@@ -453,18 +465,38 @@ const ASKS_EN = [
   /\bnudge\s+me\s+(?:at|in|on|tomorrow|tonight|when|before|after|later|to)\b/,
   /\bset\s+(?:me\s+)?(?:an?|the)\s+(?:alarm|timer)\b/,
   /\b(?:ping|poke)\s+me\s+(?:at|in)\s+\d/,
+  /\bwake\s+me(?:\s+up)?\s+(?:at|in|by)\b/,
+  /\balert\s+me\s+(?:at|in|when|before|tomorrow|tonight)\b/,
+  /\btell\s+me\s+(?:at|in)\s+[^.?!]{1,20}?\bto\b/,
 ];
+/** A real time in Japanese: 6時, 30分, 10分後, 2時間後, 18:30, 明日の朝7時. Bare 朝/夜/昼/後で are not times. */
+const JP_TIME = String.raw`(?:[0-9０-９一二三四五六七八九十]+\s*(?:時(?!間(?!後))|分後?|時間後)|\d{1,2}[:：]\d{2})`;
 const ASKS_JP = [
   /リマインド(?!ダー)/,
   /思い出させて/,
-  /(?:(?<!何)時(?!間)|分後|時間後|後で|あとで|明日|あした|明朝|朝|夜|午前|午後|今夜|夕方|昼)[^。！？?!]{0,12}教えて/,
+  new RegExp(`${JP_TIME}[^。！？?!]{0,12}(?:教えて|知らせて)`),
   /忘れないように/,
   /(?:アラーム|タイマー)[^。！？?!]{0,6}(?:セット|かけて|設定)/,
+  /起こして/,
+  new RegExp(`${JP_TIME}[^。！？?!]{0,12}声(?:を)?かけて`),
 ];
 
 export function asksReminder(text: string): boolean {
   const lower = text.toLowerCase().replace(/[’‘]/g, "'");
   return ASKS_EN.some((pattern) => pattern.test(lower)) || ASKS_JP.some((pattern) => pattern.test(text));
+}
+
+/**
+ * The owner asks to call one off: cancel, delete, remove, never mind, don't
+ * remind me, no longer need, やめて, キャンセル, 消して, いらない. Not "my alarm
+ * didn't go off" or "set a timer".
+ */
+export function asksCancel(text: string): boolean {
+  const lower = text.toLowerCase().replace(/[’‘]/g, "'");
+  return (
+    /\b(?:cancel|delete|remove|scrap|call off|never\s?mind|nvm|(?:don't|do not|dont)\s+(?:remind|bother)|no longer need|(?:don't|do not|dont)\s+need\s+(?:it|that|the)|forget\s+(?:about\s+)?(?:it|that|the)\s+(?:reminder|alarm|timer|one))\b/.test(lower) ||
+    /やめて|止めて|キャンセル|消して|いらない|取り消|削除/.test(text)
+  );
 }
 
 /**
@@ -528,8 +560,8 @@ const reminderId = (value: unknown): number | null => {
 
 /**
  * Applies one reply's reminder tool calls. Consent: a reminder is set only
- * when the owner's own message asked for one, and cancelled only when its
- * [reminder #id] line was in front of her this turn.
+ * when the owner's own message asked for one, and cancelled only when their
+ * message asked to cancel and its [reminder #id] line was in front of her.
  */
 export function createReminderToolbox(args: {
   db: Pick<Db, "reminders">;
@@ -545,7 +577,9 @@ export function createReminderToolbox(args: {
   const timeZone = args.timeZone ?? ownerTimeZone();
   const now = args.now ?? (() => new Date());
   const asked = asksReminder(args.ownerText);
+  const cancelAsked = asksCancel(args.ownerText);
   const effects = { set: [] as Reminder[], cancelled: [] as Reminder[] };
+  let noticeGiven = false;
   let calls = 0;
   let duplicates = 0;
 
@@ -568,13 +602,15 @@ export function createReminderToolbox(args: {
     const reminder = db.reminders.add({ text, dueAt, threadId, agentId, now: new Date(nowMs).toISOString() });
     effects.set.push(reminder);
     const words = `Reminder #${reminder.id} set for ${localWhen(time.dueMs, nowMs, timeZone)} (${inWords(time.dueMs - nowMs)}).`;
-    if (db.reminders.noticeHeard()) return { content: words, status: "saved" };
-    db.reminders.markNoticeHeard();
+    if (noticeGiven || db.reminders.noticeHeard()) return { content: words, status: "saved" };
+    // Marked heard only once the reply carrying it has finished (markNoticeIfGiven).
+    noticeGiven = true;
     return { content: `${words} ${NOTICE}`, status: "saved", tellOwner: true };
   }
 
   function cancel(id: number | null): ToolOutcome {
     const refused = (why: string): ToolOutcome => ({ content: `Not cancelled: ${why}.`, is_error: true, status: "refused" });
+    if (!cancelAsked) return refused("they didn't ask to cancel anything in their latest message");
     if (id == null) return refused("the id must be a reminder number");
     if (!listedIds.has(id)) return refused("that isn't one of the [reminder #id] lines in front of you");
     if (effects.cancelled.some((r) => r.id === id)) return { content: "Already cancelled.", status: "duplicate" };
@@ -603,6 +639,10 @@ export function createReminderToolbox(args: {
       }
     },
     calls: () => calls,
+    /** The reply finished: if it carried the once-only notice, it has now been heard. */
+    markNoticeIfGiven() {
+      if (noticeGiven) db.reminders.markNoticeHeard();
+    },
     /** Anything that landed: set, cancelled, or already set this turn. */
     landed: () => effects.set.length + effects.cancelled.length + duplicates,
   };
@@ -624,10 +664,25 @@ export type ReminderEvent = {
   line: string;
 };
 
-type SchedulerDb = Pick<Db, "reminders" | "getThread" | "listThreads" | "createThread" | "addMessage" | "touchThread" | "getMessage">;
+type SchedulerDb = Pick<
+  Db,
+  "reminders" | "getThread" | "listThreads" | "createThread" | "addMessage" | "touchThread" | "getMessage" | "inTransaction"
+>;
+
+/**
+ * Who says a fired reminder: whoever said its chat line, else whoever was
+ * recorded saying it, else the companion on stage in its chat, else Nef.
+ * Never the setter as such: the stage doesn't switch companions mid-scene.
+ */
+function speakerFor(db: Pick<Db, "getMessage" | "getThread">, reminder: Reminder): string {
+  const message = reminder.message_id ? db.getMessage(reminder.message_id) : undefined;
+  const thread = reminder.thread_id ? db.getThread(reminder.thread_id) : undefined;
+  const pick = [message?.agent_id, reminder.spoken_by, thread?.active_agent_id].find((id) => id && isAgentId(id));
+  return pick ?? "nef";
+}
 
 /** The event for a reminder that has fired (or the re-send of one the page hasn't seen). */
-export function reminderEvent(db: Pick<Db, "getMessage">, reminder: Reminder, timeZone = ownerTimeZone()): ReminderEvent {
+export function reminderEvent(db: Pick<Db, "getMessage" | "getThread">, reminder: Reminder, timeZone = ownerTimeZone()): ReminderEvent {
   const message = reminder.message_id ? db.getMessage(reminder.message_id) : undefined;
   const firedMs = reminder.fired_at ? Date.parse(reminder.fired_at) : Date.now();
   return {
@@ -635,7 +690,7 @@ export function reminderEvent(db: Pick<Db, "getMessage">, reminder: Reminder, ti
     text: reminder.text,
     dueAt: reminder.due_at,
     late: Boolean(reminder.late),
-    agentId: reminder.agent_id ?? "nef",
+    agentId: speakerFor(db, reminder),
     threadId: reminder.thread_id ?? "",
     messageId: reminder.message_id ?? "",
     line:
@@ -658,29 +713,35 @@ export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: 
   const events: ReminderEvent[] = [];
   for (const reminder of db.reminders.due(nowIso)) {
     const dueMs = Date.parse(reminder.due_at);
+    // Decided when it fires: a restored cancel under LATE_MS overdue still gets the on-time words.
     const late = nowMs - dueMs > LATE_MS;
-    if (!db.reminders.claimFired(reminder.id, nowIso, late)) continue;
-    const thread =
-      (reminder.thread_id ? db.getThread(reminder.thread_id) : undefined) ??
-      db.listThreads()[0] ??
-      db.createThread(randomUUID(), "Reminders", nowIso, reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : "nef");
-    const agentId = reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : thread.active_agent_id || "nef";
-    const line = reminderLine({ text: reminder.text, late, dueMs, nowMs, timeZone, locale: normalizeVoiceLocale(thread.voice_locale) });
-    const message: Message = {
-      id: randomUUID(),
-      thread_id: thread.id,
-      role: "assistant",
-      content: line,
-      emotion: "default",
-      model: null,
-      sentences: JSON.stringify([{ index: 0, emotion: "default", text: line, charStart: 0 }]),
-      agent_id: agentId,
-      created_at: nowIso,
-    };
-    db.addMessage(message);
-    db.touchThread(thread.id, nowIso);
-    db.reminders.setDelivery(reminder.id, thread.id, message.id);
-    events.push({ id: reminder.id, text: reminder.text, dueAt: reminder.due_at, late, agentId, threadId: thread.id, messageId: message.id, line });
+    // Claim, line and delivery land together, so a crash can't leave a fired reminder with no line.
+    const event = db.inTransaction((): ReminderEvent | null => {
+      if (!db.reminders.claimFired(reminder.id, nowIso, late)) return null;
+      const thread =
+        (reminder.thread_id ? db.getThread(reminder.thread_id) : undefined) ??
+        db.listThreads()[0] ??
+        db.createThread(randomUUID(), "Reminders", nowIso, reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : "nef");
+      // Whoever is on stage in that chat says it, whoever set it.
+      const agentId = thread.active_agent_id && isAgentId(thread.active_agent_id) ? thread.active_agent_id : "nef";
+      const line = reminderLine({ text: reminder.text, late, dueMs, nowMs, timeZone, locale: normalizeVoiceLocale(thread.voice_locale) });
+      const message: Message = {
+        id: randomUUID(),
+        thread_id: thread.id,
+        role: "assistant",
+        content: line,
+        emotion: "default",
+        model: null,
+        sentences: JSON.stringify([{ index: 0, emotion: "default", text: line, charStart: 0 }]),
+        agent_id: agentId,
+        created_at: nowIso,
+      };
+      db.addMessage(message);
+      db.touchThread(thread.id, nowIso);
+      db.reminders.setDelivery(reminder.id, thread.id, message.id, agentId);
+      return { id: reminder.id, text: reminder.text, dueAt: reminder.due_at, late, agentId, threadId: thread.id, messageId: message.id, line };
+    });
+    if (event) events.push(event);
   }
   return events;
 }
