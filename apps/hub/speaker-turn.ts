@@ -18,7 +18,7 @@ import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
 import { correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, fixClaim, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
 import {
   asksReminder,
   CONTEXT_LIMIT,
@@ -380,7 +380,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // She said she'd keep something (or asked to) and nothing landed, even after the nudge (a refused save
       // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
       // Their yes just accepted what she offered: "it's saved" is true.
-      const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText) ?? (fixClaim(parsed.cleanText) ? "fix" : null);
+      const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText) ?? (box.fixClaim(parsed.cleanText) ? "fix" : null);
       const reminders = reminderBox!;
       const missed = Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0;
       // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
@@ -639,7 +639,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
         // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.
-        if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
+        if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && box.fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
           memoryCheck = { claim: "fix", retried: true };
           emitStep(reader.flush());
           return correctiveNote("fix");
