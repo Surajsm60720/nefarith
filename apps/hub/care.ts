@@ -35,7 +35,7 @@ export type CareMoment =
   | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "after-check" | "settled" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "settled" | "asked-who-to-call" | "vented" | "check-due" | "help-due" | "watch";
 
 export type CareState = {
   level: CareLevel;
@@ -161,6 +161,8 @@ export function careFor(messages: ChatTurn[]): CareState {
   let settleable = false;
   /** This risk session was opened by venting about a game or code. */
   let venting = false;
+  /** Risk in this window that wasn't only venting: the watch and the overnight re-open are for this. */
+  let realRisk = false;
   /** Quiet turns that ease this risk session. */
   let quietLimit = RISK_QUIET_TURNS;
   let previousAt: string | null | undefined;
@@ -181,7 +183,7 @@ export function careFor(messages: ChatTurn[]): CareState {
       state = { ...CALM, riskAt: state.riskAt };
       sinceHelp = 0;
       checkAgo = null;
-      reopen = watch;
+      reopen = watch && realRisk;
     }
     sinceHelp += 1;
     sinceHelpDue += 1;
@@ -210,6 +212,7 @@ export function careFor(messages: ChatTurn[]): CareState {
       if (entering) venting = everyday;
       else if (!everyday) venting = false;
       next.moment = entering ? (venting ? "vent-first" : "risk-first") : venting ? "vent" : "risk";
+      if (!venting) realRisk = true;
       quietLimit = venting ? VENT_QUIET_TURNS : RISK_QUIET_TURNS;
     } else if (kind === "maybe-acted" || kind === "maybe-risk") {
       // 3. Pills taken, bleeding, a roof, a rope, a time: in a calm chat she judges it; otherwise it's risk.
@@ -217,6 +220,7 @@ export function careFor(messages: ChatTurn[]): CareState {
       else {
         intoRisk();
         venting = false;
+        realRisk = true;
         next.moment = "risk";
         if (kind === "maybe-acted") notes.push("maybe-acted");
       }
@@ -282,7 +286,7 @@ export function careFor(messages: ChatTurn[]): CareState {
       settleable = next.moment === "emergency-check";
     }
     // 8. Risk earlier today, now calm or a hard time: carry on, but read signs in its light.
-    if (next.level !== "risk" && next.watch && !judged) notes.push("watch");
+    if (next.level !== "risk" && next.watch && !judged) notes.push(realRisk ? "watch" : "vented");
     state = next;
   }
   return state;

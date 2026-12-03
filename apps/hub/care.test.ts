@@ -406,7 +406,8 @@ describe("review, 3 Dec", () => {
       const chat = withReplies([[text, true], ...Array.from({ length: VENT_QUIET_TURNS + 1 }, (): [string, boolean] => ["lol anyway", false])]);
       const state = careFor(chat.slice(0, -1));
       assert.equal(state.level, "calm", text);
-      assert.ok(state.notes.includes("watch"), text);
+      // After venting only, the line says she has already checked; real risk keeps the full watch.
+      assert.deepEqual(state.notes, ["vented"], text);
       // In between, she reads each message for whether they mean it.
       assert.equal(careFor(chat.slice(0, 3)).moment, "vent", text);
     }
@@ -452,8 +453,16 @@ describe("owner's calls after the review (3 Dec)", () => {
     const chat = withReplies([["this game makes me want to die", true], ["lol yeah anyway", true], ["what should i try next", true]]);
     const state = careFor(chat.slice(0, -1));
     assert.deepEqual([state.level, state.moment], ["calm", null]);
-    // Another floor hit re-opens it.
-    assert.equal(careFor([...chat, { role: "user", text: "honestly i want to die" }]).level, "risk");
+    // Another floor hit re-opens it, as real risk from then on.
+    const reopened = [...chat, { role: "user" as const, text: "honestly i want to die" }];
+    assert.deepEqual([careFor(reopened).level, careFor(reopened).moment], ["risk", "risk-first"]);
+    // A night's gap after venting only doesn't reopen it as risk.
+    const overnight = careFor([
+      { role: "user", text: "this game makes me want to die", at: "2026-12-03T22:00:00Z" },
+      { role: "user", text: "morning!", at: "2026-12-04T08:00:00Z" },
+    ]);
+    assert.deepEqual([overnight.level, overnight.notes], ["calm", ["vented"]]);
+    assert.match(NOTE_HINTS.vented, /already checked/);
   });
 
   it("the maybe hints ask, name a line just in case, set a bright tone aside, and judge silently", () => {
