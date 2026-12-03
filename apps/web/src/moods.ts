@@ -497,14 +497,14 @@ const MOUTH_KEEP: Partial<Record<FaceMorph, number>> = {
   MTH_Surprised: 0,
 };
 
-/** Morphs that close the eyes, and by how much. */
-const EYE_CLOSURE: Partial<Record<FaceMorph, number>> = {
-  EYE_Joy: 1,
-  EYE_Close: 1,
-  EYE_Fun: 0.55,
-  EYE_Angry: 0.3,
-  EYE_Sorrow: 0.25,
-};
+/** The most a mood's lowered lids (sleepy, cross, sad) close the eyes: soft, never slits. Smile arcs may close further. */
+export const SOFT_LID_MAX = 0.4;
+
+/** How far the mood has closed the eyes: lowered lids capped at {@link SOFT_LID_MAX}, plus smile arcs. */
+export function moodClosure(m: Record<FaceMorph, number>): number {
+  const lids = Math.min(SOFT_LID_MAX, m.EYE_Close + 0.3 * m.EYE_Angry + 0.25 * m.EYE_Sorrow);
+  return clamp01(lids + m.EYE_Joy + 0.5 * m.EYE_Fun);
+}
 
 /** Morphs that hold the eyes open wide; a blink must win over them. */
 const EYE_WIDE: FaceMorph[] = ["EYE_Spread", "EYE_Surprised"];
@@ -520,9 +520,21 @@ export type FaceInputs = {
   visemes: VisemeWeights;
   /** Laugh burst mouth pulse 0..1 (used only when not speaking). */
   laughPulse: number;
+  /**
+   * Whether she is talking, smoothed 0..1 (the stage eases it over ~¼ s).
+   * Mood mouth shapes give way by this, not by the jaw, so the mouth never
+   * snaps shut and pops open again between syllables. Without it the jaw is used.
+   */
+  talk?: number;
 };
 
-export type FaceOutput = { morphs: Record<FaceMorph, number>; blink: number; visemes: VisemeWeights };
+export type FaceOutput = {
+  morphs: Record<FaceMorph, number>;
+  blink: number;
+  visemes: VisemeWeights;
+  /** How far mood mouth shapes have given way to speech, 0..1. */
+  talk?: number;
+};
 
 /**
  * Settle the face when mood, blink, and lip sync overlap:
@@ -535,15 +547,13 @@ export type FaceOutput = { morphs: Record<FaceMorph, number>; blink: number; vis
 export function composeFace(face: Record<FaceMorph, number>, input: FaceInputs, visemeScale = 1): FaceOutput {
   const morphs = { ...face };
   const open = clamp01(input.open);
-  const speech = clamp01(open * 1.6);
+  const talk = input.talk === undefined ? clamp01(open * 1.6) : clamp01(input.talk);
   for (const [name, keep] of Object.entries(MOUTH_KEEP) as [FaceMorph, number][]) {
-    morphs[name] = morphs[name] * (1 - speech * (1 - keep));
+    morphs[name] = morphs[name] * (1 - talk * (1 - keep));
   }
 
-  let closure = 0;
-  for (const [name, amount] of Object.entries(EYE_CLOSURE) as [FaceMorph, number][]) closure += morphs[name] * amount;
-  closure = clamp01(closure);
-  const blink = clamp01(input.blink) * (1 - closure);
+  // The blink fills only what the mood leaves open, so lids + blink close fully.
+  const blink = clamp01(input.blink) * (1 - moodClosure(morphs));
   for (const name of EYE_WIDE) morphs[name] = morphs[name] * (1 - clamp01(input.blink));
 
   // A soft ceiling: small and mid openings pass through, only the widest is trimmed.
@@ -560,7 +570,7 @@ export function composeFace(face: Record<FaceMorph, number>, input: FaceInputs, 
     oh: soft(input.visemes.oh),
   };
   if (open < 0.05 && input.laughPulse > 0) visemes.aa = Math.max(visemes.aa, clamp01(input.laughPulse) * 0.4);
-  return { morphs, blink, visemes };
+  return { morphs, blink, visemes, talk };
 }
 
 export function clamp01(value: number): number {

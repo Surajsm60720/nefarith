@@ -242,7 +242,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         fallbackEmotion = null;
         // A mood that began a while ago (stored reply, handoff back) resumes settled.
         const age = stageMoodAge(stored);
-        mixer.set(stored.mood, stored.intensity, now, age > 1 ? age : 0);
+        // Always pass the age: a remount mid-startle mustn't replay the flinch.
+        mixer.set(stored.mood, stored.intensity, now, age);
         tracker.set(stored.mood, stored.intensity, now);
         eyes.react(now);
         return;
@@ -305,7 +306,13 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         vowels[name] = smooth(name, talking ? shape.shape[name] * jaw : 0, 26, dt);
       }
       const laughPulse = still ? 0 : mood.laugh * Math.max(0, Math.sin(t * Math.PI * 4.6)) ** 2;
-      const face = composeFace(mood.face, { blink: blinkWeight(t, lastBlink), open: jaw, visemes: vowels, laughPulse }, mood.visemeScale);
+      // Mood mouth shapes give way to speech by whether she's talking, eased, not by each syllable.
+      const talkLevel = smooth("talk", talking ? 1 : 0, 4, dt);
+      const face = composeFace(
+        mood.face,
+        { blink: blinkWeight(t, lastBlink), open: jaw, visemes: vowels, laughPulse, talk: talkLevel },
+        mood.visemeScale,
+      );
 
       // The viewer: straight out of the screen unless a tracker says otherwise.
       const viewer = viewerAngles(gazeTarget());

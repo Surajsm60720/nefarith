@@ -14,7 +14,7 @@
  * Ranges: angles ±30, body ±10, eyes open 0..1 (rest 1), mouth form −1..1.
  */
 
-import type { FaceMorph, FaceOutput } from "../moods.ts";
+import { moodClosure, type FaceMorph, type FaceOutput } from "../moods.ts";
 
 /** Every value the stage drives. Values outside a model parameter's range are clamped by the model. */
 export const HARU_PARAMS = [
@@ -88,21 +88,18 @@ export function browsFor(m: Morphs) {
   };
 }
 
-/** The most a mood's lowered lids close the eyes (0.4 leaves them 60% open): soft, never slits. */
-export const SOFT_LID_MAX = 0.4;
-
 /**
  * Eye openness, smile arcs, and shape. `blink` is what composeFace left for
  * the blink (it already gives way to mood closure).
  */
 export function eyesFor(m: Morphs, blink: number) {
   // Lids lowered by a mood (sleepy, cross, sad) soften the eyes but never close
-  // them past SOFT_LID_MAX; only smile arcs (joy, fun) close them further.
-  const lids = Math.min(SOFT_LID_MAX, m.EYE_Close + 0.3 * m.EYE_Angry + 0.25 * m.EYE_Sorrow);
-  const closure = clamp(lids + m.EYE_Joy + 0.5 * m.EYE_Fun, 0, 1);
+  // them past SOFT_LID_MAX (moods.ts); only smile arcs (joy, fun) close them further.
+  const closure = moodClosure(m);
   const wide = clamp(0.6 * m.EYE_Spread + 0.8 * m.EYE_Surprised, 0, 1);
-  // A blink closes what is left; wide eyes give way to it.
-  const open = clamp((1 - closure) * (1 - blink) + wide * 0.4 * (1 - blink), 0, 1.4);
+  // The blink is already the share the mood left open (composeFace), so a full
+  // blink shuts the eyes from any mood; wide shapes have given way to it there.
+  const open = clamp(1 - closure - blink + wide * 0.4 * (1 - blink), 0, 1.4);
   return {
     open,
     smile: clamp(m.EYE_Joy + 0.8 * m.EYE_Fun, 0, 1),
@@ -120,10 +117,11 @@ export function mouthFor(face: FaceOutput) {
   const m = face.morphs;
   const v = face.visemes;
   const speech = clamp(v.aa + v.ih + v.ou + v.ee + v.oh, 0, 1);
-  // A mood's own open mouth (a grin, a gasp) gives way once she speaks, so
-  // syllables still close; a small mouth narrows it, never speech.
+  // A mood's own open mouth (a grin, a gasp) gives way while she talks (the
+  // smoothed talking level, not the jaw, so it never pops open between
+  // syllables); a small mouth narrows it, never speech.
   const moodOpen =
-    Math.max(0.45 * m.MTH_Joy, 0.5 * m.MTH_Surprised, 0.35 * m.MTH_Large) * (1 - 0.6 * m.MTH_Small) * (1 - clamp(speech * 6, 0, 1));
+    Math.max(0.45 * m.MTH_Joy, 0.5 * m.MTH_Surprised, 0.35 * m.MTH_Large) * (1 - 0.6 * m.MTH_Small) * (1 - clamp(face.talk ?? 0, 0, 1));
   const open = Math.max(speech * 1.05, moodOpen);
   const moodForm =
     1 * m.MTH_Fun + 0.8 * m.MTH_Joy + 0.6 * m.MTH_Up - 1 * m.MTH_Angry - 0.9 * m.MTH_Sorrow - 0.7 * m.MTH_Down -

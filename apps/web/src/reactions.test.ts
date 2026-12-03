@@ -20,10 +20,10 @@ function mixerFor(mood: Mood, agent: string, intensity = 1) {
 }
 
 /** Mouth opening the stage shows for a jaw sweep 0..1 on an "aa", at time t of the mood. */
-function mouthSweep(mood: Mood, agent: string, t: number): number[] {
+function mouthSweep(mood: Mood, agent: string, t: number, talk = 1, jaws = [0, 0.15, 0.3, 0.5, 0.7, 0.85, 1]): number[] {
   const frame = mixerFor(mood, agent).sample(t);
-  return [0, 0.15, 0.3, 0.5, 0.7, 0.85, 1].map((jaw) => {
-    const out = composeFace(frame.face, { blink: 0, open: jaw, visemes: { ...CLOSED, aa: jaw }, laughPulse: 0 }, frame.visemeScale);
+  return jaws.map((jaw) => {
+    const out = composeFace(frame.face, { blink: 0, open: jaw, visemes: { ...CLOSED, aa: jaw }, laughPulse: 0, talk }, frame.visemeScale);
     return haruValues(out, POSE, restMouthFor(agent), frame.blush).PARAM_MOUTH_OPEN_Y;
   });
 }
@@ -51,6 +51,21 @@ describe("lip-sync floor", () => {
         expect(mixerFor(mood, agent).sample(3).visemeScale).toBeGreaterThanOrEqual(MIN_VISEME_SCALE);
       });
     }
+  }
+});
+
+describe("mouth follows the jaw", () => {
+  const cases: [Mood, string][] = [["scared", "nef"], ["laughing", "nef"], ["happy", "sonora"], ["scared", "amethyst"], ["laughing", "sonora"]];
+  for (const [mood, agent] of cases) {
+    it(`${agent} ${mood}: mouth-open only rises as the jaw opens, at any talking level`, () => {
+      const jaws = Array.from({ length: 41 }, (_, i) => i / 40);
+      for (const t of [0.3, 1, 3]) {
+        for (const talk of [0, 0.3, 0.7, 1]) {
+          const sweep = mouthSweep(mood, agent, t, talk, jaws);
+          for (let i = 1; i < sweep.length; i++) expect(sweep[i]!, `t=${t} talk=${talk} jaw=${jaws[i]}`).toBeGreaterThanOrEqual(sweep[i - 1]! - 1e-9);
+        }
+      }
+    });
   }
 });
 
@@ -109,6 +124,16 @@ describe("eye-open floor", () => {
       });
     }
   }
+
+  it("a full blink shuts the eyes from every mood", () => {
+    for (const agent of CAST) {
+      for (const mood of MOODS) {
+        const frame = mixerFor(mood, agent).sample(3);
+        const out = composeFace(frame.face, { blink: 1, open: 0, visemes: CLOSED, laughPulse: 0 }, frame.visemeScale);
+        expect(haruValues(out, POSE, REST_MOUTH, frame.blush).PARAM_EYE_L_OPEN, `${agent} ${mood}`).toBeLessThan(0.02);
+      }
+    }
+  });
 
   it("crisis moods never draw smile arcs that close the eyes", () => {
     for (const agent of CAST) for (const mood of CRISIS) expect(eyesOpen(mood, agent, 3).smile, `${agent} ${mood}`).toBeLessThan(0.5);
