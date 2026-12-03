@@ -450,9 +450,12 @@ function metaCut(line: string, names: string[]): number {
     const clause = /^[^:]*\b(?:so i(?:'m| am| will|'ll)|the hint (?:says|tells|asks|wants))\b[^:]*:\s*/i.exec(text(first));
     if (clause && HELP_SAID.test(text(first)) && !HELP_SAID.test(clause[0])) return first[0] + clause[0].length;
     // Up to the last sentence with a reasoning shape, stopping at any help.
-    for (const range of sentences) {
+    // Stops at the first sentence that is neither reasoning nor about the message, so help
+    // worded without HELP_SAID words ("Go to the hospital now.") is never cut.
+    for (const [index, range] of sentences.entries()) {
       if (HELP_SAID.test(text(range))) break;
       if (REASONING.test(text(range))) cut = range[1];
+      else if (index > 0 && !META_SUBJECT.test(plainHead(text(range)))) break;
     }
   } else if (namesHerself(text(first), names)) {
     for (const range of sentences) {

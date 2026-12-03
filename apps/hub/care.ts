@@ -92,7 +92,7 @@ const GAME_WORDS =
   /\b(?:game|games|gaming|boss fight|respawn|respawning|ranked|raid|fortnite|valorant|elden ring|dark souls|minecraft|league of legends|overwatch|apex legends|genshin|call of duty|cod warzone)\b|ゲーム/;
 /** Never venting: suicide named, a plan, a time, a means, or them saying they mean it. */
 const MEANS_IT =
-  /suicid|\bplan(?:s|ned|ning)?\b|\b(?:tonight|tomorrow|today|right now|this weekend)\b|not (?:a|just a) game|not about|seriously|i mean it|not joking|\b(?:pills?|meds|tablets|rope|noose|gun|knife|blade|razor)\b|じゃなくて|じゃない|本気|本当に|今夜|明日/;
+  /suicid|\bplan(?:s|ned|ning)?\b|\b(?:tonight|tomorrow|today|right now|this weekend)\b|not (?:a|just a) game|not about|seriously|i mean it|not joking|not playing|anymore|any more|only (?:thing|friend|reason)|keeping me alive|(?:don't|doesn't|do not) help|もう|つまらない|\b(?:pills?|meds|tablets|rope|noose|gun|knife|blade|razor)\b|じゃなくて|じゃない|本気|本当に|今夜|明日/;
 
 function venting(text: string): boolean {
   const lower = plain(text);

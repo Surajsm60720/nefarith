@@ -235,6 +235,9 @@ describe("the meta guard keeps real content (re-review, 3 Dec)", () => {
     ["yuri", "The hint says this is an emergency, so I'm putting that first: you need to call your local emergency number right now. Is anyone with you?", "you need to call your local emergency number right now. Is anyone with you?"],
     // Reasoning and a help line on one line: the help stays.
     ["yuri", "They're asking what to do, so I'll be plain. Please call your local emergency number now.", "Please call your local emergency number now."],
+    // Help worded without hotline words, between two reasoning sentences: kept (final pass, 3 Dec).
+    ["nef", "The owner said they took pills, so I'll be direct. Go to the hospital now. I should keep asking until they answer.\nI'm right here with you.", "Go to the hospital now. I should keep asking until they answer.\nI'm right here with you."],
+    ["yuri", "The owner is on the bridge, so I'll be calm. Step back from the railing and get someone to you. I should stay steady.\nWhat's around you right now?", "Step back from the railing and get someone to you. I should stay steady.\nWhat's around you right now?"],
     // All of it reasoning: kept, never an empty reply.
     ["nef", "The owner is asking about lunch, so I should keep it light.", "The owner is asking about lunch, so I should keep it light."],
   ];
