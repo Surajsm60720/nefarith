@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { atRiskNow } from "./care.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { isAgentId, normalizeVoiceLocale, type VoiceLocale } from "./agents.ts";
 import type { Db, Message } from "./db.ts";
@@ -666,7 +667,7 @@ export type ReminderEvent = {
 
 type SchedulerDb = Pick<
   Db,
-  "reminders" | "getThread" | "listThreads" | "createThread" | "addMessage" | "touchThread" | "getMessage" | "inTransaction"
+  "reminders" | "getThread" | "listThreads" | "createThread" | "addMessage" | "touchThread" | "getMessage" | "inTransaction" | "listMessages"
 >;
 
 /**
@@ -699,6 +700,12 @@ export function reminderEvent(db: Pick<Db, "getMessage" | "getThread">, reminder
   };
 }
 
+/** The chat is at risk level right now (care.ts): fired reminders wait. */
+function inRiskSession(db: Pick<Db, "listMessages">, threadId: string, now: Date): boolean {
+  const messages = db.listMessages(threadId).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+  return atRiskNow(messages, now);
+}
+
 /**
  * Fires every pending reminder whose time has come: marks it fired (late when
  * over LATE_MS overdue), puts a templated line from its companion in its chat
@@ -712,6 +719,9 @@ export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: 
   const nowIso = args.now.toISOString();
   const events: ReminderEvent[] = [];
   for (const reminder of db.reminders.due(nowIso)) {
+    // A chat in a risk session isn't interrupted by "water the plants": it waits, pending, until it isn't.
+    const target = (reminder.thread_id ? db.getThread(reminder.thread_id) : undefined) ?? db.listThreads()[0];
+    if (target && inRiskSession(db, target.id, args.now)) continue;
     const dueMs = Date.parse(reminder.due_at);
     // Decided when it fires: a restored cancel under LATE_MS overdue still gets the on-time words.
     const late = nowMs - dueMs > LATE_MS;

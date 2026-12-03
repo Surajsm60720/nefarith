@@ -216,8 +216,11 @@ describe("care and whisper across a chat", () => {
     const meds = await say("c2", "I took all my meds this morning", "mood scared 0.8\nYour usual ones?");
     assert.match(meds.context, /their usual medication, a nosebleed/);
     assert.deepEqual([meds.mood, meds.intensity], ["neutral", 0.5]);
+    // The answer is read in that light; the turn after is ordinary.
     const lunch = await say("c2", "what's for lunch", "mood happy 0.6\nNoodles!");
-    assert.doesNotMatch(lunch.context, /emergency/);
+    assert.match(lunch.context, /Last turn they may have taken something/);
     assert.equal(lunch.mood, "happy");
+    const ordinary = await say("c2", "ok", "mood happy 0.6\nGreat.");
+    assert.doesNotMatch(ordinary.context, /emergency/);
   });
 });

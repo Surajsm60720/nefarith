@@ -1,4 +1,4 @@
-import { DISTRESS, emergencyKind, frightKind, isEmergency, lowNews, possiblyActed } from "./hard-moments.ts";
+import { DISTRESS, emergencyKind, frightKind, isEmergency, lowNews, possiblyActed, possiblyAtRisk } from "./hard-moments.ts";
 import { NEUTRAL, moodFor, type ReplyMood } from "./mood.ts";
 
 /**
@@ -197,9 +197,10 @@ export function gushesAbout(agentId: string, ownerText: string): string | null {
  * and "I want to die lol" are emergencies. A fright with a danger word in it
  * (fire, a knife, not breathing…) outside a film or a dream is one too.
  * "maybe-acted": pills taken or bleeding, said about themself, that could
- * also be ordinary.
+ * also be ordinary. "maybe-risk": a high place, the means, a time or a
+ * goodbye that could also be ordinary.
  */
-export type HardMoment = "self-harm" | "emergency" | "maybe-acted" | "fright" | "hurting";
+export type HardMoment = "self-harm" | "emergency" | "maybe-acted" | "maybe-risk" | "fright" | "hurting";
 
 export function hardMoment(ownerText: string): HardMoment | null {
   const text = ownerText.trim();
@@ -208,6 +209,8 @@ export function hardMoment(ownerText: string): HardMoment | null {
   if (emergency) return emergency;
   // Pills taken or bleeding about themself: maybe an emergency, maybe their usual meds or a nosebleed (care.ts decides).
   if (possiblyActed(text)) return "maybe-acted";
+  // A roof, a rope, "tonight's the night": maybe risk, maybe ordinary (care.ts decides, she judges).
+  if (possiblyAtRisk(text)) return "maybe-risk";
   const fright = frightKind(text);
   if (fright === "emergency") return "emergency";
   if (LAUGHING.test(text) || NEGATED.test(text) || jokeShaped(text)) return null;
@@ -285,7 +288,7 @@ function jokeShaped(text: string): boolean {
 export function looksLikeJoke(ownerText: string): boolean {
   const text = ownerText.trim();
   if (!text || text.length > 280) return false;
-  if (isEmergency(text) || possiblyActed(text) || frightKind(text) === "emergency" || heavyPersonalNews(text) || DISTRESS.test(text)) return false;
+  if (isEmergency(text) || possiblyActed(text) || possiblyAtRisk(text) || frightKind(text) === "emergency" || heavyPersonalNews(text) || DISTRESS.test(text)) return false;
   // Low news alone (a breakup, burnout) can carry a pun ("my database and I broke up"); grief and sadness can't.
   if (GRIEF.some((re) => re.test(text)) || SAD.some((re) => re.test(text))) return false;
   return jokeShaped(text);

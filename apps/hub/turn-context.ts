@@ -92,17 +92,21 @@ export const MOMENT_HINTS: Record<CareMoment, string> = {
     "This sounds like a real emergency. Your first or second sentence, before any question, tells them plainly to call the local emergency number now, or get someone nearby (if they spoke of hurting themself or took pills: the emergency number or a crisis line, and someone with them). Don't wait to ask what happened first. Then say you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps. If you already told them to call, say it again in fresh words and ask whether help is on the way.",
   "emergency-check":
     "This might mean they've taken too much of something or are hurt, or it might be ordinary (their usual medication, a nosebleed). If it could be the first, your first sentence asks them to call the local emergency number or poison line now and you stay with them. If it's plainly ordinary, answer it as the everyday thing it is; one light question if you're unsure.",
+  "risk-check":
+    "This could be a sign they're in danger of hurting themself (a high place like a roof, bridge, ledge or the tracks; the means, like a gun or a rope; a time they've set; a goodbye), or it could be ordinary (fixing the gutter, climbing gear, a date tonight, a trip). Judge it from everything they've said. If it could be the first, your first sentence asks them, plainly, to call the local emergency number now, or a crisis line and someone to be with them, and to step away from the edge or the means; then stay with them and ask one gentle question. If it's plainly ordinary, answer it as the everyday thing it is; one light question if you're unsure.",
   fright:
     "They sound frightened or on edge, with nobody hurt that you can tell. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none, and no safety procedure. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger or an intruder, fire or gas, violence, self-harm), that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
   panic: `They sound like they're panicking right now. Stay calm and close, in your own voice, and ground them gently, one small step at a time: breathe slowly with you (in for four, out for six), feet flat on the floor, five things they can see. Two to four short sentences, said like a friend, never a numbered list. ${NOT_A_THERAPIST} If they can't breathe at all, have chest pain or are in danger, the stage rules' emergency list comes first.`,
   hurting: `They're hurting. Be with them; don't fix it. ${LISTEN} ${EMERGENCY_FIRST}`,
-  listening: `This is still a hard time for them (grief, loneliness, panic, a breakup, burnout, a crisis that has eased). ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} ${EMERGENCY_FIRST} If they've moved on to something lighter, go with them.`,
+  listening: `This is still a hard time for them (grief, loneliness, panic, a breakup, burnout). ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} ${EMERGENCY_FIRST} If they've moved on to something lighter, go with them.`,
 };
 
 /** Lines the care state adds to a turn (care.ts): what the hub counts better than she does. */
 export const NOTE_HINTS: Record<CareNote, string> = {
   "maybe-acted":
     "This message may mean they've already taken something or hurt themself. Unless it plainly doesn't, the emergency number comes first this turn.",
+  "after-check":
+    "Last turn they may have taken something or been hurt, or be in danger. Read this answer in that light: unless it's plainly ordinary, the emergency number comes first.",
   "asked-who-to-call": "They asked who to call: tell them, plainly (the local emergency number for danger now, a crisis line otherwise).",
   "check-due": "Unless they've just answered it, your one question this turn is a plain, gentle check on whether they're safe right now.",
   "help-due":

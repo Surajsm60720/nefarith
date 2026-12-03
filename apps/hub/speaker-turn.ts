@@ -12,7 +12,7 @@ import {
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
-import { careFor, shapeMood, whisperState } from "./care.ts";
+import { careFor, HELP_SAID, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
@@ -243,8 +243,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
                 id: speechId,
                 content: text,
                 sentences: JSON.stringify([{ text, emotion }]),
-                mood: replyMood.mood,
-                mood_intensity: replyMood.intensity,
+                // A line pointing them to help is said steady, never whispered unless they just asked.
+                mood: sentenceMood(text, replyMood, whisper.askedAgo).mood,
+                mood_intensity: sentenceMood(text, replyMood, whisper.askedAgo).intensity,
               },
               speaker,
               voiceLocale,
@@ -349,6 +350,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       live?.finish();
       if (live) liveSpeech.alias(assistant.id, speechId);
       // Live clips already cover this reply; don't render it a second time.
+      // A reply pointing them to help is said steady, never whispered unless they just asked (the face keeps her mood).
+      else if (HELP_SAID.test(assistant.content) && !whisperRecent(whisper.askedAgo)) speech.prepareSpeech({ ...assistant, mood: STEADY_MOOD.mood, mood_intensity: STEADY_MOOD.intensity }, speaker, voiceLocale);
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
       // Tool calls were applied as they came; directive lines written as text go through the same gates.
       const box = toolbox!;
@@ -534,7 +537,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       moodLine: true,
       moment: care.moment,
       careNotes: care.notes,
-      whisper: voice.whisper,
+      // Outside a calm chat an old whisper has given way: don't tell her to keep hushing.
+      whisper: voice.whisper && (care.level === "calm" || whisperRecent(whisper.askedAgo)),
       statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,

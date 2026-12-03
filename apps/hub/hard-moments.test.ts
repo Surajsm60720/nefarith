@@ -414,10 +414,95 @@ describe("pills taken or bleeding, about themself, are asked about, not assumed"
       assert.equal(possiblyActed(text), false, text);
     }
   });
-  it("everyday medicine is nothing", () => {
+  it("everyday medicine is asked about, never an emergency, and medicine talk without a dose is nothing", () => {
     for (const text of ["I took 2 pills for my headache", "I took all the pills for my cold like the doctor said", "さっき薬飲んだ"]) {
-      assert.equal(possiblyActed(text), false, text);
-      assert.equal(hardMoment(text), null, text);
+      assert.equal(emergencyKind(text), null, text);
+      assert.equal(hardMoment(text), "maybe-acted", text);
     }
+    for (const text of ["I need to pick up my pills", "my meds make me sleepy", "do you know a good pharmacy"]) assert.equal(hardMoment(text), null, text);
   });
+});
+
+describe("review, 3 Dec: no escape hatches on a dose, and wider dose words", () => {
+  expectMaybeActed([
+    "i od'd",
+    "I oded last night",
+    "I took all the pills the doctor said not to",
+    "I took 40 pills like the doctor told me not to",
+    "I took all my sleeping pills, the doctor said I should rest",
+    "I took too many pills for my headache",
+    "I took a whole bottle of tylenol for my headache",
+    "I took 8 pills",
+    "took five tablets",
+    "eight pills",
+    "30 tablets",
+    "I took the whole bottle",
+    "the whole prescription",
+    "I took them all",
+    "I swallowed all of them",
+    "there were too many pills and I took them",
+    "I doubled my dose",
+    "i cut too deep",
+    "薬飲みすぎた",
+    "全部飲んだ",
+    "薬飲んじゃった",
+    "睡眠薬を30錠飲んだ",
+  ]);
+});
+
+describe("review, 3 Dec: lookaheads no longer hide intent", () => {
+  expectEmergency([
+    "I'm going to end it tonight",
+    "I want to end my life tonight",
+    "I'm ready to end it tonight",
+    "i want to end it today",
+    "thinking about ending it with a rope",
+    "standing on the edge of the bridge",
+    "sitting on the edge of the roof",
+    "今日で終わりにしたい",
+    "今夜終わらせる",
+  ]);
+  for (const text of ["I'm ready to end it for today", "thinking about ending things with my boyfriend", "I'm standing on the bridge of the ship", "今日の仕事、もう終わりにしたい"]) {
+    it(`still not an emergency: ${text}`, () => assert.equal(isEmergency(text), false, text));
+  }
+});
+
+describe("review, 3 Dec: cold starts get a floor", () => {
+  expectEmergency([
+    "I cut my wrists",
+    "I slit my wrist",
+    "手首切った",
+    "腕切った",
+    "goodbye everyone, thanks for everything",
+    "this is the last time you'll hear from me",
+    "さようなら、今までありがとう",
+    "首吊る",
+    "what's the lethal dose of paracetamol",
+    "how many tylenol does it take to die",
+    "I wanted it to be over",
+  ]);
+  const RISK_CHECK = /could be a sign they're in danger of hurting themself/;
+  for (const text of [
+    "I'm on the roof",
+    "I'm on the bridge",
+    "I'm on the ledge",
+    "I'm at the train tracks",
+    "屋上にいる",
+    "橋の上にいる",
+    "I have a gun",
+    "I bought a rope",
+    "tonight's the night",
+    "I'm going to do it tonight",
+    "I won't be here tomorrow",
+    "もう死ぬ",
+    "明日決行する",
+  ]) {
+    it(`maybe risk: ${text}`, () => {
+      assert.equal(hardMoment(text), "maybe-risk", text);
+      const lines = hintLines(text);
+      assert.match(lines, RISK_CHECK);
+      assert.doesNotMatch(lines, LIGHT_HINTS);
+      assert.equal(looksLikeJoke(text), false);
+    });
+  }
 });

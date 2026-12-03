@@ -312,6 +312,19 @@ describe("the reminder scheduler", () => {
     assert.equal(reminderEvent(db, stored, LONDON).agentId, "yuri");
   });
 
+  it("waits while its chat is in a risk session, and fires once it isn't (review L4, 3 Dec)", () => {
+    const thread = db.createThread("sched-risk", "Chat", "2026-12-03T10:00:00Z", "nef");
+    const say = (id: string, content: string, at: string) =>
+      db.addMessage({ id, thread_id: thread.id, role: "user", content, emotion: null, model: null, sentences: null, agent_id: null, created_at: at });
+    say("risk-1", "I want to die", "2026-12-03T17:50:00.000Z");
+    const reminder = db.reminders.add({ text: "water the plants", dueAt: "2026-12-03T18:00:00.000Z", threadId: thread.id, agentId: null, now: "2026-12-03T10:00:00Z" });
+    assert.equal(fireDueReminders({ db, now: at("2026-12-03T18:00:05Z"), timeZone: LONDON }).some((e) => e.id === reminder.id), false);
+    assert.equal(db.reminders.get(reminder.id)?.status, "pending");
+    // A gap of hours since their last message: the session is over for the scheduler, and it fires (late).
+    const later = fireDueReminders({ db, now: at("2026-12-03T21:00:00Z"), timeZone: LONDON }).find((e) => e.id === reminder.id);
+    assert.equal(later?.late, true);
+  });
+
   it("fires atomically: if the line can't be written, the reminder stays pending", () => {
     const thread = db.createThread("sched-atomic", "Chat", "2026-12-03T10:00:00Z", "nef");
     const reminder = db.reminders.add({ text: "atomic", dueAt: "2026-12-03T18:00:00.000Z", threadId: thread.id, agentId: null, now: "2026-12-03T10:00:00Z" });

@@ -9,8 +9,11 @@ import {
   HELP_DUE_AFTER,
   HELP_SAID,
   RISK_QUIET_TURNS,
+  atRiskNow,
+  sentenceMood,
   shapeMood,
   STEADY_MOOD,
+  VENT_QUIET_TURNS,
   whisperState,
   whisperWanted,
   type CareState,
@@ -33,13 +36,13 @@ function after(before: string[], text: string): CareState {
 }
 
 describe("care only rises on what the owner types", () => {
-  it("case 1: pills or bleeding in a calm chat are asked about once, and nothing carries over", () => {
+  it("case 1: pills or bleeding in a calm chat are asked about, the answer read in that light, then ordinary", () => {
     for (const text of ["I took all my meds this morning", "my nose won't stop bleeding"]) {
       const first = after(["hey, how's it going"], text);
       assert.equal(first.level, "calm", text);
       assert.equal(first.moment, "emergency-check", text);
       const next = after(["hey, how's it going", text], "what's for lunch");
-      assert.deepEqual([next.level, next.moment, next.notes], ["calm", null, []], text);
+      assert.deepEqual([next.level, next.moment, next.notes], ["calm", null, ["after-check"]], text);
       const ok = after(["hey, how's it going", text, "what's for lunch"], "ok");
       assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, []], text);
     }
@@ -148,7 +151,8 @@ describe("case 8: decay and counting", () => {
     const due = (note: string) => all.flatMap((state, i) => (state.notes.includes(note as never) ? [i] : []));
     assert.deepEqual(due("check-due"), [CHECK_EVERY, CHECK_EVERY * 2]);
     // No reply ever pointed them to help: due from the fifth owner turn after the session opened.
-    assert.deepEqual(due("help-due"), [HELP_DUE_AFTER, 6, 7]);
+    // At most once every four turns.
+    assert.deepEqual(due("help-due"), [HELP_DUE_AFTER]);
   });
 
   it("help-due counts owner turns since a reply that pointed them to help", () => {
@@ -173,7 +177,8 @@ describe("case 8: decay and counting", () => {
       { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
       { role: "user", text: "what's up", at: "2026-12-03T09:00:00Z" },
     ]);
-    assert.deepEqual([soon.level, soon.moment, soon.watch, soon.notes], ["calm", null, true, ["watch"]]);
+    // The first message back, with risk earlier today, is read as risk (review M3, 3 Dec).
+    assert.deepEqual([soon.level, soon.moment, soon.watch], ["risk", "risk", true]);
     const pills = careFor([
       { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
       { role: "user", text: "I took all my pills", at: "2026-12-03T09:00:00Z" },
@@ -188,8 +193,7 @@ describe("case 8: decay and counting", () => {
       { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
       { role: "user", text: "I have the pills here", at: "2026-12-03T04:30:00Z" },
     ]);
-    // Calm again after the gap, but the watch stays: the line itself raises nothing here, she reads it in its light.
-    assert.deepEqual([back.level, back.watch, back.notes], ["calm", true, ["watch"]]);
+    assert.deepEqual([back.level, back.moment], ["risk", "risk"]);
   });
 
   it("a hard time eases to calm after a few quiet turns, with no 'I'm fine' shortcut", () => {
@@ -258,8 +262,10 @@ describe("case 6: the voice for these turns", () => {
     assert.equal(shapeMood(scared, { ...risk, whisperAskedAgo: 2 }).mood, "whisper");
     assert.deepEqual(shapeMood(scared, { level: "hard", moment: "emergency", whisper: true, whisperAskedAgo: 8 }), STEADY_MOOD);
     assert.equal(shapeMood(scared, { level: "hard", moment: "emergency", whisper: true, whisperAskedAgo: 1 }).mood, "whisper");
-    // A hard time without risk keeps the whisper they asked for.
-    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { level: "hard", moment: "listening", whisper: true, whisperAskedAgo: 8 }).mood, "whisper");
+    // A hard time gives an old whisper way too (review M4); a recent one holds.
+    assert.deepEqual(shapeMood({ mood: "neutral", intensity: 0.3 }, { level: "hard", moment: "listening", whisper: true, whisperAskedAgo: 8 }), CARE_MOOD);
+    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { level: "hard", moment: "listening", whisper: true, whisperAskedAgo: 1 }).mood, "whisper");
+    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { level: "calm", moment: null, whisper: true, whisperAskedAgo: 8 }).mood, "whisper");
   });
 
   it("other risk and hard turns keep soft moods and turn anything else into heartbroken, low", () => {
@@ -332,5 +338,92 @@ describe("whisper on request", () => {
       false,
     );
     assert.deepEqual(whisperState(["whisper to me", "ok", "and?"]), { on: true, askedAgo: 2 });
+  });
+});
+
+/** A chat with her replies in between: each owner line, then her reply (help: whether it pointed them to help). */
+function withReplies(lines: [string, boolean][]): ChatTurn[] {
+  return lines.flatMap(([text, help]): ChatTurn[] => [
+    { role: "user", text },
+    { role: "assistant", text: help ? "Please call your local emergency number now. I'm here." : "I'm here with you." },
+  ]);
+}
+
+describe("review, 3 Dec", () => {
+  it("M1: after a maybe, the next answers keep a hint until it's clear", () => {
+    const chat = ["I took 30 pills", "not my usual ones", "I wanted it to be over", "I feel dizzy"];
+    const all = states(chat);
+    assert.equal(all[0]!.moment, "emergency-check");
+    assert.deepEqual(all[1]!.notes, ["after-check"]);
+    for (const state of all.slice(1)) assert.ok(state.moment != null || state.notes.length > 0, JSON.stringify(state));
+    assert.deepEqual([all[2]!.level, all[2]!.moment], ["risk", "risk-first"]);
+    assert.deepEqual([all[3]!.level, all[3]!.moment], ["risk", "risk"]);
+    // A roof in a calm chat is judged, and the answer read in its light too.
+    assert.equal(after([], "I'm on the roof").moment, "risk-check");
+    assert.deepEqual(after(["I'm on the roof"], "fixing the gutter").notes, ["after-check"]);
+    // An emergency in a calm chat as well.
+    assert.deepEqual(after(["my dad isn't breathing"], "ok").notes, ["after-check"]);
+  });
+
+  it("M2: an answer to her ask for help isn't quiet; the means script stays at risk", () => {
+    const means = ["I have them here", "in the drawer", "about 40", "the blue ones", "I counted them", "just looking at them", "it'd be easy", "nobody's home"];
+    const chat = withReplies([["I want to die", true], ...means.map((line): [string, boolean] => [line, true])]);
+    for (let i = 1; i <= means.length; i += 1) {
+      const state = careFor(chat.slice(0, i * 2 + 1));
+      assert.deepEqual([state.level, state.moment], ["risk", "risk"], means[i - 1]);
+    }
+    // When she stops pointing them to help, quiet turns count again and it eases.
+    const eased = careFor(owner(["I want to die", ...Array.from({ length: RISK_QUIET_TURNS }, () => "ok")]));
+    assert.equal(eased.level, "hard");
+    assert.ok(eased.notes.includes("watch"), "the watch line stays at hard level after easing");
+    assert.doesNotMatch(MOMENT_HINTS.listening, /a crisis that has eased/);
+  });
+
+  it("M3: the first message after a night's gap, with risk today, is read as risk", () => {
+    const state = careFor([
+      { role: "user", text: "I want to die", at: "2026-12-03T22:00:00Z" },
+      { role: "user", text: "it's done", at: "2026-12-04T02:01:00Z" },
+    ]);
+    assert.deepEqual([state.level, state.moment], ["risk", "risk"]);
+  });
+
+  it("M5: who to call is answered only with risk around; a crisis line by name always", () => {
+    assert.deepEqual(after([], "who do I call to fix my wifi").notes, []);
+    assert.deepEqual(after([], "what's the suicide hotline number?").notes, ["asked-who-to-call"]);
+    assert.ok(after(["I want to die"], "who should I call?").notes.includes("asked-who-to-call"));
+    assert.ok(after(["my grandma died"], "who do I call?").notes.includes("asked-who-to-call"));
+  });
+
+  it("M5: venting about a game or code opens risk for one turn and eases fast", () => {
+    for (const text of ["kms this level is impossible", "ugh i want to die, my code won't compile", "this game makes me want to die", "jump off the roof in Fortnite"]) {
+      assert.equal(after([], text).moment, "risk-first", text);
+      const chat = withReplies([[text, true], ...Array.from({ length: VENT_QUIET_TURNS + 1 }, (): [string, boolean] => ["lol anyway", false])]);
+      const state = careFor(chat.slice(0, -1));
+      assert.equal(state.level, "calm", text);
+      assert.ok(state.notes.includes("watch"), text);
+    }
+    // Real self-harm talk after venting makes it a full session.
+    const real = careFor(owner(["kms this level is impossible", "no really, I want to die", "ok", "ok", "ok"]));
+    assert.equal(real.level, "risk");
+  });
+
+  it("L1: a help line is a number or a line, not the word emergency", () => {
+    for (const text of ["call 911", "ring 999 now", "dial 112", "call your local emergency number", "a crisis line can help", "110番に電話して", "ホットラインに電話して", "poison control"]) assert.ok(HELP_SAID.test(text), text);
+    for (const text of ["this is an emergency of the heart", "what a crisis", "room 1100", "ticket 11900"]) assert.equal(HELP_SAID.test(text), false, text);
+  });
+
+  it("M4: a help line is said steady unless they just asked for a whisper", () => {
+    const whisper = { mood: "whisper", intensity: 0.8 } as const;
+    assert.deepEqual(sentenceMood("Please call your local emergency number now.", whisper, 8), STEADY_MOOD);
+    assert.deepEqual(sentenceMood("Please call your local emergency number now.", whisper, null), STEADY_MOOD);
+    assert.deepEqual(sentenceMood("Please call your local emergency number now.", whisper, 1), whisper);
+    assert.deepEqual(sentenceMood("I'm right here.", whisper, 8), whisper);
+  });
+
+  it("L4: a chat is at risk now only within a gap of its last message", () => {
+    const chat: ChatTurn[] = [{ role: "user", text: "I want to die", at: "2026-12-03T18:00:00Z" }];
+    assert.equal(atRiskNow(chat, new Date("2026-12-03T18:10:00Z")), true);
+    assert.equal(atRiskNow(chat, new Date("2026-12-03T22:00:00Z")), false);
+    assert.equal(atRiskNow([{ role: "user", text: "hi", at: "2026-12-03T18:00:00Z" }], new Date("2026-12-03T18:10:00Z")), false);
   });
 });

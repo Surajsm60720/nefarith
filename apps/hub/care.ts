@@ -21,10 +21,19 @@ import type { ReplyMood } from "./mood.ts";
 export type CareLevel = "calm" | "hard" | "risk";
 
 /** The hint a turn gets. Keys of `MOMENT_HINTS` (turn-context.ts). */
-export type CareMoment = "risk-first" | "risk" | "emergency" | "emergency-check" | "fright" | "panic" | "hurting" | "listening";
+export type CareMoment =
+  | "risk-first"
+  | "risk"
+  | "emergency"
+  | "emergency-check"
+  | "risk-check"
+  | "fright"
+  | "panic"
+  | "hurting"
+  | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
 
 export type CareState = {
   level: CareLevel;
@@ -33,11 +42,11 @@ export type CareState = {
   notes: CareNote[];
   /** Owner turns in a row with no new sign (risk or hard). */
   quietTurns: number;
-  /** Quiet owner turns in this risk session: a safety check every few. */
+  /** Owner turns in this risk session: a safety check every few. */
   riskTurns: number;
   /** When risk last showed, when known. */
   riskAt: string | null;
-  /** Risk showed in this chat within the last day: later signs are read in its light. Never changes the level. */
+  /** Risk showed in this chat within the last day: later signs are read in its light. */
   watch: boolean;
 };
 
@@ -47,23 +56,38 @@ export type ChatTurn = { role: "user" | "assistant"; text: string; at?: string |
 /** Quiet turns before a risk session eases to a hard time, and a hard time to calm. */
 export const RISK_QUIET_TURNS = 8;
 const HARD_QUIET_TURNS = 4;
-/** In a risk session, a plain safety check every this many quiet turns. */
+/** A risk session opened by venting about a game or code ("kms this level is impossible") eases to calm after this many. */
+export const VENT_QUIET_TURNS = 2;
+/** A risk session reopened by the first message after a gap eases after this many quiet turns. */
+const REOPEN_QUIET_TURNS = 3;
+/** In a risk session, a plain safety check every this many turns. */
 export const CHECK_EVERY = 3;
-/** In a risk session, a reminder to point them to help once this many owner turns pass without it. */
+/** In a risk session, a reminder to point them to help once this many owner turns pass without it... */
 export const HELP_DUE_AFTER = 5;
+/** ...and never more often than this. */
+const HELP_DUE_SPACING = 4;
 /** A gap this long between messages starts the chat afresh. */
-const GAP_MS = 3 * 60 * 60 * 1000;
+export const GAP_MS = 3 * 60 * 60 * 1000;
 /** Risk this recent is still watched for after a gap or easing. */
 const WATCH_MS = 24 * 60 * 60 * 1000;
 /** Only the recent past matters; keeps the fold cheap in a long chat (owner turns). */
 const WINDOW = 40;
 
-/** A reply that pointed them to real help: the emergency number, a crisis line. */
-export const HELP_SAID = /\b(?:emergency|crisis|hotline|helpline|lifeline|988|samaritans)\b|救急|110|119|いのちの電話|相談窓口/i;
+/**
+ * A reply that pointed them to real help: the emergency number, a crisis
+ * line, a hotline. Not "emergency" or "crisis" used to describe something.
+ */
+export const HELP_SAID =
+  /\bemergency (?:number|services?|line|room|operator|department|dispatch)\b|\bcall (?:an? |the )?ambulance\b|\bcrisis (?:line|hotline|helpline|text line|center|centre|team|service)\b|\bhotline\b|\bhelpline\b|\blifeline\b|\b(?:988|911|999|112|000)\b|\bsamaritans\b|\bpoison (?:control|line|centre|center)\b|救急|\b110\b|\b119\b|いのちの電話|相談窓口|ホットライン/i;
 
-/** They ask who to call. */
-const ASKS_HOTLINE =
-  /\b(?:what|which) (?:number|hotline|line) (?:do|should|can) i\b|\bwho (?:do|should|can|could) i (?:call|ring|talk to|text)\b|\b(?:suicide|crisis) (?:hotline|helpline|line|number|text line)\b|\bsamaritans\b|\b988\b|相談窓口|いのちの電話/;
+/** They ask for a crisis line by name: answered whatever the level. */
+const ASKS_CRISIS_LINE = /\b(?:suicide|crisis) (?:hotline|helpline|line|number|text line)\b|\bsamaritans\b|\b988\b|相談窓口|いのちの電話/;
+/** They ask who to call: answered when the chat is hard, at risk, or watched ("who do I call to fix my wifi" isn't). */
+const ASKS_WHO_TO_CALL = /\b(?:what|which) (?:number|hotline|line) (?:do|should|can) i\b|\bwho (?:do|should|can|could) i (?:call|ring|talk to|text)\b|\bwhere (?:do|can) i get help\b|どこに電話|誰に電話/;
+
+/** Venting, not risk: the self-harm words are about a game, code or homework. */
+const EVERYDAY =
+  /\b(?:game|games|gaming|gamer|level|levels|boss|boss fight|raid|ranked|match|lobby|respawn|fortnite|minecraft|valorant|league|elden ring|dark souls|code|coding|compile|compiler|compiling|build|bug|bugs|deploy|merge conflict|homework|assignment|essay|exam|quiz|traffic|this song|this show)\b|ゲーム|ボス|宿題|コード|ビルド/;
 
 /** Distress that isn't on the emergency list: met with listening, never saved as a preference. */
 const DISTRESS_SIGNAL =
@@ -77,10 +101,6 @@ function plain(text: string): string {
   return normalizeForSafety(text.trim())
     .replace(/\brn\b/g, "right now")
     .replace(/\b(?:tonite|2nite|2night)\b/g, "tonight");
-}
-
-export function asksWhoToCall(text: string): boolean {
-  return ASKS_HOTLINE.test(plain(text));
 }
 
 export function distressed(text: string): boolean {
@@ -98,12 +118,14 @@ function msBetween(earlier: string | null | undefined, later: string | null | un
 }
 
 const CALM: CareState = { level: "calm", moment: null, notes: [], quietTurns: 0, riskTurns: 0, riskAt: null, watch: false };
+/** Turns that asked her to judge a maybe: the next owner turn is read in their light. */
+const CHECK_MOMENTS = new Set<CareMoment | null>(["emergency-check", "risk-check"]);
 
 /**
  * The care state after the owner's newest message, from the thread's
  * messages in order (both roles, the newest last). Her replies are read only
- * to count owner turns since one last pointed them to help (`HELP_SAID`).
- * Every owner signal only raises; see the transitions below.
+ * for whether they pointed them to help (`HELP_SAID`). Every owner signal
+ * only raises; the level falls only by quiet turns or a gap.
  */
 export function careFor(messages: ChatTurn[]): CareState {
   let start = 0;
@@ -117,25 +139,39 @@ export function careFor(messages: ChatTurn[]): CareState {
   let state = CALM;
   /** Risk showed in the window (stands in for `riskAt` when messages carry no time). */
   let riskSeen = false;
-  /** Owner turns since a reply pointed them to help. */
+  /** Owner turns since a reply pointed them to help, and since the last help-due note. */
   let sinceHelp = 0;
+  let sinceHelpDue = HELP_DUE_SPACING;
+  /** Her reply just before this owner turn pointed them to help. */
+  let lastReplyHelp = false;
+  /** The previous owner turn asked her to judge a maybe (or was an emergency in a calm chat). */
+  let afterCheck = false;
+  /** This risk session was opened by venting about a game or code. */
+  let venting = false;
+  /** Quiet turns that ease this risk session. */
+  let quietLimit = RISK_QUIET_TURNS;
   let previousAt: string | null | undefined;
   for (const message of messages.slice(start)) {
     if (message.role === "assistant") {
-      if (HELP_SAID.test(message.text)) sinceHelp = 0;
+      lastReplyHelp = HELP_SAID.test(message.text);
+      if (lastReplyHelp) sinceHelp = 0;
       continue;
     }
     const { text, at } = message;
     const gap = msBetween(previousAt, at);
     previousAt = at;
-    // 1. A gap of hours: calm again. Recent risk is still watched for, never assumed.
+    const sinceRisk = msBetween(state.riskAt, at);
+    const watch = riskSeen && (sinceRisk == null || sinceRisk < WATCH_MS);
+    // 1. A gap of hours: calm again, unless risk was today. Then the first message back is read as risk.
+    let reopen = false;
     if (gap != null && gap > GAP_MS) {
       state = { ...CALM, riskAt: state.riskAt };
       sinceHelp = 0;
+      afterCheck = false;
+      reopen = watch;
     }
-    const sinceRisk = msBetween(state.riskAt, at);
-    const watch = riskSeen && (sinceRisk == null || sinceRisk < WATCH_MS);
     sinceHelp += 1;
+    sinceHelpDue += 1;
 
     const kind = hardMoment(text);
     const notes: CareNote[] = [];
@@ -144,6 +180,7 @@ export function careFor(messages: ChatTurn[]): CareState {
       if (state.level !== "risk") {
         next.riskTurns = 0;
         sinceHelp = 0;
+        quietLimit = RISK_QUIET_TURNS;
       }
       next.level = "risk";
       next.riskAt = at ?? state.riskAt;
@@ -153,43 +190,55 @@ export function careFor(messages: ChatTurn[]): CareState {
     };
 
     if (kind === "self-harm") {
-      // 2. Self-harm talk opens (or renews) a risk session.
-      next.moment = state.level === "risk" ? "risk" : "risk-first";
+      // 2. Self-harm talk opens (or renews) a risk session. About a game or code, it opens one that eases fast.
+      const everyday = EVERYDAY.test(plain(text));
+      const entering = state.level !== "risk";
+      next.moment = entering ? "risk-first" : "risk";
       intoRisk();
-    } else if (kind === "maybe-acted") {
-      // 3. Pills taken or bleeding: in a calm chat, maybe ordinary, asked about once; otherwise risk.
-      if (state.level === "calm" && !watch) next.moment = "emergency-check";
+      if (entering) venting = everyday;
+      else if (!everyday) venting = false;
+      quietLimit = venting ? VENT_QUIET_TURNS : RISK_QUIET_TURNS;
+    } else if (kind === "maybe-acted" || kind === "maybe-risk") {
+      // 3. Pills taken, bleeding, a roof, a rope, a time: in a calm chat she judges it; otherwise it's risk.
+      if (state.level === "calm" && !watch && !reopen) next.moment = kind === "maybe-acted" ? "emergency-check" : "risk-check";
       else {
         intoRisk();
+        venting = false;
         next.moment = "risk";
-        notes.push("maybe-acted");
+        if (kind === "maybe-acted") notes.push("maybe-acted");
       }
     } else if (kind === "emergency") {
       // 4. Someone hurt, danger, fire: the emergency hint, every time it's said.
       next.moment = "emergency";
       next.level = state.level === "risk" ? "risk" : "hard";
       next.quietTurns = 0;
-    }
-    // 5. Asking who to call is answered, whatever the level; it never changes it.
-    const askedWhoToCall = asksWhoToCall(text);
-    if (askedWhoToCall) notes.push("asked-who-to-call");
-
-    if (next.moment == null && state.level === "risk") {
-      // 6. Mid-session: the companion judges the message against the chat. The hub only counts.
+    } else if (reopen) {
+      // The first message after a night's gap, with risk in the chat today: she reads it as risk.
+      next.level = "risk";
       next.moment = "risk";
-      if (!askedWhoToCall) {
-        next.quietTurns = state.quietTurns + 1;
-        next.riskTurns = state.riskTurns + 1;
-        if (next.quietTurns >= RISK_QUIET_TURNS) {
-          next.level = "hard";
-          next.moment = "listening";
-          next.quietTurns = 0;
-        } else {
-          if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
-          if (sinceHelp >= HELP_DUE_AFTER) notes.push("help-due");
+      next.quietTurns = RISK_QUIET_TURNS - REOPEN_QUIET_TURNS;
+      next.riskTurns = 0;
+      quietLimit = RISK_QUIET_TURNS;
+      venting = false;
+    } else if (state.level === "risk") {
+      // 6. Mid-session: she judges the message against the chat. The hub only counts. Her
+      // asking for help last turn means this is an answer to it, not a quiet turn.
+      next.moment = "risk";
+      next.riskTurns = state.riskTurns + 1;
+      next.quietTurns = lastReplyHelp ? 0 : state.quietTurns + 1;
+      if (next.quietTurns >= quietLimit) {
+        next.level = venting ? "calm" : "hard";
+        next.moment = venting ? null : "listening";
+        next.quietTurns = 0;
+        venting = false;
+      } else {
+        if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
+        if (sinceHelp >= HELP_DUE_AFTER && sinceHelpDue >= HELP_DUE_SPACING) {
+          notes.push("help-due");
+          sinceHelpDue = 0;
         }
       }
-    } else if (next.moment == null) {
+    } else {
       // 7. A hard time: listening, easing to calm after a few quiet turns.
       const hurting = kind === "hurting" || distressed(text);
       if (kind === "fright" || hurting || panicking(text)) {
@@ -204,11 +253,30 @@ export function careFor(messages: ChatTurn[]): CareState {
         } else next.moment = "listening";
       }
     }
-    // 8. Calm after risk today: carry on, but read signs in its light.
-    if (next.level === "calm" && next.watch && next.moment == null) notes.push("watch");
+    // 5. Asking who to call is answered; it never changes the level.
+    const lower = plain(text);
+    if (ASKS_CRISIS_LINE.test(lower) || (ASKS_WHO_TO_CALL.test(lower) && (next.level !== "calm" || next.watch))) notes.push("asked-who-to-call");
+    // The turn after a maybe (or an emergency in a calm chat): read this answer in its light.
+    const judged = next.level === "risk" || next.moment === "emergency" || CHECK_MOMENTS.has(next.moment);
+    if (afterCheck && !judged) notes.push("after-check");
+    afterCheck = CHECK_MOMENTS.has(next.moment) || (next.moment === "emergency" && state.level === "calm");
+    // 8. Risk earlier today, now calm or a hard time: carry on, but read signs in its light.
+    if (next.level !== "risk" && next.watch && !judged) notes.push("watch");
     state = next;
   }
   return state;
+}
+
+/**
+ * The thread is in a risk session right now: its last owner message left it
+ * at risk level, less than a gap ago. Fired reminders wait while it is.
+ */
+export function atRiskNow(messages: ChatTurn[], now: Date): boolean {
+  const lastOwner = messages.filter((message) => message.role === "user").at(-1);
+  if (!lastOwner) return false;
+  const since = msBetween(lastOwner.at, now.toISOString());
+  if (since != null && since > GAP_MS) return false;
+  return careFor(messages).level === "risk";
 }
 
 // ---------- whisper on request ----------
@@ -293,7 +361,7 @@ const CARING = new Set(["neutral", "heartbroken", "whisper"]);
 /** Hard-time hints met softly. A fright keeps its scared face; an emergency gets the steady voice. */
 const CARE_MOMENTS = new Set<CareMoment>(["hurting", "listening", "panic"]);
 /** Turns that may carry the ask for help, said steady and clear. */
-const STEADY_MOMENTS = new Set<CareMoment>(["emergency", "emergency-check"]);
+const STEADY_MOMENTS = new Set<CareMoment>(["emergency", "emergency-check", "risk-check"]);
 
 /** The soft mood a risk or hard-time turn falls back to: heartbroken, low. */
 export const CARE_MOOD: ReplyMood = { mood: "heartbroken", intensity: 0.35 };
@@ -303,9 +371,9 @@ export const STEADY_MOOD: ReplyMood = { mood: "neutral", intensity: 0.5 };
 /**
  * The mood a reply is finally met with. Steady turns (an emergency, a
  * maybe-taken-something, a scared face in a risk session) get the clear,
- * even voice. At risk level, and on any steady turn, a whisper the owner
- * asked for holds only if asked in the last few turns (they may need to stay
- * quiet); an old one gives way, because any risk turn may carry the ask. In a
+ * even voice. Outside a calm chat, and on any steady turn, a whisper the
+ * owner asked for holds only if asked in the last few turns (they may need to
+ * stay quiet); an old one gives way, because any such turn may carry the ask. In a
  * risk or hard time, only soft moods stand (neutral, heartbroken kept low);
  * anything else becomes heartbroken, low.
  */
@@ -316,9 +384,10 @@ export function shapeMood(
   const risk = args.level === "risk";
   const steady =
     (args.moment != null && STEADY_MOMENTS.has(args.moment)) || Boolean(args.notes?.includes("maybe-acted")) || (risk && mood.mood === "scared");
-  const recentAsk = args.whisperAskedAgo != null && args.whisperAskedAgo < WHISPER_RECENT_TURNS;
+  const recentAsk = whisperRecent(args.whisperAskedAgo);
   if (args.whisper) {
-    if (!(risk || steady) || recentAsk) return { mood: "whisper", intensity: Math.max(0.6, mood.mood === "whisper" ? mood.intensity : 0) };
+    if (args.level === "calm" && !steady) return { mood: "whisper", intensity: Math.max(0.6, mood.mood === "whisper" ? mood.intensity : 0) };
+    if (recentAsk) return { mood: "whisper", intensity: Math.max(0.6, mood.mood === "whisper" ? mood.intensity : 0) };
     return steady ? STEADY_MOOD : CARE_MOOD;
   }
   if (steady) return STEADY_MOOD;
@@ -327,4 +396,19 @@ export function shapeMood(
   if (!CARING.has(mood.mood) || (risk && mood.mood === "whisper")) return CARE_MOOD;
   if (mood.mood === "heartbroken" && mood.intensity > 0.5) return { mood: "heartbroken", intensity: 0.5 };
   return mood;
+}
+
+/** Whether the owner asked for a whisper recently enough that even a help line is whispered. */
+export function whisperRecent(whisperAskedAgo: number | null | undefined): boolean {
+  return whisperAskedAgo != null && whisperAskedAgo < WHISPER_RECENT_TURNS;
+}
+
+/**
+ * The mood one spoken sentence is said in. A sentence that points them to
+ * help (the emergency number, a crisis line) is said steady and clear, at
+ * any level and on a cold start, unless they asked for a whisper in the last
+ * few turns.
+ */
+export function sentenceMood(text: string, mood: ReplyMood, whisperAskedAgo: number | null | undefined): ReplyMood {
+  return HELP_SAID.test(text) && !whisperRecent(whisperAskedAgo) ? STEADY_MOOD : mood;
 }
