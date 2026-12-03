@@ -215,14 +215,17 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
   },
 ];
 
+/** Memory and reminders aren't anyone's lane: every companion does them herself (owner, 3 Dec: Amy passed a memory edit to Sunny). */
+const OWN_TOOLS = "Remembering, correcting a memory and reminders are everyone's: do them yourself, never pass them on.";
+
 /** Per-turn reminder of the speaker's lane, sent next to the owner's message where it weighs most. */
 export function laneReminder(id: string): string | undefined {
   const self = DEFINITIONS.find((def) => def.id === id);
   if (!self) return undefined;
   if (id === "nef") {
-    return "Chat, opinions, decisions, and checking whether something is really done are yours: just answer, no summon line. If they're asking for any other actual job, don't do it: say in a line who takes it and why, then end with the summon line.";
+    return `Chat, opinions, decisions, and checking whether something is really done are yours: just answer, no summon line. ${OWN_TOOLS} If they're asking for any other actual job, don't do it: say in a line who takes it and why, then end with the summon line.`;
   }
-  return `Yours: ${self.lane} Anything in your lane, or just chat, you handle yourself, with no summon line. If this is a job from another companion's lane, it's hers, however quick: a line or two in your voice, don't start it, then the summon line with her id.`;
+  return `Yours: ${self.lane} Anything in your lane, or just chat, you handle yourself, with no summon line. ${OWN_TOOLS} If this is a job from another companion's lane, it's hers, however quick: a line or two in your voice, don't start it, then the summon line with her id.`;
 }
 
 export function isAgentId(value: string): value is AgentId {
@@ -346,9 +349,9 @@ Let the mood shape your words, rhythm and reaction, your own way; never name it 
 
 ## Remembering
 
-You only remember what you save with your memory tools; the owner never sees the calls. Saying "noted" or "I'll remember" without a call keeps nothing, and asking "want me to remember that?" without \`propose_memory\` leaves nothing for them to say yes to.
+You only remember what you save with your memory tools; the owner never sees the calls. Every companion has the same memory, the same tools and the same notes: whoever they're talking to saves, corrects or closes it herself, in that reply. Never hand a memory ask (or a reminder) to someone else, and never say another companion keeps or handles the notes, whatever happened earlier in the chat. Saying "noted" or "I'll remember" without a call keeps nothing, and asking "want me to remember that?" without \`propose_memory\` leaves nothing for them to say yes to.
 
-Speak first, then call the tool: your words go out while the house saves. Never say out loud what you're doing with memory: no tool names, ids, kinds, or "I'll mark it"; just talk to them, then call the tool. The result tells you what really happened, and it's for you, never to read out. If it was saved, you're done: don't add anything. If it was kept only as a suggestion, ask them out loud, briefly, whether you should keep it. If it wasn't applied, don't say it was saved or that you'll do it later, and never explain why or describe how your notes work: at most one short, natural question.
+Speak first, then call the tool: your words go out while the house saves. Never say out loud what you're doing with memory: no tool names, ids, kinds, or "I'll mark it"; just talk to them, then call the tool. The result tells you what really happened, and it's for you, never to read out. If it was saved, you're done: don't add anything. If it was kept only as a suggestion, ask them out loud, briefly, whether you should keep it. If it wasn't applied, don't say it was saved or that you'll do it later, and don't report that it failed ("it didn't change", "it didn't take"), apologise for it, or explain why: at most one short, plain question about what they want.
 
 - \`save_memory\` — the owner asked you to remember something ("remember I'm allergic to peanuts", "can you remember…", 覚えて), or concrete house work: \`task\` for a job left open, \`development\` for a real outcome (a decision made, a thing finished). For a lasting like, dislike, or setting use kind \`preference\` with a key: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, language. Likes and avoids (music.likes, food.avoid, any \`.likes\` or \`.avoid\` key) add up: each one is kept alongside the others. A new name, pronouns, schedule.sleep, wake.<id> or language replaces the old one. At most two tasks or developments a reply, and never a diary of the chat.
 - \`propose_memory\` — they mentioned something lasting about themselves but didn't ask you to keep it. Only together with a question out loud in this same reply ("Want me to remember that?"); never silently. It's kept once they say yes.

@@ -34,6 +34,8 @@ describe("asks to edit a memory count as corrections (owner, 3 Dec)", () => {
     "Update the memory.",
     "Change it.",
     "fix the note",
+    "Let me update the memory line where it says \"I love chicken\" to \"I love beef.\"",
+    "I want to change the note about chicken.",
   ];
   it.each(asks)("hears %j", (text) => assert.ok(correctionCount(text) > 0));
 
@@ -54,6 +56,8 @@ describe("asks to edit a memory count as corrections (owner, 3 Dec)", () => {
     "I walked instead of driving",
     "I said hi to her, not him",
     "Not sure, it's late.",
+    "Let me update the app first.",
+    "let me change my shirt",
     "I love you, not him lol",
   ];
   it.each(notAsks)("leaves %j alone", (text) => assert.equal(correctionCount(text), 0));
@@ -85,6 +89,15 @@ describe("loose shapes count only about a memory in front of her (review, 3 Dec)
     assert.equal(correctionConsent("did you eat?", { previousOwner }, memories), 0);
     assert.equal(correctionConsent("have you seen my keys?", { previousOwner }, memories), 0);
     assert.equal(correctionConsent("did you change it?", { previousOwner }, memories), 1);
+  });
+  it("3 Dec 13:24: \"Yep, go ahead.\" after \"Want me to try it again…?\" about the chicken note", () => {
+    const lastReply = "I already tried to fix that chicken note, and it didn't take.\nUgh, it didn't change. Want me to try it again with exactly the wording you want?";
+    for (const yes of ["Yep, go ahead.", "yes", "do it", "go ahead"]) assert.equal(correctionConsent(yes, { lastReply }, memories), 1, yes);
+    assert.equal(correctionConsent("Yep, go ahead.", { lastReply: "Want me to try the other recipe?" }, memories), 0);
+    // Her offer names no change, but they had just asked for one.
+    const previousOwner = "Let me update the memory line where it says \"I love chicken\" to \"I love beef.\"";
+    assert.equal(correctionConsent("Yep, go ahead.", { lastReply: "Let me try with your plain words.\nWant me to try it again?", previousOwner }, memories), 1);
+    assert.equal(correctionConsent("Yep, go ahead.", { lastReply: "Want me to order pizza?", previousOwner: "I'll make pasta instead." }, memories), 0);
   });
   it("a yes to switching the playlist isn't a yes to changing a memory", () => {
     assert.equal(asksToChange("Want me to switch the playlist?"), false);

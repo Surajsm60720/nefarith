@@ -641,6 +641,7 @@ describe("reminders in a turn", () => {
       }) ?? "";
     assert.match(context, /\[context\] Right now it's Thursday 3 December 2026, 3:50 pm on the owner's clock \(2026-12-03T15:50, Europe\/London\)/);
     assert.match(context, /\[reminder #4\] call mum — today at 6:00 pm/);
-    assert.equal(turnContext({ speakerId: "yuri", memories: [], notes: [] })?.includes("reminder"), false);
+    // No reminder lines or clock when none were given (the lane line may still say reminders are hers).
+    assert.doesNotMatch(turnContext({ speakerId: "yuri", memories: [], notes: [] }) ?? "", /\[reminder|Right now it's|No reminders/);
   });
 });

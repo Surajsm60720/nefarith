@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
-import { loadAgents } from "./agents.ts";
+import { laneReminder, loadAgents, systemPromptFor } from "./agents.ts";
 import { createAnthropic, MAX_TOOL_ROUNDS, type ReplyClient } from "./anthropic.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
@@ -587,6 +587,54 @@ describe("a turn with memory tools", () => {
     return { thread, memory };
   }
 
+  /** The owner's chat of 3 Dec, 13:17–13:24 UTC, word for word (thread 3a7e3d5e…): both corrections were refused. */
+  function liveChat1323(onStage = "amethyst") {
+    const at = Date.now() - 600_000;
+    const thread = db.createThread(`t-1323-${Math.random()}`, "New chat", new Date(at).toISOString(), onStage);
+    db.memory.save({ content: "The owner really loves chicken.", kind: "preference", key: "food.likes", now: new Date(at).toISOString() });
+    const memory = db.memory.list({ status: "active" }).find((m) => m.content === "The owner really loves chicken.")!;
+    const lines: [string | null, string][] = [
+      [null, "Because everyone loves it, let's have pizza tonight. Yoho."],
+      ["yuri", "Pizza it is, then. Yoho, indeed. I'm glad you're picking something that brings everyone together tonight. Just make sure you've had some water first, and let the rest of us do the teasing."],
+      [null, "I miss you guys."],
+      ["amethyst", "Missing us is real, and I'm glad you said it to us."],
+      [null, "But my birthday is in the month of January."],
+      ["amethyst", "Oh, your birthday's in January. That's a bit of a leap from where we were, but I'll take it."],
+      [null, "Yeah, yeah, Amy. I'm safe. Don't worry about it."],
+      ["amethyst", "Okay. I hear you, and I'm going to take your word for it for now. Is there anything that would help you feel less alone right now, even something small?"],
+    ];
+    lines.forEach(([agent, content], i) =>
+      db.addMessage({ id: `m-${Math.random()}`, thread_id: thread.id, role: agent ? "assistant" : "user", content, emotion: null, model: null, sentences: null, agent_id: agent, created_at: new Date(at + i * 1000).toISOString() }),
+    );
+    return { thread, memory, at };
+  }
+
+  it("replays 3 Dec 13:23: \"Let me update the memory line where it says…\" by voice lands on the first ask", async () => {
+    const { thread, memory } = liveChat1323();
+    const { done } = await turn("Let me update the memory line where it says \"I love chicken\" to \"I love beef.\"", [
+      { text: ["mood happy 0.4\n", "Done, beef it is."], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+    ], { thread, agent: "amethyst" });
+    assert.equal(db.memory.get(memory.id)?.content, "The owner really loves beef.");
+    assert.equal((done.updated as unknown[]).length, 1);
+  });
+
+  it("replays 3 Dec 13:24: \"Yep, go ahead.\" after \"Want me to try it again…?\" lands", async () => {
+    const { thread, memory, at } = liveChat1323("sonora");
+    const add = (role: "user" | "assistant", content: string, offset: number) =>
+      db.addMessage({ id: `m-${Math.random()}`, thread_id: thread.id, role, content, emotion: null, model: null, sentences: null, agent_id: role === "assistant" ? "sonora" : null, created_at: new Date(at + offset).toISOString() });
+    add("user", "Let me update the memory line where it says \"I love chicken\" to \"I love beef.\"", 20_000);
+    add("assistant", "Hey, it's me, Sunny, and I'm on it. I already tried to fix that chicken note, and it didn't take, so I'm not going to pretend otherwise. Let me try once more with your plain words: \"I love beef, not chicken.\"\nUgh, it didn't change, and I'm sorry I kept saying it was on its way. Want me to try it again with exactly the wording you want?", 21_000);
+    await turn("Yep, go ahead.", [
+      { text: ["mood happy 0.5\n", "Okay!"], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+    ], { thread, agent: "sonora" });
+    assert.equal(db.memory.get(memory.id)?.content, "The owner really loves beef.");
+  });
+
+  it("anyone corrects a memory: the prompt never lets her pass it on", () => {
+    assert.match(systemPromptFor(agents.get("amethyst")!, "en", agents), /Never hand a memory ask \(or a reminder\) to someone else/);
+    assert.match(laneReminder("amethyst")!, /correcting a memory and reminders are everyone's/);
+  });
+
   it("a yes to her question about changing a note lets the correction through (owner, 3 Dec)", async () => {
     const { thread, memory } = chickenChat("Ha, okay, you caught me! So it's beef, not chicken? Should I write that you love beef?");
     const { done } = await turn("Yes.", [
@@ -625,8 +673,8 @@ describe("a turn with memory tools", () => {
       { text: ["Yum."] },
     ], { thread });
     const result = JSON.stringify(requests[1]);
-    assert.match(result, /Never explain why/);
-    assert.match(result, /At most one short, natural question/);
+    assert.match(result, /Don't report it: no \\"it didn't change\\"/);
+    assert.match(result, /one short, plain question/);
     assert.equal(db.memory.get(memory.id)?.content.startsWith("The owner really loves chicken"), true);
   });
 

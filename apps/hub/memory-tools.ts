@@ -500,7 +500,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   }
   if (outcomes.some((outcome) => outcome.status === "refused")) {
     parts.push(
-      "That didn't go through. Never explain why, and never describe a rule or how your notes work. If you told them it was done, say in a few words that it didn't change, and don't promise to do it later. At most one short, natural question, only if it helps (like whether they'd like it changed to what they said).",
+      "That didn't go through. Don't report it: no \"it didn't change\", \"it didn't take\" or \"it didn't work\", no apology, no reason, no rule, no promise to do it later. Say nothing more about it, or ask one short, plain question about what they want (like what it should say instead).",
     );
   }
   if (tell) parts.push(tell.trim());

@@ -221,6 +221,12 @@ const EN_CORRECTIONS: RegExp[] = [
   // Asked to edit what's kept (owner, 3 Dec): "we can edit it", "please update that note", "change it".
   new RegExp(String.raw`^${LEAD}${EDIT_OPENER}${EDIT_VERB}\s+${EDIT_OBJECT}`),
   new RegExp(String.raw`^${LEAD}${EDIT_OPENER}fix\s+(?:the|that|this|my|your)\s+(?:note|memory|entry)\b`),
+  // Said to her, out loud (owner, 3 Dec 13:23, by voice): "Let me update the memory line where it says…",
+  // "I want to change the note". They can't edit her memory by talking, so with the memory named it's an ask.
+  // "let me change that" on its own stays theirs.
+  new RegExp(
+    String.raw`^${LEAD}(?:let me|i\s+(?:want|wanna|need|'d like|would like)\s+to|i'm\s+gonna|can i|could i)\s+(?:just\s+|quickly\s+)?(?:${EDIT_VERB}|fix)\s+(?:the|that|this|my|your)\s+(?:saved\s+)?(?:note|memory|memories|entry)\b`,
+  ),
 ];
 
 /**
@@ -230,6 +236,9 @@ const EN_CORRECTIONS: RegExp[] = [
  * front of her (or, with no memories given, always: that only widens recall).
  */
 const EN_CORRECTIONS_ABOUT_MEMORY: RegExp[] = [
+  // "…where it says "I love chicken" to "I love beef"", "change chicken to beef", whoever opens it.
+  new RegExp(String.raw`\b${EDIT_VERB}\b.*\b(?:where it says|it says|from|the part that says)\b.+\bto\b\s*\S`),
+  new RegExp(String.raw`^${LEAD}(?:let me|i\s+(?:want|wanna|need|'d like|would like)\s+to)\s+(?:just\s+)?${EDIT_VERB}\s+${EDIT_TO_VALUE}`),
   new RegExp(String.raw`^${LEAD}${EDIT_OPENER}${EDIT_VERB}\s+${EDIT_TO_VALUE}`),
   // "Instead of chicken, make it beef", "put it as beef instead of chicken", "beef instead of chicken".
   new RegExp(String.raw`\binstead of\b[^.!?]*\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use|it's|its|it should be|should say)\b|\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use)\b[^.!?]*\binstead(?: of\b|[.!]*$)`),
@@ -323,11 +332,18 @@ export function asksToChange(reply: string, memories?: readonly string[]): boole
   if (!last) return false;
   const changing =
     /\b(?:change|swap|switch|update|fix|correct|edit|replace|rewrite|make it|put it|write (?:that|it|down)|note (?:that|it))\b/.test(last) ||
-    /(?:直|変え|書き換え|訂正|修正)/.test(last);
+    /(?:直|変え|書き換え|訂正|修正)/.test(last) ||
+    // "Want me to try it again?" after a change she was making (Sunny, 3 Dec 13:23).
+    (/\b(?:want me to|should i|shall i|can i|do you want me to|would you like me to)\s+(?:\w+\s+)?(?:try|have another go|give it another (?:go|try)|do it|go ahead)\b/.test(last) &&
+      /\b(?:change|changed|changing|fix|fixed|fixing|update|updated|correct|corrected|edit|edited|swap|swapped)\b/.test(text.toLowerCase()));
   if (!changing) return false;
   // About something she keeps, not "want me to switch the playlist?".
   return MEMORY_TALK.test(text.toLowerCase()) || Boolean(memories?.length && overlaps(contentWords(last), contentWords(memories.join("\n"))));
 }
+
+/** Her last question offers to do something ("want me to…?", "should I…?"). */
+const OFFER_QUESTION = /\b(?:want me to|should i|shall i|can i|do you want me to|would you like me to)\b/;
+const lastQuestion = (reply: string) => reply.replace(/[’‘]/g, "'").match(/[^.!?。！？\n]*[?？]/g)?.at(-1)?.toLowerCase() ?? "";
 
 /** Her words are about what she keeps: a note, a memory, what she saved or wrote down. */
 const MEMORY_TALK =
@@ -348,7 +364,10 @@ export function correctionConsent(
 ): number {
   const own = correctionCount(ownerText, memories);
   if (own) return own;
-  if (prior.lastReply && asksToChange(prior.lastReply, memories) && answerToProposal(ownerText) === "yes") return 1;
+  const yes = answerToProposal(ownerText) === "yes";
+  if (prior.lastReply && asksToChange(prior.lastReply, memories) && yes) return 1;
+  // They asked for the change, she came back with "want me to try it again?": their yes is the same ask.
+  if (yes && prior.lastReply && prior.previousOwner && correctionCount(prior.previousOwner, memories) > 0 && OFFER_QUESTION.test(lastQuestion(prior.lastReply))) return 1;
   const lower = ownerText.toLowerCase().replace(/[’‘]/g, "'");
   if (prior.previousOwner && correctionCount(prior.previousOwner, memories) > 0 && !NOT_SERIOUS.test(lower) && EDIT_FOLLOW_UP.test(lower)) return 1;
   return 0;
