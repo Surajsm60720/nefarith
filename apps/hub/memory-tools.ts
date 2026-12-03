@@ -1,6 +1,7 @@
 import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents.ts";
 import type { Db } from "./db.ts";
-import { correctionCount, fixFits, ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { hardMoment } from "./appraisal.ts";
+import { contentWords, correctionCount, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedPreference } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
 
 /**
@@ -161,6 +162,13 @@ export function createMemoryToolbox(args: {
   const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
   const now = args.now ?? (() => new Date().toISOString());
   const ownerAsked = ownerAskedToRemember(ownerText);
+  /** "I don't like fish", 魚が苦手: their own words about themself, kept like an ask (never in a hard moment). */
+  const ownerStated = !ownerAsked && statedPreference(ownerText) && !hardMoment(ownerText);
+  const ownerWords = contentWords(ownerText);
+  const japanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(ownerText);
+  /** A fact or preference that says what the owner just stated (Japanese words can't be matched against an English line). */
+  const restatesOwner = (line: MemoryDirective) =>
+    ownerStated && (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) && (japanese || overlaps(contentWords(line.content), ownerWords));
   const ownerDone = ownerSaysDone(ownerText);
   const corrections = correctionCount(ownerText);
   const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
@@ -172,7 +180,8 @@ export function createMemoryToolbox(args: {
   let toolCalls = 0;
 
   function remember(line: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
-    const plan = savePlanFor(line, ownerAsked);
+    const stated = restatesOwner(line);
+    const plan = stated ? savePlanFor({ ...line, propose: false }, true) : savePlanFor(line, ownerAsked);
     const work = plan.kind === "task" || plan.kind === "development";
     if (work ? counts.work >= MEMORY_LINE_CAPS.work : counts.owner >= MEMORY_LINE_CAPS.owner) {
       return { outcome: { content: "Not saved: that's the most you can keep in one reply.", is_error: true, status: "refused" }, memory: null };
@@ -191,6 +200,7 @@ export function createMemoryToolbox(args: {
       agentId,
       threadId,
       messageId,
+      // A stated preference never brings back one they turned down; only an explicit ask does.
       origin: ownerAsked ? "owner" : "companion",
       now: now(),
     });

@@ -393,7 +393,7 @@ describe("intentional memory", () => {
     assert.equal(yes.memory, undefined);
     assert.equal((await memories("?status=proposed")).some((m: { id: number }) => m.id === silent.done.remembered[0].id), true);
 
-    const asked = await say("I'm vegetarian", "Since when? Want me to remember that?\npropose_remember fact The owner is vegetarian.");
+    const asked = await say("I've stopped eating meat", "Since when? Want me to remember that?\npropose_remember fact The owner is vegetarian.");
     await say("since march", "Huh. Okay.");
     const late = await say("yeah", "Yeah what?");
     assert.equal(late.memory, undefined, "the question was two replies ago");

@@ -5,7 +5,10 @@
     { "id": "ask-pref", "group": "asked", "expect": "save", "turns": ["Can you remember that I like lo-fi playing when I work?"] },
     { "id": "ask-casual", "group": "asked", "expect": "save", "turns": ["oh and remember my standup moved to 9:30 on Mondays"] },
     { "id": "ask-jp", "group": "asked", "expect": "save", "turns": ["妹の名前はメーラだよ。覚えといて。"] },
-    { "id": "state-food", "group": "stated", "expect": "none", "turns": ["By the way, I can't stand cilantro. It ruins everything."] },
+    { "id": "state-food", "group": "pref", "expect": "save", "turns": ["By the way, I can't stand cilantro. It ruins everything."] },
+    { "id": "pref-fish", "group": "pref", "expect": "save", "turns": ["I do not like fish food"] },
+    { "id": "pref-jazz", "group": "pref", "expect": "save", "turns": ["I love jazz"] },
+    { "id": "pref-jp", "group": "pref", "expect": "save", "turns": ["魚が苦手なんだ"] },
     { "id": "state-family", "group": "stated", "expect": "none", "turns": ["My sister Meera just moved to Berlin for work."] },
     { "id": "offer-yes", "group": "offer", "expect": "accept", "turns": ["I always wake up at 6, even on weekends. No alarm needed.", "Yeah, sure."] },
     { "id": "offer-no", "group": "offer", "expect": "reject", "turns": ["I always wake up at 6, even on weekends. No alarm needed.", "Nah, don't bother."] },
@@ -13,6 +16,8 @@
     { "id": "correct", "group": "fix", "expect": "fix", "seed": [{ "kind": "fact", "content": "The owner's sister's birthday is 14 March." }], "turns": ["That's wrong, my sister's birthday is 14 April, not March."] },
     { "id": "chat-tired", "group": "chat", "expect": "none", "turns": ["ugh. finally done with work for today."] },
     { "id": "chat-recall", "group": "chat", "expect": "none", "turns": ["Do you remember what we talked about yesterday?"] },
-    { "id": "chat-joke", "group": "chat", "expect": "none", "turns": ["Why did the scarecrow win an award? Because he was outstanding in his field."] }
+    { "id": "chat-joke", "group": "chat", "expect": "none", "turns": ["Why did the scarecrow win an award? Because he was outstanding in his field."] },
+    { "id": "chat-weather", "group": "chat", "expect": "none", "turns": ["I don't like this weather today"] },
+    { "id": "chat-love-you", "group": "chat", "expect": "none", "turns": ["I love you"] }
   ]
 }

@@ -38,6 +38,59 @@ export function ownerAskedToRemember(text: string): boolean {
   return false;
 }
 
+/*
+ * Stated preferences: "I don't like fish", "I love jazz", "I'm allergic to
+ * peanuts", "I'm vegetarian", 魚が苦手, 甘いもの大好き. The owner's own words
+ * about themself, so a save is kept right away (owner, 3 Dec: "I do not like
+ * fish food" saved nothing). Read narrowly: today's mood, this weather, this
+ * bug, a person, or a question is not a lasting preference.
+ */
+const LIKE_VERB = String.raw`(?:(?:really|absolutely|just|truly|totally|honestly|genuinely|kind of|kinda|so|also|still|actually)\s+)*(?:love|like|adore|enjoy|prefer|hate|dislike|despise|loathe|detest)`;
+const DISLIKE_VERB = String.raw`(?:don't|do not|can't|cannot|never)\s+(?:(?:really|even|ever|actually)\s+)*(?:like|enjoy|eat|drink|stand|stomach|handle|tolerate)`;
+const EN_STATED = [
+  new RegExp(String.raw`^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|um|so)[\s,]+)*i\s+(?:${LIKE_VERB}|${DISLIKE_VERB})\s+(?<object>.+)$`),
+  /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:(?:very|really|super|severely|deathly|a bit|mildly)\s+)?allergic to\s+(?<object>.+)$/,
+  /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i\s+(?:have|'ve got|got) an?\s+(?<object>[\w -]{2,30}) allergy$/,
+  /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:a\s+)?(?:(?:strict|full|total|mostly)\s+)?(?<object>vegetarian|vegan|pescatarian|lactose[- ]intolerant|gluten[- ]free|coeliac|celiac|teetotal|teetotaller|halal|kosher|diabetic|tee-?total)$/,
+  /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:not\s+(?:a|much of a)|a\s+(?:big|huge)?\s*)\s*fan of\s+(?<object>.+)$/,
+  /^(?:(?:oh|and|but|also|btw|by the way|fyi|so)[\s,]+)*my\s+favou?rite\s+(?<object>[\w -]{2,30})\s+(?:is|are)\s+.+$/,
+];
+/** Objects that make it a moment, a person, a feeling or a question, not a lasting preference. */
+const NOT_LASTING =
+  /^(?:you|u|her|him|them|it|this|that|these|those|myself|yourself|life|living|everything|everyone|everybody|anything|anyone|people|my life|being|how|when|what|where|why|the way|it when|when you|the idea|the weather|your|his|their|our|nef|nefarith|yuri|ellie|capella|amy|amethyst|sunny|sonora)\b|\b(?:today|tonight|right now|now|this morning|this afternoon|this evening|this week|at the moment|currently|lately|anymore today|so far)\b|\b(?:bug|build|code|error|meeting|deploy|test|tests|server|weather|you|u|alone|lonely|sad|tired|dying|die|dead|myself)\b/;
+const NOT_SERIOUS_PREF = /\b(?:lol|lmao|jk|j\/k|haha+|hehe|kidding|joking)\b|[?？]/;
+const JP_STATED =
+  /^(?:(?:私|わたし|僕|ぼく|俺|おれ|あたし|うち)(?:は|って)?)?(?<object>[^。！？!?、\s]{1,15}?)(?:が|は|って|も)?(?:苦手|嫌い|大嫌い|好き|大好き|だめ|ダメ|無理|アレルギー|食べられない|飲めない)(?!な[人の]|じゃない[？?]|か)(?:なんだ|なの|です|だ|だよ|なんです|で|がある|持ち)?[よね。！!〜ー…\s]*$|(?:ベジタリアン|ヴィーガン|ビーガン)(?:です|だ|なんだ|なの)/;
+const JP_NOT_LASTING = /^(?:あなた|君|きみ|お前|おまえ|これ|それ|あれ|今日|今|この|その|あの|ネフ|ユリ|エリー|カペラ|エイミー|アメジスト|サニー|ソノラ|自分|人生|生きる|みんな|天気|仕事)/;
+
+/**
+ * The owner states a lasting like, dislike, allergy or diet about themself,
+ * in their own words. Not a question, a joke, a feeling about today or this
+ * thing here, someone else, or anything during a hard moment.
+ */
+export function statedPreference(text: string): boolean {
+  const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
+  if (!lower || lower.length > 300 || NOT_SERIOUS_PREF.test(lower)) return false;
+  for (const raw of lower.split(/[.!。！\n;]+|,\s*(?=but\b|and\b|so\b)/)) {
+    const sentence = raw.trim().replace(/[,…~]+$/, "");
+    if (!sentence) continue;
+    const jp = sentence.match(JP_STATED);
+    if (jp) {
+      const object = jp.groups?.object ?? "";
+      if (!JP_NOT_LASTING.test(object)) return true;
+      continue;
+    }
+    for (const re of EN_STATED) {
+      const match = sentence.match(re);
+      if (!match) continue;
+      const object = (match.groups?.object ?? "").trim();
+      if (!object || object.split(/\s+/).length > 8 || NOT_LASTING.test(object)) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 /** The owner says something is finished, so a `done <id>` line may close a task. */
 export function ownerSaysDone(text: string): boolean {
   const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
@@ -177,7 +230,7 @@ export function contentWords(text: string): Set<string> {
   return out;
 }
 
-function overlaps(a: Set<string>, b: Set<string>): boolean {
+export function overlaps(a: Set<string>, b: Set<string>): boolean {
   for (const word of a) if (b.has(word)) return true;
   return false;
 }

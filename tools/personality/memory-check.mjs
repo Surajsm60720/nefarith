@@ -221,6 +221,7 @@ function summarize(run) {
     turns: all.length,
     saveRateAsked: passOf(by("asked")),
     stated: passOf(by("stated")),
+    statedPrefSaved: passOf(by("pref")),
     offerMade: pct(by("offer").filter((r) => r.offered).length, by("offer").length),
     offerAnswered: passOf(by("offer")),
     done: passOf(by("done")),

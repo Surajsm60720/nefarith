@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { answerToProposal, asksToRemember, ownerAskedToRemember, ownerSaysDone, savePlanFor } from "./memory-intent.ts";
+import { answerToProposal, asksToRemember, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedPreference } from "./memory-intent.ts";
 
 const line = (over: Partial<Parameters<typeof savePlanFor>[0]> = {}) => ({
   content: "x",
@@ -196,4 +196,53 @@ describe("answering a proposal out loud", () => {
   it.each(yes)("hears yes in %j", (text) => assert.equal(answerToProposal(text), "yes"));
   it.each(no)("hears no in %j", (text) => assert.equal(answerToProposal(text), "no"));
   it.each(neither)("leaves %j undecided", (text) => assert.equal(answerToProposal(text), null));
+});
+
+describe("statedPreference", () => {
+  const stated = [
+    "I do not like fish food",
+    "I don't like fish",
+    "I love jazz",
+    "I'm allergic to peanuts",
+    "I'm vegetarian",
+    "By the way, I can't stand cilantro. It ruins everything.",
+    "I hate Mondays",
+    "I'm not a fan of horror movies",
+    "I have a nut allergy",
+    "I don't drink coffee",
+    "my favourite colour is green",
+    "魚が苦手",
+    "甘いもの大好き",
+    "辛いものが苦手なんだ",
+    "猫アレルギーがある",
+    "私はビーガンです",
+  ];
+  const notStated = [
+    "I don't like this weather today",
+    "I'm tired",
+    "I love you",
+    "I love Sunny",
+    "I hate this bug",
+    "Do you like jazz?",
+    "I'd like a coffee",
+    "I love that idea",
+    "I like it",
+    "I hate myself",
+    "I'm so tired of living",
+    "I don't like being alone",
+    "I don't like how you said that",
+    "I love the song you just played",
+    "I like your hair",
+    "I love jazz lol",
+    "I don't like the weather right now",
+    "My sister Meera just moved to Berlin for work.",
+    "I always wake up at 6, even on weekends. No alarm needed.",
+    "ugh. finally done with work for today.",
+    "君が好き",
+    "今日は疲れた",
+    "好きな人がいる",
+    "寿司好き？",
+  ];
+  it.each(stated)("hears a lasting preference in %j", (text) => assert.equal(statedPreference(text), true));
+  it.each(notStated)("leaves %j alone", (text) => assert.equal(statedPreference(text), false));
 });

@@ -68,11 +68,33 @@ describe("memory tools through the consent gates", () => {
   });
 
   it("keeps it as a suggestion when they didn't ask, and tells the model to ask", () => {
-    const tools = box("I love jazz");
+    const tools = box("I listen to a lot of jazz these days");
     const out = tools.apply(call("save_memory", { kind: "preference", key: "music.likes", content: "The owner loves jazz." }));
     assert.match(out.content, /only as a suggestion/);
     assert.equal(tools.effects.remembered[0]?.status, "proposed");
     assert.equal(tools.effects.remembered[0]?.key, "music.likes");
+  });
+
+  it("saves a preference the owner stated in their own words, even when she proposes it", () => {
+    const fish = box("I do not like fish food");
+    assert.equal(fish.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish." })).content, "Saved.");
+    assert.equal(fish.effects.remembered[0]?.status, "active");
+    assert.equal(fish.effects.remembered[0]?.key, "food.avoid");
+    const peanuts = box("I'm allergic to peanuts");
+    peanuts.apply(call("propose_memory", { kind: "fact", content: "The owner is allergic to peanuts." }));
+    assert.equal(peanuts.effects.remembered[0]?.status, "active");
+    const jp = box("魚が苦手");
+    jp.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish." }));
+    assert.equal(jp.effects.remembered[0]?.status, "active");
+  });
+
+  it("a stated preference doesn't make an unrelated line or a hard moment a save", () => {
+    const other = box("I love jazz");
+    other.apply(call("save_memory", { kind: "fact", content: "The owner's sister lives in Berlin." }));
+    assert.equal(other.effects.remembered[0]?.status, "proposed");
+    const today = box("I don't like this weather today");
+    today.apply(call("save_memory", { kind: "preference", key: "weather", content: "The owner dislikes this weather." }));
+    assert.equal(today.effects.remembered[0]?.status, "proposed");
   });
 
   it("a yes is never an ask, and propose_memory always waits", () => {
@@ -112,12 +134,15 @@ describe("memory tools through the consent gates", () => {
   });
 
   it("won't revive something the owner turned down", () => {
-    const first = box("I hate tea");
+    const first = box("tea is the worst");
     first.apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
     db.memory.reject(first.effects.remembered[0]!.id, new Date().toISOString());
-    const again = box("I hate tea, honestly").apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
+    const again = box("tea is the worst, honestly").apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
     assert.equal(again.is_error, true);
     assert.match(again.content, /turned this down/);
+    // Not even when they state it in their own words later.
+    const stated = box("I hate tea").apply(call("save_memory", { kind: "fact", content: "The owner hates tea." }));
+    assert.equal(stated.is_error, true);
   });
 
   it("rejects bad input instead of throwing", () => {
@@ -635,7 +660,7 @@ describe("a turn with memory tools", () => {
   });
 
   it("a tool call before any words gets told to answer now, and the memory points at the stored reply", async () => {
-    const { shown, done, requests } = await turn("I love jazz", [
+    const { shown, done, requests } = await turn("jazz is so good", [
       { tools: [{ name: "save_memory", input: { kind: "preference", key: "music.likes", content: "The owner loves jazz." } }] },
       { text: ["mood happy 0.5\n", "Jazz? Good taste. Want me to keep that?"] },
     ]);
@@ -700,10 +725,10 @@ describe("a turn with memory tools", () => {
   });
 
   it("a refused save is reported honestly", async () => {
-    const first = await turn("I hate olives", [{ text: ["mood angry 0.3\n", "Same. Want me to keep that?"], tools: [{ name: "propose_memory", input: { kind: "fact", content: "The owner hates olives." } }] }]);
+    const first = await turn("olives are the worst", [{ text: ["mood angry 0.3\n", "Same. Want me to keep that?"], tools: [{ name: "propose_memory", input: { kind: "fact", content: "The owner hates olives." } }] }]);
     db.memory.reject((first.done.remembered as { id: number }[])[0]!.id, new Date().toISOString());
     // Not asked this time, so her save can't bring back what they turned down.
-    const again = await turn("I hate olives, seriously", [
+    const again = await turn("olives are the worst, seriously", [
       { text: ["mood angry 0.3\n", "Olives, gross. Noted."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner hates olives." } }] },
       { text: ["Hm."] },
     ]);
@@ -720,7 +745,7 @@ describe("a turn with memory tools", () => {
   });
 
   it("“Noted.” with only a suggestion behind it is flagged as waiting for their OK", async () => {
-    const { done } = await turn("I can't stand cilantro", [
+    const { done } = await turn("cilantro tastes like soap", [
       { text: ["mood angry 0.3\n", "Ugh, cilantro. Noted."], tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner can't stand cilantro." } }] },
       { text: ["Want me to keep that?"] },
     ]);
