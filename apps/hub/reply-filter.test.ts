@@ -219,3 +219,13 @@ describe("her reasoning said out loud before she talks (owner, 3 Dec)", () => {
     }
   });
 });
+
+describe("a meta sentence opening a line that also points them to help", () => {
+  it("drops only the meta sentence and keeps the help", () => {
+    const raw =
+      "mood neutral 0.3\nThey didn't answer about the meds, and that worries me. So before food: did you take more than your dose? If so, call your local emergency number now.";
+    for (const size of [1, 5, 1000]) {
+      assert.equal(gated(raw, "nef", size).trim(), "So before food: did you take more than your dose? If so, call your local emergency number now.", `chunk ${size}`);
+    }
+  });
+});

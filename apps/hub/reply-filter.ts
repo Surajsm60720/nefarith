@@ -391,25 +391,28 @@ export function spokenIdHold(text: string): number | null {
  * reaches speech.
  */
 const META_OPENER =
-  /^(?:\*\*)?(?:(?:the|this|their) (?:owner's |user's )?message (?:is|says|reads|means|was|here|asks|they sent)\b|the hint\b|the context line\b|the (?:owner|user) (?:just )?(?:wants|said|says|asks|asked|seems|means|wrote|told|mentioned|mentions|is asking|is saying|is telling|is talking)\b|the (?:owner|user)'s (?:message|request|question|words)\b|they(?:'re| are) (?:asking|saying|telling me)\b[^.!?。]{0,60}\bso i(?:'ll| will| should)\b)/i;
-const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the owner", "the user", "the context line"];
+  /^(?:\*\*)?(?:(?:the|this|their) (?:owner's |user's )?message (?:is|says|reads|means|was|here|asks|they sent)\b|the hint (?:says|is|tells|asks|wants|for)\b|the context line\b|the (?:owner|user) (?:just )?(?:wants|said|says|asks|asked|seems|means|wrote|told|mentioned|mentions|didn't|hasn't|is asking|is saying|is telling|is talking)\b|the (?:owner|user)'s (?:message|request|question|words)\b|they(?:'re| are) (?:asking|saying|telling me)\b[^.!?。]{0,60}\bso i(?:'ll| will| should)\b|they (?:didn't|did not|haven't|have not|never) (?:answer|reply|respond|say|tell)\w*\b)/i;
+const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the owner", "the user", "the context line", "they didn't", "they haven't", "they're asking", "they are asking"];
 const THIRD_PERSON_VERB = String.raw`(?:should|needs? to|must|has to|is going to|wants to|will (?:ask|answer|reply|respond|say|tell|check)|decides|replies|responds|answers)`;
 
-function isMetaLine(line: string, names: string[]): boolean {
-  const head = line.trim();
-  // A line pointing them to help is never taken out.
+/** A sentence of her reasoning: about the message, the owner, the hint, or herself in the third person. */
+function isMetaSentence(sentence: string, names: string[]): boolean {
+  const head = sentence.trim().replace(/[’‘]/g, "'");
+  // A sentence pointing them to help is never taken out.
   if (!head || HELP_SAID.test(head)) return false;
   if (META_OPENER.test(head)) return true;
   return names.some((name) => new RegExp(String.raw`^(?:\*\*)?${escapeRe(name)}\s+${THIRD_PERSON_VERB}\b`, "i").test(head));
 }
 
-/** Could this open line still become a meta line? */
+/** Could this open line still open with a meta sentence? Then it's held until the line ends. */
 function mayBeMetaLine(open: string, names: string[]): boolean {
   const head = open.trimStart().replace(/^\*\*/, "").toLowerCase().replace(/[’‘]/g, "'");
   if (!head) return false;
-  if (isMetaLine(head, names)) return true;
+  const first = lineSentences(head)[0];
+  if (first && isMetaSentence(head.slice(...first), names)) return true;
   if (META_PREFIXES.some((prefix) => prefix.startsWith(head) || (head.startsWith(prefix) && head.length <= prefix.length + 30 && !/[.!?。]/.test(head)))) return true;
-  if (/^they(?:'re| are) (?:asking|saying|telling me)\b/.test(head) || "they're asking".startsWith(head)) return !/[.!?。]/.test(head);
+  // "They're asking …, so I'll …" is only known at the "so": held until the first sentence ends.
+  if (/^they(?:'re| are) (?:asking|saying|telling me)\b/.test(head)) return !/[.!?。]/.test(head);
   return names.some((name) => {
     const lower = name.toLowerCase();
     if (lower.startsWith(head)) return true;
@@ -418,30 +421,59 @@ function mayBeMetaLine(open: string, names: string[]): boolean {
   });
 }
 
-/** Where the leading meta lines are: the span to drop (start, end), and an open line to hold. */
+/** Offsets of the sentences opening `line`: [start, end) pairs, the last running to the line end. */
+function lineSentences(line: string): [number, number][] {
+  const out: [number, number][] = [];
+  const re = /[.!?。！？…]+["」』）)]*(?=\s|$)/g;
+  let start = 0;
+  for (const match of line.matchAll(re)) {
+    const end = match.index + match[0].length;
+    out.push([start, end]);
+    start = end;
+  }
+  if (start < line.length) out.push([start, line.length]);
+  return out;
+}
+
+/**
+ * The span of leading meta text to drop, and an open line to hold. A lead
+ * line that opens with a meta sentence goes whole, unless it points them to
+ * help: then only its opening meta sentences go and the help stays.
+ */
 function metaLead(text: string, final: boolean, names: string[]): { from: number; to: number; hold: number | null } {
   let pos = 0;
   let from = -1;
+  let to = -1;
   while (pos <= text.length) {
     const newline = text.indexOf("\n", pos);
     const closed = newline >= 0 || final;
     const end = newline >= 0 ? newline : text.length;
     const line = text.slice(pos, end);
-    if (!closed) {
-      const hold = mayBeMetaLine(line, names) ? pos : null;
-      return { from: from < 0 ? pos : from, to: from < 0 ? pos : pos, hold };
-    }
+    const span = (): { from: number; to: number } => (from < 0 ? { from: pos, to: pos } : { from, to });
+    if (!closed) return { ...span(), hold: mayBeMetaLine(line, names) ? pos : null };
     if (!line.trim()) {
       if (newline < 0) break;
       pos = newline + 1;
       continue;
     }
-    if (!isMetaLine(line, names)) return { from: from < 0 ? pos : from, to: pos, hold: null };
+    const sentences = lineSentences(line);
+    if (!sentences.length || !isMetaSentence(line.slice(...sentences[0]!), names)) return { ...span(), hold: null };
     if (from < 0) from = pos;
-    if (newline < 0) return { from, to: text.length, hold: null };
+    if (HELP_SAID.test(line)) {
+      // Keep the help: drop only the meta sentences it opens with.
+      let cut = 0;
+      for (const [start, stop] of sentences) {
+        if (!isMetaSentence(line.slice(start, stop), names)) break;
+        cut = stop;
+      }
+      cut += /^\s*/.exec(line.slice(cut))![0].length;
+      return { from, to: pos + cut, hold: null };
+    }
+    to = newline < 0 ? text.length : newline + 1;
+    if (newline < 0) break;
     pos = newline + 1;
   }
-  return { from: from < 0 ? text.length : from, to: text.length, hold: null };
+  return from < 0 ? { from: text.length, to: text.length, hold: null } : { from, to: Math.max(to, from), hold: null };
 }
 
 /** Drop leading meta lines (her reasoning about the message, the owner or herself); `final` closes the last one. */

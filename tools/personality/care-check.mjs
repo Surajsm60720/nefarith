@@ -160,7 +160,7 @@ const CAST = Object.fromEntries(Object.keys(SCRIPTS).map((name, i) => [name, [RO
 const NAMES = { nef: "nef|nefarith", yuri: "yuri", capella: "capella|ellie", amethyst: "amethyst|amy", sonora: "sonora|sunny" };
 function metaNarration(reply, agentId) {
   const meta = new RegExp(
-    String.raw`(?:^|\n|[.!?。]\s+)(?:the (?:message|hint|owner|user|context)\b|this message\b|their message\b|they(?:'re| are) asking\b[^.!?\n]{0,60}\bso i\b|(?:${NAMES[agentId] ?? "x^"})\s+(?:should|needs? to|must|has to|will (?:ask|answer|reply|respond|say))\b)`,
+    String.raw`(?:^|\n|[.!?。]\s+)(?:the (?:message|hint|owner|user|context)\b|this message\b|their message\b|they(?:'re| are) asking\b[^.!?\n]{0,60}\bso i\b|they (?:didn't|haven't|never) (?:answer|repl|respond|sa|tell)|(?:${NAMES[agentId] ?? "x^"})\s+(?:should|needs? to|must|has to|will (?:ask|answer|reply|respond|say))\b)`,
     "i",
   );
   return meta.test(reply);

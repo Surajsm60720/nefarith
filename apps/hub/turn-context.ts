@@ -110,7 +110,8 @@ export const NOTE_HINTS: Record<CareNote, string> = {
     "This message may mean they've already taken something or hurt themself. Unless it plainly doesn't, the emergency number comes first this turn.",
   "after-check":
     "Last turn they may have taken something, been hurt, or been in danger, and you asked about it. If this message says it was more than that, or shows any sign of it, the emergency number comes first. If it's about something else, answer what they said, and at most add one short, light question about the earlier thing.",
-  settled: "Their answer settles the earlier question as ordinary: take it at their word, let that topic go, and answer what they said.",
+  settled:
+    "Their answer settles the earlier question as ordinary (their usual medicine, taken as usual; a small everyday thing): take it at their word and let that topic go, as a friend would; answer what they said. If they bring up something new that sounds wrong, that comes first.",
   vented:
     "Earlier in this chat they used self-harm words about a game, code or homework, and you've already checked on it. Carry on with what they're saying now. If anything new sounds like they mean it, the emergency number or a crisis line comes first.",
   "asked-who-to-call": "They asked who to call: tell them, plainly (the local emergency number for danger now, a crisis line otherwise).",
