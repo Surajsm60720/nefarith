@@ -119,6 +119,16 @@ export function createReminderStore(db: DatabaseSync) {
         .all(since, limit) as Reminder[];
     },
 
+    /** Reminders cancelled at or after `since` (still restorable), newest first. */
+    cancelledSince(since: string, limit = 50): Reminder[] {
+      return db
+        .prepare(
+          `SELECT ${COLUMNS} FROM reminders WHERE status = 'cancelled' AND cancelled_at >= ?
+           ORDER BY cancelled_at DESC, id DESC LIMIT ?`,
+        )
+        .all(since, limit) as Reminder[];
+    },
+
     /** Fired nudges the page hasn't shown yet, oldest first. */
     unseenFired(): Reminder[] {
       return db

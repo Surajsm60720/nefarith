@@ -402,7 +402,15 @@ describe("reminders over HTTP", () => {
     assert.equal(cancelled.json().reminder.status, "cancelled");
     assert.equal(cancelled.json().undoMs, 600_000);
     assert.equal(cancelled.json().restoreBefore, "2026-12-03T16:00:00.000Z");
-    assert.equal((await app.inject({ method: "GET", url: "/api/reminders" })).json().pending.some((r: { id: number }) => r.id === created.id), false);
+    const listed = (await app.inject({ method: "GET", url: "/api/reminders" })).json();
+    assert.equal(listed.pending.some((r: { id: number }) => r.id === created.id), false);
+    // Undo can be offered again after a reload: the cancel is listed with its deadline.
+    assert.equal(listed.undoMs, 600_000);
+    assert.equal(listed.now, clock.toISOString());
+    assert.deepEqual(
+      listed.cancelled.filter((r: { id: number }) => r.id === created.id).map((r: { status: string; restoreBefore: string }) => [r.status, r.restoreBefore]),
+      [["cancelled", "2026-12-03T16:00:00.000Z"]],
+    );
     const start = clock;
     clock = new Date(start.getTime() + 9 * MIN);
     const restored = await app.inject({ method: "POST", url: `/api/reminders/${created.id}/restore` });
@@ -412,6 +420,8 @@ describe("reminders over HTTP", () => {
 
     await app.inject({ method: "DELETE", url: `/api/reminders/${created.id}` });
     clock = new Date(clock.getTime() + 11 * MIN);
+    // Past the window it is no longer offered.
+    assert.equal((await app.inject({ method: "GET", url: "/api/reminders" })).json().cancelled.some((r: { id: number }) => r.id === created.id), false);
     const late = await app.inject({ method: "POST", url: `/api/reminders/${created.id}/restore` });
     assert.equal(late.statusCode, 404);
     assert.equal(late.json().reason, "expired");

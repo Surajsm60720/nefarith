@@ -83,9 +83,24 @@ export function registerReminderRoutes(
     events.connect(reply, missed);
   });
 
+  /**
+   * The panel's lists. `cancelled` holds cancels that can still be undone,
+   * each with `restoreBefore`, so Undo survives a reload or another tab.
+   */
   app.get("/api/reminders", async () => {
-    const since = new Date(now().getTime() - 7 * DAY_MS).toISOString();
-    return { pending: db.reminders.pending().map(view), recent: db.reminders.recent(since).map(view) };
+    const at = now().getTime();
+    const since = new Date(at - 7 * DAY_MS).toISOString();
+    const cancelled = db.reminders.cancelledSince(new Date(at - undoMs).toISOString()).map((reminder) => ({
+      ...view(reminder),
+      restoreBefore: new Date(Date.parse(reminder.cancelled_at!) + undoMs).toISOString(),
+    }));
+    return {
+      now: new Date(at).toISOString(),
+      undoMs,
+      pending: db.reminders.pending().map(view),
+      recent: db.reminders.recent(since).map(view),
+      cancelled,
+    };
   });
 
   app.post("/api/reminders", async (request, reply) => {
