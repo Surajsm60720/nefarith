@@ -24,9 +24,8 @@ import {
   type MemoryNotice,
 } from "./memory.ts";
 import { MemoryPanel } from "./MemoryPanel.tsx";
-import { ReminderNudges } from "./ReminderNudges.tsx";
 import {
-  addNudge,
+  addFiredChip,
   chipsFrom,
   createEventChannel,
   createSeenTracker,
@@ -35,17 +34,16 @@ import {
   nudgeAnnouncement,
   nudgeKey,
   nudgePlan,
-  patchNudge,
-  NUDGES_SHOWN,
+  patchFired,
   readLists,
   ReminderError,
   reminderErrorText,
-  withoutNudge,
+  withoutFired,
   type EventSourceLike,
-  type Nudge,
   type ReminderChip,
   type ReminderEvent,
 } from "./reminders.ts";
+import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
@@ -168,14 +166,16 @@ export default function App() {
   const [noticeSaid, setNoticeSaid] = useState("");
   const [logsTick, setLogsTick] = useState(0);
   const [remindersTick, setRemindersTick] = useState(0);
-  /** Reminders that went off, shown near the stage until handled. */
-  const [nudges, setNudges] = useState<Nudge[]>([]);
+  /** Done and Snooze under each line a reminder went off as, until handled. Kept across chats: each sits under its own line. */
+  const [firedChips, setFiredChips] = useState<ReminderChip[]>([]);
   const [nudgeSaid, setNudgeSaid] = useState("");
   /** Goings-off already handled or under way on this page (the hub re-sends unseen ones on reconnect). */
   const nudgesSeen = useRef(new Set<string>());
-  /** A nudge is waiting to be spoken or speaking: the mic stays shut, as for a reply. */
+  /** A reminder is waiting to be spoken or speaking: the mic stays shut, as for a reply. */
   const [nudgeSpeaking, setNudgeSpeaking] = useState(false);
-  /** Tells the hub a nudge was seen: on Done/Snooze/Dismiss, or after a few seconds on screen in a visible tab. */
+  /** The reminder line she is saying right now (its message id), so its actions sit under it on the stage. */
+  const [sayingReminderId, setSayingReminderId] = useState<string | null>(null);
+  /** Tells the hub a going-off was seen: on Done/Snooze, or after a few seconds on screen in a visible tab. */
   const seenTracker = useRef(
     createSeenTracker({
       post: (id) => void api(`/api/reminders/${id}/seen`, { method: "POST", body: "{}" }).catch(() => undefined),
@@ -1122,52 +1122,93 @@ export default function App() {
     }
   }
 
-  // ---------- Reminders: the push channel, nudges near the stage, and speaking them ----------
+  // ---------- Reminders: the push channel, and saying them out loud like a reply ----------
 
   /** Something is speaking or about to (a reply, a replay, a turn on its way): a nudge waits. */
   const speechBusy = useRef<() => boolean>(() => false);
   const nudgeSpeech = useRef(createSpeechLine({ busy: () => speechBusy.current() }));
 
-  /** Speak a nudge's line in her voice, after whatever is already speaking. */
-  function speakNudge(event: ReminderEvent) {
+  /**
+   * The AudioContext, running, if the browser lets it play now: already
+   * unlocked, or allowed without a tap (autoplay policy). Resuming a context
+   * the browser won't allow never settles, so it gets a moment, not forever.
+   */
+  async function audioIfAllowed(): Promise<AudioContext | null> {
+    if (audioCtx.current?.state === "running") return audioCtx.current;
+    try {
+      const ctx = await Promise.race([unlockAudio(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 400))]);
+      return ctx?.state === "running" ? ctx : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Run `go` on the owner's next click, tap or key press, with sound unlocked inside it. */
+  const waitingForGesture = useRef<(() => void)[]>([]);
+  function onNextGesture(go: () => void) {
+    waitingForGesture.current.push(go);
+    if (waitingForGesture.current.length > 1) return;
+    const fire = () => {
+      window.removeEventListener("pointerdown", fire, true);
+      window.removeEventListener("keydown", fire, true);
+      // Inside the gesture, so the browser allows sound from here on.
+      void unlockAudio().catch(() => undefined);
+      const queued = waitingForGesture.current.splice(0);
+      for (const run of queued) run();
+    };
+    window.addEventListener("pointerdown", fire, true);
+    window.addEventListener("keydown", fire, true);
+  }
+
+  /**
+   * Say a reminder in her voice, like a reply: her mouth moves with it and its
+   * line is on the stage. It waits its turn (never over her own speech, never
+   * into an open mic). If the browser won't play sound yet, the line is shown
+   * and it plays on the first click or key press.
+   */
+  function speakReminder(event: ReminderEvent) {
     // Start rendering now, so it's ready when its turn comes. Best effort.
     void api(`/api/messages/${event.messageId}/prepare-speech`, { method: "POST", body: "{}" }).catch(() => undefined);
-    setNudgeSpeaking(true);
-    void nudgeSpeech.current
-      .add(async () => {
-        // Sound only once the owner has touched the page; a nudge that arrives on load is shown, not spoken.
-        const live = audioCtx.current?.state === "running" ? audioCtx.current : null;
-        const ctx = live ?? (navigator.userActivation?.hasBeenActive ? await unlockAudio().catch(() => null) : null);
-        if (!ctx || ctx.state !== "running" || !voiceOnRef.current) return;
-        const token = speechToken.current;
-        const res = await fetch(`/api/threads/${event.threadId}/speak`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ messageId: event.messageId }),
-        });
-        if (!res.ok) throw new Error(`Couldn't say the reminder (${res.status})`);
-        const buffer = await ctx.decodeAudioData((await res.arrayBuffer()).slice(0));
-        if (token !== speechToken.current || !voiceOnRef.current) return;
-        setSpeaking(true);
-        if (isCastAgentId(event.agentId)) setSpeakingAgentId(event.agentId);
-        setCaption(event.line);
-        try {
-          await playBuffer(ctx, buffer, [{ index: 0, emotion: "default", text: event.line, charStart: 0 } as PacedSentence]);
-        } finally {
-          if (token === speechToken.current) {
-            setCaption("");
-            setSpeaking(false);
-            setSpeakingAgentId(null);
-            setLogsTick((tick) => tick + 1);
+    const say = () => {
+      if (!voiceOnRef.current) return;
+      setNudgeSpeaking(true);
+      void nudgeSpeech.current
+        .add(async () => {
+          const ctx = await audioIfAllowed();
+          if (!ctx || !voiceOnRef.current) return;
+          const token = speechToken.current;
+          const res = await fetch(`/api/threads/${event.threadId}/speak`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ messageId: event.messageId }),
+          });
+          if (!res.ok) throw new Error(`Couldn't say the reminder (${res.status})`);
+          const buffer = await ctx.decodeAudioData((await res.arrayBuffer()).slice(0));
+          if (token !== speechToken.current || !voiceOnRef.current) return;
+          setSpeaking(true);
+          setSayingReminderId(event.messageId);
+          if (isCastAgentId(event.agentId)) setSpeakingAgentId(event.agentId);
+          setCaption(event.line);
+          try {
+            await playBuffer(ctx, buffer, [{ index: 0, emotion: "default", text: event.line, charStart: 0 } as PacedSentence]);
+          } finally {
+            if (token === speechToken.current) {
+              setCaption("");
+              setSpeaking(false);
+              setSpeakingAgentId(null);
+              setLogsTick((tick) => tick + 1);
+            }
+            setSayingReminderId((current) => (current === event.messageId ? null : current));
           }
-        }
-      })
-      .catch(() => {
-        // The notice is on screen; the voice was a bonus.
-      })
-      .finally(() => {
-        if (nudgeSpeech.current.size() === 0) setNudgeSpeaking(false);
-      });
+        })
+        .catch(() => {
+          // Her line is on the stage and in the chat; the voice was a bonus.
+        })
+        .finally(() => {
+          if (nudgeSpeech.current.size() === 0) setNudgeSpeaking(false);
+        });
+    };
+    void audioIfAllowed().then((ctx) => (ctx ? say() : onNextGesture(say)));
   }
 
   function onReminder(event: ReminderEvent) {
@@ -1176,14 +1217,18 @@ export default function App() {
     nudgesSeen.current.add(key);
     // A new going-off (after a snooze) needs seeing again; seen is posted once it has been on screen.
     seenTracker.current.reset(event.id);
-    setNudges((current) => addNudge(current, event, new Set()));
+    setFiredChips((current) => addFiredChip(current, event));
     setNudgeSaid(nudgeAnnouncement(event, nameFor));
     setRemindersTick((tick) => tick + 1);
     const plan = nudgePlan(event, { openThreadId: activeIdRef.current, turnBusy: turnBusy(), voiceOn: voiceOnRef.current });
-    // Her line is in its chat now; a new "Reminders" chat may have been made for it.
-    if (plan.refreshChat) void reloadThreads(event.threadId).catch(() => undefined);
-    else void refreshChats().catch(() => undefined);
-    if (plan.speak) speakNudge(event);
+    // Her line is in its chat now, as her latest reply; a new "Reminders" chat may have been made for it.
+    if (plan.chat === "open") void reloadThreads(event.threadId).catch(() => undefined);
+    else if (plan.chat === "switch") {
+      localStorage.setItem("nef.activeThread", event.threadId);
+      setActiveId(event.threadId);
+      void reloadThreads(event.threadId).catch(() => undefined);
+    } else void refreshChats().catch(() => undefined);
+    if (plan.speak) speakReminder(event);
   }
   const onReminderRef = useRef(onReminder);
   onReminderRef.current = onReminder;
@@ -1208,38 +1253,29 @@ export default function App() {
     };
   }, []);
 
-  // Seen once a nudge has been on screen for a few seconds with the tab in view.
-  const nudgeIds = nudges.map((nudge) => nudge.id).join(",");
+  // Seen once its line has been on screen for a few seconds with the tab in view.
+  const firedIds = firedChips.map((chip) => chip.reminderId).join(",");
   useEffect(() => {
-    if (!nudgeIds) return;
+    if (!firedIds) return;
     const step = 500;
     const timer = window.setInterval(() => {
-      const shown = nudgeIds.split(",").map(Number).slice(0, NUDGES_SHOWN);
-      seenTracker.current.tick(shown, document.visibilityState === "visible", step);
+      seenTracker.current.tick(firedIds.split(",").map(Number), document.visibilityState === "visible", step);
     }, step);
     return () => window.clearInterval(timer);
-  }, [nudgeIds]);
+  }, [firedIds]);
 
-  /** After a nudge leaves: the next nudge, else the message box. Never the page: Space there would open the mic. */
-  function focusAfterNudge() {
-    requestAnimationFrame(() => {
-      const next = document.querySelector<HTMLElement>(".nudge .nudge-action");
-      (next ?? promptRef.current)?.focus();
-    });
-  }
-
-  /** Done or Snooze from a nudge. */
-  async function settleNudge(nudge: Nudge, action: "done" | "snooze") {
-    if (nudge.busy) return;
-    seenTracker.current.acted(nudge.id);
-    setNudges((current) => patchNudge(current, nudge.id, { busy: true, error: undefined }));
+  /** Done or Snooze 10 min under a line a reminder went off as. */
+  async function settleReminder(chip: ReminderChip, action: "done" | "snooze") {
+    if (chip.busy) return;
+    seenTracker.current.acted(chip.reminderId);
+    setFiredChips((current) => patchFired(current, chip.reminderId, { busy: true, error: undefined }));
     try {
-      const body = await api(`/api/reminders/${nudge.id}/${action}`, {
+      const body = await api(`/api/reminders/${chip.reminderId}/${action}`, {
         method: "POST",
         body: JSON.stringify(action === "snooze" ? { minutes: 10 } : {}),
       });
-      setNudges((current) => withoutNudge(current, nudge.id));
-      focusAfterNudge();
+      setFiredChips((current) => withoutFired(current, chip.reminderId));
+      promptRef.current?.focus();
       const saved = readLists({ pending: [body?.reminder] }).pending[0];
       setStatusText(action === "done" ? "Marked done." : `Snoozed. It goes off again ${saved?.dueLocal || "in 10 minutes"}.`);
       setRemindersTick((tick) => tick + 1);
@@ -1251,19 +1287,12 @@ export default function App() {
       );
       // Gone or deleted elsewhere: nothing left to do here.
       if (failure.status === 404 || failure.reason === "cancelled") {
-        setNudges((current) => withoutNudge(current, nudge.id));
-        focusAfterNudge();
+        setFiredChips((current) => withoutFired(current, chip.reminderId));
         setStatusText(reminderErrorText(failure));
         return;
       }
-      setNudges((current) => patchNudge(current, nudge.id, { busy: false, error: reminderErrorText(failure) }));
+      setFiredChips((current) => patchFired(current, chip.reminderId, { busy: false, error: reminderErrorText(failure) }));
     }
-  }
-
-  function dismissNudge(nudge: Nudge) {
-    seenTracker.current.acted(nudge.id);
-    setNudges((current) => withoutNudge(current, nudge.id));
-    focusAfterNudge();
   }
 
   function openReminders() {
@@ -1378,8 +1407,9 @@ export default function App() {
   /** This turn: the owner's latest line and the replies to it. */
   const turnIds = new Set(lastUserIndex >= 0 ? lines.slice(lastUserIndex).map((line) => line.id) : []);
   const answering = streaming || speaking || speechPending || talk.phase === "sending";
+  // A reminder she's saying isn't an answer to their last line: no "You …" above it.
   const heard =
-    lastUser && (lastLine?.role === "user" || answering)
+    lastUser && !sayingReminderId && (lastLine?.role === "user" || answering)
       ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
       : null;
   const nameFor = (id: string) => shortNameFor(manifest, id);
@@ -1388,7 +1418,14 @@ export default function App() {
     (notice) => !notice.afterId || !anchored.has(notice.afterId) || turnIds.has(notice.afterId),
   );
   /** This turn's reminder chips, on the stage while the Script is closed. */
-  const stageChips = reminderChips.filter((chip) => !anchored.has(chip.afterId) || turnIds.has(chip.afterId));
+  const stageChips = reminderChips.filter(
+    (chip) =>
+      (!anchored.has(chip.afterId) || turnIds.has(chip.afterId)) &&
+      // Once it has gone off, "Reminder set" above her saying it is old news.
+      !(chip.kind === "set" && firedChips.some((fired) => fired.reminderId === chip.reminderId)),
+  );
+  /** Done and Snooze under her line on the stage: the reminder she is saying, or the one that is her latest line. */
+  const stageFired = firedChips.filter((chip) => chip.afterId === sayingReminderId || (chip.afterId === lastLine?.id && lastLine?.role === "assistant"));
   /** Put back what a companion's correction replaced, from the chat's "Updated" note. */
   async function undoCorrection(notice: MemoryNotice) {
     const id = noticeMemoryId(notice);
@@ -1541,8 +1578,8 @@ export default function App() {
               nameFor={nameFor}
               threadId={activeId}
               onChanged={(reminder) => {
-                // Handled here: its nudge goes too.
-                if (reminder.status !== "fired") setNudges((current) => withoutNudge(current, reminder.id));
+                // Handled here: its Done and Snooze go too.
+                if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
               }}
             />
           ) : (
@@ -1584,17 +1621,19 @@ export default function App() {
               </ul>
             ) : null
           }
-          nudgesAt={narrow && !scriptOpen ? "front" : "top"}
-          nudges={
-            <ReminderNudges
-              nudges={nudges}
-              nameFor={nameFor}
-              agentFor={agentFor}
-              announcement={nudgeSaid}
-              onDone={(nudge) => void settleNudge(nudge, "done")}
-              onSnooze={(nudge) => void settleNudge(nudge, "snooze")}
-              onDismiss={dismissNudge}
-            />
+          lineActions={
+            <>
+              <p className="sr-only" aria-live="polite">
+                {nudgeSaid}
+              </p>
+              {!scriptOpen && stageFired.length ? (
+                <div className="line-actions">
+                  {stageFired.map((chip) => (
+                    <FiredActions key={chip.key} chip={chip} onAct={(target, action) => void settleReminder(target, action)} />
+                  ))}
+                </div>
+              ) : null}
+            </>
           }
           onSelect={(id) => {
             stopAllSpeech();
@@ -1668,8 +1707,9 @@ export default function App() {
               onOpenMemory={openMemory}
               glosses={glosses}
               onUndo={(target) => void undoCorrection(target)}
-              reminderChips={reminderChips}
+              reminderChips={[...reminderChips, ...firedChips.filter((chip) => anchored.has(chip.afterId))]}
               onOpenReminders={openReminders}
+              onReminderAction={(chip, action) => void settleReminder(chip, action)}
             />
           ) : (
             <ChatsPanel

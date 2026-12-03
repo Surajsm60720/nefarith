@@ -36,6 +36,8 @@ type Props = {
   /** Reminders a reply set or cancelled, shown under it. */
   reminderChips?: ReminderChip[];
   onOpenReminders?: () => void;
+  /** Done or Snooze under a line a reminder went off as. */
+  onReminderAction?: (chip: ReminderChip, action: "done" | "snooze") => void;
 };
 
 /** The English under a Japanese line. */
@@ -95,8 +97,24 @@ export function Notice({
   );
 }
 
-/** Under a reply that set or cancelled a reminder: one small chip that opens Reminders. */
-export function ReminderChipLine({ chip, onOpen }: { chip: ReminderChip; onOpen?: () => void }) {
+/** Under a reply that set or cancelled a reminder, a chip that opens Reminders; under a line one went off as, Done and Snooze. */
+export function ReminderChipLine({
+  chip,
+  onOpen,
+  onAct,
+}: {
+  chip: ReminderChip;
+  onOpen?: () => void;
+  /** A reminder that went off: Done or Snooze 10 min. */
+  onAct?: (chip: ReminderChip, action: "done" | "snooze") => void;
+}) {
+  if (chip.kind === "fired") {
+    return (
+      <li className="line note note-reminder note-reminder-fired">
+        <FiredActions chip={chip} onAct={onAct} />
+      </li>
+    );
+  }
   return (
     <li className={`line note note-reminder note-reminder-${chip.kind}`}>
       <button type="button" className="reminder-chip" aria-label={chipLabel(chip)} onClick={onOpen}>
@@ -104,6 +122,27 @@ export function ReminderChipLine({ chip, onOpen }: { chip: ReminderChip; onOpen?
         <span>{chipText(chip)}</span>
       </button>
     </li>
+  );
+}
+
+/** Two quiet actions under the line a reminder went off as. */
+export function FiredActions({ chip, onAct }: { chip: ReminderChip; onAct?: (chip: ReminderChip, action: "done" | "snooze") => void }) {
+  const busy = chip.busy || undefined;
+  return (
+    <div className="fired-actions" role="group" aria-label={chipLabel(chip)} aria-busy={busy}>
+      <button type="button" className="reminder-chip" aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "done")}>
+        <BellGlyph />
+        <span>Done</span>
+      </button>
+      <button type="button" className="reminder-chip quiet" aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "snooze")}>
+        <span>Snooze 10 min</span>
+      </button>
+      {chip.error ? (
+        <span className="fired-error" role="alert">
+          {chip.error}
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -140,6 +179,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     onUndo,
     reminderChips = [],
     onOpenReminders,
+    onReminderAction,
   },
   ref,
 ) {
@@ -152,7 +192,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
       .concat(
         reminderChips
           .filter((chip) => (id === null ? !anchored.has(chip.afterId) : chip.afterId === id))
-          .map((chip) => <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} />),
+          .map((chip) => <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} onAct={onReminderAction} />),
       );
   return (
     <section className="script" ref={ref} aria-label="Conversation">

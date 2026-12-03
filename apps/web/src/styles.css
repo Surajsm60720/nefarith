@@ -1622,7 +1622,7 @@ button {
   }
 }
 
-/* ---------- Reminders: chips under a reply, nudges on the stage ---------- */
+/* ---------- Reminders: chips under a reply, Done and Snooze under one she said ---------- */
 
 .line.note.note-reminder {
   max-width: none;
@@ -1679,180 +1679,72 @@ button {
   flex-shrink: 0;
 }
 
-/* Reminders that went off: a small stack in the stage's top corner, out of her way. */
-.nudges {
-  position: absolute;
-  z-index: 2;
-  top: 12px;
-  right: calc(14px + var(--safe-right));
-  width: min(320px, calc(100% - 28px));
-  pointer-events: none;
-}
-
-.nudge-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* A reminder she just said: Done and Snooze, small and quiet, right under her line. */
+.line-actions {
+  width: 100%;
+  max-width: 760px;
+  margin: 6px auto 0;
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
-.nudge {
-  pointer-events: auto;
-  padding: 10px 10px 8px 12px;
-  border-radius: 14px;
-  background: color-mix(in oklab, var(--night-2) 90%, transparent);
-  border: 1px solid var(--night-line);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: var(--moon);
-  animation: nudge-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-@keyframes nudge-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-}
-
-.nudge-head {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--moon-dim);
-  font-size: 0.74rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.nudge-mark {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--nudge-accent, var(--glow));
-  box-shadow: 0 0 8px var(--nudge-accent, var(--glow));
-}
-
-.nudge-note {
-  margin: 3px 0 0;
-  color: #f0c68a;
-  font-size: 0.78rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.nudge-line {
-  margin: 4px 0 0;
-  font-size: 0.92rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.nudge-error {
-  margin: 4px 0 0;
-  color: #f2a7a7;
-  font-size: 0.78rem;
-}
-
-.nudge-actions {
-  margin-top: 8px;
+.fired-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
 }
 
-.nudge-action {
-  min-height: 32px;
-  padding: 0 11px;
-  border: 1px solid var(--night-line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--moon);
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
+.line-actions .fired-actions {
+  justify-content: flex-end;
 }
 
-.nudge-action.primary {
-  border-color: color-mix(in oklab, var(--nudge-accent, var(--glow)) 55%, transparent);
-  background: color-mix(in oklab, var(--nudge-accent, var(--glow)) 16%, transparent);
-}
-
-.nudge-action.quiet {
-  margin-left: auto;
+.reminder-chip.quiet {
   border-color: transparent;
-  color: var(--moon-dim);
+  background: transparent;
+  color: var(--muted);
 }
 
-.nudge-action:hover,
-.nudge-action:focus-visible {
-  border-color: var(--glow-soft);
-  color: var(--moon);
-  outline: none;
-}
-
-.nudge-action:focus-visible {
-  outline: 2px solid var(--glow);
-  outline-offset: 1px;
-}
-
-.nudge-action[aria-disabled="true"] {
+.reminder-chip[aria-disabled="true"] {
   opacity: 0.55;
   cursor: wait;
 }
 
-.nudge-more {
-  margin: 6px 4px 0;
-  text-align: right;
+.fired-error {
+  flex-basis: 100%;
+  color: #b3261e;
+  font-size: 0.78rem;
+}
+
+.line-actions .reminder-chip {
+  background: color-mix(in oklab, var(--night-2) 86%, transparent);
+  border-color: var(--night-line);
+  color: var(--glow);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.line-actions .reminder-chip.quiet {
+  background: color-mix(in oklab, var(--night) 80%, transparent);
+  border-color: color-mix(in oklab, var(--night-line) 60%, transparent);
   color: var(--moon-dim);
-  font-size: 0.74rem;
+  font-weight: 500;
 }
 
-/* A stage too narrow for the corner (the Script open beside it): under the cast row instead. */
-.stage {
-  container: stage / inline-size;
+.line-actions .reminder-chip:hover,
+.line-actions .reminder-chip:focus-visible {
+  background: color-mix(in oklab, var(--night-2) 70%, var(--glow) 10%);
+  color: var(--moon);
+  outline: 2px solid var(--glow);
+  outline-offset: 1px;
 }
 
-@container stage (max-width: 1060px) {
-  .nudges {
-    top: 92px;
-  }
-}
-
-/* Phone: above her line in the stack over her feet, never over her face. */
-.stage-front > .nudges {
-  position: static;
-  width: 100%;
-  max-width: 760px;
-}
-
-@media (max-width: 900px) {
-  /* With the sheet up the stage is a strip: across its top. */
-  .stage > .nudges {
-    top: 8px;
-    left: 12px;
-    right: 12px;
-    width: auto;
-  }
+.line-actions .fired-error {
+  color: #f2a7a7;
 }
 
 @media (pointer: coarse) {
-  .nudge-action,
   .reminder-chip {
     min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nudge {
-    animation: none;
   }
 }

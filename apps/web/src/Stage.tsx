@@ -43,10 +43,8 @@ type Props = {
   heard?: { text: string; gloss?: string; spoken: boolean } | null;
   /** Memory notes from this turn, above the dialogue box. */
   notes?: ReactNode;
-  /** Reminders that just went off. */
-  nudges?: ReactNode;
-  /** Where they sit: the stage's top corner, or (phone) just above her line. */
-  nudgesAt?: "top" | "front";
+  /** Small actions under her line (Done and Snooze for a reminder she just said). */
+  lineActions?: ReactNode;
 };
 
 
@@ -68,8 +66,7 @@ export function Stage({
   gloss,
   heard,
   notes,
-  nudges,
-  nudgesAt = "top",
+  lineActions,
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   // "wait" holds the stage empty for the one availability probe; "missing" shows her sigil and a note.
@@ -104,7 +101,6 @@ export function Stage({
       </div>
 
       <div className="stage-front">
-        {nudgesAt === "front" ? nudges : null}
         {notes}
         {heard ? (
           <p className="heard">
@@ -134,9 +130,8 @@ export function Stage({
             </p>
           ) : null}
         </div>
+        {lineActions}
       </div>
-
-      {nudgesAt === "top" ? nudges : null}
 
       <nav className="cast" aria-label="Companions">
         {cast.map((member) => {

@@ -1,8 +1,9 @@
 /**
- * Reminders on the page: the list behind the Reminders panel, the nudge that
- * arrives on /api/events when one goes off, the chips under a reply that set
- * or cancelled one, and the error words for each hub reason. Pure logic; the
- * panel, the nudge and App wire it to React.
+ * Reminders on the page: the list behind the Reminders panel, what happens
+ * when one goes off (/api/events: she says it, with Done and Snooze under her
+ * line), the chips under a reply that set or cancelled one, and the error
+ * words for each hub reason. Pure logic; the panel, the Script and App wire it
+ * to React.
  */
 
 export type ReminderStatus = "pending" | "fired" | "done" | "cancelled";
@@ -301,13 +302,13 @@ export function undoWords(undos: ReminderUndo[]): string {
   return `Deleted “${newest.text}”${more ? ` and ${more} more` : ""}.`;
 }
 
-// ---------- Nudges ----------
+// ---------- A reminder going off ----------
 
-/** A reminder that went off, shown near the stage until handled. */
-export type Nudge = ReminderEvent & { error?: string; busy?: boolean };
-
-/** At most this many show at once; older ones wait their turn in the list. */
-export const NUDGES_SHOWN = 3;
+/*
+ * A reminder that goes off is her reply, on the stage and in its chat, said
+ * in her voice (owner, 3 Dec: "instead of the toast … the companion told it
+ * out loud"). Under it sit two quiet actions, Done and Snooze 10 min.
+ */
 
 /**
  * One going-off of a reminder. A snoozed reminder goes off again with the
@@ -317,62 +318,62 @@ export function nudgeKey(event: Pick<ReminderEvent, "id" | "messageId">): string
   return `${event.id}:${event.messageId}`;
 }
 
-/**
- * Add a nudge, unless it was already dealt with on this page (the hub
- * re-sends unseen ones on every reconnect). The same reminder going off
- * again replaces its older nudge.
- */
-export function addNudge(nudges: Nudge[], event: ReminderEvent, handled: ReadonlySet<string>): Nudge[] {
-  if (handled.has(nudgeKey(event))) return nudges;
-  if (nudges.some((nudge) => nudge.id === event.id)) return nudges.map((nudge) => (nudge.id === event.id ? { ...nudge, ...event } : nudge));
-  return [...nudges, event];
-}
-
-export function withoutNudge(nudges: Nudge[], id: number): Nudge[] {
-  return nudges.filter((nudge) => nudge.id !== id);
-}
-
-export function patchNudge(nudges: Nudge[], id: number, patch: Partial<Nudge>): Nudge[] {
-  return nudges.map((nudge) => (nudge.id === id ? { ...nudge, ...patch } : nudge));
-}
-
 /** "at 11:59 am" today, else "yesterday at 9:00 am", "on Friday at …". */
 function dueWhen(iso: string, now: number): string {
   return whenWords(iso, now).replace(/^today /, "");
 }
 
-/** The nudge's main words: her line, or for a late one, what it was. */
-export function nudgeBody(event: ReminderEvent): string {
-  return event.late ? sentenceCase(event.text) : event.line;
-}
-
-/** Under a late one's words: "Due at 11:59 am, went off late". Nothing for an on-time one. */
-export function nudgeLateNote(event: ReminderEvent, now = Date.now()): string {
-  return event.late ? `Due ${dueWhen(event.dueAt, now)}, went off late` : "";
-}
-
-/** What screen readers hear when one arrives. */
+/** What screen readers hear when one goes off. */
 export function nudgeAnnouncement(event: ReminderEvent, nameFor: (agentId: string) => string, now = Date.now()): string {
   return event.late
-    ? `Reminder from ${nameFor(event.agentId)}: ${event.text}. Due ${dueWhen(event.dueAt, now)}, went off late.`
-    : `Reminder from ${nameFor(event.agentId)}: ${event.line}`;
+    ? `${nameFor(event.agentId)}: ${event.line} Reminder due ${dueWhen(event.dueAt, now)}, went off late.`
+    : `${nameFor(event.agentId)}: ${event.line}`;
 }
 
-/** What happens to a nudge's reminder when it arrives: shown, chat refreshed or not, spoken or not. */
+/**
+ * What happens when one goes off: its chat is reloaded so her line is the
+ * last one on the stage ("open"), or that chat is opened when another one is
+ * showing ("switch"), never mid-turn ("none": the turn's own reload brings it
+ * in). Spoken whenever voice is on.
+ */
 export function nudgePlan(
   event: ReminderEvent,
   page: { openThreadId: string | null; turnBusy: boolean; voiceOn: boolean },
-): { refreshChat: boolean; speak: boolean } {
+): { chat: "open" | "switch" | "none"; speak: boolean } {
   const inOpenChat = Boolean(event.threadId) && event.threadId === page.openThreadId;
+  const chat = page.turnBusy || !event.threadId ? "none" : inOpenChat ? "open" : "switch";
+  return { chat, speak: page.voiceOn && Boolean(event.messageId && event.threadId) };
+}
+
+/** The Done / Snooze 10 min actions under the line a reminder went off as. */
+export function firedChip(event: ReminderEvent): ReminderChip {
   return {
-    // Mid-turn, the reload at the turn's end brings her line in; reloading now would drop the streaming reply.
-    refreshChat: inOpenChat && !page.turnBusy,
-    // Spoken through the chat's speech endpoint, so it needs the line's message and chat.
-    speak: page.voiceOn && Boolean(event.messageId && event.threadId),
+    key: `fired-${nudgeKey(event)}`,
+    kind: "fired",
+    afterId: event.messageId,
+    reminderId: event.id,
+    text: event.text,
+    dueLocal: "",
   };
 }
 
-/** How long a nudge must be on screen, with the tab in view, before it counts as seen. */
+/** Add or update the actions for a going-off; the same reminder going off again replaces its older actions. */
+export function addFiredChip(chips: ReminderChip[], event: ReminderEvent): ReminderChip[] {
+  const chip = firedChip(event);
+  if (chips.some((current) => current.key === chip.key)) return chips;
+  return [...chips.filter((current) => !(current.kind === "fired" && current.reminderId === event.id)), chip];
+}
+
+/** Without the actions for this reminder (handled: done, snoozed, or gone). */
+export function withoutFired(chips: ReminderChip[], reminderId: number): ReminderChip[] {
+  return chips.filter((chip) => !(chip.kind === "fired" && chip.reminderId === reminderId));
+}
+
+export function patchFired(chips: ReminderChip[], reminderId: number, patch: Pick<ReminderChip, "busy" | "error">): ReminderChip[] {
+  return chips.map((chip) => (chip.kind === "fired" && chip.reminderId === reminderId ? { ...chip, ...patch } : chip));
+}
+
+/** How long a going-off must be on screen, with the tab in view, before it counts as seen. */
 export const SEEN_AFTER_MS = 4000;
 
 /**
@@ -417,12 +418,17 @@ export function createSeenTracker(deps: { post: (id: number) => void; afterMs?: 
 
 export type ReminderChip = {
   key: string;
-  kind: "set" | "cancelled";
+  /** set / cancelled: a reply did that. fired: the line it went off as, with Done and Snooze. */
+  kind: "set" | "cancelled" | "fired";
   /** The line the chip sits under. */
   afterId: string;
   reminderId: number;
   text: string;
   dueLocal: string;
+  /** Fired: Done or Snooze on its way. */
+  busy?: boolean;
+  /** Fired: why Done or Snooze didn't go through. */
+  error?: string;
 };
 
 /** Chips from a turn's `done` event: what it set and what it cancelled. */
@@ -447,13 +453,15 @@ export function mergeChips(current: ReminderChip[], incoming: ReminderChip[]): R
   return [...current, ...incoming.filter((chip) => !seen.has(chip.key))];
 }
 
-/** "Reminder set · today 6:00 pm" / "Reminder cancelled · call mum". */
+/** "Reminder set · today 6:00 pm" / "Reminder cancelled · call mum" / "Reminder · drink water". */
 export function chipText(chip: ReminderChip): string {
+  if (chip.kind === "fired") return `Reminder · ${chip.text}`;
   return chip.kind === "set" ? `Reminder set · ${shortWhen(chip.dueLocal)}` : `Reminder cancelled · ${chip.text}`;
 }
 
 /** The chip's full name for screen readers. */
 export function chipLabel(chip: ReminderChip): string {
+  if (chip.kind === "fired") return `Reminder: ${chip.text}`;
   return chip.kind === "set"
     ? `Reminder set: ${chip.text}, ${chip.dueLocal}. Open Reminders.`
     : `Reminder cancelled: ${chip.text}. Open Reminders.`;

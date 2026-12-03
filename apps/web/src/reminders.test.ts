@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addNudge,
+  addFiredChip,
   backoffMs,
   chipLabel,
   chipText,
@@ -9,8 +9,7 @@ import {
   createSpeechLine,
   draftProblem,
   mergeChips,
-  nudgeBody,
-  nudgeLateNote,
+  nudgeAnnouncement,
   createSeenTracker,
   nudgeKey,
   nudgePlan,
@@ -25,7 +24,8 @@ import {
   undoWords,
   untilWords,
   whenWords,
-  withoutNudge,
+  withoutFired,
+  patchFired,
   type EventSourceLike,
   type ReminderEvent,
 } from "./reminders.ts";
@@ -81,39 +81,40 @@ describe("reading reminder events", () => {
   });
 });
 
-describe("what a nudge does when it arrives", () => {
-  it("shows once, even when the hub re-sends it on reconnect", () => {
-    const first = addNudge([], event(), new Set());
-    expect(first).toHaveLength(1);
-    expect(addNudge(first, event(), new Set())).toHaveLength(1);
+describe("a reminder going off is her reply, with Done and Snooze under it", () => {
+  it("one set of actions per going-off, even when the hub re-sends it on reconnect", () => {
+    const first = addFiredChip([], event());
+    expect(first).toEqual([{ key: "fired-4:m1", kind: "fired", afterId: "m1", reminderId: 4, text: "call mum", dueLocal: "" }]);
+    expect(addFiredChip(first, event())).toBe(first);
   });
 
-  it("doesn't come back after it was handled on this page, but does when it goes off again after a snooze", () => {
-    expect(addNudge([], event(), new Set([nudgeKey(event())]))).toEqual([]);
-    const again = event({ messageId: "m2", line: "It's time: call mum." });
-    expect(addNudge([], again, new Set([nudgeKey(event())]))).toEqual([again]);
-    expect(addNudge([event()], again, new Set()).map((n) => n.messageId)).toEqual(["m2"]);
-    expect(withoutNudge([event(), event({ id: 5 })], 4).map((n) => n.id)).toEqual([5]);
+  it("going off again after a snooze moves the actions under the new line", () => {
+    const again = event({ messageId: "m2" });
+    expect(addFiredChip(addFiredChip([], event()), again).map((chip) => chip.afterId)).toEqual(["m2"]);
+    expect(withoutFired(addFiredChip(addFiredChip([], event()), event({ id: 5, messageId: "m5" })), 4).map((chip) => chip.reminderId)).toEqual([5]);
+    expect(patchFired(addFiredChip([], event()), 4, { busy: true })[0]!.busy).toBe(true);
   });
 
-  it("refreshes the open chat, but not mid-turn, and speaks only with voice on and a line to speak", () => {
+  it("reloads the open chat, opens its chat otherwise, never mid-turn; speaks whenever voice is on", () => {
     const page = { openThreadId: "t1", turnBusy: false, voiceOn: true };
-    expect(nudgePlan(event(), page)).toEqual({ refreshChat: true, speak: true });
-    expect(nudgePlan(event(), { ...page, turnBusy: true }).refreshChat).toBe(false);
-    expect(nudgePlan(event({ threadId: "t2" }), page).refreshChat).toBe(false);
-    expect(nudgePlan(event(), { ...page, voiceOn: false }).speak).toBe(false);
+    expect(nudgePlan(event(), page)).toEqual({ chat: "open", speak: true });
+    expect(nudgePlan(event(), { ...page, turnBusy: true }).chat).toBe("none");
+    expect(nudgePlan(event({ threadId: "t2" }), page).chat).toBe("switch");
+    expect(nudgePlan(event(), { ...page, voiceOn: false })).toEqual({ chat: "open", speak: false });
     expect(nudgePlan(event({ messageId: "" }), page).speak).toBe(false);
-    expect(nudgePlan(event({ threadId: "" }), { ...page, openThreadId: "" })).toEqual({ refreshChat: false, speak: false });
+    expect(nudgePlan(event({ threadId: "" }), { ...page, openThreadId: "" })).toEqual({ chat: "none", speak: false });
   });
 
-  it("shows her line, or for a late one what it was and when it was due", () => {
-    expect(nudgeBody(event())).toBe("It's time: call mum.");
-    expect(nudgeLateNote(event(), NOW)).toBe("");
+  it("screen readers hear her line, and for a late one when it was due", () => {
+    expect(nudgeAnnouncement(event(), nameFor, NOW)).toBe("Sunny: It's time: call mum.");
     const late = event({ late: true, dueAt: new Date(at("2026-12-03T11:59:00")).toISOString(), line: "This was due at 11:59 am: call mum." });
-    expect(nudgeBody(late)).toBe("Call mum");
-    expect(nudgeLateNote(late, NOW)).toBe("Due at 11:59 am, went off late");
-    const older = event({ late: true, dueAt: new Date(at("2026-12-02T09:00:00")).toISOString() });
-    expect(nudgeLateNote(older, NOW)).toBe("Due yesterday at 9:00 am, went off late");
+    expect(nudgeAnnouncement(late, nameFor, NOW)).toBe("Sunny: This was due at 11:59 am: call mum. Reminder due at 11:59 am, went off late.");
+  });
+
+  it("the actions are named for screen readers", () => {
+    const [chip] = addFiredChip([], event());
+    expect(chipLabel(chip!)).toBe("Reminder: call mum");
+    expect(chipText(chip!)).toBe("Reminder · call mum");
   });
 });
 
