@@ -15,13 +15,15 @@ switching never replays audio rendered with the other one.
 
 These values are at full intensity. A reply's intensity scales each change
 from neutral: 40% of it at intensity 0, all of it at 1. A whisper never drops
-below 75%.
+below 75%. Nothing is louder than her normal voice unless she is clearly
+angry or laughing (intensity 0.6 or more): elsewhere a gain above 1 is held
+at 1 (owner, 3 Dec, heard "shouting").
 
 | mood | tempo | gain | pitch (st) | classic tempo / gain |
 |---|---|---|---|---|
-| happy | 1.10 | 1.08 | +0.8 | 1.05 / 1 |
-| laughing | 1.14 | 1.12 | +1.0 | 1.08 / 1 |
-| tsundere | 1.12 | 1.06 | +0.7 | 1.08 / 1 |
+| happy | 1.10 | 1.00 | +0.8 | 1.05 / 1 |
+| laughing | 1.14 | 1.08 | +1.0 | 1.08 / 1 |
+| tsundere | 1.12 | 1.00 | +0.7 | 1.08 / 1 |
 | flustered | 1.14 | 0.86 | +1.0 | 1.07 / 0.9 |
 | jealous | 0.90 | 0.85 | −0.6 | 0.96 / 0.92 |
 | angry | 1.10 | 1.25 | 0 | 1.06 / 1 |

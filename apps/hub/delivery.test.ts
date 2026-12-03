@@ -113,4 +113,17 @@ describe("mood delivery tables", () => {
       else process.env.NEF_MOOD_DELIVERY = before;
     }
   });
+
+  it("is never louder than her normal voice unless clearly angry or laughing", () => {
+    for (const table of ["classic", "tuned"] as const) {
+      for (const mood of MOODS) {
+        for (const intensity of [0.2, 0.5, 0.59, 1]) {
+          const { gain } = deliveryFor({ mood, intensity }, "sonora", table);
+          if (gain > 1) assert.ok((mood === "angry" || mood === "laughing") && intensity >= 0.6, `${table} ${mood} ${intensity} gain ${gain}`);
+        }
+      }
+    }
+    assert.ok(deliveryFor({ mood: "angry", intensity: 0.9 }, "capella", "tuned").gain > 1);
+    assert.equal(deliveryFor({ mood: "happy", intensity: 1 }, "sonora", "tuned").gain, 1);
+  });
 });

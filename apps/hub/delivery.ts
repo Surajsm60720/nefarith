@@ -68,11 +68,12 @@ export const DELIVERY_TABLES: Record<DeliveryTableName, DeliveryTable> = {
     // Speed-ups stay clean to 1.2; slow-downs past ~0.86 start to buzz (WSOLA
     // repeats pitch periods), so slow moods lean on volume and a little pitch.
     // Qwen peaks near 0.5, so loud moods get up to +2 dB (limited, never clipped).
+    // Only clearly angry or laughing is louder than normal (owner, 3 Dec, heard "shouting").
     moods: {
       neutral: { tempo: 1, gain: 1, pitch: 0 },
-      happy: { tempo: 1.1, gain: 1.08, pitch: 0.8 },
-      laughing: { tempo: 1.14, gain: 1.12, pitch: 1 },
-      tsundere: { tempo: 1.12, gain: 1.06, pitch: 0.7 },
+      happy: { tempo: 1.1, gain: 1, pitch: 0.8 },
+      laughing: { tempo: 1.14, gain: 1.08, pitch: 1 },
+      tsundere: { tempo: 1.12, gain: 1, pitch: 0.7 },
       flustered: { tempo: 1.14, gain: 0.86, pitch: 1 },
       jealous: { tempo: 0.9, gain: 0.85, pitch: -0.6 },
       angry: { tempo: 1.1, gain: 1.25, pitch: 0 },
@@ -94,6 +95,12 @@ export function deliveryTableName(env: Record<string, string | undefined> = proc
   return env.NEF_MOOD_DELIVERY?.trim().toLowerCase() === "classic" ? "classic" : "tuned";
 }
 
+/** Louder than her normal voice only when clearly angry or laughing, never at a flicker of either. */
+export const LOUD_FROM = 0.6;
+function louderAllowed(mood: ReplyMood): boolean {
+  return (mood.mood === "angry" || mood.mood === "laughing") && clampIntensity(mood.intensity) >= LOUD_FROM;
+}
+
 /**
  * Delivery for a reply's mood. Intensity scales the change, from 40% of it at
  * a flicker to all of it when strong. A whisper is always clearly a whisper.
@@ -110,9 +117,10 @@ export function deliveryFor(
   const k = floor + (1 - floor) * clampIntensity(mood.intensity);
   const round = (n: number) => Math.round(n * 100) / 100;
   const pitchScale = full.pitch > 0 ? (tweak.pitchUpScale ?? 1) : (tweak.pitchDownScale ?? 1);
+  const gain = 1 + (full.gain - 1) * k;
   return {
     tempo: round(1 + (full.tempo - 1) * k),
-    gain: round(1 + (full.gain - 1) * k),
+    gain: round(louderAllowed(mood) ? gain : Math.min(1, gain)),
     pitch: round(full.pitch * k * pitchScale),
   };
 }
