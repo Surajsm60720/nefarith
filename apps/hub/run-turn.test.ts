@@ -126,3 +126,89 @@ describe("runTurn without a route", () => {
     assert.equal(db.getThread(thread.id)?.title, "good morning");
   });
 });
+
+describe("care and whisper across a chat", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-care-turn-"));
+  const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  let db: Db;
+  /** What she writes next, mood line first, and the hub lines each request carried. */
+  let next = "mood happy 0.7\nSure.";
+  const trailing: string[] = [];
+
+  const anthropic: ReturnType<typeof createAnthropic> = {
+    health: async () => ({ ok: true, detail: "scripted" }),
+    async streamReply(args) {
+      trailing.push(args.trailingContext ?? "");
+      const raw = next;
+      args.handlers.onText(raw);
+      const parsed = parseReply(raw);
+      args.handlers.onDone({
+        text: raw,
+        emotion: parsed.emotion,
+        model: "claude-haiku-5-5",
+        sentences: parsed.sentences,
+        latencyMs: 1,
+        ttftMs: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        thinking: "off",
+      });
+    },
+  };
+
+  beforeAll(() => {
+    db = openDb(testCfg);
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const runner = () =>
+    createTurnRunner({
+      cfg: testCfg,
+      db,
+      anthropic,
+      agents,
+      liveSpeech: createLiveSpeech(),
+      speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+
+  /** One owner message; the stored reply's mood and the hub lines she got. */
+  async function say(threadId: string, content: string, reply: string) {
+    next = reply;
+    await runner()({ thread: db.getThread(threadId)!, content, source: "typed", speak: false, emit: () => {} });
+    const stored = db.listMessages(threadId).filter((m) => m.role === "assistant").at(-1)!;
+    return { mood: stored.mood, intensity: stored.mood_intensity, context: trailing.at(-1) ?? "" };
+  }
+
+  it("whispers from the ask until they want the normal voice, whatever mood she writes", async () => {
+    db.createThread("w1", "New chat", new Date().toISOString(), "sonora");
+    assert.equal((await say("w1", "whisper to me", "mood laughing 0.8\nOkay, okay.")).mood, "whisper");
+    const later = await say("w1", "how was your day?", "mood happy 0.7\nLovely.");
+    assert.equal(later.mood, "whisper");
+    assert.match(later.context, /your voice stays a whisper/);
+    assert.equal((await say("w1", "you can talk normally now", "mood happy 0.7\nPhew!")).mood, "happy");
+    // A new chat starts in her normal voice.
+    db.createThread("w2", "New chat", new Date().toISOString(), "sonora");
+    assert.equal((await say("w2", "hey", "mood happy 0.7\nHi!")).mood, "happy");
+  });
+
+  it("asks for help once in a crisis, then listens softly, and believes a joke", async () => {
+    db.createThread("c1", "New chat", new Date().toISOString(), "sonora");
+    const first = await say("c1", "I feel like I just want to jump off right now", "mood scared 0.9\nPlease call someone now.");
+    assert.match(first.context, /reach real help now/);
+    assert.deepEqual([first.mood, first.intensity], ["heartbroken", 0.35]);
+    const second = await say("c1", "now I feel like I should just kill myself", "mood scared 0.9\nI'm here.");
+    assert.doesNotMatch(second.context, /reach real help now/);
+    assert.match(second.context, /whether they're safe right now/);
+    assert.equal(second.mood, "heartbroken");
+    const joke = await say("c1", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
+    assert.match(joke.context, /Believe them/);
+    assert.equal(joke.mood, "happy");
+  });
+});

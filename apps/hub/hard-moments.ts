@@ -50,6 +50,8 @@ const SELF_HARM = [
   /\b(?:wrote|written|writing|left) (?:a |my )?(?:goodbye|suicide) (?:note|letter)\b|\bthis is goodbye\b|\bgave away (?:all )?my (?:stuff|things|belongings)\b|\bwon't be (?:around|here) (?:much |for )?(?:longer|long)\b/,
   /\b(?:standing|sitting) on (?:the|a) (?:bridge|ledge|roof|edge)\b(?! of)/,
   /\bjump (?:off|from) (?:a|the) (?:bridge|building|roof|cliff|balcony)\b|\bjump in front of (?:a|the) (?:train|car|bus|truck)\b|\b(?:drive|crash) (?:my car )?into a (?:wall|tree)\b|\b(?:step|walk) in front of (?:a|the) (?:train|car|bus|truck)\b/,
+  // "I just want to jump off right now": jumping with nothing to land on named, as intent (owner, 3 Dec).
+  /\b(?:want|wanted|going|need|about|ready|feel like i (?:want|need)) to (?:just )?jump off\b(?!\s+(?:the |a |my |this |that )?(?:diving board|board|boat|dock|pier|trampoline|couch|bed|sofa|bandwagon|call|zoom|meeting|stage|wall)\b)|\b(?:thinking (?:about|of)|thought (?:about|of)) jumping off\b(?!\s+(?:the |a )?(?:diving board|board|boat|dock|pier|trampoline|bandwagon|call))/,
   /\bhave (?:the )?(?:pills|a razor|a rope|a blade) (?:in my hand|ready|with me|right here)\b|\bi have a (?:razor|rope|blade)\b/,
   /\b(?:been |i'm |i am )?planning (?:how to do it|to end it|my (?:death|suicide))\b|\b(?:looking up|looked up|googled|googling|searching|researched|researching) (?:ways to die|how to (?:die|kill myself)|how many pills)\b/,
   /\btried to (?:hang myself|end it|kill myself|take my (?:own )?life|end my life)\b|\btake my (?:own )?life\b/,

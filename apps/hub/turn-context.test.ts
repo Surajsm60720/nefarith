@@ -211,6 +211,14 @@ describe("turn context hints", () => {
     assert.match(turnContext({ ...base, moment: "hurting" }) ?? "", /They're hurting[^\n]*emergency list[^\n]*comes first/);
   });
 
+  it("tells her about a requested whisper and a stated preference only when there is one", () => {
+    assert.doesNotMatch(turnContext(base) ?? "", /whisper|save_memory/);
+    assert.match(turnContext({ ...base, whisper: true }) ?? "", /your voice stays a whisper in this chat/);
+    assert.match(turnContext({ ...base, statedPreference: true }) ?? "", /in their own words[^\n]*call save_memory[^\n]*don't propose it/);
+    // An explicit "remember" already has its own line.
+    assert.doesNotMatch(turnContext({ ...base, statedPreference: true, rememberAsked: true }) ?? "", /in their own words/);
+  });
+
   it("words the joke hint for a ダジャレ when she's answering in Japanese", () => {
     assert.match(turnContext({ ...base, joke: true, language: "jp" }) ?? "", /ダジャレ[^\n]*Don't take it literally/);
     assert.doesNotMatch(turnContext({ ...base, joke: true, language: "en" }) ?? "", /ダジャレ/);

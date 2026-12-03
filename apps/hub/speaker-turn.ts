@@ -11,12 +11,13 @@ import {
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
-import { gushesAbout, hardMoment, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
+import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
+import { careFor, shapeMood, whisperWanted } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { ownerAskedToRemember, ownerCorrects } from "./memory-intent.ts";
+import { ownerAskedToRemember, ownerCorrects, statedPreference } from "./memory-intent.ts";
 import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
@@ -180,7 +181,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Her face reacts the moment the turn starts: a keyword read of the owner's
     // message, sent as a provisional mood. The reply's own first line, decided
     // from the owner's words before she writes anything, replaces it.
-    const provisional = heuristicMood(speaker.id, content);
+    const history = db.listMessages(thread.id);
+    // The chat so far, read for a hard conversation in progress and a whisper the owner asked for.
+    const ownerTurns = history.filter((message) => message.role === "user").map((message) => ({ text: message.content, at: message.created_at }));
+    if (ownerTurns.at(-1)?.text !== content) ownerTurns.push({ text: content, at: new Date().toISOString() });
+    const care = careFor(ownerTurns);
+    const voice = { moment: care.moment, whisper: whisperWanted(ownerTurns.map((turn) => turn.text)) };
+    const provisional = shapeMood(heuristicMood(speaker.id, content), voice);
     const heavyNews = heavyPersonalNews(content);
     const heavy = heavyNews ? moodFor(speaker.id, heavyNews.mood, heavyNews.intensity) : null;
     let replyMood: ReplyMood = provisional;
@@ -192,7 +199,6 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let moodSource: "reply" | "override" | "heuristic" | null = null;
     /** Her mood line as she wrote it ("happy 0.6"); replayed in her history, never the overruled one. */
     let writtenMood: string | null = null;
-    const history = db.listMessages(thread.id);
     const tier = modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
     const useDeep = tier.tier === "deep";
     let assembled = "";
@@ -205,7 +211,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (moodSource) return;
       const stated = gate.mood();
       if (stated === undefined) return;
-      replyMood = settle(stated, provisional, heavy);
+      replyMood = shapeMood(settle(stated, provisional, heavy), voice);
       moodSource = !stated ? "heuristic" : replyMood === stated ? "reply" : "override";
       writtenMood = gate.written();
       emit("mood", { agentId: speaker.id, mood: replyMood.mood, intensity: replyMood.intensity });
@@ -405,6 +411,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           toolCalls: timing?.toolCalls ?? null,
           firstTextRound: timing?.firstTextRound ?? null,
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
+          // The hard-conversation state and a requested whisper, for reading a chat back.
+          care: care.moment || care.mode !== "calm" ? { mode: care.mode, moment: care.moment } : null,
+          whisper: voice.whisper || null,
           // Her own name in her words (labels already taken out): third-person slips, measured.
           selfMentions: selfMentions(cleanText, selfNames(speaker.id)),
           cacheReadTokens: timing?.cacheReadTokens ?? null,
@@ -476,7 +485,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
-      moment: hardMoment(content),
+      moment: care.moment,
+      whisper: voice.whisper,
+      statedPreference: statedPreference(content) && !care.moment,
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
     });

@@ -76,6 +76,8 @@ const SAD = [
  */
 export function heavyPersonalNews(text: string): ReplyMood | null {
   // A real emergency or self-harm talk is heavy even said with a laugh ("死にたい笑").
+  // Self-harm talk is met soft and steady, not shaking: heartbroken, low (owner, 3 Dec).
+  if (emergencyKind(text) === "self-harm") return { mood: "heartbroken", intensity: 0.35 };
   if (isEmergency(text)) return { mood: "scared", intensity: 0.8 };
   if (LAUGHING.test(text) || NEGATED.test(text)) return null;
   if (DANGER.some((re) => re.test(text)) || (NOISE.test(text) && ALONE.test(text))) return { mood: "scared", intensity: 0.75 };
