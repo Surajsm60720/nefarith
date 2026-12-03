@@ -203,8 +203,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * A follow-up speaker in a group round answers after someone else already
      * did: the care hints are for whoever answered first (`chimeInCare`).
      */
-    const chimeIn = Boolean(arrival?.together && arrival.together.length > 1 && !arrival.first);
-    const hints = chimeIn ? chimeInCare(care, content) : { moment: care.moment, notes: care.notes };
+    const ownerIndex = history.findLastIndex((message) => message.role === "user" && message.content === content);
+    /** Replies saved this round before hers: a speaker whose call failed left none. */
+    const roundSoFar = ownerIndex >= 0 ? history.slice(ownerIndex + 1).filter((message) => message.role === "assistant").map((message) => message.content) : [];
+    const chimeIn = Boolean(arrival?.together && arrival.together.length > 1 && roundSoFar.length);
+    const hints = chimeIn ? chimeInCare(care, content, roundSoFar) : { moment: care.moment, notes: care.notes };
     const whisper = whisperState(ownerTurns);
     const voice = { level: care.level, moment: care.moment, notes: care.notes, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
     /** A hard conversation in progress: no stated preference is saved without their yes. */
@@ -558,7 +561,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
       arrival: arrival
-        ? arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first)
+        ? // With nobody's reply saved yet this round, she answers first, whatever the order said.
+          arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first || (Boolean(arrival.together) && !roundSoFar.length))
         : undefined,
       memories: recalled,
       notes: db.memory.notes.search(recallText),

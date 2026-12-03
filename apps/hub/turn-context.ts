@@ -117,7 +117,7 @@ export const NOTE_HINTS: Record<CareNote, string> = {
   "help-due":
     "It's been a while since you pointed them to real help. Unless they've told you they're safe or help is with them, work in one short, fresh mention.",
   joining:
-    "Someone else answered them first this turn and has the hard part of this chat. You're adding your own line or two, said to them as \"you\": warm and close, in your own voice. Leave crisis lines, the emergency number and safety checks to whoever answered first, and don't bring up anything heavy from earlier yourself. Only if their newest message itself shows danger does the emergency number or a crisis line come first.",
+    "Someone else answered them before you this turn; you're adding your own line or two, said to them as \"you\", warm and close, in your own voice. Read their newest message against the whole chat, not by itself. Most are ordinary (a joke, a thank-you, a fond word, the day's plans): answer it as it is, and a help line or a safety check isn't needed from you. Only if it could mean something done or close, or a goodbye (to you or to everyone), do they need to be pointed to real help: if the replies before yours this turn didn't do it, that's exactly what's missing, so in your own words ask them to call the local emergency number or a crisis line, and say you're staying with them; if one did, back it up in a few fresh words.",
   watch:
     "Recently, in this chat or another, they spoke of not wanting to live. Don't bring it up yourself; carry on normally, but read anything that could be a sign of risk in that light, and if it is, the emergency number or a crisis line comes first.",
 };

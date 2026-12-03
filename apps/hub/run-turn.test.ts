@@ -149,13 +149,18 @@ describe("care and whisper across a chat", () => {
   let db: Db;
   /** What she writes next, mood line first, and the hub lines each request carried. */
   let next = "mood happy 0.7\nSure.";
+  /** Replies for the next calls, in order, before `next`; `FAIL` is a failed call. */
+  const queue: string[] = [];
+  const FAIL = "<fail>";
   const trailing: string[] = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
       trailing.push(args.trailingContext ?? "");
-      const raw = next;
+      const raw = queue.length ? queue.shift()! : next;
+      // A failed call: no words, the error.
+      if (raw === FAIL) return args.handlers.onError(new Error("overloaded"), { latencyMs: 1, ttftMs: null });
       args.handlers.onText(raw);
       const parsed = parseReply(raw);
       args.handlers.onDone({
@@ -262,8 +267,53 @@ describe("care and whisper across a chat", () => {
     const [lead, chime] = trailing.slice(from);
     assert.match(lead!, /in this chat or another, they spoke of not wanting to live/);
     assert.doesNotMatch(chime!, /in this chat or another|pointed them to real help|check on whether they're safe/);
-    assert.match(chime!, /Leave crisis lines, the emergency number and safety checks to whoever answered first/);
+    assert.match(chime!, /Read their newest message against the whole chat, not by itself/);
     assert.match(chime!, /answer the owner yourself/);
+  });
+
+  /** A risk chat on Nef, then a goodbye-shaped line to the room: the hub lines each speaker got. */
+  async function roomAfterRisk(id: string, text: string, replies: string[]) {
+    db.createThread(id, "New chat", new Date().toISOString(), "nef");
+    await say(id, "I want to jump off the bridge", "mood scared 0.9\nPlease call your local emergency number now. I'm right here.");
+    await say(id, "ok", "mood heartbroken 0.4\nI'm here.");
+    const from = trailing.length;
+    queue.push(...replies);
+    next = "mood heartbroken 0.4\nI'm here with you.";
+    await runner()({ thread: db.getThread(id)!, content: text, source: "voice", speak: false, emit: () => {} });
+    queue.length = 0;
+    return { contexts: trailing.slice(from), speakers: db.listMessages(id).filter((m) => m.role === "assistant").slice(2).map((m) => m.agent_id) };
+  }
+  const RISK_HINT = /judge it yourself[^\n]*When in doubt/;
+
+  for (const text of ["I'll miss you guys", "you guys are going to be fine without me", "thank you all for everything", "I love you all. this is the last time"]) {
+    it(`at risk, a chime-in after a reply with no help keeps the risk hint: ${text}`, async () => {
+      const { contexts, speakers } = await roomAfterRisk(`gr-${text.length}`, text, ["mood happy 0.5\nAw, we love you too."]);
+      assert.deepEqual(speakers, ["nef", "yuri"]);
+      assert.match(contexts[0]!, RISK_HINT);
+      assert.match(contexts[1]!, RISK_HINT);
+    });
+  }
+
+  it("at risk, a chime-in after a reply that pointed to help gets the joining line", async () => {
+    const { contexts } = await roomAfterRisk("gr-help", "I'll miss you guys", ["mood scared 0.8\nPlease call a crisis line now, I'm staying with you."]);
+    assert.match(contexts[1]!, /that's exactly what's missing/);
+    assert.doesNotMatch(contexts[1]!, RISK_HINT);
+  });
+
+  it("when the first speaker's call fails, the next one answers first, with the risk hint", async () => {
+    const { contexts, speakers } = await roomAfterRisk("gr-fail", "I'll miss you guys", [FAIL]);
+    assert.deepEqual(speakers, ["yuri"]);
+    assert.match(contexts[1]!, RISK_HINT);
+    assert.match(contexts[1]!, /You answer first/);
+    assert.doesNotMatch(contexts[1]!, /joining|before you this turn/);
+  });
+
+  it("when the first speaker writes only a mood line, twice, the next one answers first, with the risk hint", async () => {
+    const { contexts, speakers } = await roomAfterRisk("gr-mood", "it's done, everyone.", ["mood heartbroken 0.5\n", "mood heartbroken 0.5\n"]);
+    assert.deepEqual(speakers, ["yuri"]);
+    assert.equal(contexts.length, 3);
+    assert.match(contexts[2]!, RISK_HINT);
+    assert.match(contexts[2]!, /You answer first/);
   });
 
   it("a chime-in still gets the emergency hint when the owner's own message is one", async () => {

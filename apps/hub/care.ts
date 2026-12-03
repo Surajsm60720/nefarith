@@ -295,20 +295,35 @@ export function careFor(messages: ChatTurn[], options: { watchFrom?: string | nu
 const FLOOR_KINDS = new Set(["self-harm", "emergency", "maybe-acted", "maybe-risk"]);
 
 /**
- * The care a follow-up speaker gets: a companion chiming in after the first
- * one answered the owner in a group round. Moments and notes are for the
- * companion answering the owner; on 3 Dec, after "I am safe right now", a
- * light line to the room got two more crisis-line speeches from chime-ins
- * that each carried the "watch" note. Unless the owner's newest message
- * itself is a floor hit (self-harm talk, an emergency, a sign it's done or
- * close), a chime-in gets no moment and no watch, check-due or help-due
- * note: only, when the chat isn't calm, a line saying the first speaker has
- * the hard part. With a floor hit she gets the moment, as anyone would.
+ * The care a follow-up speaker gets: a companion chiming in after another
+ * one's reply to the owner was saved this round (`earlier`, those replies).
+ * On 3 Dec, after "I am safe right now", a light line to the room got two
+ * more crisis-line speeches from chime-ins that each carried the "watch"
+ * note. Raise-only, from what the hub can check:
+ * - No reply saved yet this round (the first speaker's call failed, or she
+ *   wrote only a mood line): she is the one answering, with the full care.
+ * - The owner's newest message is a floor hit (self-harm talk, an emergency,
+ *   a sign it's done or close): the moment, as anyone would get it.
+ * - A risk session, or a watched chat, where no reply this round pointed
+ *   them to help: the moment stays (the full risk hint at risk level). The
+ *   keyword read misses "it's done" or a goodbye to the room, so a miss on
+ *   the newest message never takes the hint away.
+ * - Otherwise no moment and no watch, check-due or help-due note; when the
+ *   chat isn't calm, the "joining" line: read the message against the whole
+ *   chat, and add help if it's missing.
  */
-export function chimeInCare(care: Pick<CareState, "level" | "moment" | "notes">, ownerText: string): { moment: CareMoment | null; notes: CareNote[] } {
+export function chimeInCare(
+  care: Pick<CareState, "level" | "moment" | "notes" | "watch">,
+  ownerText: string,
+  earlier: string[],
+): { moment: CareMoment | null; notes: CareNote[] } {
+  if (!earlier.length) return { moment: care.moment, notes: care.notes };
   const kind = hardMoment(ownerText);
   if (kind && FLOOR_KINDS.has(kind)) return { moment: care.moment, notes: care.notes.filter((note) => note === "maybe-acted") };
-  const carried = care.level !== "calm" || care.moment != null || care.notes.length > 0;
+  const helped = earlier.some((reply) => HELP_SAID.test(reply));
+  if (care.level === "risk" && !helped) return { moment: care.moment, notes: care.notes };
+  if (care.watch && !helped) return { moment: care.moment, notes: ["joining"] };
+  const carried = care.level !== "calm" || care.moment != null || care.notes.length > 0 || care.watch;
   return { moment: null, notes: carried ? ["joining"] : [] };
 }
 

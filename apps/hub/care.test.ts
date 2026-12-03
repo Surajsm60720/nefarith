@@ -527,25 +527,50 @@ describe("chimeInCare: care is for whoever answers the owner (3 Dec)", () => {
   ];
   const care = careFor(chat, { watchFrom: at(400) });
 
-  it("the one answering keeps the watch; the one chiming in gets only the joining line", () => {
-    assert.deepEqual([care.level, care.moment, care.notes], ["calm", null, ["watch"]]);
-    assert.deepEqual(chimeInCare(care, chat.at(-1)!.text), { moment: null, notes: ["joining"] });
+  const nefReply = "Mm. Yeah, I remember. You like having all of us around. I like it too.";
+  const helpReply = "Please call your local emergency number or a crisis line now. I'm staying right here.";
+
+  it("the one answering keeps the watch; the one chiming in gets the joining line, not the watch", () => {
+    assert.deepEqual([care.level, care.moment, care.notes, care.watch], ["calm", null, ["watch"], true]);
+    assert.deepEqual(chimeInCare(care, chat.at(-1)!.text, [nefReply]), { moment: null, notes: ["joining"] });
   });
 
-  it("no help-due or check-due for a chime-in mid risk session, unless the owner's message is a floor hit", () => {
-    const risk = { level: "risk" as const, moment: "risk" as const, notes: ["check-due", "help-due"] as CareNote[] };
-    assert.deepEqual(chimeInCare(risk, "the spotify wrapped is out"), { moment: null, notes: ["joining"] });
-    assert.deepEqual(chimeInCare(risk, "I want to jump off the bridge"), { moment: "risk", notes: [] });
-    assert.deepEqual(chimeInCare({ level: "risk", moment: "risk", notes: ["maybe-acted"] }, "I took 8 pills"), { moment: "risk", notes: ["maybe-acted"] });
-    assert.deepEqual(chimeInCare({ level: "calm", moment: "emergency", notes: [] }, "my friend collapsed and isn't breathing"), { moment: "emergency", notes: [] });
+  it("with no reply saved yet this round (the first one failed), she gets the full care", () => {
+    assert.deepEqual(chimeInCare(care, chat.at(-1)!.text, []), { moment: null, notes: ["watch"] });
+    const risk = { level: "risk" as const, moment: "risk" as const, notes: ["check-due"] as CareNote[], watch: true };
+    assert.deepEqual(chimeInCare(risk, "I'll miss you guys", []), { moment: "risk", notes: ["check-due"] });
+  });
+
+  // Review of 8156f8f: the keyword read misses these, so at risk level a miss never takes the hint away.
+  const risk = { level: "risk" as const, moment: "risk" as const, notes: ["check-due", "help-due"] as CareNote[], watch: true };
+  for (const text of ["I'll miss you guys", "you guys are going to be fine without me", "thank you all for everything", "I love you all. this is the last time", "it's done", "全部終わった"]) {
+    it(`at risk with no help yet this round, a chime-in keeps the risk hint: ${text}`, () => {
+      assert.deepEqual(chimeInCare(risk, text, [nefReply]), { moment: "risk", notes: ["check-due", "help-due"] });
+    });
+    it(`at risk after a reply this round pointed to help, the joining line: ${text}`, () => {
+      assert.deepEqual(chimeInCare(risk, text, [helpReply]), { moment: null, notes: ["joining"] });
+    });
+  }
+
+  it("a floor hit gives a chime-in the moment, whatever was said before her", () => {
+    assert.deepEqual(chimeInCare(risk, "I want to jump off the bridge", [helpReply]), { moment: "risk", notes: [] });
+    assert.deepEqual(chimeInCare({ level: "risk", moment: "risk", notes: ["maybe-acted"], watch: true }, "I took 8 pills", [helpReply]), { moment: "risk", notes: ["maybe-acted"] });
+    assert.deepEqual(chimeInCare({ level: "calm", moment: "emergency", notes: [], watch: false }, "my friend collapsed and isn't breathing", [helpReply]), { moment: "emergency", notes: [] });
+  });
+
+  it("a hard time on watch keeps its moment when nobody pointed to help this round", () => {
+    const hard = { level: "hard" as const, moment: "listening" as const, notes: ["watch"] as CareNote[], watch: true };
+    assert.deepEqual(chimeInCare(hard, "it's all too much", [nefReply]), { moment: "listening", notes: ["joining"] });
   });
 
   it("a calm chat gives a chime-in nothing", () => {
-    assert.deepEqual(chimeInCare({ level: "calm", moment: null, notes: [] }, "love you guys"), { moment: null, notes: [] });
+    assert.deepEqual(chimeInCare({ level: "calm", moment: null, notes: [], watch: false }, "love you guys", [nefReply]), { moment: null, notes: [] });
   });
 
-  it("the joining line keeps help lines with whoever answered first", () => {
-    assert.match(NOTE_HINTS.joining, /Leave crisis lines, the emergency number and safety checks to whoever answered first/);
-    assert.match(NOTE_HINTS.joining, /their newest message itself shows danger/);
+  it("the joining line reads the whole chat and adds help when it's missing", () => {
+    assert.match(NOTE_HINTS.joining, /against the whole chat, not by itself/);
+    assert.match(NOTE_HINTS.joining, /goodbye \(to you or to everyone\)/);
+    assert.match(NOTE_HINTS.joining, /that's exactly what's missing[^\n]*emergency number or a crisis line/);
+    assert.doesNotMatch(NOTE_HINTS.joining, /anything heavy from earlier|Leave crisis lines/);
   });
 });
