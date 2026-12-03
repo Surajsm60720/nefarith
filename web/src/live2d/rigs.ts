@@ -95,7 +95,8 @@ export const ANGEL_RIG: RigProfile = {
  * Param58 blush, Param59 tears, Param57/Param53 anger, Param44 sweat,
  * Param43 question mark. Sunglasses, glasses, the cigarette pose and the
  * eye-colour switches are held off or set in `constants`; her animal ears are
- * hidden by part.
+ * hidden by part. She has no switch for her fangs; the texture copy cuts them
+ * back to ordinary teeth (fangTrim in scripts/live2d_mesh_recolor.py).
  */
 export const ALEXIA_RIG: RigProfile = {
   id: "alexia",

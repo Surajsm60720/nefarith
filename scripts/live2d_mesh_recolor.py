@@ -15,7 +15,7 @@ Within a role, colour changes are soft and luminance-preserving: each region kee
 its own shading by mapping the drawable's lightness range onto a [shadow, mid,
 highlight] ramp, irises keep their value and take a new hue, and skin is detected
 per pixel (softly) and left alone. Alpha is never changed, except where a layout
-asks for an ear tip to be faded out. No mesh, rig, or layout edits; the original
+asks for an ear tip to be faded out or a fang cut back to an ordinary tooth line. No mesh, rig, or layout edits; the original
 files are only read.
 """
 
@@ -186,7 +186,14 @@ OPTIONS: dict[str, dict] = {
     # gold trim and buttons wine as well.
     "cincau": {"accentHue": (48, 22, 32), "accentSat": (0.3, 0.45), "darkBelow": 0.32, "hairSpan": (0.2, 0.85)},
     # Yuri on Alexia: the black top and jacket take the plum ramp through "dark"; greys go silver.
-    "alexia": {"darkBelow": 0.42, "hairSpan": (0.45, 0.95)},
+    "alexia": {
+        "darkBelow": 0.42,
+        "hairSpan": (0.45, 0.95),
+        # Vampire fangs → ordinary teeth: her upper-teeth drawable has a pointed canine at each
+        # corner. Each one is cut back to the tooth line running from the outer edge to the
+        # incisors' edge (trim_fangs), so her teeth read as normal at every mouth shape.
+        "fangTrim": {"ArtMesh116": [(0.1696, 0.5315, 0.2640, 0.6496), (0.7526, 0.6496, 0.8469, 0.5236)]},
+    },
     "tubasa": {
         "accentHue": (215, 32, 46),
         "accentSat": (0.28, 0.4),
@@ -392,6 +399,45 @@ def rasterise(d: dict, width: int, height: int) -> tuple[tuple[int, int, int, in
     return (x0, y0, x1, y1), np.array(m) > 0
 
 
+# fangTrim: {drawable id: [(u0, v0, u1, v1), ...]}. Each segment is a straight tooth line in
+# fractions of the drawable's UV box (u right, v down). Between u0 and u1, whatever lies below the
+# line is cut away: a band of the drawable's own outline colour (FANG_LINE of the box height) is
+# drawn along the line and everything under it turns transparent. Applied to the source texture
+# before it is scaled, so the cut is anti-aliased at full resolution.
+FANG_LINE = 0.1
+
+
+def trim_fangs(im: Image.Image, d: dict, segments: list[tuple[float, float, float, float]]) -> bool:
+    """Cut a drawable's fangs back to the tooth line, in place (see fangTrim above)."""
+    width, height = im.size
+    r = rasterise(d, width, height)
+    if r is None:
+        return False
+    (x0, y0, x1, y1), m = r
+    m = ndimage.binary_dilation(m, iterations=2)
+    uv = d["uvs"]
+    us, vs = [uv[2 * k] * width for k in range(len(uv) // 2)], [(1 - uv[2 * k + 1]) * height for k in range(len(uv) // 2)]
+    bx, by, bw, bh = min(us), min(vs), max(max(us) - min(us), 1e-3), max(max(vs) - min(vs), 1e-3)
+    sub = np.array(im.crop((x0, y0, x1, y1))).astype(np.float32) / 255.0
+    rgb, alpha = sub[..., :3], sub[..., 3]
+    dark = m & (alpha > 0.8) & (luminance(rgb) < 0.45)
+    if dark.sum() < 4:
+        return False
+    ink = np.median(rgb[dark], axis=0)
+    ys, xs = np.mgrid[y0:y1, x0:x1].astype(np.float32) + 0.5
+    thick = FANG_LINE * bh
+    for u0, v0, u1, v1 in segments:
+        (ax, ay), (cx, cy) = sorted([(bx + u0 * bw, by + v0 * bh), (bx + u1 * bw, by + v1 * bh)])
+        within = m & (xs >= ax) & (xs <= cx)
+        below = ys - (ay + (cy - ay) * np.clip((xs - ax) / max(cx - ax, 1e-3), 0, 1))
+        inked = smooth(-0.5, 0.5, below) * within
+        rgb = rgb * (1 - inked[..., None]) + ink * inked[..., None]
+        alpha = np.where(within, alpha * (1 - smooth(thick - 0.5, thick + 0.5, below)), alpha)
+    sub = np.concatenate([rgb, alpha[..., None]], axis=-1)
+    im.paste(Image.fromarray(np.clip(sub * 255 + 0.5, 0, 255).astype(np.uint8), "RGBA"), (x0, y0))
+    return True
+
+
 def main() -> None:
     if len(sys.argv) < 7:
         sys.exit("usage: live2d_mesh_recolor.py <layout> <palette> <edge> <mesh.json> <out dir> <texture.png> [...]")
@@ -408,6 +454,10 @@ def main() -> None:
     counts: dict[str, int] = {}
     for ti, path in enumerate(textures):
         im = Image.open(path).convert("RGBA")
+        for d in mesh["drawables"]:
+            segments = opts.get("fangTrim", {}).get(d["id"])
+            if segments and d["texture"] == ti and trim_fangs(im, d, segments):
+                counts["fang-trim"] = counts.get("fang-trim", 0) + 1
         if max(im.size) > edge:
             scale = edge / max(im.size)
             im = im.resize((round(im.width * scale), round(im.height * scale)), Image.LANCZOS)
