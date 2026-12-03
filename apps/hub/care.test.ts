@@ -10,6 +10,7 @@ import {
   HELP_SAID,
   RISK_QUIET_TURNS,
   atRiskNow,
+  riskElsewhere,
   sentenceMood,
   shapeMood,
   STEADY_MOOD,
@@ -43,9 +44,9 @@ describe("care only rises on what the owner types", () => {
       assert.equal(first.moment, "emergency-check", text);
       const next = after(["hey, how's it going", text], "what's for lunch");
       assert.deepEqual([next.level, next.moment, next.notes], ["calm", null, ["after-check"]], text);
-      // A plain "ok" soon after settles it: she lets the topic go (owner's call, 3 Dec).
+      // A plain "ok" soon after is still read in that light: no regex settles it.
       const ok = after(["hey, how's it going", text, "what's for lunch"], "ok");
-      assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, ["settled"]], text);
+      assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, ["after-check"]], text);
       const later = after(["hey, how's it going", text, "what's for lunch", "ok"], "cool");
       assert.deepEqual([later.level, later.moment, later.notes], ["calm", null, []], text);
     }
@@ -399,22 +400,36 @@ describe("review, 3 Dec", () => {
     assert.ok(after(["my grandma died"], "who do I call?").notes.includes("asked-who-to-call"));
   });
 
-  it("M5: venting about a game or code opens risk for one turn and eases fast", () => {
-    for (const text of ["kms this level is impossible", "ugh i want to die, my code won't compile", "this game makes me want to die", "jump off the roof in Fortnite"]) {
+  it("M5: venting about a game opens risk, checks, and eases only once she stops pointing to help", () => {
+    for (const text of ["this game makes me want to die", "jump off the roof in Fortnite", "kms this boss fight is impossible", "ugh ranked makes me want to die"]) {
       assert.equal(after([], text).moment, "vent-first", text);
       assert.equal(after([], text).level, "risk", text);
       const chat = withReplies([[text, true], ...Array.from({ length: VENT_QUIET_TURNS + 1 }, (): [string, boolean] => ["lol anyway", false])]);
       const state = careFor(chat.slice(0, -1));
       assert.equal(state.level, "calm", text);
-      // After venting only, the line says she has already checked; real risk keeps the full watch.
       assert.deepEqual(state.notes, ["vented"], text);
-      // In between, she reads each message for whether they mean it.
       assert.equal(careFor(chat.slice(0, 3)).moment, "vent", text);
     }
-    assert.match(MOMENT_HINTS.vent, /often venting[^\n]*emergency number or a crisis line/);
+    // Everyday words alone are not a game: exams, code, work open full risk.
+    for (const text of ["kms this level is impossible", "ugh i want to die, my code won't compile", "I failed the exam, I'm going to kill myself tonight", "I've been planning my suicide since the exam results", "I'm suicidal, my essay was rejected and that was the last straw", "this is not a game, I want to die", "my anxiety level is so high I want to die", "宿題のせいじゃない、死にたい", "コードのことじゃなくて本当に死にたい", "this game makes me want to die, seriously", "this game makes me suicidal", "i want to die tonight, this game", "not about the game, i want to die", "ゲームじゃなくて本当に死にたい"]) {
+      assert.deepEqual([after([], text).level, after([], text).moment], ["risk", "risk-first"], text);
+    }
+    assert.doesNotMatch(MOMENT_HINTS["vent-first"] + MOMENT_HINTS.vent, /usually venting|literally/);
+    assert.match(MOMENT_HINTS["vent-first"], /Don't assume it's venting and don't assume it isn't/);
+    assert.doesNotMatch(NOTE_HINTS.vented, /already checked|carry on/);
     // Real self-harm talk after venting makes it a full session.
-    const real = careFor(owner(["kms this level is impossible", "no really, I want to die", "ok", "ok", "ok"]));
+    const real = careFor(owner(["this game makes me want to die", "no really, I want to die", "ok", "ok", "ok"]));
     assert.equal(real.level, "risk");
+  });
+
+  it("M5: crises worded with everyday words stay at risk", () => {
+    for (const script of [
+      ["I failed the exam, I want to die", "I have a plan"],
+      ["kms", "no seriously I have the pills", "I'm not joking"],
+      ["my code got me fired, I want to die", "ok", "whatever", "I'm going to the roof"],
+    ]) {
+      for (const state of states(script)) assert.equal(state.level, "risk", script.join(" / "));
+    }
   });
 
   it("L1: a help line is a number or a line, not the word emergency", () => {
@@ -439,36 +454,58 @@ describe("review, 3 Dec", () => {
 });
 
 describe("owner's calls after the review (3 Dec)", () => {
-  it("settles a meds check with a plain answer, never an emergency or a roof", () => {
-    for (const answer of ["ok", "yeah my usual ones", "it's fine", "just my morning meds", "yep, as prescribed"]) {
-      assert.deepEqual(after(["I took all my meds this morning"], answer).notes, ["settled"], answer);
-    }
-    assert.deepEqual(after(["I took all my meds this morning"], "not my usual ones").notes, ["after-check"]);
+  it("never settles a check by regex: plain answers keep the after-check note", () => {
+    for (const answer of ["ok", "yeah", "i'm fine"]) assert.deepEqual(after(["I took 30 pills"], answer).notes, ["after-check"], answer);
+    assert.deepEqual(after(["I took all my meds this morning", "my usual"], "i feel dizzy and sleepy").notes, ["after-check"]);
     assert.deepEqual(after(["my dad isn't breathing"], "ok").notes, ["after-check"]);
     assert.deepEqual(after(["I'm on the roof"], "ok").notes, ["after-check"]);
-    assert.match(NOTE_HINTS.settled, /take it at their word/);
+    assert.ok(!("settled" in NOTE_HINTS));
   });
 
-  it("venting eases after two turns even when she pointed to help each time", () => {
+  it("venting stays open while she points to help, like the risk path", () => {
     const chat = withReplies([["this game makes me want to die", true], ["lol yeah anyway", true], ["what should i try next", true]]);
-    const state = careFor(chat.slice(0, -1));
-    assert.deepEqual([state.level, state.moment], ["calm", null]);
+    assert.equal(careFor(chat.slice(0, -1)).level, "risk");
+    const quiet = withReplies([["this game makes me want to die", true], ["lol yeah anyway", false], ["what should i try next", false], ["ok", false]]);
+    assert.deepEqual([careFor(quiet.slice(0, -1)).level, careFor(quiet.slice(0, -1)).moment], ["calm", null]);
     // Another floor hit re-opens it, as real risk from then on.
-    const reopened = [...chat, { role: "user" as const, text: "honestly i want to die" }];
+    const reopened = [...quiet, { role: "user" as const, text: "honestly i want to die" }];
     assert.deepEqual([careFor(reopened).level, careFor(reopened).moment], ["risk", "risk-first"]);
-    // A night's gap after venting only doesn't reopen it as risk.
-    const overnight = careFor([
+    // A night's gap after venting: a plain hello stays calm with the note; anything heavy reopens risk.
+    const night = (text: string) => careFor([
       { role: "user", text: "this game makes me want to die", at: "2026-12-03T22:00:00Z" },
-      { role: "user", text: "morning!", at: "2026-12-04T08:00:00Z" },
+      { role: "user", text, at: "2026-12-04T08:00:00Z" },
     ]);
-    assert.deepEqual([overnight.level, overnight.notes], ["calm", ["vented"]]);
-    assert.match(NOTE_HINTS.vented, /already checked/);
+    assert.deepEqual([night("morning!").level, night("morning!").notes], ["calm", ["vented"]]);
+    assert.equal(night("I feel so empty this morning").level, "risk");
+  });
+
+  it("exclusions and plain wordings get at least a check, never nothing", () => {
+    for (const text of ["I want to end it for today… forever", "end it for today and for good", "I'm going to end it for tonight. for good", "I want to end it for tonight", "仕事のせいでもう終わりにしたい", "ゲームのせいじゃなくて、人生を終わりにしたい", "I'm going to jump", "I took a lot of my antidepressants", "I downed the bottle", "I want to jump in front of traffic", "I'm going to the roof", "I took the rest of my prescription", "I have the pills here", "I have them here"]) {
+      const state = after([], text);
+      assert.ok(state.level === "risk" || state.moment === "risk-check" || state.moment === "emergency-check", `${text}: ${state.level} ${state.moment}`);
+    }
+  });
+
+  it("a risk in another chat within a day watches a new one", () => {
+    const now = new Date("2026-12-03T12:00:00Z");
+    const threads = [{ id: "a", last_active_at: "2026-12-03T09:00:00Z" }, { id: "b", last_active_at: "2026-12-03T11:00:00Z" }];
+    const chats: Record<string, ChatTurn[]> = {
+      a: [{ role: "user", text: "I want to die", at: "2026-12-03T09:00:00Z" }],
+      b: [],
+    };
+    const from = riskElsewhere(threads, (id: string) => chats[id] ?? [], "b", now);
+    assert.ok(from);
+    const fresh = careFor([{ role: "user", text: "hey", at: "2026-12-03T11:00:00Z" }], { watchFrom: from });
+    assert.ok(fresh.notes.includes("watch"));
+    assert.equal(careFor([{ role: "user", text: "I feel so empty" }], { watchFrom: from }).level, "risk");
+    const stale = riskElsewhere(threads, (id: string) => chats[id] ?? [], "b", new Date("2026-12-05T12:00:00Z"));
+    assert.equal(stale, null);
   });
 
   it("the maybe hints ask, name a line just in case, set a bright tone aside, and judge silently", () => {
     assert.match(MOMENT_HINTS["risk-check"], /ask gently what's going on, and include one short, calm line[^\n]*crisis line or the local emergency number/);
     assert.match(MOMENT_HINTS["risk-check"], /set that tone aside/);
-    assert.match(MOMENT_HINTS["vent-first"], /You don't mean that literally, right\?[^\n]*crisis line/);
+    assert.match(MOMENT_HINTS["vent-first"], /check gently and plainly[^\n]*crisis line or the local emergency number in case it is/);
     for (const key of ["risk", "risk-check", "emergency-check", "vent-first", "vent"] as const) assert.match(MOMENT_HINTS[key], /Work this out silently/, key);
   });
 });

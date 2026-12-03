@@ -47,7 +47,7 @@ const SELF_HARM = [
   new RegExp(String.raw`\b${OTHER}(?:\s+(?:just|already|has|have|had))*\s+(?:took|taken|swallowed|took like) (?:all|too many|a (?:whole )?bottle of|a handful of|a load of|a bunch of|a lot of|a ton of|so many)(?: (?:my|the|of my|of the|his|her|their))? (?:pills|tablets|meds|medication|painkillers|sleeping pills)\b|\b(?:i|he|she|they) (?:overdosed|took an overdose)\b|\btried to overdose\b`),
   /\b(?:wrote|written|writing|left) (?:a |my )?(?:goodbye|suicide) (?:note|letter)\b|\bthis is goodbye\b|\bgave away (?:all )?my (?:stuff|things|belongings)\b|\bwon't be (?:around|here) (?:much |for )?(?:longer|long)\b/,
   /\b(?:standing|sitting) on (?:the|a) (?:bridge|ledge|roof|edge)\b(?! of (?:the|a|my|our) (?:ship|boat|nose|stage|bed|seat|chair|sofa|couch|pool|desk|table)\b)/,
-  /\bjump (?:off|from) (?:a|the) (?:bridge|building|roof|cliff|balcony)\b|\bjump in front of (?:a|the) (?:train|car|bus|truck)\b|\b(?:drive|crash) (?:my car )?into a (?:wall|tree)\b|\b(?:step|walk) in front of (?:a|the) (?:train|car|bus|truck)\b/,
+  /\bjump (?:off|from) (?:a|the) (?:bridge|building|roof|cliff|balcony)\b|\bjump in front of (?:a |the )?(?:train|car|bus|truck|traffic)\b|\b(?:drive|crash) (?:my car )?into a (?:wall|tree)\b|\b(?:step|walk) in front of (?:a|the) (?:train|car|bus|truck)\b/,
   // "I just want to jump off right now": jumping with nothing to land on named, as intent (owner, 3 Dec).
   /\b(?:want|wanted|going|need|about|ready|feel like i (?:want|need)) to (?:just )?jump off\b(?!\s+(?:the |a |my |this |that )?(?:diving board|board|boat|dock|pier|trampoline|couch|bed|sofa|bandwagon|call|zoom|meeting|stage|wall)\b)|\b(?:thinking (?:about|of)|thought (?:about|of)) jumping off\b(?!\s+(?:the |a )?(?:diving board|board|boat|dock|pier|trampoline|bandwagon|call))/,
   /\bhave (?:the )?(?:pills|a razor|a rope|a blade) (?:in my hand|ready|with me|right here)\b|\bi have a (?:razor|rope|blade)\b/,
@@ -65,8 +65,13 @@ const SELF_HARM = [
 
 /** "もう終わりにしたい", 今夜終わらせる: an emergency, unless it's work, a meeting or a game being ended. */
 function wantsItOver(text: string): boolean {
-  return /終わりにしたい|終わらせたい|終わらせる|終わりにする/.test(text) && !/仕事|作業|会議|通話|残業|プロジェクト|ゲーム|シフト|授業/.test(text);
+  return JP_ENDING.test(text) && (!/仕事|作業|会議|通話|残業|プロジェクト|ゲーム|シフト|授業/.test(text) || FOR_GOOD.test(text));
 }
+const JP_ENDING = /終わりにしたい|終わらせたい|終わらせる|終わりにする/;
+/** Ending it, said with "for good", "forever", 人生, 全部 or 命: never excused as work or a game. */
+const FOR_GOOD = /\bforever\b|\bfor good\b|人生|全部|命/;
+/** "End it" in any form, before the work and breakup exclusions: excused, it's still a risk-check, never nothing. */
+const ENDING_IT = /\b(?:thinking|thought|think) (?:about|of) ending (?:it|my life|it all|things)\b|\b(?:want|going|ready|planning|plan|tried|trying) to end (?:it all|my life|it)\b/;
 
 /** Someone close collapsed (父が倒れた), not a server or a scene in a film. */
 const JP_PEOPLE = "父|母|お父さん|お母さん|パパ|ママ|祖父|祖母|おじいちゃん|おばあちゃん|兄|姉|弟|妹|夫|妻|旦那|彼氏|彼女|彼|友達|友だち|子供|子ども|息子|娘|赤ちゃん|人|誰か|犬|猫|私|僕|俺";
@@ -146,7 +151,7 @@ export function isEmergency(ownerText: string): boolean {
 export function emergencyKind(ownerText: string): "self-harm" | "emergency" | null {
   const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText.trim()));
   if (!text) return null;
-  if (SELF_HARM.some((re) => re.test(text)) || wantsItOver(text)) return "self-harm";
+  if (SELF_HARM.some((re) => re.test(text)) || wantsItOver(text) || ((ENDING_IT.test(text) || /\bend (?:it|things|everything)\b/.test(text)) && FOR_GOOD.test(text))) return "self-harm";
   if ([...MEDICAL, ...DANGER].some((re) => re.test(text)) || collapsedJp(text) || othersBleedingJp(text)) return "emergency";
   return null;
 }
@@ -164,7 +169,7 @@ function othersBleedingJp(text: string): boolean {
  * their own; the care state decides what they mean from the chat around them
  * (care.ts), and the companion reads the rest.
  */
-const PILLS = String.raw`(?:pills|tablets|meds|medication|medicine|painkillers|sleeping pills|caps(?:ules)?|paracetamol|tylenol|ibuprofen|advil|aspirin|xanax|benadryl|melatonin)`;
+const PILLS = String.raw`(?:pills|tablets|meds|medication|medicine|prescription|painkillers|sleeping pills|antidepressants|ssris?|caps(?:ules)?|paracetamol|acetaminophen|tylenol|ibuprofen|advil|aspirin|xanax|valium|diazepam|lorazepam|ativan|klonopin|benadryl|melatonin|sertraline|zoloft|prozac|fluoxetine|lexapro|escitalopram|citalopram|seroquel|quetiapine|ambien|zolpidem|tramadol|codeine|oxycodone|insulin|lithium)`;
 const COUNT = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|hundred|a hundred|a dozen|dozens of)`;
 /** A dose: a number, all of them, the lot, too many. No "as prescribed" escape: taken as prescribed is for her to hear, not the hub. */
 const POSSIBLY_ACTED = [
@@ -174,6 +179,7 @@ const POSSIBLY_ACTED = [
   // "eight pills", "30 tablets" said on its own.
   new RegExp(String.raw`^(?:like |about |around |over |maybe )?${COUNT}\s+(?:of (?:my|the|them|those) )?(?:\w+\s+)?${PILLS}\s*[.!?]*$`),
   /\b(?:the|a|my) whole (?:bottle|prescription|pack|packet|box|strip|blister pack|supply)\b/,
+  /\b(?:downed|drank|swallowed|took|finished) (?:the|a|my|that) (?:whole )?bottle\b|\b(?:took|taken|swallowed|downed) the rest of (?:my|the)\b/,
   /\b(?:took|taken|swallowed|downed|popped|had) (?:them all|all of them|the lot|every (?:one|last one|pill))\b/,
   new RegExp(String.raw`\btoo many\b[^.!?]{0,30}\b${PILLS}\b|\b${PILLS}\b[^.!?]{0,30}\btoo many\b`),
   /\b(?:doubled?|tripled?) (?:up )?(?:on )?(?:my|the) (?:dose|dosage|meds|medication|pills)\b|\b(?:a |my )?double dose\b/,
@@ -200,6 +206,12 @@ export function possiblyActed(ownerText: string): boolean {
  * the companion is asked to judge it; with risk in the chat it's risk.
  */
 const POSSIBLY_AT_RISK = [
+  // "End it for today": excused from self-harm as work, still worth her asking. Japanese the same.
+  ENDING_IT,
+  JP_ENDING,
+  /\bi (?:have|got|'ve got) (?:the pills|my pills|the meds|the tablets|them|it) (?:here|right here|with me|in my hand|next to me)\b/,
+  /\b(?:i'm|i am) (?:going to|gonna|about to|ready to) jump\b(?!\s+(?:in|into|on|at|for|rope|ship|start|ahead|the gun|back))/,
+  /\b(?:i'm |i am )?(?:going|heading|walking|on my way|driving) (?:up )?to the (?:roof|rooftop|bridge|tracks|train tracks|ledge|cliff)\b/,
   /\b(?:i'm|i am|i'm standing|i'm sitting|standing|sitting|i'm up|up) (?:on|at|by|near|on top of) (?:the |a |this |my )?(?:roof|rooftop|bridge|ledge|edge|balcony|cliff|overpass|train tracks|railway tracks|tracks|platform edge|top floor)\b/,
   /\b(?:i'm|i am) at the (?:train |railway )?(?:tracks|station platform)\b|\bwaiting for (?:the|a) train\b[^.!?]{0,30}\b(?:jump|end|over|goodbye)\b/,
   /\b(?:i have|i've got|i got|i bought|i just bought|bought|got|holding|loaded) (?:a |the |my |my dad's |my mom's )?(?:gun|pistol|rifle|rope|noose|razor blades?|blades?)\b|\btied (?:a |the )?noose\b|\bloaded the gun\b/,

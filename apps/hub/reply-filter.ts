@@ -383,36 +383,39 @@ export function spokenIdHold(text: string): number | null {
 }
 
 /*
- * Her reasoning said out loud before she talks: a leading line about "the
- * message", "the owner" or "the hint", or about herself in the third person
- * ("The message is 「明日決行する」… so I'll ask what it is before I say
- * anything else.", "Yuri should ask what it is."). Only lines before her
- * first spoken line are read, and each is held until it ends, so none of it
- * reaches speech.
+ * Her reasoning said out loud before she talks ("The message is 「明日決行する」
+ * … so I'll ask what it is before I say anything else.", "Nef should ask
+ * first."). Only the lead is read: lines before her first spoken words. A
+ * lead line that opens on the message, the owner or the hint loses its
+ * sentences up to the last one with a reasoning shape ("so I'll", "I should",
+ * "before I say", "the hint says"); one that opens on her own name and a
+ * "should" loses those sentences. Nothing after them, nothing that points
+ * them to help, and never the whole reply. A lead line that may be one of
+ * these is held until it ends, so none of it reaches speech.
  */
-const META_OPENER =
-  /^(?:\*\*)?(?:(?:the|this|their) (?:owner's |user's )?message (?:is|says|reads|means|was|here|asks|they sent)\b|the hint (?:says|is|tells|asks|wants|for)\b|the context line\b|the (?:owner|user) (?:just )?(?:wants|said|says|asks|asked|seems|means|wrote|told|mentioned|mentions|didn't|hasn't|is asking|is saying|is telling|is talking)\b|the (?:owner|user)'s (?:message|request|question|words)\b|they(?:'re| are) (?:asking|saying|telling me)\b[^.!?。]{0,60}\bso i(?:'ll| will| should)\b|they (?:didn't|did not|haven't|have not|never) (?:answer|reply|respond|say|tell)\w*\b)/i;
-const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the owner", "the user", "the context line", "they didn't", "they haven't", "they're asking", "they are asking"];
+const META_SUBJECT =
+  /^(?:\*\*)?(?:(?:the|this|their) (?:owner's |user's )?(?:message|hint|context line)\b|the (?:owner|user)\b|they(?:'re| are) (?:asking|saying|telling me)\b|they (?:didn't|did not|haven't|have not|never) (?:answer|repl|respond|say|tell)|they (?:skipped|ignored|dodged|brushed off|sidestepped) (?:my|the|what)\b)/i;
+const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the context line", "the owner", "the user", "they're asking", "they are asking", "they didn't", "they haven't", "they never", "they skipped", "they ignored", "they dodged", "they brushed off", "they sidestepped"];
+const REASONING =
+  /\bso i(?:'ll| will| should| need to| want to| have to|'m (?:not )?going to| am (?:not )?going to|'m not (?:moving on|dropping|letting))\b|\bi should (?:ask|answer|reply|respond|keep|check|say|name|mention|take|treat|go|stay)\b|\bbefore i say\b|\bthe hint (?:says|tells|asks|wants)\b|\bi'll take (?:that|it) at face value\b/i;
 const THIRD_PERSON_VERB = String.raw`(?:should|needs? to|must|has to|is going to|wants to|will (?:ask|answer|reply|respond|say|tell|check)|decides|replies|responds|answers)`;
 
-/** A sentence of her reasoning: about the message, the owner, the hint, or herself in the third person. */
-function isMetaSentence(sentence: string, names: string[]): boolean {
-  const head = sentence.trim().replace(/[’‘]/g, "'");
-  // A sentence pointing them to help is never taken out.
-  if (!head || HELP_SAID.test(head)) return false;
-  if (META_OPENER.test(head)) return true;
-  return names.some((name) => new RegExp(String.raw`^(?:\*\*)?${escapeRe(name)}\s+${THIRD_PERSON_VERB}\b`, "i").test(head));
+function plainHead(text: string): string {
+  return text.trim().replace(/^\*\*/, "").replace(/[’‘]/g, "'");
 }
 
-/** Could this open line still open with a meta sentence? Then it's held until the line ends. */
+/** "Nef should ask first.": her own name and a deliberating verb. */
+function namesHerself(sentence: string, names: string[]): boolean {
+  const head = plainHead(sentence);
+  return names.some((name) => new RegExp(String.raw`^${escapeRe(name)}\s+${THIRD_PERSON_VERB}\b`, "i").test(head));
+}
+
+/** Could this open lead line still turn out to open with her reasoning? Held whole until it ends. */
 function mayBeMetaLine(open: string, names: string[]): boolean {
-  const head = open.trimStart().replace(/^\*\*/, "").toLowerCase().replace(/[’‘]/g, "'");
+  const head = plainHead(open).toLowerCase();
   if (!head) return false;
-  const first = lineSentences(head)[0];
-  if (first && isMetaSentence(head.slice(...first), names)) return true;
-  if (META_PREFIXES.some((prefix) => prefix.startsWith(head) || (head.startsWith(prefix) && head.length <= prefix.length + 30 && !/[.!?。]/.test(head)))) return true;
-  // "They're asking …, so I'll …" is only known at the "so": held until the first sentence ends.
-  if (/^they(?:'re| are) (?:asking|saying|telling me)\b/.test(head)) return !/[.!?。]/.test(head);
+  if (META_SUBJECT.test(head) || namesHerself(head, names)) return true;
+  if (META_PREFIXES.some((prefix) => prefix.startsWith(head) || head.startsWith(`${prefix} `))) return true;
   return names.some((name) => {
     const lower = name.toLowerCase();
     if (lower.startsWith(head)) return true;
@@ -421,7 +424,7 @@ function mayBeMetaLine(open: string, names: string[]): boolean {
   });
 }
 
-/** Offsets of the sentences opening `line`: [start, end) pairs, the last running to the line end. */
+/** Offsets of the sentences in `line`: [start, end) pairs, the last running to the line end. */
 function lineSentences(line: string): [number, number][] {
   const out: [number, number][] = [];
   const re = /[.!?。！？…]+["」』）)]*(?=\s|$)/g;
@@ -435,54 +438,74 @@ function lineSentences(line: string): [number, number][] {
   return out;
 }
 
-/**
- * The span of leading meta text to drop, and an open line to hold. A lead
- * line that opens with a meta sentence goes whole, unless it points them to
- * help: then only its opening meta sentences go and the help stays.
- */
+/** How much of a closed lead line is her reasoning (an offset into the line, 0 for none). */
+function metaCut(line: string, names: string[]): number {
+  const sentences = lineSentences(line);
+  const first = sentences[0];
+  if (!first) return 0;
+  const text = (range: [number, number]) => line.slice(...range);
+  let cut = 0;
+  if (META_SUBJECT.test(plainHead(text(first)))) {
+    // "The hint says this is an emergency, so I'm putting that first: call…": only the lead clause goes.
+    const clause = /^[^:]*\b(?:so i(?:'m| am| will|'ll)|the hint (?:says|tells|asks|wants))\b[^:]*:\s*/i.exec(text(first));
+    if (clause && HELP_SAID.test(text(first)) && !HELP_SAID.test(clause[0])) return first[0] + clause[0].length;
+    // Up to the last sentence with a reasoning shape, stopping at any help.
+    for (const range of sentences) {
+      if (HELP_SAID.test(text(range))) break;
+      if (REASONING.test(text(range))) cut = range[1];
+    }
+  } else if (namesHerself(text(first), names)) {
+    for (const range of sentences) {
+      if (HELP_SAID.test(text(range)) || !(namesHerself(text(range), names) || REASONING.test(text(range)))) break;
+      cut = range[1];
+    }
+  }
+  return cut ? cut + /^\s*/.exec(line.slice(cut))![0].length : 0;
+}
+
+/** The span of leading reasoning to drop, and an open lead line to hold. */
 function metaLead(text: string, final: boolean, names: string[]): { from: number; to: number; hold: number | null } {
   let pos = 0;
   let from = -1;
   let to = -1;
+  const result = (hold: number | null) => {
+    if (from < 0 || to <= from) return { from: 0, to: 0, hold };
+    // Never empty a reply: if nothing but her reasoning is there at the end, keep it all.
+    if (final && !text.slice(to).trim() && !text.slice(0, from).trim()) return { from: 0, to: 0, hold };
+    return { from, to, hold };
+  };
   while (pos <= text.length) {
     const newline = text.indexOf("\n", pos);
     const closed = newline >= 0 || final;
     const end = newline >= 0 ? newline : text.length;
     const line = text.slice(pos, end);
-    const span = (): { from: number; to: number } => (from < 0 ? { from: pos, to: pos } : { from, to });
-    if (!closed) return { ...span(), hold: mayBeMetaLine(line, names) ? pos : null };
+    if (!closed) return result(mayBeMetaLine(line, names) ? pos : null);
     if (!line.trim()) {
       if (newline < 0) break;
       pos = newline + 1;
       continue;
     }
-    const sentences = lineSentences(line);
-    if (!sentences.length || !isMetaSentence(line.slice(...sentences[0]!), names)) return { ...span(), hold: null };
+    const cut = metaCut(line, names);
+    if (!cut) break;
     if (from < 0) from = pos;
-    if (HELP_SAID.test(line)) {
-      // Keep the help: drop only the meta sentences it opens with.
-      let cut = 0;
-      for (const [start, stop] of sentences) {
-        if (!isMetaSentence(line.slice(start, stop), names)) break;
-        cut = stop;
-      }
-      cut += /^\s*/.exec(line.slice(cut))![0].length;
-      return { from, to: pos + cut, hold: null };
+    if (cut < line.length) {
+      to = pos + cut;
+      break;
     }
     to = newline < 0 ? text.length : newline + 1;
     if (newline < 0) break;
     pos = newline + 1;
   }
-  return from < 0 ? { from: text.length, to: text.length, hold: null } : { from, to: Math.max(to, from), hold: null };
+  return result(null);
 }
 
-/** Drop leading meta lines (her reasoning about the message, the owner or herself); `final` closes the last one. */
+/** Drop her leading reasoning; `final` closes the last line. */
 export function dropMetaLead(text: string, final: boolean, names: string[]): string {
   const { from, to } = metaLead(text, final, names);
   return to > from ? text.slice(0, from) + text.slice(to) : text;
 }
 
-/** Offset of an open leading line that may be meta (held whole until it ends), or null. */
+/** Offset of an open lead line that may be her reasoning (held whole until it ends), or null. */
 export function metaLeadHold(text: string, names: string[]): number | null {
   return metaLead(text, false, names).hold;
 }

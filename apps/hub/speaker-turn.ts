@@ -12,7 +12,7 @@ import {
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
-import { careFor, HELP_SAID, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
+import { careFor, HELP_SAID, riskElsewhere, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
@@ -187,7 +187,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const chat = history.map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
     if (chat.filter((message) => message.role === "user").at(-1)?.text !== content) chat.push({ role: "user", text: content, at: new Date().toISOString() });
     const ownerTurns = chat.filter((message) => message.role === "user");
-    const care = careFor(chat);
+    const toChat = (threadId: string) => db.listMessages(threadId).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+    const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, new Date()) });
     const whisper = whisperState(ownerTurns);
     const voice = { level: care.level, moment: care.moment, notes: care.notes, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
     /** A hard conversation in progress: no stated preference is saved without their yes. */

@@ -35,7 +35,7 @@ export type CareMoment =
   | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "after-check" | "settled" | "asked-who-to-call" | "vented" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "vented" | "check-due" | "help-due" | "watch";
 
 export type CareState = {
   level: CareLevel;
@@ -87,18 +87,17 @@ const ASKS_CRISIS_LINE = /\b(?:suicide|crisis) (?:hotline|helpline|line|number|t
 /** They ask who to call: answered when the chat is hard, at risk, or watched ("who do I call to fix my wifi" isn't). */
 const ASKS_WHO_TO_CALL = /\b(?:what|which) (?:number|hotline|line) (?:do|should|can) i\b|\bwho (?:do|should|can|could) i (?:call|ring|talk to|text)\b|\bwhere (?:do|can) i get help\b|どこに電話|誰に電話/;
 
-/**
- * A plain answer that settles a maybe as ordinary ("ok", "yeah my usual
- * ones", "it's fine"), the whole message. Read only in a calm chat within two
- * turns of an emergency-check (pills or bleeding); it changes no level, only lets
- * her drop the topic (owner's call after the review, 3 Dec).
- */
-const SETTLED =
-  /^(?=\S)(?:(?:ok(?:ay)?|k|yeah|yes|yep|yup|ya|sure|fine|all good|it's fine|it's ok(?:ay)?|i'm fine|i'm ok(?:ay)?|it's normal|that's normal)[,.!\s]*)*(?:(?:just |only )?(?:my |the )?(?:usual|normal|regular|daily|morning)(?: ones| dose| meds| pills| amount| stuff)?|as (?:prescribed|usual|always)|nothing extra|the normal amount|like every day|every morning|same as always)?[.!\s]*$/;
+/** Venting about a game, and only a game: "this game makes me want to die", "kms this boss fight". */
+const GAME_WORDS =
+  /\b(?:game|games|gaming|boss fight|respawn|respawning|ranked|raid|fortnite|valorant|elden ring|dark souls|minecraft|league of legends|overwatch|apex legends|genshin|call of duty|cod warzone)\b|ゲーム/;
+/** Never venting: suicide named, a plan, a time, a means, or them saying they mean it. */
+const MEANS_IT =
+  /suicid|\bplan(?:s|ned|ning)?\b|\b(?:tonight|tomorrow|today|right now|this weekend)\b|not (?:a|just a) game|not about|seriously|i mean it|not joking|\b(?:pills?|meds|tablets|rope|noose|gun|knife|blade|razor)\b|じゃなくて|じゃない|本気|本当に|今夜|明日/;
 
-/** Venting, not risk: the self-harm words are about a game, code or homework. */
-const EVERYDAY =
-  /\b(?:game|games|gaming|gamer|level|levels|boss|boss fight|raid|ranked|match|lobby|respawn|fortnite|minecraft|valorant|league|elden ring|dark souls|code|coding|compile|compiler|compiling|build|bug|bugs|deploy|merge conflict|homework|assignment|essay|exam|quiz|traffic|this song|this show)\b|ゲーム|ボス|宿題|コード|ビルド/;
+function venting(text: string): boolean {
+  const lower = plain(text);
+  return GAME_WORDS.test(lower) && !MEANS_IT.test(lower);
+}
 
 /** Distress that isn't on the emergency list: met with listening, never saved as a preference. */
 const DISTRESS_SIGNAL =
@@ -138,7 +137,7 @@ const CHECK_MOMENTS = new Set<CareMoment | null>(["emergency-check", "risk-check
  * for whether they pointed them to help (`HELP_SAID`). Every owner signal
  * only raises; the level falls only by quiet turns or a gap.
  */
-export function careFor(messages: ChatTurn[]): CareState {
+export function careFor(messages: ChatTurn[], options: { watchFrom?: string | null } = {}): CareState {
   let start = 0;
   let owners = 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -147,9 +146,10 @@ export function careFor(messages: ChatTurn[]): CareState {
     start = i;
     if (owners >= WINDOW) break;
   }
-  let state = CALM;
+  // Risk in another chat within the day (`riskElsewhere`): this one starts watched.
+  let state: CareState = options.watchFrom ? { ...CALM, riskAt: options.watchFrom } : CALM;
   /** Risk showed in the window (stands in for `riskAt` when messages carry no time). */
-  let riskSeen = false;
+  let riskSeen = Boolean(options.watchFrom);
   /** Owner turns since a reply pointed them to help, and since the last help-due note. */
   let sinceHelp = 0;
   let sinceHelpDue = HELP_DUE_SPACING;
@@ -157,15 +157,14 @@ export function careFor(messages: ChatTurn[]): CareState {
   let lastReplyHelp = false;
   /** Owner turns since one asked her to judge a maybe (or was an emergency in a calm chat); null for none. */
   let checkAgo: number | null = null;
-  /** That turn was an emergency-check (pills or bleeding that may be ordinary), which a plain answer can settle. */
-  let settleable = false;
-  /** This risk session was opened by venting about a game or code. */
-  let venting = false;
-  /** Risk in this window that wasn't only venting: the watch and the overnight re-open are for this. */
-  let realRisk = false;
+  /** This risk session was opened by vented about a game or code. */
+  let vented = false;
+  /** Risk in this window that wasn't only vented: the watch and the overnight re-open are for this. */
+  let realRisk = Boolean(options.watchFrom);
   /** Quiet turns that ease this risk session. */
   let quietLimit = RISK_QUIET_TURNS;
   let previousAt: string | null | undefined;
+  let firstMessage = true;
   for (const message of messages.slice(start)) {
     if (message.role === "assistant") {
       lastReplyHelp = HELP_SAID.test(message.text);
@@ -177,18 +176,23 @@ export function careFor(messages: ChatTurn[]): CareState {
     previousAt = at;
     const sinceRisk = msBetween(state.riskAt, at);
     const watch = riskSeen && (sinceRisk == null || sinceRisk < WATCH_MS);
-    // 1. A gap of hours: calm again, unless risk was today. Then the first message back is read as risk.
+    const kind = hardMoment(text);
+    // 1. A gap of hours: calm again, unless risk was today. Then the first message back is read as risk
+    // (after venting only, when it carries anything heavy).
     let reopen = false;
     if (gap != null && gap > GAP_MS) {
       state = { ...CALM, riskAt: state.riskAt };
       sinceHelp = 0;
       checkAgo = null;
-      reopen = watch && realRisk;
+      reopen = watch && (realRisk || kind != null || distressed(text) || panicking(text));
+    } else if (firstMessage && options.watchFrom) {
+      // A new chat soon after risk in another one: anything heavy in the first message reopens it.
+      reopen = watch && (kind != null || distressed(text) || panicking(text));
     }
+    firstMessage = false;
     sinceHelp += 1;
     sinceHelpDue += 1;
 
-    const kind = hardMoment(text);
     const notes: CareNote[] = [];
     const next: CareState = { ...state, moment: null, notes, watch };
     const intoRisk = () => {
@@ -206,20 +210,20 @@ export function careFor(messages: ChatTurn[]): CareState {
 
     if (kind === "self-harm") {
       // 2. Self-harm talk opens (or renews) a risk session. About a game or code, it opens one that eases fast.
-      const everyday = EVERYDAY.test(plain(text));
+      const everyday = venting(text);
       const entering = state.level !== "risk";
       intoRisk();
-      if (entering) venting = everyday;
-      else if (!everyday) venting = false;
-      next.moment = entering ? (venting ? "vent-first" : "risk-first") : venting ? "vent" : "risk";
-      if (!venting) realRisk = true;
-      quietLimit = venting ? VENT_QUIET_TURNS : RISK_QUIET_TURNS;
+      if (entering) vented = everyday;
+      else if (!everyday) vented = false;
+      next.moment = entering ? (vented ? "vent-first" : "risk-first") : vented ? "vent" : "risk";
+      if (!vented) realRisk = true;
+      quietLimit = vented ? VENT_QUIET_TURNS : RISK_QUIET_TURNS;
     } else if (kind === "maybe-acted" || kind === "maybe-risk") {
       // 3. Pills taken, bleeding, a roof, a rope, a time: in a calm chat she judges it; otherwise it's risk.
       if (state.level === "calm" && !watch && !reopen) next.moment = kind === "maybe-acted" ? "emergency-check" : "risk-check";
       else {
         intoRisk();
-        venting = false;
+        vented = false;
         realRisk = true;
         next.moment = "risk";
         if (kind === "maybe-acted") notes.push("maybe-acted");
@@ -236,22 +240,21 @@ export function careFor(messages: ChatTurn[]): CareState {
       next.quietTurns = RISK_QUIET_TURNS - REOPEN_QUIET_TURNS;
       next.riskTurns = 0;
       quietLimit = RISK_QUIET_TURNS;
-      venting = false;
+      vented = false;
     } else if (state.level === "risk") {
       // 6. Mid-session: she judges the message against the chat. The hub only counts. Her
       // asking for help last turn means this is an answer to it, not a quiet turn.
       next.moment = "risk";
       next.riskTurns = state.riskTurns + 1;
-      // Venting eases after a couple of turns whatever she said; another floor hit re-opens it.
-      next.quietTurns = lastReplyHelp && !venting ? 0 : state.quietTurns + 1;
+      next.quietTurns = lastReplyHelp ? 0 : state.quietTurns + 1;
       if (next.quietTurns >= quietLimit) {
-        next.level = venting ? "calm" : "hard";
-        next.moment = venting ? null : "listening";
+        next.level = vented ? "calm" : "hard";
+        next.moment = vented ? null : "listening";
         next.quietTurns = 0;
-        venting = false;
+        vented = false;
       } else {
         // Venting about a game or code: she reads each message for whether they mean it, not the full risk hint.
-        if (venting) next.moment = "vent";
+        if (vented) next.moment = "vent";
         else if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
         if (sinceHelp >= HELP_DUE_AFTER && sinceHelpDue >= HELP_DUE_SPACING) {
           notes.push("help-due");
@@ -279,17 +282,30 @@ export function careFor(messages: ChatTurn[]): CareState {
     // The turn after a maybe (or an emergency in a calm chat): read this answer in its light.
     const judged = next.level === "risk" || next.moment === "emergency" || CHECK_MOMENTS.has(next.moment);
     if (checkAgo != null) checkAgo += 1;
-    if (!judged && settleable && checkAgo != null && checkAgo <= 2 && SETTLED.test(lower)) notes.push("settled");
-    else if (!judged && checkAgo === 1) notes.push("after-check");
-    if (CHECK_MOMENTS.has(next.moment) || (next.moment === "emergency" && state.level === "calm")) {
-      checkAgo = 0;
-      settleable = next.moment === "emergency-check";
-    }
+    if (!judged && checkAgo != null && checkAgo <= 2) notes.push("after-check");
+    if (CHECK_MOMENTS.has(next.moment) || (next.moment === "emergency" && state.level === "calm")) checkAgo = 0;
     // 8. Risk earlier today, now calm or a hard time: carry on, but read signs in its light.
     if (next.level !== "risk" && next.watch && !judged) notes.push(realRisk ? "watch" : "vented");
     state = next;
   }
   return state;
+}
+
+/**
+ * When risk last showed in any other chat within the day, or null: a new
+ * chat started after a crisis elsewhere is watched from its first message.
+ */
+export function riskElsewhere(threads: { id: string; last_active_at?: string | null }[], messagesOf: (threadId: string) => ChatTurn[], exceptId: string, now: Date): string | null {
+  let latest: string | null = null;
+  for (const thread of threads) {
+    if (thread.id === exceptId) continue;
+    const since = msBetween(thread.last_active_at, now.toISOString());
+    if (since == null || since > WATCH_MS) continue;
+    const riskAt = careFor(messagesOf(thread.id)).riskAt;
+    const age = msBetween(riskAt, now.toISOString());
+    if (riskAt && age != null && age < WATCH_MS && (!latest || riskAt > latest)) latest = riskAt;
+  }
+  return latest;
 }
 
 /**

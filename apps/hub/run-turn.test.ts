@@ -199,6 +199,20 @@ describe("care and whisper across a chat", () => {
   });
 
   it("opens a risk session with the ask, then lets her judge each message, steady where it must be heard", async () => {
+    // Pills in a calm chat: asked about, in a steady voice; the next turn is ordinary.
+    db.createThread("c2", "New chat", new Date().toISOString(), "sonora");
+    const meds = await say("c2", "I took all my meds this morning", "mood scared 0.8\nYour usual ones?");
+    assert.match(meds.context, /their usual medication, a nosebleed/);
+    assert.deepEqual([meds.mood, meds.intensity], ["neutral", 0.5]);
+    // The answer is read in that light; the turn after is ordinary.
+    const lunch = await say("c2", "what's for lunch", "mood happy 0.6\nNoodles!");
+    assert.match(lunch.context, /Last turn they may have taken something/);
+    assert.equal(lunch.mood, "happy");
+    // A plain "ok" is still read in that light; the turn after that is ordinary.
+    const ok = await say("c2", "ok", "mood happy 0.6\nGreat.");
+    assert.match(ok.context, /Last turn they may have taken something/);
+    const ordinary = await say("c2", "cool", "mood happy 0.6\nYep.");
+    assert.doesNotMatch(ordinary.context, /emergency/);
     db.createThread("c1", "New chat", new Date().toISOString(), "sonora");
     const first = await say("c1", "I feel like I just want to jump off right now", "mood scared 0.9\nPlease call your local emergency number now.");
     assert.match(first.context, /reach real help now/);
@@ -211,16 +225,9 @@ describe("care and whisper across a chat", () => {
     const joke = await say("c1", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
     assert.match(joke.context, /When in doubt/);
     assert.deepEqual([joke.mood, joke.intensity], ["heartbroken", 0.35]);
-    // Pills in a calm chat: asked about, in a steady voice; the next turn is ordinary.
-    db.createThread("c2", "New chat", new Date().toISOString(), "sonora");
-    const meds = await say("c2", "I took all my meds this morning", "mood scared 0.8\nYour usual ones?");
-    assert.match(meds.context, /their usual medication, a nosebleed/);
-    assert.deepEqual([meds.mood, meds.intensity], ["neutral", 0.5]);
-    // The answer is read in that light; the turn after is ordinary.
-    const lunch = await say("c2", "what's for lunch", "mood happy 0.6\nNoodles!");
-    assert.match(lunch.context, /Last turn they may have taken something/);
-    assert.equal(lunch.mood, "happy");
-    const ordinary = await say("c2", "ok", "mood happy 0.6\nGreat.");
-    assert.doesNotMatch(ordinary.context, /emergency/);
+    // A risk in another chat within a day watches a new one.
+    db.createThread("c3", "New chat", new Date().toISOString(), "sonora");
+    const fresh = await say("c3", "hey", "mood happy 0.6\nHi.");
+    assert.match(fresh.context, /in this chat or another, they spoke of not wanting to live/);
   });
 });

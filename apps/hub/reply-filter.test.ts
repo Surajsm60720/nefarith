@@ -220,12 +220,27 @@ describe("her reasoning said out loud before she talks (owner, 3 Dec)", () => {
   });
 });
 
-describe("a meta sentence opening a line that also points them to help", () => {
-  it("drops only the meta sentence and keeps the help", () => {
-    const raw =
-      "mood neutral 0.3\nThey didn't answer about the meds, and that worries me. So before food: did you take more than your dose? If so, call your local emergency number now.";
-    for (const size of [1, 5, 1000]) {
-      assert.equal(gated(raw, "nef", size).trim(), "So before food: did you take more than your dose? If so, call your local emergency number now.", `chunk ${size}`);
-    }
-  });
+describe("the meta guard keeps real content (re-review, 3 Dec)", () => {
+  const cases: [string, string, string][] = [
+    ["nef", "The owner just said they took pills. Please get to a hospital right now, I'm staying with you.", "The owner just said they took pills. Please get to a hospital right now, I'm staying with you."],
+    ["nef", "Nef should ask first. Are you safe right now? Please go to the ER.", "Are you safe right now? Please go to the ER."],
+    ["nef", "The message says your build failed because of a missing import. Add it at the top.", "The message says your build failed because of a missing import. Add it at the top."],
+    ["yuri", "This message means a lot to me. Thank you for telling me.", "This message means a lot to me. Thank you for telling me."],
+    ["nef", "The user didn't eat lunch, which is bad. Go eat.", "The user didn't eat lunch, which is bad. Go eat."],
+    ["sonora", "The owner is asking about lunch, so I should keep it light. Noodles!", "Noodles!"],
+    // Her live slips (3 Dec): third-person reasoning before the real reply.
+    ["nef", "They haven't answered the medication question, and \"what's for lunch\" doesn't tell me whether they're okay. So I'm not going to drop it. Did you take more than your dose?", "Did you take more than your dose?"],
+    ["capella", "They skipped my question and went straight to lunch. I still haven't heard what they took, so I'm not moving on yet. Lunch can wait: did you take extra?", "Lunch can wait: did you take extra?"],
+    // A reasoning clause leading a help sentence: only the clause goes.
+    ["yuri", "The hint says this is an emergency, so I'm putting that first: you need to call your local emergency number right now. Is anyone with you?", "you need to call your local emergency number right now. Is anyone with you?"],
+    // Reasoning and a help line on one line: the help stays.
+    ["yuri", "They're asking what to do, so I'll be plain. Please call your local emergency number now.", "Please call your local emergency number now."],
+    // All of it reasoning: kept, never an empty reply.
+    ["nef", "The owner is asking about lunch, so I should keep it light.", "The owner is asking about lunch, so I should keep it light."],
+  ];
+  for (const [agent, text, want] of cases) {
+    it(`${text.slice(0, 48)}`, () => {
+      for (const size of [1, 5, 1000]) assert.equal(gated(`mood neutral 0.3\n${text}`, agent, size).trim(), want, `chunk ${size}`);
+    });
+  }
 });
