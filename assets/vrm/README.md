@@ -43,5 +43,5 @@ Missing files fall back to the presence mark. Two VRMs are enough to test handof
 | `live2d/vendor/` | Cubism Core for Web and the Cubism Web Framework | `npm run live2d:fetch` |
 | `live2d/build/` | Each companion's recoloured model and `index.json` | `npm run live2d:rigs` |
 
-Which model each companion uses, and where to get it: the main [`README.md`](../../README.md#2d-companions-live2d-optional). Credits: [`web/src/live2d/README.md`](../../web/src/live2d/README.md). Never commit anything from this folder.
+Which model each companion uses, and where to get it: the main [`README.md`](../../README.md#2d-companions-live2d-optional). Credits: [`apps/web/src/live2d/README.md`](../../apps/web/src/live2d/README.md). Never commit anything from this folder.
 

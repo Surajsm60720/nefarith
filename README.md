@@ -8,15 +8,37 @@ You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`
 
 | Piece | Role |
 | --- | --- |
-| Fastify hub (`src/server`) | Threads, agents, Anthropic chat, speech prep, usage logs, SQLite |
-| Vite + React (`web/`) | Stage, cast strip, chat, Logs |
+| Fastify hub (`apps/hub/`) | Threads, agents, Anthropic chat, speech prep, usage logs, SQLite |
+| Vite + React (`apps/web/`) | Stage, cast strip, chat, Logs; the client every platform loads |
+| Voice server (`services/voice/`) | Local Python speech server: TTS and transcription |
 | Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
 | Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
 | ElevenLabs (optional) | Cloud TTS when you set `NEF_SPEECH=elevenlabs` |
 | VRM (`assets/vrm/`) | Optional 3D faces — licensed / owner-made only |
 | Live2D (`assets/vrm/live2d/`) | Optional 2D faces — licensed models you buy or download yourself |
 
-Product decisions live in [`V1-ARCHITECTURE.md`](V1-ARCHITECTURE.md). Build notes: [`BUILD-REFERENCE.md`](BUILD-REFERENCE.md).
+Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md).
+
+## Layout
+
+```
+apps/
+  hub/        Fastify hub (TypeScript, tests beside the code)
+  web/        Vite + React client, also the client macOS and iOS will load
+  macos/      planned: menu-bar helper (README only)
+  ios/        planned: thin shell over the web client (README only)
+services/
+  voice/      local speech server (Python): Kokoro, Qwen3-TTS, Qwen3-ASR
+tools/
+  dev/        npm run dev launcher, voice end-to-end smoke
+  live2d/     Live2D import, fetch, and recolour pipeline
+  personality/  personality and memory checks, scenario sets
+  voice-lab/  mood-delivery listening lab
+  vrm/        VRM check, recolour, design
+docs/         architecture, build notes, roadmap, check reports
+character/    companion notes
+assets/       VRM manifest; local models (gitignored)
+```
 
 ## Requirements
 
@@ -44,9 +66,9 @@ Weights and the Python venv stay under `tmp/` (gitignored). Do not commit model 
 mkdir -p tmp/kokoro
 python3.11 -m venv tmp/kokoro/venv
 tmp/kokoro/venv/bin/pip install -U pip
-tmp/kokoro/venv/bin/pip install -r scripts/kokoro/requirements.txt
+tmp/kokoro/venv/bin/pip install -r services/voice/requirements.txt
 tmp/kokoro/venv/bin/python -m unidic download   # once, for Japanese
-NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python scripts/kokoro/serve.py
+NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python services/voice/serve.py
 ```
 
 Keep it running in its own terminal. It listens on `http://127.0.0.1:8792` and keeps its weights and cache in `tmp/kokoro/`.
@@ -85,7 +107,7 @@ The models aren't in this repository and are never committed: each one is licens
 | Amy | IceGirl | TianyeLulu | [booth.pm/items/5973194](https://booth.pm/items/5973194) |
 | Sunny | TUBASA_014 | BTRP (BTraphen) | [booth.pm/en/items/7115784](https://booth.pm/en/items/7115784) |
 
-Credits: [`web/src/live2d/README.md`](web/src/live2d/README.md).
+Credits: [`apps/web/src/live2d/README.md`](apps/web/src/live2d/README.md).
 
 Set up, with the voice venv's Python available (the build uses Pillow, numpy, and scipy from it):
 
@@ -138,7 +160,7 @@ npm run build
 Cast TTS smoke (Kokoro must be running):
 
 ```bash
-node --import tsx scripts/e2e-kokoro-cast.mjs
+node --import tsx tools/dev/e2e-kokoro-cast.mjs
 ```
 
 ## Repo hygiene

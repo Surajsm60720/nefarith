@@ -14,5 +14,5 @@
     "rootDir": ".",
     "baseUrl": "."
   },
-  "include": ["src/**/*.ts"]
+  "include": ["apps/hub/**/*.ts"]
 }

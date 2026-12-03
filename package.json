@@ -4,19 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "dev:server": "tsx watch src/server/index.ts",
+    "dev": "node tools/dev/dev.mjs",
+    "dev:server": "tsx watch apps/hub/index.ts",
     "dev:web": "vite --host 127.0.0.1 --port 5173",
     "build": "vite build",
-    "start": "tsx src/server/index.ts",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
+    "start": "tsx apps/hub/index.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p apps/web/tsconfig.json",
     "test": "vitest run",
-    "vrm:check": "node scripts/vrm-check.mjs",
-    "vrm:recolor": "tmp/kokoro/venv/bin/python -I scripts/vrm_recolor.py",
-    "vrm:design": "tmp/kokoro/venv/bin/python -I scripts/vrm_design.py",
-    "live2d:fetch": "node scripts/live2d-fetch.mjs",
-    "live2d:import": "node scripts/live2d-import.mjs",
-    "live2d:rigs": "node scripts/live2d-rigs.mjs"
+    "vrm:check": "node tools/vrm/check.mjs",
+    "vrm:recolor": "tmp/kokoro/venv/bin/python -I tools/vrm/vrm_recolor.py",
+    "vrm:design": "tmp/kokoro/venv/bin/python -I tools/vrm/vrm_design.py",
+    "live2d:fetch": "node tools/live2d/fetch.mjs",
+    "live2d:import": "node tools/live2d/import.mjs",
+    "live2d:rigs": "node tools/live2d/rigs.mjs"
   },
   "engines": {
     "node": ">=24"

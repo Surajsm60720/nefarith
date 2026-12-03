@@ -16,14 +16,14 @@ Typing stays available, but the normal session is spoken.
 - **Conversation mode:** the mic reopens after the companion finishes, and an end of speech is detected by silence. First version mutes the mic while a companion speaks; interrupting her (barge-in) comes next.
 - **Logged as a normal conversation:** what you said is saved as your message in the thread, marked as spoken. Audio isn't kept.
 - **Language:** the transcriber detects English or Japanese itself. The EN | JP toggle is not sent as a hint: a hint that doesn't match the speech makes the model translate instead of transcribe.
-- **Names still work by voice:** "Capella, …" summons her through `src/server/address.ts`, with no extra model call.
+- **Names still work by voice:** "Capella, …" summons her through `apps/hub/address.ts`, with no extra model call.
 - Cloud speech-to-text is opt-in only.
 
 ## Order
 
 1. **Clean-up** — architecture doc updated, `agent-desktop` kept out of `package.json` (run it with `npx` from `tmp/` for VRoid work only).
 2. **Personality check** — fixed prompts per companion, baseline recorded, re-run after each milestone so tools don't flatten the characters.
-3. **Split `src/server/app.ts`** — turn orchestration in its own module, no behaviour change.
+3. **Split `apps/hub/app.ts`** — turn orchestration in its own module, no behaviour change.
 4. **Voice loop** — transcription endpoint, talk button and conversation mode, spoken replies by default, transcripts logged.
 5. **Tool-calling spike** — one read-only tool (`notes.search`) working with live speech, the directive gate, and multiple speakers.
 6. **Action spine** — registry, confirm cards, audit table, kill switch (`NEF_BRIDGES=0`), taint flag; first write action `notes.create`.

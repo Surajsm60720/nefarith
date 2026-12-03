@@ -49,7 +49,7 @@ assets/vrm/**
 !assets/vrm/README.md
 !assets/vrm/manifest.json
 
-# Python bytecode from the VRM scripts
+# Python bytecode (voice service, tools)
 __pycache__/
 
 # Live2D: licensed models (models/), the fetched Cubism Core and framework (vendor/),

@@ -1,10 +1,10 @@
 # Personality check — 2026-12-02
 
-Each companion gets the same 15 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 15 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
-- Commit: fc5c134 (character/ or src/server/ modified)
+- Commit: fc5c134 (character/ or apps/hub/ modified)
 - Gateway: gateway (ANTHROPIC_BASE_URL)
-- Prompts: `scripts/personality/sunny-jealousy.json` × 3 runs each
+- Prompts: `tools/personality/scenarios/sunny-jealousy.json` × 3 runs each
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`, judge `claude-haiku-5-5`
 - Seeded memories: 0 · Capella friendship: guarded (fresh database)
 - Companion turns: 15 · uncached tokens in 30 / out 1844 · est. $0.0053
@@ -243,14 +243,14 @@ Read by `--compare`. Don't edit by hand.
  "version": 1,
  "date": "2026-12-02",
  "createdAt": "2026-12-02T02:48:09.397Z",
- "commit": "fc5c134 (character/ or src/server/ modified)",
+ "commit": "fc5c134 (character/ or apps/hub/ modified)",
  "gateway": "gateway (ANTHROPIC_BASE_URL)",
  "models": {
   "fast": "claude-haiku-5-5",
   "deep": "claude-sonnet-5-5"
  },
  "memories": [],
- "promptFile": "scripts/personality/sunny-jealousy.json",
+ "promptFile": "tools/personality/scenarios/sunny-jealousy.json",
  "repeat": 3,
  "promptsPerCompanion": 15,
  "companions": [

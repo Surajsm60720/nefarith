@@ -1,6 +1,6 @@
 # Personality check — 2026-12-01
 
-Each companion gets the same 8 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 8 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
 - Commit: cd780ef
 - Gateway: gateway (ANTHROPIC_BASE_URL)

@@ -45,7 +45,7 @@ function serveVrmAssets(): Plugin {
 }
 
 export default defineConfig({
-  root: "web",
+  root: resolve(import.meta.dirname, "apps/web"),
   plugins: [react(), serveVrmAssets()],
   server: {
     host: "127.0.0.1",
@@ -58,7 +58,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "../dist/web",
+    outDir: "../../dist/web",
     emptyOutDir: true,
   },
 });

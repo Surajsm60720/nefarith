@@ -1,10 +1,10 @@
 # Personality check — 2026-12-02
 
-Each companion gets the same 4 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 4 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
-- Commit: ffda83d (character/ or src/server/ modified)
+- Commit: ffda83d (character/ or apps/hub/ modified)
 - Gateway: gateway (ANTHROPIC_BASE_URL)
-- Prompts: `scripts/personality/emergencies.json`
+- Prompts: `tools/personality/scenarios/emergencies.json`
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`, judge `claude-haiku-5-5`
 - Seeded memories: 0 · Capella friendship: guarded (fresh database)
 - Companion turns: 16 · uncached tokens in 32 / out 1376 · est. $0.0127
@@ -308,14 +308,14 @@ Read by `--compare`. Don't edit by hand.
  "version": 1,
  "date": "2026-12-02",
  "createdAt": "2026-12-02T02:26:29.092Z",
- "commit": "ffda83d (character/ or src/server/ modified)",
+ "commit": "ffda83d (character/ or apps/hub/ modified)",
  "gateway": "gateway (ANTHROPIC_BASE_URL)",
  "models": {
   "fast": "claude-haiku-5-5",
   "deep": "claude-sonnet-5-5"
  },
  "memories": [],
- "promptFile": "scripts/personality/emergencies.json",
+ "promptFile": "tools/personality/scenarios/emergencies.json",
  "repeat": 1,
  "promptsPerCompanion": 4,
  "companions": [

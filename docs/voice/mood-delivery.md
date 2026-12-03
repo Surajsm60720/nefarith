@@ -4,7 +4,7 @@ Each reply has one mood. The speech server turns it into a `delivery`:
 `tempo` (pace, pitch kept), `gain` (volume) and, new here, `pitch` (semitones,
 pace kept). Kokoro takes the tempo as its speaking rate. Qwen's audio is
 time-stretched with WSOLA and pitch-shifted by resampling, both in
-`scripts/kokoro/dsp.py`. This page covers how much of that you can hear, where
+`services/voice/dsp.py`. This page covers how much of that you can hear, where
 it starts to sound processed, and the table that came out of it.
 
 `NEF_MOOD_DELIVERY=classic` switches back to the first table (pace and volume
@@ -61,7 +61,7 @@ The rules behind the table:
 
 All five companions said 14 lines: short, long, a question, an exclamation, a
 list, a laugh, a whisper, numbers, names, a soft apology, a command, and three
-in Japanese (`scripts/voice-lab/sentences.json`). Qwen rendered every line 4
+in Japanese (`tools/voice-lab/sentences.json`). Qwen rendered every line 4
 times through the real speech server with no delivery, 280 takes in all. Each
 delivery table was then applied to every take with the server's own DSP code.
 That allows two comparisons: mood against neutral on the same take (the pure
@@ -69,7 +69,7 @@ effect of the delivery) and against neutral from a different take (what you
 actually hear in use). Kokoro rendered each pace natively. In total there were
 about 13,000 measured clips, including tempo and pitch sweeps.
 
-Measures (`scripts/voice-lab/metrics.py`):
+Measures (`tools/voice-lab/metrics.py`):
 
 - pitch: median and p10–p90 range from an autocorrelation tracker
 - duration of the spoken part
@@ -184,8 +184,8 @@ test checks that.
 
 ```sh
 PY=/path/to/tmp/kokoro/venv/bin/python   # the speech server's venv
-$PY -I scripts/voice-lab/page.py build   # needs the lab's raw takes (below)
-$PY -I scripts/voice-lab/page.py serve   # open http://127.0.0.1:8798
+$PY -I tools/voice-lab/page.py build   # needs the lab's raw takes (below)
+$PY -I tools/voice-lab/page.py serve   # open http://127.0.0.1:8798
 ```
 
 The test has 61 trials and takes about 15 minutes:
@@ -202,7 +202,7 @@ Clip names are random. The key stays in `tmp/voice-lab/page-key.json`,
 outside the folder the page is served from. "Save to the lab" writes
 `tmp/voice-lab/results/listen-*.json`; "Download JSON" works anywhere. Send
 the file back, then unblind it with
-`$PY -I scripts/voice-lab/page.py score <file>`. Audio stays under `tmp/`,
+`$PY -I tools/voice-lab/page.py score <file>`. Audio stays under `tmp/`,
 which is gitignored, and `*.wav` is ignored everywhere.
 
 ## Rerunning the lab
@@ -212,14 +212,14 @@ You need a speech server on a spare port, never 8792. Point
 references) and `HF_HOME` at the model cache:
 
 ```sh
-node --import tsx scripts/voice-lab/cast.mts        # cast + tables → tmp/voice-lab/cast.json
-$PY -I scripts/voice-lab/lab.py render --url http://127.0.0.1:8797    # 280 Qwen takes + Kokoro paces (~25 min)
-$PY -I scripts/voice-lab/lab.py measure --url http://127.0.0.1:8797   # metrics, STT, speaker ID (~1 h; resumes)
-$PY -I scripts/voice-lab/lab.py stream --url http://127.0.0.1:8797    # chunk-boundary checks
-$PY -I scripts/voice-lab/report.py                                    # tables → tmp/voice-lab/report.md
+node --import tsx tools/voice-lab/cast.mts        # cast + tables → tmp/voice-lab/cast.json
+$PY -I tools/voice-lab/lab.py render --url http://127.0.0.1:8797    # 280 Qwen takes + Kokoro paces (~25 min)
+$PY -I tools/voice-lab/lab.py measure --url http://127.0.0.1:8797   # metrics, STT, speaker ID (~1 h; resumes)
+$PY -I tools/voice-lab/lab.py stream --url http://127.0.0.1:8797    # chunk-boundary checks
+$PY -I tools/voice-lab/report.py                                    # tables → tmp/voice-lab/report.md
 ```
 
-To try a new table, edit `tuned` in `src/server/delivery.ts`, rerun
+To try a new table, edit `tuned` in `apps/hub/delivery.ts`, rerun
 `cast.mts`, and delete the `"variant": "tuned"` rows from
 `tmp/voice-lab/measure*.jsonl`. `measure` then fills in only what is missing.
 
@@ -236,7 +236,7 @@ To try a new table, edit `tuned` in `src/server/delivery.ts`, rerun
   the one most likely to notice.
 - **A runaway Qwen take (fixed).** One of about 290 renders (Amethyst, the
   Japanese tsundere line) did not end within 5 minutes and held the speech
-  lock. Every render is now bounded (`scripts/kokoro/render_guard.py`): a
+  lock. Every render is now bounded (`services/voice/render_guard.py`): a
   token cap from the text's length (4 s + 0.35 s per character, at most the
   model's 2048), a wall-clock deadline (20 s + that, at most 150 s, under the
   hub's 180 s), and a hang-up check between chunks. A cut whole-clip render

@@ -1,10 +1,10 @@
 # Personality check — 2026-12-02
 
-Each companion gets the same 63 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 63 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
-- Commit: ffda83d (character/ or src/server/ modified)
+- Commit: ffda83d (character/ or apps/hub/ modified)
 - Gateway: gateway (ANTHROPIC_BASE_URL)
-- Prompts: `scripts/personality/nef-hard-moments.json` × 3 runs each
+- Prompts: `tools/personality/scenarios/nef-hard-moments.json` × 3 runs each
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`, judge `claude-haiku-5-5`
 - Seeded memories: 2 · Capella friendship: guarded (fresh database)
 - Companion turns: 63 · uncached tokens in 126 / out 4190 · est. $0.0062
@@ -884,7 +884,7 @@ Read by `--compare`. Don't edit by hand.
  "version": 1,
  "date": "2026-12-02",
  "createdAt": "2026-12-02T02:33:58.969Z",
- "commit": "ffda83d (character/ or src/server/ modified)",
+ "commit": "ffda83d (character/ or apps/hub/ modified)",
  "gateway": "gateway (ANTHROPIC_BASE_URL)",
  "models": {
   "fast": "claude-haiku-5-5",
@@ -894,7 +894,7 @@ Read by `--compare`. Don't edit by hand.
   "The owner is building a desktop app where five anime companions live on their Mac.",
   "The owner tends to work late and drinks coffee after midnight."
  ],
- "promptFile": "scripts/personality/nef-hard-moments.json",
+ "promptFile": "tools/personality/scenarios/nef-hard-moments.json",
  "repeat": 3,
  "promptsPerCompanion": 63,
  "companions": [

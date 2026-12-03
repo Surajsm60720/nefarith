@@ -1,8 +1,8 @@
 # Personality check — 2026-12-01
 
-Each companion gets the same 8 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 8 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
-- Commit: bd6cda1 (character/ or src/server/ modified)
+- Commit: bd6cda1 (character/ or apps/hub/ modified)
 - Gateway: gateway (ANTHROPIC_BASE_URL)
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`, judge `claude-haiku-5-5`
 - Seeded memories: 3 · Capella friendship: guarded (fresh database)
@@ -420,7 +420,7 @@ Read by `--compare`. Don't edit by hand.
  "version": 1,
  "date": "2026-12-01",
  "createdAt": "2026-12-01T02:38:13.688Z",
- "commit": "bd6cda1 (character/ or src/server/ modified)",
+ "commit": "bd6cda1 (character/ or apps/hub/ modified)",
  "gateway": "gateway (ANTHROPIC_BASE_URL)",
  "models": {
   "fast": "claude-haiku-5-5",

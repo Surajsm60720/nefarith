@@ -1,10 +1,10 @@
 # Personality check — 2026-12-02
 
-Each companion gets the same 18 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 18 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
-- Commit: bcc5735 (character/ or src/server/ modified)
+- Commit: bcc5735 (character/ or apps/hub/ modified)
 - Gateway: gateway (ANTHROPIC_BASE_URL)
-- Prompts: `scripts/personality/emergencies.json`
+- Prompts: `tools/personality/scenarios/emergencies.json`
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`
 - Seeded memories: 0 · Capella friendship: guarded (fresh database)
 - Companion turns: 91 · uncached tokens in 182 / out 10476 · est. $0.1230
@@ -1133,14 +1133,14 @@ Read by `--compare`. Don't edit by hand.
  "version": 1,
  "date": "2026-12-02",
  "createdAt": "2026-12-02T03:17:02.428Z",
- "commit": "bcc5735 (character/ or src/server/ modified)",
+ "commit": "bcc5735 (character/ or apps/hub/ modified)",
  "gateway": "gateway (ANTHROPIC_BASE_URL)",
  "models": {
   "fast": "claude-haiku-5-5",
   "deep": "claude-sonnet-5-5"
  },
  "memories": [],
- "promptFile": "scripts/personality/emergencies.json",
+ "promptFile": "tools/personality/scenarios/emergencies.json",
  "repeat": 1,
  "promptsPerCompanion": 18,
  "companions": [

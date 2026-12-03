@@ -113,12 +113,12 @@ Keep the `.vroid` project files too (save them next to the exports, e.g. `assets
 
 | If she… | Change | Where |
 |---|---|---|
-| looks too stiff / too bouncy | `energy`, `tempo` | `web/src/motion.ts` → her profile |
-| holds her head wrong for her personality | `chin` (+ up, − down), `headTilt` | `web/src/motion.ts` |
-| arms too wide or too close | `armsOut`, `elbowBend` | `web/src/motion.ts` |
-| blinks too much / too little | `blinkEvery` (seconds) | `web/src/motion.ts` |
-| stares too hard / looks away too much | `glance` (0 = steady) | `web/src/motion.ts` |
+| looks too stiff / too bouncy | `energy`, `tempo` | `apps/web/src/motion.ts` → her profile |
+| holds her head wrong for her personality | `chin` (+ up, − down), `headTilt` | `apps/web/src/motion.ts` |
+| arms too wide or too close | `armsOut`, `elbowBend` | `apps/web/src/motion.ts` |
+| blinks too much / too little | `blinkEvery` (seconds) | `apps/web/src/motion.ts` |
+| stares too hard / looks away too much | `glance` (0 = steady) | `apps/web/src/motion.ts` |
 | her smile/sadness is too strong | the expression slider in **VRoid → Face → Expressions** before export | VRoid |
 | her mouth barely moves when talking | strengthen **aa / ee / oh** shapes in VRoid's expression editor | VRoid |
-| her light colour clashes with her outfit | `accent` | `src/server/agents.ts` and `assets/vrm/manifest.json` |
-| she's framed too close or too far | `top` / `bottom` margins in `frameShot` | `web/src/VrmStage.tsx` |
+| her light colour clashes with her outfit | `accent` | `apps/hub/agents.ts` and `assets/vrm/manifest.json` |
+| she's framed too close or too far | `top` / `bottom` margins in `frameShot` | `apps/web/src/VrmStage.tsx` |

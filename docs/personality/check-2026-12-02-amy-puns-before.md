@@ -1,10 +1,10 @@
 # Personality check — 2026-12-02
 
-Each companion gets the same 24 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `scripts/personality-check.mjs`.
+Each companion gets the same 24 prompts, one fresh thread each, through the hub's real turn path (HTTP on a temp port, temp database, speech off). See `tools/personality/check.mjs`.
 
 - Commit: 2dab1d3
 - Gateway: gateway (ANTHROPIC_BASE_URL)
-- Prompts: `scripts/personality/amy-puns.json` × 3 runs each
+- Prompts: `tools/personality/scenarios/amy-puns.json` × 3 runs each
 - Models: fast `claude-haiku-5-5`, deep `claude-sonnet-5-5`, judge `claude-haiku-5-5`
 - Seeded memories: 0 · Capella friendship: guarded (fresh database)
 - Companion turns: 24 · uncached tokens in 48 / out 3188 · est. $0.0082
@@ -371,7 +371,7 @@ Read by `--compare`. Don't edit by hand.
   "deep": "claude-sonnet-5-5"
  },
  "memories": [],
- "promptFile": "scripts/personality/amy-puns.json",
+ "promptFile": "tools/personality/scenarios/amy-puns.json",
  "repeat": 3,
  "promptsPerCompanion": 24,
  "companions": [

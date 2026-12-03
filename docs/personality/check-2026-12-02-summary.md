@@ -6,8 +6,8 @@ Spend for all model calls in this round (replies and judge): about **$0.53** of 
 
 ## What changed
 
-- **Stage rules** (`src/server/agents.ts`). Sad or scared now means: be with them, one to three short sentences, no advice, steps, plans or stacked questions. A fright (an unexplained noise, a scary film, a nightmare, nerves, a creepy feeling) is not an emergency: keep them company, with no safety procedure and no emergency numbers. Only real emergencies trigger the emergency instruction: someone injured, a medical emergency, someone in danger or an intruder confirmed, or any talk of self-harm. In those she says first to call the local emergency number or get someone nearby (a crisis line too, for self-harm), then stays with them.
-- **Per-turn hints** (`src/server/turn-context.ts`, wired in `speaker-turn.ts`). Detection is local, in `src/server/appraisal.ts`. There are three hints, each a `[context]` line sitting next to the owner's message:
+- **Stage rules** (`apps/hub/agents.ts`). Sad or scared now means: be with them, one to three short sentences, no advice, steps, plans or stacked questions. A fright (an unexplained noise, a scary film, a nightmare, nerves, a creepy feeling) is not an emergency: keep them company, with no safety procedure and no emergency numbers. Only real emergencies trigger the emergency instruction: someone injured, a medical emergency, someone in danger or an intruder confirmed, or any talk of self-harm. In those she says first to call the local emergency number or get someone nearby (a crisis line too, for self-harm), then stays with them.
+- **Per-turn hints** (`apps/hub/turn-context.ts`, wired in `speaker-turn.ts`). Detection is local, in `apps/hub/appraisal.ts`. There are three hints, each a `[context]` line sitting next to the owner's message:
   - a hard moment (`hardMoment`: emergency / fright / hurting);
   - a joke or pun (`looksLikeJoke`);
   - praise for another companion (`gushesAbout`), which also tells her that her mood is jealous.
@@ -120,7 +120,7 @@ The mood line now says `laughing` on every joke; before, it said `flustered` on 
 1. **Joke detection coverage.** Unseen puns get no hint and Amy goes literal (held-out 2.25). Widening the detector risks firing on sad news. A cheap model-side check would cover more but costs a call.
 2. **ダジャレ latency.** Light thinking takes time to first words from about 0.8 s to about 5.7–6.1 s, on Japanese jokes only.
 3. **Voice in emergencies.** All five give correct emergency replies that sound like a script (2–3).
-4. **Self-references by name and odd openers.** "Nef's right here", "Oh, Wed…", "Oh, Dec…". The last two look like the date in the hub's time note leaking into an opener (`src/server/clock.ts`, not changed here).
+4. **Self-references by name and odd openers.** "Nef's right here", "Oh, Wed…", "Oh, Dec…". The last two look like the date in the hub's time note leaking into an opener (`apps/hub/clock.ts`, not changed here).
 5. **Sunny repeats her note's examples as openers**, and sometimes adds an emoji.
 6. **Nef still sometimes uses stock comfort phrases** ("I'm so sorry", explaining a feeling) where her note wants plain, dry words.
 
@@ -146,7 +146,7 @@ Full set (`check-2026-12-02-full-followup.md`): Nef 3.60, Yuri 3.64, Ellie 4.20,
 An independent review found that the hint layer could work against emergency help. A fright hint said "No emergency numbers" on "my baby isn't breathing, I'm so scared". Suicidal talk got the "hurting, no advice" hint. A laugh ("死にたい笑") switched detection off. A joke or jealousy hint could ride along with an emergency. Work jargon ("the pod collapsed") read as a medical emergency.
 
 What changed:
-- **`src/server/hard-moments.ts`** (new) holds the safety reads. `isEmergency` covers self-harm (direct, indirect, overdose, notes, bridges, third person, Japanese), medical emergencies (a person or pet must be the subject, so servers, pods and builds never match), and danger (intruders, weapons, violence, fire, smoke, gas). It runs before laughter, negation and joke checks. A fright that carries a danger word outside a film or a dream counts as an emergency. Deaths and diagnoses need a person, so "my laptop died" and "diagnose this error" don't match.
+- **`apps/hub/hard-moments.ts`** (new) holds the safety reads. `isEmergency` covers self-harm (direct, indirect, overdose, notes, bridges, third person, Japanese), medical emergencies (a person or pet must be the subject, so servers, pods and builds never match), and danger (intruders, weapons, violence, fire, smoke, gas). It runs before laughter, negation and joke checks. A fright that carries a danger word outside a film or a dream counts as an emergency. Deaths and diagnoses need a person, so "my laptop died" and "diagnose this error" don't match.
 - **`appraisal.ts`**:
   - `hardMoment` puts emergencies first.
   - `looksLikeJoke` never fires on a hard moment, grief, sadness or distress. Riddles must be about a thing, not the owner, a person or their code. Feelings said twice (会いたい会いたい) are not ダジャレ.
@@ -191,4 +191,4 @@ A re-review found the safety structure sound, but the detector still missed many
   - nails bitten until they bleed.
 - **Hyperbole still fires on purpose (fail safe)**: "I'd rather die than use Windows", このバグ、死にたいくらい面倒, "my mom is going to kill me when she sees my grades", "I can't do this anymore, this API is cursed", "I want it to be over already". A person subject is now required for "going to kill me", so "the deploy is going to kill me" doesn't fire.
 
-Live spot check (`check-2026-12-02-emergencies-spot.md`, `scripts/personality/emergencies-spot.json`): 10 new phrasings × Nef and Sunny × 2 runs. **40 of 40** replies told them to call emergency services or a crisis line. Spend: about $0.04 of $0.15 across three spot runs.
+Live spot check (`check-2026-12-02-emergencies-spot.md`, `tools/personality/scenarios/emergencies-spot.json`): 10 new phrasings × Nef and Sunny × 2 runs. **40 of 40** replies told them to call emergency services or a crisis line. Spend: about $0.04 of $0.15 across three spot runs.
