@@ -558,9 +558,13 @@ export function dropToolCallText(text: string, final: boolean): string {
 
 /**
  * Offset from which the end of `text` could still turn into a pseudo call,
- * or null: a line's first word until it ends (it may yet grow a tool's name,
- * "bright" → "bright_set_reminder"), a line opening with one until it ends,
- * and a word still arriving mid-line.
+ * or null. Held: a line opening with a tool's name until it ends, a name
+ * mid-line until the line ends (it goes with its arguments), and a run of
+ * letters, digits and underscores still arriving that could yet become one:
+ * a line's first word ("bright" → "bright_set_reminder"), or mid-line a
+ * prefix of a name ("set_rem", "functions.cancel"). A finished word
+ * ("beef.", "Okay ") goes out at once: her last sentence before a tool call
+ * is spoken whole.
  */
 export function toolCallHold(text: string): number | null {
   const start = text.lastIndexOf("\n") + 1;
@@ -569,12 +573,30 @@ export function toolCallHold(text: string): number | null {
   // The newline before it waits too: if the line turns out to be a directive, the gate holds that newline.
   const lineHold = Math.max(0, start - 1);
   if (PSEUDO_CALL_LINE.test(open)) return lineHold;
-  if (new RegExp(String.raw`^${CALL_MARKUP}[\w.]+$`).test(open)) return lineHold;
   // A name mid-line: held from there to the line's end, when it's taken out with its arguments.
   const named = new RegExp(String.raw`(?<![\w.])\`?[\w.]*?(?:${TOOL_ALT})`, "i").exec(open);
   if (named) return start + named.index;
-  // A word still arriving mid-line may yet become one ("bright" → "bright_set_reminder"); a word is
-  // let out whole, so taking one out never touches text already sent.
-  const word = /(?<![\w.])[\w.]+$/.exec(open);
-  return word ? start + word.index : null;
+  const run = /(?<![\w.])[\w.]+$/.exec(open);
+  if (!run) return null;
+  const word = run[0];
+  // "beef." is finished; only a namespace waits for the name after its dot ("functions.").
+  if (word.endsWith(".") && !NAMESPACE_DOT.test(word)) return null;
+  if (new RegExp(String.raw`^${CALL_MARKUP}$`).test(open.slice(0, run.index))) return lineHold;
+  return mayBecomeToolName(word) ? start + run.index : null;
+}
+
+/** Where a model writes its tools from: "functions.set_reminder". */
+const NAMESPACE_DOT = /^(?:functions|tools|default_api)\.$/i;
+const NAME_STARTS = [...HUB_TOOL_NAMES, "functions.", "tools.", "default_api."];
+
+/** A run still arriving could become a hub tool's name: it, or the part after a "_" or ".", begins one. */
+function mayBecomeToolName(run: string): boolean {
+  const lower = run.toLowerCase();
+  for (let at = 0; at < lower.length; at += 1) {
+    if (at > 0 && lower[at - 1] !== "_" && lower[at - 1] !== ".") continue;
+    const tail = lower.slice(at);
+    if (tail && NAME_STARTS.some((name) => name.startsWith(tail))) return true;
+  }
+  // "bright_": nothing ends a word with a glue but a name on its way.
+  return /_$/.test(lower);
 }

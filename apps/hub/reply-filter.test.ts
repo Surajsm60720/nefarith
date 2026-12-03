@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
-import { dropToolCallText, HUB_TOOL_NAMES, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropToolCallText, HUB_TOOL_NAMES, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
 function gated(text: string, agentId: string, size: number): string {
@@ -271,6 +271,24 @@ describe("pseudo tool calls are never shown or spoken (Sunny, 3 Dec: \"bright_se
   ];
   it.each(cases)("at every chunk size: %j", (raw, expected) => {
     for (const size of [1, 2, 3, 5, 7, 11, 1000]) assert.equal(gated(raw, "sonora", size).trim(), expected, `size ${size}`);
+  });
+
+  it("her last sentence before a tool call goes out whole, before the call (review, 3 Dec)", () => {
+    const pushed = (text: string, size: number) => {
+      const gate = createDirectiveGate({ moodFor: "sonora" });
+      let out = "";
+      for (let i = 0; i < text.length; i += size) out += gate.push(text.slice(i, i + size));
+      return out;
+    };
+    for (const text of ["Okay, I'll remember you love beef.", "Done!", "Sure thing, saving it now…", "Got it, setting that reminder."]) {
+      for (const size of [1, 2, 3, 5, 7, 11, 1000]) assert.equal(pushed(`mood happy 0.5\n${text}`, size), text, `${text} @${size}`);
+    }
+    // A name on its way still waits.
+    assert.equal(toolCallHold("Okay. set_rem"), 6);
+    assert.equal(toolCallHold("Okay. functions."), 6);
+    assert.equal(toolCallHold("Okay.\nbright"), 5);
+    assert.equal(toolCallHold("Okay, you love beef."), null);
+    assert.equal(toolCallHold("Okay, you love beef"), null);
   });
 
   it("a whole reply loses the line and the name", () => {
