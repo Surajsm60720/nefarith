@@ -126,6 +126,27 @@ npm run build
 npm start
 ```
 
+### Quick reference
+
+Everyday start, in two terminals:
+
+```bash
+NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python services/voice/serve.py   # voices + transcription
+npm run dev                                                                    # hub + page
+```
+
+| When | Run |
+| --- | --- |
+| After pulling changes | Restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. |
+| After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
+| A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |
+| `assets/live2d/vendor/` is missing (fresh clone) | `npm run live2d:fetch` |
+| After replacing `apps/web/public/icons/icon.svg` | `npm run icons` |
+| Compare the previous voice mood settings | `NEF_MOOD_DELIVERY=classic npm run dev` |
+| Blind voice listening test | `tmp/kokoro/venv/bin/python -I tools/voice-lab/page.py serve`, then open http://127.0.0.1:8798 |
+| Personality check (costs a few cents) | `node --import tsx tools/personality/check.mjs --judge` |
+| Before pushing | `npm test`, `npm run typecheck`, `npm run build` |
+
 ## Usage
 
 1. Open the page and talk to Nef, or tap a companion on the cast strip. Each one greets you in her own way.
