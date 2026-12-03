@@ -1,7 +1,7 @@
 import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents.ts";
 import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
-import { contentWords, correctionCount, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedPreference } from "./memory-intent.ts";
+import { contentWords, correctionCount, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedObject } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
 
 /**
@@ -144,6 +144,16 @@ function intId(value: unknown): number | null {
  * assistant message id is fixed up front so a proposal made mid-stream points
  * at the reply that asked (a spoken "yes" finds it that way).
  */
+/**
+ * The memory line names what the owner said: shared content words in
+ * English; in Japanese the owner's own word for it (魚) must be in the line,
+ * since Japanese can't be matched word for word against an English sentence.
+ */
+export function namesObject(content: string, object: string): boolean {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(object)) return content.includes(object);
+  return overlaps(contentWords(content), contentWords(object));
+}
+
 export function createMemoryToolbox(args: {
   db: Db;
   /** The owner's message this reply answers: the only source of consent. */
@@ -157,18 +167,20 @@ export function createMemoryToolbox(args: {
   recallText: string;
   /** Normalised lines already saved by an earlier speaker in this owner turn. */
   savedThisTurn?: Set<string>;
+  /** A hard conversation is in progress in this chat (care.ts): stated preferences wait for a yes. */
+  hardTime?: boolean;
   now?: () => string;
 }) {
   const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
   const now = args.now ?? (() => new Date().toISOString());
   const ownerAsked = ownerAskedToRemember(ownerText);
-  /** "I don't like fish", 魚が苦手: their own words about themself, kept like an ask (never in a hard moment). */
-  const ownerStated = !ownerAsked && statedPreference(ownerText) && !hardMoment(ownerText);
-  const ownerWords = contentWords(ownerText);
-  const japanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(ownerText);
-  /** A fact or preference that says what the owner just stated (Japanese words can't be matched against an English line). */
+  /**
+   * "I don't like fish", 魚が苦手: their own words about themself, kept like an ask. Never in a hard
+   * conversation (the same care state as the hint), and never for a line that doesn't name what they said.
+   */
+  const stated = ownerAsked || args.hardTime || hardMoment(ownerText) ? null : statedObject(ownerText);
   const restatesOwner = (line: MemoryDirective) =>
-    ownerStated && (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) && (japanese || overlaps(contentWords(line.content), ownerWords));
+    stated != null && (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) && namesObject(line.content, stated);
   const ownerDone = ownerSaysDone(ownerText);
   const corrections = correctionCount(ownerText);
   const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
@@ -180,8 +192,8 @@ export function createMemoryToolbox(args: {
   let toolCalls = 0;
 
   function remember(line: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
-    const stated = restatesOwner(line);
-    const plan = stated ? savePlanFor({ ...line, propose: false }, true) : savePlanFor(line, ownerAsked);
+    const statedLine = restatesOwner(line);
+    const plan = statedLine ? savePlanFor({ ...line, propose: false }, true) : savePlanFor(line, ownerAsked);
     const work = plan.kind === "task" || plan.kind === "development";
     if (work ? counts.work >= MEMORY_LINE_CAPS.work : counts.owner >= MEMORY_LINE_CAPS.owner) {
       return { outcome: { content: "Not saved: that's the most you can keep in one reply.", is_error: true, status: "refused" }, memory: null };

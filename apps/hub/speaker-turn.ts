@@ -12,7 +12,7 @@ import {
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
-import { careFor, shapeMood, whisperWanted } from "./care.ts";
+import { careFor, shapeMood, whisperState } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
@@ -186,7 +186,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const ownerTurns = history.filter((message) => message.role === "user").map((message) => ({ text: message.content, at: message.created_at }));
     if (ownerTurns.at(-1)?.text !== content) ownerTurns.push({ text: content, at: new Date().toISOString() });
     const care = careFor(ownerTurns);
-    const voice = { moment: care.moment, whisper: whisperWanted(ownerTurns.map((turn) => turn.text)) };
+    const whisper = whisperState(ownerTurns);
+    const voice = { moment: care.moment, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
+    /** A hard conversation in progress: no stated preference is saved without their yes. */
+    const hardTime = care.mode !== "calm" || care.moment != null;
     const provisional = shapeMood(heuristicMood(speaker.id, content), voice);
     const heavyNews = heavyPersonalNews(content);
     const heavy = heavyNews ? moodFor(speaker.id, heavyNews.mood, heavyNews.intensity) : null;
@@ -472,6 +475,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       recalledIds: new Set(recalled.map((memory) => memory.id)),
       recallText,
       savedThisTurn,
+      hardTime,
     });
     const box = toolbox;
     const trailing = turnContext({
@@ -487,7 +491,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       moodLine: true,
       moment: care.moment,
       whisper: voice.whisper,
-      statedPreference: statedPreference(content) && !care.moment,
+      statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
     });

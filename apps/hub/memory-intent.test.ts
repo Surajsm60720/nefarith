@@ -242,6 +242,20 @@ describe("statedPreference", () => {
     "今日は疲れた",
     "好きな人がいる",
     "寿司好き？",
+    // Review, 3 Dec: distress, people and sarcasm are never auto-saved.
+    "もう無理",
+    "全部無理",
+    "私が嫌い",
+    "I hate my body",
+    "I don't eat anymore",
+    "I hate taking my meds",
+    "I like Sarah",
+    "I love my girlfriend",
+    "I can't stand my boss",
+    "彼が嫌い",
+    "彼女が好き",
+    "ママが嫌い",
+    "I love getting stuck in traffic",
   ];
   it.each(stated)("hears a lasting preference in %j", (text) => assert.equal(statedPreference(text), true));
   it.each(notStated)("leaves %j alone", (text) => assert.equal(statedPreference(text), false));

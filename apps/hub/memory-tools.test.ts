@@ -84,8 +84,30 @@ describe("memory tools through the consent gates", () => {
     peanuts.apply(call("propose_memory", { kind: "fact", content: "The owner is allergic to peanuts." }));
     assert.equal(peanuts.effects.remembered[0]?.status, "active");
     const jp = box("魚が苦手");
-    jp.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish." }));
+    jp.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish (魚)." }));
     assert.equal(jp.effects.remembered[0]?.status, "active");
+    // Japanese doesn't skip the check: an English line without their word waits for a yes.
+    const jpEnglish = box("魚が苦手");
+    jpEnglish.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner dislikes seafood dishes." }));
+    assert.equal(jpEnglish.effects.remembered[0]?.status, "proposed");
+  });
+
+  it("no auto-save during a hard conversation, people, sarcasm or distress", () => {
+    const hard = box("I don't like fish", { hardTime: true });
+    hard.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish." }));
+    assert.equal(hard.effects.remembered[0]?.status, "proposed");
+    for (const [text, content] of [
+      ["I like Sarah", "The owner likes Sarah."],
+      ["I love my girlfriend", "The owner loves their girlfriend."],
+      ["I can't stand my boss", "The owner can't stand their boss."],
+      ["I love getting stuck in traffic", "The owner loves getting stuck in traffic."],
+      ["I hate my body", "The owner hates their body."],
+      ["I hate taking my meds", "The owner hates taking their meds."],
+    ]) {
+      const tools = box(text!);
+      tools.apply(call("save_memory", { kind: "preference", content: content! }));
+      assert.notEqual(tools.effects.remembered[0]?.status, "active", text);
+    }
   });
 
   it("a stated preference doesn't make an unrelated line or a hard moment a save", () => {

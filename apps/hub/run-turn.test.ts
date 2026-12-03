@@ -207,8 +207,14 @@ describe("care and whisper across a chat", () => {
     assert.doesNotMatch(second.context, /reach real help now/);
     assert.match(second.context, /whether they're safe right now/);
     assert.equal(second.mood, "heartbroken");
+    // "right now" was a time: after that, a joke still gets the door to help.
     const joke = await say("c1", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
-    assert.match(joke.context, /Believe them/);
-    assert.equal(joke.mood, "happy");
+    assert.match(joke.context, /if any part of it was real[^\n]*crisis line/);
+    // Without a plan, means or time, a joke is simply believed.
+    db.createThread("c2", "New chat", new Date().toISOString(), "sonora");
+    await say("c2", "I want to die", "mood scared 0.9\nPlease call someone.");
+    const believed = await say("c2", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
+    assert.match(believed.context, /Believe them/);
+    assert.equal(believed.mood, "happy");
   });
 });

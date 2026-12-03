@@ -57,38 +57,58 @@ const EN_STATED = [
 ];
 /** Objects that make it a moment, a person, a feeling or a question, not a lasting preference. */
 const NOT_LASTING =
-  /^(?:you|u|her|him|them|it|this|that|these|those|myself|yourself|life|living|everything|everyone|everybody|anything|anyone|people|my life|being|how|when|what|where|why|the way|it when|when you|the idea|the weather|your|his|their|our|nef|nefarith|yuri|ellie|capella|amy|amethyst|sunny|sonora)\b|\b(?:today|tonight|right now|now|this morning|this afternoon|this evening|this week|at the moment|currently|lately|anymore today|so far)\b|\b(?:bug|build|code|error|meeting|deploy|test|tests|server|weather|you|u|alone|lonely|sad|tired|dying|die|dead|myself)\b/;
+  /^(?:you|u|her|him|them|it|this|that|these|those|myself|yourself|life|living|everything|everyone|everybody|anything|anyone|people|my life|being|how|when|what|where|why|the way|it when|when you|the idea|the weather|your|his|their|our|nef|nefarith|yuri|ellie|capella|amy|amethyst|sunny|sonora)\b|\b(?:today|tonight|right now|now|this morning|this afternoon|this evening|this week|at the moment|currently|lately|anymore today|so far)\b|\b(?:bug|build|code|error|meeting|deploy|test|tests|server|weather|you|u|alone|lonely|sad|tired|dying|die|dead|myself|anymore|body|meds|medication|pills|stuck|traffic)\b|^(?:getting|being|waiting|having to)\b/;
+/** People: an auto-save is about what they like, not who ("I love my girlfriend", "I can't stand my boss"). */
+const PEOPLE =
+  /^(?:my |our )?(?:(?:\w+'s )?(?:girlfriend|boyfriend|wife|husband|partner|ex|boss|manager|coworker|colleague|mum|mom|mother|dad|father|parents|sister|brother|siblings|son|daughter|kids|children|friend|friends|best friend|roommate|flatmate|neighbou?r|neighbou?rs|teacher|grandma|grandpa|aunt|uncle|cousin|family|in-laws|landlord|team|therapist|doctor))\b|^(?:he|she|they|him|her|them|someone|everybody|nobody)\b/;
+const NOT_A_PERSON_NAME = /^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays|january|february|march|april|may|june|july|august|september|october|november|december|christmas|halloween)$/i;
 const NOT_SERIOUS_PREF = /\b(?:lol|lmao|jk|j\/k|haha+|hehe|kidding|joking)\b|[?？]/;
 const JP_STATED =
-  /^(?:(?:私|わたし|僕|ぼく|俺|おれ|あたし|うち)(?:は|って)?)?(?<object>[^。！？!?、\s]{1,15}?)(?:が|は|って|も)?(?:苦手|嫌い|大嫌い|好き|大好き|だめ|ダメ|無理|アレルギー|食べられない|飲めない)(?!な[人の]|じゃない[？?]|か)(?:なんだ|なの|です|だ|だよ|なんです|で|がある|持ち)?[よね。！!〜ー…\s]*$|(?:ベジタリアン|ヴィーガン|ビーガン)(?:です|だ|なんだ|なの)/;
-const JP_NOT_LASTING = /^(?:あなた|君|きみ|お前|おまえ|これ|それ|あれ|今日|今|この|その|あの|ネフ|ユリ|エリー|カペラ|エイミー|アメジスト|サニー|ソノラ|自分|人生|生きる|みんな|天気|仕事)/;
+  /^(?:(?:私|わたし|僕|ぼく|俺|おれ|あたし|うち)(?:は|って))?(?<object>[^。！？!?、\s]{1,15}?)(?:が|は|って|も)?(?:苦手|嫌い|大嫌い|好き|大好き|アレルギー|食べられない|飲めない)(?!な[人の]|じゃない[？?]|か)(?:なんだ|なの|です|だ|だよ|なんです|で|がある|持ち)?[よね。！!〜ー…\s]*$|(?:ベジタリアン|ヴィーガン|ビーガン)(?:です|だ|なんだ|なの)/;
+const JP_NOT_LASTING =
+  /^(?:が|は|も|って|あなた|君|きみ|お前|おまえ|これ|それ|あれ|今日|今|この|その|あの|ネフ|ユリ|エリー|カペラ|エイミー|アメジスト|サニー|ソノラ|自分|人生|生きる|みんな|天気|仕事|私|わたし|僕|俺|あたし|彼|彼女|彼氏|ママ|パパ|母|父|お母さん|お父さん|兄|姉|弟|妹|夫|妻|旦那|嫁|友達|友だち|上司|先生|同僚|家族|あいつ|あの人|体|身体|薬|全部|もう)|(?:さん|ちゃん|くん|君|先輩)$/;
 
 /**
- * The owner states a lasting like, dislike, allergy or diet about themself,
- * in their own words. Not a question, a joke, a feeling about today or this
- * thing here, someone else, or anything during a hard moment.
+ * What the owner says they like, dislike, are allergic to or eat, in their
+ * own words ("fish food", 魚), or null. Not a question, a joke, a feeling
+ * about today or this thing here, a person, sarcasm, or distress ("I hate my
+ * body", もう無理).
  */
-export function statedPreference(text: string): boolean {
+export function statedObject(text: string): string | null {
   const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
-  if (!lower || lower.length > 300 || NOT_SERIOUS_PREF.test(lower)) return false;
+  if (!lower || lower.length > 300 || NOT_SERIOUS_PREF.test(lower)) return null;
+  const original = text.replace(/[’‘]/g, "'").trim();
   for (const raw of lower.split(/[.!。！\n;]+|,\s*(?=but\b|and\b|so\b)/)) {
     const sentence = raw.trim().replace(/[,…~]+$/, "");
     if (!sentence) continue;
     const jp = sentence.match(JP_STATED);
     if (jp) {
       const object = jp.groups?.object ?? "";
-      if (!JP_NOT_LASTING.test(object)) return true;
+      if (object && !JP_NOT_LASTING.test(object)) return object;
+      if (!object) {
+        const diet = sentence.match(/ベジタリアン|ヴィーガン|ビーガン/);
+        if (diet) return diet[0];
+      }
       continue;
     }
     for (const re of EN_STATED) {
       const match = sentence.match(re);
       if (!match) continue;
       const object = (match.groups?.object ?? "").trim();
-      if (!object || object.split(/\s+/).length > 8 || NOT_LASTING.test(object)) continue;
-      return true;
+      if (!object || object.split(/\s+/).length > 8 || NOT_LASTING.test(object) || PEOPLE.test(object)) continue;
+      // A capitalised single word is likely a person ("I like Sarah"); days and months aren't.
+      const at = original.toLowerCase().indexOf(object);
+      const shown = at >= 0 ? original.slice(at, at + object.length) : object;
+      if (/^[A-Z][a-z]+$/.test(shown) && !NOT_A_PERSON_NAME.test(shown)) continue;
+      return object;
     }
   }
-  return false;
+  return null;
+}
+
+/** The owner states a lasting like, dislike, allergy or diet about themself, in their own words. */
+export function statedPreference(text: string): boolean {
+  return statedObject(text) != null;
 }
 
 /** The owner says something is finished, so a `done <id>` line may close a task. */
