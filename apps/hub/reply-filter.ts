@@ -120,6 +120,83 @@ export function selfMentions(text: string, names: string[]): number {
 }
 
 /*
+ * Her own name as the subject of her own verb, mid-reply: "Mutton and pork,
+ * Yuri approves wholeheartedly." (Yuri, live check 3 Dec). At a sentence or
+ * clause start, her name and a verb from this list become "I" and the verb
+ * ("I approve"). Anything else she says with her name is only measured
+ * (`selfMentions`): "Nef should ask first" is the meta guard's, and "Yuri's
+ * favourite" has no safe rewrite.
+ */
+const FIRST_PERSON_VERBS: Record<string, string> = {
+  approves: "approve",
+  agrees: "agree",
+  thinks: "think",
+  says: "say",
+  loves: "love",
+  likes: "like",
+  wants: "want",
+  knows: "know",
+  hopes: "hope",
+  guesses: "guess",
+  reckons: "reckon",
+  votes: "vote",
+  adores: "adore",
+  misses: "miss",
+  feels: "feel",
+  promises: "promise",
+  is: "am",
+  was: "was",
+  has: "have",
+  does: "do",
+  "doesn't": "don't",
+  "isn't": "am not",
+  "wasn't": "wasn't",
+  will: "will",
+  "won't": "won't",
+  can: "can",
+};
+/** Where a clause starts: the text or a line, after a sentence end, or after a comma, semicolon or dash. */
+const CLAUSE_START = String.raw`(?<=^|\n|[.!?…。！？][ \t]+|[,;][ \t]+|[—–][ \t]*)`;
+const thirdPersonPatterns = new Map<string, RegExp | null>();
+
+/**
+ * While streaming, the verb must be followed by something that ends it
+ * ("is" may still become "isn't"): until then the gate holds it unchanged.
+ */
+function thirdPersonPattern(names: string[], final: boolean): RegExp | null {
+  const key = `${final}|${names.join("|")}`;
+  if (thirdPersonPatterns.has(key)) return thirdPersonPatterns.get(key)!;
+  const latin = names.filter((name) => /^[a-z]+$/.test(name));
+  const pattern = latin.length
+    ? new RegExp(String.raw`${CLAUSE_START}(?:${latin.join("|")})[ \t]+(${Object.keys(FIRST_PERSON_VERBS).map(escapeRe).join("|")})(?=[^\p{L}'’]${final ? "|$" : ""})`, "giu")
+    : null;
+  thirdPersonPatterns.set(key, pattern);
+  return pattern;
+}
+
+/** "Yuri approves" from Yuri → "I approve", at a clause start; `final` closes the last word. */
+export function firstPersonSelf(text: string, names: string[], final = true): string {
+  const pattern = thirdPersonPattern(names, final);
+  if (!pattern) return text;
+  return text.replace(pattern, (_match, verb: string) => `I ${FIRST_PERSON_VERBS[verb.toLowerCase().replace(/’/g, "'")] ?? verb}`);
+}
+
+/** Offset of her name at a clause start whose verb hasn't arrived yet (held until it has), or null. */
+export function firstPersonHold(text: string, names: string[]): number | null {
+  const latin = names.filter((name) => /^[a-z]+$/.test(name));
+  if (!latin.length) return null;
+  const tail = new RegExp(String.raw`${CLAUSE_START}([\p{L}]+)(?:([ \t]+)([\p{L}'’]*))?$`, "iu").exec(text);
+  if (!tail) return null;
+  const [, word, space, verb] = tail;
+  const lower = word!.toLowerCase();
+  // A word still arriving that may be her name, or her name with its verb still to come.
+  if (!space) return latin.some((name) => name.startsWith(lower)) ? tail.index : null;
+  if (!latin.includes(lower)) return null;
+  const partial = (verb ?? "").toLowerCase().replace(/’/g, "'");
+  return Object.keys(FIRST_PERSON_VERBS).some((candidate) => candidate.startsWith(partial)) ? tail.index : null;
+}
+
+/*
  * Narration of her own bookkeeping. With thinking off, the fast model
  * sometimes says its tool reasoning out loud just before a call ("Task #5 is
  * yours to close, so I'll mark it done.", "The memory fact says March, so I
@@ -653,10 +730,11 @@ function refusalSpans(text: string, final: boolean): [number, number, boolean][]
 const HAS_WORDS = /[\p{L}\p{N}]/u;
 
 /**
- * What to drop from `text` after `from` (the offset where the refusal came;
- * everything before it is already out), and where to hold an open sentence.
+ * What to drop from `text` after `from` (where the tool round or refusal
+ * came; everything before it is already out), and where to hold an open
+ * sentence. Never empties a reply.
  */
-function refusalScan(text: string, from: number, final: boolean): { out: string; hold: number | null } {
+function dropSentencesAfter(text: string, from: number, final: boolean, drop: (sentence: string) => boolean): { out: string; hold: number | null } {
   const tail = text.slice(from);
   const spans = refusalSpans(tail, final);
   const dropped: [number, number][] = [];
@@ -670,7 +748,7 @@ function refusalScan(text: string, from: number, final: boolean): { out: string;
       if (HAS_WORDS.test(sentence)) hold = from + start + lead;
       continue;
     }
-    if (reportsRefusal(sentence)) dropped.push([start + lead, end + (/^[ \t]*/.exec(tail.slice(end))![0].length)]);
+    if (drop(sentence)) dropped.push([start + lead, end + (/^[ \t]*/.exec(tail.slice(end))![0].length)]);
     else if (HAS_WORDS.test(sentence) && !isDirectiveLine(sentence)) kept = true;
   }
   if (!dropped.length) return { out: text, hold };
@@ -694,6 +772,49 @@ function refusalScan(text: string, from: number, final: boolean): { out: string;
  * starts in the returned text (it may still be one), or null.
  */
 export function dropRefusalNarration(text: string, final: boolean, from = 0): { text: string; hold: number | null } {
-  const { out, hold } = refusalScan(text, from, final);
+  const { out, hold } = dropSentencesAfter(text, from, final, reportsRefusal);
+  return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
+}
+
+/*
+ * Her reply said again after a tool round. On 3 Dec (live check) Yuri's words
+ * after a refused call started her whole reply over in other words ("Mutton
+ * and pork, Yuri approves wholeheartedly." then "Mutton and pork, I approve
+ * wholeheartedly."): the owner heard it twice. After a tool round, a sentence
+ * that says again one she already said this reply is dropped.
+ */
+function sentenceWords(sentence: string): Set<string> {
+  return new Set(
+    (sentence.toLowerCase().replace(/[’‘]/g, "'").match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? [])
+      .map((word) => word.replace(/'s$/, ""))
+      .filter((word) => word.length >= 3 && !REPEAT_STOP.has(word))
+      // "approves" and "approve": one word.
+      .map((word) => (word.length > 3 && !word.endsWith("ss") ? word.replace(/s$/, "") : word)),
+  );
+}
+const REPEAT_STOP = new Set("the and that this with you your for are was were have has had but not just it's i'm i'll i've love".split(" "));
+
+/** The sentences she has already said, as word sets, for `dropRepeats`. */
+export function heardSentences(text: string, names: string[] = []): Set<string>[] {
+  const own = new Set(names.map((name) => name.toLowerCase()));
+  return refusalSpans(text, true)
+    .map(([start, end]) => new Set([...sentenceWords(text.slice(start, end))].filter((word) => !own.has(word))))
+    .filter((words) => words.size >= 3);
+}
+
+/** Says again one she already said: most of its words are in one of `heard` (her own name aside). */
+export function repeatsHeard(sentence: string, heard: Set<string>[], names: string[] = []): boolean {
+  const own = new Set(names.map((name) => name.toLowerCase()));
+  const words = [...sentenceWords(sentence)].filter((word) => !own.has(word));
+  if (words.length < 3) return false;
+  return heard.some((before) => {
+    const shared = words.filter((word) => before.has(word)).length;
+    return shared >= 3 && shared / Math.min(words.length, before.size) >= 0.7;
+  });
+}
+
+/** Drop sentences after `from` that repeat what she said before it; `hold` as in `dropRefusalNarration`. */
+export function dropRepeats(text: string, final: boolean, from: number, heard: Set<string>[], names: string[] = []): { text: string; hold: number | null } {
+  const { out, hold } = dropSentencesAfter(text, from, final, (sentence) => repeatsHeard(sentence, heard, names));
   return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
 }

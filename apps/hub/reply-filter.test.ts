@@ -74,12 +74,12 @@ describe("her own name as a label", () => {
     for (const size of [1, 2, 4, 1000]) assert.equal(gated(reply, "nef", size), "Right. sleep. Yuri's note: be kind.", `size ${size}`);
   });
 
-  it("counts third-person slips without rewriting them", () => {
+  it("counts third-person slips; only her name and a plain verb at a clause start become \"I\"", () => {
     assert.equal(selfMentions("Oh, Amy… Amy thinks you're right.", selfNames("amethyst")), 2);
     assert.equal(selfMentions("Nefarith says no. Nef means it.", selfNames("nef")), 2);
     assert.equal(selfMentions("Yuri and Sunny agree.", selfNames("nef")), 0);
     assert.equal(selfMentions("ネファリスは眠い。", selfNames("nef")), 1);
-    assert.equal(gated("mood neutral 0.4\nAmy thinks you're right.", "amethyst", 3), "Amy thinks you're right.");
+    assert.equal(gated("mood neutral 0.4\nAmy thinks you're right.", "amethyst", 3), "I think you're right.");
   });
 });
 
@@ -210,7 +210,7 @@ describe("her reasoning said out loud before she talks (owner, 3 Dec)", () => {
     const keep: [string, string][] = [
       ["nef", "The owner of that café is lovely."],
       ["nef", "The message you sent made my day."],
-      ["amethyst", "Amy thinks you're right."],
+      ["amethyst", "Yuri thinks you're right."],
       ["nef", "Okay.\nThe owner is asking about lunch, so I should keep it light."],
       ["sonora", "The hint of rain is nice. If any part of this is about hurting yourself, please call a crisis line."],
       ["yuri", "The message is clear: please call your local emergency number now."],
@@ -385,5 +385,47 @@ describe("a refused memory call is never narrated (owner, 3 Dec 13:44–13:48)",
 
   it("a reply that is only the report is kept whole", () => {
     assert.equal(refusedGate("", "Mm, that one didn't go through.", 4).out, "Mm, that one didn't go through.");
+  });
+});
+
+describe("her own name as her own subject mid-reply (Yuri, live check 3 Dec)", () => {
+  it("\"Yuri approves\" from Yuri is \"I approve\", at any chunk size", () => {
+    for (const size of [1, 2, 3, 5, 1000]) {
+      assert.equal(gated("mood happy 0.5\nMutton and pork, Yuri approves wholeheartedly.", "yuri", size), "Mutton and pork, I approve wholeheartedly.", `size ${size}`);
+      assert.equal(gated("mood happy 0.5\nOkay. Yuri is not amused, love.", "yuri", size), "Okay. I am not amused, love.", `size ${size}`);
+      assert.equal(gated("mood happy 0.5\nYuri can't stop laughing.", "yuri", size), "Yuri can't stop laughing.", `size ${size}`);
+      assert.equal(gated("mood happy 0.5\nYuri isn't sure.", "yuri", size), "I am not sure.", `size ${size}`);
+    }
+  });
+  it("leaves other names, her name not as a subject, and her possessive alone", () => {
+    assert.equal(gated("mood happy 0.5\nNef approves, and so do I.", "yuri", 2), "Nef approves, and so do I.");
+    assert.equal(gated("mood happy 0.5\nYuri's favourite is pork.", "yuri", 2), "Yuri's favourite is pork.");
+    assert.equal(gated("mood happy 0.5\nThey call me Yuri, love.", "yuri", 2), "They call me Yuri, love.");
+  });
+});
+
+describe("after a tool round she carries on, never starts over (Yuri, live check 3 Dec)", () => {
+  function roundGate(before: string, after: string, size: number, refused = false) {
+    const gate = createDirectiveGate({ moodFor: "yuri" });
+    let out = gate.push(`mood happy 0.5\n${before}`);
+    gate.lift();
+    gate.noteToolRound();
+    if (refused) gate.noteRefusal();
+    for (let i = 0; i < after.length; i += size) out += gate.push(after.slice(i, i + size));
+    return out + gate.finish();
+  }
+  const before = "Mutton and pork, Yuri approves wholeheartedly. And shellfish, good that you caught that before it mattered. I'll fix the beef line and the allergy line now, and save the fish and the mutton and pork too.\n";
+  const after = "Mutton and pork, I approve wholeheartedly. And shellfish, good that you caught it before it mattered. Your beef line didn't take just now, so tell me once more in plain words what it should say, and I'll set it right.";
+  it("drops the restarted sentences and the refusal report, keeping what's new", () => {
+    for (const size of [1, 3, 8, 1000]) {
+      assert.equal(
+        roundGate(before, after, size, true),
+        "Mutton and pork, I approve wholeheartedly. And shellfish, good that you caught that before it mattered. I'll fix the beef line and the allergy line now, and save the fish and the mutton and pork too.\n",
+        `size ${size}`,
+      );
+    }
+  });
+  it("keeps new words after the round", () => {
+    assert.equal(roundGate("No peanuts, ever, love.\n", "Want me to keep anything else about food?", 3), "No peanuts, ever, love.\nWant me to keep anything else about food?");
   });
 });

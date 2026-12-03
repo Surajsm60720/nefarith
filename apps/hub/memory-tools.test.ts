@@ -711,6 +711,7 @@ describe("a turn with memory tools", () => {
     const result = JSON.stringify(requests[1]);
     assert.match(result, /Don't report it: no \\"it didn't change\\"/);
     assert.match(result, /one short, plain question/);
+    assert.match(result, /already heard what you said before this: carry on from there; never say it again or start over/);
     assert.equal(db.memory.get(memory.id)?.content.startsWith("The owner really loves chicken"), true);
   });
 
@@ -957,6 +958,36 @@ describe("a turn with memory tools", () => {
     assert.deepEqual((done.updated as { after: string }[]).map((u) => u.after), ["The owner is allergic to shellfish."]);
     assert.deepEqual(done.missed, []);
     assert.doesNotMatch(shown, /didn't|go through/);
+  });
+
+  it("replays 3 Dec 13:48: a bare \"Yes.\" to her offer to change the allergy line lands", async () => {
+    const { thread, memory } = peanutChat();
+    const at = Date.now() - 30_000;
+    const add = (role: "user" | "assistant", content: string, offset: number) =>
+      db.addMessage({ id: `m-${Math.random()}`, thread_id: thread.id, role, content, emotion: null, model: null, sentences: null, agent_id: role === "assistant" ? "yuri" : null, created_at: new Date(at + offset).toISOString() });
+    add("user", "Remember, I am allergic to shellfish.", 0);
+    add("assistant", "Got it, love. I'll keep shellfish in place of the peanut line.\nDo you want the allergy line to say shellfish, word for word?", 1000);
+    const { done, requests } = await turn("Yes.", [
+      { text: ["mood happy 0.4\n", "Done, love."], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner is allergic to shellfish." } }] },
+    ], { thread, agent: "yuri" });
+    // The line being talked about is in front of her, with its id.
+    assert.match(JSON.stringify(requests[0]), new RegExp(`#${memory.id}\\] The owner is allergic to peanuts`));
+    assert.equal(db.memory.get(memory.id)?.content, "The owner is allergic to shellfish.");
+    assert.equal((done.updated as unknown[]).length, 1);
+  });
+
+  it("a chime-in is told what the one before her already did this turn, and isn't told to save it again", async () => {
+    const fish = `The owner does not like fish much ${Math.random().toString(36).slice(2, 6)}.`;
+    const { requests, events } = await turn("Nef and Yuri, I do not like fish much.", [
+      { text: ["mood happy 0.5\n", "Fish, no. Got it."], tools: [{ name: "save_memory", input: { kind: "preference", key: "food.avoid", content: fish } }] },
+      { text: ["mood happy 0.5\n", "No fish, love."] },
+    ]);
+    const speakers = events.filter((e) => e.event === "done").map((e) => e.data.agent_id);
+    assert.deepEqual(speakers, ["nef", "yuri"]);
+    const yuri = JSON.stringify(requests.at(-1));
+    assert.match(yuri, new RegExp(`Already done this turn by whoever answered before you: saved \\\\"${fish.replace(/\./g, "\\.")}\\\\"`));
+    assert.doesNotMatch(yuri, /call save_memory for it/);
+    assert.doesNotMatch(JSON.stringify(requests[0]), /Already done this turn/);
   });
 
   it("the fix pass is silent: a refusal in it is never shown or spoken", async () => {

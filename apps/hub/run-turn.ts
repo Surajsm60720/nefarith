@@ -165,6 +165,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // proposals her last replies made, so this turn's context already has them.
     const answered = answerProposals(thread.id, content, now);
     const savedThisTurn = new Set<string>();
+    /** What speakers before in this owner turn already did to memory and reminders, for the ones after. */
+    const doneThisTurn: string[] = [];
     const userMessage: Message = {
       id: randomUUID(),
       thread_id: thread.id,
@@ -201,6 +203,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         emit,
         recallAlso: answered.accepted.map((memory) => memory.id),
         savedThisTurn,
+        doneThisTurn,
       });
 
     try {

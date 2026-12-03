@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -149,6 +149,13 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   /** An open sentence after a refusal, held until it ends: it may report it. */
   let refusalHoldAt: number | null = null;
   /**
+   * Where her first tool round came (an offset in `clean`), and what she had
+   * said before it: after it, a sentence saying one of those again is dropped.
+   */
+  let roundAt: number | null = null;
+  let heard: Set<string>[] = [];
+  let repeatHoldAt: number | null = null;
+  /**
    * Directive lines lifted out of the text between tool rounds: a summon
    * written before a tool call must stay the last line, not get buried (and
    * spoken) under what she says after it. Parsed at the end, never shown.
@@ -183,10 +190,16 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const open = final ? null : CONTROL_OPEN.exec(base);
     if (open) base = base.slice(0, open.index);
     const found = extractMoodLines(base, options.moodFor, final);
-    const filtered = dropMetaLead(dropNarration(dropNarratedLines(stripSelfLabels(dropToolCallText(found.text, final), names), final), final), final, names);
+    const filtered = dropMetaLead(dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(found.text, final), names), names, final), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
     clean = stripIdsOutsideDirectives(filtered);
     refusalHoldAt = null;
+    repeatHoldAt = null;
+    if (roundAt != null && heard.length) {
+      const repeats = dropRepeats(clean, final, Math.min(roundAt, clean.length), heard, names);
+      clean = repeats.text;
+      repeatHoldAt = repeats.hold;
+    }
     if (refusedAt != null) {
       const refusal = dropRefusalNarration(clean, final, Math.min(refusedAt, clean.length));
       clean = refusal.text;
@@ -220,7 +233,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), refusalHoldAt);
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(refusalHoldAt, repeatHoldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
@@ -270,6 +283,15 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
      * sentence reporting it ("that one didn't go through") is dropped. Call
      * after `lift`, before her next words.
      */
+    /**
+     * A tool round just ended: what she says next carries on, so a sentence
+     * saying again one she already said is dropped. Call after `lift`.
+     */
+    noteToolRound() {
+      if (roundAt != null) return;
+      roundAt = forwarded;
+      heard = heardSentences(clean.slice(0, forwarded), names);
+    },
     noteRefusal() {
       if (refusedAt == null) refusedAt = forwarded;
     },

@@ -18,7 +18,7 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
+import { answerToProposal, correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
 import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox, type ToolOutcome } from "./memory-tools.ts";
 import {
   asksReminder,
@@ -38,7 +38,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -98,6 +98,11 @@ export type SpeakerTurnInput = {
   recallAlso?: number[];
   /** Normalised memory lines already saved by an earlier speaker in this owner turn. */
   savedThisTurn?: Set<string>;
+  /**
+   * What speakers before her in this owner turn did ("changed \"…\" to \"…\"", "saved \"…\""): she's told,
+   * so a chime-in doesn't call the tools again. Her own effects are added once her reply is kept.
+   */
+  doneThisTurn?: string[];
 };
 
 /** Usage stamped on a finished reply. */
@@ -189,7 +194,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
-    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn } = input;
+    const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
+    /** Read before she speaks: only what came before her. */
+    const doneBefore = [...(doneThisTurn ?? [])];
     // Her face reacts the moment the turn starts: a keyword read of the owner's
     // message, sent as a provisional mood. The reply's own first line, decided
     // from the owner's words before she writes anything, replaces it.
@@ -429,6 +436,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           detail: `${detail}: ${reminder.text}`,
           meta: JSON.stringify({ reminderId: reminder.id, dueAt: reminder.due_at }),
         });
+      for (const memory of remembered) doneThisTurn?.push(`${memory.status === "proposed" ? "suggested" : "saved"} "${memory.content}"`);
+      for (const memory of completed) doneThisTurn?.push(`closed "${memory.content}"`);
+      for (const { memory, before } of updated) doneThisTurn?.push(`changed "${before}" to "${memory.content}"`);
+      for (const reminder of reminders.effects.set) doneThisTurn?.push(`set a reminder "${reminder.text}"`);
+      for (const reminder of reminders.effects.cancelled) doneThisTurn?.push(`cancelled the reminder "${reminder.text}"`);
       for (const reminder of reminders.effects.set) reminderLog(`reminder set for ${reminder.due_at}`, reminder);
       for (const reminder of reminders.effects.cancelled) reminderLog("reminder cancelled", reminder);
       // The reply that told them reminders need the hub running has been given in full.
@@ -522,9 +534,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       lastReply: before.at(-1)?.role === "assistant" ? before.at(-1)!.content : null,
       previousOwner: before.findLast((message) => message.role === "user")?.content ?? null,
     };
+    // A bare yes ("Yes.", "go ahead", "do it") answers what was just talked about: recall that too, so a
+    // memory she offered to change is in front of her with its id (owner, 3 Dec 13:48).
     const recallText = correctionConsent(content, prior) > 0
       ? [...history.slice(-3).map((message) => message.content), content].join("\n")
-      : content;
+      : answerToProposal(content) === "yes"
+        ? [prior.previousOwner, prior.lastReply, content].filter(Boolean).join("\n")
+        : content;
     try {
       syncNotes(cfg.root, cfg.notesDir, db.memory);
     } catch (error) {
@@ -579,9 +595,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       careNotes: hints.notes,
       // Outside a calm chat an old whisper has given way: don't tell her to keep hushing.
       whisper: voice.whisper && (care.level === "calm" || whisperRecent(whisper.askedAgo)),
-      statedPreference: statedPreference(content) && !hardTime,
+      // Someone before her this turn already kept it: she isn't told to save it again.
+      statedPreference: statedPreference(content) && !hardTime && !doneBefore.some((line) => line.startsWith("saved")),
       joke: looksLikeJoke(content),
       playfulScare: playfulScare(content),
+      doneThisTurn: doneBefore,
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
       reminders:
         listed || recentFired.length || talksTime
@@ -635,6 +653,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         });
         // A summon written before the call stays the last line, whatever she says after it.
         gate.lift();
+        // Her words after the call carry on: a sentence she already said isn't said again.
+        gate.noteToolRound();
         // A refusal is never reported: her words after it lose any sentence that does.
         if (results.some((outcome) => outcome.status === "refused")) {
           refusedThisTurn = true;
@@ -785,7 +805,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       gate.finish();
       settleMood();
       const filtered = dropMetaLead(
-        dropNarration(dropNarratedLines(stripSelfLabels(dropToolCallText(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, true), selfNames(speaker.id)), true), true),
+        dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, true), selfNames(speaker.id)), selfNames(speaker.id)), true), true),
         true,
         selfNames(speaker.id),
       );

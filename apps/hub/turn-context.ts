@@ -153,6 +153,8 @@ export function turnContext(args: {
   joke?: boolean;
   /** A scare told for fun: a ghost, a haunting, a creak said with "funny" (`playfulScare`). */
   playfulScare?: boolean;
+  /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
+  doneThisTurn?: string[];
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
   gushingAbout?: string;
   /**
@@ -188,6 +190,10 @@ export function turnContext(args: {
       for (const reminder of recent) lines.push(firedContextLine(reminder, now, timeZone));
       lines.push("[context] Those went off and were told to them in the chat: they were set and they worked.");
     }
+  }
+  if (args.doneThisTurn?.length) {
+    // A chime-in re-tried corrections Nef had already made (live check, 3 Dec): both were refused.
+    lines.push(`[context] Already done this turn by whoever answered before you: ${args.doneThisTurn.join("; ")}. Don't call a tool for any of it again.`);
   }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {

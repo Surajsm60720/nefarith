@@ -519,7 +519,8 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   if (args.next === "quiet") {
     return "Don't mention saving or these notes. If you were going to hand the stage on, write your summon line now; otherwise write nothing.";
   }
-  const parts: string[] = [];
+  // They already heard her words before the call; on 3 Dec a chime-in started her whole reply over.
+  const parts: string[] = ["They've already heard what you said before this: carry on from there; never say it again or start over."];
   if (outcomes.some((outcome) => outcome.status === "proposed")) {
     parts.push("If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved.");
   }
