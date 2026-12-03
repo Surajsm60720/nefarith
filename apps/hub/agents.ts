@@ -385,7 +385,7 @@ export function arrivalNote(
     // With the whole cast answering, each keeps it short so it feels like a room, not five speeches.
     const brief = together.length >= 3 ? " Keep it to a line or two." : "";
     if (first || !others.some((name) => name === from.shortName)) {
-      return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others will speak after you, so keep it to your part.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
+      return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others come in after you on their own, so keep it to your part, and don't pass the turn or call on anyone.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
     }
     // Answering the companion before her instead of the owner, she said "Nef, you're right… I'm glad you asked her straight" (3 Dec).
     return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn to answer the owner yourself: their newest message is the one before the others' replies, and it's theirs, not any companion's. Talk to them as "you" and say "I" for yourself: your own take in your own voice — agree, push back, or add what's missing — without repeating what the others said.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
