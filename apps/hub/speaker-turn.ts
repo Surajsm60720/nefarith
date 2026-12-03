@@ -12,7 +12,7 @@ import {
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
-import { careFor, HELP_SAID, riskElsewhere, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
+import { careFor, chimeInCare, HELP_SAID, riskElsewhere, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
@@ -199,6 +199,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const ownerTurns = chat.filter((message) => message.role === "user");
     const toChat = (threadId: string) => db.listMessages(threadId).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
     const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, new Date()) });
+    /**
+     * A follow-up speaker in a group round answers after someone else already
+     * did: the care hints are for whoever answered first (`chimeInCare`).
+     */
+    const chimeIn = Boolean(arrival?.together && arrival.together.length > 1 && !arrival.first);
+    const hints = chimeIn ? chimeInCare(care, content) : { moment: care.moment, notes: care.notes };
     const whisper = whisperState(ownerTurns);
     const voice = { level: care.level, moment: care.moment, notes: care.notes, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
     /** A hard conversation in progress: no stated preference is saved without their yes. */
@@ -455,7 +461,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           firstTextRound: timing?.firstTextRound ?? null,
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
           // The hard-conversation state and a requested whisper, for reading a chat back.
-          care: care.moment || care.level !== "calm" || care.notes.length ? { level: care.level, moment: care.moment, notes: care.notes } : null,
+          care: hints.moment || care.level !== "calm" || hints.notes.length ? { level: care.level, moment: hints.moment, notes: hints.notes, ...(chimeIn ? { chimeIn } : {}) } : null,
           whisper: voice.whisper || null,
           // Her own name in her words (labels already taken out): third-person slips, measured.
           selfMentions: selfMentions(cleanText, selfNames(speaker.id)),
@@ -559,8 +565,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
-      moment: care.moment,
-      careNotes: care.notes,
+      moment: hints.moment,
+      careNotes: hints.notes,
       // Outside a calm chat an old whisper has given way: don't tell her to keep hushing.
       whisper: voice.whisper && (care.level === "calm" || whisperRecent(whisper.askedAgo)),
       statedPreference: statedPreference(content) && !hardTime,

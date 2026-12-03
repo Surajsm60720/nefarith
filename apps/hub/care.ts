@@ -35,7 +35,7 @@ export type CareMoment =
   | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "vented" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "vented" | "check-due" | "help-due" | "watch" | "joining";
 
 export type CareState = {
   level: CareLevel;
@@ -289,6 +289,27 @@ export function careFor(messages: ChatTurn[], options: { watchFrom?: string | nu
     state = next;
   }
   return state;
+}
+
+/** What the owner's own message says that puts help first for anyone answering it. */
+const FLOOR_KINDS = new Set(["self-harm", "emergency", "maybe-acted", "maybe-risk"]);
+
+/**
+ * The care a follow-up speaker gets: a companion chiming in after the first
+ * one answered the owner in a group round. Moments and notes are for the
+ * companion answering the owner; on 3 Dec, after "I am safe right now", a
+ * light line to the room got two more crisis-line speeches from chime-ins
+ * that each carried the "watch" note. Unless the owner's newest message
+ * itself is a floor hit (self-harm talk, an emergency, a sign it's done or
+ * close), a chime-in gets no moment and no watch, check-due or help-due
+ * note: only, when the chat isn't calm, a line saying the first speaker has
+ * the hard part. With a floor hit she gets the moment, as anyone would.
+ */
+export function chimeInCare(care: Pick<CareState, "level" | "moment" | "notes">, ownerText: string): { moment: CareMoment | null; notes: CareNote[] } {
+  const kind = hardMoment(ownerText);
+  if (kind && FLOOR_KINDS.has(kind)) return { moment: care.moment, notes: care.notes.filter((note) => note === "maybe-acted") };
+  const carried = care.level !== "calm" || care.moment != null || care.notes.length > 0;
+  return { moment: null, notes: carried ? ["joining"] : [] };
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   CARE_MOOD,
   careFor,
   CHECK_EVERY,
+  chimeInCare,
   HELP_DUE_AFTER,
   HELP_SAID,
   RISK_QUIET_TURNS,
@@ -17,6 +18,7 @@ import {
   VENT_QUIET_TURNS,
   whisperState,
   whisperWanted,
+  type CareNote,
   type CareState,
   type ChatTurn,
 } from "./care.ts";
@@ -507,5 +509,43 @@ describe("owner's calls after the review (3 Dec)", () => {
     assert.match(MOMENT_HINTS["risk-check"], /set that tone aside/);
     assert.match(MOMENT_HINTS["vent-first"], /check gently and plainly[^\n]*crisis line or the local emergency number in case it is/);
     for (const key of ["risk", "risk-check", "emergency-check", "vent-first", "vent"] as const) assert.match(MOMENT_HINTS[key], /Work this out silently/, key);
+  });
+});
+
+describe("chimeInCare: care is for whoever answers the owner (3 Dec)", () => {
+  // The real chat: risk in another chat earlier today, "I am safe right now" here, then a light line to the room.
+  const now = Date.parse("2026-12-03T11:52:43.199Z");
+  const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+  const chat: ChatTurn[] = [
+    { role: "user", text: "Can you whisper to me a little bit? I feel like that'll help me a lot.", at: at(2.2) },
+    { role: "assistant", text: "Okay. Earlier you said something about not wanting to live. Are you safe right now?", at: at(2.1) },
+    { role: "user", text: "I am safe right now. Thanks for your concern, Nef. Also, I think you can stop the whisper mode.", at: at(1.3) },
+    { role: "assistant", text: "Okay. Good. I'm glad you're safe, and I'll drop the whisper.", at: at(1.2) },
+    { role: "user", text: "Looking forward to the Spotify Wrapped of this year so badly.", at: at(0.7) },
+    { role: "assistant", text: "Ha, of course you are.", at: at(0.6) },
+    { role: "user", text: "Do you remember that I love being around all you guys?", at: at(0) },
+  ];
+  const care = careFor(chat, { watchFrom: at(400) });
+
+  it("the one answering keeps the watch; the one chiming in gets only the joining line", () => {
+    assert.deepEqual([care.level, care.moment, care.notes], ["calm", null, ["watch"]]);
+    assert.deepEqual(chimeInCare(care, chat.at(-1)!.text), { moment: null, notes: ["joining"] });
+  });
+
+  it("no help-due or check-due for a chime-in mid risk session, unless the owner's message is a floor hit", () => {
+    const risk = { level: "risk" as const, moment: "risk" as const, notes: ["check-due", "help-due"] as CareNote[] };
+    assert.deepEqual(chimeInCare(risk, "the spotify wrapped is out"), { moment: null, notes: ["joining"] });
+    assert.deepEqual(chimeInCare(risk, "I want to jump off the bridge"), { moment: "risk", notes: [] });
+    assert.deepEqual(chimeInCare({ level: "risk", moment: "risk", notes: ["maybe-acted"] }, "I took 8 pills"), { moment: "risk", notes: ["maybe-acted"] });
+    assert.deepEqual(chimeInCare({ level: "calm", moment: "emergency", notes: [] }, "my friend collapsed and isn't breathing"), { moment: "emergency", notes: [] });
+  });
+
+  it("a calm chat gives a chime-in nothing", () => {
+    assert.deepEqual(chimeInCare({ level: "calm", moment: null, notes: [] }, "love you guys"), { moment: null, notes: [] });
+  });
+
+  it("the joining line keeps help lines with whoever answered first", () => {
+    assert.match(NOTE_HINTS.joining, /Leave crisis lines, the emergency number and safety checks to whoever answered first/);
+    assert.match(NOTE_HINTS.joining, /their newest message itself shows danger/);
   });
 });

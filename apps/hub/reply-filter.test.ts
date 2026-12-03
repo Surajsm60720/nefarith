@@ -278,3 +278,19 @@ describe("pseudo tool calls are never shown or spoken (Sunny, 3 Dec: \"bright_se
     assert.equal(dropToolCallText("Nothing to see here.", true), "Nothing to see here.");
   });
 });
+
+describe("meta guard: capella's narrated read of the owner's message (3 Dec, 05:48)", () => {
+  const leaked =
+    "mood happy 0.5\nThe owner's newest message is a shy, pleased thank-you for being remembered, so I'll read it as warm and a bit touched.\n\nHmph. Yuri's right, the list should be saved where everyone can see it, not hanging on Nef's memory.";
+  for (const size of [1, 7, 400]) {
+    it(`never shows or speaks it (chunks of ${size})`, () => {
+      const shown = gated(leaked, "capella", size);
+      assert.doesNotMatch(shown, /newest message|so I'll read it/);
+      assert.match(shown, /^\s*Hmph\. Yuri's right/);
+    });
+  }
+  it("on the same line as her reply, only the narration goes", () => {
+    const shown = gated("The owner's newest message is a shy thank-you, so I'll read it as warm. Hmph. Fine.", "capella", 5);
+    assert.equal(shown.trim(), "Hmph. Fine.");
+  });
+});

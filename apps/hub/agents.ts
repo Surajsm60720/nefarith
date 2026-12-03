@@ -307,7 +307,7 @@ ${castRoster(agent, agents)}
 
 Yours: ${agent.lane}
 
-Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. React to them if it fits. You only ever speak as yourself, and you never label or introduce your reply with a name — no tags, headings, \"Name:\" prefixes, or \"Nef here\". Just talk.
+Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. Among them, the owner's own words are marked \`[The owner said] …\`: that's the person you're talking with. Each line is said by whoever it's marked as; never thank or credit a companion for what the owner said. React to the others if it fits, but your reply is to the owner, as "you" — never "they" or "them" for the person in front of you. You only ever speak as yourself, and you never label or introduce your reply with a name — no tags, headings, \"Name:\" prefixes, or \"Nef here\". Just talk.
 
 ## Passing the stage
 
@@ -387,7 +387,8 @@ export function arrivalNote(
     if (first || !others.some((name) => name === from.shortName)) {
       return `The owner asked ${together.join(" and ")} together. You answer first (order: ${order}); the others will speak after you, so keep it to your part.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
     }
-    return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn: add your own take in your own voice — agree, push back, or add what's missing — without repeating what the others said.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
+    // Answering the companion before her instead of the owner, she said "Nef, you're right… I'm glad you asked her straight" (3 Dec).
+    return `The owner asked ${together.join(" and ")} together. ${from.shortName} just answered (order: ${order}). Now it's your turn to answer the owner yourself: their newest message is the one before the others' replies, and it's theirs, not any companion's. Talk to them as "you" and say "I" for yourself: your own take in your own voice — agree, push back, or add what's missing — without repeating what the others said.${brief} Stay on stage; don't hand back or summon anyone in this reply.`;
   }
   if (calledByOwner) {
     return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;

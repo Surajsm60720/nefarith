@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
-import { addressedAgents, addressesEveryone } from "./address.ts";
+import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
 import type { Message, Thread } from "./db.ts";
 import {
   createSpeakerTurn,
@@ -43,15 +43,21 @@ export function activeAgentFor(agents: SpeakerTurnDeps["agents"], threadAgentId:
 
 /**
  * Who the owner's words call on stage, in speaking order. Calling companions
- * by name brings them on in the order named (at most three); talking to the
- * whole cast brings everyone in, whoever is on stage first. Empty when no one
- * was called and the companion on stage answers.
+ * by name brings them on in the order named (at most three). Asking the whole
+ * cast something brings everyone in, whoever is on stage first. A remark to
+ * the whole room that asks nothing ("I love being around all you guys",
+ * "thanks, everyone!") gets the one on stage and one more: whoever they named,
+ * or the next in the cast (on 3 Dec such a line got five answers, three of
+ * them about something else). Empty when no one was called and the companion
+ * on stage answers.
  */
 export function castFor(content: string, onStage: AgentRecord["id"]): AgentRecord["id"][] {
   const named = addressedAgents(content);
-  return addressesEveryone(content)
-    ? [onStage, ...named, ...AGENT_IDS].filter((id, i, all) => all.indexOf(id) === i)
-    : named.slice(0, 3);
+  const unique = (ids: AgentRecord["id"][]) => ids.filter((id, i, all) => all.indexOf(id) === i);
+  if (!addressesEveryone(content)) return named.slice(0, 3);
+  if (asksEveryone(content)) return unique([onStage, ...named, ...AGENT_IDS]);
+  const lead = unique([onStage, ...named]);
+  return lead.length > 1 ? lead.slice(0, 3) : [onStage, AGENT_IDS[(AGENT_IDS.indexOf(onStage) + 1) % AGENT_IDS.length]!];
 }
 
 /** How the `index`th speaker of an owner's turn came on stage. */

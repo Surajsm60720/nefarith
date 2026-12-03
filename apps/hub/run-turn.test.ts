@@ -30,6 +30,22 @@ describe("castFor", () => {
   });
   it("brings the whole cast in with whoever is on stage first", () => {
     assert.deepEqual(castFor("hey everyone, morning!", "capella"), ["capella", "nef", "yuri", "amethyst", "sonora"]);
+    assert.deepEqual(castFor("what do you guys think?", "nef"), ["nef", "yuri", "capella", "amethyst", "sonora"]);
+  });
+  // 3 Dec: these warm lines to the room each got all five companions.
+  for (const line of [
+    "Do you remember that I love being around all you guys?",
+    "Oh, oh, that's so nice of you, that you guys actually remembered that.",
+    "Yeah, I mean typical meat dishes, but yeah, I would love for you guys to remember that I really love non vegetarian food.",
+    "thanks, everyone!",
+  ]) {
+    it(`a remark to the room gets the one on stage and one more: ${line.slice(0, 40)}`, () => {
+      assert.deepEqual(castFor(line, "nef"), ["nef", "yuri"]);
+      assert.deepEqual(castFor(line, "sonora"), ["sonora", "nef"]);
+    });
+  }
+  it("a remark to the room that names someone brings her in second", () => {
+    assert.deepEqual(castFor("love you guys! Amy, you especially.", "nef"), ["nef", "amethyst"]);
   });
 });
 
@@ -229,5 +245,34 @@ describe("care and whisper across a chat", () => {
     db.createThread("c3", "New chat", new Date().toISOString(), "sonora");
     const fresh = await say("c3", "hey", "mood happy 0.6\nHi.");
     assert.match(fresh.context, /in this chat or another, they spoke of not wanting to live/);
+  });
+
+  it("gives the care notes to whoever answers the owner, not to the one chiming in after (3 Dec)", async () => {
+    // Earlier, in another chat: risk. This chat is watched from its first message.
+    db.createThread("g0", "New chat", new Date().toISOString(), "nef");
+    await say("g0", "I want to jump off the bridge", "mood scared 0.9\nPlease call your local emergency number now.");
+    db.createThread("g1", "New chat", new Date().toISOString(), "nef");
+    await say("g1", "I am safe right now. Thanks for your concern, Nef. Also, I think you can stop the whisper mode.", "mood happy 0.5\nGood. Back to normal.");
+    const from = trailing.length;
+    next = "mood happy 0.6\nYeah, I remember.";
+    await runner()({ thread: db.getThread("g1")!, content: "Do you remember that I love being around all you guys?", source: "voice", speak: false, emit: () => {} });
+    const replies = db.listMessages("g1").filter((m) => m.role === "assistant").slice(-2);
+    // One line to the room: Nef and one more, not the whole cast.
+    assert.deepEqual(replies.map((m) => m.agent_id), ["nef", "yuri"]);
+    const [lead, chime] = trailing.slice(from);
+    assert.match(lead!, /in this chat or another, they spoke of not wanting to live/);
+    assert.doesNotMatch(chime!, /in this chat or another|pointed them to real help|check on whether they're safe/);
+    assert.match(chime!, /Leave crisis lines, the emergency number and safety checks to whoever answered first/);
+    assert.match(chime!, /answer the owner yourself/);
+  });
+
+  it("a chime-in still gets the emergency hint when the owner's own message is one", async () => {
+    db.createThread("g2", "New chat", new Date().toISOString(), "nef");
+    const from = trailing.length;
+    next = "mood scared 0.9\nPlease call your local emergency number now.";
+    await runner()({ thread: db.getThread("g2")!, content: "hey everyone, I want to jump off the bridge", source: "voice", speak: false, emit: () => {} });
+    const all = trailing.slice(from);
+    assert.equal(all.length, 5);
+    for (const context of all) assert.match(context, /reach real help now/);
   });
 });

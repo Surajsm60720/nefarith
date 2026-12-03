@@ -195,6 +195,42 @@ export function addressesEveryone(text: string): boolean {
   return EVERYONE.some((pattern) => pattern.test(clean));
 }
 
+/** Hello or goodnight to the room, or 「みんな」 called: everyone answers a greeting. */
+const GREETS_EVERYONE: RegExp[] = [EVERYONE[1]!, EVERYONE[4]!];
+/** The group named in a sentence. */
+const GROUP = /\b(?:all of you(?: guys)?|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|everyone|everybody)\b/gi;
+/**
+ * Right before the group, words that make it what the sentence is about, not
+ * who is asked: "being around all you guys", "love you guys", "for you all to
+ * remember", "what would I do without you guys?".
+ */
+const GROUP_AS_OBJECT =
+  /\b(?:around|with|without|to|for|about|from|near|like|than|among|between|behind|beside|love|loving|loved|miss|missing|missed|thank|thanks|adore|appreciate|need|needed)\s+$/i;
+/** A sentence that wants an answer or a hand from them: a question, or a request word. */
+const WANTS_ANSWER =
+  /\?\s*$|\b(?:can|could|would|will|should|what|which|who|how|where|when|ready|thoughts|ideas|tell me|come|give|help|listen|guess|vote|pick|choose|weigh in|let'?s)\b/i;
+
+/**
+ * The owner asks the whole cast for an answer: a greeting to the room, or a
+ * question or request with the group as the one asked ("what do you guys
+ * think?", "y'all ready?", "all of you come and give me hugs"). A warm remark
+ * to the room ("thanks, everyone!", "I love being around all you guys",
+ * "you guys actually remembered") is said to them all, but asks nobody in
+ * particular: it doesn't need five answers.
+ */
+export function asksEveryone(text: string): boolean {
+  const clean = normalize(text);
+  if (!EVERYONE.some((pattern) => pattern.test(clean))) return false;
+  if (GREETS_EVERYONE.some((pattern) => pattern.test(clean))) return true;
+  for (const sentence of clean.match(/[^.!?\n]+[.!?]*/g) ?? []) {
+    for (const match of sentence.matchAll(GROUP)) {
+      if (GROUP_AS_OBJECT.test(sentence.slice(0, match.index))) continue;
+      if (WANTS_ANSWER.test(sentence)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Every companion the owner is talking to by name in this message, in the
  * order they were named. Mentions ("Ellie's checklist", "Capella would be good

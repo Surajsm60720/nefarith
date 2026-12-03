@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { addressedAgent, addressedAgents, addressesEveryone } from "./address.ts";
+import { addressedAgent, addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
 
 describe("addressedAgent", () => {
   const cases: [string, string, string | null][] = [
@@ -190,6 +190,32 @@ describe("addressesEveryone", () => {
   for (const [text, expected] of cases) {
     it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
       assert.equal(addressesEveryone(text), expected);
+    });
+  }
+});
+
+describe("asksEveryone", () => {
+  const cases: [string, boolean][] = [
+    ["hey everyone, morning!", true],
+    ["good night everyone", true],
+    ["what do you guys think?", true],
+    ["y'all ready?", true],
+    ["can you all help me pick a name?", true],
+    ["Do you guys remember that I love chicken?", true],
+    ["yo i will go to lunch only if all of you guys come together and give me warm hugs and kisses", true],
+    ["みんな、聞いて", true],
+    // 3 Dec: warm remarks to the room, each answered by all five.
+    ["Do you remember that I love being around all you guys?", false],
+    ["Oh, oh, that's so nice of you, that you guys actually remembered that.", false],
+    ["Yeah, I mean typical meat dishes, but yeah, I would love for you guys to remember that I really love non vegetarian food.", false],
+    ["thanks, everyone!", false],
+    ["love you guys", false],
+    ["what would I do without you guys?", false],
+    ["everyone at work hates me", false],
+  ];
+  for (const [text, expected] of cases) {
+    it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
+      assert.equal(asksEveryone(text), expected);
     });
   }
 });

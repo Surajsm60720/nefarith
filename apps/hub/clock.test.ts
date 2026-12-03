@@ -96,6 +96,29 @@ describe("buildModelMessages", () => {
     assert.deepEqual(built[2], { role: "assistant", content: "Fine." });
   });
 
+  it("marks the owner's words that sit among other companions' quoted lines (3 Dec)", () => {
+    // Sunny's view of the real chat: her first word in it, after Nef and three others.
+    const history = [
+      { role: "assistant" as const, content: "Earlier you said something about not wanting to live. Are you safe right now?", agent_id: "nef" },
+      { role: "user" as const, content: "I am safe right now. Thanks for your concern, Nef." },
+      { role: "assistant" as const, content: "Okay. Good. I'm glad you're safe.", agent_id: "nef" },
+      { role: "user" as const, content: "Do you remember that I love being around all you guys?" },
+      { role: "assistant" as const, content: "Mm. Yeah, I remember. Yuri, your turn.", agent_id: "nef" },
+      { role: "assistant" as const, content: "Yuri's just going to sit close.", agent_id: "yuri" },
+    ];
+    const names = { nef: "Nef", yuri: "Yuri", sonora: "Sunny" };
+    const built = buildModelMessages(history, new Date("2026-12-03T11:52:50.000Z"), "UTC", { id: "sonora", names });
+    assert.match(built[1]!.content, /^\[The owner said\] I am safe right now\./);
+    assert.match(built[3]!.content, /^\[The owner said\] Do you remember/);
+    assert.equal(built[2]!.content, "[Nef said] Okay. Good. I'm glad you're safe.");
+    assert.ok(built.every((message) => !("quoted" in message)));
+    // Nef's own view: her replies are her own turns, so nothing needs marking.
+    const own = buildModelMessages(history.slice(0, 4), new Date("2026-12-03T11:52:50.000Z"), "UTC", { id: "nef", names });
+    assert.ok(own.every((message) => !message.content.startsWith("[The owner said]")));
+    // Without a speaker (no companions quoted) the owner's words stay as they were.
+    assert.doesNotMatch(buildModelMessages(history, new Date(), "UTC")[1]!.content, /The owner said/);
+  });
+
   it("does not invent a clock note when the turn has no user message", () => {
     const built = withClockNote(
       [{ role: "assistant" as const, content: "Hello." }],

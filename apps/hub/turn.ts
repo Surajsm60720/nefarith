@@ -45,7 +45,7 @@ export function buildModelMessages(
     created_at: history[index]?.created_at,
   }));
   const timed = withTimeNotes(flattened, now, timeZone);
-  return timed.map((message, index) => {
+  const built = timed.map((message, index) => {
     const agentId = history[index]?.agent_id;
     if (!speaker || message.role !== "assistant" || !agentId || agentId === speaker.id) {
       // Her own past replies keep the mood line she actually wrote (not an
@@ -57,6 +57,18 @@ export function buildModelMessages(
       return { role: message.role, content: message.content };
     }
     const name = speaker.names[agentId] ?? agentId;
-    return { role: "user" as const, content: `[${name} said] ${message.content}` };
+    return { role: "user" as const, content: `[${name} said] ${message.content}`, quoted: true };
+  });
+  // The owner's words next to a quoted companion merge into one user turn with it. Unmarked, they
+  // read as the companion still talking: on 3 Dec Sunny thanked Nef for the owner's "I am safe
+  // right now" and Yuri talked about the owner as "them". There they're marked as the owner's.
+  const quoted = (index: number) => Boolean(built[index] && "quoted" in built[index]);
+  return built.map((message, index) => {
+    if ("quoted" in message) return { role: message.role, content: message.content };
+    const owner = message.role === "user" && history[index]?.role === "user";
+    return owner && (quoted(index - 1) || quoted(index + 1)) ? { role: message.role, content: `${OWNER_LABEL} ${message.content}` } : message;
   });
 }
+
+/** Marks the owner's own lines where they sit among other companions' quoted ones. */
+export const OWNER_LABEL = "[The owner said]";
