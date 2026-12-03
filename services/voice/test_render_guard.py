@@ -21,9 +21,13 @@ from render_guard import (  # noqa: E402
     RenderGuard,
     audio_cap_s,
     client_gone,
+    clone_pieces,
     deadline_s_for,
     locked,
+    TOKENS_PER_S,
     max_tokens_for,
+    piece_max_tokens,
+    spoken_len,
 )
 
 
@@ -102,6 +106,58 @@ class Guard(unittest.TestCase):
     def test_normal_render_passes_untouched(self):
         items = list(RenderGuard("Okay.").watch(iter([1, 2, 3])))
         self.assertEqual(items, [1, 2, 3])
+
+
+class Pieces(unittest.TestCase):
+    """A long reply is cloned piece by piece so the voice can't drift or run on."""
+
+    EN = (
+        "Okay, okay, I have to tell you what happened this morning, because it was ridiculous. "
+        "I went to the bakery near the station, the one with the yellow awning, and they had a brand new "
+        "strawberry cream bun. I bought two, obviously, one for me and one for Ellie, but by the time I got "
+        "home I had somehow eaten both of them! So now Ellie thinks I forgot her. Want to come with me?"
+    )
+    JP = (
+        "ねえねえ、聞いて！今日ね、駅の近くのパン屋さんで新しいいちごクリームパンを見つけたの。"
+        "二つ買ったんだけど、家に着く前に両方とも食べちゃった！エリーには怒られるし、ユリにはため息つかれるし。"
+        "でもね、本当においしかったから後悔はしてないの。明日は四つ買ってくるから、一緒に食べようね！"
+    )
+
+    def test_pieces_keep_every_word_in_order(self):
+        for text in (self.EN, self.JP):
+            pieces = clone_pieces(text, 140)
+            self.assertGreater(len(pieces), 1)
+            self.assertEqual("".join(pieces).replace(" ", ""), text.replace(" ", ""))
+
+    def test_pieces_are_whole_sentences_within_the_limit(self):
+        for text in (self.EN, self.JP):
+            for piece in clone_pieces(text, 140):
+                self.assertLessEqual(spoken_len(piece), 140 * 1.3)
+                self.assertRegex(piece, r"[.!?。！？]$")
+
+    def test_japanese_counts_double(self):
+        self.assertEqual(spoken_len("Nef、いいよ"), 3 + 4 * 2)
+        # 104 characters of Japanese is a long line, so it splits.
+        self.assertGreater(len(clone_pieces(self.JP[:104], 140)), 1)
+
+    def test_a_long_sentence_is_cut_at_a_clause(self):
+        sentence = ", ".join(["and then we walked a bit further down the road"] * 8) + "."
+        pieces = clone_pieces(sentence, 140)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(spoken_len(p) <= 140 * 1.3 for p in pieces))
+
+    def test_piece_cap_fits_a_clean_reading_but_not_a_runaway(self):
+        # Measured: clean renders took <= 0.09 s per spoken character, runaways >= 0.12 s.
+        for piece in clone_pieces(self.EN, 140) + clone_pieces(self.JP, 140) + ["えへへ。", "Ha!"]:
+            cap_s = piece_max_tokens(piece) / TOKENS_PER_S
+            self.assertGreater(cap_s, 0.09 * spoken_len(piece) + 1.0, piece)
+            self.assertLess(cap_s, 0.12 * spoken_len(piece) + 3.0, piece)
+            self.assertLessEqual(piece_max_tokens(piece), max_tokens_for(piece))
+
+    def test_short_or_disabled_stays_whole(self):
+        self.assertEqual(clone_pieces("Okay. Sure!", 140), ["Okay. Sure!"])
+        self.assertEqual(clone_pieces(self.EN, 0), [" ".join(self.EN.split())])
+        self.assertEqual(clone_pieces("   ", 140), [])
 
 
 class LockRule(unittest.TestCase):

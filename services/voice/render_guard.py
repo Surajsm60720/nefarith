@@ -18,6 +18,7 @@ the caller shapes (DSP) or writes it.
 from __future__ import annotations
 
 import os
+import re
 import select
 import socket
 import time
@@ -131,3 +132,69 @@ def client_gone(sock: socket.socket | None) -> bool:
         return sock.recv(1, socket.MSG_PEEK) == b""
     except (OSError, ValueError):
         return True
+
+
+# Sentence ends: Latin punctuation followed by a space, or CJK punctuation.
+_SENTENCE_END = re.compile(r"(?<=[.!?…])[\"'”’)\]]*\s+|(?<=[。！？])[」』）]*\s*")
+_CLAUSE_END = re.compile(r"(?<=[,;:、，])\s*|\s+[—–-]\s+")
+
+
+_WIDE = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
+
+
+def spoken_len(text: str) -> int:
+    """Length weighted for speaking time: a Japanese character takes about
+    twice as long to say as a Latin one."""
+    return len(text) + len(_WIDE.findall(text))
+
+
+# A piece's own cap is far tighter than a reply's: measured over the cast, a
+# clean render takes at most ~0.09 s per spoken_len() character (Japanese
+# included) and every runaway took 0.12 s or more. A piece that hits this cap
+# babbled past its end token; the cap keeps that to a few seconds.
+PIECE_SECONDS_BASE = 2.5
+PIECE_SECONDS_PER_CHAR = float(os.environ.get("NEF_QWEN_PIECE_SECONDS_PER_CHAR", "0.11"))
+
+
+def piece_max_tokens(piece: str) -> int:
+    seconds = PIECE_SECONDS_BASE + PIECE_SECONDS_PER_CHAR * spoken_len(piece.strip())
+    return max(25, min(MAX_TOKENS, int(round(seconds * TOKENS_PER_S))))
+
+
+def clone_pieces(text: str, max_chars: int) -> list[str]:
+    """Split a reply into pieces of whole sentences, each at most about
+    `max_chars`, for the clone to render one at a time from the reference.
+
+    One long generation lets a voice drift (pitch, level and timbre slide as
+    the model leans on what it already said instead of the reference) and a
+    missed end token babbles until the reply's cap. A piece starts fresh from
+    the reference and has its own small cap. A sentence longer than
+    `max_chars` is cut at a clause break when it has one. Lengths are
+    spoken_len(), so Japanese pieces hold about half the characters. 0 keeps
+    the text whole.
+    """
+    text = " ".join(text.split())
+    if max_chars <= 0 or spoken_len(text) <= max_chars:
+        return [text] if text else []
+    sentences = [s.strip() for s in _SENTENCE_END.split(text) if s and s.strip()]
+    units: list[str] = []
+    for sentence in sentences:
+        while spoken_len(sentence) > max_chars * 1.3:
+            cuts = [
+                m.end()
+                for m in _CLAUSE_END.finditer(sentence)
+                if max_chars * 0.3 <= spoken_len(sentence[: m.end()]) <= max_chars * 1.1
+            ]
+            if not cuts:
+                break
+            units.append(sentence[: cuts[-1]].strip())
+            sentence = sentence[cuts[-1] :].strip()
+        units.append(sentence)
+    pieces: list[str] = []
+    for unit in units:
+        if pieces and spoken_len(pieces[-1]) + 1 + spoken_len(unit) <= max_chars:
+            joiner = "" if re.search(r"[。！？」』）]$", pieces[-1]) else " "
+            pieces[-1] = f"{pieces[-1]}{joiner}{unit}"
+        else:
+            pieces.append(unit)
+    return pieces

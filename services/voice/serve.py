@@ -32,8 +32,17 @@ CODE_ROOT = Path(__file__).resolve().parent
 # `python -I` leaves the script's folder off the path; the DSP lives beside it.
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
-from dsp import Shaper, clamp_delivery  # noqa: E402
-from render_guard import RenderCut, RenderGuard, client_gone, locked as locked_by  # noqa: E402
+from dsp import EdgeTrim, Shaper, clamp_delivery, median_f0  # noqa: E402
+from render_guard import (  # noqa: E402
+    TOKENS_PER_S,
+    RenderCut,
+    RenderGuard,
+    client_gone,
+    clone_pieces,
+    locked as locked_by,
+    max_tokens_for,
+    piece_max_tokens,
+)
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
 ROOT.mkdir(parents=True, exist_ok=True)
@@ -341,26 +350,6 @@ def synth_chunks(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED)
         yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
 
-def median_f0(audio: np.ndarray, rate: int = 24000) -> float:
-    """Median pitch of voiced frames, by autocorrelation. 0 if nothing is voiced."""
-    frame, hop = int(rate * 0.04), int(rate * 0.01)
-    lo, hi = int(rate / 400), int(rate / 70)
-    level = np.sqrt(np.mean(audio**2)) if audio.size else 0.0
-    pitches: list[float] = []
-    for start in range(0, max(0, audio.size - frame), hop):
-        x = audio[start : start + frame]
-        if np.sqrt(np.mean(x**2)) < 0.5 * level:
-            continue
-        x = x - x.mean()
-        corr = np.correlate(x, x, mode="full")[frame - 1 :]
-        if corr[0] <= 0:
-            continue
-        lag = lo + int(np.argmax(corr[lo:hi]))
-        if corr[lag] / corr[0] > 0.45:
-            pitches.append(rate / lag)
-    return float(np.median(pitches)) if pitches else 0.0
-
-
 def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     """Design (once) and return the reference clip for a character's voice.
 
@@ -404,22 +393,61 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     return path
 
 
-def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s: float):
-    """Qwen clone audio in streamed chunks, bounded by the guard: the model
-    stops at the text's token cap, and the deadline or a hang-up is checked
-    between chunks (closing the model generator, which frees both locks)."""
-    gen = qwen_clone.generate(  # type: ignore[union-attr]
-        text=text,
-        ref_audio=str(ref),
-        ref_text=REF_TEXT,
-        lang_code="japanese" if lang == "j" else "english",
-        split_pattern="",
-        max_tokens=guard.max_tokens,
-        stream=True,
-        streaming_interval=interval_s,
-    )
-    for result in guard.watch(locked(gen)):
-        yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
+# Each piece of a reply is cloned fresh from the reference (render_guard.clone_pieces):
+# one long generation drifts (Sonora's pitch and level slid down over a reply,
+# and a missed end token babbled to the reply's cap). 0 renders a reply whole.
+PIECE_CHARS = int(os.environ.get("NEF_QWEN_PIECE_CHARS", "140"))
+PIECE_GAP_S = 0.12
+
+
+def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s: float, retry_capped: bool = False):
+    """Qwen clone audio in streamed chunks, piece by piece, bounded by the
+    guard: each piece stops at its own token cap, and the reply's deadline or
+    a hang-up is checked between chunks (closing the model generator, which
+    frees both locks).
+
+    With `retry_capped` (the whole-clip path, which nobody hears until it is
+    done) a piece that ran to its cap, so babbled past its end, is rendered
+    once more and the shorter take kept."""
+    gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
+    pieces = clone_pieces(text, PIECE_CHARS)
+
+    def render(piece: str, cap: int):
+        gen = qwen_clone.generate(  # type: ignore[union-attr]
+            text=piece,
+            ref_audio=str(ref),
+            ref_text=REF_TEXT,
+            lang_code="japanese" if lang == "j" else "english",
+            split_pattern="",
+            max_tokens=cap,
+            stream=True,
+            streaming_interval=interval_s,
+        )
+        for result in guard.watch(locked(gen)):
+            yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
+
+    for index, piece in enumerate(pieces):
+        if index:
+            yield gap
+        cap = min(guard.max_tokens, piece_max_tokens(piece) if PIECE_CHARS > 0 else max_tokens_for(piece))
+        audio = render(piece, cap)
+        if retry_capped and PIECE_CHARS > 0:
+            take = list(audio)
+            if sum(c.size for c in take) >= (cap - 1) / TOKENS_PER_S * SAMPLE_RATE:
+                print(f"clone piece ran to its cap ({cap} tokens), rendering it again", flush=True)
+                again = list(render(piece, cap))
+                take = min(take, again, key=lambda t: sum(c.size for c in t))
+            audio = iter(take)
+        # Trim the model's own silence where pieces meet, so a join pauses like
+        # a sentence break; a reply's outer edges stay as rendered.
+        edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
+        for chunk in audio:
+            samples = edges.push(chunk)
+            if samples.size:
+                yield samples
+        tail = edges.flush()
+        if tail.size:
+            yield tail
 
 
 # The whole-clip path still renders in chunks (so it can be cut), but long
@@ -428,7 +456,7 @@ WHOLE_INTERVAL_S = 2.0
 
 
 def synth_clone(text: str, ref: Path, lang: str, guard: RenderGuard | None = None) -> np.ndarray:
-    chunks = list(clone_chunks(text, ref, lang, guard or RenderGuard(text), WHOLE_INTERVAL_S))
+    chunks = list(clone_chunks(text, ref, lang, guard or RenderGuard(text), WHOLE_INTERVAL_S, retry_capped=True))
     if not chunks:
         raise RuntimeError("Qwen3-TTS produced no audio")
     return np.concatenate(chunks)

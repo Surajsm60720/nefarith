@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dsp import SAMPLE_RATE, Shaper, clamp_delivery, shape, stretch  # noqa: E402
+from dsp import SAMPLE_RATE, EdgeTrim, Shaper, clamp_delivery, median_f0, shape, stretch  # noqa: E402
 
 RATE = SAMPLE_RATE
 
@@ -147,6 +147,63 @@ class Clamp(unittest.TestCase):
         self.assertEqual(clamp_delivery({"tempo": 1.1, "gain": 0.8}), (1.1, 0.8, 0.0))
         self.assertEqual(clamp_delivery({"tempo": 9, "gain": 3, "pitch": 12}), (1.3, 1.4, 3.0))
         self.assertEqual(clamp_delivery({"tempo": "x", "gain": float("nan"), "pitch": -9}), (1.0, 1.0, -3.0))
+
+
+
+class MedianF0Test(unittest.TestCase):
+    """The pitch check that picks each character's reference clip."""
+
+    def test_reads_the_whole_cast_range_without_octave_errors(self):
+        # Sonora's first reference was ~530 Hz but read as ~265 Hz under a 400 Hz ceiling.
+        for f0 in (180.0, 250.0, 320.0, 420.0, 530.0, 650.0):
+            got = median_f0(voice_like(2.0, f0))
+            self.assertLess(abs(12 * np.log2(got / f0)), 0.5, f"{f0} Hz read as {got:.0f} Hz")
+
+    def test_silence_has_no_pitch(self):
+        self.assertEqual(median_f0(np.zeros(RATE, dtype=np.float32)), 0.0)
+
+
+def tone(seconds: float, level: float = 0.3) -> np.ndarray:
+    t = np.arange(int(RATE * seconds)) / RATE
+    return (level * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+
+
+def silence(seconds: float) -> np.ndarray:
+    return np.zeros(int(RATE * seconds), dtype=np.float32)
+
+
+def run_trim(trim: EdgeTrim, audio: np.ndarray, chunk: int) -> np.ndarray:
+    out = [trim.push(audio[i : i + chunk]) for i in range(0, audio.size, chunk)]
+    return np.concatenate(out + [trim.flush()])
+
+
+class EdgeTrimTest(unittest.TestCase):
+    """Silence trimmed where clone pieces meet."""
+
+    def test_cuts_lead_and_tail_silence_but_keeps_inner_pauses(self):
+        piece = np.concatenate([silence(0.5), tone(0.3), silence(0.25), tone(0.3), silence(0.6)])
+        for chunk in (480, 2400, 9600, piece.size):
+            out = run_trim(EdgeTrim(trim_lead=True, trim_tail=True), piece, chunk)
+            # 0.04 lead + 0.3 + 0.25 inner pause + 0.3 + 0.1 tail, to a frame.
+            self.assertAlmostEqual(out.size / RATE, 0.99, delta=0.021, msg=f"chunk {chunk}")
+            loud = np.flatnonzero(np.abs(out) > 0.01)
+            self.assertAlmostEqual(loud[0] / RATE, 0.04, delta=0.011)
+            self.assertAlmostEqual((out.size - loud[-1]) / RATE, 0.1, delta=0.011)
+
+    def test_untrimmed_edges_pass_through_unchanged(self):
+        piece = np.concatenate([silence(0.5), tone(0.3), silence(0.6)])
+        out = run_trim(EdgeTrim(trim_lead=False, trim_tail=False), piece, 2400)
+        np.testing.assert_array_equal(out, piece)
+
+    def test_only_the_trimmed_edge_changes(self):
+        piece = np.concatenate([silence(0.5), tone(0.3), silence(0.6)])
+        lead_only = run_trim(EdgeTrim(trim_lead=True, trim_tail=False), piece, 2400)
+        self.assertAlmostEqual(lead_only.size / RATE, 0.04 + 0.3 + 0.6, delta=0.011)
+        tail_only = run_trim(EdgeTrim(trim_lead=False, trim_tail=True), piece, 2400)
+        self.assertAlmostEqual(tail_only.size / RATE, 0.5 + 0.3 + 0.1, delta=0.011)
+
+    def test_a_silent_piece_yields_nothing(self):
+        self.assertEqual(run_trim(EdgeTrim(trim_lead=True, trim_tail=True), silence(1.0), 2400).size, 0)
 
 
 if __name__ == "__main__":

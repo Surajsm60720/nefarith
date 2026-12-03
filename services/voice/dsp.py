@@ -171,6 +171,112 @@ def stretch(samples: np.ndarray, tempo: float) -> np.ndarray:
     return np.concatenate([s.push(samples), s.flush()])
 
 
+# A 10 ms frame whose peak stays under this is silence (the clone's quiet
+# floor sits around -70 to -85 dBFS; soft speech and breaths are well above).
+SILENCE_PEAK = 10 ** (-60 / 20)
+
+
+class EdgeTrim:
+    """Streaming trim of the silence at a rendered piece's edges, so pieces
+    joined with a fixed gap pause like one sentence after another instead of
+    stacking the model's own lead-in and tail silence (joins ran 0.6-1 s).
+
+    push() returns audio to play now; flush() at the piece's end returns its
+    tail silence, capped to `keep_tail_s`. With `trim_lead`, silence before
+    the first sound is cut to `keep_lead_s`. Silence inside the piece is kept
+    as rendered: a silent run is only held back until sound follows it.
+    """
+
+    def __init__(
+        self,
+        trim_lead: bool,
+        trim_tail: bool,
+        keep_lead_s: float = 0.04,
+        keep_tail_s: float = 0.1,
+        rate: int = SAMPLE_RATE,
+    ) -> None:
+        self.frame = max(1, rate // 100)
+        self.in_lead = trim_lead
+        self.trim_tail = trim_tail
+        self.keep_lead = int(rate * keep_lead_s)
+        self.keep_tail = int(rate * keep_tail_s)
+        self.held = np.zeros(0, dtype=np.float32)
+
+    def _first_last_sound(self, x: np.ndarray) -> tuple[int, int] | None:
+        loud = np.abs(x) > SILENCE_PEAK
+        if not loud.any():
+            return None
+        idx = np.flatnonzero(loud)
+        # Snap to frame edges so a lone sample doesn't decide where speech starts.
+        return int(idx[0]) // self.frame * self.frame, min(x.size, (int(idx[-1]) // self.frame + 1) * self.frame)
+
+    def push(self, samples: np.ndarray) -> np.ndarray:
+        x = np.concatenate([self.held, np.asarray(samples, dtype=np.float32).reshape(-1)])
+        span = self._first_last_sound(x)
+        if span is None:
+            # All silence so far: in the lead keep only the last bit, else hold it all.
+            if self.in_lead:
+                self.held = x[x.size - min(x.size, self.keep_lead) :]
+            elif self.trim_tail:
+                self.held = x
+            else:
+                self.held = x[:0]
+                return x
+            return x[:0]
+        first, last = span
+        if self.in_lead:
+            x, last = x[max(0, first - self.keep_lead) :], last - max(0, first - self.keep_lead)
+            self.in_lead = False
+        if not self.trim_tail:
+            self.held = x[:0]
+            return x
+        self.held = x[last:]
+        return x[:last]
+
+    def flush(self) -> np.ndarray:
+        tail = self.held if not self.trim_tail else self.held[: self.keep_tail]
+        self.held = np.zeros(0, dtype=np.float32)
+        return tail if not self.in_lead else tail[:0]
+
+
+F0_MIN_HZ = 70.0
+F0_MAX_HZ = 1000.0
+
+
+def median_f0(audio: np.ndarray, rate: int = SAMPLE_RATE) -> float:
+    """Median pitch of voiced frames, by autocorrelation. 0 if nothing is voiced.
+
+    The search reaches 1 kHz, and each frame takes the shortest lag whose
+    correlation is close to the best one. Autocorrelation peaks at every
+    multiple of the period, so a search capped at 400 Hz reads a 530 Hz voice
+    as 265 Hz (an octave low): that is how Sonora's first reference, chosen
+    as "closest to 300 Hz", came out at ~530 Hz.
+    """
+    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+    frame, hop = int(rate * 0.04), int(rate * 0.01)
+    lo, hi = max(2, int(rate / F0_MAX_HZ)), int(rate / F0_MIN_HZ)
+    level = np.sqrt(np.mean(audio**2)) if audio.size else 0.0
+    pitches: list[float] = []
+    for start in range(0, max(0, audio.size - frame), hop):
+        x = audio[start : start + frame]
+        if np.sqrt(np.mean(x**2)) < 0.5 * level:
+            continue
+        x = x - x.mean()
+        corr = np.correlate(x, x, mode="full")[frame - 1 :]
+        if corr[0] <= 0:
+            continue
+        # Normalise for the shrinking overlap so long lags aren't favoured or penalised.
+        norm = corr[lo:hi] / (frame - np.arange(lo, hi))
+        best = float(norm.max())
+        if best <= 0 or corr[lo + int(np.argmax(norm))] / corr[0] <= 0.45:
+            continue
+        # Local maxima within 10% of the best: the first one is the period.
+        peaks = np.where((norm[1:-1] >= norm[:-2]) & (norm[1:-1] >= norm[2:]) & (norm[1:-1] >= 0.9 * best))[0] + 1
+        lag = lo + int(peaks[0] if peaks.size else np.argmax(norm))
+        pitches.append(rate / lag)
+    return float(np.median(pitches)) if pitches else 0.0
+
+
 def clamp_delivery(value: object) -> tuple[float, float, float]:
     """(tempo, gain, semitones) from a request's `delivery`. Anything missing or odd means no change."""
     if not isinstance(value, dict):
