@@ -9,6 +9,8 @@ import { loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { cleanReminderLine, createReminderComposer, reminderLinePrompt } from "./reminder-voice.ts";
 import {
+  COMPOSE_MAX_PER_TICK,
+  COMPOSE_PARALLEL,
   firingPlan,
   inWords,
   mentionsTime,
@@ -164,6 +166,29 @@ describe("the scheduler says it in her words", () => {
     assert.equal(asked[0]!.agentId, "nef");
     assert.equal(seen[0]!.line, "Water. Now. Drink some water before you forget again.");
     assert.equal(db.getMessage(seen[0]!.messageId)?.content, seen[0]!.line);
+  });
+
+  it("after downtime: two lines at a time, her words for the first few, the template after", async () => {
+    const thread = db.createThread("voice-3", "Chat", "2026-12-03T10:00:00Z", "nef");
+    for (let i = 0; i < 9; i += 1) db.reminders.add({ text: `task ${i}`, dueAt: "2026-12-03T14:00:00.000Z", threadId: thread.id, agentId: "nef", now: "2026-12-03T11:00:00Z" });
+    let running = 0;
+    let most = 0;
+    let calls = 0;
+    const compose: ComposeReminder = async ({ reminder }) => {
+      calls += 1;
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return `Hey, ${reminder.text} now.`;
+    };
+    const seen: ReminderEvent[] = [];
+    const stop = startReminderScheduler({ db, now: () => new Date("2026-12-03T16:00:00Z"), emit: (_e, data) => seen.push(data), intervalMs: 60_000, timeZone: LONDON, compose });
+    await vi.waitFor(() => assert.equal(seen.length, 9));
+    stop();
+    assert.equal(most, COMPOSE_PARALLEL);
+    assert.equal(calls, COMPOSE_MAX_PER_TICK);
+    assert.equal(seen.filter((event) => event.line.startsWith("Hey,")).length, COMPOSE_MAX_PER_TICK);
   });
 
   it("no words: the template", async () => {

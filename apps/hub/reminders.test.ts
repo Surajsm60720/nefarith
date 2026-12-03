@@ -291,7 +291,8 @@ describe("the reminder scheduler", () => {
     stop();
     assert.equal(seen.length, 1);
     const event = seen[0]!;
-    assert.deepEqual({ ...event, messageId: "" }, {
+    assert.equal(event.firedAt, "2026-12-03T18:00:05.000Z");
+    assert.deepEqual({ ...event, messageId: "", firedAt: "" }, {
       id: reminder.id,
       text: "call mum",
       dueAt: "2026-12-03T18:00:00.000Z",
@@ -299,6 +300,7 @@ describe("the reminder scheduler", () => {
       agentId: "yuri",
       threadId: thread.id,
       messageId: "",
+      firedAt: "",
       line: "It's time: call mum.",
     });
     const stored = db.reminders.get(reminder.id)!;
@@ -518,7 +520,7 @@ describe("reminders over HTTP", () => {
     assert.match(livebody, /^: connected/);
     assert.match(livebody, /event: reminder\ndata: .*"text":"take the pasta off"/);
     const payload = JSON.parse(livebody.split("event: reminder\ndata: ")[1]!.split("\n")[0]!);
-    assert.deepEqual(Object.keys(payload).sort(), ["agentId", "dueAt", "id", "late", "line", "messageId", "text", "threadId"]);
+    assert.deepEqual(Object.keys(payload).sort(), ["agentId", "dueAt", "firedAt", "id", "late", "line", "messageId", "text", "threadId"]);
     assert.equal(payload.id, due.id);
     // Sunny set it; Yuri, on stage, says it.
     assert.equal(payload.agentId, "yuri");
@@ -527,6 +529,8 @@ describe("reminders over HTTP", () => {
     // The page reopens: the unseen nudge comes again.
     const reopened = await readEvents(`${base}/api/events`);
     assert.match(reopened, new RegExp(`event: reminder\\ndata: \\{"id":${due.id},`));
+    // Sent again, not new: the page shows it where it is and never switches chats for it.
+    assert.match(reopened, /"replay":true/);
     assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${due.id}/seen` })).json().reminder.seenAt, clock.toISOString());
     const after = await readEvents(`${base}/api/events`);
     assert.match(after, /^: connected/);

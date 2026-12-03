@@ -79,7 +79,7 @@ export function registerReminderRoutes(
    */
   app.get("/api/events", async (_request, reply) => {
     const zone = timeZone();
-    const missed = db.reminders.unseenFired().map((reminder) => ["reminder", reminderEvent(db, reminder, zone)] as [string, unknown]);
+    const missed = db.reminders.unseenFired().map((reminder) => ["reminder", { ...reminderEvent(db, reminder, zone), replay: true }] as [string, unknown]);
     events.connect(reply, missed);
   });
 

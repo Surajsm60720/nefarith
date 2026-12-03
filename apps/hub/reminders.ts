@@ -714,7 +714,11 @@ export type ReminderEvent = {
   agentId: string;
   threadId: string;
   messageId: string;
+  /** When it went off (this time: a snoozed one goes off again). */
+  firedAt: string;
   line: string;
+  /** Sent again on connect because the page hadn't seen it: never a reason to switch chats. */
+  replay?: boolean;
 };
 
 type SchedulerDb = Pick<
@@ -735,6 +739,10 @@ function speakerFor(db: Pick<Db, "getMessage" | "getThread">, reminder: Reminder
 }
 
 /** The event for a reminder that has fired (or the re-send of one the page hasn't seen). */
+/** Her words are written for at most this many reminders at once, and this many per tick; the rest get the template. */
+export const COMPOSE_PARALLEL = 2;
+export const COMPOSE_MAX_PER_TICK = 6;
+
 export function reminderEvent(db: Pick<Db, "getMessage" | "getThread">, reminder: Reminder, timeZone = ownerTimeZone()): ReminderEvent {
   const message = reminder.message_id ? db.getMessage(reminder.message_id) : undefined;
   const firedMs = reminder.fired_at ? Date.parse(reminder.fired_at) : Date.now();
@@ -746,6 +754,7 @@ export function reminderEvent(db: Pick<Db, "getMessage" | "getThread">, reminder
     agentId: speakerFor(db, reminder),
     threadId: reminder.thread_id ?? "",
     messageId: reminder.message_id ?? "",
+    firedAt: reminder.fired_at ?? new Date(firedMs).toISOString(),
     line:
       message?.content ??
       reminderLine({ text: reminder.text, late: Boolean(reminder.late), dueMs: Date.parse(reminder.due_at), nowMs: firedMs, timeZone, locale: "en" }),
@@ -843,7 +852,7 @@ export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: 
       db.addMessage(message);
       db.touchThread(thread.id, nowIso);
       db.reminders.setDelivery(reminder.id, thread.id, message.id, agentId);
-      return { id: reminder.id, text: reminder.text, dueAt: reminder.due_at, late, agentId, threadId: thread.id, messageId: message.id, line };
+      return { id: reminder.id, text: reminder.text, dueAt: reminder.due_at, late, agentId, threadId: thread.id, messageId: message.id, firedAt: nowIso, line };
     });
     if (event) events.push(event);
   }
@@ -884,14 +893,17 @@ export function startReminderScheduler(args: {
       running = true;
       const zone = args.timeZone ?? ownerTimeZone();
       const lines = new Map<number, ComposedLine>();
-      void Promise.all(
-        due.map(async (reminder) => {
+      // After downtime many may be due at once: two calls at a time, and past the first few the template.
+      const queue = due.slice(0, COMPOSE_MAX_PER_TICK);
+      const worker = async () => {
+        for (let reminder = queue.shift(); reminder; reminder = queue.shift()) {
           const plan = firingPlan(args.db, reminder, at);
-          if (!plan) return;
+          if (!plan) continue;
           const line = await compose({ reminder, ...plan, nowMs: at.getTime(), timeZone: zone }).catch(() => null);
           if (line) lines.set(reminder.id, { line, agentId: plan.agentId, late: plan.late });
-        }),
-      )
+        }
+      };
+      void Promise.all(Array.from({ length: COMPOSE_PARALLEL }, worker))
         .then(() => emitAll(fireDueReminders({ db: args.db, now: now(), timeZone: args.timeZone, lines })))
         .catch((error) => args.onError?.(error))
         .finally(() => {
