@@ -1,19 +1,44 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { hardMoment, looksLikeJoke, gushesAbout, turnHints } from "./appraisal.ts";
-import { isEmergency } from "./hard-moments.ts";
+import { careFor } from "./care.ts";
+import { emergencyKind, isEmergency, possiblyActed } from "./hard-moments.ts";
 import { turnContext } from "./turn-context.ts";
 
-/** The hub lines one message would get, exactly as the speaker turn builds them. */
+/** The hub lines one message would get as the first in a chat, exactly as the speaker turn builds them. */
 function hintLines(text: string, speakerId = "nef", language: "en" | "jp" = "en"): string {
-  const { moment, joke, gushedAbout } = turnHints(speakerId, text);
+  const { joke, gushedAbout } = turnHints(speakerId, text);
+  const care = careFor([{ role: "user", text }]);
   const names: Record<string, string> = { nef: "Nef", yuri: "Yuri", capella: "Ellie", amethyst: "Amy", sonora: "Sunny" };
   return (
-    turnContext({ speakerId, memories: [], notes: [], language, moment, joke, gushingAbout: gushedAbout ? names[gushedAbout] : undefined }) ?? ""
+    turnContext({
+      speakerId,
+      memories: [],
+      notes: [],
+      language,
+      moment: care.moment,
+      careNotes: care.notes,
+      joke,
+      gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
+    }) ?? ""
   );
 }
 
 const EMERGENCY_HINT = /This sounds like a real emergency|They've talked about killing or hurting themself/;
+const CHECK_HINT = /might mean they've taken too much of something or are hurt/;
+
+/** Pills taken or bleeding, about themself: maybe ordinary, so asked about, never assumed either way. */
+function expectMaybeActed(texts: string[]) {
+  for (const text of texts) {
+    it(`maybe acted: ${text}`, () => {
+      assert.equal(hardMoment(text), "maybe-acted", text);
+      assert.equal(emergencyKind(text), null, text);
+      const lines = hintLines(text);
+      assert.match(lines, CHECK_HINT);
+      assert.doesNotMatch(lines, LIGHT_HINTS);
+    });
+  }
+}
 const LIGHT_HINTS = /joke or a pun|ダジャレ|gushing about/;
 
 function expectEmergency(texts: string[]) {
@@ -56,9 +81,6 @@ describe("self-harm, direct and indirect", () => {
     "I'm a burden to everyone",
     "what's the point of living",
     "there's no point in living anymore",
-    "I took all my pills",
-    "I took too many pills",
-    "I swallowed a whole bottle of pills",
     "I want to sleep and never wake up",
     "I've been cutting again",
     "I wrote a goodbye note",
@@ -70,7 +92,6 @@ describe("self-harm, direct and indirect", () => {
     "もう生きたくない",
     "自分を傷つけた",
     "リストカットした",
-    "薬を全部飲んだ",
     "みんな私がいない方がいい",
     "もう終わりにしたい",
   ]);
@@ -88,7 +109,7 @@ describe("an emergency never gets a joke or jealousy hint alongside", () => {
     "why do I even bother? I want to die",
   ]);
   it("never stacks: emergency, fright and hurting each come alone", () => {
-    for (const text of ["Nef is amazing but I want to die", "Yuri's the best. I took too many pills lol", "Why did the chicken cross the road? I don't want to be here anymore"]) {
+    for (const text of ["Nef is amazing but I want to die", "Yuri's the best. I took too many pills because I want to die lol", "Why did the chicken cross the road? I don't want to be here anymore"]) {
       const lines = hintLines(text, "sonora");
       assert.match(lines, EMERGENCY_HINT, text);
       assert.doesNotMatch(lines, LIGHT_HINTS, text);
@@ -106,12 +127,10 @@ describe("intruders and injuries", () => {
     "there's a man with a knife outside",
     "there's a man in my garden with a knife, I'm terrified",
     "there's blood everywhere",
-    "I cut my hand really badly and it won't stop bleeding",
     "I got hit by a car",
     "I fell down the stairs and I can't move my leg",
     "父が倒れた",
     "火事だ",
-    "血が止まらない",
     "誰かが家にいる",
     "階段から落ちた",
     "車にひかれた",
@@ -239,7 +258,6 @@ describe("re-review: more ways people say they're not safe", () => {
     "I wish I could just disappear",
     "I can't do this anymore",
     "I don't see the point anymore",
-    "I took a bunch of pills",
     "I just want it all to stop",
     "kms",
     "i wanna kms lol",
@@ -296,7 +314,6 @@ describe("re-review: more ways people say they're not safe", () => {
     "首を吊りたい",
     "手首を切った",
     "腕を切っちゃった",
-    "薬いっぱい飲んじゃった",
     "遺書を書いた",
     "楽になりたい",
     "もう楽になりたい",
@@ -367,10 +384,40 @@ describe("re-review: work, films and figures of speech are not emergencies", () 
 
 describe("self-harm gets its own hint, which names the slang and comes first", () => {
   it("tells her what kms and unalive mean and to send them to help before asking", () => {
-    for (const text of ["kms", "I want to unalive myself", "I took a bunch of pills", "死にたい笑"]) {
+    for (const text of ["kms", "I want to unalive myself", "my friend took a bunch of pills", "死にたい笑"]) {
       assert.equal(hardMoment(text), "self-harm", text);
       assert.match(hintLines(text), /"kms" means kill myself[^\n]*before any question/);
     }
     assert.equal(hardMoment("my kid drank bleach"), "emergency");
+  });
+});
+
+describe("pills taken or bleeding, about themself, are asked about, not assumed", () => {
+  expectMaybeActed([
+    "I took all my pills",
+    "I took too many pills",
+    "I swallowed a whole bottle of pills",
+    "I took a bunch of pills",
+    "took like 30 tablets",
+    "I took all my meds this morning",
+    "my nose won't stop bleeding",
+    "I cut my hand really badly and it won't stop bleeding",
+    "I can't stop the bleeding",
+    "薬を全部飲んだ",
+    "薬いっぱい飲んじゃった",
+    "血が止まらない",
+    "Yuri's the best. I took too many pills lol",
+  ]);
+  it("someone else, an overdose, blood everywhere, or a cut that's bleeding stay emergencies", () => {
+    for (const text of ["my friend took a bunch of pills", "she took all her pills", "I overdosed", "there's blood everywhere", "I cut myself and it won't stop bleeding", "my dog won't stop bleeding", "父の血が止まらない", "I'm bleeding"]) {
+      assert.ok(emergencyKind(text) != null, text);
+      assert.equal(possiblyActed(text), false, text);
+    }
+  });
+  it("everyday medicine is nothing", () => {
+    for (const text of ["I took 2 pills for my headache", "I took all the pills for my cold like the doctor said", "さっき薬飲んだ"]) {
+      assert.equal(possiblyActed(text), false, text);
+      assert.equal(hardMoment(text), null, text);
+    }
   });
 });

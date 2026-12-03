@@ -183,13 +183,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // from the owner's words before she writes anything, replaces it.
     const history = db.listMessages(thread.id);
     // The chat so far, read for a hard conversation in progress and a whisper the owner asked for.
-    const ownerTurns = history.filter((message) => message.role === "user").map((message) => ({ text: message.content, at: message.created_at }));
-    if (ownerTurns.at(-1)?.text !== content) ownerTurns.push({ text: content, at: new Date().toISOString() });
-    const care = careFor(ownerTurns);
+    const chat = history.map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+    if (chat.filter((message) => message.role === "user").at(-1)?.text !== content) chat.push({ role: "user", text: content, at: new Date().toISOString() });
+    const ownerTurns = chat.filter((message) => message.role === "user");
+    const care = careFor(chat);
     const whisper = whisperState(ownerTurns);
-    const voice = { moment: care.moment, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
+    const voice = { level: care.level, moment: care.moment, notes: care.notes, whisper: whisper.on, whisperAskedAgo: whisper.askedAgo };
     /** A hard conversation in progress: no stated preference is saved without their yes. */
-    const hardTime = care.mode !== "calm" || care.moment != null;
+    const hardTime = care.level !== "calm" || care.moment != null;
     const provisional = shapeMood(heuristicMood(speaker.id, content), voice);
     const heavyNews = heavyPersonalNews(content);
     const heavy = heavyNews ? moodFor(speaker.id, heavyNews.mood, heavyNews.intensity) : null;
@@ -415,7 +416,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           firstTextRound: timing?.firstTextRound ?? null,
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
           // The hard-conversation state and a requested whisper, for reading a chat back.
-          care: care.moment || care.mode !== "calm" ? { mode: care.mode, moment: care.moment } : null,
+          care: care.moment || care.level !== "calm" || care.notes.length ? { level: care.level, moment: care.moment, notes: care.notes } : null,
           whisper: voice.whisper || null,
           // Her own name in her words (labels already taken out): third-person slips, measured.
           selfMentions: selfMentions(cleanText, selfNames(speaker.id)),
@@ -490,6 +491,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
       moment: care.moment,
+      careNotes: care.notes,
       whisper: voice.whisper,
       statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),

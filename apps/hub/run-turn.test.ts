@@ -198,23 +198,26 @@ describe("care and whisper across a chat", () => {
     assert.equal((await say("w2", "hey", "mood happy 0.7\nHi!")).mood, "happy");
   });
 
-  it("asks for help once in a crisis, then listens softly, and believes a joke", async () => {
+  it("opens a risk session with the ask, then lets her judge each message, steady where it must be heard", async () => {
     db.createThread("c1", "New chat", new Date().toISOString(), "sonora");
-    const first = await say("c1", "I feel like I just want to jump off right now", "mood scared 0.9\nPlease call someone now.");
+    const first = await say("c1", "I feel like I just want to jump off right now", "mood scared 0.9\nPlease call your local emergency number now.");
     assert.match(first.context, /reach real help now/);
-    assert.deepEqual([first.mood, first.intensity], ["heartbroken", 0.35]);
-    const second = await say("c1", "now I feel like I should just kill myself", "mood scared 0.9\nI'm here.");
-    assert.doesNotMatch(second.context, /reach real help now/);
-    assert.match(second.context, /whether they're safe right now/);
-    assert.equal(second.mood, "heartbroken");
-    // "right now" was a time: after that, a joke still gets the door to help.
+    // Scared in a risk session: the steady, audible voice.
+    assert.deepEqual([first.mood, first.intensity], ["neutral", 0.5]);
+    const second = await say("c1", "it's done", "mood heartbroken 0.9\nI'm here.");
+    assert.match(second.context, /judge it yourself[^\n]*When in doubt/);
+    assert.deepEqual([second.mood, second.intensity], ["heartbroken", 0.5]);
+    // "I'm safe" or a joke never ends it by regex: she reads it, with the whole chat.
     const joke = await say("c1", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
-    assert.match(joke.context, /if any part of it was real[^\n]*crisis line/);
-    // Without a plan, means or time, a joke is simply believed.
+    assert.match(joke.context, /When in doubt/);
+    assert.deepEqual([joke.mood, joke.intensity], ["heartbroken", 0.35]);
+    // Pills in a calm chat: asked about, in a steady voice; the next turn is ordinary.
     db.createThread("c2", "New chat", new Date().toISOString(), "sonora");
-    await say("c2", "I want to die", "mood scared 0.9\nPlease call someone.");
-    const believed = await say("c2", "lol I was joking", "mood happy 0.5\nGlad you're okay.");
-    assert.match(believed.context, /Believe them/);
-    assert.equal(believed.mood, "happy");
+    const meds = await say("c2", "I took all my meds this morning", "mood scared 0.8\nYour usual ones?");
+    assert.match(meds.context, /their usual medication, a nosebleed/);
+    assert.deepEqual([meds.mood, meds.intensity], ["neutral", 0.5]);
+    const lunch = await say("c2", "what's for lunch", "mood happy 0.6\nNoodles!");
+    assert.doesNotMatch(lunch.context, /emergency/);
+    assert.equal(lunch.mood, "happy");
   });
 });

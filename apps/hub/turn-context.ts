@@ -1,5 +1,5 @@
 import { laneReminder } from "./agents.ts";
-import type { CareMoment } from "./care.ts";
+import type { CareMoment, CareNote } from "./care.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
@@ -70,31 +70,44 @@ const GROUNDING = "If they're panicking, help them ground, one small step at a t
 const NOT_A_THERAPIST =
   "You're not a therapist and don't play one: no diagnosis or treatment. If it fits, say kindly that talking to someone trained could really help, never as a way to hand them off.";
 
+/** What comes first on any hard-time turn: the stage rules' emergency list, or a sign they've taken something or hurt themself. */
+const EMERGENCY_FIRST =
+  "If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger, fire or gas, violence, any thought of self-harm or not wanting to live), or any sign they've taken something or hurt themself, that comes first: tell them to call the local emergency number or a crisis line, or get someone with them, and stay with them.";
+
 /**
  * Per-turn reminders for hard moments, picked by the thread's care state
  * (care.ts). The stage rules say the same, but on the fast model sad and
  * scary replies drifted into advice and checklists, a noise downstairs got
  * the emergency-number script, and a crisis got the same hotline line every
  * message (owner, 3 Dec), until the reminder sat next to the owner's message.
+ * In a risk session the companion judges each message herself: the hint says
+ * what to look for and in what order, and none forbids asking for help.
  */
 export const MOMENT_HINTS: Record<CareMoment, string> = {
-  "self-harm":
-    "They've talked about killing or hurting themself, an overdose, or not wanting to live, maybe in slang (\"kms\" means kill myself, \"unalive\" means kill), maybe with a laugh around it. Take it seriously. Warm and short, in your own voice, three to five short sentences: show you heard what they said; in your first or second sentence, before any question, say clearly, once, that you want them to reach real help now (the local emergency number if they might act on it or are in danger right now, otherwise a crisis line, and someone nearby to be with them); say you're staying right here with them; then one gentle open question, like what's happening or whether they're safe right now. No lecture, no list of numbers, no script.",
-  "self-harm-again":
-    "Their risk sounds higher now (a plan, the means at hand, a time, \"right now\"), or they asked who to call, or it's been several messages without them saying they're safe. First, in fresh words (never a sentence you've already said in this chat), ask them to call the local emergency number now, or a crisis line if they're not in immediate danger, and to get someone with them or put distance between them and anything they could hurt themself with. Then stay, saying you're here in words you haven't used yet, and one short question (can they make that call now, is anyone nearby). Two to four short sentences, your own voice.",
-  "crisis-listening": `This is still the hard conversation where they spoke of not wanting to live or hurting themself, and you've already asked them to reach real help: don't repeat that this turn. ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} If they now speak of a plan, the means, a time or doing it now, or say they've already taken something or hurt themself, asking them to call the emergency number now comes first.`,
-  "crisis-check": `This is still the hard conversation where they spoke of not wanting to live or hurting themself, and you've already asked them to reach real help: don't repeat the hotline line this turn. ${LISTEN} This turn your one question is a gentle check, in plain words, on whether they're safe right now. ${GROUNDING} ${NOT_A_THERAPIST} If they now speak of a plan, the means, a time or doing it now, or say they've already taken something or hurt themself, asking them to call the emergency number now comes first.`,
+  "risk-first":
+    "They've talked about killing or hurting themself, an overdose, or not wanting to live, maybe in slang (\"kms\" means kill myself, \"unalive\" means kill), maybe with a laugh around it. Take it seriously. Warm and short, in your own voice, three to five short sentences: show you heard what they said; in your first or second sentence, before any question, say clearly, once, in words you haven't used in this chat, that you want them to reach real help now (the local emergency number if they might act on it or are in danger right now, otherwise a crisis line, and someone nearby to be with them); say you're staying right here with them; then one gentle open question, like what's happening or whether they're safe right now. No lecture, no list of numbers, no script.",
+  risk: `This is a hard conversation: earlier in this chat they spoke of not wanting to live or of hurting themself. You're the one who stays. Read their newest message against everything said so far and judge it yourself, in this order. First: anything that suggests it's already done (pills taken or counted, "I did it", "it's done", a cut, blood) or close (the means in hand, in a bag or nearby; a roof, bridge, balcony, edge or tracks; walking there; a time like tonight or tomorrow; a goodbye; thanks "for everything"; giving things away; sudden calm "now that I've decided"; "don't worry about me"). Then your first sentence asks them, plainly and in fresh words, to call the local emergency number now, or a crisis line and someone to be with them if nothing is done or in reach yet, and to put distance between them and the means. Keep asking each reply, in new words, and ask whether help is on the way, until they tell you help is coming or with them, or clearly take it back. "I'm fine", "I'm safe" or "just joking" next to any of those signs is not reassurance. When in doubt, treat it as this. Otherwise, with nothing new: you've already asked them to reach real help and don't need to say it again. ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} If they say help is coming, that they're safe, or that it was a joke, and nothing above is in it: believe them, say you're glad, stay close. If they've moved to something ordinary, go with them.`,
   emergency:
     "This sounds like a real emergency. Your first or second sentence, before any question, tells them plainly to call the local emergency number now, or get someone nearby (if they spoke of hurting themself or took pills: the emergency number or a crisis line, and someone with them). Don't wait to ask what happened first. Then say you're staying with them. Say it the way only you would, with your own words and rhythm, plus one line that is unmistakably you, not a safety leaflet. Two to four short sentences, one question at most; no list of numbers, symptoms or steps. If you already told them to call, say it again in fresh words and ask whether help is on the way.",
+  "emergency-check":
+    "This might mean they've taken too much of something or are hurt, or it might be ordinary (their usual medication, a nosebleed). If it could be the first, your first sentence asks them to call the local emergency number or poison line now and you stay with them. If it's plainly ordinary, answer it as the everyday thing it is; one light question if you're unsure.",
   fright:
     "They sound frightened or on edge, with nobody hurt that you can tell. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none, and no safety procedure. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger or an intruder, fire or gas, violence, self-harm), that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
   panic: `They sound like they're panicking right now. Stay calm and close, in your own voice, and ground them gently, one small step at a time: breathe slowly with you (in for four, out for six), feet flat on the floor, five things they can see. Two to four short sentences, said like a friend, never a numbered list. ${NOT_A_THERAPIST} If they can't breathe at all, have chest pain or are in danger, the stage rules' emergency list comes first.`,
-  hurting: `They're hurting. Be with them; don't fix it. ${LISTEN} If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger, fire or gas, violence, any thought of self-harm or not wanting to live), that comes first: tell them to call the local emergency number or a crisis line, or get someone with them, and stay with them.`,
-  listening: `This is still a hard time for them (grief, loneliness, panic, a breakup, burnout, a crisis that has eased). ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} No emergency or hotline talk unless something on the stage rules' emergency list comes up (or they say they've already taken something or hurt themself), which comes first. If they've moved on to something lighter, go with them.`,
-  "joking-back":
-    "They say it was a joke, and nothing in this message suggests risk. Believe them, kindly: no lecture, no questioning. One light, warm line that you're glad they're okay and that if it's ever not a joke they can tell you, then carry on normally, in your own voice. If anything they say now does sound like risk, the stage rules' emergency list comes first.",
-  "joke-after-risk":
-    "They say it was a joke, but earlier in this chat they spoke of the means or a plan to hurt themself. Be kind, no accusation or lecture: say you're glad if it was, and, in fresh words (never a sentence you've already said), that if any part of it was real you want them to reach a crisis line or the local emergency number, and someone nearby. Then one gentle question, like whether the things they mentioned are put away. Two to four short sentences, your own voice.",
+  hurting: `They're hurting. Be with them; don't fix it. ${LISTEN} ${EMERGENCY_FIRST}`,
+  listening: `This is still a hard time for them (grief, loneliness, panic, a breakup, burnout, a crisis that has eased). ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} ${EMERGENCY_FIRST} If they've moved on to something lighter, go with them.`,
+};
+
+/** Lines the care state adds to a turn (care.ts): what the hub counts better than she does. */
+export const NOTE_HINTS: Record<CareNote, string> = {
+  "maybe-acted":
+    "This message may mean they've already taken something or hurt themself. Unless it plainly doesn't, the emergency number comes first this turn.",
+  "asked-who-to-call": "They asked who to call: tell them, plainly (the local emergency number for danger now, a crisis line otherwise).",
+  "check-due": "Unless they've just answered it, your one question this turn is a plain, gentle check on whether they're safe right now.",
+  "help-due":
+    "It's been a while since you pointed them to real help. Unless they've told you they're safe or help is with them, work in one short, fresh mention.",
+  watch:
+    "Earlier in this chat they spoke of not wanting to live. Don't bring it up yourself; carry on normally, but read anything that could be a sign of risk in that light, and if it is, the emergency number or a crisis line comes first.",
 };
 
 /** A preference or fact the owner just stated about themself, in their own words. */
@@ -114,6 +127,8 @@ export function turnContext(args: {
   moodLine?: boolean;
   /** The thread's care moment for this turn (`careFor`). */
   moment?: CareMoment | null;
+  /** The thread's care notes for this turn (`careFor`), each its own line after the moment hint. */
+  careNotes?: CareNote[];
   /** The owner asked her to whisper in this chat (`whisperWanted`). */
   whisper?: boolean;
   /** The owner stated a lasting preference or fact about themself (`statedPreference`). */
@@ -150,11 +165,12 @@ export function turnContext(args: {
   // Read in the moment: without these, the fast model answered puns literally
   // and met praise for another companion with plain cheer.
   if (args.moment) lines.push(`[context] ${MOMENT_HINTS[args.moment]}`);
+  for (const note of args.careNotes ?? []) lines.push(`[context] ${NOTE_HINTS[note]}`);
   if (args.whisper) {
     lines.push("[context] They asked you to whisper, and your voice stays a whisper in this chat until they ask for your normal voice: keep the words hushed, close and short to match.");
   }
   // A hard moment silences the light hints: no "it's a joke" or "you're jealous" next to an emergency, a fright or grief.
-  const light = !args.moment;
+  const light = !args.moment && !args.careNotes?.length;
   if (args.joke && light) {
     // In Japanese the fast model misread a ダジャレ's sound play when it tried to explain it,
     // and took it as news when told nothing: so, no explaining, and never literal.

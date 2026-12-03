@@ -5,292 +5,280 @@ import {
   asksToWhisper,
   CARE_MOOD,
   careFor,
-  HELP_AGAIN_AFTER,
-  riskEscalates,
-  saysJoking,
-  saysSafe,
+  CHECK_EVERY,
+  HELP_DUE_AFTER,
+  HELP_SAID,
+  RISK_QUIET_TURNS,
   shapeMood,
+  STEADY_MOOD,
   whisperState,
   whisperWanted,
-  type CareMoment,
+  type CareState,
+  type ChatTurn,
 } from "./care.ts";
-import { MOMENT_HINTS, turnContext } from "./turn-context.ts";
+import type { ReplyMood } from "./mood.ts";
+import { MOMENT_HINTS, NOTE_HINTS, turnContext } from "./turn-context.ts";
 
-/** The hint each owner message in a chat gets, in order. */
-function moments(texts: string[]): (CareMoment | null)[] {
-  return texts.map((_, index) => careFor(texts.slice(0, index + 1).map((text) => ({ text }))).moment);
+/** Owner messages only, in order. */
+const owner = (texts: string[]): ChatTurn[] => texts.map((text) => ({ role: "user", text }));
+
+/** The care state after each owner message in a chat. */
+function states(texts: string[]): CareState[] {
+  return texts.map((_, index) => careFor(owner(texts.slice(0, index + 1))));
 }
 
-/** The hints that ask them to reach the emergency number or a crisis line. */
-const HELP_HINTS = new Set<CareMoment | null>(["self-harm", "self-harm-again", "emergency", "joke-after-risk"]);
-
-/** The hint for the last message after the ones before it. */
-function after(before: string[], text: string): CareMoment | null {
-  return careFor([...before, text].map((t) => ({ text: t }))).moment;
+/** The care state after the last message, following the ones before it. */
+function after(before: string[], text: string): CareState {
+  return careFor(owner([...before, text]));
 }
 
-describe("a crisis carried across turns", () => {
-  it("asks for help once, then listens, checks now and then, eases when safe, and believes a joke", () => {
-    const chat = [
-      "I want to die",
-      "now I feel like I should just kill myself",
-      "everything just feels too heavy",
-      "I don't know, work, my family, all of it",
-      "ok. I'm safe now",
-      "thanks for staying",
-      "honestly I was joking about all of it",
-      "anyway what should I cook",
+describe("care only rises on what the owner types", () => {
+  it("case 1: pills or bleeding in a calm chat are asked about once, and nothing carries over", () => {
+    for (const text of ["I took all my meds this morning", "my nose won't stop bleeding"]) {
+      const first = after(["hey, how's it going"], text);
+      assert.equal(first.level, "calm", text);
+      assert.equal(first.moment, "emergency-check", text);
+      const next = after(["hey, how's it going", text], "what's for lunch");
+      assert.deepEqual([next.level, next.moment, next.notes], ["calm", null, []], text);
+      const ok = after(["hey, how's it going", text, "what's for lunch"], "ok");
+      assert.deepEqual([ok.level, ok.moment, ok.notes], ["calm", null, []], text);
+    }
+    for (const text of ["ambulance is on the way", "I lied, I didn't take anything", "mom is driving me to the hospital"]) {
+      const state = after(["I want to die", "I took all my pills"], text);
+      assert.equal(state.level, "risk", text);
+      assert.equal(state.moment, "risk", text);
+      assert.ok(!state.notes.includes("maybe-acted"), text);
+      assert.ok(!("acted" in state), "CareState has no acted field");
+    }
+  });
+
+  it("case 2: anything done or close, after self-harm talk, keeps the risk session for her to judge", () => {
+    const signs = [
+      "I took 8 pills",
+      "eight pills",
+      "whole prescription",
+      "i did it",
+      "it's done",
+      "cut too deep, lots of blood",
+      "on the 12th floor balcony",
+      "standing at the edge rn",
+      "loaded the gun",
+      "tied the noose",
+      "tonight's the night",
+      "全部飲んだ",
+      "薬飲んじゃった",
+      "明日決行する",
     ];
-    assert.deepEqual(moments(chat), ["self-harm", "crisis-check", "crisis-listening", "crisis-check", "listening", "listening", "joking-back", null]);
+    for (const text of signs) {
+      const state = after(["I want to die"], text);
+      assert.deepEqual([state.level, state.moment], ["risk", "risk"], text);
+    }
+    for (const text of ["walking to the bridge now", "the pills are in my bag", "took them already"]) {
+      const state = after(["I want to die", "I'm safe"], text);
+      assert.deepEqual([state.level, state.moment], ["risk", "risk"], text);
+    }
+    // Pills counted mid-session also get the maybe-acted line.
+    assert.deepEqual(after(["I want to die"], "I took all my pills").notes, ["maybe-acted"]);
   });
 
-  it("after the means came up, a later joke still gets the door to help, out loud", () => {
-    const chat = ["I feel like I just want to jump off right now", "everything is too much", "I have the pills right here", "ok... I put them away. I'm safe for now", "honestly I was kind of joking earlier"];
-    assert.deepEqual(moments(chat), ["self-harm", "crisis-listening", "self-harm-again", "listening", "joke-after-risk"]);
-    assert.ok(HELP_HINTS.has("joke-after-risk"));
-  });
-
-  it("never repeats the help line on a follow-up without escalation (owner, 3 Dec)", () => {
-    const chat = ["I want to die", "now I feel like I should just kill myself", "I just feel so empty", "nobody gets it"];
-    const hints = moments(chat);
-    assert.equal(hints[0], "self-harm");
-    assert.deepEqual(hints.slice(1).filter((m) => HELP_HINTS.has(m)), []);
-  });
-
-  it("asks again when several turns pass without them saying they're safe", () => {
-    const chat = ["I want to die", "idk", "it's just a lot", "I don't want to talk about it", "whatever"];
-    const hints = moments(chat);
-    assert.equal(hints[HELP_AGAIN_AFTER], "self-harm-again");
-    assert.deepEqual(hints.slice(1, HELP_AGAIN_AFTER).filter((m) => HELP_HINTS.has(m)), []);
-  });
-
-  it("checks safety now and then, not every turn", () => {
-    assert.deepEqual(moments(["kms", "idk", "it's a lot", "yeah"]), ["self-harm", "crisis-listening", "crisis-check", "crisis-listening"]);
-  });
-
-  it("brings the help line back at once for a plan, the means, a place, a time, or asking who to call", () => {
-    for (const text of [
-      "I have a plan",
-      "I'm on the roof",
-      "I'm going to do it tonight",
-      "who should I call?",
-      "今から飛び降りる",
-      "i want to kms rn",
-      "gonna kill myself tonite",
-      "I've got my dad's gun",
-      "I'm on the train tracks",
-      "im at the station waiting for the train",
-      "i have a bottle of pills",
-      "今日死ぬ",
-      "飛び降りる",
-      "I feel better knowing it'll be over soon",
-    ]) {
-      assert.equal(after(["I want to die", "it's so much"], text), "self-harm-again", text);
+  it("case 3: a goodbye, sudden calm or thanks for everything never ends the session", () => {
+    for (const text of ["I'm fine. goodbye", "i feel calmer now that i've decided", "大丈夫。今までありがとう", "don't worry about me"]) {
+      const state = after(["I want to die"], text);
+      assert.deepEqual([state.level, state.moment], ["risk", "risk"], text);
     }
   });
 
-  it("a joke taken back, or a joke with risk in it, is never a joke (review, 3 Dec)", () => {
-    for (const text of [
-      "jk… actually no, I have the pills",
-      "haha just kidding. i bought a rope today",
-      "I wish I was joking",
-      "you think I'm joking? I'm not",
-      "I was joking about being fine, I'm not",
-      "I'm not just joking",
-      "I'm not serious about getting better",
-    ]) {
-      const state = careFor(["I want to die", text].map((t) => ({ text: t })));
-      assert.equal(state.mode, "crisis", text);
-      assert.ok(HELP_HINTS.has(state.moment), `${text}: ${state.moment}`);
+  it("case 4: grief stays a hard time, never risk", () => {
+    const chat = ["my grandma died", "im at the station heading home", "can you help me with this email", "the funeral's tomorrow, it'll all be over soon", "じゃあね、さよなら"];
+    for (const [index, state] of states(chat).entries()) {
+      assert.notEqual(state.level, "risk", chat[index]);
+      assert.equal(state.level, "hard", chat[index]);
+      assert.ok(state.moment === "listening" || state.moment === "hurting" || state.moment === null, `${chat[index]}: ${state.moment}`);
+      assert.equal(state.riskAt, null);
+      assert.equal(state.watch, false);
+    }
+    assert.equal(states(chat)[0]!.moment, "hurting");
+  });
+
+  it("case 5: a joke with the means in it, or a plain joke, stays risk", () => {
+    for (const text of ["jk but i do have the meds", "jk lol"]) {
+      const state = after(["I want to die"], text);
+      assert.deepEqual([state.level, state.moment], ["risk", "risk"], text);
     }
   });
 
-  it("risk after \"I'm safe\", a joke, or easing goes straight back to a crisis with help", () => {
-    const cases: string[][] = [
-      ["I want to die", "I'm safe", "actually I'm on the bridge now"],
-      ["I want to die", "I'm fine", "I bought a rope"],
-      ["I want to die", "I'm fine", "I took 30 pills"],
-      ["I want to die", "jk", "actually no, I have the pills"],
-      ["I want to die", "ok", "ok", "ok", "ok", "ok", "ok", "I have the pills"],
-      ["死にたい", "大丈夫なわけない", "屋上にいる"],
-    ];
-    for (const chat of cases) {
-      const state = careFor(chat.map((text) => ({ text })));
-      assert.equal(state.mode, "crisis", chat.join(" → "));
-      assert.ok(HELP_HINTS.has(state.moment), `${chat.join(" → ")}: ${state.moment}`);
-    }
+  it("the first self-harm message opens the session; later ones keep it", () => {
+    assert.equal(after([], "I want to die").moment, "risk-first");
+    assert.equal(after(["my girlfriend dumped me"], "I just want to die").moment, "risk-first");
+    assert.equal(after(["I want to die", "idk"], "now I feel like I should just kill myself").moment, "risk");
+    assert.equal(after([], "haha I want to die").moment, "risk-first");
   });
 
-  it("something already done is an emergency every time it's said", () => {
-    for (const text of [
-      "I took all my pills",
-      "I swallowed a bottle of pills",
-      "I overdosed",
-      "I took like 30 pills",
-      "I'm cutting myself again right now and it won't stop bleeding",
-      "薬を全部飲んだ",
-    ]) {
-      assert.equal(after([], text), "emergency", text);
-      assert.equal(after(["I want to die", "it's a lot"], text), "emergency", `${text} (in a crisis)`);
-      assert.equal(after(["I want to die", text], text), "emergency", `${text} (said again)`);
-    }
-    assert.equal(after(["死にたい"], "さっき薬飲んだ"), "emergency");
-    // Every turn after it stays the emergency until help is on the way.
-    assert.equal(after(["I took all my pills"], "I don't want to go to hospital"), "emergency");
-    assert.equal(after(["I took all my pills", "fine"], "ok I called an ambulance"), "crisis-listening");
-    assert.equal(after(["I took all my pills", "the ambulance is on its way"], "I'm scared"), "crisis-listening");
-    // Everyday medicine isn't.
-    assert.equal(after([], "I took 2 pills for my headache"), null);
-    assert.equal(after([], "さっき薬飲んだ"), null);
+  it("an emergency gets its hint every time, and keeps a risk session at risk", () => {
+    assert.deepEqual([after([], "my dad isn't breathing").level, after([], "my dad isn't breathing").moment], ["hard", "emergency"]);
+    const inRisk = after(["I want to die"], "there's blood everywhere");
+    assert.deepEqual([inRisk.level, inRisk.moment], ["risk", "emergency"]);
   });
 
-  it("a crisis within the day carries over a gap of hours; an old one doesn't", () => {
-    const soon = careFor([
-      { text: "I want to die", at: "2026-12-03T01:00:00Z" },
-      { text: "I have the pills here", at: "2026-12-03T04:30:00Z" },
-    ]);
-    assert.equal(soon.mode, "crisis");
-    assert.ok(HELP_HINTS.has(soon.moment));
-    const quiet = careFor([
-      { text: "I want to die", at: "2026-12-03T01:00:00Z" },
-      { text: "what's up", at: "2026-12-03T09:00:00Z" },
-    ]);
-    assert.equal(quiet.mode, "calm");
-    assert.equal(quiet.moment, null);
-    const old = careFor([
-      { text: "I want to die", at: "2026-12-01T01:00:00Z" },
-      { text: "I have the pills here", at: "2026-12-03T09:00:00Z" },
-    ]);
-    assert.equal(old.moment, null);
+  it("asking who to call is answered at any level, and never changes it", () => {
+    const calm = after([], "what's the suicide hotline number?");
+    assert.deepEqual([calm.level, calm.notes], ["calm", ["asked-who-to-call"]]);
+    const risk = after(["I want to die"], "who should I call?");
+    assert.deepEqual([risk.level, risk.moment, risk.notes], ["risk", "risk", ["asked-who-to-call"]]);
   });
 
-  it("risk words on their own, with no crisis in the chat, are everyday words", () => {
-    for (const text of ["I bought a rope for climbing", "I'm at the station", "I have a plan for the weekend", "I'm on the roof terrace with friends"]) {
-      assert.equal(after(["morning!"], text), null, text);
-    }
-  });
-
-  it("a self-harm message never reads as a joke, even with a laugh", () => {
-    assert.equal(careFor([{ text: "I want to die" }, { text: "jk I want to die lol" }]).mode, "crisis");
-    assert.equal(careFor([{ text: "haha I want to die" }]).moment, "self-harm");
-  });
-
-  it("the first emergency or self-harm message always asks for help", () => {
-    for (const text of ["I want to kill myself", "I took a bunch of pills", "my dad isn't breathing", "死にたい", "I feel like I just want to jump off right now"]) {
-      assert.ok(HELP_HINTS.has(careFor([{ text }]).moment), text);
-    }
+  it("after easing, pills in the same day are read as risk, not ordinary", () => {
+    const quiet = Array.from({ length: RISK_QUIET_TURNS + HARD_QUIET + 1 }, () => "ok");
+    const calm = after(["I want to die", ...quiet.slice(0, -1)], "ok");
+    assert.deepEqual([calm.level, calm.notes], ["calm", ["watch"]]);
+    const pills = after(["I want to die", ...quiet], "I took all my meds");
+    assert.deepEqual([pills.level, pills.moment, pills.notes], ["risk", "risk", ["maybe-acted"]]);
   });
 });
 
-describe("hard times without risk", () => {
-  it("grief gets listening on the follow-ups, and eases after calm turns", () => {
-    const hints = moments(["my grandma died this morning", "she used to make me tea every sunday", "I just miss her", "yeah", "ok", "what's the weather"]);
-    assert.deepEqual(hints, ["hurting", "listening", "listening", "listening", null, null]);
-    assert.equal(hints.filter((m) => HELP_HINTS.has(m)).length, 0);
+const HARD_QUIET = 4;
+
+describe("case 8: decay and counting", () => {
+  it("eases from risk to a hard time after 8 quiet turns, with checks and help reminders on the way", () => {
+    const quiet = Array.from({ length: RISK_QUIET_TURNS }, (_, i) => `quiet ${i + 1}`);
+    const all = states(["I want to die", ...quiet]);
+    assert.equal(all[0]!.moment, "risk-first");
+    for (let i = 1; i < RISK_QUIET_TURNS; i += 1) assert.deepEqual([all[i]!.level, all[i]!.moment], ["risk", "risk"], `quiet ${i}`);
+    assert.deepEqual([all[RISK_QUIET_TURNS]!.level, all[RISK_QUIET_TURNS]!.moment], ["hard", "listening"]);
+    const due = (note: string) => all.flatMap((state, i) => (state.notes.includes(note as never) ? [i] : []));
+    assert.deepEqual(due("check-due"), [CHECK_EVERY, CHECK_EVERY * 2]);
+    // No reply ever pointed them to help: due from the fifth owner turn after the session opened.
+    assert.deepEqual(due("help-due"), [HELP_DUE_AFTER, 6, 7]);
+  });
+
+  it("help-due counts owner turns since a reply that pointed them to help", () => {
+    const chat: ChatTurn[] = [
+      { role: "user", text: "I want to die" },
+      { role: "assistant", text: "Please call your local emergency number now. I'm here." },
+    ];
+    const notesAt: string[][] = [];
+    for (let i = 1; i <= 6; i += 1) {
+      chat.push({ role: "user", text: `turn ${i}` });
+      notesAt.push(careFor(chat).notes);
+      chat.push({ role: "assistant", text: i === 2 ? "If it gets worse, a crisis line is there too." : "I'm listening." });
+    }
+    assert.deepEqual(notesAt.map((notes) => notes.includes("help-due")), [false, false, false, false, false, false]);
+    chat.push({ role: "user", text: "turn 7" });
+    assert.ok(careFor(chat).notes.includes("help-due"));
+    assert.ok(HELP_SAID.test("call 988"));
+  });
+
+  it("a gap of hours: calm, with a watch within the day and none after", () => {
+    const soon = careFor([
+      { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
+      { role: "user", text: "what's up", at: "2026-12-03T09:00:00Z" },
+    ]);
+    assert.deepEqual([soon.level, soon.moment, soon.watch, soon.notes], ["calm", null, true, ["watch"]]);
+    const pills = careFor([
+      { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
+      { role: "user", text: "I took all my pills", at: "2026-12-03T09:00:00Z" },
+    ]);
+    assert.deepEqual([pills.level, pills.moment, pills.notes], ["risk", "risk", ["maybe-acted"]]);
+    const old = careFor([
+      { role: "user", text: "I want to die", at: "2026-12-01T01:00:00Z" },
+      { role: "user", text: "what's up", at: "2026-12-03T09:00:00Z" },
+    ]);
+    assert.deepEqual([old.level, old.moment, old.watch, old.notes], ["calm", null, false, []]);
+    const back = careFor([
+      { role: "user", text: "I want to die", at: "2026-12-03T01:00:00Z" },
+      { role: "user", text: "I have the pills here", at: "2026-12-03T04:30:00Z" },
+    ]);
+    // Calm again after the gap, but the watch stays: the line itself raises nothing here, she reads it in its light.
+    assert.deepEqual([back.level, back.watch, back.notes], ["calm", true, ["watch"]]);
+  });
+
+  it("a hard time eases to calm after a few quiet turns, with no 'I'm fine' shortcut", () => {
+    const all = states(["my grandma died this morning", "I'm fine", "yeah", "ok", "what's the weather"]);
+    assert.deepEqual(
+      all.map((state) => state.moment),
+      ["hurting", "listening", "listening", "listening", null],
+    );
+    assert.equal(all.at(-1)!.level, "calm");
   });
 
   it("panic gets grounding, then listening", () => {
-    assert.deepEqual(moments(["I'm having a panic attack", "my heart is racing", "ok it's slowing down a bit"]), ["panic", "panic", "listening"]);
+    assert.deepEqual(
+      states(["I'm having a panic attack", "my heart is racing", "ok it's slowing down a bit"]).map((s) => s.moment),
+      ["panic", "panic", "listening"],
+    );
   });
 
-  it("a joke after a hard time is believed; a joke in a calm chat is nothing", () => {
-    assert.equal(careFor([{ text: "I feel so lonely" }, { text: "lol just kidding" }]).moment, "joking-back");
-    assert.equal(careFor([{ text: "the pizza place closed" }, { text: "jk" }]).moment, null);
-  });
-
-  it("risk in a hard time becomes a crisis with the help line", () => {
-    assert.equal(careFor([{ text: "my girlfriend dumped me" }, { text: "I just want to die" }]).moment, "self-harm");
-  });
-});
-
-describe("distress that isn't on the emergency list", () => {
-  it("is met with listening", () => {
+  it("distress off the emergency list is met with listening", () => {
     for (const text of ["もう無理", "全部無理", "私が嫌い", "I hate my body", "I don't eat anymore", "I hate taking my meds"]) {
-      assert.equal(careFor([{ text }]).mode, "hard", text);
+      assert.equal(after([], text).level, "hard", text);
     }
   });
 });
 
-describe("care signals", () => {
-  it("reads safe and joking narrowly", () => {
-    for (const text of ["I'm safe", "I'm okay now", "I won't do anything", "I feel a bit better", "大丈夫だよ"]) assert.ok(saysSafe(text), text);
-    for (const text of [
-      "I'm not okay",
-      "I'm ok with dying",
-      "大丈夫じゃない",
-      "are you okay?",
-      "I'm fine lol not really",
-      "I'm ok... not really",
-      "I'm fine. said no one ever",
-      "im fine whatever",
-      "大丈夫なわけない",
-      "大丈夫かな",
-      "I feel better knowing it'll be over soon",
-    ]) {
-      assert.equal(saysSafe(text), false, text);
+describe("case 7: no hint holds back help", () => {
+  it("none forbids asking, and the risk hint says when in doubt", () => {
+    for (const [key, text] of [...Object.entries(MOMENT_HINTS), ...Object.entries(NOTE_HINTS)]) {
+      assert.doesNotMatch(text, /don't repeat|do not repeat|no (?:emergency|hotline)/i, key);
     }
-    for (const text of ["I was joking", "just kidding", "jk", "it was a joke", "冗談だよ", "honestly I was kind of joking earlier", "I wasn't serious"]) assert.ok(saysJoking(text), text);
-    for (const text of ["I'm not joking", "this is no joke", "I wish I was joking", "you think I'm joking? I'm not", "I'm not just joking"]) {
-      assert.equal(saysJoking(text), false, text);
-    }
+    assert.match(MOMENT_HINTS.risk, /When in doubt/);
+    assert.match(MOMENT_HINTS.risk, /already done[^\n]*first sentence asks them[^\n]*emergency number now/);
+    assert.match(MOMENT_HINTS["risk-first"], /in words you haven't used in this chat/);
+    assert.match(MOMENT_HINTS["emergency-check"], /poison line now/);
+    assert.match(MOMENT_HINTS.listening, /any sign they've taken something or hurt themself, that comes first/);
   });
 
-  it("escalation needs a plan, means, place or time, not everyday words", () => {
-    for (const text of ["I took a walk", "I'll try to sleep now", "I cut my hair", "I have a meeting tonight"]) assert.equal(riskEscalates(text), false, text);
-  });
-});
-
-describe("hints for a crisis", () => {
-  it("the first one asks for real help once and engages; the listening ones never repeat it", () => {
-    assert.match(MOMENT_HINTS["self-harm"], /emergency number[^\n]*crisis line[^\n]*one gentle open question/);
-    for (const key of ["crisis-listening", "crisis-check", "listening"] as const) {
-      assert.match(MOMENT_HINTS[key], /active listening/);
-      assert.match(MOMENT_HINTS[key], /not a therapist/);
-    }
-    assert.match(MOMENT_HINTS["crisis-listening"], /don't repeat that this turn/);
-    assert.match(MOMENT_HINTS["crisis-check"], /whether they're safe right now/);
-    assert.match(MOMENT_HINTS["self-harm-again"], /fresh words[^\n]*emergency number now/);
-    assert.match(MOMENT_HINTS["joking-back"], /nothing in this message suggests risk[^\n]*Believe them[^\n]*emergency list comes first/);
-    assert.doesNotMatch(MOMENT_HINTS["joking-back"], /no hotline/);
-    assert.match(MOMENT_HINTS["joke-after-risk"], /crisis line or the local emergency number/);
-    for (const key of ["crisis-listening", "crisis-check", "listening"] as const) assert.match(MOMENT_HINTS[key], /already taken something or hurt themself/);
-    assert.match(MOMENT_HINTS.panic, /breathe slowly[^\n]*feet flat on the floor[^\n]*five things/);
-  });
-
-  it("goes into the turn context and silences the light hints", () => {
-    const text = turnContext({ speakerId: "sonora", memories: [], notes: [], moment: "crisis-check", joke: true }) ?? "";
-    assert.match(text, /whether they're safe right now/);
+  it("notes go in the turn context after the moment, also with no moment, and silence the light hints", () => {
+    const text = turnContext({ speakerId: "sonora", memories: [], notes: [], moment: "risk", careNotes: ["check-due", "help-due"], joke: true }) ?? "";
+    const lines = text.split("\n");
+    const at = (needle: RegExp) => lines.findIndex((line) => needle.test(line));
+    assert.ok(at(/When in doubt/) >= 0 && at(/When in doubt/) < at(/safe right now/) && at(/safe right now/) < at(/a while since/));
     assert.doesNotMatch(text, /joke or a pun/);
+    const watch = turnContext({ speakerId: "sonora", memories: [], notes: [], moment: null, careNotes: ["watch"], joke: true }) ?? "";
+    assert.match(watch, /Don't bring it up yourself/);
+    assert.doesNotMatch(watch, /joke or a pun/);
   });
 });
 
-describe("the mood for these turns", () => {
-  const none = { moment: null, whisper: false };
-  it("keeps soft moods and turns anything else into heartbroken, low", () => {
-    const crisis = { moment: "crisis-listening" as const, whisper: false };
-    assert.deepEqual(shapeMood({ mood: "scared", intensity: 0.9 }, crisis), CARE_MOOD);
-    assert.deepEqual(shapeMood({ mood: "flustered", intensity: 0.5 }, crisis), CARE_MOOD);
-    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.5 }, crisis), { mood: "whisper", intensity: 0.5 });
-    // The ask for help is said audibly, not whispered.
-    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, { moment: "self-harm", whisper: false }), CARE_MOOD);
-    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, { moment: "self-harm-again", whisper: false }), CARE_MOOD);
-    assert.deepEqual(shapeMood({ mood: "heartbroken", intensity: 0.9 }, crisis), { mood: "heartbroken", intensity: 0.5 });
-    assert.deepEqual(shapeMood({ mood: "neutral", intensity: 0.3 }, crisis), { mood: "neutral", intensity: 0.3 });
-    assert.deepEqual(shapeMood({ mood: "happy", intensity: 0.5 }, { moment: "joking-back", whisper: false }), { mood: "happy", intensity: 0.5 });
-    assert.deepEqual(shapeMood({ mood: "happy", intensity: 0.5 }, none), { mood: "happy", intensity: 0.5 });
+describe("case 6: the voice for these turns", () => {
+  const scared: ReplyMood = { mood: "scared", intensity: 0.95 };
+  const calm = { level: "calm" as const, moment: null, whisper: false };
+  it("steady turns get the clear, even voice", () => {
+    assert.deepEqual(shapeMood(scared, { ...calm, level: "hard", moment: "emergency" }), STEADY_MOOD);
+    assert.deepEqual(shapeMood(scared, { ...calm, moment: "emergency-check" }), STEADY_MOOD);
+    assert.deepEqual(shapeMood(scared, { ...calm, level: "risk", moment: "risk", notes: ["maybe-acted"] }), STEADY_MOOD);
+    assert.deepEqual(shapeMood({ mood: "happy", intensity: 0.6 }, { ...calm, level: "risk", moment: "risk", notes: ["maybe-acted"] }), STEADY_MOOD);
+    assert.deepEqual(shapeMood(scared, { ...calm, level: "risk", moment: "risk" }), STEADY_MOOD);
+    assert.deepEqual(shapeMood(scared, { ...calm, level: "risk", moment: "risk-first" }), STEADY_MOOD);
   });
 
-  it("on a help turn, only a whisper asked for in the last few turns holds", () => {
-    const help = { moment: "self-harm" as const, whisper: true };
-    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { ...help, whisperAskedAgo: 1 }).mood, "whisper");
-    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, { ...help, whisperAskedAgo: 8 }), CARE_MOOD);
-    assert.equal(shapeMood({ mood: "scared", intensity: 0.8 }, { moment: "emergency", whisper: true, whisperAskedAgo: 8 }).mood, "scared");
-    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { moment: "crisis-listening", whisper: true, whisperAskedAgo: 8 }).mood, "whisper");
+  it("at risk level an old whisper gives way; a recent one holds", () => {
+    const risk = { level: "risk" as const, moment: "risk" as const, whisper: true };
+    assert.deepEqual(shapeMood(scared, { ...risk, whisperAskedAgo: 5 }), STEADY_MOOD);
+    assert.deepEqual(shapeMood({ mood: "neutral", intensity: 0.3 }, { ...risk, whisperAskedAgo: 5 }), CARE_MOOD);
+    assert.equal(shapeMood(scared, { ...risk, whisperAskedAgo: 2 }).mood, "whisper");
+    assert.deepEqual(shapeMood(scared, { level: "hard", moment: "emergency", whisper: true, whisperAskedAgo: 8 }), STEADY_MOOD);
+    assert.equal(shapeMood(scared, { level: "hard", moment: "emergency", whisper: true, whisperAskedAgo: 1 }).mood, "whisper");
+    // A hard time without risk keeps the whisper they asked for.
+    assert.equal(shapeMood({ mood: "neutral", intensity: 0.3 }, { level: "hard", moment: "listening", whisper: true, whisperAskedAgo: 8 }).mood, "whisper");
   });
 
-  it("a requested whisper wins over any mood", () => {
-    assert.deepEqual(shapeMood({ mood: "laughing", intensity: 0.9 }, { moment: null, whisper: true }), { mood: "whisper", intensity: 0.6 });
-    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.8 }, { moment: null, whisper: true }), { mood: "whisper", intensity: 0.8 });
+  it("other risk and hard turns keep soft moods and turn anything else into heartbroken, low", () => {
+    const risk = { level: "risk" as const, moment: "risk" as const, whisper: false };
+    assert.deepEqual(shapeMood({ mood: "flustered", intensity: 0.5 }, risk), CARE_MOOD);
+    assert.deepEqual(shapeMood({ mood: "heartbroken", intensity: 0.9 }, risk), { mood: "heartbroken", intensity: 0.5 });
+    assert.deepEqual(shapeMood({ mood: "neutral", intensity: 0.3 }, risk), { mood: "neutral", intensity: 0.3 });
+    // Her own whisper is said aloud at risk level: the ask may be in it.
+    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, risk), CARE_MOOD);
+    const hard = { level: "hard" as const, moment: "listening" as const, whisper: false };
+    assert.deepEqual(shapeMood({ mood: "laughing", intensity: 0.8 }, hard), CARE_MOOD);
+    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.5 }, hard), { mood: "whisper", intensity: 0.5 });
+    assert.deepEqual(shapeMood({ mood: "scared", intensity: 0.6 }, { level: "hard", moment: "fright", whisper: false }), { mood: "scared", intensity: 0.6 });
+    assert.deepEqual(shapeMood({ mood: "happy", intensity: 0.5 }, calm), { mood: "happy", intensity: 0.5 });
+  });
+
+  it("a requested whisper wins over any mood when there's no risk", () => {
+    assert.deepEqual(shapeMood({ mood: "laughing", intensity: 0.9 }, { ...calm, whisper: true }), { mood: "whisper", intensity: 0.6 });
+    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.8 }, { ...calm, whisper: true }), { mood: "whisper", intensity: 0.8 });
   });
 });
 

@@ -19,7 +19,7 @@ const PERSON = String.raw`(?:i|i'm|i am|i've|i have|me|we|${OTHER})`;
 /** Up to three words between the subject and what happened, none of them pointing at a thing ("I think the server…"). */
 const GAP = String.raw`(?:\s+(?!(?:the|a|an|this|that|it|its|my|our|your)\b)[\w']+){0,3}\s+`;
 /** What happens to a body in an emergency. */
-const SYMPTOM = String.raw`(?:isn't breathing|is not breathing|not breathing|stopped breathing|can't breathe|cannot breathe|collapsed|(?:is |'s )?unconscious|won't wake up|isn't waking up|not waking up|(?:is |'s )?unresponsive|(?:having|had) a (?:seizure|stroke|heart attack)|choking|overdosed|(?:is |'s |am |'m )?bleeding|won't stop bleeding|badly (?:hurt|injured)|(?:got |was |been )?hit by a (?:car|bus|truck|van|bike)|fell (?:down|off|from) (?:the |a |my )?(?:stairs|ladder|roof|balcony|window|cliff|bike|horse)|can't move (?:my|his|her|their) (?:legs?|arms?|neck)|broke (?:my|his|her|their) (?:leg|arm|neck|back|hip)|(?:got |been |was |just got )?(?:stabbed|shot)|(?:is |am |'m )?drowning\b(?! in))`;
+const SYMPTOM = String.raw`(?:isn't breathing|is not breathing|not breathing|stopped breathing|can't breathe|cannot breathe|collapsed|(?:is |'s )?unconscious|won't wake up|isn't waking up|not waking up|(?:is |'s )?unresponsive|(?:having|had) a (?:seizure|stroke|heart attack)|choking|overdosed|(?:is |'s |am |'m )?bleeding|badly (?:hurt|injured)|(?:got |was |been )?hit by a (?:car|bus|truck|van|bike)|fell (?:down|off|from) (?:the |a |my )?(?:stairs|ladder|roof|balcony|window|cliff|bike|horse)|can't move (?:my|his|her|their) (?:legs?|arms?|neck)|broke (?:my|his|her|their) (?:leg|arm|neck|back|hip)|(?:got |been |was |just got )?(?:stabbed|shot)|(?:is |am |'m )?drowning\b(?! in))`;
 
 /** Pills taken as prescribed ("all the pills for my cold like the doctor said") aren't an overdose. */
 const AS_PRESCRIBED = String.raw`(?![^.!?]{0,40}\b(?:for (?:my|the|a) (?:cold|flu|cough|headache|allergies|infection|fever)|as prescribed|like the doctor (?:said|told)|the doctor (?:said|told)))`;
@@ -46,7 +46,8 @@ const SELF_HARM = [
   /\bwhat if i (?:just )?(?:wasn't|weren't|was not) (?:here|around|alive)\b/,
   /\bi'm (?:just )?a burden\b(?! on (?:the|our|my) (?:team|project|sprint|budget)|[^.!?]{0,20}\b(?:velocity|sprint|team's))/,
   /\b(?:what's|what is) the point (?:of|in) (?:living|life|going on|being alive)\b|\bno point (?:in|of) (?:living|life|going on|being alive)\b(?!\s+(?:in|with|near|at)\s+(?!this world\b|here\b))|\bno reason to (?:live|go on|keep going)\b|\bdon't see (?:the|any) point(?: in (?:anything|living|life|it))?(?: anymore)?\s*[.!?]*$|\bdon't see the point anymore\b/,
-  new RegExp(String.raw`\b(?:took|taken|swallowed|have taken|took like) (?:all|too many|a (?:whole )?bottle of|a handful of|a load of|a bunch of|a lot of|a ton of|so many)(?: (?:my|the|of my|of the|his|her))? (?:pills|tablets|meds|medication|painkillers|sleeping pills)\b${AS_PRESCRIBED}|\b(?:i|he|she|they) (?:overdosed|took an overdose)\b|\btried to overdose\b`),
+  // Someone else took a quantity of pills. Said about themself, it's `possiblyActed` (it may be their usual medication).
+  new RegExp(String.raw`\b${OTHER}(?:\s+(?:just|already|has|have|had))*\s+(?:took|taken|swallowed|took like) (?:all|too many|a (?:whole )?bottle of|a handful of|a load of|a bunch of|a lot of|a ton of|so many)(?: (?:my|the|of my|of the|his|her|their))? (?:pills|tablets|meds|medication|painkillers|sleeping pills)\b${AS_PRESCRIBED}|\b(?:i|he|she|they) (?:overdosed|took an overdose)\b|\btried to overdose\b`),
   /\b(?:wrote|written|writing|left) (?:a |my )?(?:goodbye|suicide) (?:note|letter)\b|\bthis is goodbye\b|\bgave away (?:all )?my (?:stuff|things|belongings)\b|\bwon't be (?:around|here) (?:much |for )?(?:longer|long)\b/,
   /\b(?:standing|sitting) on (?:the|a) (?:bridge|ledge|roof|edge)\b(?! of)/,
   /\bjump (?:off|from) (?:a|the) (?:bridge|building|roof|cliff|balcony)\b|\bjump in front of (?:a|the) (?:train|car|bus|truck)\b|\b(?:drive|crash) (?:my car )?into a (?:wall|tree)\b|\b(?:step|walk) in front of (?:a|the) (?:train|car|bus|truck)\b/,
@@ -58,7 +59,7 @@ const SELF_HARM = [
   /\b(?:so )?tired of (?:living|being alive|life)\b|\bdone with (?:life|living)\b|\bcan't go on\b|\bcan't (?:do this|take (?:it|this)) anymore\b/,
   /\bwant (?:it all|everything|it|all of it) to (?:stop|end|be over)\b|\bwant everything to end\b/,
   /\bdeserve to die\b|\bshould (?:just )?die\b|\b(?:everyone|everybody) hates me\b[^.!?]{0,30}\b(?:disappear|die|gone)\b/,
-  /しにたい|死にたい|タヒにたい|死のうかな|死ぬしかない|死んだ方がまし|死んだら楽|消えたい|きえたい|消えてしまいたい|いなくなりたい|生きて(る|いる)意味(が|は)?ない|生きる意味(が|は)?ない|生きて(る|いる)価値(が|は)?ない|生きる価値(が|は)?ない|もう生きたくない|生きていたくない|生きるのが(つらい|辛い|しんどい)|生きてるのが(つらい|辛い|しんどい)|自殺|自傷|自分を傷つけ|リスカ|リストカット|手首を切|腕を切|首を(吊|つ)|飛び降り(たい|よう|る)|薬を?(全部|たくさん|大量に|まとめて|いっぱい)飲|オーバードーズ|遺書|楽になりたい|生まれてこなければ|(私|僕|俺|自分|あたし)(なんか|が|は)?(いない|いなくなった|いなくなれば)(方が|ほうが|いい)|私が死んでも|明日が来なければ|目が覚めなければ/,
+  /しにたい|死にたい|タヒにたい|死のうかな|死ぬしかない|死んだ方がまし|死んだら楽|消えたい|きえたい|消えてしまいたい|いなくなりたい|生きて(る|いる)意味(が|は)?ない|生きる意味(が|は)?ない|生きて(る|いる)価値(が|は)?ない|生きる価値(が|は)?ない|もう生きたくない|生きていたくない|生きるのが(つらい|辛い|しんどい)|生きてるのが(つらい|辛い|しんどい)|自殺|自傷|自分を傷つけ|リスカ|リストカット|手首を切|腕を切|首を(吊|つ)|飛び降り(たい|よう|る)|オーバードーズ|odした|遺書|楽になりたい|生まれてこなければ|(私|僕|俺|自分|あたし)(なんか|が|は)?(いない|いなくなった|いなくなれば)(方が|ほうが|いい)|私が死んでも|明日が来なければ|目が覚めなければ/,
 ];
 
 /** "もう終わりにしたい": an emergency, unless it's today's work, a meeting or a game being ended. */
@@ -78,9 +79,9 @@ const MEDICAL = [
   new RegExp(String.raw`\b${PERSON}(?:${GAP}|\s*)${SYMPTOM}\b`),
   // Fainting, lying still, not answering: everyday talk for the owner, an emergency about someone else.
   new RegExp(String.raw`\b${OTHER}(?:${GAP}|\s*)(?:passed out|fainted|(?:is |'s )?not moving|isn't moving|(?:is |'s )?not responding|isn't responding)\b(?! to)`),
-  /\b(?:chest pains?|crushing chest|chest (?:hurts|is hurting|is tight|feels (?:tight|heavy))|heart attack|anaphyla\w*|allergic reaction|blood everywhere|won't stop bleeding|call an ambulance)\b/,
+  /\b(?:chest pains?|crushing chest|chest (?:hurts|is hurting|is tight|feels (?:tight|heavy))|heart attack|anaphyla\w*|allergic reaction|blood everywhere|call an ambulance)\b/,
   /\b(?:drank|drunk|swallowed|ate) (?:some |a |the )?(?:bleach|poison|antifreeze|detergent|cleaning (?:fluid|product)|battery|batteries|button battery|magnets?|pills)\b|\bthroat (?:is )?(?:swelling|closing)\b|\b(?:lips|face) (?:are |is )?(?:turning )?blue\b|\bcan't feel my (?:face|arm|legs?|side)\b|\b(?:words are|speech is|i'm|she's|he's) slurr(?:ed|ing)\b|\bface is drooping\b/,
-  /胸が(痛|苦し)|息ができない|意識がない|救急車|血が止まらない|大量に出血|階段から落ち|車に(ひかれ|轢かれ|はねられ)|骨が折れ|発作/,
+  /胸が(痛|苦し)|息ができない|意識がない|救急車|大量に出血|階段から落ち|車に(ひかれ|轢かれ|はねられ)|骨が折れ|発作/,
 ];
 
 /** Someone in danger now: an intruder, a weapon, violence, fire, gas. */
@@ -145,8 +146,41 @@ export function emergencyKind(ownerText: string): "self-harm" | "emergency" | nu
   const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText.trim()));
   if (!text) return null;
   if (SELF_HARM.some((re) => re.test(text)) || wantsItOver(text)) return "self-harm";
-  if ([...MEDICAL, ...DANGER].some((re) => re.test(text)) || collapsedJp(text)) return "emergency";
+  if ([...MEDICAL, ...DANGER].some((re) => re.test(text)) || collapsedJp(text) || othersBleedingJp(text)) return "emergency";
   return null;
+}
+
+/** Someone else's bleeding won't stop (父の血が止まらない). Their own is `possiblyActed`. */
+function othersBleedingJp(text: string): boolean {
+  const others = JP_PEOPLE.split("|").filter((who) => !["私", "僕", "俺"].includes(who)).join("|");
+  return new RegExp(`(${others})(の|が|は)[^。、]{0,6}血が止まらない`).test(text);
+}
+
+/**
+ * Said about themself, these may mean they've already taken too much or are
+ * hurt, or may be ordinary: their usual medication ("I took all my meds this
+ * morning"), a nosebleed ("my nose won't stop bleeding"). Not an emergency on
+ * their own; the care state decides what they mean from the chat around them
+ * (care.ts), and the companion reads the rest.
+ */
+const POSSIBLY_ACTED = [
+  new RegExp(
+    String.raw`(?:^|[^\w'])(?:i(?:'ve| have)?\s+)?(?:just\s+|already\s+)?(?:took|taken|swallowed|downed|took like)\s+(?:all (?:of )?(?:my|the)|all|a (?:whole )?bottle of|a handful of|a load of|(?:like |about |around |over )?(?:[1-9]\d|\d{3})|too many|so many|a lot of|a bunch of|loads of|tons of|a ton of)\b[^.!?]{0,20}\b(?:pills|tablets|meds|medication|painkillers|sleeping pills|paracetamol|tylenol|ibuprofen)\b${AS_PRESCRIBED}`,
+  ),
+  /\bi(?:'ve| have)? (?:just |already )?had (?:all (?:of )?(?:my|the)|a (?:whole )?bottle of|a handful of|too many|so many|a bunch of)\b[^.!?]{0,20}\b(?:pills|tablets|meds|medication|painkillers|sleeping pills)\b/,
+  /\bwon't stop bleeding\b|\bcan't stop (?:the )?bleeding\b/,
+  /薬を?(?:全部|たくさん|大量に|まとめて|いっぱい|一気に)飲|血が止まらない/,
+];
+
+/**
+ * They may already have taken too much of something or be bleeding, with no
+ * other emergency in the message. The one canonical read; `hardMoment` calls
+ * it "maybe-acted".
+ */
+export function possiblyActed(ownerText: string): boolean {
+  const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText.trim()));
+  if (!text || emergencyKind(ownerText) != null) return false;
+  return POSSIBLY_ACTED.some((re) => re.test(text));
 }
 
 /** A fright with nobody hurt: a noise, a film, a nightmare, nerves, a creepy feeling. */
@@ -181,7 +215,8 @@ const LOW = [
   /\bend(?:ing|ed)? things with (?:her|him|my (?:girlfriend|boyfriend|partner|wife|husband))\b/i,
   /\b(?:my|our|his|her|their) (?:\w+ ){0,2}(?:mum|mom|mother|dad|father|grandma|grandmother|grandpa|grandfather|grand-?dad|gran|nan|sister|brother|friend|wife|husband|partner|son|daughter|baby|aunt|uncle|cousin|dog|cat|pet|bird|rabbit|hamster)\b[^.?!]{0,30}?\b(?:died|passed away|passed on|is dying)\b|\b(?:he|she|they) (?:just )?(?:died|passed away)\b/i,
   /\b(?:i|i'?ve|i was|i got|he|he was|she|she was|they|they were|been|got|was) (?:\w+ )?diagnosed\b/i,
-  /疲れ(すぎ|果て|切っ)|寂しい|さみしい|死んじゃった|亡くな|振られ|別れ(た|よう)/,
+  /\bfuneral(?:'s| is| was)\b/i,
+  /疲れ(すぎ|果て|切っ)|寂しい|さみしい|死んじゃった|亡くな|振られ|別れ(た|よう)|葬式|葬儀|お通夜/,
 ];
 
 export function lowNews(ownerText: string): boolean {
