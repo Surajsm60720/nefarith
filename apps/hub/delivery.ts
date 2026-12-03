@@ -86,6 +86,7 @@ export const DELIVERY_TABLES: Record<DeliveryTableName, DeliveryTable> = {
       yuri: { pitchUpScale: 0.55 },
       capella: { pitchUpScale: 0.35 },
       amethyst: { pitchDownScale: 0.5 },
+      sonora: { pitchUpScale: 0.5 },
     },
   },
 };

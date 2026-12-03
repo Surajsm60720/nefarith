@@ -194,7 +194,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
     },
     design: {
-      pitchHz: 300,
+      pitchHz: 393,
       base: "A cheerful girl around eighteen with a very high-pitched, light, sing-song voice. Bouncy, playful and quick, giggly, smiling while she talks.",
       moods: {
         quiet: "Softer and kinder, slowing down.",
