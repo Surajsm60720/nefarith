@@ -13,6 +13,9 @@ import {
   createSeenTracker,
   nudgeKey,
   nudgePlan,
+  pageIdle,
+  SAY_LATER_MS,
+  stillWorthSaying,
   parseReminderEvent,
   readLists,
   recentTag,
@@ -44,6 +47,8 @@ const event = (partial: Partial<ReminderEvent> = {}): ReminderEvent => ({
   threadId: "t1",
   messageId: "m1",
   line: "It's time: call mum.",
+  firedAt: new Date(NOW).toISOString(),
+  replay: false,
   ...partial,
 });
 
@@ -59,6 +64,12 @@ describe("reading reminder events", () => {
       threadId: "",
       messageId: "",
       line: "bins",
+      firedAt: "",
+      replay: false,
+    });
+    expect(parseReminderEvent(JSON.stringify({ id: 7, text: "bins", dueAt: "x", firedAt: "2026-12-03T20:00:01.000Z", replay: true }))).toMatchObject({
+      firedAt: "2026-12-03T20:00:01.000Z",
+      replay: true,
     });
   });
 
@@ -95,8 +106,40 @@ describe("a reminder going off is her reply, with Done and Snooze under it", () 
     expect(patchFired(addFiredChip([], event()), 4, { busy: true })[0]!.busy).toBe(true);
   });
 
+  it("never pulls the owner out of what they're doing (review, 3 Dec)", () => {
+    const page = { openThreadId: "t1", turnBusy: false, voiceOn: true, idle: false };
+    // Typing, the mic open, something speaking: it's said here, its chat marked.
+    expect(nudgePlan(event({ threadId: "t2" }), page)).toEqual({ chat: "stay", speak: true });
+    expect(nudgePlan(event({ threadId: "t2" }), { ...page, idle: true, turnBusy: true }).chat).toBe("stay");
+    // Sent again on reload or reconnect: never a switch.
+    expect(nudgePlan(event({ threadId: "t2", replay: true }), { ...page, idle: true }).chat).toBe("stay");
+    expect(nudgePlan(event({ threadId: "t2" }), { ...page, idle: true }).chat).toBe("switch");
+  });
+
+  it("knows when the page is idle", () => {
+    const idle = { draft: "", micPhase: "idle", speechBusy: false, turnBusy: false };
+    expect(pageIdle(idle)).toBe(true);
+    expect(pageIdle({ ...idle, draft: "half a thought" })).toBe(false);
+    expect(pageIdle({ ...idle, draft: "  " })).toBe(true);
+    expect(pageIdle({ ...idle, micPhase: "listening" })).toBe(false);
+    expect(pageIdle({ ...idle, micPhase: "opening" })).toBe(false);
+    expect(pageIdle({ ...idle, speechBusy: true })).toBe(false);
+    expect(pageIdle({ ...idle, turnBusy: true })).toBe(false);
+  });
+
+  it("a line waiting for a tap goes stale: handled, or said over five minutes ago", () => {
+    const chips = addFiredChip([], event());
+    expect(stillWorthSaying(event(), chips, NOW, NOW + 60_000)).toBe(true);
+    expect(stillWorthSaying(event(), [], NOW, NOW + 60_000)).toBe(false);
+    expect(stillWorthSaying(event(), chips, NOW, NOW + SAY_LATER_MS + 1)).toBe(false);
+    // A re-sent one from an hour ago isn't said on the first tap.
+    expect(stillWorthSaying(event({ firedAt: new Date(NOW - 3_600_000).toISOString() }), chips, NOW, NOW + 1000)).toBe(false);
+    // An older hub without firedAt: when the page got it.
+    expect(stillWorthSaying(event({ firedAt: "" }), chips, NOW, NOW + 1000)).toBe(true);
+  });
+
   it("reloads the open chat, opens its chat otherwise, never mid-turn; speaks whenever voice is on", () => {
-    const page = { openThreadId: "t1", turnBusy: false, voiceOn: true };
+    const page = { openThreadId: "t1", turnBusy: false, voiceOn: true, idle: true };
     expect(nudgePlan(event(), page)).toEqual({ chat: "open", speak: true });
     expect(nudgePlan(event(), { ...page, turnBusy: true }).chat).toBe("none");
     expect(nudgePlan(event({ threadId: "t2" }), page).chat).toBe("switch");

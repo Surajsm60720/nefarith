@@ -27,6 +27,9 @@
   --teal: #0a5c5c;
   --teal-deep: #074646;
   --danger: #8b2e2e;
+  /* Error words: on paper (the Script), and on the night stage. */
+  --danger-ink: color-mix(in oklab, var(--danger) 80%, #e0302a);
+  --danger-on-night: color-mix(in oklab, var(--danger) 30%, white);
   --font-brand: "Syne", sans-serif;
   /* Japanese characters inside English lines fall back to the Japanese face. */
   --font-ui: "Manrope", "Zen Maru Gothic", "Hiragino Sans", sans-serif;
@@ -1712,7 +1715,7 @@ button {
 
 .fired-error {
   flex-basis: 100%;
-  color: #b3261e;
+  color: var(--danger-ink);
   font-size: 0.78rem;
 }
 
@@ -1740,7 +1743,7 @@ button {
 }
 
 .line-actions .fired-error {
-  color: #f2a7a7;
+  color: var(--danger-on-night);
 }
 
 @media (pointer: coarse) {

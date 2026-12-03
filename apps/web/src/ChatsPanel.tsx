@@ -23,6 +23,8 @@ import { ConfirmButton } from "./ConfirmButton.tsx";
 type Props = {
   chats: ChatSummary[];
   activeId: string | null;
+  /** Chats where a reminder went off while another one was open. */
+  marked?: ReadonlySet<string>;
   /** A turn is running in the open chat: it can't be opened away from or deleted. */
   busy: boolean;
   onOpen: (id: string) => void;
@@ -76,6 +78,7 @@ function BinGlyph() {
 export function ChatsPanel({
   chats,
   activeId,
+  marked,
   busy,
   onOpen,
   onNew,
@@ -451,6 +454,7 @@ export function ChatsPanel({
               >
                 <span className="thread-title">{chat.title}</span>
                 <span className="thread-when">
+                  {marked?.has(chat.id) ? <span className="thread-mark">Reminder went off · </span> : null}
                   {meta}
                   {goes ? <span className="thread-going">, will be deleted</span> : null}
                 </span>

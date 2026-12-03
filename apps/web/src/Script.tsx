@@ -130,11 +130,10 @@ export function FiredActions({ chip, onAct }: { chip: ReminderChip; onAct?: (chi
   const busy = chip.busy || undefined;
   return (
     <div className="fired-actions" role="group" aria-label={chipLabel(chip)} aria-busy={busy}>
-      <button type="button" className="reminder-chip" aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "done")}>
-        <BellGlyph />
+      <button type="button" className="reminder-chip" data-reminder-line={chip.afterId} aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "done")}>
         <span>Done</span>
       </button>
-      <button type="button" className="reminder-chip quiet" aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "snooze")}>
+      <button type="button" className="reminder-chip quiet" data-reminder-line={chip.afterId} aria-disabled={busy} onClick={() => !chip.busy && onAct?.(chip, "snooze")}>
         <span>Snooze 10 min</span>
       </button>
       {chip.error ? (

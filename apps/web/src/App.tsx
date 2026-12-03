@@ -34,10 +34,12 @@ import {
   nudgeAnnouncement,
   nudgeKey,
   nudgePlan,
+  pageIdle,
   patchFired,
   readLists,
   ReminderError,
   reminderErrorText,
+  stillWorthSaying,
   withoutFired,
   type EventSourceLike,
   type ReminderChip,
@@ -168,6 +170,18 @@ export default function App() {
   const [remindersTick, setRemindersTick] = useState(0);
   /** Done and Snooze under each line a reminder went off as, until handled. Kept across chats: each sits under its own line. */
   const [firedChips, setFiredChips] = useState<ReminderChip[]>([]);
+  const firedChipsRef = useRef(firedChips);
+  firedChipsRef.current = firedChips;
+  /**
+   * A reminder from another chat, said or shown on the stage that's open
+   * (the page was busy, or it came again on reconnect), with Done and Snooze
+   * under it until handled or the owner moves on.
+   */
+  const [visiting, setVisiting] = useState<ReminderEvent | null>(null);
+  /** Chats where a reminder went off while another chat was open: marked in the list until opened. */
+  const [markedChats, setMarkedChats] = useState<ReadonlySet<string>>(() => new Set());
+  /** Lines the owner already acted on: a tap on Done or Snooze never plays its queued line. */
+  const actedLines = useRef(new Set<string>());
   const [nudgeSaid, setNudgeSaid] = useState("");
   /** Goings-off already handled or under way on this page (the hub re-sends unseen ones on reconnect). */
   const nudgesSeen = useRef(new Set<string>());
@@ -1148,9 +1162,12 @@ export default function App() {
   function onNextGesture(go: () => void) {
     waitingForGesture.current.push(go);
     if (waitingForGesture.current.length > 1) return;
-    const fire = () => {
+    const fire = (event: Event) => {
       window.removeEventListener("pointerdown", fire, true);
       window.removeEventListener("keydown", fire, true);
+      // Done or Snooze: that line is handled, it isn't played now.
+      const acted = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-reminder-line]")?.dataset.reminderLine : undefined;
+      if (acted) actedLines.current.add(acted);
       // Inside the gesture, so the browser allows sound from here on.
       void unlockAudio().catch(() => undefined);
       const queued = waitingForGesture.current.splice(0);
@@ -1208,7 +1225,13 @@ export default function App() {
           if (nudgeSpeech.current.size() === 0) setNudgeSpeaking(false);
         });
     };
-    void audioIfAllowed().then((ctx) => (ctx ? say() : onNextGesture(say)));
+    const heardAt = Date.now();
+    // Blocked: on the first tap, only if it's still up (not handled) and went off in the last few minutes.
+    const later = () => {
+      if (actedLines.current.has(event.messageId)) return;
+      if (stillWorthSaying(event, firedChipsRef.current, heardAt, Date.now())) say();
+    };
+    void audioIfAllowed().then((ctx) => (ctx ? say() : onNextGesture(later)));
   }
 
   function onReminder(event: ReminderEvent) {
@@ -1220,14 +1243,26 @@ export default function App() {
     setFiredChips((current) => addFiredChip(current, event));
     setNudgeSaid(nudgeAnnouncement(event, nameFor));
     setRemindersTick((tick) => tick + 1);
-    const plan = nudgePlan(event, { openThreadId: activeIdRef.current, turnBusy: turnBusy(), voiceOn: voiceOnRef.current });
+    const idle = pageIdle({ draft, micPhase: talk.phase, speechBusy: speechBusy.current() || nudgeSpeech.current.size() > 0, turnBusy: turnBusy() });
+    const plan = nudgePlan(event, { openThreadId: activeIdRef.current, turnBusy: turnBusy(), voiceOn: voiceOnRef.current, idle });
     // Her line is in its chat now, as her latest reply; a new "Reminders" chat may have been made for it.
     if (plan.chat === "open") void reloadThreads(event.threadId).catch(() => undefined);
     else if (plan.chat === "switch") {
+      // Nothing going on to cut into: open its chat, the way picking it from the list does.
+      stopSample();
+      stopAllSpeech();
+      setVisiting(null);
       localStorage.setItem("nef.activeThread", event.threadId);
       setActiveId(event.threadId);
       void reloadThreads(event.threadId).catch(() => undefined);
-    } else void refreshChats().catch(() => undefined);
+    } else {
+      if (plan.chat === "stay") {
+        // Said or shown where the owner is; its own chat waits, marked.
+        setVisiting(event);
+        setMarkedChats((current) => new Set(current).add(event.threadId));
+      }
+      void refreshChats().catch(() => undefined);
+    }
     if (plan.speak) speakReminder(event);
   }
   const onReminderRef = useRef(onReminder);
@@ -1253,6 +1288,15 @@ export default function App() {
     };
   }, []);
 
+  // Its chat opened: the line is there now, and the mark has done its job. A turn starting moves past it too.
+  useEffect(() => {
+    setVisiting(null);
+    if (activeId) setMarkedChats((current) => (current.has(activeId) ? new Set([...current].filter((id) => id !== activeId)) : current));
+  }, [activeId]);
+  useEffect(() => {
+    if (streaming) setVisiting(null);
+  }, [streaming]);
+
   // Seen once its line has been on screen for a few seconds with the tab in view.
   const firedIds = firedChips.map((chip) => chip.reminderId).join(",");
   useEffect(() => {
@@ -1275,6 +1319,7 @@ export default function App() {
         body: JSON.stringify(action === "snooze" ? { minutes: 10 } : {}),
       });
       setFiredChips((current) => withoutFired(current, chip.reminderId));
+      setVisiting((current) => (current?.id === chip.reminderId ? null : current));
       promptRef.current?.focus();
       const saved = readLists({ pending: [body?.reminder] }).pending[0];
       setStatusText(action === "done" ? "Marked done." : `Snoozed. It goes off again ${saved?.dueLocal || "in 10 minutes"}.`);
@@ -1288,6 +1333,7 @@ export default function App() {
       // Gone or deleted elsewhere: nothing left to do here.
       if (failure.status === 404 || failure.reason === "cancelled") {
         setFiredChips((current) => withoutFired(current, chip.reminderId));
+        setVisiting((current) => (current?.id === chip.reminderId ? null : current));
         setStatusText(reminderErrorText(failure));
         return;
       }
@@ -1383,8 +1429,14 @@ export default function App() {
     manifest && id && isCastAgentId(id) ? agentById(manifest, id) : null;
 
   /** What the dialogue box shows: the clip being spoken, the reply as it streams, or her last line. */
+  /** A reminder from another chat is on this stage: nothing newer is going on. */
+  const visitingShown = Boolean(visiting) && !liveLine && !streaming && presence.state === "idle";
   function dialogueText(): string {
     if (caption) return caption;
+    if (visiting && visitingShown) {
+      // Not the companion on stage: her name with it, so it isn't read as theirs.
+      return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${shortNameFor(manifest, visiting.agentId)}: ${visiting.line}`;
+    }
     const fromStage =
       lastLine?.role === "assistant" && (!stageAgent || lastLine.agent_id === stageAgent.id) ? lastLine.content : "";
     const text = liveLine?.content || (presence.state === "idle" ? fromStage : "");
@@ -1401,7 +1453,7 @@ export default function App() {
    * while a clip plays: a reply's English doesn't line up sentence by sentence.
    */
   const dialogueGloss =
-    shownLine && !caption && !liveLine && lastLine?.role === "assistant" ? glosses[lastLine.id] : undefined;
+    shownLine && !caption && !liveLine && !visitingShown && lastLine?.role === "assistant" ? glosses[lastLine.id] : undefined;
   const lastUserIndex = lines.findLastIndex((line) => line.role === "user");
   const lastUser = lastUserIndex >= 0 ? lines[lastUserIndex] : undefined;
   /** This turn: the owner's latest line and the replies to it. */
@@ -1409,7 +1461,7 @@ export default function App() {
   const answering = streaming || speaking || speechPending || talk.phase === "sending";
   // A reminder she's saying isn't an answer to their last line: no "You …" above it.
   const heard =
-    lastUser && !sayingReminderId && (lastLine?.role === "user" || answering)
+    lastUser && !sayingReminderId && !visitingShown && (lastLine?.role === "user" || answering)
       ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
       : null;
   const nameFor = (id: string) => shortNameFor(manifest, id);
@@ -1425,7 +1477,14 @@ export default function App() {
       !(chip.kind === "set" && firedChips.some((fired) => fired.reminderId === chip.reminderId)),
   );
   /** Done and Snooze under her line on the stage: the reminder she is saying, or the one that is her latest line. */
-  const stageFired = firedChips.filter((chip) => chip.afterId === sayingReminderId || (chip.afterId === lastLine?.id && lastLine?.role === "assistant"));
+  const stageFired = firedChips.filter(
+    (chip) =>
+      chip.afterId === sayingReminderId ||
+      (visitingShown && chip.afterId === visiting?.messageId) ||
+      (!visitingShown && chip.afterId === lastLine?.id && lastLine?.role === "assistant"),
+  );
+  /** On the stage: with the Script open, only a line that isn't in it (a reminder from another chat). */
+  const lineFired = sheetCoversStage ? [] : scriptOpen ? stageFired.filter((chip) => !anchored.has(chip.afterId)) : stageFired;
   /** Put back what a companion's correction replaced, from the chat's "Updated" note. */
   async function undoCorrection(notice: MemoryNotice) {
     const id = noticeMemoryId(notice);
@@ -1626,9 +1685,9 @@ export default function App() {
               <p className="sr-only" aria-live="polite">
                 {nudgeSaid}
               </p>
-              {!scriptOpen && stageFired.length ? (
+              {lineFired.length ? (
                 <div className="line-actions">
-                  {stageFired.map((chip) => (
+                  {lineFired.map((chip) => (
                     <FiredActions key={chip.key} chip={chip} onAct={(target, action) => void settleReminder(target, action)} />
                   ))}
                 </div>
@@ -1715,6 +1774,7 @@ export default function App() {
             <ChatsPanel
               chats={threads}
               activeId={activeId}
+              marked={markedChats}
               busy={busyNow}
               onOpen={(id) => {
                 stopAllSpeech();

@@ -48,6 +48,10 @@ export type ReminderEvent = {
   messageId: string;
   /** Her line in the chat: "It's time: call mum." */
   line: string;
+  /** When it went off; "" from an older hub. */
+  firedAt: string;
+  /** The hub sent it again on connect (a reload, a reconnect): never switches chats. */
+  replay: boolean;
 };
 
 const MINUTE = 60_000;
@@ -114,6 +118,8 @@ export function parseReminderEvent(data: unknown): ReminderEvent | null {
     threadId: str(e.threadId) ?? "",
     messageId: str(e.messageId) ?? "",
     line: str(e.line) || e.text,
+    firedAt: str(e.firedAt) ?? "",
+    replay: e.replay === true,
   };
 }
 
@@ -331,18 +337,42 @@ export function nudgeAnnouncement(event: ReminderEvent, nameFor: (agentId: strin
 }
 
 /**
- * What happens when one goes off: its chat is reloaded so her line is the
- * last one on the stage ("open"), or that chat is opened when another one is
- * showing ("switch"), never mid-turn ("none": the turn's own reload brings it
- * in). Spoken whenever voice is on.
+ * What happens when one goes off:
+ * - in the open chat, it's reloaded so her line is the last one ("open"),
+ *   never mid-turn ("none": the turn's own reload brings it in);
+ * - in another chat, that chat opens ("switch") only when the page is idle
+ *   (nothing typed, the mic shut, nothing speaking, no turn running) and it
+ *   wasn't sent again on reconnect. Otherwise she says it on the stage that's
+ *   showing and its chat is marked in the list ("stay").
+ * Spoken whenever voice is on.
  */
 export function nudgePlan(
   event: ReminderEvent,
-  page: { openThreadId: string | null; turnBusy: boolean; voiceOn: boolean },
-): { chat: "open" | "switch" | "none"; speak: boolean } {
-  const inOpenChat = Boolean(event.threadId) && event.threadId === page.openThreadId;
-  const chat = page.turnBusy || !event.threadId ? "none" : inOpenChat ? "open" : "switch";
-  return { chat, speak: page.voiceOn && Boolean(event.messageId && event.threadId) };
+  page: { openThreadId: string | null; turnBusy: boolean; voiceOn: boolean; idle: boolean },
+): { chat: "open" | "switch" | "stay" | "none"; speak: boolean } {
+  const speak = page.voiceOn && Boolean(event.messageId && event.threadId);
+  if (!event.threadId) return { chat: "none", speak };
+  if (event.threadId === page.openThreadId) return { chat: page.turnBusy ? "none" : "open", speak };
+  return { chat: page.idle && !page.turnBusy && !event.replay ? "switch" : "stay", speak };
+}
+
+/** The page has nothing going on a chat switch would cut into. */
+export function pageIdle(page: { draft: string; micPhase: string; speechBusy: boolean; turnBusy: boolean }): boolean {
+  return !page.draft.trim() && page.micPhase !== "listening" && page.micPhase !== "opening" && !page.speechBusy && !page.turnBusy;
+}
+
+/** A line waiting for a tap to be heard goes stale: handled already, or said more than this long ago. */
+export const SAY_LATER_MS = 5 * 60_000;
+
+/**
+ * Still worth saying when the owner first taps: its Done/Snooze are still up
+ * and it went off lately (`heardAt`, when the page got it, stands in for an
+ * older hub that doesn't say when it went off).
+ */
+export function stillWorthSaying(event: Pick<ReminderEvent, "messageId" | "firedAt">, chips: ReminderChip[], heardAt: number, now: number): boolean {
+  if (!chips.some((chip) => chip.kind === "fired" && chip.afterId === event.messageId)) return false;
+  const fired = Date.parse(event.firedAt);
+  return now - (Number.isFinite(fired) ? fired : heardAt) <= SAY_LATER_MS;
 }
 
 /** The Done / Snooze 10 min actions under the line a reminder went off as. */

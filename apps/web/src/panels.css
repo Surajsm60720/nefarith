@@ -552,6 +552,11 @@
   color: var(--danger);
 }
 
+.thread-mark {
+  color: var(--teal);
+  font-weight: 700;
+}
+
 .thread-actions {
   display: flex;
   flex-shrink: 0;
