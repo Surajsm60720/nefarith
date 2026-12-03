@@ -43,6 +43,8 @@ type Props = {
   heard?: { text: string; gloss?: string; spoken: boolean } | null;
   /** Memory notes from this turn, above the dialogue box. */
   notes?: ReactNode;
+  /** Reminders that just went off, at the top of the stage. */
+  nudges?: ReactNode;
 };
 
 
@@ -64,6 +66,7 @@ export function Stage({
   gloss,
   heard,
   notes,
+  nudges,
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   // "wait" holds the stage empty for the one availability probe; "missing" shows her sigil and a note.
@@ -128,6 +131,8 @@ export function Stage({
           ) : null}
         </div>
       </div>
+
+      {nudges}
 
       <nav className="cast" aria-label="Companions">
         {cast.map((member) => {

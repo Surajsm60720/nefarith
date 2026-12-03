@@ -24,9 +24,30 @@ import {
   type MemoryNotice,
 } from "./memory.ts";
 import { MemoryPanel } from "./MemoryPanel.tsx";
+import { ReminderNudges } from "./ReminderNudges.tsx";
+import {
+  addNudge,
+  chipsFrom,
+  createEventChannel,
+  createSpeechLine,
+  mergeChips,
+  nudgeAnnouncement,
+  nudgeKey,
+  nudgePlan,
+  patchNudge,
+  readLists,
+  ReminderError,
+  reminderErrorText,
+  withoutNudge,
+  type EventSourceLike,
+  type Nudge,
+  type ReminderChip,
+  type ReminderEvent,
+} from "./reminders.ts";
+import { RemindersPanel } from "./RemindersPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
-import { Notice, Script } from "./Script.tsx";
+import { Notice, ReminderChipLine, Script } from "./Script.tsx";
 import { Stage, type PresenceState, type StageStatus } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
@@ -123,7 +144,7 @@ export default function App() {
   /** A spoken message is on its way (transcribing or answering). */
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [railTab, setRailTab] = useState<"memory" | "logs">("memory");
+  const [railTab, setRailTab] = useState<"memory" | "reminders" | "logs">("memory");
   /** The Script (full transcript) beside or under the stage. */
   const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
@@ -144,6 +165,14 @@ export default function App() {
   const [notices, setNotices] = useState<MemoryNotice[]>([]);
   const [noticeSaid, setNoticeSaid] = useState("");
   const [logsTick, setLogsTick] = useState(0);
+  const [remindersTick, setRemindersTick] = useState(0);
+  /** Reminders that went off, shown near the stage until handled. */
+  const [nudges, setNudges] = useState<Nudge[]>([]);
+  const [nudgeSaid, setNudgeSaid] = useState("");
+  /** Goings-off already handled or under way on this page (the hub re-sends unseen ones on reconnect). */
+  const nudgesSeen = useRef(new Set<string>());
+  /** Reminders a reply set or cancelled in this chat, as chips under it. */
+  const [reminderChips, setReminderChips] = useState<ReminderChip[]>([]);
   const [manifest, setManifest] = useState<CastManifest | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<CastAgentId>(() => {
     const saved = localStorage.getItem("nef.activeAgent");
@@ -306,6 +335,7 @@ export default function App() {
   useEffect(() => {
     setNotices([]);
     setNoticeSaid("");
+    setReminderChips([]);
   }, [activeId]);
 
   useEffect(() => {
@@ -659,6 +689,11 @@ export default function App() {
           setLogsTick((tick) => tick + 1);
           lastLineId = payload.id ?? lastLineId;
           noteMemory(payload, payload.agent_id ?? liveAgentId);
+          const chips = chipsFrom(payload, payload.id);
+          if (chips.length && activeIdRef.current === threadId) {
+            setReminderChips((current) => mergeChips(current, chips));
+            setRemindersTick((tick) => tick + 1);
+          }
           setMessages((current) => [
             ...current.filter((message) => message.id !== "live"),
             { ...payload, sentences: lastSentences.current },
@@ -871,6 +906,7 @@ export default function App() {
   /** Stop whatever is speaking and drop queued replies. */
   function stopAllSpeech() {
     speechToken.current += 1;
+    nudgeSpeech.current.clear();
     if (liveIds.current.size) {
       // Free the voice server: a reply nobody will hear stops rendering. Best effort.
       const ids = [...liveIds.current].slice(-50);
@@ -1076,6 +1112,132 @@ export default function App() {
     }
   }
 
+  // ---------- Reminders: the push channel, nudges near the stage, and speaking them ----------
+
+  /** Something is speaking or about to (a reply, a replay, a turn on its way): a nudge waits. */
+  const speechBusy = useRef<() => boolean>(() => false);
+  const nudgeSpeech = useRef(createSpeechLine({ busy: () => speechBusy.current() }));
+
+  /** Speak a nudge's line in her voice, after whatever is already speaking. */
+  function speakNudge(event: ReminderEvent) {
+    // Start rendering now, so it's ready when its turn comes. Best effort.
+    void api(`/api/messages/${event.messageId}/prepare-speech`, { method: "POST", body: "{}" }).catch(() => undefined);
+    void nudgeSpeech.current
+      .add(async () => {
+        // Sound only once the owner has touched the page; a nudge that arrives on load is shown, not spoken.
+        const live = audioCtx.current?.state === "running" ? audioCtx.current : null;
+        const ctx = live ?? (navigator.userActivation?.hasBeenActive ? await unlockAudio().catch(() => null) : null);
+        if (!ctx || ctx.state !== "running" || !voiceOnRef.current) return;
+        const token = speechToken.current;
+        const res = await fetch(`/api/threads/${event.threadId}/speak`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ messageId: event.messageId }),
+        });
+        if (!res.ok) throw new Error(`Couldn't say the reminder (${res.status})`);
+        const buffer = await ctx.decodeAudioData((await res.arrayBuffer()).slice(0));
+        if (token !== speechToken.current || !voiceOnRef.current) return;
+        setSpeaking(true);
+        if (isCastAgentId(event.agentId)) setSpeakingAgentId(event.agentId);
+        setCaption(event.line);
+        try {
+          await playBuffer(ctx, buffer, [{ index: 0, emotion: "default", text: event.line, charStart: 0 } as PacedSentence]);
+        } finally {
+          if (token === speechToken.current) {
+            setCaption("");
+            setSpeaking(false);
+            setSpeakingAgentId(null);
+            setLogsTick((tick) => tick + 1);
+          }
+        }
+      })
+      .catch(() => {
+        // The notice is on screen; the voice was a bonus.
+      });
+  }
+
+  function onReminder(event: ReminderEvent) {
+    const key = nudgeKey(event);
+    if (nudgesSeen.current.has(key)) return;
+    nudgesSeen.current.add(key);
+    setNudges((current) => addNudge(current, event, new Set()));
+    setNudgeSaid(nudgeAnnouncement(event, nameFor));
+    setRemindersTick((tick) => tick + 1);
+    // Shown: the hub stops re-sending it.
+    void api(`/api/reminders/${event.id}/seen`, { method: "POST", body: "{}" }).catch(() => undefined);
+    const plan = nudgePlan(event, { openThreadId: activeIdRef.current, turnBusy: turnBusy(), voiceOn: voiceOnRef.current });
+    // Her line is in its chat now; a new "Reminders" chat may have been made for it.
+    if (plan.refreshChat) void reloadThreads(event.threadId).catch(() => undefined);
+    else void refreshChats().catch(() => undefined);
+    if (plan.speak) speakNudge(event);
+  }
+  const onReminderRef = useRef(onReminder);
+  onReminderRef.current = onReminder;
+
+  // One stream for the page's lifetime; it reconnects with backoff on its own.
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const channel = createEventChannel({
+      url: "/api/events",
+      open: (url) => new EventSource(url) as unknown as EventSourceLike,
+      onReminder: (event) => onReminderRef.current(event),
+    });
+    const back = () => {
+      if (document.visibilityState === "visible") channel.retryNow();
+    };
+    window.addEventListener("online", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      channel.stop();
+      window.removeEventListener("online", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, []);
+
+  /** Done or Snooze from a nudge. */
+  async function settleNudge(nudge: Nudge, action: "done" | "snooze") {
+    if (nudge.busy) return;
+    setNudges((current) => patchNudge(current, nudge.id, { busy: true, error: undefined }));
+    try {
+      const body = await api(`/api/reminders/${nudge.id}/${action}`, {
+        method: "POST",
+        body: JSON.stringify(action === "snooze" ? { minutes: 10 } : {}),
+      });
+      setNudges((current) => withoutNudge(current, nudge.id));
+      const saved = readLists({ pending: [body?.reminder] }).pending[0];
+      setStatusText(action === "done" ? "Marked done." : `Snoozed. It goes off again ${saved?.dueLocal || "in 10 minutes"}.`);
+      setRemindersTick((tick) => tick + 1);
+    } catch (error) {
+      const failure = new ReminderError(
+        (error as { status?: number }).status ?? 0,
+        (error as { reason?: string }).reason ?? null,
+        error instanceof Error ? error.message : "",
+      );
+      // Gone or deleted elsewhere: nothing left to do here.
+      if (failure.status === 404 || failure.reason === "cancelled") {
+        setNudges((current) => withoutNudge(current, nudge.id));
+        setStatusText(reminderErrorText(failure));
+        return;
+      }
+      setNudges((current) => patchNudge(current, nudge.id, { busy: false, error: reminderErrorText(failure) }));
+    }
+  }
+
+  function dismissNudge(nudge: Nudge) {
+    setNudges((current) => withoutNudge(current, nudge.id));
+    // Back to the stage, not the top of the page: Space there would open the mic.
+    requestAnimationFrame(() => {
+      const next = document.querySelector<HTMLElement>(".nudge .nudge-action");
+      (next ?? promptRef.current)?.focus();
+    });
+  }
+
+  function openReminders() {
+    setRailTab("reminders");
+    setRemindersTick((tick) => tick + 1);
+    setRailOpen(true);
+  }
+
   // The drawer takes focus when it opens and gives it back to the menu button when it closes.
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLElement>(null);
@@ -1126,6 +1288,14 @@ export default function App() {
   }, [talk.conversation]);
 
   talkSendingRef.current = talk.phase === "sending";
+  speechBusy.current = () =>
+    streaming ||
+    talkSendingRef.current ||
+    talk.micHeld ||
+    talk.transcribing ||
+    pendingSpeech.current > 0 ||
+    sourceRef.current !== null ||
+    speaking;
   const busyNow = streaming || talk.phase === "sending";
   const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
@@ -1181,6 +1351,8 @@ export default function App() {
   const stageNotices = notices.filter(
     (notice) => !notice.afterId || !anchored.has(notice.afterId) || turnIds.has(notice.afterId),
   );
+  /** This turn's reminder chips, on the stage while the Script is closed. */
+  const stageChips = reminderChips.filter((chip) => !anchored.has(chip.afterId) || turnIds.has(chip.afterId));
   /** Put back what a companion's correction replaced, from the chat's "Updated" note. */
   async function undoCorrection(notice: MemoryNotice) {
     const id = noticeMemoryId(notice);
@@ -1297,7 +1469,7 @@ export default function App() {
           </button>
         </div>
         <div className="rail-tabs" role="tablist" aria-label="Menu sections">
-          {(["memory", "logs"] as const).map((tab) => (
+          {(["memory", "reminders", "logs"] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1309,10 +1481,11 @@ export default function App() {
               onClick={() => {
                 setRailTab(tab);
                 if (tab === "memory") setMemoryTick((tick) => tick + 1);
+                if (tab === "reminders") setRemindersTick((tick) => tick + 1);
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
               }}
             >
-              {tab === "memory" ? "Memory" : "Logs"}
+              {tab === "memory" ? "Memory" : tab === "reminders" ? "Reminders" : "Logs"}
             </button>
           ))}
         </div>
@@ -1325,6 +1498,16 @@ export default function App() {
               onFilter={setMemoryFilter}
               onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
               onUndone={(id) => setNotices((current) => undoNotice(current, id))}
+            />
+          ) : railTab === "reminders" ? (
+            <RemindersPanel
+              refreshKey={remindersTick}
+              nameFor={nameFor}
+              threadId={activeId}
+              onChanged={(reminder) => {
+                // Handled here: its nudge goes too.
+                if (reminder.status !== "fired") setNudges((current) => withoutNudge(current, reminder.id));
+              }}
             />
           ) : (
             <LogsPanel refreshKey={logsTick} />
@@ -1347,8 +1530,8 @@ export default function App() {
           gloss={dialogueGloss}
           heard={heard}
           notes={
-            !scriptOpen && stageNotices.length ? (
-              <ul className="stage-notes" aria-label="Memory">
+            !scriptOpen && (stageNotices.length || stageChips.length) ? (
+              <ul className="stage-notes" aria-label="This turn">
                 {stageNotices.map((notice) => (
                   <Notice
                     key={notice.id}
@@ -1359,8 +1542,22 @@ export default function App() {
                     onUndo={(target) => void undoCorrection(target)}
                   />
                 ))}
+                {stageChips.map((chip) => (
+                  <ReminderChipLine key={chip.key} chip={chip} onOpen={openReminders} />
+                ))}
               </ul>
             ) : null
+          }
+          nudges={
+            <ReminderNudges
+              nudges={nudges}
+              nameFor={nameFor}
+              agentFor={agentFor}
+              announcement={nudgeSaid}
+              onDone={(nudge) => void settleNudge(nudge, "done")}
+              onSnooze={(nudge) => void settleNudge(nudge, "snooze")}
+              onDismiss={dismissNudge}
+            />
           }
           onSelect={(id) => {
             stopAllSpeech();
@@ -1434,6 +1631,8 @@ export default function App() {
               onOpenMemory={openMemory}
               glosses={glosses}
               onUndo={(target) => void undoCorrection(target)}
+              reminderChips={reminderChips}
+              onOpenReminders={openReminders}
             />
           ) : (
             <ChatsPanel

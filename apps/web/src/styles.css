@@ -1621,3 +1621,237 @@ button {
     transform: none;
   }
 }
+
+/* ---------- Reminders: chips under a reply, nudges on the stage ---------- */
+
+.line.note.note-reminder {
+  max-width: none;
+}
+
+.reminder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--teal) 30%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--teal) 7%, white);
+  color: var(--teal-deep);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.reminder-chip:hover,
+.reminder-chip:focus-visible {
+  background: color-mix(in srgb, var(--teal) 13%, white);
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 1px;
+}
+
+.note-reminder-cancelled .reminder-chip {
+  color: var(--muted);
+  border-color: var(--line);
+  background: white;
+}
+
+.stage-notes .reminder-chip {
+  background: color-mix(in oklab, var(--night-2) 86%, transparent);
+  border-color: var(--night-line);
+  color: var(--glow);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.stage-notes .note-reminder-cancelled .reminder-chip {
+  color: var(--moon-dim);
+}
+
+.stage-notes .reminder-chip:hover,
+.stage-notes .reminder-chip:focus-visible {
+  background: color-mix(in oklab, var(--night-2) 70%, var(--glow) 10%);
+  outline-color: var(--glow);
+}
+
+.bell-glyph {
+  flex-shrink: 0;
+}
+
+/* Reminders that went off: a small stack in the stage's top corner, out of her way. */
+.nudges {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: calc(14px + var(--safe-right));
+  width: min(320px, calc(100% - 28px));
+  pointer-events: none;
+}
+
+.nudge-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.nudge {
+  pointer-events: auto;
+  padding: 10px 10px 8px 12px;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--night-2) 90%, transparent);
+  border: 1px solid var(--night-line);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--moon);
+  animation: nudge-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes nudge-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.nudge-head {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--moon-dim);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.nudge-mark {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--nudge-accent, var(--glow));
+  box-shadow: 0 0 8px var(--nudge-accent, var(--glow));
+}
+
+.nudge.late .nudge-head {
+  color: #f0c68a;
+}
+
+.nudge.late .nudge-mark {
+  background: transparent;
+  border: 1.5px solid #f0c68a;
+  box-shadow: none;
+}
+
+.nudge-line {
+  margin: 4px 0 0;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nudge-error {
+  margin: 4px 0 0;
+  color: #f2a7a7;
+  font-size: 0.78rem;
+}
+
+.nudge-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nudge-action {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--night-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--moon);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nudge-action.primary {
+  border-color: color-mix(in oklab, var(--nudge-accent, var(--glow)) 55%, transparent);
+  background: color-mix(in oklab, var(--nudge-accent, var(--glow)) 16%, transparent);
+}
+
+.nudge-action.quiet {
+  margin-left: auto;
+  border-color: transparent;
+  color: var(--moon-dim);
+}
+
+.nudge-action:hover,
+.nudge-action:focus-visible {
+  border-color: var(--glow-soft);
+  color: var(--moon);
+  outline: none;
+}
+
+.nudge-action:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 1px;
+}
+
+.nudge-action[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.nudge-more {
+  margin: 6px 4px 0;
+  text-align: right;
+  color: var(--moon-dim);
+  font-size: 0.74rem;
+}
+
+/* A stage too narrow for the corner (the Script open beside it): under the cast row instead. */
+.stage {
+  container: stage / inline-size;
+}
+
+@container stage (max-width: 1060px) {
+  .nudges {
+    top: 92px;
+  }
+}
+
+@media (max-width: 900px) {
+  /* Under the cast row, across the stage. */
+  .nudges {
+    top: 92px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .room.script-open .nudges {
+    top: 8px;
+  }
+}
+
+@media (pointer: coarse) {
+  .nudge-action,
+  .reminder-chip {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nudge {
+    animation: none;
+  }
+}

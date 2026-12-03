@@ -968,3 +968,138 @@
 .confirm-labels > .confirm-off {
   visibility: hidden;
 }
+
+/* ---------- Reminders ---------- */
+
+.reminder-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.reminder-add #reminder-draft {
+  grid-column: 1 / -1;
+}
+
+.reminder-add-error {
+  grid-column: 1 / -1;
+}
+
+.reminder-add input,
+.reminder-edit input {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.55rem 0.75rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--ink);
+  background: white;
+}
+
+.reminder-add input[type="datetime-local"],
+.reminder-edit input[type="datetime-local"] {
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-add input:focus-visible,
+.reminder-edit input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 1px;
+  border-color: var(--teal);
+}
+
+.reminder-add input[aria-invalid="true"],
+.reminder-edit input[aria-invalid="true"] {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+}
+
+.reminder-add button {
+  border: 0;
+  border-radius: 12px;
+  min-height: 44px;
+  padding: 0 1.1rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: white;
+  background: var(--teal);
+  cursor: pointer;
+}
+
+.reminder-add button:hover,
+.reminder-add button:focus-visible {
+  background: var(--teal-deep);
+}
+
+.reminder-add button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline-offset: 2px;
+}
+
+.reminder-add button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.reminders-heading {
+  margin: 6px 0 -2px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.reminder-when {
+  margin: 2px 0 0;
+  color: var(--teal-deep);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.reminder-soon {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.reminder-item.past {
+  background: transparent;
+}
+
+.reminder-item.tone-done .memory-text {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+
+.reminder-tag {
+  font-weight: 700;
+}
+
+/* Went off while you were away: worth a second look. */
+.reminder-item.tone-late .reminder-tag {
+  color: #8a4b12;
+}
+
+.reminder-item.tone-missed .reminder-tag {
+  color: var(--ink);
+}
+
+.reminder-edit {
+  display: grid;
+  gap: 8px;
+}
+
+.reminder-field {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.reminders-undo {
+  flex-shrink: 0;
+}

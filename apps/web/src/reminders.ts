@@ -1,0 +1,565 @@
+/**
+ * Reminders on the page: the list behind the Reminders panel, the nudge that
+ * arrives on /api/events when one goes off, the chips under a reply that set
+ * or cancelled one, and the error words for each hub reason. Pure logic; the
+ * panel, the nudge and App wire it to React.
+ */
+
+export type ReminderStatus = "pending" | "fired" | "done" | "cancelled";
+
+/** A reminder as GET /api/reminders lists it. */
+export type Reminder = {
+  id: number;
+  text: string;
+  dueAt: string;
+  /** The hub's words for when: "today at 6:00 pm", "on Friday at 9:00 am". */
+  dueLocal: string;
+  status: ReminderStatus;
+  late: boolean;
+  /** Who set it; null when the owner added it here. */
+  agentId: string | null;
+  threadId: string | null;
+  firedAt: string | null;
+  seenAt: string | null;
+  cancelledAt: string | null;
+};
+
+/** A cancel the hub can still undo. */
+export type CancelledReminder = Reminder & { restoreBefore: string };
+
+export type ReminderLists = {
+  pending: Reminder[];
+  recent: Reminder[];
+  cancelled: CancelledReminder[];
+  /** The hub's clock when it answered, to place Undo deadlines on this page's clock. */
+  hubNow: string | null;
+};
+
+/** The `reminder` event on /api/events: one went off (or one not yet seen, re-sent on connect). */
+export type ReminderEvent = {
+  id: number;
+  text: string;
+  dueAt: string;
+  late: boolean;
+  agentId: string;
+  /** "" when it had no chat to land in. */
+  threadId: string;
+  messageId: string;
+  /** Her line in the chat: "It's time: call mum." */
+  line: string;
+};
+
+const MINUTE = 60_000;
+
+// ---------- Reading what the hub sends ----------
+
+const str = (value: unknown) => (typeof value === "string" ? value : null);
+
+function readReminder(raw: unknown): Reminder | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "number" || typeof r.text !== "string" || typeof r.dueAt !== "string") return null;
+  const status = r.status === "fired" || r.status === "done" || r.status === "cancelled" ? r.status : "pending";
+  return {
+    id: r.id,
+    text: r.text,
+    dueAt: r.dueAt,
+    dueLocal: str(r.dueLocal) ?? "",
+    status,
+    late: r.late === true,
+    agentId: str(r.agentId),
+    threadId: str(r.threadId),
+    firedAt: str(r.firedAt),
+    seenAt: str(r.seenAt),
+    cancelledAt: str(r.cancelledAt),
+  };
+}
+
+const readAll = (raw: unknown): Reminder[] =>
+  Array.isArray(raw) ? raw.map(readReminder).filter((r): r is Reminder => r !== null) : [];
+
+/** GET /api/reminders, tolerant of an older hub without `cancelled`. */
+export function readLists(raw: unknown): ReminderLists {
+  const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const cancelled = (Array.isArray(body.cancelled) ? body.cancelled : [])
+    .map((item) => {
+      const reminder = readReminder(item);
+      const before = str((item as Record<string, unknown> | null)?.restoreBefore);
+      return reminder && before ? { ...reminder, restoreBefore: before } : null;
+    })
+    .filter((r): r is CancelledReminder => r !== null);
+  return { pending: readAll(body.pending), recent: readAll(body.recent), cancelled, hubNow: str(body.now) };
+}
+
+/** The data of a `reminder` event, or null if it isn't one. */
+export function parseReminderEvent(data: unknown): ReminderEvent | null {
+  let raw = data;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const e = raw as Record<string, unknown>;
+  if (typeof e.id !== "number" || typeof e.text !== "string" || typeof e.dueAt !== "string") return null;
+  return {
+    id: e.id,
+    text: e.text,
+    dueAt: e.dueAt,
+    late: e.late === true,
+    agentId: str(e.agentId) || "nef",
+    threadId: str(e.threadId) ?? "",
+    messageId: str(e.messageId) ?? "",
+    line: str(e.line) || e.text,
+  };
+}
+
+// ---------- Words ----------
+
+function clock(date: Date): string {
+  return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true }).replace(/\s+/g, " ").toLowerCase();
+}
+
+function dayGap(from: Date, to: Date): number {
+  const a = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
+  const b = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate());
+  return Math.round((b - a) / 86_400_000);
+}
+
+/**
+ * When, in words, on this page's clock (the hub runs on the same Mac): "today
+ * at 6:00 pm", "yesterday at 9:00 am", "on Friday at …", "on Fri 11 Dec at …".
+ * Matches the hub's dueLocal, for times the hub didn't word (events).
+ */
+export function whenWords(iso: string, now = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const today = new Date(now);
+  const days = dayGap(today, date);
+  const at = clock(date);
+  if (days === 0) return `today at ${at}`;
+  if (days === 1) return `tomorrow at ${at}`;
+  if (days === -1) return `yesterday at ${at}`;
+  if (days > 1 && days < 7) return `on ${date.toLocaleDateString("en-GB", { weekday: "long" })} at ${at}`;
+  const day = date
+    .toLocaleDateString("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }),
+    })
+    .replace(",", "");
+  return `on ${day} at ${at}`;
+}
+
+/** "today at 6:00 pm" → "today 6:00 pm"; "on Friday at 9:00 am" → "Friday 9:00 am". For chips. */
+export function shortWhen(words: string): string {
+  return words.replace(/^on /, "").replace(/ at /, " ");
+}
+
+/** How far off: "in 5 min", "in 2 h 10 min", "in 3 days"; "now" inside a minute. */
+export function untilWords(iso: string, now = Date.now()): string {
+  const delta = Date.parse(iso) - now;
+  if (!Number.isFinite(delta)) return "";
+  if (delta < 30_000) return "now";
+  const minutes = Math.round(delta / MINUTE);
+  if (minutes < 60) return `in ${minutes} min`;
+  if (minutes < 48 * 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return `in ${hours} h${rest ? ` ${rest} min` : ""}`;
+  }
+  return `in ${Math.round(minutes / (24 * 60))} days`;
+}
+
+/** First letter up: reminder text is stored as said ("call mum"). */
+export function sentenceCase(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/** Who set it, from the owner's side. */
+export function setBy(reminder: Pick<Reminder, "agentId">, nameFor: (agentId: string) => string): string {
+  return reminder.agentId ? `${nameFor(reminder.agentId)} set this` : "You set this";
+}
+
+/** The tag on a recent one: done, went off late (missed while away), or went off and not marked done. */
+export function recentTag(reminder: Pick<Reminder, "status" | "late">): { label: string; tone: "done" | "late" | "missed" } {
+  if (reminder.status === "done") return { label: "Done", tone: "done" };
+  if (reminder.late) return { label: "Missed, went off late", tone: "late" };
+  return { label: "Went off, not marked done", tone: "missed" };
+}
+
+/** The value a datetime-local input wants, on this page's clock: "2026-12-03T18:00". */
+export function toLocalInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** A sensible first pick for a new reminder: the next whole hour at least 15 minutes out. */
+export function suggestedTime(now = Date.now()): string {
+  const date = new Date(now + 15 * MINUTE);
+  date.setMinutes(0, 0, 0);
+  date.setHours(date.getHours() + 1);
+  return toLocalInput(date);
+}
+
+// ---------- Errors ----------
+
+export type ReminderReason =
+  | "invalid"
+  | "past"
+  | "too-far"
+  | "ambiguous"
+  | "nonexistent"
+  | "missing"
+  | "both"
+  | "not-found"
+  | "not-pending"
+  | "not-cancelled"
+  | "expired"
+  | "cancelled";
+
+const REASON_COPY: Record<ReminderReason, string> = {
+  invalid: "Pick a date and time.",
+  missing: "Pick a date and time.",
+  both: "Pick a date and time.",
+  past: "That time has passed. Pick a later one.",
+  "too-far": "That's more than a year away. Pick a time within a year.",
+  ambiguous: "That time happens twice when the clocks go back. Pick another time.",
+  nonexistent: "That time is skipped when the clocks go forward. Pick another time.",
+  "not-found": "That reminder is gone.",
+  "not-pending": "It has already gone off, so it can't be changed.",
+  "not-cancelled": "That reminder is already back.",
+  expired: "Too late to bring that one back.",
+  cancelled: "That reminder was deleted.",
+};
+
+/** An error from the hub: its status, reason code and wording. */
+export class ReminderError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason: string | null,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The hub's refusal in the owner's words. A bad-text "invalid" (empty or too
+ * long) is told apart from a bad time by the hub's wording.
+ */
+export function reminderErrorText(error: unknown): string {
+  const status = error instanceof ReminderError ? error.status : 0;
+  const reason = error instanceof ReminderError ? error.reason : null;
+  const message = error instanceof Error ? error.message : "";
+  if (status === 0 || status >= 500) return "Couldn't reach Nefarith. Try again.";
+  if (reason === "invalid" && /\btext\b/i.test(message)) {
+    return /at most/i.test(message) ? "That's too long. Keep it under 200 characters." : "Write what to remind you about.";
+  }
+  if (reason && reason in REASON_COPY) return REASON_COPY[reason as ReminderReason];
+  return message || "That didn't work. Try again.";
+}
+
+/** Checked before sending, so the obvious misses don't need the hub. */
+export function draftProblem(text: string, at: string, now = Date.now()): string | null {
+  if (!text.trim()) return "Write what to remind you about.";
+  if (!at) return "Pick a date and time.";
+  const when = new Date(at).getTime();
+  if (Number.isFinite(when) && when <= now) return REASON_COPY.past;
+  return null;
+}
+
+// ---------- Undo for a delete ----------
+
+/** A delete that can still be undone, on this page's clock. */
+export type ReminderUndo = { id: number; text: string; endsAt: number };
+
+/** Undo stops being offered a second before the hub's deadline. */
+export const UNDO_MARGIN_MS = 1000;
+
+/** Undo entries from the hub's list (after a reload, or another tab), moved onto this page's clock. */
+export function undosFromLists(lists: Pick<ReminderLists, "cancelled" | "hubNow">, localNow = Date.now()): ReminderUndo[] {
+  const offset = lists.hubNow ? localNow - Date.parse(lists.hubNow) : 0;
+  return lists.cancelled
+    .map((r) => ({ id: r.id, text: r.text, endsAt: Date.parse(r.restoreBefore) + (Number.isFinite(offset) ? offset : 0) - UNDO_MARGIN_MS }))
+    .filter((undo) => undo.endsAt > localNow)
+    .sort((a, b) => a.endsAt - b.endsAt);
+}
+
+export function liveUndos(undos: ReminderUndo[], now = Date.now()): ReminderUndo[] {
+  return undos.filter((undo) => undo.endsAt > now);
+}
+
+/** The bar's words for the newest delete, and how many more are waiting. */
+export function undoWords(undos: ReminderUndo[]): string {
+  const newest = undos.at(-1);
+  if (!newest) return "";
+  const more = undos.length - 1;
+  return `Deleted “${newest.text}”${more ? ` and ${more} more` : ""}.`;
+}
+
+// ---------- Nudges ----------
+
+/** A reminder that went off, shown near the stage until handled. */
+export type Nudge = ReminderEvent & { error?: string; busy?: boolean };
+
+/** At most this many show at once; older ones wait their turn in the list. */
+export const NUDGES_SHOWN = 3;
+
+/**
+ * One going-off of a reminder. A snoozed reminder goes off again with the
+ * same id but a new chat line, so the line is part of the key.
+ */
+export function nudgeKey(event: Pick<ReminderEvent, "id" | "messageId">): string {
+  return `${event.id}:${event.messageId}`;
+}
+
+/**
+ * Add a nudge, unless it was already dealt with on this page (the hub
+ * re-sends unseen ones on every reconnect). The same reminder going off
+ * again replaces its older nudge.
+ */
+export function addNudge(nudges: Nudge[], event: ReminderEvent, handled: ReadonlySet<string>): Nudge[] {
+  if (handled.has(nudgeKey(event))) return nudges;
+  if (nudges.some((nudge) => nudge.id === event.id)) return nudges.map((nudge) => (nudge.id === event.id ? { ...nudge, ...event } : nudge));
+  return [...nudges, event];
+}
+
+export function withoutNudge(nudges: Nudge[], id: number): Nudge[] {
+  return nudges.filter((nudge) => nudge.id !== id);
+}
+
+export function patchNudge(nudges: Nudge[], id: number, patch: Partial<Nudge>): Nudge[] {
+  return nudges.map((nudge) => (nudge.id === id ? { ...nudge, ...patch } : nudge));
+}
+
+/** The small line over the nudge: who, or that it was missed and when. */
+export function nudgeHead(event: ReminderEvent, nameFor: (agentId: string) => string, now = Date.now()): string {
+  const who = nameFor(event.agentId);
+  if (!event.late) return `${who} · Reminder`;
+  return `Missed · was due ${whenWords(event.dueAt, now)}`;
+}
+
+/** The nudge's main words: her line, or for a missed one, what it was. */
+export function nudgeBody(event: ReminderEvent): string {
+  return event.late ? sentenceCase(event.text) : event.line;
+}
+
+/** What screen readers hear when one arrives. */
+export function nudgeAnnouncement(event: ReminderEvent, nameFor: (agentId: string) => string, now = Date.now()): string {
+  return event.late
+    ? `Missed reminder: ${event.text}, due ${whenWords(event.dueAt, now)}.`
+    : `Reminder from ${nameFor(event.agentId)}: ${event.line}`;
+}
+
+/** What happens to a nudge's reminder when it arrives: shown, chat refreshed or not, spoken or not. */
+export function nudgePlan(
+  event: ReminderEvent,
+  page: { openThreadId: string | null; turnBusy: boolean; voiceOn: boolean },
+): { refreshChat: boolean; speak: boolean } {
+  const inOpenChat = Boolean(event.threadId) && event.threadId === page.openThreadId;
+  return {
+    // Mid-turn, the reload at the turn's end brings her line in; reloading now would drop the streaming reply.
+    refreshChat: inOpenChat && !page.turnBusy,
+    // Spoken through the chat's speech endpoint, so it needs the line's message and chat.
+    speak: page.voiceOn && Boolean(event.messageId && event.threadId),
+  };
+}
+
+// ---------- Chips under a reply ----------
+
+export type ReminderChip = {
+  key: string;
+  kind: "set" | "cancelled";
+  /** The line the chip sits under. */
+  afterId: string;
+  reminderId: number;
+  text: string;
+  dueLocal: string;
+};
+
+/** Chips from a turn's `done` event: what it set and what it cancelled. */
+export function chipsFrom(payload: unknown, afterId: string | null | undefined): ReminderChip[] {
+  if (!afterId || !payload || typeof payload !== "object") return [];
+  const reminders = (payload as { reminders?: { set?: unknown; cancelled?: unknown } }).reminders;
+  if (!reminders || typeof reminders !== "object") return [];
+  const make = (kind: ReminderChip["kind"]) => (r: Reminder): ReminderChip => ({
+    key: `${kind}-${r.id}-${afterId}`,
+    kind,
+    afterId,
+    reminderId: r.id,
+    text: r.text,
+    dueLocal: r.dueLocal || whenWords(r.dueAt),
+  });
+  return [...readAll(reminders.set).map(make("set")), ...readAll(reminders.cancelled).map(make("cancelled"))];
+}
+
+/** Add chips, one per kind and reminder under each line. */
+export function mergeChips(current: ReminderChip[], incoming: ReminderChip[]): ReminderChip[] {
+  const seen = new Set(current.map((chip) => chip.key));
+  return [...current, ...incoming.filter((chip) => !seen.has(chip.key))];
+}
+
+/** "Reminder set · today 6:00 pm" / "Reminder cancelled · call mum". */
+export function chipText(chip: ReminderChip): string {
+  return chip.kind === "set" ? `Reminder set · ${shortWhen(chip.dueLocal)}` : `Reminder cancelled · ${chip.text}`;
+}
+
+/** The chip's full name for screen readers. */
+export function chipLabel(chip: ReminderChip): string {
+  return chip.kind === "set"
+    ? `Reminder set: ${chip.text}, ${chip.dueLocal}. Open Reminders.`
+    : `Reminder cancelled: ${chip.text}. Open Reminders.`;
+}
+
+// ---------- The push channel ----------
+
+/** What createEventChannel needs from EventSource; a fake stands in for tests. */
+export type EventSourceLike = {
+  readyState: number;
+  onopen: ((event: unknown) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  addEventListener(type: string, listener: (event: { data: string }) => void): void;
+  close(): void;
+};
+
+/** Wait before reconnect attempt `attempt` (0-based): 1 s doubling to 30 s, with a little jitter. */
+export function backoffMs(attempt: number, random = Math.random): number {
+  const base = Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
+  return Math.round(base * (0.8 + random() * 0.4));
+}
+
+/**
+ * One EventSource to `url` for the page's lifetime. On an error it closes
+ * and reconnects after a growing wait (reset once a connection opens), and
+ * at once when the browser comes back online or the tab is shown again.
+ */
+export function createEventChannel(deps: {
+  url: string;
+  open: (url: string) => EventSourceLike;
+  onReminder: (event: ReminderEvent) => void;
+  onState?: (state: "open" | "waiting") => void;
+  setTimer?: (run: () => void, ms: number) => unknown;
+  clearTimer?: (timer: unknown) => void;
+  random?: () => number;
+}) {
+  const setTimer = deps.setTimer ?? ((run, ms) => setTimeout(run, ms));
+  const clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+  let source: EventSourceLike | null = null;
+  let timer: unknown = null;
+  let attempt = 0;
+  let stopped = false;
+
+  function connect() {
+    timer = null;
+    if (stopped) return;
+    const es = deps.open(deps.url);
+    source = es;
+    es.onopen = () => {
+      if (source !== es) return;
+      attempt = 0;
+      deps.onState?.("open");
+    };
+    es.onerror = () => {
+      if (source !== es) return;
+      // Our own backoff, not the browser's fixed retry, and never two sources at once.
+      es.close();
+      source = null;
+      deps.onState?.("waiting");
+      schedule();
+    };
+    es.addEventListener("reminder", (message) => {
+      if (source !== es) return;
+      const event = parseReminderEvent(message.data);
+      if (event) deps.onReminder(event);
+    });
+  }
+
+  function schedule() {
+    if (stopped || timer !== null) return;
+    timer = setTimer(connect, backoffMs(attempt++, deps.random));
+  }
+
+  connect();
+  return {
+    /** Back now (online again, tab shown): skip the rest of the wait. */
+    retryNow() {
+      if (stopped || source) return;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      connect();
+    },
+    stop() {
+      stopped = true;
+      if (timer !== null) clearTimer(timer);
+      timer = null;
+      source?.close();
+      source = null;
+    },
+    /** For tests: whether a source is open or opening. */
+    connected: () => source !== null,
+  };
+}
+
+// ---------- Speaking nudges in turn ----------
+
+/**
+ * Lines spoken one after another, each waiting until nothing else is
+ * speaking (a reply, a replay, a turn on its way), so a nudge never cuts in.
+ * clear() drops what hasn't started, as stopping speech does for replies.
+ */
+export function createSpeechLine(deps: {
+  /** Something else is speaking or about to. */
+  busy: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  /** How often to look again while busy. */
+  pollMs?: number;
+  /** Give up on a line that waited this long; the nudge is still on screen. */
+  maxWaitMs?: number;
+  now?: () => number;
+}) {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = deps.now ?? Date.now;
+  const pollMs = deps.pollMs ?? 250;
+  const maxWaitMs = deps.maxWaitMs ?? 120_000;
+  let tail: Promise<void> = Promise.resolve();
+  let generation = 0;
+  let waiting = 0;
+
+  /** Queue `speak`; resolves to whether it ran. */
+  function add(speak: () => Promise<void>): Promise<boolean> {
+    const mine = generation;
+    waiting += 1;
+    const run = tail.then(async () => {
+      try {
+        const started = now();
+        while (mine === generation && deps.busy()) {
+          if (now() - started > maxWaitMs) return false;
+          await sleep(pollMs);
+        }
+        if (mine !== generation) return false;
+        await speak();
+        return true;
+      } finally {
+        waiting -= 1;
+      }
+    });
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  return {
+    add,
+    clear() {
+      generation += 1;
+    },
+    /** Lines queued or speaking. */
+    size: () => waiting,
+  };
+}

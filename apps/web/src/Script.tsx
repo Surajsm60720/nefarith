@@ -1,6 +1,7 @@
 import { forwardRef, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
 import { noticeAsk, noticeText, type MemoryNotice } from "./memory.ts";
+import { chipLabel, chipText, type ReminderChip } from "./reminders.ts";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
@@ -32,6 +33,9 @@ type Props = {
   /** English under Japanese lines, by message id. Display only. */
   glosses?: Record<string, string>;
   onUndo?: (notice: MemoryNotice) => void;
+  /** Reminders a reply set or cancelled, shown under it. */
+  reminderChips?: ReminderChip[];
+  onOpenReminders?: () => void;
 };
 
 /** The English under a Japanese line. */
@@ -91,6 +95,32 @@ export function Notice({
   );
 }
 
+/** Under a reply that set or cancelled a reminder: one small chip that opens Reminders. */
+export function ReminderChipLine({ chip, onOpen }: { chip: ReminderChip; onOpen?: () => void }) {
+  return (
+    <li className={`line note note-reminder note-reminder-${chip.kind}`}>
+      <button type="button" className="reminder-chip" aria-label={chipLabel(chip)} onClick={onOpen}>
+        <BellGlyph />
+        <span>{chipText(chip)}</span>
+      </button>
+    </li>
+  );
+}
+
+export function BellGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" className="bell-glyph">
+      <path
+        d="M8 2.2a3.6 3.6 0 0 0-3.6 3.6v2.4L3.2 10.6h9.6l-1.2-2.4V5.8A3.6 3.6 0 0 0 8 2.2zM6.6 12.6a1.5 1.5 0 0 0 2.8 0"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 /** The full conversation, like a visual novel's backlog. */
 export const Script = forwardRef<HTMLElement, Props>(function Script(
@@ -108,6 +138,8 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     announcement = "",
     glosses = {},
     onUndo,
+    reminderChips = [],
+    onOpenReminders,
   },
   ref,
 ) {
@@ -116,7 +148,12 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
       .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
-      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onUndo={onUndo} />);
+      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onUndo={onUndo} />)
+      .concat(
+        reminderChips
+          .filter((chip) => (id === null ? !anchored.has(chip.afterId) : chip.afterId === id))
+          .map((chip) => <ReminderChipLine key={chip.key} chip={chip} onOpen={onOpenReminders} />),
+      );
   return (
     <section className="script" ref={ref} aria-label="Conversation">
       {lines.length === 0 && !thinkingAgent ? (
