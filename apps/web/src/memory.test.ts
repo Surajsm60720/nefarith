@@ -7,6 +7,7 @@ import {
   decideNotice,
   friendlyError,
   kindLabel,
+  isListKey,
   labelHolder,
   mergeFresh,
   MEMORY_FILTERS,
@@ -268,6 +269,14 @@ describe("review fixes", () => {
     expect(labelHolder(list, "Music likes")).toBeNull();
     expect(labelHolder(list, "wake time")).toBeNull();
     expect(labelHolder(list, "")).toBeNull();
+  });
+
+  it("allergies, favourites and dislikes add up too, as on the hub", () => {
+    const list = [memory({ kind: "preference", key: "allergies", content: "Peanuts" }), memory({ kind: "preference", key: "games.favourite", content: "Hades" })];
+    expect(labelHolder(list, "allergies")).toBeNull();
+    expect(labelHolder(list, "Games favourite")).toBeNull();
+    for (const key of ["food.dislike", "food.hates", "music.loves", "food.allergy", "anime.favorites"]) expect(isListKey(key)).toBe(true);
+    expect(isListKey("food.likelihood")).toBe(false);
   });
 
   it("says what an add did", () => {

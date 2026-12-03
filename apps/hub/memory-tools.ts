@@ -199,7 +199,12 @@ export function createMemoryToolbox(args: {
     (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) &&
     stated.some((object) => namesObject(line.content, object));
   const ownerDone = ownerSaysDone(ownerText);
-  const corrections = correctionConsent(ownerText, args.prior);
+  /** What the memories in front of her say: loose correction shapes must be about one of them. */
+  const recalledContent = [...recalledIds].flatMap((id) => {
+    const memory = db.memory.get(id);
+    return memory ? [memory.content] : [];
+  });
+  const corrections = correctionConsent(ownerText, args.prior, recalledContent);
   const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
   const counts = { owner: 0, work: 0, done: 0, fix: 0 };
   /** Save and propose calls the model made this reply (applied or not): the consistency check reads this. */
@@ -327,6 +332,12 @@ export function createMemoryToolbox(args: {
     },
     saveAttempts: () => saveAttempts,
     fixAttempts: () => fixAttempts,
+    /**
+     * `fixClaim` for this reply: only when they asked for a change, or her
+     * words are about a memory in front of her. "Let me fix that, I meant
+     * Tuesday" corrects herself, not a memory.
+     */
+    fixClaim: (reply: string) => fixClaim(reply, { consent: corrections, memories: recalledContent }),
     /** Anything that landed: saved, suggested, closed, corrected, or already saved this turn. */
     landed: () => effects.remembered.length + effects.completed.length + effects.updated.length + duplicates,
     toolCalls: () => toolCalls,
@@ -426,7 +437,8 @@ const EN_FIX_CLAIM =
   /\b(?:i'll|i will|i'm gonna|i am going to|let me|i'm|i am|i've|i have|i)\s+(?:(?:just|now|already|quickly|go ahead and|happily)\s+)*(?:fix|fixing|fixed|correct|correcting|corrected|update|updating|updated|change|changing|changed|swap|swapping|swapped|edit|editing|edited|switch|switching|switched)\s+(?:it|that|this|the note|that note|your note|the saved note|my notes?|the memory|that memory|that one|it over|that over)\b/;
 const JP_FIX_CLAIM = /(?:直|訂正|修正|書き換え|変え)(?:しておく|しとく|ておく|とく|したよ|しました|ました|たよ)/;
 
-export function fixClaim(reply: string): boolean {
+export function fixClaim(reply: string, context?: { consent: number; memories: readonly string[] }): boolean {
+  if (context && context.consent <= 0 && !overlaps(contentWords(reply), contentWords(context.memories.join("\n")))) return false;
   const lower = reply.replace(/\[emotion:[a-z]+\]/gi, "").replace(/[’‘]/g, "'").toLowerCase();
   const sentences = lower.match(/[^.!?。！？\n]+(?:[.!?。！？…]+|$)/g) ?? [lower];
   return sentences.some((raw) => {

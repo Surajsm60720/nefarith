@@ -147,8 +147,9 @@ export function cleanKey(raw: string): string | null {
 
 /** Likes and avoids add up under one label; every other label holds one value (the hub's `isListKey`). */
 export function isListKey(key: string | null | undefined): boolean {
-  return Boolean(key && /\.(?:likes|avoid|avoids|dislikes|loves)$/.test(key));
+  return Boolean(key && LIST_KEY.test(key));
 }
+const LIST_KEY = /(?:^|\.)(?:(?:like|dislike|hate|love|favorite|favourite|avoid)s?|allergy|allergies)$/;
 
 /** The saved preference a label would replace, if any. A like or an avoid replaces nothing. */
 export function labelHolder(memories: Memory[] | null, rawKey: string): Memory | null {

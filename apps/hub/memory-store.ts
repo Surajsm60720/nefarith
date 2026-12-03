@@ -87,10 +87,20 @@ export const SUGGESTED_KEYS = [
  * (name, pronouns, schedule.sleep, wake.<id>, language) and a new one replaces it.
  */
 export function isListKey(key: string | null | undefined): boolean {
-  return Boolean(key && /\.(?:likes|avoid|avoids|dislikes|loves)$/.test(key));
+  if (!key) return false;
+  return (LIST_KEY_SEGMENTS as readonly string[]).includes(key.slice(key.lastIndexOf(".") + 1));
 }
+/**
+ * The last part of a key that collects rows, singular or plural: a second
+ * allergy never archives the first.
+ */
+export const LIST_KEY_SEGMENTS = [
+  ...["like", "dislike", "hate", "love", "favorite", "favourite", "avoid"].flatMap((word) => [word, `${word}s`]),
+  "allergy",
+  "allergies",
+];
 /** The same rule in SQL, for the unique index that only single-valued keys get. */
-const SINGLE_KEY_SQL = `key IS NOT NULL AND key NOT LIKE '%.likes' AND key NOT LIKE '%.avoid' AND key NOT LIKE '%.avoids' AND key NOT LIKE '%.dislikes' AND key NOT LIKE '%.loves'`;
+const SINGLE_KEY_SQL = `key IS NOT NULL AND ${LIST_KEY_SEGMENTS.map((segment) => `key <> '${segment}' AND key NOT LIKE '%.${segment}'`).join(" AND ")}`;
 
 /** Cast nicknames a model may write in a `wake.<id>` key. */
 const WAKE_ALIASES: Record<string, string> = { nefarith: "nef", ellie: "capella", amy: "amethyst", sunny: "sonora" };
@@ -219,7 +229,8 @@ export function createMemoryStore(db: DatabaseSync) {
   db.exec(`
     UPDATE memories SET updated_at = created_at WHERE updated_at IS NULL;
     DROP INDEX IF EXISTS memories_key;
-    CREATE UNIQUE INDEX IF NOT EXISTS memories_single_key ON memories(key) WHERE ${SINGLE_KEY_SQL};
+    DROP INDEX IF EXISTS memories_single_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS memories_single_key_v2 ON memories(key) WHERE ${SINGLE_KEY_SQL};
     CREATE INDEX IF NOT EXISTS memories_key_lookup ON memories(key) WHERE key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS memories_kind_status ON memories(kind, status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS memories_message ON memories(message_id) WHERE message_id IS NOT NULL;

@@ -59,6 +59,41 @@ describe("asks to edit a memory count as corrections (owner, 3 Dec)", () => {
   it.each(notAsks)("leaves %j alone", (text) => assert.equal(correctionCount(text), 0));
 });
 
+describe("loose shapes count only about a memory in front of her (review, 3 Dec)", () => {
+  const memories = ["The owner really loves chicken.", "The owner's sister is called Meera."];
+  const ownersAsks = [
+    "Yeah, and okay, I think we can edit it by saying that instead of chicken, just put it as beef, probably.",
+    "Hey, silly, that's wrong note. But you have remembered, I love beef, not chicken.",
+    "Yes, ah, instead of chicken, make it as beef.",
+    "That's wrong. I love beef, not chicken.",
+  ];
+  it.each(ownersAsks)("the owner's real ask %j still counts", (text) => assert.ok(correctionConsent(text, {}, memories) > 0));
+  const everyday = [
+    "instead of going out, let's make dinner",
+    "I'll make pasta instead.",
+    "I love rain, not snow",
+    "can you switch it to dark mode",
+    "swap shifts with Raj",
+    "Not tonight, tomorrow.",
+  ];
+  it.each(everyday)("%j isn't consent", (text) => {
+    assert.equal(correctionConsent(text, {}, memories), 0);
+    assert.equal(correctionConsent(text, {}, []), 0);
+  });
+  it("\"did you eat?\" after a correction isn't checking on it", () => {
+    const previousOwner = "That's wrong. I love beef, not chicken.";
+    assert.equal(correctionConsent("did you eat?", { previousOwner }, memories), 0);
+    assert.equal(correctionConsent("have you seen my keys?", { previousOwner }, memories), 0);
+    assert.equal(correctionConsent("did you change it?", { previousOwner }, memories), 1);
+  });
+  it("a yes to switching the playlist isn't a yes to changing a memory", () => {
+    assert.equal(asksToChange("Want me to switch the playlist?"), false);
+    assert.equal(correctionConsent("Yes.", { lastReply: "Want me to switch the playlist?" }, memories), 0);
+    assert.equal(asksToChange("Want me to change it to beef?", memories), false);
+    assert.equal(asksToChange("Want me to change chicken to beef?", memories), true);
+  });
+});
+
 describe("correctionConsent: a yes to her question, or checking on an edit already asked for", () => {
   it("a yes right after she asked whether to change it", () => {
     const lastReply = "Hmm, the note didn't change. You're saying the chicken note is wrong, right? Should I write that you love beef?";
@@ -88,6 +123,12 @@ describe("stated preferences: every one in the message (owner, 3 Dec)", () => {
       "Ah, that's so nice of you, Sunny. So, if I had to be really specific, ah, I really love, ah, you know, I don't really like fish meat, but anything like chicken, mutton, beef, or pork is right up my alley.";
     assert.deepEqual(statedObjects(text), ["fish meat", "chicken, mutton, beef, or pork"]);
   });
+  it("\"X is my jam\" only for a thing to eat, hear, play or watch", () => {
+    assert.deepEqual(statedObjects("Spicy food is my jam."), ["spicy food"]);
+    assert.deepEqual(statedObjects("City pop is my favourite."), ["city pop"]);
+    assert.deepEqual(statedObjects("The new job is my jam."), []);
+    assert.deepEqual(statedObjects("Sunday is my favourite."), []);
+  });
   it("hears \"remember me telling you that I love chicken\" as a statement", () => {
     assert.deepEqual(statedObjects("Remember me telling you that I really love chicken."), ["chicken"]);
   });
@@ -103,6 +144,14 @@ describe("claims without a call", () => {
     assert.equal(memoryClaim("Your preferences are the one thing I actually saved."), "claim");
     assert.equal(memoryClaim("Chicken, mutton, beef, pork, no fish. That's on record now, so nobody brings salmon."), "claim");
     assert.equal(memoryClaim("Fine, fine. Non-vegetarian food, noted for the whole house."), "claim");
+  });
+  it("correcting herself isn't a claim about a memory (review, 3 Dec)", () => {
+    const none = { consent: 0, memories: ["The owner really loves chicken."] };
+    for (const text of ["Let me fix that, I meant Tuesday.", "Oops, I'll change that, it's 7 not 6.", "I'm switching it over to the jazz playlist.", "I changed it up a bit today."]) {
+      assert.equal(fixClaim(text, none), false, text);
+    }
+    assert.equal(fixClaim("Fine, I'm fixing it: you love beef, not chicken.", none), true);
+    assert.equal(fixClaim("So I'll swap it over to beef.", { consent: 1, memories: [] }), true);
   });
   it("\"I'm fixing it\" claims a change; a question, a condition or a can't doesn't", () => {
     assert.equal(fixClaim("Fine, I'm fixing it: you love beef, not chicken."), true);
@@ -130,6 +179,20 @@ describe("likes and avoids add up; single-valued keys replace", () => {
   it("knows which keys are lists", () => {
     for (const key of ["food.likes", "food.avoid", "music.likes", "music.avoid", "games.likes", "drinks.avoid"]) assert.equal(isListKey(key), true, key);
     for (const key of ["name", "pronouns", "schedule.sleep", "wake.nef", "language", "schedule.peak"]) assert.equal(isListKey(key), false, key);
+    for (const key of ["food.like", "food.dislike", "food.dislikes", "food.hates", "music.loves", "allergies", "food.allergy", "health.allergies", "games.favorites", "anime.favourite", "drinks.avoids"]) {
+      assert.equal(isListKey(key), true, key);
+    }
+    assert.equal(isListKey("food.likelihood"), false);
+  });
+
+  it("a second allergy never archives the first", () => {
+    const nuts = db.memory.save({ content: "The owner is allergic to peanuts.", key: "allergies", now: now() });
+    const shellfish = db.memory.save({ content: "The owner is allergic to shellfish.", key: "allergies", now: now() });
+    assert.equal(shellfish.replaced, null);
+    assert.equal(db.memory.get(nuts.memory.id)?.status, "active");
+    const fav = db.memory.save({ content: "The owner's favourite game is Hades.", key: "games.favourite", now: now() });
+    assert.equal(db.memory.save({ content: "The owner's favourite game is Celeste.", key: "games.favourite", now: now() }).replaced, null);
+    assert.equal(db.memory.get(fav.memory.id)?.status, "active");
   });
 
   it("\"loves chicken\" never archives \"loves non-vegetarian food\" (owner, 3 Dec)", () => {

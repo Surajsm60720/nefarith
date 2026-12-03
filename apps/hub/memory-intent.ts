@@ -51,6 +51,17 @@ export function ownerAskedToRemember(text: string): boolean {
  */
 const LIKE_VERB = String.raw`(?:(?:really|absolutely|just|truly|totally|honestly|genuinely|kind of|kinda|so|also|still|actually)\s+)*(?:love|like|adore|enjoy|prefer|hate|dislike|despise|loathe|detest)`;
 const DISLIKE_VERB = String.raw`(?:don't|do not|can't|cannot|never)\s+(?:(?:really|even|ever|actually)\s+)*(?:like|enjoy|eat|drink|stand|stomach|handle|tolerate)`;
+/** "but anything like chicken, mutton, beef, or pork is right up my alley", "spicy food is my jam". */
+const MY_JAM =
+  /^(?:(?:oh|and|but|also|so|honestly|actually)[\s,]+)*(?<kind>(?:anything|stuff|things|something|food|foods|dishes|meat|meats)\s+)?(?:like\s+)?(?<object>[\w'][\w', -]{1,80}?)\s+(?:is|are)\s+(?:(?:right|totally|so|really|very much|always)\s+)*(?:up my (?:alley|street)|my (?:jam|thing|kind of \w+|go-to|weakness)|my favou?rites?)$/;
+/**
+ * What "X is my jam" may be about: something to eat, drink, hear, play,
+ * watch or read. "The new job is my jam" and "Sunday is my favourite" aren't
+ * a lasting taste to keep.
+ */
+const TASTE_THING =
+  /\b(?:food|foods|dish|dishes|meat|meats|chicken|mutton|beef|pork|lamb|fish|seafood|prawns?|shrimp|sushi|ramen|noodles?|pasta|pizza|burgers?|tacos?|curry|curries|rice|biryani|dumplings?|spicy|sweets?|dessert|desserts|cake|chocolate|ice cream|snacks?|fries|cheese|eggs?|bread|salad|soup|fruit|veg|vegetables?|tofu|coffee|tea|matcha|boba|beer|wine|sake|whisky|whiskey|juice|soda|cuisine|music|songs?|bands?|albums?|genre|jazz|rock|pop|k-?pop|j-?pop|city pop|metal|rap|hip[- ]hop|lo-?fi|edm|techno|house|indie|classical|r&b|games?|gaming|rpgs?|shooters?|platformers?|anime|manga|shows?|series|movies?|films?|books?|novels?|podcasts?|horror|sci-?fi|fantasy|romance)\b/;
+
 const EN_STATED = [
   new RegExp(String.raw`^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|um|so)[\s,]+)*i\s+(?:${LIKE_VERB}|${DISLIKE_VERB})\s+(?<object>.+)$`),
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:(?:very|really|super|severely|deathly|a bit|mildly)\s+)?allergic to\s+(?<object>.+)$/,
@@ -58,8 +69,7 @@ const EN_STATED = [
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:a\s+)?(?:(?:strict|full|total|mostly)\s+)?(?<object>vegetarian|vegan|pescatarian|lactose[- ]intolerant|gluten[- ]free|coeliac|celiac|teetotal|teetotaller|halal|kosher|diabetic|tee-?total)$/,
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:not\s+(?:a|much of a)|a\s+(?:big|huge)?\s*)\s*fan of\s+(?<object>.+)$/,
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|so)[\s,]+)*my\s+favou?rite\s+(?<object>[\w -]{2,30})\s+(?:is|are)\s+.+$/,
-  // "but anything like chicken, mutton, beef, or pork is right up my alley", "spicy food is my jam".
-  /^(?:(?:oh|and|but|also|so|honestly|actually)[\s,]+)*(?:(?:anything|stuff|things|something|food|foods|dishes|meat|meats)\s+)?(?:like\s+)?(?<object>[\w'][\w', -]{1,80}?)\s+(?:is|are)\s+(?:(?:right|totally|so|really|very much|always)\s+)*(?:up my (?:alley|street)|my (?:jam|thing|kind of \w+|go-to|weakness)|my favou?rites?)$/,
+  MY_JAM,
 ];
 /** Objects that make it a moment, a person, a feeling or a question, not a lasting preference. */
 const NOT_LASTING =
@@ -118,6 +128,7 @@ export function statedObjects(text: string): string[] {
       if (!match) continue;
       const object = (match.groups?.object ?? "").trim();
       if (!object || object.split(/\s+/).length > 8 || NOT_LASTING.test(object) || PEOPLE.test(object)) continue;
+      if (re === MY_JAM && !match.groups?.kind && !TASTE_THING.test(object)) continue;
       // A capitalised single word is likely a person ("I like Sarah"); days and months aren't.
       const at = original.toLowerCase().indexOf(object);
       const shown = at >= 0 ? original.slice(at, at + object.length) : object;
@@ -175,7 +186,9 @@ const NOT_AN_OPINION = String.raw`(?!(?:fine|great|good|bad|ok|okay|perfect|terr
 const EDIT_OPENER = String.raw`(?:(?:i think|i guess|maybe|so|just|please|then|now)[\s,]+)*(?:(?:we|you)\s+(?:can|could|should|need to|have to|gotta|must|may)\s+(?:just\s+|please\s+)?|let's\s+(?:just\s+)?|(?:can|could|would|will)\s+you\s+(?:please\s+|just\s+)?|i\s+(?:want|need|'d like|would like)\s+you\s+to\s+|(?:please|just)\s+)?`;
 const EDIT_VERB = String.raw`(?:edit|change|update|replace|correct|swap|switch|modify|amend|rewrite|redo)`;
 /** What's being edited: what she keeps, not a file or a bug. "fix it" alone stays out (too everyday). */
-const EDIT_OBJECT = String.raw`(?:(?:it|that|this)\s+(?:to|as|into|for|by|so|in (?:your )?(?:memory|notes))\b|(?:it|that|this)[.!]*$|(?:the|that|this|my|your|the saved)\s+(?:note|memory|entry|one|bit|line)\b|what you (?:saved|wrote|noted|remembered|have)\b)`;
+const EDIT_OBJECT = String.raw`(?:(?:it|that|this)\s+in (?:your )?(?:memory|notes)\b|(?:it|that|this)[.!]*$|(?:the|that|this|my|your|the saved)\s+(?:note|memory|entry|one|bit|line)\b|what you (?:saved|wrote|noted|remembered|have)\b)`;
+/** "it to beef", "it as beef": a new value, which could be about anything ("switch it to dark mode"). */
+const EDIT_TO_VALUE = String.raw`(?:it|that|this)\s+(?:to|as|into|for|by|so)\b`;
 
 const EN_CORRECTIONS: RegExp[] = [
   // "That's wrong.", "No, that's not right — it's April", "that's not quite right"
@@ -205,9 +218,19 @@ const EN_CORRECTIONS: RegExp[] = [
   /^(?:please\s+)?fix\s+(?:that|it)\s+in\s+(?:your\s+)?memory[.!]*$/,
   // "Wrong.", "Nope, wrong!"
   /^(?:(?:no|nope|nah)[,.!\s]+)?wrong[.!]*$/,
-  // Asked to edit what's kept (owner, 3 Dec): "we can edit it", "please update that note", "can you change it to beef".
+  // Asked to edit what's kept (owner, 3 Dec): "we can edit it", "please update that note", "change it".
   new RegExp(String.raw`^${LEAD}${EDIT_OPENER}${EDIT_VERB}\s+${EDIT_OBJECT}`),
   new RegExp(String.raw`^${LEAD}${EDIT_OPENER}fix\s+(?:the|that|this|my|your)\s+(?:note|memory|entry)\b`),
+];
+
+/**
+ * Shapes that read as a correction only about something she keeps: "make it
+ * beef instead of chicken" is one, "I'll make pasta instead" or "swap shifts
+ * with Raj" isn't. They count when the sentence shares words with a memory in
+ * front of her (or, with no memories given, always: that only widens recall).
+ */
+const EN_CORRECTIONS_ABOUT_MEMORY: RegExp[] = [
+  new RegExp(String.raw`^${LEAD}${EDIT_OPENER}${EDIT_VERB}\s+${EDIT_TO_VALUE}`),
   // "Instead of chicken, make it beef", "put it as beef instead of chicken", "beef instead of chicken".
   new RegExp(String.raw`\binstead of\b[^.!?]*\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use|it's|its|it should be|should say)\b|\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use)\b[^.!?]*\binstead(?: of\b|[.!]*$)`),
   /^(?!i\b|we\b|you\b)(?:[\w'-]+\s+){0,1}[\w'-]+\s+instead of\s+[\w'-]+(?:\s+[\w'-]+){0,1}[.!]*$/,
@@ -237,8 +260,15 @@ const JP_CORRECTIONS: RegExp[] = [
 ];
 const JP_CORRECTION_NEGATED = /間違ってない|間違っていない|間違ってません|違わない|間違いない|間違いなく/;
 
-/** How many sentences in the owner's message correct something: 0 means none. */
-export function correctionCount(text: string): number {
+/**
+ * How many sentences in the owner's message correct something: 0 means none.
+ * `memories` are the ones in front of her: shapes that could be about
+ * anything ("X instead of Y", "I love X, not Y") count only when they share
+ * words with one. Left out, they always count (that only widens recall).
+ */
+export function correctionCount(text: string, memories?: readonly string[]): number {
+  const memoryWords = memories ? contentWords(memories.join("\n")) : null;
+  const aboutMemory = (sentence: string) => !memoryWords || overlaps(contentWords(sentence), memoryWords);
   const normal = text.replace(/[’‘]/g, "'").trim();
   if (!normal) return 0;
   const lower = normal.toLowerCase();
@@ -260,7 +290,11 @@ export function correctionCount(text: string): number {
       if (JP_CORRECTIONS.some((pattern) => pattern.test(sentence))) count += 1;
       continue;
     }
-    if (EN_CORRECTIONS.some((pattern) => pattern.test(sentence)) || EN_CASED_CORRECTIONS.some((pattern) => pattern.test(original))) {
+    if (
+      EN_CORRECTIONS.some((pattern) => pattern.test(sentence)) ||
+      EN_CASED_CORRECTIONS.some((pattern) => pattern.test(original)) ||
+      (EN_CORRECTIONS_ABOUT_MEMORY.some((pattern) => pattern.test(sentence)) && aboutMemory(sentence))
+    ) {
       count += 1;
     }
   }
@@ -282,31 +316,41 @@ export function ownerCorrects(text: string): boolean {
  * 直しておこうか？): the last question in it is about changing, swapping,
  * updating or rewriting.
  */
-export function asksToChange(reply: string): boolean {
-  const questions = reply.replace(/[’‘]/g, "'").match(/[^.!?。！？\n]*[?？]/g);
+export function asksToChange(reply: string, memories?: readonly string[]): boolean {
+  const text = reply.replace(/[’‘]/g, "'");
+  const questions = text.match(/[^.!?。！？\n]*[?？]/g);
   const last = questions?.at(-1)?.toLowerCase();
   if (!last) return false;
-  return (
+  const changing =
     /\b(?:change|swap|switch|update|fix|correct|edit|replace|rewrite|make it|put it|write (?:that|it|down)|note (?:that|it))\b/.test(last) ||
-    /(?:直|変え|書き換え|訂正|修正)/.test(last)
-  );
+    /(?:直|変え|書き換え|訂正|修正)/.test(last);
+  if (!changing) return false;
+  // About something she keeps, not "want me to switch the playlist?".
+  return MEMORY_TALK.test(text.toLowerCase()) || Boolean(memories?.length && overlaps(contentWords(last), contentWords(memories.join("\n"))));
 }
 
-/** "is it updated?", "did you change it?", "I don't see it": checking on an edit they already asked for. */
-const EDIT_FOLLOW_UP =
-  /\b(?:updated|changed|fixed|corrected|edited|swapped|update it|change it|fix it|did you|have you|is it (?:done|there)|don't see it|do not see it|still (?:says|wrong|chicken|there))\b|直った|変わった|直して(?:くれた|ない)/;
+/** Her words are about what she keeps: a note, a memory, what she saved or wrote down. */
+const MEMORY_TALK =
+  /\b(?:notes?|memory|memories|remember(?:ed|s)?|saved|save it|kept|keep it|wrote(?: down)?|written|write (?:that|it|down)|noted|note (?:that|it)|on record)\b|覚え|メモ|記録|保存/;
+
+/** "is it updated?", "did you change it?": checking on an edit they already asked for. It names the edit ("did you eat?" doesn't). */
+const EDIT_FOLLOW_UP = /\b(?:updated|changed|fixed|corrected|edited|swapped|still says|(?:did|have) you (?:change|update|fix|edit|correct|swap))\b|直った|変わった|直して(?:くれた|ない)/;
 
 /**
  * How many corrections the owner asked for: in this message, or (once) by
  * saying yes to her question about changing it, or by checking on an edit
  * they asked for in their message before. Never anything they didn't ask for.
  */
-export function correctionConsent(ownerText: string, prior: { lastReply?: string | null; previousOwner?: string | null } = {}): number {
-  const own = correctionCount(ownerText);
+export function correctionConsent(
+  ownerText: string,
+  prior: { lastReply?: string | null; previousOwner?: string | null } = {},
+  memories?: readonly string[],
+): number {
+  const own = correctionCount(ownerText, memories);
   if (own) return own;
-  if (prior.lastReply && asksToChange(prior.lastReply) && answerToProposal(ownerText) === "yes") return 1;
+  if (prior.lastReply && asksToChange(prior.lastReply, memories) && answerToProposal(ownerText) === "yes") return 1;
   const lower = ownerText.toLowerCase().replace(/[’‘]/g, "'");
-  if (prior.previousOwner && correctionCount(prior.previousOwner) > 0 && !NOT_SERIOUS.test(lower) && EDIT_FOLLOW_UP.test(lower)) return 1;
+  if (prior.previousOwner && correctionCount(prior.previousOwner, memories) > 0 && !NOT_SERIOUS.test(lower) && EDIT_FOLLOW_UP.test(lower)) return 1;
   return 0;
 }
 
