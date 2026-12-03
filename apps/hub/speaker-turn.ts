@@ -19,7 +19,7 @@ import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
 import { correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox, type ToolOutcome } from "./memory-tools.ts";
 import {
   asksReminder,
   CONTEXT_LIMIT,
@@ -38,7 +38,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -254,6 +254,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * behind it, and whether the one corrective pass fixed it.
      */
     let memoryCheck: { claim: "claim" | "ask" | "fix"; retried: boolean } | null = null;
+    /** Every memory and reminder call this reply made and what came of it, for the log: a refusal says why. */
+    const toolLog: { name: string; status: ToolOutcome["status"]; why?: string }[] = [];
+    /** A memory or reminder call was refused this reply: what she says after it never reports that. */
+    let refusedThisTurn = false;
     // Each finished sentence goes to the voice while the rest is still streaming.
     const live = speakLive
       ? liveSpeech.start(
@@ -464,6 +468,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           toolCalls: timing?.toolCalls ?? null,
           firstTextRound: timing?.firstTextRound ?? null,
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
+          tools: toolLog.length ? toolLog : null,
           // The hard-conversation state and a requested whisper, for reading a chat back.
           care: hints.moment || care.level !== "calm" || hints.notes.length ? { level: care.level, moment: hints.moment, notes: hints.notes, ...(chimeIn ? { chimeIn } : {}) } : null,
           whisper: voice.whisper || null,
@@ -624,8 +629,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
         const results = calls.map((call) => (remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call)));
+        calls.forEach((call, index) => {
+          const outcome = results[index]!;
+          toolLog.push({ name: call.name, status: outcome.status, ...(outcome.status === "refused" ? { why: outcome.content } : {}) });
+        });
         // A summon written before the call stays the last line, whatever she says after it.
         gate.lift();
+        // A refusal is never reported: her words after it lose any sentence that does.
+        if (results.some((outcome) => outcome.status === "refused")) {
+          refusedThisTurn = true;
+          gate.noteRefusal();
+        }
         const spoken = gate.spoken();
         const handedOn = gate.liftedLines().some((line) => /^(?:summon|hand_back)\b/i.test(line));
         // Saved and already said: her words after it are dropped (a summon she owes is kept), or, with a summon
@@ -770,11 +784,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const spoken = dropMetaLead(
+      const filtered = dropMetaLead(
         dropNarration(dropNarratedLines(stripSelfLabels(dropToolCallText(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, true), selfNames(speaker.id)), true), true),
         true,
         selfNames(speaker.id),
       );
+      const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
     }

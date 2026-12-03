@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
-import { dropToolCallText, HUB_TOOL_NAMES, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
 function gated(text: string, agentId: string, size: number): string {
@@ -310,5 +310,80 @@ describe("meta guard: capella's narrated read of the owner's message (3 Dec, 05:
   it("on the same line as her reply, only the narration goes", () => {
     const shown = gated("The owner's newest message is a shy thank-you, so I'll read it as warm. Hmph. Fine.", "capella", 5);
     assert.equal(shown.trim(), "Hmph. Fine.");
+  });
+});
+
+describe("a refused memory call is never narrated (owner, 3 Dec 13:44–13:48)", () => {
+  const reported = [
+    "Hm, that one didn't go through.",
+    "Hm, the beef correction didn't go through, and the fish one is only a suggestion until you say yes.",
+    "Mm, that one didn't go through, so I won't push it again.",
+    "The beef line didn't take, so I'll leave it for now.",
+    "It didn't change.",
+    "Sorry, it didn't take.",
+    "The memory didn't save.",
+    "Ugh, the note still didn't change.",
+    "I couldn't update it.",
+    "I wasn't able to change the chicken line.",
+    "The reminder wasn't saved.",
+    // Live check, 3 Dec: Yuri chiming in.
+    "Your beef line didn't take just now, so tell me once more in plain words what it should say, and I'll set it right.",
+    "That one didn't go through this time either.",
+    "変更できなかった。",
+    "ごめん、保存できなかったよ。",
+  ];
+  for (const sentence of reported) it(`drops: ${sentence}`, () => assert.equal(reportsRefusal(sentence), true));
+  const kept = [
+    "The call didn't go through.",
+    "My plan didn't work out.",
+    "The payment didn't go through.",
+    "It didn't take long.",
+    "It didn't take long just now.",
+    "That didn't work out just now.",
+    "That didn't change my mind.",
+    "That joke didn't land with me, love.",
+    "My diet didn't work.",
+    "I couldn't fix the car.",
+    "The fish dislike is saved.",
+    "Do you want it to say you really love beef instead of chicken, word for word?",
+    "I'll correct the allergy line to say shellfish.",
+  ];
+  for (const sentence of kept) it(`keeps: ${sentence}`, () => assert.equal(reportsRefusal(sentence), false));
+
+  it("drops only that sentence, only after the refusal, and never empties a reply", () => {
+    const before = "Ha, yes, that's the one. It didn't change.\n";
+    const text = `${before}Hm, that one didn't go through. Do you want it to say beef, word for word?`;
+    assert.equal(dropRefusalNarration(text, true, before.length).text, `${before}Do you want it to say beef, word for word?`);
+    assert.equal(dropRefusalNarration("Mm, that one didn't go through.", true).text, "Mm, that one didn't go through.");
+    assert.equal(dropRefusalNarration("ごめん、変更できなかった。どう書けばいい？", true).text, "どう書けばいい？");
+  });
+
+  /** Through the gate in pieces of `size`, with the refusal noted after `before`. */
+  function refusedGate(before: string, after: string, size: number) {
+    const gate = createDirectiveGate({ moodFor: "yuri" });
+    let out = gate.push(`mood neutral 0.3\n${before}`);
+    gate.noteRefusal();
+    for (let i = 0; i < after.length; i += size) out += gate.push(after.slice(i, i + size));
+    return { out: out + gate.finish(), raw: gate.raw() };
+  }
+
+  it("the gate drops it from display, speech and storage in any chunk size; words before the refusal stay", () => {
+    for (const size of [1, 2, 3, 7, 40, 400]) {
+      const { out, raw } = refusedGate(
+        "Got it, love. I'll keep shellfish in place of the peanut line.\n",
+        "Mm, that one didn't go through, so I won't push it again. Do you want me to save shellfish as a new allergy line instead?",
+        size,
+      );
+      assert.equal(out, "Got it, love. I'll keep shellfish in place of the peanut line.\nDo you want me to save shellfish as a new allergy line instead?", `size ${size}`);
+      assert.equal(raw, out);
+    }
+  });
+
+  it("without a refusal the gate says it as written", () => {
+    assert.equal(gated("mood neutral 0.3\nThe call didn't go through. That one didn't go through either.", "yuri", 3), "The call didn't go through. That one didn't go through either.");
+  });
+
+  it("a reply that is only the report is kept whole", () => {
+    assert.equal(refusedGate("", "Mm, that one didn't go through.", 4).out, "Mm, that one didn't go through.");
   });
 });

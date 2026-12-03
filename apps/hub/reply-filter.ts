@@ -600,3 +600,100 @@ function mayBecomeToolName(run: string): boolean {
   // "bright_": nothing ends a word with a glue but a name on its way.
   return /_$/.test(lower);
 }
+
+/*
+ * A refused memory or reminder call, narrated. The guidance after a refusal
+ * says not to report it, but Haiku kept doing so in fresh words (owner,
+ * 3 Dec 13:44–13:48: "Hm, that one didn't go through.", "the fish one is only
+ * a suggestion until you say yes", "The beef line didn't take, so I'll leave
+ * it for now."). Only after a call was refused this turn (the gate is told),
+ * and only for what she says after it: a sentence whose subject is the
+ * memory, the change or "that one" and whose verb says it failed is dropped
+ * whole. "The call didn't go through" and "my plan didn't work out" stay, and
+ * a reply is never emptied: with nothing else said, it's kept at the end.
+ */
+const FAIL_NOUN = "memory|memories|note|notes|line|correction|change|edit|update|save|entry|fix|reminder|one";
+/** The thing that failed: "that one", "it", "the beef correction", "your allergy line". */
+const FAIL_SUBJECT = String.raw`(?:(?<=^|[,;:—–]\s*|\b(?:and|but|so|because|since|though|hm+|mm+|ah|oh|ugh|sorry|okay|ok)[,\s]+)(?:that one|this one|that|this|it)|\b(?:the|your|my|that|this) (?:[\p{L}'-]+ ){0,3}?(?:${FAIL_NOUN}))`;
+/** Where the failing verb's clause ends: "didn't take" yes, "didn't take long" no. */
+const CLAUSE_END = String.raw`(?=(?:\s+(?:just now|right now|now|earlier|before|there|then|yet|either|this time|that time|after all|properly|again|on my (?:end|side)))*(?:\s*(?:[,.!?…;:—–)]|$)|\s+(?:and|but|so|because)\b))`;
+const FAIL_VERB = String.raw`(?:(?:didn't|did not|hasn't|has not|won't|wouldn't|doesn't|does not)\s+(?:go through|change|take|work|save|stick|update|land|get (?:saved|changed|updated|through))|(?:wasn't|was not|isn't|is not|hasn't been|has not been)\s+(?:saved|changed|updated|corrected|kept)|failed|got refused|was refused)${CLAUSE_END}`;
+const FAILED_SUBJECT = new RegExp(String.raw`${FAIL_SUBJECT}\s+(?:(?:still|really|actually|just|quite)\s+)?${FAIL_VERB}`, "iu");
+/** "I couldn't update it", "I wasn't able to change the chicken line". */
+const COULD_NOT = new RegExp(
+  String.raw`\bi\s+(?:couldn't|could not|can't|cannot|wasn't able to|was not able to|was unable to|didn't manage to|failed to)\s+(?:update|change|save|correct|fix|edit|swap|switch|rewrite|set|cancel)\s+(?:it|that|that one|this|this one|the (?:[\p{L}'-]+ ){0,3}?(?:${FAIL_NOUN})|your (?:[\p{L}'-]+ ){0,2}?(?:${FAIL_NOUN}))${CLAUSE_END}`,
+  "iu",
+);
+/** "the fish one is only a suggestion until you say yes". */
+const ONLY_SUGGESTION = /\b(?:is|it's|that's|stays|remains)\s+(?:only|just|still)\s+a\s+suggestion\b/i;
+/** 変更できなかった, 保存できなかった, 更新されませんでした, 直せなかった. */
+const JP_FAILED = /(?:変更|保存|更新|修正|訂正|記録|登録|メモ|書き換え|設定|取り消し|キャンセル)(?:が|は)?(?:でき|され)(?:なかった|ませんでした|てない|ていない)|直せなかった|書き換えられなかった|反映されなかった/;
+
+export function reportsRefusal(sentence: string): boolean {
+  const text = sentence.replace(/[’‘]/g, "'").trim();
+  return FAILED_SUBJECT.test(text) || COULD_NOT.test(text) || ONLY_SUGGESTION.test(text) || JP_FAILED.test(text);
+}
+
+/** Sentences in `text`: [start, end, closed]. Japanese ends need no space after them. */
+function refusalSpans(text: string, final: boolean): [number, number, boolean][] {
+  const spans: [number, number, boolean][] = [];
+  const re = /[.!?…]+["”’)\]」』]*(?=\s|$)|[。！？]+[」』）]*|\n/g;
+  let start = 0;
+  for (const match of text.matchAll(re)) {
+    const end = match.index + match[0].length;
+    // Punctuation at the very end may still grow ("…", "?!"): not closed until something follows.
+    if (end === text.length && match[0] !== "\n" && !final) break;
+    spans.push([start, end, true]);
+    start = end;
+  }
+  if (start < text.length) spans.push([start, text.length, final]);
+  return spans;
+}
+
+const HAS_WORDS = /[\p{L}\p{N}]/u;
+
+/**
+ * What to drop from `text` after `from` (the offset where the refusal came;
+ * everything before it is already out), and where to hold an open sentence.
+ */
+function refusalScan(text: string, from: number, final: boolean): { out: string; hold: number | null } {
+  const tail = text.slice(from);
+  const spans = refusalSpans(tail, final);
+  const dropped: [number, number][] = [];
+  let kept = HAS_WORDS.test(text.slice(0, from));
+  let hold: number | null = null;
+  for (const [start, end, closed] of spans) {
+    const lead = /^\s*/.exec(tail.slice(start, end))![0].length;
+    const sentence = tail.slice(start + lead, end);
+    if (!closed) {
+      // An open sentence after a refusal waits until it ends: it may be one.
+      if (HAS_WORDS.test(sentence)) hold = from + start + lead;
+      continue;
+    }
+    if (reportsRefusal(sentence)) dropped.push([start + lead, end + (/^[ \t]*/.exec(tail.slice(end))![0].length)]);
+    else if (HAS_WORDS.test(sentence) && !isDirectiveLine(sentence)) kept = true;
+  }
+  if (!dropped.length) return { out: text, hold };
+  // Never empty a reply: until she says something else, hold; at the end, keep it all.
+  if (!kept) return final ? { out: text, hold: null } : { out: text, hold: from + dropped[0]![0] };
+  let out = text.slice(0, from);
+  let cursor = 0;
+  for (const [start, end] of dropped) {
+    out += tail.slice(cursor, start);
+    cursor = end;
+  }
+  out += tail.slice(cursor);
+  // The hold moves with the text taken out before it.
+  const removed = dropped.reduce((sum, [start, end]) => sum + end - start, 0);
+  return { out, hold: hold == null ? null : hold - removed };
+}
+
+/**
+ * Drop sentences after `from` that report a refused memory or reminder call;
+ * `final` closes the last one. `hold` is where an open sentence after `from`
+ * starts in the returned text (it may still be one), or null.
+ */
+export function dropRefusalNarration(text: string, final: boolean, from = 0): { text: string; hold: number | null } {
+  const { out, hold } = refusalScan(text, from, final);
+  return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
+}

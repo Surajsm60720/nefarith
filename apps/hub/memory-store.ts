@@ -169,11 +169,81 @@ export type SaveResult = {
   existing: boolean;
   /** What held this preference key before, when the write replaced it. */
   replaced: { id: number; content: string } | null;
+  /** The row's status before this write, when it landed on one that existed. */
+  before?: MemoryStatus;
 };
 
 /** Same words for dedup: case, outer spaces and closing punctuation don't count. */
 export function normalizeContent(content: string): string {
   return content.toLowerCase().replace(/\s+/g, " ").trim().replace(/[\s.!?。！？]+$/u, "");
+}
+
+/*
+ * A line's gist, for catching a near-duplicate under the same list key: on
+ * 3 Dec Nef saved "The owner does not like fish much." and Yuri, chiming in,
+ * "The owner does not like fish much (I do not like fish much)." The owner's
+ * own words glued on in brackets or quotes, intensifiers and contractions
+ * don't count; negation does ("likes fish" is never "does not like fish").
+ */
+const GIST_STOP = new Set(
+  "the a an and or of to in on at for with by is are was were be been being am does do did doesn has have had really very much just so quite truly owner owner's owners they them their theirs it its that this these those".split(" "),
+);
+const CJK_ONLY = /^[\s\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー・、]+$/u;
+const FIRST_PERSON = /(?:^|[^\p{L}'])(?:i|i'm|i've|i'd|i'll|my|me|mine)(?![\p{L}'])/iu;
+/** Brackets and quotes: "(I do not like fish much)", “I hate fish”, (魚). */
+const ASIDE = /\s*(?:\(([^()\n]*)\)|（([^（）\n]*)）|"([^"\n]*)"|“([^”\n]*)”)/gu;
+
+function gistWords(text: string): string[] {
+  return (
+    text
+      .toLowerCase()
+      .replace(/[’‘]/g, "'")
+      .replace(/\b(can)'t\b/g, "$1 not")
+      .replace(/\bwon't\b/g, "will not")
+      .replace(/n't\b/g, " not")
+      .match(/[\p{L}\p{N}][\p{L}\p{N}'-]*/gu) ?? []
+  )
+    .map((word) => word.replace(/'s$/, ""))
+    .filter((word) => !GIST_STOP.has(word))
+    // "loves" and "love", "allergies" and "allergy": one word.
+    .map((word) => (word.length > 3 ? word.replace(/(?:ies)$/, "y").replace(/(?<!s)s$/, "") : word));
+}
+
+/**
+ * The owner's own words glued onto a line: an aside that only says again
+ * what the sentence says ("(I do not like fish much)", "(I love it)"). A
+ * Japanese gloss (魚) is theirs too, but stays when `keepGloss` is set: in
+ * Japanese it's how the line names what they said. A title ("My Way") or a
+ * detail ("(classical)") says something new and stays.
+ */
+function isOwnersAside(inner: string, rest: string, keepGloss: boolean): boolean {
+  if (!inner.trim()) return true;
+  if (CJK_ONLY.test(inner)) return !keepGloss;
+  const outside = new Set(gistWords(rest));
+  const words = gistWords(inner).filter((word) => !FIRST_PERSON.test(word));
+  return words.length > 0 && words.every((word) => outside.has(word));
+}
+
+/** The line without the owner's words glued on: "The owner does not like fish much (I do not like fish much)." → "The owner does not like fish much." */
+export function withoutOwnersAside(content: string): string {
+  const rest = content.replace(ASIDE, " ");
+  const out = content
+    .replace(ASIDE, (match, a, b, c, d) => (isOwnersAside(a ?? b ?? c ?? d ?? "", rest, true) ? "" : match))
+    .replace(/\s+([.,!?;:。、！？])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return /[\p{L}\p{N}]/u.test(out) ? out : content.trim();
+}
+
+/** Two lines say the same thing: the same words, asides and intensifiers aside. */
+export function sameGist(a: string, b: string): boolean {
+  const gist = (text: string) => {
+    const rest = text.replace(ASIDE, " ");
+    const kept = text.replace(ASIDE, (match, x, y, z, w) => (isOwnersAside(x ?? y ?? z ?? w ?? "", rest, false) ? " " : match));
+    return [...new Set(gistWords(kept))].sort().join(" ");
+  };
+  const left = gist(a);
+  return left.length > 0 && left === gist(b);
 }
 
 export type MemoryPatch = {
@@ -256,6 +326,14 @@ export function createMemoryStore(db: DatabaseSync) {
       .prepare(`SELECT ${COLUMNS} FROM memories WHERE kind = ? AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT ?`)
       .all(kind, limit) as Memory[];
 
+  /** An active or proposed row under this list key that says the same thing (`sameGist`). */
+  const nearDuplicate = (key: string, content: string): { id: number; status: MemoryStatus; key: string | null } | undefined =>
+    (
+      db
+        .prepare(`SELECT id, status, key, content FROM memories WHERE (key = ? OR pending_key = ?) AND status IN ('active', 'proposed') ORDER BY id`)
+        .all(key, key) as { id: number; status: MemoryStatus; key: string | null; content: string }[]
+    ).find((row) => sameGist(row.content, content));
+
   let depth = 0;
   /** Run `fn` atomically; nested calls join the outer transaction. */
   function tx<T>(fn: () => T): T {
@@ -324,7 +402,9 @@ export function createMemoryStore(db: DatabaseSync) {
           .prepare(
             `SELECT id, status, key FROM memories WHERE rtrim(lower(trim(content)), '.!?。！？ ') = ? ORDER BY id LIMIT 1`,
           )
-          .get(normalizeContent(content)) as { id: number; status: MemoryStatus; key: string | null } | undefined;
+          .get(normalizeContent(content)) as { id: number; status: MemoryStatus; key: string | null } | undefined ??
+          // A like or an avoid that says the same as one already under its key lands on that one.
+          (key && isListKey(key) ? nearDuplicate(key, content) : undefined);
         if (existing) {
           let replaced: SaveResult["replaced"] = null;
           const closed = existing.status === "archived" || existing.status === "completed";
@@ -341,7 +421,7 @@ export function createMemoryStore(db: DatabaseSync) {
             // Asked again: the newest ask is the one a "yes" answers.
             db.prepare(`UPDATE memories SET message_id = ? WHERE id = ?`).run(args.messageId, existing.id);
           }
-          return { memory: get(existing.id)!, existing: true, replaced };
+          return { memory: get(existing.id)!, existing: true, replaced, before: existing.status };
         }
         const keyHolder = key && !isListKey(key) ? idForKey(key) : null;
         if (key && keyHolder != null && status === "active") {

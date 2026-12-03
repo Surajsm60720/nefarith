@@ -2,7 +2,7 @@ import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents
 import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
 import { answerToProposal, contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, ownerSuppliesFix, savePlanFor, statedObjects } from "./memory-intent.ts";
-import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
+import { MEMORY_KINDS, normalizeContent, withoutOwnersAside, type Memory, type MemoryKind } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
 
 /**
@@ -205,6 +205,12 @@ export function createMemoryToolbox(args: {
     return memory ? [memory.content] : [];
   });
   const corrections = correctionConsent(ownerText, args.prior, recalledContent);
+  /**
+   * Their words name a memory in front of her ("not peanuts, shellfish"): her "I'll correct that memory"
+   * is about it even when her words don't match its own ("peanut line" and "allergic to peanuts").
+   */
+  const ownerWords = contentWords(ownerText);
+  const ownerNamesRecalled = recalledContent.some((memory) => overlaps(ownerWords, contentWords(memory)));
   const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
   const counts = { owner: 0, work: 0, done: 0, fix: 0 };
   /** Save and propose calls the model made this reply (applied or not): the consistency check reads this. */
@@ -215,7 +221,9 @@ export function createMemoryToolbox(args: {
   let duplicates = 0;
   let toolCalls = 0;
 
-  function remember(line: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
+  function remember(asWritten: MemoryDirective): { outcome: ToolOutcome; memory: Memory | null } {
+    // A clean sentence: the owner's words glued on in brackets ("(I do not like fish much)") go.
+    const line = { ...asWritten, content: withoutOwnersAside(asWritten.content) };
     const statedLine = restatesOwner(line);
     const plan = statedLine ? savePlanFor({ ...line, propose: false }, true) : savePlanFor(line, ownerAsked);
     const work = plan.kind === "task" || plan.kind === "development";
@@ -230,7 +238,7 @@ export function createMemoryToolbox(args: {
     savedThisTurn?.add(normal);
     if (work) counts.work += 1;
     else counts.owner += 1;
-    const memory = db.memory.add({
+    const saved = db.memory.save({
       content: line.content,
       ...plan,
       agentId,
@@ -240,6 +248,14 @@ export function createMemoryToolbox(args: {
       origin: ownerAsked ? "owner" : "companion",
       now: now(),
     });
+    const memory = saved.memory;
+    // A companion before her this turn already kept the same thing in other words ("… (I do not like fish much)").
+    if (saved.existing && saved.before === memory.status && memory.content !== line.content && savedThisTurn?.has(normalizeContent(memory.content))) {
+      duplicates += 1;
+      return { outcome: { content: "Already saved.", status: "duplicate" }, memory: null };
+    }
+    // The row it landed on, in its own words: a companion after her this turn saving it again in other words is a duplicate.
+    savedThisTurn?.add(normalizeContent(memory.content));
     // A line matching something the owner already rejected or finished stays that way.
     if (memory.status !== "active" && memory.status !== "proposed") {
       const why = memory.status === "completed" ? "that task is already finished" : "the owner turned this down before";
@@ -342,11 +358,11 @@ export function createMemoryToolbox(args: {
     saveAttempts: () => saveAttempts,
     fixAttempts: () => fixAttempts,
     /**
-     * `fixClaim` for this reply: only when they asked for a change, or her
-     * words are about a memory in front of her. "Let me fix that, I meant
+     * `fixClaim` for this reply: only when they asked for a change, their
+     * words name a memory in front of her, or her words are about one. "Let me fix that, I meant
      * Tuesday" corrects herself, not a memory.
      */
-    fixClaim: (reply: string) => fixClaim(reply, { consent: corrections, memories: recalledContent }),
+    fixClaim: (reply: string) => fixClaim(reply, { consent: Math.max(corrections, ownerNamesRecalled ? 1 : 0), memories: recalledContent }),
     /** Anything that landed: saved, suggested, closed, corrected, or already saved this turn. */
     landed: () => effects.remembered.length + effects.completed.length + effects.updated.length + duplicates,
     toolCalls: () => toolCalls,

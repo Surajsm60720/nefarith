@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import { loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
+import { sameGist, withoutOwnersAside } from "./memory-store.ts";
 
 describe("db threads", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-db-"));
@@ -62,5 +63,51 @@ describe("db threads", () => {
     assert.equal(thread.voice_locale, "en");
     const localized = db.setVoiceLocale("t1", "jp", new Date().toISOString());
     assert.equal(localized?.voice_locale, "jp");
+  });
+});
+
+describe("near-duplicate likes and avoids (owner, 3 Dec 13:46)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-db-gist-"));
+  const db = openDb({ ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("the same thing in other words is one line; a different thing is not", () => {
+    const same: [string, string][] = [
+      ["The owner does not like fish much.", "The owner does not like fish much (I do not like fish much)."],
+      ["The owner doesn't like fish.", "The owner does not like fish much."],
+      ["The owner really loves chicken.", "The owner loves chicken."],
+      ["The owner doesn't like fish (魚).", "The owner doesn't like fish."],
+    ];
+    for (const [a, b] of same) assert.equal(sameGist(a, b), true, `${a} | ${b}`);
+    const different: [string, string][] = [
+      ["The owner likes fish.", "The owner does not like fish."],
+      ["The owner loves chicken.", "The owner loves chicken and beef."],
+      ['The owner loves the song "My Way".', 'The owner loves the song "Yesterday".'],
+    ];
+    for (const [a, b] of different) assert.equal(sameGist(a, b), false, `${a} | ${b}`);
+  });
+
+  it("takes the owner's words glued on in brackets off a line, keeping a Japanese gloss, a title or a detail", () => {
+    assert.equal(withoutOwnersAside("The owner does not like fish much (I do not like fish much)."), "The owner does not like fish much.");
+    assert.equal(withoutOwnersAside("The owner loves chicken (I really love it)."), "The owner loves chicken.");
+    assert.equal(withoutOwnersAside("The owner doesn't like fish (魚)."), "The owner doesn't like fish (魚).");
+    assert.equal(withoutOwnersAside('The owner loves the song "My Way".'), 'The owner loves the song "My Way".');
+    assert.equal(withoutOwnersAside("The owner loves Mozart (classical)."), "The owner loves Mozart (classical).");
+  });
+
+  it("a near-duplicate under the same list key lands on the row already there; under another key it's its own", () => {
+    const now = new Date().toISOString();
+    const first = db.memory.save({ content: "The owner does not like fish much.", key: "food.avoid", now });
+    const again = db.memory.save({ content: "The owner doesn't like fish (I do not like fish much).", key: "food.avoid", now });
+    assert.equal(again.memory.id, first.memory.id);
+    assert.equal(again.existing, true);
+    assert.equal(again.memory.content, "The owner does not like fish much.");
+    const other = db.memory.save({ content: "The owner does not like fish much.", key: "music.avoid", now });
+    assert.equal(other.memory.id, first.memory.id, "the same words are always the same row");
+    const unkeyed = db.memory.save({ content: "The owner does not like fish at all, really.", kind: "fact", now });
+    assert.notEqual(unkeyed.memory.id, first.memory.id);
   });
 });

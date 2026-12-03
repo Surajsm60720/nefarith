@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -141,6 +141,14 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let forwarded = 0;
   let leadChecked = false;
   /**
+   * Where she was told a memory or reminder call was refused (an offset in
+   * `clean`; everything before it is already out), or null. From there a
+   * sentence reporting the refusal is dropped (reply-filter.ts).
+   */
+  let refusedAt: number | null = null;
+  /** An open sentence after a refusal, held until it ends: it may report it. */
+  let refusalHoldAt: number | null = null;
+  /**
    * Directive lines lifted out of the text between tool rounds: a summon
    * written before a tool call must stay the last line, not get buried (and
    * spoken) under what she says after it. Parsed at the end, never shown.
@@ -178,6 +186,12 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const filtered = dropMetaLead(dropNarration(dropNarratedLines(stripSelfLabels(dropToolCallText(found.text, final), names), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
     clean = stripIdsOutsideDirectives(filtered);
+    refusalHoldAt = null;
+    if (refusedAt != null) {
+      const refusal = dropRefusalNarration(clean, final, Math.min(refusedAt, clean.length));
+      clean = refusal.text;
+      refusalHoldAt = refusal.hold;
+    }
     mood = found.mood;
     written = found.written;
   }
@@ -206,7 +220,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), refusalHoldAt);
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
@@ -250,6 +264,14 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
       refresh(false);
       forwarded = Math.min(forwarded, clean.length);
       return taken;
+    },
+    /**
+     * A memory or reminder call was just refused: from what's not yet out, a
+     * sentence reporting it ("that one didn't go through") is dropped. Call
+     * after `lift`, before her next words.
+     */
+    noteRefusal() {
+      if (refusedAt == null) refusedAt = forwarded;
     },
     /** Directive lines found elsewhere (a quiet round's words), parsed with the rest. */
     addLines(lines: string[]) {

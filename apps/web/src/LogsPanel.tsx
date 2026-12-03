@@ -60,6 +60,18 @@ function tierNote(meta: string | null | undefined): string | null {
   }
 }
 
+/** What each memory or reminder call came to ("correct_memory corrected", "save_memory refused: Not saved: …"). */
+function toolsNote(meta: string | null | undefined): string | null {
+  if (!meta) return null;
+  try {
+    const tools = (JSON.parse(meta) as { tools?: { name?: string; status?: string; why?: string }[] | null }).tools;
+    if (!Array.isArray(tools) || !tools.length) return null;
+    return `tools: ${tools.map((tool) => `${tool.name ?? "?"} ${tool.status ?? "?"}${tool.why ? ` (${tool.why})` : ""}`).join(", ")}`;
+  } catch {
+    return null;
+  }
+}
+
 function eventLine(event: UsageEvent): string {
   const bits = [
     event.kind,
@@ -78,6 +90,8 @@ function eventLine(event: UsageEvent): string {
   if (event.detail) bits.push(event.detail);
   const tier = tierNote(event.meta);
   if (tier) bits.push(tier);
+  const tools = toolsNote(event.meta);
+  if (tools) bits.push(tools);
   return bits.join(" · ");
 }
 

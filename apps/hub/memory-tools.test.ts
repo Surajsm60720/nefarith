@@ -226,6 +226,25 @@ describe("memory tools through the consent gates", () => {
     tools.applyLines({ memories: [{ content: "The owner is vegetarian.", kind: null, key: null, propose: false }], done: [], fixes: [] });
     assert.equal(tools.effects.remembered.length, 1);
   });
+
+  it("replays 3 Dec 13:46: a chiming-in companion's near-duplicate lands on the first line, and lines are clean sentences", () => {
+    const savedThisTurn = new Set<string>();
+    const owner = "So, if you guys don't know, I do not like fish much, but I really, really, really love chicken, mutton, beef, and pork.";
+    const nef = box(owner, { savedThisTurn });
+    assert.equal(nef.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner does not like fish much." })).status, "saved");
+    const yuri = box(owner, { agentId: "yuri", savedThisTurn });
+    const again = yuri.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner does not like fish much (I do not like fish much)." }));
+    assert.equal(again.status, "duplicate");
+    assert.equal(yuri.landed(), 1, "already saved still counts as landed");
+    // One row says it, whichever line came first (an earlier test may have kept "doesn't like fish").
+    const fish = db.memory.list({ status: "active" }).filter((m) => m.key === "food.avoid" && /\bfish\b/.test(m.content) && !/\(/.test(m.content));
+    assert.equal(fish.filter((m) => /not like fish much|doesn't like fish\.?$/.test(m.content)).length, 1);
+    assert.equal(db.memory.list({}).filter((m) => m.content.includes("(I do not like fish much)")).length, 0);
+    // On its own, the owner's words glued on in brackets are taken off.
+    const glued = box("I hate olives so much");
+    glued.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner hates olives (I hate olives so much)." }));
+    assert.equal(glued.effects.remembered[0]?.content, "The owner hates olives.");
+  });
 });
 
 describe("memoryClaim", () => {
@@ -894,6 +913,63 @@ describe("a turn with memory tools", () => {
     ]);
     assert.equal(done.unconfirmed, true);
     assert.deepEqual(done.missed, []);
+  });
+
+  it("a refused call is never narrated: the sentence goes from display, speech and storage; the log says why", async () => {
+    const { thread, memory } = chickenChat("Want me to keep that one?");
+    const { shown, spoken, done } = await turn("I had chicken for lunch today.", [
+      { text: ["mood happy 0.4\n", "Chicken again!"], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+      { text: ["Hm, that one didn't go through. Was it good?"] },
+    ], { thread });
+    assert.match(shown, /^Chicken again!\s+Was it good\?$/);
+    assert.doesNotMatch(spoken.join(" "), /go through/);
+    assert.doesNotMatch(String(done.content), /go through/);
+    const event = db.listUsageEvents({ kind: "llm", limit: 500 }).find((e) => e.thread_id === thread.id)!;
+    assert.deepEqual(JSON.parse(event.meta!).tools, [{ name: "correct_memory", status: "refused", why: "Not changed: they didn't ask for that change." }]);
+  });
+
+  /** The owner's chat of 3 Dec, 13:47 UTC (thread 7eafbed1…): Yuri had just saved the peanut allergy. */
+  function peanutChat() {
+    const at = Date.now() - 60_000;
+    const thread = db.createThread(`t-1347-${Math.random()}`, "New chat", new Date(at).toISOString(), "yuri");
+    const memory = db.memory.add({ content: "The owner is allergic to peanuts.", kind: "fact", status: "active", now: new Date(at).toISOString() });
+    const add = (role: "user" | "assistant", content: string, offset: number) =>
+      db.addMessage({ id: `m-${Math.random()}`, thread_id: thread.id, role, content, emotion: null, model: null, sentences: null, agent_id: role === "assistant" ? "yuri" : null, created_at: new Date(at + offset).toISOString() });
+    add("user", "I'm allergic to peanuts.", 0);
+    add("assistant", "Oh, love, thank you for telling me that plainly. A peanut allergy is worth taking seriously, so I'm glad it's written down now. I'll keep it in mind whenever food comes up.", 1000);
+    return { thread, memory };
+  }
+
+  it("replays 3 Dec 13:47:31: \"I'll correct that memory to say shellfish\" with no call gets the fix pass, and the fix lands", async () => {
+    const { thread, memory } = peanutChat();
+    const { requests, done, shown } = await turn("Ah, sorry, not peanuts. I meant shell, shellfish.", [
+      {
+        text: [
+          "mood neutral 0.3\n",
+          "No harm done, love. Shellfish is a different thing, so I'll note that in place of the peanut line. The peanut allergy is saved as a fact right now, so I'll correct that memory to say shellfish instead.",
+        ],
+      },
+      { tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner is allergic to shellfish." } }] },
+    ], { thread, agent: "yuri" });
+    // The fix pass, not the save pass: before, "peanut line" didn't match "peanuts" and she was told to call save_memory.
+    assert.match(JSON.stringify(requests[1]), /didn't call correct_memory/);
+    assert.equal(db.memory.get(memory.id)?.content, "The owner is allergic to shellfish.");
+    assert.deepEqual((done.updated as { after: string }[]).map((u) => u.after), ["The owner is allergic to shellfish."]);
+    assert.deepEqual(done.missed, []);
+    assert.doesNotMatch(shown, /didn't|go through/);
+  });
+
+  it("the fix pass is silent: a refusal in it is never shown or spoken", async () => {
+    const { thread } = peanutChat();
+    const said = "No harm done, love. I'll correct that memory to say shellfish instead.";
+    const { requests, shown, spoken, done } = await turn("Ah, sorry, not peanuts. I meant shell, shellfish.", [
+      { text: ["mood neutral 0.3\n", said] },
+      { text: ["Hm, that one didn't go through."], tools: [{ name: "correct_memory", input: { id: 999_999, content: "The owner is allergic to shellfish." } }] },
+      { text: ["Mm, that one didn't go through, so I won't push it again."] },
+    ], { thread, agent: "yuri" });
+    assert.equal(requests.length, 2, "the reply ends with the fix pass");
+    assert.equal(shown, said);
+    assert.doesNotMatch(spoken.join(" ") + String(done.content), /go through/);
   });
 
   it("doesn't nudge plain chat or a memory she just recalls", async () => {

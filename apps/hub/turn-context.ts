@@ -128,7 +128,7 @@ const PLAYFUL_SCARE =
 
 /** A preference or fact the owner just stated about themself, in their own words. */
 const STATED_PREFERENCE =
-  "They just told you something lasting about themself in their own words (a like, a dislike, an allergy, a diet). React to it in your own voice, then call save_memory for it: kind preference with a key (food.avoid, food.likes, music.likes…) or fact for an allergy or diet. It's their words, so save it, don't propose it; name the thing the way they did, and if they said it in Japanese, keep their Japanese word in the line (\"The owner doesn't like fish (魚).\").";
+  "They just told you something lasting about themself in their own words (a like, a dislike, an allergy, a diet). React to it in your own voice, then call save_memory for it: kind preference with a key (food.avoid, food.likes, music.likes…) or fact for an allergy or diet. It's their words, so save it, don't propose it. The line is one plain sentence about them that names the thing the way they did (\"The owner doesn't like fish much.\"), never their own sentence quoted or added in brackets. Only if they said it in Japanese, keep their Japanese word in brackets (\"The owner doesn't like fish (魚).\").";
 
 export function turnContext(args: {
   speakerId: string;
