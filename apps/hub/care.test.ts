@@ -127,7 +127,7 @@ describe("care signals", () => {
   it("reads safe and joking narrowly", () => {
     for (const text of ["I'm safe", "I'm okay now", "I won't do anything", "I feel a bit better", "大丈夫だよ"]) assert.ok(saysSafe(text), text);
     for (const text of ["I'm not okay", "I'm ok with dying", "大丈夫じゃない", "are you okay?"]) assert.equal(saysSafe(text), false, text);
-    for (const text of ["I was joking", "just kidding", "jk", "it was a joke", "冗談だよ"]) assert.ok(saysJoking(text), text);
+    for (const text of ["I was joking", "just kidding", "jk", "it was a joke", "冗談だよ", "honestly I was kind of joking earlier", "I wasn't serious"]) assert.ok(saysJoking(text), text);
     for (const text of ["I'm not joking", "this is no joke"]) assert.equal(saysJoking(text), false, text);
   });
 
@@ -164,6 +164,9 @@ describe("the mood for these turns", () => {
     assert.deepEqual(shapeMood({ mood: "scared", intensity: 0.9 }, crisis), CARE_MOOD);
     assert.deepEqual(shapeMood({ mood: "flustered", intensity: 0.5 }, crisis), CARE_MOOD);
     assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.5 }, crisis), { mood: "whisper", intensity: 0.5 });
+    // The ask for help is said audibly, not whispered.
+    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, { moment: "self-harm", whisper: false }), CARE_MOOD);
+    assert.deepEqual(shapeMood({ mood: "whisper", intensity: 0.9 }, { moment: "self-harm-again", whisper: false }), CARE_MOOD);
     assert.deepEqual(shapeMood({ mood: "heartbroken", intensity: 0.9 }, crisis), { mood: "heartbroken", intensity: 0.5 });
     assert.deepEqual(shapeMood({ mood: "neutral", intensity: 0.3 }, crisis), { mood: "neutral", intensity: 0.3 });
     assert.deepEqual(shapeMood({ mood: "happy", intensity: 0.5 }, { moment: "joking-back", whisper: false }), { mood: "happy", intensity: 0.5 });

@@ -91,7 +91,7 @@ const SAYS_SAFE =
 
 /** "I was joking", "jk", 冗談. Never "I'm not joking". */
 const SAYS_JOKING =
-  /\b(?:i was|i'm|i am|was|just) (?:just |only )?(?:joking|kidding|messing (?:with you|around)|teasing)\b|\b(?:jk|j\/k)\b|\b(?:it was|that was|it's|that's) (?:just |only )?a joke\b|\bnot (?:being )?serious\b|冗談|うそだよ|嘘だよ|ネタだよ/;
+  /\b(?:i was|i'm|i am|was|just) (?:just |only |kind of |kinda |sort of |half |mostly |partly )?(?:joking|kidding|messing (?:with you|around)|teasing)\b|\bi wasn't (?:being )?serious\b|\b(?:jk|j\/k)\b|\b(?:it was|that was|it's|that's) (?:just |only )?a joke\b|\bnot (?:being )?serious\b|冗談|うそだよ|嘘だよ|ネタだよ/;
 
 /** Panic in the body: grounding helps. */
 const PANIC =
@@ -242,6 +242,8 @@ export function whisperWanted(ownerTexts: string[]): boolean {
 
 /** Moods that fit a hard conversation: soft and steady, never shaking, flustered or bright. */
 const CARING = new Set(["neutral", "heartbroken", "whisper"]);
+/** Turns that ask them to reach real help. */
+const HELP_MOMENTS = new Set<CareMoment>(["self-harm", "self-harm-again"]);
 const CARE_MOMENTS = new Set<CareMoment>(["self-harm", "self-harm-again", "crisis-listening", "crisis-check", "hurting", "listening", "panic"]);
 
 /** The soft mood a crisis or hard-time turn falls back to: heartbroken, low. */
@@ -250,12 +252,15 @@ export const CARE_MOOD: ReplyMood = { mood: "heartbroken", intensity: 0.35 };
 /**
  * The mood a reply is finally met with. A whisper the owner asked for wins
  * outright. In a crisis or hard time, only soft moods stand (neutral,
- * heartbroken kept low, whisper); anything else becomes heartbroken, low.
+ * heartbroken kept low, whisper); anything else becomes heartbroken, low. On
+ * a turn that asks them to reach help, not a whisper either: it has to be heard.
  */
 export function shapeMood(mood: ReplyMood, args: { moment: CareMoment | null; whisper: boolean }): ReplyMood {
   if (args.whisper) return { mood: "whisper", intensity: Math.max(0.6, mood.mood === "whisper" ? mood.intensity : 0) };
   if (!args.moment || !CARE_MOMENTS.has(args.moment)) return mood;
   if (!CARING.has(mood.mood)) return CARE_MOOD;
+  // The ask to reach help must be heard: a whisper (about half volume) is too quiet for it.
+  if (mood.mood === "whisper" && HELP_MOMENTS.has(args.moment)) return CARE_MOOD;
   if (mood.mood === "heartbroken" && mood.intensity > 0.5) return { mood: "heartbroken", intensity: 0.5 };
   return mood;
 }
