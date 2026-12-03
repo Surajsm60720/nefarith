@@ -1,6 +1,7 @@
 import { laneReminder } from "./agents.ts";
 import type { CareMoment, CareNote } from "./care.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
+import { clockLine, reminderContextLine, type Reminder } from "./reminders.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -137,6 +138,12 @@ export function turnContext(args: {
   joke?: boolean;
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
   gushingAbout?: string;
+  /**
+   * The owner asked for or talked about reminders: the pending ones (up to 8)
+   * as [reminder #id] lines, and, when they asked for one (`asksReminder`),
+   * the exact local clock to resolve "at 6" against.
+   */
+  reminders?: { now: number; timeZone: string; clock: boolean; pending: Pick<Reminder, "id" | "text" | "due_at">[] };
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -147,6 +154,12 @@ export function turnContext(args: {
   }
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
+  if (args.reminders) {
+    const { now, timeZone, clock, pending } = args.reminders;
+    if (clock) lines.push(`[context] ${clockLine(now, timeZone)}`);
+    for (const reminder of pending) lines.push(reminderContextLine(reminder, now, timeZone));
+    if (!pending.length) lines.push("[context] No reminders are waiting.");
+  }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {
     // Without this nudge, fast replies said "noted" and saved nothing.

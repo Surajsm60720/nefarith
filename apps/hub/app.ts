@@ -24,7 +24,9 @@ import { MEMORY_KINDS, MEMORY_STATUSES, normalizeMemoryKey, type MemoryUpdateRes
 import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
-import { lazySse } from "./sse.ts";
+import { registerReminderRoutes } from "./reminder-routes.ts";
+import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
+import { createEventStream, lazySse } from "./sse.ts";
 import { FRIENDSHIP_DAILY_CAP, friendshipLevel } from "./turn-context.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
@@ -108,6 +110,14 @@ type Deps = {
   translate?: Translate;
   /** Undo window for deleted chats; defaults to UNDO_MS. */
   undoMs?: number;
+  /** The clock reminders run on; defaults to the real one. */
+  now?: () => Date;
+  /** The owner's time zone for reminders; defaults to the Mac's. */
+  timeZone?: string;
+  /** How often due reminders are checked; defaults to 15 s. */
+  reminderIntervalMs?: number;
+  /** How long a cancelled reminder can be restored; defaults to 10 minutes. */
+  reminderUndoMs?: number;
 };
 
 const zodError = (error: z.ZodError) =>
@@ -306,9 +316,44 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     undoMs,
     deleted: db.listDeletedThreads().map((thread) => ({ ...thread, purgeAt: purgeAtFor(thread.deleted_at) })),
   }));
+  // ---- Reminders: the scheduler fires them into their chat and onto the push channel. ----
+
+  const events = createEventStream();
+  const now = deps.now ?? (() => new Date());
+  const timeZone = () => deps.timeZone ?? ownerTimeZone();
+  const stopReminders = startReminderScheduler({
+    db,
+    now,
+    timeZone: deps.timeZone,
+    intervalMs: deps.reminderIntervalMs,
+    emit: (event, data) => {
+      events.broadcast(event, data);
+      logUsage({
+        kind: "info",
+        thread_id: data.threadId,
+        message_id: data.messageId,
+        agent_id: data.agentId,
+        provider: "hub",
+        model: null,
+        latency_ms: null,
+        ttft_ms: null,
+        input_tokens: null,
+        output_tokens: null,
+        chars: data.text.length,
+        detail: `reminder fired${data.late ? " late" : ""}: ${data.text}`,
+        meta: JSON.stringify({ reminderId: data.id, dueAt: data.dueAt, late: data.late, listeners: events.size() }),
+      });
+    },
+    onError: (error) => app.log.error(error, "reminder tick failed"),
+  });
+  registerReminderRoutes(app, { db, events, now, timeZone, undoMs: deps.reminderUndoMs });
+  // Open event streams would keep the server from closing.
+  app.addHook("preClose", async () => events.close());
+
   app.addHook("onClose", async () => {
     for (const timer of purgeTimers) clearTimeout(timer);
     purgeTimers.clear();
+    stopReminders();
   });
 
   /** Delete these live chats, unless one is mid-turn. */

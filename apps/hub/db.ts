@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
 import { createGlossStore } from "./gloss.ts";
 import { createMemoryStore } from "./memory-store.ts";
+import { createReminderStore } from "./reminders.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
 export type Thread = {
@@ -135,6 +136,8 @@ export function openDb(cfg: Config) {
   const memory = createMemoryStore(db);
   /** English for Japanese lines: display only, never read into a model turn. */
   const glosses = createGlossStore(db);
+  /** "Remind me to…": pending, fired, done and cancelled reminders (reminders.ts). */
+  const reminders = createReminderStore(db);
 
   function inTransaction<T>(work: () => T): T {
     db.exec("BEGIN IMMEDIATE");
@@ -151,6 +154,7 @@ export function openDb(cfg: Config) {
   const store = {
     memory,
     glosses,
+    reminders,
 
     /** Chats the owner can see, newest activity first. Deleted ones never show. */
     listThreads(): ThreadSummary[] {

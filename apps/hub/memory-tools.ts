@@ -3,6 +3,7 @@ import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
 import { contentWords, correctionCount, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedObject } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
+import { REMINDER_TOOLS } from "./reminders.ts";
 
 /**
  * Memory writes as real tool calls. The model calls a tool; the hub applies
@@ -98,12 +99,20 @@ export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
   },
 ] satisfies ToolDefinition[]);
 
+/**
+ * Every tool a companion's reply is sent, in a fixed order: memory, then
+ * reminders (reminders.ts). One frozen constant, so the cached prefix holds.
+ */
+export const HUB_TOOLS: readonly ToolDefinition[] = Object.freeze([...MEMORY_TOOLS, ...REMINDER_TOOLS]);
+
 export type ToolCall = { id: string; name: string; input: unknown };
 /** What a call did: the model reads `content`; the hub reads `status` to decide whether the reply is complete. */
 export type ToolOutcome = {
   content: string;
   is_error?: boolean;
-  status: "saved" | "proposed" | "closed" | "corrected" | "duplicate" | "refused";
+  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused";
+  /** The result holds something the owner should hear once (the reminder notice): she gets to say it. */
+  tellOwner?: boolean;
 };
 /**
  * One round of tool calls: a result per call, and what happens next.
@@ -412,7 +421,7 @@ export function correctiveNote(claim: "claim" | "ask"): string {
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
   return outcomes.every((outcome) =>
-    outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+    outcome.tellOwner ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );
 }
 
@@ -423,8 +432,11 @@ export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): bool
  * she still owes may follow.
  */
 export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop" }): string {
+  const tell = outcomes.some((outcome) => outcome.tellOwner)
+    ? " The one thing from this result they should hear (how reminders arrive), say once in a few words of your own."
+    : "";
   if (!args.spoken.trim()) {
-    return "They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (`mood <id> <intensity>`, the word mood first). Don't mention saving or these notes.";
+    return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${tell}`;
   }
   if (args.hiddenWords) {
     return "Part of what you meant to say didn't come through: finish your reply now, briefly, without repeating what you already said. Don't mention saving or these notes.";
@@ -437,6 +449,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
     parts.push("If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved.");
   }
   if (outcomes.some((outcome) => outcome.status === "refused")) parts.push("If you told them it was done, take that back in a few words.");
-  parts.push("Don't mention these notes. A summon line you owe goes last.");
+  if (tell) parts.push(tell.trim());
+  parts.push(`${tell ? "Otherwise don't" : "Don't"} mention these notes. A summon line you owe goes last.`);
   return parts.join(" ");
 }

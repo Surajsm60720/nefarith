@@ -18,7 +18,8 @@ import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
 import { ownerAskedToRemember, ownerCorrects, statedPreference } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, MEMORY_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { asksReminder, CONTEXT_LIMIT, createReminderToolbox, mentionsReminders, ownerTimeZone, reminderView, type ReminderToolbox } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
@@ -225,6 +226,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const assistantId = randomUUID();
     /** Applies her memory tool calls and directive lines; set once recall is known. */
     let toolbox: MemoryToolbox | null = null;
+    /** Applies her reminder tool calls; set with the toolbox. */
+    let reminderBox: ReminderToolbox | null = null;
     /**
      * The consistency check: what the reply claimed about memory with no save
      * behind it, and whether the one corrective pass fixed it.
@@ -355,7 +358,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
       // Their yes just accepted what she offered: "it's saved" is true.
       const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText);
-      const missed = Boolean(claimed) && box.landed() === 0;
+      const reminders = reminderBox!;
+      const missed = Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0;
       // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
       const unconfirmed =
         claimed === "claim" && remembered.length > 0 && remembered.every((memory) => memory.status === "proposed") && !completed.length && !updated.length;
@@ -380,6 +384,25 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       }
       for (const memory of completed) memoryLog("task done", memory);
       for (const { memory, before } of updated) memoryLog(`corrected ${memory.kind} (was: ${before})`, memory);
+      // Reminder tool calls, logged the same way: what was set (with its time) and what was cancelled.
+      const reminderLog = (detail: string, reminder: { id: number; text: string; due_at: string }) =>
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: assistant.id,
+          agent_id: speaker.id,
+          provider: "hub",
+          model: null,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: reminder.text.length,
+          detail: `${detail}: ${reminder.text}`,
+          meta: JSON.stringify({ reminderId: reminder.id, dueAt: reminder.due_at }),
+        });
+      for (const reminder of reminders.effects.set) reminderLog(`reminder set for ${reminder.due_at}`, reminder);
+      for (const reminder of reminders.effects.cancelled) reminderLog("reminder cancelled", reminder);
       const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
         read: timing?.cacheReadTokens,
         write: timing?.cacheWriteTokens,
@@ -431,6 +454,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
         missed: missed ? [{ content: content.trim().slice(0, 160) }] : [],
+        reminders: {
+          set: reminders.effects.set.map((reminder) => reminderView(reminder, Date.now(), zone)),
+          cancelled: reminders.effects.cancelled.map((reminder) => reminderView(reminder, Date.now(), zone)),
+        },
         unconfirmed,
         cutOff: Boolean(timing?.errorDetail?.startsWith("cut off")),
         activeAgentId: db.getThread(thread.id)?.active_agent_id ?? nextAgentId,
@@ -479,6 +506,19 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       hardTime,
     });
     const box = toolbox;
+    // Reminders: the clock when they ask for one, the pending list when they ask or talk about them.
+    const zone = ownerTimeZone();
+    const reminderAsk = asksReminder(content);
+    const listed = reminderAsk || mentionsReminders(content) ? db.reminders.pending(CONTEXT_LIMIT) : null;
+    reminderBox = createReminderToolbox({
+      db,
+      ownerText: content,
+      agentId: speaker.id,
+      threadId: thread.id,
+      listedIds: new Set((listed ?? []).map((reminder) => reminder.id)),
+      timeZone: zone,
+    });
+    const remindersBox = reminderBox;
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -496,6 +536,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
+      reminders: listed ? { now: Date.now(), timeZone: zone, clock: reminderAsk, pending: listed } : undefined,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(useDeep ? cfg.modelDeep : cfg.modelFast)
@@ -533,11 +574,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       deep: useDeep,
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
-      tools: MEMORY_TOOLS,
+      tools: HUB_TOOLS,
       onToolCalls: (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
-        const results = calls.map((call) => box.apply(call));
+        const results = calls.map((call) => (remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call)));
         // A summon written before the call stays the last line, whatever she says after it.
         gate.lift();
         const spoken = gate.spoken();
@@ -556,6 +597,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       onEndTurn: () => {
         // Once per owner message: a retry after a mood-only reply doesn't get a second nudge.
         if (memoryCheck || box.saveAttempts() > 0 || box.effects.completed.length || box.effects.updated.length) return null;
+        // "I'll remember to remind you" with a reminder set is about the reminder, not memory.
+        if (remindersBox.calls() > 0) return null;
         // Their yes just accepted what she offered: "it's saved" is true.
         if (recallAlso?.length) return null;
         const said = parseHandoffDirective(gate.raw());
