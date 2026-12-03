@@ -59,7 +59,7 @@ nefarith/
   apps/web/               React client (also what macOS and iOS will load)
   apps/macos/, apps/ios/  planned thin shells (README only)
   services/voice/         versioned Kokoro / Qwen speech server
-  tools/                  dev launcher, live2d, personality, voice-lab, vrm
+  tools/                  dev launcher, icons, live2d, personality, voice-lab, vrm
   character/              five personality notes
   assets/vrm/             manifest + local .vrm binaries (gitignored)
   notes/                  owner markdown (content gitignored)

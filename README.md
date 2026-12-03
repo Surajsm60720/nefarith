@@ -31,6 +31,7 @@ services/
   voice/      local speech server (Python): Kokoro, Qwen3-TTS, Qwen3-ASR
 tools/
   dev/        npm run dev launcher, voice end-to-end smoke
+  icons/      web icon set from one SVG (npm run icons)
   live2d/     Live2D import, fetch, and recolour pipeline
   personality/  personality and memory checks, scenario sets
   voice-lab/  mood-delivery listening lab

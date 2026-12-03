@@ -33,6 +33,21 @@ A 2D view landed 2 Dec 2026: the cast as Live2D models (licensed per companion, 
 
 Memory proposals landed early (1 Dec 2026), ahead of the action spine: typed memories, proposals the owner accepts in the panel or by saying yes, tasks closed by voice. Since 2 Dec 2026 memory writes are real tool calls (`save_memory`, `propose_memory`, `complete_task`, `correct_memory`) in a tool loop inside the streamed reply — the tool-calling spike's loop, with write tools gated by the existing consent rules rather than confirm cards. Summon and hand_back are still text directives.
 
+## Real app icon
+
+The icon today is an interim mark (3 Dec 2026): Nef's cast sigil, an "N" in a teal ring on the night colour. When the real icon exists, it goes everywhere below.
+
+Swap: replace `apps/web/public/icons/icon.svg` (and `icon-small.svg`, the simplified drawing for 16–48 px tabs, or delete it to use `icon.svg` there too), then run `npm run icons`. That regenerates every web file in the first row; the macOS and iOS rows are made when those shells exist, from the same SVG.
+
+| Where | Files | Sizes |
+| --- | --- | --- |
+| Web: browser tab | `apps/web/public/favicon.ico`, `icons/favicon.svg`, `icons/favicon-16.png`, `icons/favicon-32.png` | 16, 32, 48 (ico), SVG |
+| Web: home screen (iOS Safari "Add to Home Screen") | `icons/apple-touch-icon.png` | 180 |
+| Web: installed app (PWA manifest, `manifest.webmanifest`) | `icons/icon.svg`, `icons/icon-192.png`, `icons/icon-512.png`, `icons/icon-maskable-512.png` | 192, 512, maskable 512 (mark inside the central 80%) |
+| macOS helper: app icon (`apps/macos`, planned) | `AppIcon.appiconset` | 16, 32, 128, 256, 512 at @1x and @2x (up to 1024) |
+| macOS helper: menu-bar icon (planned) | template image, monochrome with alpha (`isTemplate`) | 18 pt (18 and 36 px), drawn separately: a filled N or the ring alone, no colour |
+| iOS shell: app icon (`apps/ios`, planned) | `AppIcon.appiconset`, single-size | 1024, plus dark and tinted variants; no transparency |
+
 ## Rules the action spine must keep
 
 - Companions speak; the hub owns tools. Any companion can call a tool through the gate; Capella is the default voice for Mac chores, not the owner.

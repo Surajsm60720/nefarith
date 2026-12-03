@@ -16,7 +16,8 @@
     "vrm:design": "tmp/kokoro/venv/bin/python -I tools/vrm/vrm_design.py",
     "live2d:fetch": "node tools/live2d/fetch.mjs",
     "live2d:import": "node tools/live2d/import.mjs",
-    "live2d:rigs": "node tools/live2d/rigs.mjs"
+    "live2d:rigs": "node tools/live2d/rigs.mjs",
+    "icons": "node tools/icons/build.mjs"
   },
   "engines": {
     "node": ">=24"

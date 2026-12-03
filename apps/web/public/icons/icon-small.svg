@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- The same mark drawn for 16–48 px (browser tabs): the coin fills the square, the N is heavier. -->
+  <title>Nefarith</title>
+  <circle cx="256" cy="256" r="242" fill="#193237" stroke="#7fa2a2" stroke-width="28"/>
+  <path fill="#d2e0e0" d="M126 110H204V402H126Z M308 110H386V402H308Z M126 110H226L386 402H286Z"/>
+</svg>

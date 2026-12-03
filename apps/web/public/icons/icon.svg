@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Interim mark: Nef's cast sigil on the night stage. Replace this file and run `npm run icons`. -->
+  <title>Nefarith</title>
+  <rect width="512" height="512" rx="112" fill="#14121b"/>
+  <circle cx="256" cy="256" r="196" fill="#193237"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#7fa2a2" stroke-width="14"/>
+  <circle cx="256" cy="256" r="160" fill="none" stroke="#7fa2a2" stroke-opacity="0.3" stroke-width="5"/>
+  <path fill="#c4d6d6" d="M170 160H220V352H170Z M292 160H342V352H292Z M170 160H234L342 352H278Z"/>
+</svg>
