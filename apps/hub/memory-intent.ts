@@ -373,6 +373,24 @@ export function correctionConsent(
   return 0;
 }
 
+/**
+ * The owner's own words carry this change: they name what the old memory is
+ * about and supply the new detail ("update chicken to beef", "not peanuts,
+ * shellfish"). A passing mention ("I had chicken for lunch") supplies nothing
+ * new, so it never rewrites a memory. Every change still shows with Undo.
+ */
+export function ownerSuppliesFix(args: { before: string; after: string; ownerText: string }): boolean {
+  const own = new Set([...contentWords(args.ownerText)].filter((word) => !TOUCH_GENERIC.has(word)));
+  if (!own.size) return false;
+  const before = contentWords(args.before);
+  if (!overlaps(own, before)) return false;
+  const added = new Set([...contentWords(args.after)].filter((word) => !before.has(word) && !TOUCH_GENERIC.has(word)));
+  return overlaps(own, added);
+}
+
+/** Words too common in memories to say which one is meant. */
+const TOUCH_GENERIC = new Set("love loves loving like likes liked hate hates enjoy enjoys want wants need needs prefer prefers much lot always never usually remember memory memories note notes line update change edit".split(" "));
+
 /** Words that say nothing about which memory is meant. */
 const FIX_STOPWORDS = new Set(
   "the and for you your are was were with that this what when where which who why how can could would should will have has had not but all any just like about into from they them their there then than its it's i'm i've i'd i'll me my mine our ours she her his him also very really okay yeah yes no hey owner owner's owners is are be been being a an of to in on at by it as or so do does did wrong right actually sorry".split(" "),

@@ -1,7 +1,7 @@
 import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents.ts";
 import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
-import { contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedObjects } from "./memory-intent.ts";
+import { answerToProposal, contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, ownerSuppliesFix, savePlanFor, statedObjects } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
 
@@ -276,11 +276,20 @@ export function createMemoryToolbox(args: {
       status: "refused",
     });
     if (!fix || !fix.content) return refused("give the id and the whole corrected sentence");
-    if (!corrections) return refused("they didn't ask for that change");
-    if (counts.fix >= Math.min(corrections, MEMORY_LINE_CAPS.fix)) return refused("one correction per thing they said was wrong");
+    const before = recalledIds.has(fix.id) ? db.memory.get(fix.id)?.content : undefined;
+    // Their words name the memory and the new detail, now or just before a yes: the change is theirs.
+    const saidYes = answerToProposal(ownerText) === "yes";
+    const supplied =
+      before != null &&
+      (ownerSuppliesFix({ before, after: fix.content, ownerText }) ||
+        (saidYes && ownerSuppliesFix({ before, after: fix.content, ownerText: `${args.prior?.previousOwner ?? ""} ${args.prior?.lastReply ?? ""}` })));
+    const allowed = Math.max(corrections, supplied ? 1 : 0);
+    if (!allowed) return refused("they didn't ask for that change");
+    if (counts.fix >= Math.min(allowed, MEMORY_LINE_CAPS.fix)) return refused("one correction per thing they said was wrong");
     if (!recalledIds.has(fix.id)) return refused("that isn't one of the memories in front of you");
     const current = db.memory.get(fix.id);
-    if (!current || !fixFits({ before: current.content, after: fix.content, ownerText, recentText: recallText })) {
+    const fitText = saidYes ? `${ownerText} ${args.prior?.previousOwner ?? ""} ${args.prior?.lastReply ?? ""}` : ownerText;
+    if (!current || !fixFits({ before: current.content, after: fix.content, ownerText: fitText, recentText: recallText })) {
       return refused("that doesn't fit what they corrected");
     }
     const changed = db.memory.correct(fix.id, fix.content, now());

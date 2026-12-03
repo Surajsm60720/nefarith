@@ -187,6 +187,23 @@ describe("memory tools through the consent gates", () => {
     assert.match(box("finished").apply(call("complete_task", { id: 99999 })).content, /isn't an open task/);
   });
 
+  it("the owner's real asks of 3 Dec land: their words name the memory and the new detail", () => {
+    const now = new Date().toISOString();
+    const chicken = db.memory.add({ content: "The owner really loves chicken.", kind: "preference", key: "food.likes", status: "active", now });
+    const peanuts = db.memory.add({ content: "The owner is allergic to peanuts.", kind: "fact", status: "active", now });
+    const beef = { id: chicken.id, content: "The owner really loves beef." };
+    const shellfish = { id: peanuts.id, content: "The owner is allergic to shellfish." };
+    const recalled = { recalledIds: new Set([chicken.id, peanuts.id]) };
+    assert.equal(box("hey nef, can you update the memory of me loving chicken to me loving beef instead??", recalled).apply(call("correct_memory", beef)).status, "corrected");
+    db.memory.correct(chicken.id, "The owner really loves chicken.", now);
+    const ask = "Ha, yes, that's the one. Do you want it to say you really love beef instead of chicken, word for word?";
+    assert.equal(box("yes", { ...recalled, prior: { lastReply: ask, previousOwner: "hey nef, can you update the memory of me loving chicken to me loving beef instead??" } }).apply(call("correct_memory", beef)).status, "corrected");
+    assert.equal(box("Ah, sorry, not peanuts. I meant shell, shellfish.", recalled).apply(call("correct_memory", shellfish)).status, "corrected");
+    // A passing mention supplies nothing new: no rewrite.
+    db.memory.correct(chicken.id, "The owner really loves chicken.", now);
+    assert.equal(box("I had chicken for lunch today.", recalled).apply(call("correct_memory", beef)).status, "refused");
+  });
+
   it("corrects only after a correction, only a recalled memory, only when it fits", () => {
     const sister = db.memory.add({ content: "The owner's sister's birthday is 14 March.", kind: "fact", status: "active", now: new Date().toISOString() });
     const fix = { id: sister.id, content: "The owner's sister's birthday is 14 April." };
