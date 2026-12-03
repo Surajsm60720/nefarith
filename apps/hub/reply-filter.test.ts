@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
-import { selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { HUB_TOOLS } from "./memory-tools.ts";
+import { dropToolCallText, HUB_TOOL_NAMES, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
 function gated(text: string, agentId: string, size: number): string {
@@ -246,4 +247,34 @@ describe("the meta guard keeps real content (re-review, 3 Dec)", () => {
       for (const size of [1, 5, 1000]) assert.equal(gated(`mood neutral 0.3\n${text}`, agent, size).trim(), want, `chunk ${size}`);
     });
   }
+});
+
+describe("pseudo tool calls are never shown or spoken (Sunny, 3 Dec: \"bright_set_reminder: game night\")", () => {
+  it("knows every hub tool", () => {
+    assert.deepEqual([...HUB_TOOL_NAMES], HUB_TOOLS.map((tool) => tool.name));
+  });
+
+  const cases: [string, string][] = [
+    [
+      "mood happy 0.6\nOoh, game night at eight, I love that for you! I'll set the reminder now.\n\nbright_set_reminder: game night\nDone, your game night reminder is set for 8 p.m. today.",
+      "Ooh, game night at eight, I love that for you! I'll set the reminder now.\n\nDone, your game night reminder is set for 8 p.m. today.",
+    ],
+    ["mood happy 0.5\nOn it.\nset_reminder(text=\"drink water\", in_seconds=20)\nGo drink!", "On it.\nGo drink!"],
+    ["mood happy 0.5\nOn it.\n`save_memory` {\"kind\": \"fact\"}\nKept.", "On it.\nKept."],
+    ["mood neutral 0.3\nOkay. functions.cancel_reminder: 3\nGone.", "Okay. \nGone."],
+    ["mood neutral 0.3\nSure, correct_memory(id=6) and done.", "Sure, and done."],
+    ["mood happy 0.5\n**set_reminder**: water\nDone!", "Done!"],
+    ["mood happy 0.5\nmood bright_set_reminder: game night\nDone!", "Done!"],
+    // Ordinary words stay.
+    ["mood happy 0.5\nI'll set a reminder for your memory test.", "I'll set a reminder for your memory test."],
+    ["mood happy 0.5\nSave memory space by closing tabs.", "Save memory space by closing tabs."],
+  ];
+  it.each(cases)("at every chunk size: %j", (raw, expected) => {
+    for (const size of [1, 2, 3, 5, 7, 11, 1000]) assert.equal(gated(raw, "sonora", size).trim(), expected, `size ${size}`);
+  });
+
+  it("a whole reply loses the line and the name", () => {
+    assert.equal(dropToolCallText("Okay!\nbright_set_reminder: game night\nDone.", true), "Okay!\nDone.");
+    assert.equal(dropToolCallText("Nothing to see here.", true), "Nothing to see here.");
+  });
 });

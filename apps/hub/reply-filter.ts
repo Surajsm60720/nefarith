@@ -512,3 +512,69 @@ export function dropMetaLead(text: string, final: boolean, names: string[]): str
 export function metaLeadHold(text: string, names: string[]): number | null {
   return metaLead(text, false, names).hold;
 }
+
+/*
+ * Pseudo tool calls: a tool's name written as text instead of called. On
+ * 3 Dec Sunny's reply carried "bright_set_reminder: game night" (her old
+ * emotion word glued to the tool's name) on a line of its own, shown and
+ * spoken. A line that opens with a hub tool's name is dropped whole; a name
+ * mid-line goes with its arguments ("(…)", "{…}" or ": …" to the sentence end).
+ */
+
+/** Every tool the hub gives a companion (HUB_TOOLS); a test keeps the two in step. */
+export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder"] as const;
+const TOOL_ALT = HUB_TOOL_NAMES.join("|");
+/** Markup a pseudo call may sit behind: backticks, bold, a bullet, a bracket. */
+const CALL_MARKUP = String.raw`[ \t\`*_>\-•\[(]*`;
+const PSEUDO_CALL_LINE = new RegExp(String.raw`^${CALL_MARKUP}(?:(?:\*\*)?mood(?:\*\*)?[: \t]+)?[\w.]*?(?:${TOOL_ALT})\w*`, "i");
+/**
+ * A name mid-line with its arguments and one space after. Never the space
+ * before: that may already be out, and the gate never takes text back.
+ */
+const TOOL_MENTION = new RegExp(
+  String.raw`(?<![\w.])\`?[\w.]*?(?:${TOOL_ALT})\w*\`?(?:[ \t]*\([^)\n]*\)|[ \t]*\{[^}\n]*\}|[ \t]*:[^\n.!?]*)?[ \t]?`,
+  "gi",
+);
+const MAY_NAME_TOOL = new RegExp(TOOL_ALT, "i");
+
+/** Drop pseudo tool-call lines and tool names; `final` closes the last line. */
+export function dropToolCallText(text: string, final: boolean): string {
+  if (!MAY_NAME_TOOL.test(text)) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  for (const [index, line] of lines.entries()) {
+    const closed = index < lines.length - 1 || final;
+    if (PSEUDO_CALL_LINE.test(line)) {
+      // An open line stays (held by the gate) until it ends.
+      if (closed) continue;
+      out.push(line);
+      continue;
+    }
+    // Mid-line, a name goes with its arguments once the line is closed; until then the gate holds it.
+    out.push(closed ? line.replace(TOOL_MENTION, "") : line);
+  }
+  return out.join("\n");
+}
+
+/**
+ * Offset from which the end of `text` could still turn into a pseudo call,
+ * or null: a line's first word until it ends (it may yet grow a tool's name,
+ * "bright" → "bright_set_reminder"), a line opening with one until it ends,
+ * and a word still arriving mid-line.
+ */
+export function toolCallHold(text: string): number | null {
+  const start = text.lastIndexOf("\n") + 1;
+  const open = text.slice(start);
+  if (!open) return null;
+  // The newline before it waits too: if the line turns out to be a directive, the gate holds that newline.
+  const lineHold = Math.max(0, start - 1);
+  if (PSEUDO_CALL_LINE.test(open)) return lineHold;
+  if (new RegExp(String.raw`^${CALL_MARKUP}[\w.]+$`).test(open)) return lineHold;
+  // A name mid-line: held from there to the line's end, when it's taken out with its arguments.
+  const named = new RegExp(String.raw`(?<![\w.])\`?[\w.]*?(?:${TOOL_ALT})`, "i").exec(open);
+  if (named) return start + named.index;
+  // A word still arriving mid-line may yet become one ("bright" → "bright_set_reminder"); a word is
+  // let out whole, so taking one out never touches text already sent.
+  const word = /(?<![\w.])[\w.]+$/.exec(open);
+  return word ? start + word.index : null;
+}

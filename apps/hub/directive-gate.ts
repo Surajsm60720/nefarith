@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -175,7 +175,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const open = final ? null : CONTROL_OPEN.exec(base);
     if (open) base = base.slice(0, open.index);
     const found = extractMoodLines(base, options.moodFor, final);
-    const filtered = dropMetaLead(dropNarration(dropNarratedLines(stripSelfLabels(found.text, names), final), final), final, names);
+    const filtered = dropMetaLead(dropNarration(dropNarratedLines(stripSelfLabels(dropToolCallText(found.text, final), names), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
     clean = stripIdsOutsideDirectives(filtered);
     mood = found.mood;
@@ -204,7 +204,9 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const label = final ? null : selfLabelHold(clean, names);
     // A companion's sentence that opens like bookkeeping ("Task #5 is…") waits until it ends: it may be dropped.
     const narration =
-      final || !options.moodFor ? null : minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names));
+      final || !options.moodFor
+        ? null
+        : minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
