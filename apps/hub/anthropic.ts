@@ -118,7 +118,15 @@ export type TranslateResult = {
   /** "max_tokens" means the English was cut off. */
   stopReason?: string | null;
 };
-export type Translate = (args: { system: string; text: string; maxTokens: number }) => Promise<TranslateResult>;
+export type Translate = (args: {
+  system: string;
+  text: string;
+  maxTokens: number;
+  /** Defaults to the gloss model. */
+  model?: string;
+  /** Aborts the request (a timeout). */
+  signal?: AbortSignal;
+}) => Promise<TranslateResult>;
 
 /**
  * One short, non-streamed call on the gloss model (Haiku), same key and
@@ -127,16 +135,20 @@ export type Translate = (args: { system: string; text: string; maxTokens: number
  */
 export function createTranslator(cfg: Config): Translate {
   const client = clientFor(cfg);
-  return async ({ system, text, maxTokens }) => {
+  return async ({ system, text, maxTokens, model: wanted, signal }) => {
     if (!cfg.anthropicApiKey) throw new Error("ANTHROPIC_API_KEY is not set");
+    const model = wanted ?? cfg.modelGloss;
     const started = performance.now();
-    const response = await client.messages.create({
-      model: cfg.modelGloss,
-      max_tokens: maxTokens,
-      system,
-      messages: [{ role: "user", content: text }],
-      ...thinkingOff(cfg.modelGloss),
-    } as Parameters<typeof client.messages.create>[0] & { stream?: false });
+    const response = await client.messages.create(
+      {
+        model,
+        max_tokens: maxTokens,
+        system,
+        messages: [{ role: "user", content: text }],
+        ...thinkingOff(model),
+      } as Parameters<typeof client.messages.create>[0] & { stream?: false },
+      signal ? { signal } : undefined,
+    );
     const message = response as Anthropic.Message;
     if (message.stop_reason === "refusal") throw new Error("The model declined to translate this line");
     const usage = message.usage as {
@@ -147,7 +159,7 @@ export function createTranslator(cfg: Config): Translate {
     };
     return {
       text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("").trim(),
-      model: message.model || cfg.modelGloss,
+      model: message.model || model,
       latencyMs: Math.round(performance.now() - started),
       inputTokens: usage?.input_tokens ?? null,
       outputTokens: usage?.output_tokens ?? null,

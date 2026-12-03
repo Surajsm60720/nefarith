@@ -50,6 +50,10 @@ export const LATE_MS = 2 * MINUTE_MS;
 export const MAX_AHEAD_MS = 365 * DAY_MS;
 /** How long a cancelled reminder can be brought back. */
 export const REMINDER_UNDO_MS = 10 * MINUTE_MS;
+/** How often due reminders are checked: fine enough that "in 15 seconds" lands on time. */
+export const REMINDER_TICK_MS = 5_000;
+/** Reminders that went off this recently are in a turn's context when the owner talks about reminders or the time. */
+export const RECENT_FIRED_MS = 3 * 60 * MINUTE_MS;
 /** Pending reminders shown to the model in one turn. */
 export const CONTEXT_LIMIT = 8;
 export const TEXT_MAX = 200;
@@ -301,10 +305,13 @@ export type ReminderTimeResult =
   | { ok: true; dueMs: number }
   | { ok: false; code: "missing" | "both" | "invalid" | "past" | "too-far" | "ambiguous" | "nonexistent"; reason: string };
 
+/** The shortest reminder: "in 5 seconds" goes off in 10. */
+export const MIN_SECONDS = 10;
+
 const TIME_REASONS = {
-  missing: "give a time: either at or in_minutes",
-  both: "give either at or in_minutes, not both",
-  invalid: 'at must be the owner\'s local time written like "2026-12-03T18:00", and in_minutes a whole number',
+  missing: "give a time: one of at, in_minutes or in_seconds",
+  both: "give only one of at, in_minutes or in_seconds",
+  invalid: 'at must be the owner\'s local time written like "2026-12-03T18:00", and in_minutes or in_seconds a whole number',
   past: "that time has already passed",
   "too-far": "that's more than a year away",
   ambiguous: "that time happens twice that night (the clocks go back), so it's ambiguous; ask them which one they mean",
@@ -320,15 +327,35 @@ function withinRange(dueMs: number, nowMs: number): ReminderTimeResult {
   return { ok: true, dueMs };
 }
 
-/** The tool's time: exactly one of `at` (owner-local "YYYY-MM-DDTHH:MM") or `in_minutes`. */
-export function resolveReminderTime(input: { at?: unknown; in_minutes?: unknown }, nowMs: number, timeZone: string): ReminderTimeResult {
-  const hasAt = input.at !== undefined && input.at !== null && input.at !== "";
-  const hasIn = input.in_minutes !== undefined && input.in_minutes !== null && input.in_minutes !== "";
-  if (hasAt && hasIn) return refuse("both");
-  if (!hasAt && !hasIn) return refuse("missing");
+/**
+ * The tool's time: exactly one of `at` (owner-local "YYYY-MM-DDTHH:MM"),
+ * `in_minutes`, or `in_seconds` (at least MIN_SECONDS: "in fifteen seconds"
+ * is fifteen seconds, not a minute).
+ */
+export function resolveReminderTime(
+  input: { at?: unknown; in_minutes?: unknown; in_seconds?: unknown },
+  nowMs: number,
+  timeZone: string,
+): ReminderTimeResult {
+  const given = (value: unknown) => value !== undefined && value !== null && value !== "";
+  const hasAt = given(input.at);
+  const hasIn = given(input.in_minutes);
+  const hasSeconds = given(input.in_seconds);
+  if (Number(hasAt) + Number(hasIn) + Number(hasSeconds) > 1) return refuse("both");
+  if (!hasAt && !hasIn && !hasSeconds) return refuse("missing");
+  const whole = (value: unknown) => {
+    const n = typeof value === "string" ? Number(value) : value;
+    return typeof n === "number" && Number.isInteger(n) ? n : null;
+  };
+  if (hasSeconds) {
+    const seconds = whole(input.in_seconds);
+    if (seconds == null) return refuse("invalid");
+    if (seconds <= 0) return refuse("past");
+    return withinRange(nowMs + Math.max(MIN_SECONDS, seconds) * 1000, nowMs);
+  }
   if (hasIn) {
-    const minutes = typeof input.in_minutes === "string" ? Number(input.in_minutes) : input.in_minutes;
-    if (typeof minutes !== "number" || !Number.isInteger(minutes)) return refuse("invalid");
+    const minutes = whole(input.in_minutes);
+    if (minutes == null) return refuse("invalid");
     return withinRange(nowMs + minutes * MINUTE_MS, nowMs);
   }
   if (typeof input.at !== "string") return refuse("invalid");
@@ -394,8 +421,9 @@ export function localWhen(ms: number, nowMs: number, timeZone: string): string {
   return `on ${day} at ${clock}`;
 }
 
-/** "in 5 min", "in 2 h 10 min", "in 3 days". */
+/** "in 20 s", "in 5 min", "in 2 h 10 min", "in 3 days". */
 export function inWords(deltaMs: number): string {
+  if (deltaMs < 90_000) return `in ${Math.max(1, Math.round(deltaMs / 1000))} s`;
   const minutes = Math.max(1, Math.round(deltaMs / MINUTE_MS));
   if (minutes < 60) return `in ${minutes} min`;
   if (minutes < 48 * 60) {
@@ -423,12 +451,19 @@ export function clockLine(nowMs: number, timeZone: string): string {
   const wall = wallClock(nowMs, timeZone);
   const pad = (n: number) => String(n).padStart(2, "0");
   const iso = `${wall.year}-${pad(wall.month)}-${pad(wall.day)}T${pad(wall.hour)}:${pad(wall.minute)}`;
-  return `Right now it's ${day}, ${clockWords(nowMs, timeZone)} on the owner's clock (${iso}, ${timeZone}). For set_reminder, give "at" in that same local form, YYYY-MM-DDTHH:MM, or in_minutes from now.`;
+  return `Right now it's ${day}, ${clockWords(nowMs, timeZone)} on the owner's clock (${iso}, ${timeZone}). For set_reminder, give "at" in that same local form, YYYY-MM-DDTHH:MM, or in_minutes from now, or in_seconds for anything under a few minutes.`;
 }
 
 /** `[reminder #4] call mum — today at 6:00 pm` */
 export function reminderContextLine(reminder: Pick<Reminder, "id" | "text" | "due_at">, nowMs: number, timeZone: string): string {
   return `[reminder #${reminder.id}] ${reminder.text} — ${localWhen(Date.parse(reminder.due_at), nowMs, timeZone)}`;
+}
+
+/** `[reminder #2 went off today at 5:30 pm] drink some water (they marked it done)` */
+export function firedContextLine(reminder: Pick<Reminder, "id" | "text" | "due_at" | "fired_at" | "status">, nowMs: number, timeZone: string): string {
+  const at = Date.parse(reminder.fired_at ?? reminder.due_at);
+  const done = reminder.status === "done" ? " (they marked it done)" : "";
+  return `[reminder #${reminder.id} went off ${localWhen(at, nowMs, timeZone)}] ${reminder.text}${done}`;
 }
 
 /**
@@ -500,6 +535,22 @@ export function asksCancel(text: string): boolean {
   );
 }
 
+const NUMBER_WORDS = "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve";
+/**
+ * The owner talks about the time: "what time is it", "it's five thirty
+ * already", "it's 6pm", "half past", 何時. Then she should know what went off.
+ */
+export function mentionsTime(text: string): boolean {
+  const lower = text.toLowerCase().replace(/[’‘]/g, "'");
+  return (
+    /\bwhat time\b|\bthe time\b|\btime is it\b|\bo'clock\b|\bhalf past\b|\bquarter (?:past|to)\b/.test(lower) ||
+    /\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)/.test(lower) ||
+    /\b\d{1,2}:\d{2}\b/.test(lower) ||
+    new RegExp(String.raw`\b(?:it's|its|it is)\s+(?:already\s+)?(?:${NUMBER_WORDS})(?:\s+(?:thirty|fifteen|forty(?:-|\s)five|o'clock))?\b`).test(lower) ||
+    /何時|時間/.test(text)
+  );
+}
+
 /**
  * The owner talks about reminders without asking for one: "what reminders do I
  * have", "cancel the 6pm one", "snooze that alarm", リマインダー.
@@ -521,13 +572,14 @@ export const REMINDER_TOOLS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "set_reminder",
     description:
-      "Only when the owner asks to be reminded (\"remind me to…\", \"don't let me forget\", \"set a timer\", リマインドして). The hub sends the reminder at that time; saying you'll remind them without this call does nothing. Give exactly one of at (their local time, from the clock line) or in_minutes.",
+      "Only when the owner asks to be reminded (\"remind me to…\", \"don't let me forget\", \"set a timer\", リマインドして). The hub sends the reminder at that time; saying you'll remind them without this call does nothing. Give exactly one of at (their local time, from the clock line), in_minutes, or in_seconds (for anything under a few minutes: \"in fifteen seconds\" is in_seconds 15).",
     input_schema: {
       type: "object",
       properties: {
         text: { type: "string", description: 'What to remind them of, a short phrase in their words, e.g. "call mum".' },
         at: { type: "string", description: "Their local date and time, YYYY-MM-DDTHH:MM." },
         in_minutes: { type: "integer", description: "Minutes from now, for \"in 20 minutes\"." },
+        in_seconds: { type: "integer", description: "Seconds from now, for \"in 15 seconds\" or \"in 90 seconds\" (at least 10)." },
       },
       required: ["text"],
       additionalProperties: false,
@@ -706,13 +758,51 @@ function inRiskSession(db: Pick<Db, "listMessages">, threadId: string, now: Date
   return atRiskNow(messages, now);
 }
 
+/** Her words for a reminder going off, or null for the templated line. Never throws. */
+export type ComposeReminder = (args: {
+  reminder: Reminder;
+  agentId: string;
+  late: boolean;
+  nowMs: number;
+  timeZone: string;
+  locale: VoiceLocale;
+  threadId: string | null;
+}) => Promise<string | null>;
+
+/** A line written ahead of firing, used only if the reminder still fires as planned (same speaker, same lateness). */
+export type ComposedLine = { line: string; agentId: string; late: boolean };
+
+/**
+ * Who will say a due reminder and whether it's late, as fireDueReminders
+ * will decide it; null while its chat is in a risk session (it waits).
+ */
+export function firingPlan(
+  db: Pick<SchedulerDb, "getThread" | "listThreads" | "listMessages">,
+  reminder: Reminder,
+  now: Date,
+): { agentId: string; late: boolean; locale: VoiceLocale; threadId: string | null } | null {
+  const target = (reminder.thread_id ? db.getThread(reminder.thread_id) : undefined) ?? db.listThreads()[0];
+  if (target && inRiskSession(db, target.id, now)) return null;
+  const late = now.getTime() - Date.parse(reminder.due_at) > LATE_MS;
+  const agentId = target
+    ? target.active_agent_id && isAgentId(target.active_agent_id)
+      ? target.active_agent_id
+      : "nef"
+    : reminder.agent_id && isAgentId(reminder.agent_id)
+      ? reminder.agent_id
+      : "nef";
+  return { agentId, late, locale: normalizeVoiceLocale(target?.voice_locale), threadId: target?.id ?? null };
+}
+
 /**
  * Fires every pending reminder whose time has come: marks it fired (late when
- * over LATE_MS overdue), puts a templated line from its companion in its chat
- * (the newest chat when that one is gone, a new one when there is none), and
- * returns the events to send. Safe to call again: a fired reminder is claimed once.
+ * over LATE_MS overdue), puts a line from its companion in its chat (the
+ * newest chat when that one is gone, a new one when there is none), and
+ * returns the events to send. The line is her own words from `lines` when one
+ * was written for this firing, else the template. Safe to call again: a fired
+ * reminder is claimed once.
  */
-export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: string }): ReminderEvent[] {
+export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: string; lines?: Map<number, ComposedLine> }): ReminderEvent[] {
   const { db } = args;
   const timeZone = args.timeZone ?? ownerTimeZone();
   const nowMs = args.now.getTime();
@@ -734,7 +824,11 @@ export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: 
         db.createThread(randomUUID(), "Reminders", nowIso, reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : "nef");
       // Whoever is on stage in that chat says it, whoever set it.
       const agentId = thread.active_agent_id && isAgentId(thread.active_agent_id) ? thread.active_agent_id : "nef";
-      const line = reminderLine({ text: reminder.text, late, dueMs, nowMs, timeZone, locale: normalizeVoiceLocale(thread.voice_locale) });
+      const composed = args.lines?.get(reminder.id);
+      const line =
+        composed && composed.agentId === agentId && composed.late === late
+          ? composed.line
+          : reminderLine({ text: reminder.text, late, dueMs, nowMs, timeZone, locale: normalizeVoiceLocale(thread.voice_locale) });
       const message: Message = {
         id: randomUUID(),
         thread_id: thread.id,
@@ -768,17 +862,48 @@ export function startReminderScheduler(args: {
   intervalMs?: number;
   timeZone?: string;
   onError?: (error: unknown) => void;
+  /** Her words for each reminder as it goes off; without it, the templated line. */
+  compose?: ComposeReminder;
 }): () => void {
   const now = args.now ?? (() => new Date());
+  const emitAll = (events: ReminderEvent[]) => {
+    for (const event of events) args.emit("reminder", event);
+  };
+  /** A tick still writing lines: the next one waits, so a reminder is never composed twice. */
+  let running = false;
   const tick = () => {
+    if (running) return;
     try {
-      for (const event of fireDueReminders({ db: args.db, now: now(), timeZone: args.timeZone })) args.emit("reminder", event);
+      const at = now();
+      const compose = args.compose;
+      const due = compose ? args.db.reminders.due(at.toISOString()) : [];
+      if (!compose || !due.length) {
+        emitAll(fireDueReminders({ db: args.db, now: at, timeZone: args.timeZone }));
+        return;
+      }
+      running = true;
+      const zone = args.timeZone ?? ownerTimeZone();
+      const lines = new Map<number, ComposedLine>();
+      void Promise.all(
+        due.map(async (reminder) => {
+          const plan = firingPlan(args.db, reminder, at);
+          if (!plan) return;
+          const line = await compose({ reminder, ...plan, nowMs: at.getTime(), timeZone: zone }).catch(() => null);
+          if (line) lines.set(reminder.id, { line, agentId: plan.agentId, late: plan.late });
+        }),
+      )
+        .then(() => emitAll(fireDueReminders({ db: args.db, now: now(), timeZone: args.timeZone, lines })))
+        .catch((error) => args.onError?.(error))
+        .finally(() => {
+          running = false;
+        });
     } catch (error) {
+      running = false;
       args.onError?.(error);
     }
   };
   tick();
-  const timer = setInterval(tick, args.intervalMs ?? 15_000);
+  const timer = setInterval(tick, args.intervalMs ?? REMINDER_TICK_MS);
   timer.unref();
   return () => clearInterval(timer);
 }

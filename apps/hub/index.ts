@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadAgents } from "./agents.ts";
 import { createApp } from "./app.ts";
-import { createAnthropic } from "./anthropic.ts";
+import { createAnthropic, createTranslator } from "./anthropic.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -17,7 +17,8 @@ const anthropic = createAnthropic(cfg);
 const voice = createVoice(cfg);
 const speechCache = createSpeechCache();
 
-const app = await createApp({ cfg, db, anthropic, voice, speechCache, agents });
+// A fired reminder is said in her own words: one short call on the fast model.
+const app = await createApp({ cfg, db, anthropic, voice, speechCache, agents, reminderWords: createTranslator(cfg) });
 
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
 console.log(`Nefarith hub on ${server}`);

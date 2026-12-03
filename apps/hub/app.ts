@@ -25,6 +25,7 @@ import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
+import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
 import { createEventStream, lazySse } from "./sse.ts";
 import { FRIENDSHIP_DAILY_CAP, friendshipLevel } from "./turn-context.ts";
@@ -114,10 +115,15 @@ type Deps = {
   now?: () => Date;
   /** The owner's time zone for reminders; defaults to the Mac's. */
   timeZone?: string;
-  /** How often due reminders are checked; defaults to 15 s. */
+  /** How often due reminders are checked; defaults to 5 s (REMINDER_TICK_MS). */
   reminderIntervalMs?: number;
   /** How long a cancelled reminder can be restored; defaults to 10 minutes. */
   reminderUndoMs?: number;
+  /**
+   * The short call that puts a fired reminder in her own words (the fast
+   * model, 4 s at most). Without it, reminders go off with the templated line.
+   */
+  reminderWords?: Translate;
 };
 
 const zodError = (error: z.ZodError) =>
@@ -345,6 +351,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       });
     },
     onError: (error) => app.log.error(error, "reminder tick failed"),
+    compose: deps.reminderWords
+      ? createReminderComposer({ call: deps.reminderWords, agents, model: cfg.modelFast, logUsage })
+      : undefined,
   });
   registerReminderRoutes(app, { db, events, now, timeZone, undoMs: deps.reminderUndoMs });
   // Open event streams would keep the server from closing.

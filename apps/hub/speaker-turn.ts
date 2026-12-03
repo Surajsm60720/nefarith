@@ -19,7 +19,17 @@ import { createDirectiveGate, isDirective, stripControlTags } from "./directive-
 import { parseReply } from "./emotion.ts";
 import { correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
 import { correctiveNote, createMemoryToolbox, fixClaim, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
-import { asksReminder, CONTEXT_LIMIT, createReminderToolbox, mentionsReminders, ownerTimeZone, reminderView, type ReminderToolbox } from "./reminders.ts";
+import {
+  asksReminder,
+  CONTEXT_LIMIT,
+  createReminderToolbox,
+  mentionsReminders,
+  mentionsTime,
+  ownerTimeZone,
+  RECENT_FIRED_MS,
+  reminderView,
+  type ReminderToolbox,
+} from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
@@ -523,7 +533,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Reminders: the clock when they ask for one, the pending list when they ask or talk about them.
     const zone = ownerTimeZone();
     const reminderAsk = asksReminder(content);
-    const listed = reminderAsk || mentionsReminders(content) ? db.reminders.pending(CONTEXT_LIMIT) : null;
+    const talksReminders = reminderAsk || mentionsReminders(content);
+    const talksTime = mentionsTime(content);
+    const listed = talksReminders ? db.reminders.pending(CONTEXT_LIMIT) : null;
+    // What already went off, so "it's five thirty and no reminder" meets the one she just said.
+    const recentFired =
+      talksReminders || talksTime ? db.reminders.recent(new Date(Date.now() - RECENT_FIRED_MS).toISOString(), CONTEXT_LIMIT) : [];
     reminderBox = createReminderToolbox({
       db,
       ownerText: content,
@@ -551,7 +566,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
-      reminders: listed ? { now: Date.now(), timeZone: zone, clock: reminderAsk, pending: listed } : undefined,
+      reminders:
+        listed || recentFired.length || talksTime
+          ? { now: Date.now(), timeZone: zone, clock: reminderAsk || talksTime, pending: listed, recent: recentFired }
+          : undefined,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(useDeep ? cfg.modelDeep : cfg.modelFast)

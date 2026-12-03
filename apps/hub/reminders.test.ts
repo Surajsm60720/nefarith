@@ -230,8 +230,8 @@ describe("reminder tools", () => {
     const past = tools.apply(call("set_reminder", { text: "x", at: "2026-12-03T09:00" }));
     assert.equal(past.status, "refused");
     assert.match(past.content, /already passed/);
-    assert.match(tools.apply(call("set_reminder", { text: "x" })).content, /either at or in_minutes/);
-    assert.match(tools.apply(call("set_reminder", { text: "x", at: "2026-12-03T19:00", in_minutes: 3 })).content, /not both/);
+    assert.match(tools.apply(call("set_reminder", { text: "x" })).content, /one of at, in_minutes or in_seconds/);
+    assert.match(tools.apply(call("set_reminder", { text: "x", at: "2026-12-03T19:00", in_minutes: 3 })).content, /only one of/);
   });
 
   it("cancels only a reminder listed in front of her", () => {

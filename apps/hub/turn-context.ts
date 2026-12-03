@@ -1,7 +1,7 @@
 import { laneReminder } from "./agents.ts";
 import type { CareMoment, CareNote } from "./care.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
-import { clockLine, reminderContextLine, type Reminder } from "./reminders.ts";
+import { clockLine, firedContextLine, reminderContextLine, type Reminder } from "./reminders.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -152,7 +152,15 @@ export function turnContext(args: {
    * as [reminder #id] lines, and, when they asked for one (`asksReminder`),
    * the exact local clock to resolve "at 6" against.
    */
-  reminders?: { now: number; timeZone: string; clock: boolean; pending: Pick<Reminder, "id" | "text" | "due_at">[] };
+  reminders?: {
+    now: number;
+    timeZone: string;
+    clock: boolean;
+    /** Null when the turn doesn't list them (it only talked about the time). */
+    pending: Pick<Reminder, "id" | "text" | "due_at">[] | null;
+    /** Reminders that went off in the last few hours, so she knows what already happened. */
+    recent?: Pick<Reminder, "id" | "text" | "due_at" | "fired_at" | "status">[];
+  };
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -164,10 +172,14 @@ export function turnContext(args: {
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.reminders) {
-    const { now, timeZone, clock, pending } = args.reminders;
+    const { now, timeZone, clock, pending, recent } = args.reminders;
     if (clock) lines.push(`[context] ${clockLine(now, timeZone)}`);
-    for (const reminder of pending) lines.push(reminderContextLine(reminder, now, timeZone));
-    if (!pending.length) lines.push("[context] No reminders are waiting.");
+    for (const reminder of pending ?? []) lines.push(reminderContextLine(reminder, now, timeZone));
+    if (pending && !pending.length) lines.push("[context] No reminders are waiting.");
+    if (recent?.length) {
+      for (const reminder of recent) lines.push(firedContextLine(reminder, now, timeZone));
+      lines.push("[context] Those went off and were told to them in the chat: they were set and they worked.");
+    }
   }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {
