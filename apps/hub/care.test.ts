@@ -401,10 +401,10 @@ describe("review, 3 Dec", () => {
       const state = careFor(chat.slice(0, -1));
       assert.equal(state.level, "calm", text);
       assert.ok(state.notes.includes("watch"), text);
-      // In between, she's told it's often venting.
-      assert.ok(careFor(chat.slice(0, 3)).notes.includes("venting"), text);
+      // In between, she reads each message for whether they mean it.
+      assert.equal(careFor(chat.slice(0, 3)).moment, "vent", text);
     }
-    assert.match(NOTE_HINTS.venting, /often venting/);
+    assert.match(MOMENT_HINTS.vent, /often venting[^\n]*emergency number or a crisis line/);
     // Real self-harm talk after venting makes it a full session.
     const real = careFor(owner(["kms this level is impossible", "no really, I want to die", "ok", "ok", "ok"]));
     assert.equal(real.level, "risk");

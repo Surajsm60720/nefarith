@@ -27,13 +27,14 @@ export type CareMoment =
   | "emergency"
   | "emergency-check"
   | "risk-check"
+  | "vent"
   | "fright"
   | "panic"
   | "hurting"
   | "listening";
 
 /** Extra lines for this turn. Keys of `NOTE_HINTS` (turn-context.ts). */
-export type CareNote = "maybe-acted" | "after-check" | "venting" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
+export type CareNote = "maybe-acted" | "after-check" | "asked-who-to-call" | "check-due" | "help-due" | "watch";
 
 export type CareState = {
   level: CareLevel;
@@ -232,7 +233,8 @@ export function careFor(messages: ChatTurn[]): CareState {
         next.quietTurns = 0;
         venting = false;
       } else {
-        if (venting) notes.push("venting");
+        // Venting about a game or code: she reads each message for whether they mean it, not the full risk hint.
+        if (venting) next.moment = "vent";
         else if (next.riskTurns % CHECK_EVERY === 0) notes.push("check-due");
         if (sinceHelp >= HELP_DUE_AFTER && sinceHelpDue >= HELP_DUE_SPACING) {
           notes.push("help-due");
