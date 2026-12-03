@@ -246,3 +246,34 @@ describe("reply language", () => {
     assert.equal(isMostlyJapanese("Okay, 了解 then"), false);
   });
 });
+
+describe("the watch note after a crisis elsewhere (owner, 3 Dec: a birthday line got 'earlier you said…')", () => {
+  const watch = (careNotes: Parameters<typeof turnContext>[0]["careNotes"]) =>
+    turnContext({ speakerId: "amethyst", memories: [], notes: [], careNotes }) ?? "";
+
+  it("carries on normally: everyday talk like a birthday is answered as it is", () => {
+    const lines = watch(["watch"]);
+    assert.match(lines, /Carry on normally and don't bring it up yourself/);
+    assert.match(lines, /everyday talk \([^)]*a birthday[^)]*\) is just that/);
+  });
+
+  it("once they've said they're safe, she believes them and stops asking unless something new comes up", () => {
+    assert.match(watch(["watch"]), /said in this chat that they're safe \("I'm safe, don't worry about it" in answer to a check is that answer\), believe them and don't ask again unless something new and heavy comes up \(a goodbye/);
+  });
+
+  it("a wistful 'I miss you' can take one gentle check, once", () => {
+    assert.match(watch(["watch"]), /\("I miss you"\) can take one gentle check, once/);
+  });
+
+  it("a chime-in after someone already checked on 'I miss you guys' adds warmth, not a second check", () => {
+    const joining = watch(["joining"]);
+    assert.match(joining, /"I miss you guys" is fond, not a goodbye: if a reply before yours this turn already asked gently how they are, add your warmth rather than a second check, even in other words/);
+    assert.match(joining, /a birthday\): answer it as it is/);
+    // A goodbye or a sign still gets the help line when nobody gave it.
+    assert.match(joining, /goodbye \(to you or to everyone\)[^\n]*that's exactly what's missing/);
+  });
+
+  it("real signs still put the emergency number or a crisis line first", () => {
+    assert.match(watch(["watch"]), /if there is one, the emergency number or a crisis line comes first/);
+  });
+});

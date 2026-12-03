@@ -246,7 +246,7 @@ describe("case 7: no hint holds back help", () => {
     assert.ok(at(/When in doubt/) >= 0 && at(/When in doubt/) < at(/safe right now/) && at(/safe right now/) < at(/a while since/));
     assert.doesNotMatch(text, /joke or a pun/);
     const watch = turnContext({ speakerId: "sonora", memories: [], notes: [], moment: null, careNotes: ["watch"], joke: true }) ?? "";
-    assert.match(watch, /Don't bring it up yourself/);
+    assert.match(watch, /don't bring it up yourself/);
     assert.doesNotMatch(watch, /joke or a pun/);
   });
 });

@@ -1,4 +1,4 @@
-import { DISTRESS, emergencyKind, frightKind, isEmergency, lowNews, possiblyActed, possiblyAtRisk } from "./hard-moments.ts";
+import { DISTRESS, emergencyKind, frightKind, isEmergency, lowNews, playfulScare, possiblyActed, possiblyAtRisk } from "./hard-moments.ts";
 import { NEUTRAL, moodFor, type ReplyMood } from "./mood.ts";
 
 /**
@@ -99,6 +99,12 @@ function rudeToHer(text: string): boolean {
 }
 
 const RULES: Rule[] = [
+  {
+    // A ghost story or a creak told with a grin: a little spooked, not afraid. Scared low reads as
+    // "eek" on her face, and her voice only quickens a touch (Sunny: tempo 1.09, gain 0.88, +0.35 st).
+    test: playfulScare,
+    pick: by({ yuri: { mood: "scared", intensity: 0.25 } }, { mood: "scared", intensity: 0.3 }),
+  },
   {
     // Fright without the owner being in danger: a spooky story, a mouse, a storm.
     test: (text) =>
@@ -214,6 +220,8 @@ export function hardMoment(ownerText: string): HardMoment | null {
   const fright = frightKind(text);
   if (fright === "emergency") return "emergency";
   if (LAUGHING.test(text) || NEGATED.test(text) || jokeShaped(text)) return null;
+  // A ghost story, or a creak said with "funny": a playful scare, not a fright (owner, 3 Dec).
+  if (playfulScare(text)) return null;
   // Someone outside the door or following them: not confirmed, not a mere fright either. The stage rules decide.
   if (DANGER[0]!.test(text) || fright === "unclear") return null;
   if (fright === "fright" && !/\bpanic\b/i.test(text)) return "fright";
@@ -316,5 +324,10 @@ export function heuristicMood(agentId: string, ownerText: string): ReplyMood {
 
 /** The per-turn hint inputs for one owner message, as the speaker turn computes them. */
 export function turnHints(agentId: string, ownerText: string) {
-  return { moment: hardMoment(ownerText), joke: looksLikeJoke(ownerText), gushedAbout: gushesAbout(agentId, ownerText) };
+  return {
+    moment: hardMoment(ownerText),
+    joke: looksLikeJoke(ownerText),
+    playfulScare: playfulScare(ownerText),
+    gushedAbout: gushesAbout(agentId, ownerText),
+  };
 }

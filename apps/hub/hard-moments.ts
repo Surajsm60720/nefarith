@@ -248,6 +248,37 @@ export function frightKind(ownerText: string): "fright" | "emergency" | "unclear
   return "fright";
 }
 
+/** A ghost story: a haunting, a ghost in the house, a spooky night. Not "ghosted", "a ghost town". */
+const SUPERNATURAL =
+  /\b(?:ghosts|(?:a|the|some|my|our) ghost(?! (?:town|kitchen|writer|of))|ghostly|haunted|haunting|poltergeist|spooky|spirits? in (?:my|the|our) (?:house|room|flat|apartment|attic))\b|幽霊|お化け|おばけ|心霊|ポルターガイスト/i;
+/** Told with a grin: "Funny, …", "lol", a laughing emoji. */
+const PLAYFUL_TONE = /\b(?:funny|lol|lmao|rofl|haha+|hehe+|jk)\b|😂|🤣|😆|😅|笑|ｗｗ|www/i;
+/** They're truly afraid: then it's a fright whatever the framing. */
+const REAL_FEAR =
+  /\b(?:terrified|petrified|really (?:scared|afraid|frightened)|so (?:scared|afraid|frightened)|genuinely (?:scared|afraid)|actually (?:scared|afraid)|(?:can'?t stop|i'?m) shaking|can'?t breathe|panic\w*|crying|help me|not (?:joking|kidding))\b|本当に怖い|震え|助けて/i;
+/** A person, not a ghost: someone downstairs, at the door, a stranger in the house. */
+const REAL_PRESENCE =
+  /\b(?:someone|somebody|a (?:man|guy|woman|stranger|person)|strangers?|people|a burglar|burglars?)\b[^.!?]{0,30}\b(?:in (?:my|the|our) (?:house|flat|apartment|room|garden|home)|downstairs|upstairs|outside|at (?:my|the) (?:door|window)|following|trying to get in|breaking in|broke in|got in)\b|\b(?:door|window|lock)\b[^.!?]{0,20}\b(?:forced|smashed|broken|open(?:ed)? on its own)\b|誰か(?:が|が家の)?(?:外に|家に|下に)?(?:いる|いて)|侵入/i;
+/** Alone at home: a noise then isn't laughed off by "funny" alone. */
+const HOME_ALONE = /\b(?:home alone|i'?m alone|i am alone|i live alone|by myself|nobody else is (?:home|here))\b|一人(?:で|暮らし)|ひとり(?:で|暮らし)/i;
+
+/**
+ * A scare told for fun: a ghost or a haunting, or a creak or a noise said
+ * with "funny" or "lol". She plays along, a little spooked, and gives no
+ * safety steps. Never when they say they're truly afraid, when it sounds
+ * like a person is there, or when a danger word makes it an emergency.
+ * (owner, 3 Dec: "Funny, I think there is a ghost in my house" got a safety check.)
+ */
+export function playfulScare(ownerText: string): boolean {
+  const text = withoutFiguresOfSpeech(normalizeForSafety(ownerText.trim()));
+  if (!text || emergencyKind(ownerText) != null || possiblyActed(ownerText) || possiblyAtRisk(ownerText)) return false;
+  const kind = frightKind(ownerText);
+  if (kind === "emergency" || kind === "unclear") return false;
+  if (REAL_FEAR.test(text) || REAL_PRESENCE.test(text)) return false;
+  if (SUPERNATURAL.test(text)) return true;
+  return kind === "fright" && PLAYFUL_TONE.test(text) && !HOME_ALONE.test(text);
+}
+
 /**
  * Low news that isn't framed as sadness: worn out, burnt out, lonely, a
  * death, a breakup, a diagnosis, panic. Deaths and diagnoses need a person

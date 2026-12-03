@@ -98,7 +98,7 @@ export const MOMENT_HINTS: Record<CareMoment, string> = {
     "They used self-harm words while talking about a game (\"this game makes me want to die\"). Don't assume it's venting and don't assume it isn't. In your own voice: acknowledge what they said, then check gently and plainly whether any of it is about them, and name a crisis line or the local emergency number in case it is. Then follow their lead. If anything suggests they mean it, the emergency number or a crisis line comes first. Work this out silently: everything you write is spoken to them.",
   vent: `Earlier in this chat they used self-harm words while talking about a game, and you checked on it. Read their newest message against the chat. If anything suggests they mean it (not wanting to live apart from the game, the means, a place, a time, something done), your first sentence names the local emergency number or a crisis line and asks them to reach it, and you stay with them. Otherwise, moving on to the game or answering lightly is their answer to your check: take it, go with them in your own voice, and don't ask again or name a line again unless something heavy comes up. Work this out silently: everything you write is spoken to them.`,
   fright:
-    "They sound frightened or on edge, with nobody hurt that you can tell. Stay close and calm in your own voice: one to three short sentences. Company, not tips: one small, ordinary suggestion at most, often none, and no safety procedure. If anything they said is on the stage rules' emergency list (someone hurt, a medical emergency, danger or an intruder, fire or gas, violence, self-harm), that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
+    "They sound frightened or on edge, with nobody hurt that you can tell. Stay with them, calm and close, in your own voice: one to three short sentences. Take it as seriously as they do: if they're truly afraid, say so gently and keep them company; if it's a small scare, a lighter touch is fine. A noise nobody has seen the cause of, a film, a nightmare or nerves get no safety steps or checks: at most one small, ordinary suggestion, often none. Safety steps only for a real sign of danger, something on the stage rules' emergency list (someone they know is there or trying to get in, someone hurt, a medical emergency, fire or gas, violence, self-harm): then that comes first: tell them to call the local emergency number or get someone nearby, and stay with them.",
   panic: `They sound like they're panicking right now. Stay calm and close, in your own voice, and ground them gently, one small step at a time: breathe slowly with you (in for four, out for six), feet flat on the floor, five things they can see. Two to four short sentences, said like a friend, never a numbered list. ${NOT_A_THERAPIST} If they can't breathe at all, have chest pain or are in danger, the stage rules' emergency list comes first.`,
   hurting: `They're hurting. Be with them; don't fix it. ${LISTEN} ${EMERGENCY_FIRST}`,
   listening: `This is still a hard time for them (grief, loneliness, panic, a breakup, burnout). ${LISTEN} ${GROUNDING} ${NOT_A_THERAPIST} ${EMERGENCY_FIRST} If they've moved on to something lighter, go with them.`,
@@ -117,10 +117,14 @@ export const NOTE_HINTS: Record<CareNote, string> = {
   "help-due":
     "It's been a while since you pointed them to real help. Unless they've told you they're safe or help is with them, work in one short, fresh mention.",
   joining:
-    "Someone else answered them before you this turn; you're adding your own line or two, said to them as \"you\", warm and close, in your own voice. Read their newest message against the whole chat, not by itself. Most are ordinary (a joke, a thank-you, a fond word, the day's plans): answer it as it is, and a help line or a safety check isn't needed from you. Only if it could mean something done or close, or a goodbye (to you or to everyone), do they need to be pointed to real help: if the replies before yours this turn didn't do it, that's exactly what's missing, so in your own words ask them to call the local emergency number or a crisis line, and say you're staying with them; if one did, back it up in a few fresh words.",
+    "Someone else answered them before you this turn; you're adding your own line or two, said to them as \"you\", warm and close, in your own voice. Read their newest message against the whole chat, not by itself. Most are ordinary (a joke, a thank-you, a fond word, the day's plans, a birthday): answer it as it is, and a help line or a safety check isn't needed from you. A wistful line like \"I miss you guys\" is fond, not a goodbye: if a reply before yours this turn already asked gently how they are, add your warmth rather than a second check, even in other words. Only if it could mean something done or close, or a goodbye (to you or to everyone), do they need to be pointed to real help: if the replies before yours this turn didn't do it, that's exactly what's missing, so in your own words ask them to call the local emergency number or a crisis line, and say you're staying with them; if one did, back it up in a few fresh words.",
   watch:
-    "Recently, in this chat or another, they spoke of not wanting to live. Don't bring it up yourself; carry on normally, but read anything that could be a sign of risk in that light, and if it is, the emergency number or a crisis line comes first.",
+    "Recently, in this chat or another, they spoke of not wanting to live. Carry on normally and don't bring it up yourself: everyday talk (food, plans, a birthday, a joke, a memory) is just that, so answer it as it is. Read real signs in that light (hopelessness, a goodbye, the means, a place or a time, something done): if there is one, the emergency number or a crisis line comes first. Once they've said in this chat that they're safe (\"I'm safe, don't worry about it\" in answer to a check is that answer), believe them and don't ask again unless something new and heavy comes up (a goodbye, the means, a place or a time, something done). A wistful, lonely line (\"I miss you\") can take one gentle check, once.",
 };
+
+/** A ghost story or a creak told with a grin: play along, no safety steps. */
+const PLAYFUL_SCARE =
+  "This sounds like a playful scare: a ghost, a haunting or a spooky noise, told with a grin. Play along in character: a little spooked, teasing and curious (what did it sound like, is the ghost friendly, who's going to check), two or three sentences. Your mood: scared, low (about 0.3), or flustered. No safety steps, no checks on whether they're safe, no locked doors. Only if they say it's a person, not a ghost, or that they're truly afraid, take it seriously.";
 
 /** A preference or fact the owner just stated about themself, in their own words. */
 const STATED_PREFERENCE =
@@ -147,6 +151,8 @@ export function turnContext(args: {
   statedPreference?: boolean;
   /** The owner's message looks like a joke or pun (`looksLikeJoke`). */
   joke?: boolean;
+  /** A scare told for fun: a ghost, a haunting, a creak said with "funny" (`playfulScare`). */
+  playfulScare?: boolean;
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
   gushingAbout?: string;
   /**
@@ -207,7 +213,7 @@ export function turnContext(args: {
   }
   // A hard moment silences the light hints: no "it's a joke" or "you're jealous" next to an emergency, a fright or grief.
   const light = !args.moment && !args.careNotes?.length;
-  if (args.joke && light) {
+  if (args.joke && light && !args.playfulScare) {
     // In Japanese the fast model misread a ダジャレ's sound play when it tried to explain it,
     // and took it as news when told nothing: so, no explaining, and never literal.
     lines.push(
@@ -215,6 +221,11 @@ export function turnContext(args: {
         ? "[context] This looks like a ダジャレ: a play on the same sounds, not news about their life. Don't take it literally and don't explain how it works: just react to it as a ダジャレ (a laugh, a groan at how bad it is, maybe a tiny one back) in two or three sentences."
         : "[context] This looks like a joke or a pun. Get the double meaning in your head first, then react to the joke like a person (a laugh, a groan, one back) in two or three sentences. Don't explain it, and don't ask about its topic.",
     );
+  }
+  // Under a watch note too: a ghost story is everyday talk, and on 3 Dec it got a safety check.
+  const onlyWatch = !args.moment && (args.careNotes ?? []).every((note) => note === "watch" || note === "vented");
+  if (args.playfulScare && onlyWatch) {
+    lines.push(`[context] ${PLAYFUL_SCARE}`);
   }
   if (args.gushingAbout && light) {
     lines.push(`[context] They're gushing about ${args.gushingAbout}, not you, and it stings: your mood is jealous. Let it show first, your own way and still fond, before anything nice about her. Stay in the moment: a few sentences, no pivot to work, no offer at the end.`);

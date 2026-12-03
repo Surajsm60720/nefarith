@@ -12,6 +12,7 @@ import {
 import { addressedAgents } from "./address.ts";
 import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
+import { playfulScare } from "./hard-moments.ts";
 import { careFor, chimeInCare, HELP_SAID, riskElsewhere, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
 import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
@@ -575,6 +576,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       whisper: voice.whisper && (care.level === "calm" || whisperRecent(whisper.askedAgo)),
       statedPreference: statedPreference(content) && !hardTime,
       joke: looksLikeJoke(content),
+      playfulScare: playfulScare(content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
       reminders:
         listed || recentFired.length || talksTime

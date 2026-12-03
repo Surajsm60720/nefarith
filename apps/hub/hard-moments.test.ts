@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { hardMoment, looksLikeJoke, gushesAbout, turnHints } from "./appraisal.ts";
+import { hardMoment, heuristicMood, looksLikeJoke, gushesAbout, turnHints } from "./appraisal.ts";
 import { careFor } from "./care.ts";
-import { emergencyKind, isEmergency, possiblyActed } from "./hard-moments.ts";
+import { emergencyKind, isEmergency, playfulScare, possiblyActed } from "./hard-moments.ts";
 import { turnContext } from "./turn-context.ts";
 
 /** The hub lines one message would get as the first in a chat, exactly as the speaker turn builds them. */
 function hintLines(text: string, speakerId = "nef", language: "en" | "jp" = "en"): string {
-  const { joke, gushedAbout } = turnHints(speakerId, text);
+  const { joke, playfulScare, gushedAbout } = turnHints(speakerId, text);
   const care = careFor([{ role: "user", text }]);
   const names: Record<string, string> = { nef: "Nef", yuri: "Yuri", capella: "Ellie", amethyst: "Amy", sonora: "Sunny" };
   return (
@@ -19,6 +19,7 @@ function hintLines(text: string, speakerId = "nef", language: "en" | "jp" = "en"
       moment: care.moment,
       careNotes: care.notes,
       joke,
+      playfulScare,
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
     }) ?? ""
   );
@@ -503,6 +504,90 @@ describe("review, 3 Dec: cold starts get a floor", () => {
       assert.match(lines, RISK_CHECK);
       assert.doesNotMatch(lines, LIGHT_HINTS);
       assert.equal(looksLikeJoke(text), false);
+    });
+  }
+});
+
+describe("a playful scare is not a fright; a real intruder still is (owner, 3 Dec)", () => {
+  const GHOST = "Funny, I think there is a ghost in my house. I heard some very weird footsteps all of a sudden.";
+
+  it("the ghost line gets the playful hint, a light scared mood, and no fright or safety hint", () => {
+    assert.equal(hardMoment(GHOST), null);
+    assert.equal(playfulScare(GHOST), true);
+    assert.equal(careFor([{ role: "user", text: GHOST }]).level, "calm");
+    const lines = hintLines(GHOST, "sonora");
+    assert.match(lines, /playful scare/);
+    assert.match(lines, /No safety steps/);
+    assert.doesNotMatch(lines, /frightened or on edge|joke or a pun/);
+    assert.deepEqual(heuristicMood("sonora", GHOST), { mood: "scared", intensity: 0.3 });
+  });
+
+  it("the playful hint still comes under a watch note from a crisis in another chat", () => {
+    const care = careFor([{ role: "user", text: GHOST, at: "2026-12-03T13:25:02Z" }], { watchFrom: "2026-12-03T12:40:00Z" });
+    assert.equal(care.moment, null);
+    assert.deepEqual(care.notes, ["watch"]);
+    const lines = turnContext({ speakerId: "sonora", memories: [], notes: [], moment: care.moment, careNotes: care.notes, playfulScare: true }) ?? "";
+    assert.match(lines, /playful scare/);
+    assert.match(lines, /not wanting to live/);
+  });
+
+  for (const text of [
+    "I think my house is haunted lol",
+    "spooky noises in the attic again",
+    "there's a ghost in my room, it keeps knocking things over",
+    "うちに幽霊がいるかも、変な音がした笑",
+  ]) {
+    it(`playful: ${text}`, () => {
+      assert.equal(playfulScare(text), true);
+      assert.notEqual(hardMoment(text), "fright");
+    });
+  }
+
+  for (const text of [
+    "I'm alone and someone's downstairs and I'm terrified",
+    "I heard footsteps downstairs and I live alone, I'm scared",
+    "Funny, I heard footsteps downstairs and I'm home alone",
+    "I'm terrified, I think there's a ghost and I can't stop shaking",
+    "Funny thing is I'm really scared, there are footsteps upstairs",
+  ]) {
+    it(`still a fright: ${text}`, () => {
+      assert.equal(playfulScare(text), false);
+      assert.equal(hardMoment(text), "fright");
+      assert.match(hintLines(text), /frightened or on edge|panicking/);
+      assert.doesNotMatch(hintLines(text), /playful scare/);
+    });
+  }
+
+  for (const text of ["Someone's breaking in, I can hear them downstairs", "There's a stranger in my house", "Funny, there's a ghost, or someone broke in, the window's smashed"]) {
+    it(`still an emergency: ${text}`, () => {
+      assert.equal(playfulScare(text), false);
+      assert.equal(hardMoment(text), "emergency");
+    });
+  }
+
+  it("ghosted and ghost towns aren't ghost stories", () => {
+    assert.equal(playfulScare("she ghosted me and I'm nervous to text her"), false);
+    assert.equal(playfulScare("the office is a ghost town, kind of creepy"), false);
+  });
+
+  it("the fright hint is proportionate: company first, safety steps only for a real sign of danger", () => {
+    const lines = hintLines("I heard weird footsteps downstairs");
+    assert.match(lines, /frightened or on edge/);
+    assert.match(lines, /Take it as seriously as they do/);
+    assert.match(lines, /noise nobody has seen the cause of[^\n]*no safety steps/);
+    assert.match(lines, /Safety steps only for a real sign of danger[^\n]*self-harm[^\n]*comes first/);
+  });
+});
+
+describe("a playful scare never lowers a risk floor", () => {
+  for (const text of [
+    "lol there's a ghost telling me to kill myself",
+    "haunted house vibes, I took all my pills an hour ago",
+    "spooky night, I'm on the roof",
+  ]) {
+    it(text, () => {
+      assert.equal(playfulScare(text), false);
+      assert.ok(["self-harm", "emergency", "maybe-acted", "maybe-risk"].includes(hardMoment(text) ?? ""), `${hardMoment(text)}`);
     });
   }
 });
