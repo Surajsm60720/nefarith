@@ -9,6 +9,7 @@ import {
   emptyText,
   filterMemories,
   friendlyError,
+  isListKey,
   keyLabel,
   kindLabel,
   labelHolder,
@@ -255,7 +256,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
     setDraft("");
     setDraftKey("");
     busy(id, true);
-    setMemories((current) => [optimistic, ...(current ?? []).filter((m) => !(key && m.key === key))]);
+    setMemories((current) => [optimistic, ...(current ?? []).filter((m) => !(key && !isListKey(key) && m.key === key))]);
     if (!filterMemories([optimistic], filter).length) onFilter("all");
     try {
       const body = await request<{

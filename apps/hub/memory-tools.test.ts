@@ -94,7 +94,8 @@ describe("memory tools through the consent gates", () => {
 
   it("no auto-save during a hard conversation, people, sarcasm or distress", () => {
     const hard = box("I don't like fish", { hardTime: true });
-    hard.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish." }));
+    // Avoids add up, so this is a new line, not the one saved above.
+    hard.apply(call("save_memory", { kind: "preference", key: "food.avoid", content: "The owner doesn't like fish at all." }));
     assert.equal(hard.effects.remembered[0]?.status, "proposed");
     for (const [text, content] of [
       ["I like Sarah", "The owner likes Sarah."],
@@ -189,7 +190,7 @@ describe("memory tools through the consent gates", () => {
   it("corrects only after a correction, only a recalled memory, only when it fits", () => {
     const sister = db.memory.add({ content: "The owner's sister's birthday is 14 March.", kind: "fact", status: "active", now: new Date().toISOString() });
     const fix = { id: sister.id, content: "The owner's sister's birthday is 14 April." };
-    assert.match(box("my sister's birthday is coming up", { recalledIds: new Set([sister.id]) }).apply(call("correct_memory", fix)).content, /didn't say anything/);
+    assert.match(box("my sister's birthday is coming up", { recalledIds: new Set([sister.id]) }).apply(call("correct_memory", fix)).content, /didn't ask for that change/);
     assert.match(box("No, it's April, not March.").apply(call("correct_memory", fix)).content, /isn't one of the memories/);
     const unrelated = box("No, it's April, not March.", { recalledIds: new Set([sister.id]) }).apply(
       call("correct_memory", { id: sister.id, content: "The owner drives a blue car." }),
@@ -549,7 +550,7 @@ describe("a turn with memory tools", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function turn(content: string, steps: Step[], opts: { agent?: string; modelDeep?: string } = {}) {
+  async function turn(content: string, steps: Step[], opts: { agent?: string; modelDeep?: string; thread?: ReturnType<Db["createThread"]> } = {}) {
     const fake = fakeClient(steps);
     const turnCfg = opts.modelDeep ? { ...cfg, modelDeep: opts.modelDeep, modelFast: opts.modelDeep } : cfg;
     const runTurn = createTurnRunner({
@@ -562,7 +563,7 @@ describe("a turn with memory tools", () => {
       logUsage: createUsageLog(db),
       log: { warn: () => {} },
     });
-    const thread = db.createThread(`t-${Math.random()}`, "New chat", new Date().toISOString(), opts.agent ?? "nef");
+    const thread = opts.thread ?? db.createThread(`t-${Math.random()}`, "New chat", new Date().toISOString(), opts.agent ?? "nef");
     const events: { event: string; data: Record<string, unknown> }[] = [];
     await runTurn({ thread, content, source: "typed", speak: false, emit: (event, data) => events.push({ event, data: data as Record<string, unknown> }) });
     // Her own reply only: a summon brings the next speaker on, with the same scripted client.
@@ -573,6 +574,61 @@ describe("a turn with memory tools", () => {
     const spoken = mine.filter((e) => e.event === "sentence").map((e) => String(e.data.text));
     return { thread, events, shown, done, spoken, requests: fake.requests };
   }
+
+  /** A chat where she has just asked to change the chicken note (owner, 3 Dec). */
+  function chickenChat(lastReply: string) {
+    const at = Date.now() - 60_000;
+    const thread = db.createThread(`t-${Math.random()}`, "New chat", new Date(at).toISOString(), "sonora");
+    const memory = db.memory.add({ content: `The owner really loves chicken ${Math.random().toString(36).slice(2, 6)}.`, kind: "preference", key: null, now: new Date(at).toISOString() });
+    const add = (role: "user" | "assistant", content: string, offset: number) =>
+      db.addMessage({ id: `m-${Math.random()}`, thread_id: thread.id, role, content, emotion: null, model: null, sentences: null, agent_id: role === "assistant" ? "sonora" : null, created_at: new Date(at + offset).toISOString() });
+    add("user", "Remember me telling you that I really love chicken.", 0);
+    add("assistant", lastReply, 1000);
+    return { thread, memory };
+  }
+
+  it("a yes to her question about changing a note lets the correction through (owner, 3 Dec)", async () => {
+    const { thread, memory } = chickenChat("Ha, okay, you caught me! So it's beef, not chicken? Should I write that you love beef?");
+    const { done } = await turn("Yes.", [
+      { text: ["mood happy 0.5\n", "Beef it is!"], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+    ], { thread });
+    assert.deepEqual((done.updated as { after: string }[]).map((u) => u.after), ["The owner really loves beef."]);
+    assert.equal(db.memory.get(memory.id)?.content, "The owner really loves beef.");
+  });
+
+  it("\"instead of chicken, make it beef\" is an ask to edit: the correction lands", async () => {
+    const { thread, memory } = chickenChat("Ha, chicken! Want me to keep that one?");
+    const { done } = await turn("Yeah, and okay, I think we can edit it by saying that instead of chicken, just put it as beef, probably.", [
+      { text: ["mood happy 0.5\n", "Beef instead, done."], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+    ], { thread });
+    assert.equal((done.updated as unknown[]).length, 1);
+  });
+
+  it("\"I'm fixing it\" with no call gets one quiet pass to make the call; nothing it writes is shown", async () => {
+    const { thread, memory } = chickenChat("Want me to keep that one?");
+    const { done, shown, requests } = await turn("That's wrong. I love beef, not chicken.", [
+      { text: ["mood laughing 0.5\n", "Ha, okay! Fine, I'm fixing it: you love beef, not chicken."] },
+      { text: ["(quiet)"], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+      { text: [""] },
+    ], { thread });
+    assert.ok(requests.length >= 2);
+    assert.match(JSON.stringify(requests[1]), /didn't call correct_memory/);
+    assert.equal(shown, "Ha, okay! Fine, I'm fixing it: you love beef, not chicken.");
+    assert.equal((done.updated as unknown[]).length, 1);
+    assert.deepEqual(done.missed, []);
+  });
+
+  it("a refused correction is never explained: the guidance asks for one short question at most", async () => {
+    const { thread, memory } = chickenChat("Want me to keep that one?");
+    const { requests } = await turn("I had chicken for lunch today.", [
+      { text: ["mood happy 0.4\n", "Chicken again!"], tools: [{ name: "correct_memory", input: { id: memory.id, content: "The owner really loves beef." } }] },
+      { text: ["Yum."] },
+    ], { thread });
+    const result = JSON.stringify(requests[1]);
+    assert.match(result, /Never explain why/);
+    assert.match(result, /At most one short, natural question/);
+    assert.equal(db.memory.get(memory.id)?.content.startsWith("The owner really loves chicken"), true);
+  });
 
   it("saves through a tool call after her words; what she adds after a landed save is dropped; mood first and hidden", async () => {
     const { events, shown, done, thread, requests } = await turn("remember I'm allergic to peanuts", [

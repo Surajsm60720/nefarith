@@ -50,14 +50,20 @@ describe("memory store", () => {
 
   it("upserts preferences by normalised key", () => {
     const store = createMemoryStore(new DatabaseSync(":memory:"));
-    const first = store.add({ content: "Likes jazz.", key: "Music Likes", now: at(1) });
-    assert.equal(first.key, "music.likes");
+    const first = store.add({ content: "Sleeps at midnight.", key: "Schedule Sleeps", now: at(1) });
+    assert.equal(first.key, "schedule.sleep");
     assert.equal(first.kind, "preference");
-    const second = store.add({ content: "Likes city pop.", key: "music.like", now: at(2) });
+    const second = store.add({ content: "Sleeps at 1am.", key: "schedule.sleep", now: at(2) });
     assert.equal(second.id, first.id);
-    assert.equal(second.content, "Likes city pop.");
+    assert.equal(second.content, "Sleeps at 1am.");
     assert.equal(second.updated_at, at(2));
     assert.equal(store.list().length, 1);
+    // Likes add up under one normalised key.
+    const jazz = store.add({ content: "Likes jazz.", key: "Music Likes", now: at(3) });
+    const pop = store.add({ content: "Likes city pop.", key: "music.like", now: at(4) });
+    assert.notEqual(pop.id, jazz.id);
+    assert.deepEqual([jazz.key, pop.key], ["music.likes", "music.likes"]);
+    assert.equal(store.list().length, 3);
     assert.equal(normalizeMemoryKey(" Food_Avoids "), "food.avoid");
     assert.equal(normalizeMemoryKey("pronoun"), "pronouns");
     assert.equal(normalizeMemoryKey("wake.Ellie"), "wake.capella");
@@ -85,11 +91,11 @@ describe("memory store", () => {
     const rejected = store.reject(proposal.id, at(2));
     assert.ok(rejected.ok && rejected.memory.key === null);
 
-    const holder = store.add({ content: "Likes jazz.", key: "music.likes", now: at(3) });
+    const holder = store.add({ content: "Likes jazz.", key: "coffee.order", now: at(3) });
     const fact = store.add({ content: "The owner likes city pop.", now: at(4) });
-    const saved = store.save({ content: "the owner likes city pop", key: "music.likes", now: at(5) });
+    const saved = store.save({ content: "the owner likes city pop", key: "coffee.order", now: at(5) });
     assert.equal(saved.memory.id, fact.id);
-    assert.deepEqual([saved.memory.kind, saved.memory.key, saved.existing], ["preference", "music.likes", true]);
+    assert.deepEqual([saved.memory.kind, saved.memory.key, saved.existing], ["preference", "coffee.order", true]);
     assert.deepEqual(saved.replaced, { id: holder.id, content: "Likes jazz." });
     assert.equal(store.get(holder.id)?.status, "archived");
     assert.equal(store.get(holder.id)?.key, null);
@@ -125,12 +131,12 @@ describe("memory store", () => {
     assert.ok(edited.ok && edited.memory.updated_at === at(5));
     assert.deepEqual(store.recallForTurn("oat"), []);
     assert.equal(store.recallForTurn("soy milk")[0]?.id, memory.id);
-    const other = store.add({ content: "Likes jazz.", key: "music.likes", now: at(1) });
-    assert.deepEqual(store.update(memory.id, { kind: "preference", key: "music.likes" }, at(6)), {
+    const other = store.add({ content: "Speaks English at home.", key: "language", now: at(1) });
+    assert.deepEqual(store.update(memory.id, { kind: "preference", key: "language" }, at(6)), {
       ok: false,
       error: "key-taken",
     });
-    assert.equal(other.key, "music.likes");
+    assert.equal(other.key, "language");
     assert.deepEqual(store.list({ status: "archived" }), []);
     store.update(memory.id, { status: "archived" }, at(7));
     assert.equal(store.list().length, 1);

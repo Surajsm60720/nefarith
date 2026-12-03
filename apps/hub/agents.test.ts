@@ -82,7 +82,7 @@ describe("cast voices", () => {
     const agents = loadAgents(loadConfig().root);
     for (const agent of agents.values()) {
       const prompt = systemPromptFor(agent, "en", agents);
-      assert.match(prompt, /Your memory tools are your only tools here; never write tool calls as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
+      assert.match(prompt, /Your memory and reminder tools are your only tools here; call them, and never write a tool's name or a tool call as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
       assert.match(prompt, /end with exactly one line/);
     }
   });

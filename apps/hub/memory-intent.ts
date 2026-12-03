@@ -14,6 +14,8 @@ const REMEMBERING_SUBJECT = /\b(?:i|we|you|they|he|she|do|did|does|you'd|i'd|i'l
 const NEGATED = /\b(?:don't|dont|do not|didn't|never|not|can't|cannot|won't|wouldn't|no need to)\s+(?:\w+\s+)?$/;
 /** "remember to …" is a reminder request, "remember when …" is reminiscing, "remember me?" is a question. */
 const NOT_A_FACT_AFTER = /^\s+(?:to|when|how|where|what|who|why|if|whether|me)\b/;
+const HOPE_KEPT =
+  /\b(?:i hope|i want|i need|make sure|i'd like|i would like|i'd love)\b[^.?!]{0,50}?\b(?:is|are|gets?|got|be|been|stays?)\s+(?:also\s+|all\s+|really\s+|properly\s+)?(?:remembered|saved|noted|kept|on record)\b/;
 const JP_ASK = /(?:覚え|おぼえ)(?:とい|ておい)て|(?:覚え|おぼえ)て(?=ね|よ|ください|ほしい|欲しい|くれ|[。！!、\s]|$)/;
 
 /**
@@ -25,6 +27,8 @@ const JP_ASK = /(?:覚え|おぼえ)(?:とい|ておい)て|(?:覚え|おぼえ)
 export function ownerAskedToRemember(text: string): boolean {
   const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
   if (JP_ASK.test(lower)) return true;
+  // "I hope my preferences are remembered", "make sure that's saved": asking, in the passive.
+  if (HOPE_KEPT.test(lower) && !/\b(?:don't|dont|do not|never|not)\b/.test(lower)) return true;
   const polite = POLITE_ASK.test(lower);
   if (/[?？]\s*$/.test(lower) && !polite) return false;
   for (const match of lower.matchAll(/\bremember\b/g)) {
@@ -54,6 +58,8 @@ const EN_STATED = [
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:a\s+)?(?:(?:strict|full|total|mostly)\s+)?(?<object>vegetarian|vegan|pescatarian|lactose[- ]intolerant|gluten[- ]free|coeliac|celiac|teetotal|teetotaller|halal|kosher|diabetic|tee-?total)$/,
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|honestly|actually|well|just so you know|for the record|so)[\s,]+)*i'?m\s+(?:not\s+(?:a|much of a)|a\s+(?:big|huge)?\s*)\s*fan of\s+(?<object>.+)$/,
   /^(?:(?:oh|and|but|also|btw|by the way|fyi|so)[\s,]+)*my\s+favou?rite\s+(?<object>[\w -]{2,30})\s+(?:is|are)\s+.+$/,
+  // "but anything like chicken, mutton, beef, or pork is right up my alley", "spicy food is my jam".
+  /^(?:(?:oh|and|but|also|so|honestly|actually)[\s,]+)*(?:(?:anything|stuff|things|something|food|foods|dishes|meat|meats)\s+)?(?:like\s+)?(?<object>[\w'][\w', -]{1,80}?)\s+(?:is|are)\s+(?:(?:right|totally|so|really|very much|always)\s+)*(?:up my (?:alley|street)|my (?:jam|thing|kind of \w+|go-to|weakness)|my favou?rites?)$/,
 ];
 /** Objects that make it a moment, a person, a feeling or a question, not a lasting preference. */
 const NOT_LASTING =
@@ -75,19 +81,35 @@ const JP_NOT_LASTING =
  * body", もう無理).
  */
 export function statedObject(text: string): string | null {
+  return statedObjects(text)[0] ?? null;
+}
+
+/**
+ * Every like, dislike, allergy or diet the owner states in this message, in
+ * their own words: "I don't really like fish meat, but anything like chicken,
+ * mutton, beef, or pork is right up my alley" gives "fish meat" and
+ * "chicken, mutton, beef, or pork". Same rules as `statedObject`.
+ */
+export function statedObjects(text: string): string[] {
   const lower = text.toLowerCase().replace(/[’‘]/g, "'").trim();
-  if (!lower || lower.length > 300 || NOT_SERIOUS_PREF.test(lower)) return null;
+  if (!lower || lower.length > 400 || NOT_SERIOUS_PREF.test(lower)) return [];
   const original = text.replace(/[’‘]/g, "'").trim();
-  for (const raw of lower.split(/[.!。！\n;]+|,\s*(?=but\b|and\b|so\b)/)) {
-    const sentence = raw.trim().replace(/[,…~]+$/, "");
+  const found: string[] = [];
+  // Clauses: sentences, then a comma before a new clause ("…, but", "…, I"), never inside a list ("chicken, mutton, beef").
+  for (const raw of lower.split(/[.!。！\n;]+|,\s*(?=(?:but|and|so|ah|um|uh|you know|i|if|well|actually|also)\b)/)) {
+    const sentence = raw
+      .trim()
+      .replace(/[,…~]+$/, "")
+      // "Remember me telling you that I love chicken", "like I said, I hate fish": what follows is the statement.
+      .replace(/^(?:(?:do you |you )?remember (?:me )?(?:telling|saying)(?: to)?(?: you)?|like i (?:said|told you)|as i (?:said|told you)|i told you|i said)(?: that)?[\s,]+(?=i\b|i'm\b)/, "");
     if (!sentence) continue;
     const jp = sentence.match(JP_STATED);
     if (jp) {
       const object = jp.groups?.object ?? "";
-      if (object && !JP_NOT_LASTING.test(object)) return object;
-      if (!object) {
+      if (object && !JP_NOT_LASTING.test(object)) found.push(object);
+      else if (!object) {
         const diet = sentence.match(/ベジタリアン|ヴィーガン|ビーガン/);
-        if (diet) return diet[0];
+        if (diet) found.push(diet[0]);
       }
       continue;
     }
@@ -100,15 +122,16 @@ export function statedObject(text: string): string | null {
       const at = original.toLowerCase().indexOf(object);
       const shown = at >= 0 ? original.slice(at, at + object.length) : object;
       if (/^[A-Z][a-z]+$/.test(shown) && !NOT_A_PERSON_NAME.test(shown)) continue;
-      return object;
+      found.push(object);
+      break;
     }
   }
-  return null;
+  return [...new Set(found)];
 }
 
 /** The owner states a lasting like, dislike, allergy or diet about themself, in their own words. */
 export function statedPreference(text: string): boolean {
-  return statedObject(text) != null;
+  return statedObjects(text).length > 0;
 }
 
 /** The owner says something is finished, so a `done <id>` line may close a task. */
@@ -134,8 +157,8 @@ const NOT_SERIOUS = /\b(?:lol|lmao|jk|j\/k|haha+|hehe|kidding|joking)\b/;
 const TAG_QUESTION = /(?:\b(?:is it|isn't it|isnt it|am i)|,\s*right)\s*[?？.!…]*$/;
 /** A polite ask is a question that still corrects: "can you change that?" */
 const POLITE_CHANGE = /^(?:please\s+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:change|correct|update)\s+(?:that|it)(?:\s+please|\s+to\s+\S.*|\s+in\s+(?:your\s+)?memory)?\s*[?？]$/;
-/** What may open a correcting sentence. */
-const LEAD = String.raw`(?:(?:no|nope|nah|um|uh|well|actually|sorry|hmm|wait|but|and|also|oh|ah)[\s,.!—–-]+)*`;
+/** What may open a correcting sentence: fillers, a "hey", a tease, a name. */
+const LEAD = String.raw`(?:(?:no|nope|nah|um|uh|well|actually|sorry|hmm|wait|but|and|also|oh|ah|hey|yo|look|listen|silly|dummy|okay|ok|yeah|yes|so|nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)[\s,.!—–-]+)*`;
 /** What may follow a verdict: the end, or the right version ("…, it's April"). */
 const AFTER_VERDICT = String.raw`(?:\s+(?:any\s?more|now))?(?:[\s.!…]*$|\s*[,;:—–-]+\s*(?:it's|its|it is|it was|my|i|i'm|she|she's|he|he's|her|his|they|they're|their|the|actually|not)\b)`;
 /** Not the thing being corrected: "not gonna lie", "not a fan", "not me". */
@@ -143,10 +166,21 @@ const NOT_A_VALUE = String.raw`(?!(?:gonna|going|a|an|me|my|you|him|her|us|them|
 /** "fine, not great" is an opinion, not a correction. */
 const NOT_AN_OPINION = String.raw`(?!(?:fine|great|good|bad|ok|okay|perfect|terrible|awful|nice|much|that|really|so|too|very|bad)\b)`;
 
+/**
+ * Who may open an ask to edit: nobody (an imperative), or the owner asking
+ * the house ("we can", "you should", "let's", "please", "can you", "I want
+ * you to"). Not the owner doing it themself ("let me change that", "I have
+ * to change it").
+ */
+const EDIT_OPENER = String.raw`(?:(?:i think|i guess|maybe|so|just|please|then|now)[\s,]+)*(?:(?:we|you)\s+(?:can|could|should|need to|have to|gotta|must|may)\s+(?:just\s+|please\s+)?|let's\s+(?:just\s+)?|(?:can|could|would|will)\s+you\s+(?:please\s+|just\s+)?|i\s+(?:want|need|'d like|would like)\s+you\s+to\s+|(?:please|just)\s+)?`;
+const EDIT_VERB = String.raw`(?:edit|change|update|replace|correct|swap|switch|modify|amend|rewrite|redo)`;
+/** What's being edited: what she keeps, not a file or a bug. "fix it" alone stays out (too everyday). */
+const EDIT_OBJECT = String.raw`(?:(?:it|that|this)\s+(?:to|as|into|for|by|so|in (?:your )?(?:memory|notes))\b|(?:it|that|this)[.!]*$|(?:the|that|this|my|your|the saved)\s+(?:note|memory|entry|one|bit|line)\b|what you (?:saved|wrote|noted|remembered|have)\b)`;
+
 const EN_CORRECTIONS: RegExp[] = [
   // "That's wrong.", "No, that's not right — it's April", "that's not quite right"
   new RegExp(
-    String.raw`^${LEAD}(?:that's|thats|that is|it's|its|it is|this is|that was)\s+(?:all\s+|just\s+|totally\s+|completely\s+|a\s+bit\s+)?(?:wrong|incorrect|not right|not true|not correct|not quite right|out of date|mistaken)${AFTER_VERDICT}`,
+    String.raw`^${LEAD}(?:that's|thats|that is|it's|its|it is|this is|that was)\s+(?:all\s+|just\s+|totally\s+|completely\s+|a\s+bit\s+)?(?:(?:a|the)\s+)?(?:wrong|incorrect|not right|not true|not correct|not quite right|out of date|mistaken)(?:\s+(?:note|memory|one|thing|bit|info|entry|fact))?${AFTER_VERDICT}`,
   ),
   // "You got it wrong", "you've got my sister's name wrong", "you remembered that wrong"
   new RegExp(
@@ -171,6 +205,19 @@ const EN_CORRECTIONS: RegExp[] = [
   /^(?:please\s+)?fix\s+(?:that|it)\s+in\s+(?:your\s+)?memory[.!]*$/,
   // "Wrong.", "Nope, wrong!"
   /^(?:(?:no|nope|nah)[,.!\s]+)?wrong[.!]*$/,
+  // Asked to edit what's kept (owner, 3 Dec): "we can edit it", "please update that note", "can you change it to beef".
+  new RegExp(String.raw`^${LEAD}${EDIT_OPENER}${EDIT_VERB}\s+${EDIT_OBJECT}`),
+  new RegExp(String.raw`^${LEAD}${EDIT_OPENER}fix\s+(?:the|that|this|my|your)\s+(?:note|memory|entry)\b`),
+  // "Instead of chicken, make it beef", "put it as beef instead of chicken", "beef instead of chicken".
+  new RegExp(String.raw`\binstead of\b[^.!?]*\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use|it's|its|it should be|should say)\b|\b(?:put|make|write|say|change|set|mark|note|save|keep|swap|switch|replace|edit|update|use)\b[^.!?]*\binstead(?: of\b|[.!]*$)`),
+  /^(?!i\b|we\b|you\b)(?:[\w'-]+\s+){0,1}[\w'-]+\s+instead of\s+[\w'-]+(?:\s+[\w'-]+){0,1}[.!]*$/,
+  // "Replace chicken with beef", "swap chicken for beef".
+  /^(?:please\s+|just\s+|can you\s+|could you\s+)?(?:replace|swap)\s+(?!(?:the\s+)?(?:battery|batteries|bulb|tyre|tire|file|bug|code|build|filter)\b)[\w' ]{1,30}?\s+(?:with|for)\s+\w/,
+  // "I love beef, not chicken." / "Not chicken, beef."
+  new RegExp(
+    String.raw`^${LEAD}i\s+(?:(?:really|actually|just|only|also)\s+)*(?:love|like|prefer|hate|eat|drink|want|enjoy|adore|have|use|play|live in|work at|work in)\s+${NOT_AN_OPINION}[\w'-]+(?:\s+[\w'-]+){0,3},?\s+not\s+${NOT_A_VALUE}[\w'-]+(?:\s+[\w'-]+){0,2}[.!]*$`,
+  ),
+  new RegExp(String.raw`^${LEAD}not\s+${NOT_A_VALUE}[\w'-]+(?:\s+[\w'-]+){0,2}\s*[,;—–-]+\s*(?:but\s+)?${NOT_AN_OPINION}(?!it's|its|i'm|i\b)[\w'-]+(?:\s+[\w'-]+){0,2}[.!]*$`),
 ];
 
 /** On the original casing: "No, it's April.", "No no, Meera." — a name or a number, not "no, it's fine". */
@@ -227,6 +274,40 @@ export function correctionCount(text: string): number {
  */
 export function ownerCorrects(text: string): boolean {
   return correctionCount(text) > 0;
+}
+
+/**
+ * Her reply ends asking whether to change something she keeps ("Should I
+ * write that you love beef?", "Want me to change it to beef?",
+ * 直しておこうか？): the last question in it is about changing, swapping,
+ * updating or rewriting.
+ */
+export function asksToChange(reply: string): boolean {
+  const questions = reply.replace(/[’‘]/g, "'").match(/[^.!?。！？\n]*[?？]/g);
+  const last = questions?.at(-1)?.toLowerCase();
+  if (!last) return false;
+  return (
+    /\b(?:change|swap|switch|update|fix|correct|edit|replace|rewrite|make it|put it|write (?:that|it|down)|note (?:that|it))\b/.test(last) ||
+    /(?:直|変え|書き換え|訂正|修正)/.test(last)
+  );
+}
+
+/** "is it updated?", "did you change it?", "I don't see it": checking on an edit they already asked for. */
+const EDIT_FOLLOW_UP =
+  /\b(?:updated|changed|fixed|corrected|edited|swapped|update it|change it|fix it|did you|have you|is it (?:done|there)|don't see it|do not see it|still (?:says|wrong|chicken|there))\b|直った|変わった|直して(?:くれた|ない)/;
+
+/**
+ * How many corrections the owner asked for: in this message, or (once) by
+ * saying yes to her question about changing it, or by checking on an edit
+ * they asked for in their message before. Never anything they didn't ask for.
+ */
+export function correctionConsent(ownerText: string, prior: { lastReply?: string | null; previousOwner?: string | null } = {}): number {
+  const own = correctionCount(ownerText);
+  if (own) return own;
+  if (prior.lastReply && asksToChange(prior.lastReply) && answerToProposal(ownerText) === "yes") return 1;
+  const lower = ownerText.toLowerCase().replace(/[’‘]/g, "'");
+  if (prior.previousOwner && correctionCount(prior.previousOwner) > 0 && !NOT_SERIOUS.test(lower) && EDIT_FOLLOW_UP.test(lower)) return 1;
+  return 0;
 }
 
 /** Words that say nothing about which memory is meant. */

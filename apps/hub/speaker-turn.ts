@@ -17,8 +17,8 @@ import type { Config } from "./config.ts";
 import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
-import { ownerAskedToRemember, ownerCorrects, statedPreference } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
+import { correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
+import { correctiveNote, createMemoryToolbox, fixClaim, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox } from "./memory-tools.ts";
 import { asksReminder, CONTEXT_LIMIT, createReminderToolbox, mentionsReminders, ownerTimeZone, reminderView, type ReminderToolbox } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
@@ -233,7 +233,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * The consistency check: what the reply claimed about memory with no save
      * behind it, and whether the one corrective pass fixed it.
      */
-    let memoryCheck: { claim: "claim" | "ask"; retried: boolean } | null = null;
+    let memoryCheck: { claim: "claim" | "ask" | "fix"; retried: boolean } | null = null;
     // Each finished sentence goes to the voice while the rest is still streaming.
     const live = speakLive
       ? liveSpeech.start(
@@ -361,7 +361,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // She said she'd keep something (or asked to) and nothing landed, even after the nudge (a refused save
       // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
       // Their yes just accepted what she offered: "it's saved" is true.
-      const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText);
+      const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText) ?? (fixClaim(parsed.cleanText) ? "fix" : null);
       const reminders = reminderBox!;
       const missed = Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0;
       // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
@@ -459,7 +459,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
-        missed: missed ? [{ content: content.trim().slice(0, 160) }] : [],
+        missed: missed ? [{ content: content.trim().slice(0, 160), ...(claimed === "fix" ? { fix: true } : {}) }] : [],
         reminders: {
           set: reminders.effects.set.map((reminder) => reminderView(reminder, Date.now(), zone)),
           cancelled: reminders.effects.cancelled.map((reminder) => reminderView(reminder, Date.now(), zone)),
@@ -490,7 +490,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     emit("mood", { agentId: speaker.id, mood: provisional.mood, intensity: provisional.intensity, provisional: true });
     // A correction ("no, it's April") rarely shares words with the memory it corrects;
     // look again at what was just said so the line she got wrong is in front of her.
-    const recallText = ownerCorrects(content)
+    // Before the owner's message: her last reply (a yes may answer "should I change it?") and their message before.
+    const ownerAt = history.findLastIndex((message) => message.role === "user" && message.content === content);
+    const before = ownerAt >= 0 ? history.slice(0, ownerAt) : history;
+    const prior = {
+      lastReply: before.at(-1)?.role === "assistant" ? before.at(-1)!.content : null,
+      previousOwner: before.findLast((message) => message.role === "user")?.content ?? null,
+    };
+    const recallText = correctionConsent(content, prior) > 0
       ? [...history.slice(-3).map((message) => message.content), content].join("\n")
       : content;
     try {
@@ -510,6 +517,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       recallText,
       savedThisTurn,
       hardTime,
+      prior,
     });
     const box = toolbox;
     // Reminders: the clock when they ask for one, the pending list when they ask or talk about them.
@@ -602,6 +610,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
+        // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.
+        if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
+          memoryCheck = { claim: "fix", retried: true };
+          emitStep(reader.flush());
+          return correctiveNote("fix");
+        }
         // Once per owner message: a retry after a mood-only reply doesn't get a second nudge.
         if (memoryCheck || box.saveAttempts() > 0 || box.effects.completed.length || box.effects.updated.length) return null;
         // "I'll remember to remind you" with a reminder set is about the reminder, not memory.

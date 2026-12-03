@@ -81,6 +81,17 @@ export const SUGGESTED_KEYS = [
   "language",
 ] as const;
 
+/**
+ * Keys that collect several rows: likes and avoids add up ("loves chicken"
+ * never retires "loves non-vegetarian food"). Every other key holds one value
+ * (name, pronouns, schedule.sleep, wake.<id>, language) and a new one replaces it.
+ */
+export function isListKey(key: string | null | undefined): boolean {
+  return Boolean(key && /\.(?:likes|avoid|avoids|dislikes|loves)$/.test(key));
+}
+/** The same rule in SQL, for the unique index that only single-valued keys get. */
+const SINGLE_KEY_SQL = `key IS NOT NULL AND key NOT LIKE '%.likes' AND key NOT LIKE '%.avoid' AND key NOT LIKE '%.avoids' AND key NOT LIKE '%.dislikes' AND key NOT LIKE '%.loves'`;
+
 /** Cast nicknames a model may write in a `wake.<id>` key. */
 const WAKE_ALIASES: Record<string, string> = { nefarith: "nef", ellie: "capella", amy: "amethyst", sunny: "sonora" };
 
@@ -207,7 +218,9 @@ export function createMemoryStore(db: DatabaseSync) {
   ensureColumn(db, "corrected_at", "corrected_at TEXT");
   db.exec(`
     UPDATE memories SET updated_at = created_at WHERE updated_at IS NULL;
-    CREATE UNIQUE INDEX IF NOT EXISTS memories_key ON memories(key) WHERE key IS NOT NULL;
+    DROP INDEX IF EXISTS memories_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS memories_single_key ON memories(key) WHERE ${SINGLE_KEY_SQL};
+    CREATE INDEX IF NOT EXISTS memories_key_lookup ON memories(key) WHERE key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS memories_kind_status ON memories(kind, status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS memories_message ON memories(message_id) WHERE message_id IS NOT NULL;
   `);
@@ -258,7 +271,10 @@ export function createMemoryStore(db: DatabaseSync) {
     return tx(() => {
       const row = db.prepare(`SELECT pending_key FROM memories WHERE id = ?`).get(id) as { pending_key: string | null };
       let replaced: { id: number; content: string } | null = null;
-      if (row.pending_key) {
+      if (row.pending_key && isListKey(row.pending_key)) {
+        // A like or an avoid joins the others under its key.
+        db.prepare(`UPDATE memories SET key = pending_key, pending_key = NULL, kind = 'preference' WHERE id = ?`).run(id);
+      } else if (row.pending_key) {
         const holder = db
           .prepare(`SELECT id, content FROM memories WHERE key = ? AND id != ?`)
           .get(row.pending_key, id) as { id: number; content: string } | undefined;
@@ -280,7 +296,8 @@ export function createMemoryStore(db: DatabaseSync) {
     /**
      * Save a memory. The same words (case, spacing and closing punctuation
      * aside) land on the existing row, promoted to active if this write is
-     * active. An active preference with a key replaces whatever holds that key.
+     * active. An active preference with a single-valued key replaces whatever
+     * holds that key; a like or an avoid (`isListKey`) is added alongside.
      * A proposal never touches an active row: it waits with its key on the
      * side until accepted. A companion never revives an archived or
      * completed row.
@@ -315,7 +332,7 @@ export function createMemoryStore(db: DatabaseSync) {
           }
           return { memory: get(existing.id)!, existing: true, replaced };
         }
-        const keyHolder = key ? idForKey(key) : null;
+        const keyHolder = key && !isListKey(key) ? idForKey(key) : null;
         if (key && keyHolder != null && status === "active") {
           const before = get(keyHolder)!;
           db.prepare(
@@ -394,7 +411,7 @@ export function createMemoryStore(db: DatabaseSync) {
         const proposed = current.status === "proposed";
         let key = patch.key !== undefined ? normalizeMemoryKey(patch.key) : (current.key ?? current.pending_key);
         if (kind !== "preference" || patch.status === "archived") key = null;
-        if (key && !proposed) {
+        if (key && !proposed && !isListKey(key)) {
           const holder = idForKey(key);
           if (holder != null && holder !== id) return { ok: false, error: "key-taken" } as const;
         }

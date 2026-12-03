@@ -1,7 +1,7 @@
 import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents.ts";
 import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
-import { contentWords, correctionCount, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedObject } from "./memory-intent.ts";
+import { contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, savePlanFor, statedObjects } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, type Memory, type MemoryKind } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
 
@@ -86,7 +86,7 @@ export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "correct_memory",
     description:
-      "Only when the owner says something you remember is wrong (\"that's wrong\", \"not March, it's April\", 違う). The id is the number in that [memory … #id] line; content is the whole corrected sentence. Never to add something new.",
+      "When the owner says something you remember is wrong (\"that's wrong\", \"not March, it's April\", \"I love beef, not chicken\", 違う) or asks you to edit, change, update or replace it (\"edit it to beef\", \"instead of chicken, make it beef\", 直して), or says yes when you asked whether to change it. The id is the number in that [memory … #id] line; content is the whole corrected sentence. Never to add something new.",
     input_schema: {
       type: "object",
       properties: {
@@ -178,6 +178,12 @@ export function createMemoryToolbox(args: {
   savedThisTurn?: Set<string>;
   /** A hard conversation is in progress in this chat (care.ts): stated preferences wait for a yes. */
   hardTime?: boolean;
+  /**
+   * What came just before the owner's message: her last reply (a "yes" may
+   * answer her question about changing a memory) and their message before
+   * (a "is it updated?" checks on an edit they already asked for).
+   */
+  prior?: { lastReply?: string | null; previousOwner?: string | null };
   now?: () => string;
 }) {
   const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
@@ -187,15 +193,19 @@ export function createMemoryToolbox(args: {
    * "I don't like fish", 魚が苦手: their own words about themself, kept like an ask. Never in a hard
    * conversation (the same care state as the hint), and never for a line that doesn't name what they said.
    */
-  const stated = ownerAsked || args.hardTime || hardMoment(ownerText) ? null : statedObject(ownerText);
+  const stated = ownerAsked || args.hardTime || hardMoment(ownerText) ? [] : statedObjects(ownerText);
   const restatesOwner = (line: MemoryDirective) =>
-    stated != null && (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) && namesObject(line.content, stated);
+    stated.length > 0 &&
+    (line.kind === "fact" || line.kind === "preference" || (!line.kind && Boolean(line.key))) &&
+    stated.some((object) => namesObject(line.content, object));
   const ownerDone = ownerSaysDone(ownerText);
-  const corrections = correctionCount(ownerText);
+  const corrections = correctionConsent(ownerText, args.prior);
   const effects: MemoryEffects = { remembered: [], completed: [], updated: [] };
   const counts = { owner: 0, work: 0, done: 0, fix: 0 };
   /** Save and propose calls the model made this reply (applied or not): the consistency check reads this. */
   let saveAttempts = 0;
+  /** correct_memory calls the model made this reply (applied or not): the fix check reads this. */
+  let fixAttempts = 0;
   /** Saves that were already there this turn (a companion asked alongside her saved it first): landed all the same. */
   let duplicates = 0;
   let toolCalls = 0;
@@ -261,7 +271,7 @@ export function createMemoryToolbox(args: {
       status: "refused",
     });
     if (!fix || !fix.content) return refused("give the id and the whole corrected sentence");
-    if (!corrections) return refused("they didn't say anything you remember is wrong");
+    if (!corrections) return refused("they didn't ask for that change");
     if (counts.fix >= Math.min(corrections, MEMORY_LINE_CAPS.fix)) return refused("one correction per thing they said was wrong");
     if (!recalledIds.has(fix.id)) return refused("that isn't one of the memories in front of you");
     const current = db.memory.get(fix.id);
@@ -298,6 +308,7 @@ export function createMemoryToolbox(args: {
           case "complete_task":
             return complete(intId(input.id));
           case "correct_memory": {
+            fixAttempts += 1;
             const id = intId(input.id);
             return correct(id == null ? null : { id, content: str(input.content) });
           }
@@ -315,6 +326,7 @@ export function createMemoryToolbox(args: {
       for (const fix of lines.fixes) correct(fix);
     },
     saveAttempts: () => saveAttempts,
+    fixAttempts: () => fixAttempts,
     /** Anything that landed: saved, suggested, closed, corrected, or already saved this turn. */
     landed: () => effects.remembered.length + effects.completed.length + effects.updated.length + duplicates,
     toolCalls: () => toolCalls,
@@ -344,12 +356,14 @@ const EN_CLAIMS = [
   new RegExp(
     String.raw`\b(?:i'll|i will|i'm gonna|i am going to|i'll be sure to|i'll make sure to)\s+(?:definitely\s+|totally\s+|always\s+|absolutely\s+)?(?:remember${REMEMBER_OBJECT}|keep (?:that|it|this) in mind|make a (?:mental )?note(?: of (?:that|it|this))?|note (?:that|it|this)|save (?:that|it|this)|write (?:that|it|this) down|commit (?:that|it|this) to memory|hold on to (?:that|it|this)|file (?:that|it|this) away)\b`,
   ),
-  new RegExp(String.raw`\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:saved|noted|stored|written down|filed away)${KEPT_OBJECT}`),
+  new RegExp(String.raw`\b(?:i've|i have|i)\s+(?:(?:just|already|actually|really|also|properly|definitely)\s+)*(?:saved|noted|stored|written down|filed away)${KEPT_OBJECT}`),
   /\b(?:i've|i have|i)\s+(?:just\s+|already\s+)?(?:committed (?:that|it|this) to memory|made a note(?: of (?:that|it|this))?)\b/,
   /\bi (?:won't|will not|will never|'ll never) (?:ever\s+)?forget\b/,
   // "Noted.", "Okay, noted!", "Noted: oat milk.", "Saved it.": the word as a verdict, not "you noted that yourself".
   /^(?:(?:okay|ok|alright|right|got it|mm|mhm|sure|yes|yep|yeah|kay)[\s,!—–-]+)*(?:duly\s+)?(?:noted|saved|filed away|committed to memory)(?:\s+(?:it|that|this))?(?=\s*(?:$|[,.!…—–:-]))/,
-  /[,—–-]\s*(?:duly\s+)?(?:noted|saved)[.!…]*$/,
+  /[,—–-]\s*(?:duly\s+)?(?:noted|saved)(?:\s+for\s+[\w' ]{1,30})?[.!…]*$/,
+  // "That's on record now", "it's in my notes".
+  /\b(?:it's|that's|its|thats|it is|that is|they're|those are|you're)\s+(?:now\s+|all\s+)?(?:on (?:the )?record|in my notes|written down)\b/,
   /\bconsider it (?:noted|saved|remembered)\b/,
   /\b(?:it's|that's|its|thats)\s+(?:noted|saved|stored|filed|locked in)(?=\s*(?:$|[,.!…—–:-]))/,
   /\bgot it (?:saved|noted|written down)\b/,
@@ -403,9 +417,33 @@ export function memoryClaim(reply: string): "claim" | "ask" | null {
   return offersToRemember(text) ? "ask" : null;
 }
 
+/**
+ * She says she's changing something she remembers: "I'm fixing it", "I'll
+ * swap it over to beef", "I'll correct the saved note now", 直しておくね. A
+ * question, a negation or a condition ("if you want, I'll change it") isn't one.
+ */
+const EN_FIX_CLAIM =
+  /\b(?:i'll|i will|i'm gonna|i am going to|let me|i'm|i am|i've|i have|i)\s+(?:(?:just|now|already|quickly|go ahead and|happily)\s+)*(?:fix|fixing|fixed|correct|correcting|corrected|update|updating|updated|change|changing|changed|swap|swapping|swapped|edit|editing|edited|switch|switching|switched)\s+(?:it|that|this|the note|that note|your note|the saved note|my notes?|the memory|that memory|that one|it over|that over)\b/;
+const JP_FIX_CLAIM = /(?:直|訂正|修正|書き換え|変え)(?:しておく|しとく|ておく|とく|したよ|しました|ました|たよ)/;
+
+export function fixClaim(reply: string): boolean {
+  const lower = reply.replace(/\[emotion:[a-z]+\]/gi, "").replace(/[’‘]/g, "'").toLowerCase();
+  const sentences = lower.match(/[^.!?。！？\n]+(?:[.!?。！？…]+|$)/g) ?? [lower];
+  return sentences.some((raw) => {
+    const sentence = raw.trim();
+    if (!sentence || /[?？]$/.test(sentence)) return false;
+    if (/\b(?:if|once|whenever|when you)\b|もし|たら|なら/.test(sentence)) return false;
+    if (/\b(?:can't|cannot|couldn't|won't|didn't|not able|unable|never)\b/.test(sentence)) return false;
+    return EN_FIX_CLAIM.test(sentence) || JP_FIX_CLAIM.test(sentence);
+  });
+}
+
 /** The hub note for the one corrective follow-up. */
-export function correctiveNote(claim: "claim" | "ask"): string {
+export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
   // The follow-up is silent: only its tool calls count; nothing it writes is shown or spoken.
+  if (claim === "fix") {
+    return "[context] You told them you'd change something you remember, but you didn't call correct_memory, so nothing changed. If they asked for that change, call correct_memory now with that memory's id and the whole corrected sentence. Write no words: nothing you write now is shown. If there's nothing to change, reply with nothing.";
+  }
   return claim === "claim"
     ? "[context] You said you'd keep something, but you didn't call save_memory, so nothing was kept. If there is something lasting about the owner to keep, call save_memory now (propose_memory if they didn't ask you to remember it). Write no words: nothing you write now is shown. If there's nothing to keep, reply with nothing."
     : "[context] You asked whether to remember something, but you didn't call propose_memory, so there's nothing for them to say yes to. If there's something lasting about them to keep, call propose_memory now with it; if there's nothing to save, call nothing. Write no words: nothing you write now is shown.";
@@ -448,7 +486,11 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   if (outcomes.some((outcome) => outcome.status === "proposed")) {
     parts.push("If you haven't asked them out loud whether to keep it, ask now in a few words, in your own voice; don't say it's saved.");
   }
-  if (outcomes.some((outcome) => outcome.status === "refused")) parts.push("If you told them it was done, take that back in a few words.");
+  if (outcomes.some((outcome) => outcome.status === "refused")) {
+    parts.push(
+      "That didn't go through. Never explain why, and never describe a rule or how your notes work. If you told them it was done, say in a few words that it didn't change, and don't promise to do it later. At most one short, natural question, only if it helps (like whether they'd like it changed to what they said).",
+    );
+  }
   if (tell) parts.push(tell.trim());
   parts.push(`${tell ? "Otherwise don't" : "Don't"} mention these notes. A summon line you owe goes last.`);
   return parts.join(" ");

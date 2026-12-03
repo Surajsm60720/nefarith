@@ -145,10 +145,15 @@ export function cleanKey(raw: string): string | null {
   return key ? key : null;
 }
 
-/** The saved preference a label would replace, if any. */
+/** Likes and avoids add up under one label; every other label holds one value (the hub's `isListKey`). */
+export function isListKey(key: string | null | undefined): boolean {
+  return Boolean(key && /\.(?:likes|avoid|avoids|dislikes|loves)$/.test(key));
+}
+
+/** The saved preference a label would replace, if any. A like or an avoid replaces nothing. */
 export function labelHolder(memories: Memory[] | null, rawKey: string): Memory | null {
   const key = cleanKey(rawKey);
-  if (!key || !memories) return null;
+  if (!key || !memories || isListKey(key)) return null;
   return memories.find((memory) => memory.key === key && memory.status === "active") ?? null;
 }
 
@@ -215,11 +220,13 @@ export type MemoryNotice = {
   before?: string;
   /** The correction was undone: it says `before` again. */
   undone?: boolean;
+  /** A missed change ("I'm fixing it" with nothing changed), not a missed save. */
+  fix?: boolean;
 };
 
-type Item = { id?: unknown; content?: unknown; status?: unknown };
+type Item = { id?: unknown; content?: unknown; status?: unknown; fix?: unknown };
 
-function items(value: unknown): { id: number | null; content: string; status: string | null }[] {
+function items(value: unknown): { id: number | null; content: string; status: string | null; fix?: boolean }[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((raw: Item) => {
     if (!raw || typeof raw !== "object" || typeof raw.content !== "string" || !raw.content.trim()) return [];
@@ -228,6 +235,7 @@ function items(value: unknown): { id: number | null; content: string; status: st
         id: typeof raw.id === "number" ? raw.id : null,
         content: raw.content.trim(),
         status: typeof raw.status === "string" ? raw.status : null,
+        ...(raw.fix === true ? { fix: true } : {}),
       },
     ];
   });
@@ -244,13 +252,14 @@ export function noticesFrom(
   if (!payload || typeof payload !== "object") return [];
   const body = payload as Record<string, unknown>;
   const notices: MemoryNotice[] = [];
-  const push = (kind: MemoryNoticeKind, item: { id: number | null; content: string }) => {
+  const push = (kind: MemoryNoticeKind, item: { id: number | null; content: string; fix?: boolean }) => {
     notices.push({
       id: `${kind}:${item.id ?? item.content}`,
       kind,
       content: item.content,
       agentId: kind === "proposed" || kind === "missed" ? agentId : null,
       afterId,
+      ...(kind === "missed" && item.fix ? { fix: true } : {}),
     });
   };
   for (const item of items(body.remembered)) push(item.status === "proposed" ? "proposed" : "saved", item);
@@ -338,7 +347,7 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "cutoff":
       return `${notice.agentId ? nameFor(notice.agentId) : "Her"} reply was cut off.`.replace(/^(\S+) reply/, (m, name) => (name === "Her" ? m : `${name}'s reply`));
     case "missed":
-      return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't save that.`;
+      return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't ${notice.fix ? "change" : "save"} that.`;
   }
 }
 
@@ -348,7 +357,9 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
  * it's waiting. Null means no link on this one.
  */
 export function noticeAsk(notice: MemoryNotice, all: MemoryNotice[]): { before: string; link: string } | null {
-  if (notice.kind === "missed") return { before: "Say “remember …” again, or add it in", link: "Memory" };
+  if (notice.kind === "missed") {
+    return notice.fix ? { before: "Ask again, or change it in", link: "Memory" } : { before: "Say “remember …” again, or add it in", link: "Memory" };
+  }
   if (notice.kind !== "proposed") return null;
   if (notice.stale) return { before: "Waiting in", link: "Memory" };
   const open = all.filter((other) => other.kind === "proposed" && !other.stale);

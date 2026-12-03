@@ -258,8 +258,14 @@ describe("review fixes", () => {
   });
 
   it("finds the preference a label would replace", () => {
-    const list = [memory({ kind: "preference", key: "music.likes", content: "Jazz" }), memory({ kind: "preference", key: "wake.time", status: "proposed" })];
-    expect(labelHolder(list, "Music likes")?.content).toBe("Jazz");
+    const list = [
+      memory({ kind: "preference", key: "music.likes", content: "Jazz" }),
+      memory({ kind: "preference", key: "schedule.sleep", content: "Midnight" }),
+      memory({ kind: "preference", key: "wake.time", status: "proposed" }),
+    ];
+    expect(labelHolder(list, "Schedule sleep")?.content).toBe("Midnight");
+    // Likes and avoids add up: a new one replaces nothing.
+    expect(labelHolder(list, "Music likes")).toBeNull();
     expect(labelHolder(list, "wake time")).toBeNull();
     expect(labelHolder(list, "")).toBeNull();
   });

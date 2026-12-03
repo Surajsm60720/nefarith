@@ -523,7 +523,9 @@ describe("intentional memory", () => {
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: {} })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { status: "proposed" } })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: `/api/memories/${task.id}`, payload: { kind: "task", key: "x" } })).statusCode, 400);
-    const conflict = await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "music.likes" } });
+    // A single-valued label held by another row is taken; likes and avoids add up, so they never are.
+    await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Sleeps at midnight.", key: "schedule.sleep" } });
+    const conflict = await app.inject({ method: "PATCH", url: `/api/memories/${memory.id}`, payload: { key: "schedule.sleep" } });
     assert.deepEqual([conflict.statusCode, conflict.json().reason], [409, "key-taken"]);
     assert.equal(typeof conflict.json().error, "string");
     const missing = await app.inject({ method: "PATCH", url: "/api/memories/99999", payload: { content: "x" } });
