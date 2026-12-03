@@ -29,12 +29,14 @@ import {
   addNudge,
   chipsFrom,
   createEventChannel,
+  createSeenTracker,
   createSpeechLine,
   mergeChips,
   nudgeAnnouncement,
   nudgeKey,
   nudgePlan,
   patchNudge,
+  NUDGES_SHOWN,
   readLists,
   ReminderError,
   reminderErrorText,
@@ -171,6 +173,14 @@ export default function App() {
   const [nudgeSaid, setNudgeSaid] = useState("");
   /** Goings-off already handled or under way on this page (the hub re-sends unseen ones on reconnect). */
   const nudgesSeen = useRef(new Set<string>());
+  /** A nudge is waiting to be spoken or speaking: the mic stays shut, as for a reply. */
+  const [nudgeSpeaking, setNudgeSpeaking] = useState(false);
+  /** Tells the hub a nudge was seen: on Done/Snooze/Dismiss, or after a few seconds on screen in a visible tab. */
+  const seenTracker = useRef(
+    createSeenTracker({
+      post: (id) => void api(`/api/reminders/${id}/seen`, { method: "POST", body: "{}" }).catch(() => undefined),
+    }),
+  );
   /** Reminders a reply set or cancelled in this chat, as chips under it. */
   const [reminderChips, setReminderChips] = useState<ReminderChip[]>([]);
   const [manifest, setManifest] = useState<CastManifest | null>(null);
@@ -1122,6 +1132,7 @@ export default function App() {
   function speakNudge(event: ReminderEvent) {
     // Start rendering now, so it's ready when its turn comes. Best effort.
     void api(`/api/messages/${event.messageId}/prepare-speech`, { method: "POST", body: "{}" }).catch(() => undefined);
+    setNudgeSpeaking(true);
     void nudgeSpeech.current
       .add(async () => {
         // Sound only once the owner has touched the page; a nudge that arrives on load is shown, not spoken.
@@ -1153,6 +1164,9 @@ export default function App() {
       })
       .catch(() => {
         // The notice is on screen; the voice was a bonus.
+      })
+      .finally(() => {
+        if (nudgeSpeech.current.size() === 0) setNudgeSpeaking(false);
       });
   }
 
@@ -1160,11 +1174,11 @@ export default function App() {
     const key = nudgeKey(event);
     if (nudgesSeen.current.has(key)) return;
     nudgesSeen.current.add(key);
+    // A new going-off (after a snooze) needs seeing again; seen is posted once it has been on screen.
+    seenTracker.current.reset(event.id);
     setNudges((current) => addNudge(current, event, new Set()));
     setNudgeSaid(nudgeAnnouncement(event, nameFor));
     setRemindersTick((tick) => tick + 1);
-    // Shown: the hub stops re-sending it.
-    void api(`/api/reminders/${event.id}/seen`, { method: "POST", body: "{}" }).catch(() => undefined);
     const plan = nudgePlan(event, { openThreadId: activeIdRef.current, turnBusy: turnBusy(), voiceOn: voiceOnRef.current });
     // Her line is in its chat now; a new "Reminders" chat may have been made for it.
     if (plan.refreshChat) void reloadThreads(event.threadId).catch(() => undefined);
@@ -1194,9 +1208,30 @@ export default function App() {
     };
   }, []);
 
+  // Seen once a nudge has been on screen for a few seconds with the tab in view.
+  const nudgeIds = nudges.map((nudge) => nudge.id).join(",");
+  useEffect(() => {
+    if (!nudgeIds) return;
+    const step = 500;
+    const timer = window.setInterval(() => {
+      const shown = nudgeIds.split(",").map(Number).slice(0, NUDGES_SHOWN);
+      seenTracker.current.tick(shown, document.visibilityState === "visible", step);
+    }, step);
+    return () => window.clearInterval(timer);
+  }, [nudgeIds]);
+
+  /** After a nudge leaves: the next nudge, else the message box. Never the page: Space there would open the mic. */
+  function focusAfterNudge() {
+    requestAnimationFrame(() => {
+      const next = document.querySelector<HTMLElement>(".nudge .nudge-action");
+      (next ?? promptRef.current)?.focus();
+    });
+  }
+
   /** Done or Snooze from a nudge. */
   async function settleNudge(nudge: Nudge, action: "done" | "snooze") {
     if (nudge.busy) return;
+    seenTracker.current.acted(nudge.id);
     setNudges((current) => patchNudge(current, nudge.id, { busy: true, error: undefined }));
     try {
       const body = await api(`/api/reminders/${nudge.id}/${action}`, {
@@ -1204,6 +1239,7 @@ export default function App() {
         body: JSON.stringify(action === "snooze" ? { minutes: 10 } : {}),
       });
       setNudges((current) => withoutNudge(current, nudge.id));
+      focusAfterNudge();
       const saved = readLists({ pending: [body?.reminder] }).pending[0];
       setStatusText(action === "done" ? "Marked done." : `Snoozed. It goes off again ${saved?.dueLocal || "in 10 minutes"}.`);
       setRemindersTick((tick) => tick + 1);
@@ -1216,6 +1252,7 @@ export default function App() {
       // Gone or deleted elsewhere: nothing left to do here.
       if (failure.status === 404 || failure.reason === "cancelled") {
         setNudges((current) => withoutNudge(current, nudge.id));
+        focusAfterNudge();
         setStatusText(reminderErrorText(failure));
         return;
       }
@@ -1224,12 +1261,9 @@ export default function App() {
   }
 
   function dismissNudge(nudge: Nudge) {
+    seenTracker.current.acted(nudge.id);
     setNudges((current) => withoutNudge(current, nudge.id));
-    // Back to the stage, not the top of the page: Space there would open the mic.
-    requestAnimationFrame(() => {
-      const next = document.querySelector<HTMLElement>(".nudge .nudge-action");
-      (next ?? promptRef.current)?.focus();
-    });
+    focusAfterNudge();
   }
 
   function openReminders() {
@@ -1260,7 +1294,7 @@ export default function App() {
 
   const talk = useTalk({
     canTalk: Boolean(activeId) && !streaming,
-    busy: streaming || speaking || speechPending,
+    busy: streaming || speaking || speechPending || nudgeSpeaking,
     paused: railOpen,
     typing: typingPause,
     beforeListen() {
@@ -1291,7 +1325,9 @@ export default function App() {
   speechBusy.current = () =>
     streaming ||
     talkSendingRef.current ||
-    talk.micHeld ||
+    // Hands-free listening counts too: she waits rather than talk into the open mic.
+    talk.phase === "listening" ||
+    talk.phase === "opening" ||
     talk.transcribing ||
     pendingSpeech.current > 0 ||
     sourceRef.current !== null ||
@@ -1548,6 +1584,7 @@ export default function App() {
               </ul>
             ) : null
           }
+          nudgesAt={narrow && !scriptOpen ? "front" : "top"}
           nudges={
             <ReminderNudges
               nudges={nudges}

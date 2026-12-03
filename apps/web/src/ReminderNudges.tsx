@@ -1,5 +1,5 @@
 import type { CastAgent } from "./cast.ts";
-import { NUDGES_SHOWN, nudgeBody, nudgeHead, type Nudge } from "./reminders.ts";
+import { NUDGES_SHOWN, nudgeBody, nudgeLateNote, type Nudge } from "./reminders.ts";
 
 type Props = {
   nudges: Nudge[];
@@ -13,8 +13,9 @@ type Props = {
 };
 
 /**
- * Reminders that just went off, small, at the top of the stage: her line (or
- * that it was missed, and when) with Done, Snooze 10 min and Dismiss. They
+ * Reminders that just went off, small, on the stage: her line (or what it
+ * was and when it was due, if it went off late) with Done, Snooze 10 min
+ * and Dismiss. They
  * stay until handled; the oldest few show, the rest wait behind them.
  */
 export function ReminderNudges({ nudges, nameFor, agentFor, onDone, onSnooze, onDismiss, announcement }: Props) {
@@ -39,9 +40,10 @@ export function ReminderNudges({ nudges, nameFor, agentFor, onDone, onSnooze, on
               >
                 <p className="nudge-head">
                   <span className="nudge-mark" aria-hidden="true" />
-                  {nudgeHead(nudge, nameFor)}
+                  {nameFor(nudge.agentId)}
                 </p>
                 <p className="nudge-line">{nudgeBody(nudge)}</p>
+                {nudge.late ? <p className="nudge-note">{nudgeLateNote(nudge)}</p> : null}
                 {nudge.error ? (
                   <p className="nudge-error" role="alert">
                     {nudge.error}

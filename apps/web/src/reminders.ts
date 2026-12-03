@@ -187,7 +187,7 @@ export function setBy(reminder: Pick<Reminder, "agentId">, nameFor: (agentId: st
 /** The tag on a recent one: done, went off late (missed while away), or went off and not marked done. */
 export function recentTag(reminder: Pick<Reminder, "status" | "late">): { label: string; tone: "done" | "late" | "missed" } {
   if (reminder.status === "done") return { label: "Done", tone: "done" };
-  if (reminder.late) return { label: "Missed, went off late", tone: "late" };
+  if (reminder.late) return { label: "Went off late", tone: "late" };
   return { label: "Went off, not marked done", tone: "missed" };
 }
 
@@ -336,22 +336,25 @@ export function patchNudge(nudges: Nudge[], id: number, patch: Partial<Nudge>): 
   return nudges.map((nudge) => (nudge.id === id ? { ...nudge, ...patch } : nudge));
 }
 
-/** The small line over the nudge: who, or that it was missed and when. */
-export function nudgeHead(event: ReminderEvent, nameFor: (agentId: string) => string, now = Date.now()): string {
-  const who = nameFor(event.agentId);
-  if (!event.late) return `${who} · Reminder`;
-  return `Missed · was due ${whenWords(event.dueAt, now)}`;
+/** "at 11:59 am" today, else "yesterday at 9:00 am", "on Friday at …". */
+function dueWhen(iso: string, now: number): string {
+  return whenWords(iso, now).replace(/^today /, "");
 }
 
-/** The nudge's main words: her line, or for a missed one, what it was. */
+/** The nudge's main words: her line, or for a late one, what it was. */
 export function nudgeBody(event: ReminderEvent): string {
   return event.late ? sentenceCase(event.text) : event.line;
+}
+
+/** Under a late one's words: "Due at 11:59 am, went off late". Nothing for an on-time one. */
+export function nudgeLateNote(event: ReminderEvent, now = Date.now()): string {
+  return event.late ? `Due ${dueWhen(event.dueAt, now)}, went off late` : "";
 }
 
 /** What screen readers hear when one arrives. */
 export function nudgeAnnouncement(event: ReminderEvent, nameFor: (agentId: string) => string, now = Date.now()): string {
   return event.late
-    ? `Missed reminder: ${event.text}, due ${whenWords(event.dueAt, now)}.`
+    ? `Reminder from ${nameFor(event.agentId)}: ${event.text}. Due ${dueWhen(event.dueAt, now)}, went off late.`
     : `Reminder from ${nameFor(event.agentId)}: ${event.line}`;
 }
 
@@ -366,6 +369,47 @@ export function nudgePlan(
     refreshChat: inOpenChat && !page.turnBusy,
     // Spoken through the chat's speech endpoint, so it needs the line's message and chat.
     speak: page.voiceOn && Boolean(event.messageId && event.threadId),
+  };
+}
+
+/** How long a nudge must be on screen, with the tab in view, before it counts as seen. */
+export const SEEN_AFTER_MS = 4000;
+
+/**
+ * When to tell the hub a nudge was seen: when the owner acts on it, or once
+ * it has been on screen for SEEN_AFTER_MS while the tab is visible. Until
+ * then the hub re-sends it on the next connect, so one that arrives in a
+ * background tab, or just before a reload, comes back.
+ */
+export function createSeenTracker(deps: { post: (id: number) => void; afterMs?: number }) {
+  const afterMs = deps.afterMs ?? SEEN_AFTER_MS;
+  const shownFor = new Map<number, number>();
+  const posted = new Set<number>();
+  const post = (id: number) => {
+    if (posted.has(id)) return;
+    posted.add(id);
+    shownFor.delete(id);
+    deps.post(id);
+  };
+  return {
+    /** `elapsedMs` passed with these nudges on screen; it only counts while the tab is visible. */
+    tick(ids: number[], visible: boolean, elapsedMs: number) {
+      for (const id of [...shownFor.keys()]) if (!ids.includes(id)) shownFor.delete(id);
+      if (!visible) return;
+      for (const id of ids) {
+        if (posted.has(id)) continue;
+        const total = (shownFor.get(id) ?? 0) + elapsedMs;
+        if (total >= afterMs) post(id);
+        else shownFor.set(id, total);
+      }
+    },
+    /** The owner acted on it (Done, Snooze, Dismiss). */
+    acted: post,
+    /** It went off again (after a snooze): it needs seeing again. */
+    reset(id: number) {
+      posted.delete(id);
+      shownFor.delete(id);
+    },
   };
 }
 

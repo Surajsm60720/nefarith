@@ -1737,14 +1737,12 @@ button {
   box-shadow: 0 0 8px var(--nudge-accent, var(--glow));
 }
 
-.nudge.late .nudge-head {
+.nudge-note {
+  margin: 3px 0 0;
   color: #f0c68a;
-}
-
-.nudge.late .nudge-mark {
-  background: transparent;
-  border: 1.5px solid #f0c68a;
-  box-shadow: none;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .nudge-line {
@@ -1829,17 +1827,20 @@ button {
   }
 }
 
+/* Phone: above her line in the stack over her feet, never over her face. */
+.stage-front > .nudges {
+  position: static;
+  width: 100%;
+  max-width: 760px;
+}
+
 @media (max-width: 900px) {
-  /* Under the cast row, across the stage. */
-  .nudges {
-    top: 92px;
+  /* With the sheet up the stage is a strip: across its top. */
+  .stage > .nudges {
+    top: 8px;
     left: 12px;
     right: 12px;
     width: auto;
-  }
-
-  .room.script-open .nudges {
-    top: 8px;
   }
 }
 

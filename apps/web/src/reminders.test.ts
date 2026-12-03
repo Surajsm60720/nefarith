@@ -10,7 +10,8 @@ import {
   draftProblem,
   mergeChips,
   nudgeBody,
-  nudgeHead,
+  nudgeLateNote,
+  createSeenTracker,
   nudgeKey,
   nudgePlan,
   parseReminderEvent,
@@ -105,12 +106,14 @@ describe("what a nudge does when it arrives", () => {
     expect(nudgePlan(event({ threadId: "" }), { ...page, openThreadId: "" })).toEqual({ refreshChat: false, speak: false });
   });
 
-  it("says who reminded you, or that it was missed and when", () => {
-    expect(nudgeHead(event(), nameFor, NOW)).toBe("Sunny · Reminder");
+  it("shows her line, or for a late one what it was and when it was due", () => {
     expect(nudgeBody(event())).toBe("It's time: call mum.");
-    const missed = event({ late: true, dueAt: new Date(at("2026-12-02T09:00:00")).toISOString(), line: "I missed the time…" });
-    expect(nudgeHead(missed, nameFor, NOW)).toBe("Missed · was due yesterday at 9:00 am");
-    expect(nudgeBody(missed)).toBe("Call mum");
+    expect(nudgeLateNote(event(), NOW)).toBe("");
+    const late = event({ late: true, dueAt: new Date(at("2026-12-03T11:59:00")).toISOString(), line: "This was due at 11:59 am: call mum." });
+    expect(nudgeBody(late)).toBe("Call mum");
+    expect(nudgeLateNote(late, NOW)).toBe("Due at 11:59 am, went off late");
+    const older = event({ late: true, dueAt: new Date(at("2026-12-02T09:00:00")).toISOString() });
+    expect(nudgeLateNote(older, NOW)).toBe("Due yesterday at 9:00 am, went off late");
   });
 });
 
@@ -139,7 +142,7 @@ describe("words for when", () => {
 
   it("tags recent ones", () => {
     expect(recentTag({ status: "done", late: true }).tone).toBe("done");
-    expect(recentTag({ status: "fired", late: true }).label).toBe("Missed, went off late");
+    expect(recentTag({ status: "fired", late: true }).label).toBe("Went off late");
     expect(recentTag({ status: "fired", late: false }).tone).toBe("missed");
   });
 });
@@ -380,5 +383,47 @@ describe("speaking nudges in turn", () => {
     await expect(failed).rejects.toThrow("voice down");
     expect(await after).toBe(true);
     expect(t.said).toEqual(["start b", "end b"]);
+  });
+});
+
+describe("when a nudge counts as seen", () => {
+  function tracker() {
+    const posted: number[] = [];
+    return { posted, seen: createSeenTracker({ post: (id) => posted.push(id), afterMs: 4000 }) };
+  }
+
+  it("after four seconds on screen with the tab visible, once", () => {
+    const t = tracker();
+    t.seen.tick([4], true, 2000);
+    expect(t.posted).toEqual([]);
+    t.seen.tick([4], true, 2000);
+    t.seen.tick([4], true, 2000);
+    expect(t.posted).toEqual([4]);
+  });
+
+  it("not while the tab is in the background, so it comes back on the next connect", () => {
+    const t = tracker();
+    t.seen.tick([4], false, 60_000);
+    expect(t.posted).toEqual([]);
+    t.seen.tick([4], true, 3000);
+    expect(t.posted).toEqual([]);
+  });
+
+  it("at once when acted on, and again after it goes off again", () => {
+    const t = tracker();
+    t.seen.acted(4);
+    t.seen.tick([4], true, 5000);
+    expect(t.posted).toEqual([4]);
+    t.seen.reset(4);
+    t.seen.tick([4], true, 4000);
+    expect(t.posted).toEqual([4, 4]);
+  });
+
+  it("forgets time shown for a nudge that left the screen", () => {
+    const t = tracker();
+    t.seen.tick([4], true, 3000);
+    t.seen.tick([], true, 100);
+    t.seen.tick([4], true, 3000);
+    expect(t.posted).toEqual([]);
   });
 });
