@@ -10,14 +10,15 @@ import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
 import { approach, blinkWeight, nextBlinkIn, profileFor } from "./motion.ts";
-import { stageMoodFor } from "./stageMood.ts";
+import type { StageStatus } from "./Stage.tsx";
+import { StageSigil } from "./StageSigil.tsx";
+import { stageMoodAge, stageMoodFor } from "./stageMood.ts";
 import type { Visemes } from "./visemes.ts";
-import type { StageStatus } from "./VrmStage.tsx";
 
 /**
- * The same viewer target the 3D stage uses: a camera-based face tracker calls
- * this with a point in camera space (metres, x right, y up), or null for the
- * screen itself. Both renderers read it every frame.
+ * Where the viewer is: a camera-based face tracker calls this with a point in
+ * camera space (metres, x right, y up), or null for the screen itself. The
+ * stage reads it every frame.
  */
 export { setGazeTarget } from "./gaze.ts";
 
@@ -41,7 +42,7 @@ type SwapTiming = { agentId: string; requested: number; ready: number; cold: boo
 const swapLog: SwapTiming[] = [];
 if (typeof window !== "undefined") (window as unknown as { __live2dSwaps?: SwapTiming[] }).__live2dSwaps = swapLog;
 
-/** Fake vowels for the dev picker's "Talk" toggle (same as the 3D stage). */
+/** Fake vowels for the dev picker's "Talk" toggle. */
 function fakeMouth(t: number): Mouth {
   const open = Math.max(0, Math.sin(t * 11) * 0.5 + Math.sin(t * 4.3) * 0.35 + 0.15);
   const phase = Math.floor(t * 5) % 5;
@@ -52,10 +53,10 @@ function fakeMouth(t: number): Mouth {
 
 /**
  * The cast as Live2D portraits: each companion's licensed model, recoloured
- * to her design (`npm run live2d:rigs`), driven by the same mood blend, gaze,
- * blink, and lip sync as the 3D stage. Loads the Live2D runtime on first use.
+ * to her design (`npm run live2d:rigs`), driven by the shared mood blend,
+ * gaze, blink, and lip sync. Loads the Live2D runtime on first use.
  *
- * One canvas and GL context live as long as the 2D stage does. A handoff
+ * One canvas and GL context live as long as the stage does. A handoff
  * swaps only the model: the new companion's model loads (from memory after
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
@@ -100,12 +101,14 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
     // Who is drawn, and whose model is on its way.
     let shownId: string | null = null;
     let loadingId: string | null = null;
+    // Whose model just failed: not asked for again until someone else is on stage (or "Try again").
+    let failedId: string | null = null;
     const seen = new Set<string>();
     let profile = profileFor(agentRef.current.id);
     let mixer = new MoodMixer(agentRef.current.id);
     let eyes = new GazeController();
     let restMouth = restMouthFor(agentRef.current.id);
-    // 2D-only character (Ellie's look-away and fast blush, Yuri's calm); null for the others.
+    // Per-companion character (Ellie's look-away and fast blush, Yuri's calm); null for the others.
     let persona = personaFor(agentRef.current.id);
     let tracker = new MoodTracker(agentRef.current.id);
     let moodSeq = -1;
@@ -201,6 +204,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         .catch((error: unknown) => {
           if (disposed || loadingId !== who.id) return;
           loadingId = null;
+          failedId = who.id;
           const message = error instanceof Error ? error.message : String(error);
           console.warn("[live2d]", error);
           haru?.release();
@@ -234,7 +238,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
         if (stored.seq === moodSeq) return;
         moodSeq = stored.seq;
         fallbackEmotion = null;
-        mixer.set(stored.mood, stored.intensity, now);
+        // A mood that began a while ago (stored reply, handoff back) resumes settled.
+        const age = stageMoodAge(stored);
+        mixer.set(stored.mood, stored.intensity, now, age > 1 ? age : 0);
         tracker.set(stored.mood, stored.intensity, now);
         eyes.react(now);
         return;
@@ -253,7 +259,8 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       last = now;
       t += dt;
       const wanted = agentRef.current;
-      if (gl && wanted.id !== shownId && wanted.id !== loadingId && !gl.isContextLost()) swapTo(wanted);
+      if (failedId && wanted.id !== failedId) failedId = null;
+      if (gl && wanted.id !== shownId && wanted.id !== loadingId && wanted.id !== failedId && !gl.isContextLost()) swapTo(wanted);
       if (!haru || !mvp || !gl) return;
 
       const { emotion: emotionNow, amp: level, activity: state } = live.current;
@@ -359,27 +366,14 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   }, [picker, attempt]);
 
   return (
-    <div className="vrm-stage live2d-stage" data-status={status} data-renderer="live2d">
-      <div className="vrm-canvas" ref={hostRef} aria-hidden="true" />
+    <div className="stage-model" data-status={status} data-renderer="live2d">
+      <div className="stage-canvas" ref={hostRef} aria-hidden="true" />
       {picker && status === "ready" ? (
         <MoodPicker agentId={agent.id} name={agent.shortName} talking={devTalking} onTalking={setDevTalking} />
       ) : null}
-      {status !== "ready" && (
-        <div className="sigil" aria-hidden={status === "missing"}>
-          <span className="sigil-ring outer" />
-          <span className="sigil-ring inner" />
-          <span className="sigil-letter">{agent.displayName.charAt(0)}</span>
-          {status === "loading" || status === "error" || status === "missing" ? (
-            <p className="sigil-note">
-              {status === "loading"
-                ? `${agent.shortName} is getting ready…`
-                : status === "missing"
-                  ? "Her 2D model isn't built yet."
-                  : "Her Live2D model didn't load."}
-            </p>
-          ) : null}
-        </div>
-      )}
+      {status !== "ready" ? (
+        <StageSigil agent={agent} note={status === "empty" ? undefined : status} />
+      ) : null}
       {status === "error" ? (
         <button type="button" className="live2d-retry" onClick={() => setAttempt((n) => n + 1)}>
           Try again

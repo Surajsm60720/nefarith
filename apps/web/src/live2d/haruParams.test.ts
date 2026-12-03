@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { composeFace, FACE_MORPHS, MoodMixer, type FaceMorph, type FaceOutput } from "../moods.ts";
 import { HARU_PARAMS, haruValues, mouthFor, REST_MOUTH, restMouthFor, viewerAngles, type HaruPose } from "./haruParams.ts";
 import { parseCastIndex, portraitMatrix } from "./runtime.ts";
-import { figureFor, hasLive2D, rendererFor } from "./renderMode.ts";
+import { figureFor, hasLive2D } from "./renderMode.ts";
 
 const REST: HaruPose = {
   headYaw: 0,
@@ -153,24 +153,20 @@ describe("portraitMatrix", () => {
   });
 });
 
-describe("renderer choice", () => {
+describe("which companions have a 2D model", () => {
   const ALL = new Set(["nef", "yuri", "capella", "amethyst", "sonora"]);
   const SOME = new Set(["nef", "yuri"]);
 
-  it("any companion with a 2D set can go 2D; one choice covers the cast", () => {
-    for (const id of ALL) expect(rendererFor(id, "2d", ALL)).toBe("2d");
+  it("every companion with a built model is drawn in 2D", () => {
+    for (const id of ALL) expect(figureFor(id, ALL)).toBe("2d");
     expect(hasLive2D("capella", SOME)).toBe(false);
-    expect(rendererFor("capella", "2d", SOME)).toBe("3d");
-    expect(rendererFor("nef", "2d", new Set())).toBe("3d");
-    expect(rendererFor("nef", "3d", ALL)).toBe("3d");
-    expect(rendererFor(null, "2d", ALL)).toBe("3d");
+    expect(hasLive2D(null, ALL)).toBe(false);
   });
 
-  it("a viewer who chose 2D waits for the set check instead of loading the VRM first", () => {
-    expect(figureFor("yuri", "2d", null)).toBe("wait");
-    expect(figureFor("yuri", "2d", ALL)).toBe("2d");
-    expect(figureFor("yuri", "2d", new Set())).toBe("3d");
-    expect(figureFor("yuri", "3d", null)).toBe("3d");
+  it("waits for the check, then shows the sigil for a companion whose model isn't built", () => {
+    expect(figureFor("yuri", null)).toBe("wait");
+    expect(figureFor("capella", SOME)).toBe("missing");
+    expect(figureFor("nef", new Set())).toBe("missing");
   });
 
   it("reads the cast index strictly", () => {

@@ -2,7 +2,7 @@
 
 Usage (paths are arguments; nothing is read from cwd):
     tmp/kokoro/venv/bin/python -I tools/live2d/live2d_import.py <out root> <zip> [<zip> ...]
-    npm run live2d:import            (scans assets/vrm/live2d/incoming/ and assets/vrm/live2d/*.zip)
+    npm run live2d:import            (scans assets/live2d/incoming/ and assets/live2d/*.zip)
 
 Each archive is untrusted data:
 - it is extracted with Python's zipfile into its own new, empty directory

@@ -3,8 +3,8 @@
  *
  * Every frame (~40 ms) we estimate the voice's first two formants — the
  * resonances that make "ah" different from "ee" — with linear prediction
- * (LPC), then blend the five VRM mouth shapes by how close (F1, F2) sits to
- * each vowel. Loudness sets how open the mouth is.
+ * (LPC), then blend five vowel mouth shapes (aa, ih, ou, ee, oh) by how close
+ * (F1, F2) sits to each vowel. Loudness sets how open the mouth is.
  */
 
 export type Visemes = { aa: number; ih: number; ou: number; ee: number; oh: number };

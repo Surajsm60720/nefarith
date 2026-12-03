@@ -412,7 +412,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         displayName: agent.displayName,
         shortName: agent.shortName,
         accent: agent.accent,
-        file: agent.vrmFile,
       },
       reason: parsed.data.reason ?? null,
     };
@@ -719,10 +718,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
   });
 
-  if (existsSync(cfg.vrmDir)) {
+  if (existsSync(cfg.live2dDir)) {
     await app.register(fastifyStatic, {
-      root: cfg.vrmDir,
-      prefix: "/vrm/",
+      root: cfg.live2dDir,
+      prefix: "/live2d/",
       decorateReply: false,
       setHeaders(reply) {
         reply.header("cache-control", "no-store");

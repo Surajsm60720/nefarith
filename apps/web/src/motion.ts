@@ -11,10 +11,6 @@ export type MotionProfile = {
   headTilt: number;
   /** Chin: + up (confident), - down (shy). */
   chin: number;
-  /** Shoulders/upper arms: how far the arms hang from the body. */
-  armsOut: number;
-  /** Elbow bend at rest. */
-  elbowBend: number;
   /** Average seconds between blinks. */
   blinkEvery: number;
   /** How readily her eyes wander off the camera (0 = steady gaze). */
@@ -26,8 +22,6 @@ const BASE: MotionProfile = {
   tempo: 1,
   headTilt: 0,
   chin: 0,
-  armsOut: 0.12,
-  elbowBend: 0.12,
   blinkEvery: 4,
   glance: 0.4,
 };
@@ -35,15 +29,15 @@ const BASE: MotionProfile = {
 /** Personality in posture, read from each character note. */
 export const PROFILES: Record<string, MotionProfile> = {
   // Relaxed, a little lazy, dry: loose sway, easy head tilt, slow tempo.
-  nef: { ...BASE, energy: 0.9, tempo: 0.8, headTilt: 0.06, chin: 0.01, armsOut: 0.14, blinkEvery: 4.5, glance: 0.5 },
+  nef: { ...BASE, energy: 0.9, tempo: 0.8, headTilt: 0.06, chin: 0.01, blinkEvery: 4.5, glance: 0.5 },
   // Composed older sister: upright, still, steady gaze.
-  yuri: { ...BASE, energy: 0.6, tempo: 0.75, headTilt: -0.03, chin: 0.03, armsOut: 0.1, elbowBend: 0.2, blinkEvery: 5, glance: 0.2 },
+  yuri: { ...BASE, energy: 0.6, tempo: 0.75, headTilt: -0.03, chin: 0.03, blinkEvery: 5, glance: 0.2 },
   // Prickly finisher: chin up, tight posture, quick, looks away when flustered.
-  capella: { ...BASE, energy: 0.8, tempo: 1.2, headTilt: 0, chin: 0.06, armsOut: 0.08, elbowBend: 0.25, blinkEvery: 3.5, glance: 0.7 },
+  capella: { ...BASE, energy: 0.8, tempo: 1.2, headTilt: 0, chin: 0.06, blinkEvery: 3.5, glance: 0.7 },
   // Shy hard worker: small, still, chin down, blinks more, glances away.
-  amethyst: { ...BASE, energy: 0.5, tempo: 0.85, headTilt: 0.05, chin: -0.07, armsOut: 0.06, elbowBend: 0.3, blinkEvery: 3, glance: 0.8 },
+  amethyst: { ...BASE, energy: 0.5, tempo: 0.85, headTilt: 0.05, chin: -0.07, blinkEvery: 3, glance: 0.8 },
   // Bright and fast: big bouncy sway, quick tempo, playful tilt.
-  sonora: { ...BASE, energy: 1.6, tempo: 1.4, headTilt: 0.09, chin: 0.04, armsOut: 0.16, blinkEvery: 3.8, glance: 0.5 },
+  sonora: { ...BASE, energy: 1.6, tempo: 1.4, headTilt: 0.09, chin: 0.04, blinkEvery: 3.8, glance: 0.5 },
 };
 
 export function profileFor(agentId: string): MotionProfile {

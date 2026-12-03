@@ -3,29 +3,32 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
-const vrmRoot = resolve(import.meta.dirname, "assets/vrm");
+// The Live2D runtime and built models (gitignored), served at /live2d/ as the hub does.
+const live2dRoot = resolve(import.meta.dirname, process.env.NEF_LIVE2D_DIR?.trim() || "assets/live2d");
 
-const vrmTypes: Record<string, string> = {
+const live2dTypes: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
-  ".vrm": "model/gltf-binary",
-  ".glb": "model/gltf-binary",
-  ".md": "text/markdown; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".moc3": "application/octet-stream",
 };
 
-function serveVrmAssets(): Plugin {
+function serveLive2DAssets(): Plugin {
   return {
-    name: "serve-vrm-assets",
+    name: "serve-live2d-assets",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (!req.url?.startsWith("/vrm/")) return next();
-        const rel = decodeURIComponent(req.url.slice("/vrm/".length).split("?")[0] || "");
+        if (!req.url?.startsWith("/live2d/")) return next();
+        const rel = decodeURIComponent(req.url.slice("/live2d/".length).split("?")[0] || "");
         if (!rel || rel.includes("\0")) {
           res.statusCode = 400;
           res.end("Bad path");
           return;
         }
-        const file = normalize(join(vrmRoot, rel));
-        if (!file.startsWith(vrmRoot + sep) && file !== vrmRoot) {
+        const file = normalize(join(live2dRoot, rel));
+        if (!file.startsWith(live2dRoot + sep)) {
           res.statusCode = 400;
           res.end("Bad path");
           return;
@@ -36,7 +39,7 @@ function serveVrmAssets(): Plugin {
           return;
         }
         res.statusCode = 200;
-        res.setHeader("content-type", vrmTypes[extname(file).toLowerCase()] || "application/octet-stream");
+        res.setHeader("content-type", live2dTypes[extname(file).toLowerCase()] || "application/octet-stream");
         res.setHeader("cache-control", "no-store");
         createReadStream(file).pipe(res);
       });
@@ -46,7 +49,7 @@ function serveVrmAssets(): Plugin {
 
 export default defineConfig({
   root: resolve(import.meta.dirname, "apps/web"),
-  plugins: [react(), serveVrmAssets()],
+  plugins: [react(), serveLive2DAssets()],
   server: {
     host: "127.0.0.1",
     port: 5173,

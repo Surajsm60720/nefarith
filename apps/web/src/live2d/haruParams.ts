@@ -1,11 +1,11 @@
 /**
  * The stage's own parameter space: pure maths from the shared mood blend (the
- * same {@link MoodMixer} recipes the 3D stage uses), lip sync, blink, and gaze
+ * {@link MoodMixer} recipes in moods.ts), lip sync, blink, and gaze
  * to one set of values, under the ids of Live2D's standard sample Haru
  * (PARAM_ANGLE_X, PARAM_EYE_L_OPEN, …). Each model's rig profile (rigs.ts)
  * then maps these onto its own parameters.
  *
- * The mood recipes are written as VRoid face morphs (BRW_Angry, EYE_Joy, …);
+ * The mood recipes are written as face shapes (BRW_Angry, EYE_Joy, …);
  * each is mapped here onto brows, eyes, and mouth, with directions following
  * the usual Cubism conventions: angry pulls the brows down (BrowForm −1,
  * EyeForm −1), sad lifts their inner ends (BrowAngle +), a smile closes the
@@ -49,7 +49,7 @@ export const HARU_PARAMS = [
 export type HaruParam = (typeof HARU_PARAMS)[number];
 export type HaruValues = Record<HaruParam, number>;
 
-/** Body and head state for one frame, radians as the 3D stage uses them. */
+/** Body and head state for one frame, in radians. */
 export type HaruPose = {
   /** Head yaw from the gaze (+ = toward screen right) and pitch (+ = up). */
   headYaw: number;

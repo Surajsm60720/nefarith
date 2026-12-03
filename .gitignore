@@ -37,21 +37,14 @@ venv/
 *.flac
 *.m4a
 *.ogg
-*.vrm
 
 # Private owner notes (keep the folder)
 notes/**
 !notes/.gitkeep
-
-# VRM folder keeps manifest only; binaries stay local
-assets/vrm/**
-!assets/vrm/.gitkeep
-!assets/vrm/README.md
-!assets/vrm/manifest.json
 
 # Python bytecode (voice service, tools)
 __pycache__/
 
 # Live2D: licensed models (models/), the fetched Cubism Core and framework (vendor/),
 # and generated recolours (build/). Their licences forbid redistribution: never commit them.
-assets/vrm/live2d/
+assets/live2d/

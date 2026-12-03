@@ -25,10 +25,9 @@ import {
 } from "./memory.ts";
 import { MemoryPanel } from "./MemoryPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
-import type { StageStatus } from "./VrmStage.tsx";
 
 import { Notice, Script } from "./Script.tsx";
-import { Stage, type PresenceState } from "./Stage.tsx";
+import { Stage, type PresenceState, type StageStatus } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";

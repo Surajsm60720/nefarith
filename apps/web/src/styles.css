@@ -287,7 +287,7 @@ button {
   container-type: size;
 }
 
-.vrm-stage {
+.stage-model {
   position: relative;
   width: 100%;
   height: 100%;
@@ -297,7 +297,7 @@ button {
   overflow: hidden;
 }
 
-.vrm-canvas {
+.stage-canvas {
   position: absolute;
   inset: 0;
   opacity: 0;
@@ -306,18 +306,18 @@ button {
 }
 
 /* She steps into the light once her model is ready. */
-.vrm-stage[data-status="ready"] .vrm-canvas {
+.stage-model[data-status="ready"] .stage-canvas {
   opacity: 1;
   transform: none;
 }
 
-.vrm-canvas canvas {
+.stage-canvas canvas {
   display: block;
   width: 100% !important;
   height: 100% !important;
 }
 
-.vrm-stage[data-status="ready"] .sigil {
+.stage-model[data-status="ready"] .sigil {
   display: none;
 }
 
@@ -352,7 +352,7 @@ button {
   outline-offset: 2px;
 }
 
-/* Until a model is on disk, each companion is her initial, lit by her voice. */
+/* Until her 2D model is drawn, each companion is her initial, lit by her voice. */
 .sigil {
   /* Fit the space the stage leaves, so the ring never runs under the dialogue box. */
   --size: min(86cqh, 86cqw, 340px);
@@ -362,6 +362,11 @@ button {
   display: grid;
   place-items: center;
   animation: breathe 5.5s ease-in-out infinite;
+}
+
+/* With a note for the owner, a smaller sigil leaves room for it above the dialogue box. */
+.sigil:has(> .sigil-note) {
+  --size: min(66cqh, 74cqw, 280px);
 }
 
 .sigil-ring {
@@ -395,10 +400,20 @@ button {
 
 .sigil-note {
   position: absolute;
-  bottom: -2.2rem;
+  top: calc(100% + 0.7rem);
+  width: max-content;
+  max-width: min(32ch, calc(100cqw - 32px));
   margin: 0;
   color: var(--moon-dim);
   font-size: 0.82rem;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.sigil-note code {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.95em;
+  color: var(--moon);
   white-space: nowrap;
 }
 
@@ -631,81 +646,6 @@ button {
   padding: 10px 8px 6px;
   overflow-x: auto;
   scrollbar-width: none;
-}
-
-/* 3D or 2D for the whole cast; shown for companions whose 2D model is built. */
-.renderer-switch {
-  position: absolute;
-  top: 18px;
-  right: calc(14px + var(--safe-right));
-  z-index: 2;
-  display: flex;
-  padding: 3px;
-  gap: 2px;
-  border: 1px solid var(--night-line);
-  border-radius: 12px;
-  background: color-mix(in oklab, var(--night) 78%, transparent);
-}
-
-.renderer-switch button {
-  min-width: 40px;
-  min-height: 34px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--moon-dim);
-  font: 700 0.75rem/1 var(--font-ui);
-  letter-spacing: 0.04em;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-.renderer-switch button:hover {
-  color: var(--moon);
-}
-
-.renderer-switch button:focus-visible {
-  outline: 2px solid var(--moon);
-  outline-offset: 1px;
-}
-
-.renderer-switch button[aria-pressed="true"] {
-  background: color-mix(in oklab, var(--accent) 60%, var(--night-2));
-  color: var(--moon);
-}
-
-/* Shown when the 2D view failed and the stage fell back to the VRM. */
-.stage-fallback-note {
-  position: absolute;
-  top: 70px;
-  right: calc(14px + var(--safe-right));
-  z-index: 2;
-  max-width: 24ch;
-  margin: 0;
-  font-size: 0.75rem;
-  text-align: right;
-  color: var(--moon-dim);
-}
-
-@media (max-width: 560px) {
-  .stage-fallback-note {
-    top: 140px;
-  }
-}
-
-@media (max-width: 560px) {
-  /* The cast row fills the top on phones: sit just under it. */
-  .renderer-switch {
-    top: 88px;
-  }
-}
-
-@media (pointer: coarse) {
-  .renderer-switch button {
-    min-height: 40px;
-    min-width: 44px;
-  }
 }
 
 .token {
@@ -1649,7 +1589,7 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .house,
   .spotlight,
-  .vrm-canvas,
+  .stage-canvas,
   .sigil-ring,
   .sigil-letter,
   .menu,

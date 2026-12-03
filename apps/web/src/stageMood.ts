@@ -1,5 +1,5 @@
 /**
- * The latest mood per companion, shared between the chat stream and the 3D
+ * The latest mood per companion, shared between the chat stream and the
  * stage without threading props through the page.
  *
  * The hub sends `mood` `{ agentId, mood, intensity }` right after the owner's

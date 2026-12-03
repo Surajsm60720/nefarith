@@ -65,7 +65,7 @@ describe("cast index models", () => {
         amethyst: { url: "/abs/path.json", rig: "ice" },
       },
     });
-    expect(models.get("nef")).toEqual({ url: "/vrm/live2d/build/rigs/nef/nef.model3.json", rig: "angel" });
+    expect(models.get("nef")).toEqual({ url: "/live2d/build/rigs/nef/nef.model3.json", rig: "angel" });
     expect(models.has("yuri")).toBe(false);
     expect(models.has("sonora")).toBe(false);
     expect(models.has("amethyst")).toBe(false);

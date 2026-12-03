@@ -13,6 +13,7 @@ pyopenjtalk
 # After install, download the UniDic MeCab dictionary once:
 #   ./venv/bin/python -m unidic download
 
-# VRM scripts (tools/vrm/vrm_recolor.py, tools/vrm/vrm_design.py)
+# Live2D recolour build (npm run live2d:rigs → tools/live2d/live2d_mesh_recolor.py)
 pillow
 numpy
+scipy

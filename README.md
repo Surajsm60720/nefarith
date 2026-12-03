@@ -14,8 +14,7 @@ You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`
 | Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
 | Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
 | ElevenLabs (optional) | Cloud TTS when you set `NEF_SPEECH=elevenlabs` |
-| VRM (`assets/vrm/`) | Optional 3D faces — licensed / owner-made only |
-| Live2D (`assets/vrm/live2d/`) | Optional 2D faces — licensed models you buy or download yourself |
+| Live2D (`assets/live2d/`) | The companions on stage — licensed 2D models you buy or download yourself |
 
 Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md).
 
@@ -35,10 +34,9 @@ tools/
   live2d/     Live2D import, fetch, and recolour pipeline
   personality/  personality and memory checks, scenario sets
   voice-lab/  mood-delivery listening lab
-  vrm/        VRM check, recolour, design
 docs/         architecture, build notes, roadmap, check reports
 character/    companion notes
-assets/       VRM manifest; local models (gitignored)
+assets/       local Live2D models and runtime (gitignored)
 ```
 
 ## Requirements
@@ -82,21 +80,9 @@ Without the voice server, chat still works; **Say that** has nothing to play.
 
 With transcription ready you can talk instead of typing: tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type in the box; tap it again, press Escape or leave the tab to stop. Outside that, hold Space while the message box is empty to say one thing (once it has text, Space types). Speech is heard as English or Japanese only, and calling a companion by name ("Hey Amy", "can I talk to Yuri", 「ユリ、ちょっと見て」) brings her on stage. What you say is saved as your message, marked with a small mic; the audio isn't kept.
 
-### Companion models (optional)
+### Companions on stage (Live2D)
 
-Each companion appears as a VRM model if one is in `assets/vrm/`. Without one, the stage shows her mark instead. File names, sources, and export settings are in [`assets/vrm/README.md`](assets/vrm/README.md); how each one should look is in [`character/appearance.md`](character/appearance.md).
-
-```bash
-npm run vrm:check              # size, triangles, textures, missing expressions
-npm run vrm:recolor -- nef     # recolour a VRoid export to her palette
-npm run vrm:design -- nef      # palette, painted trim, and pieces built in code
-```
-
-The recolour and design scripts use the voice venv's Python, so set that up first.
-
-### 2D companions (Live2D, optional)
-
-The stage can also show the cast as 2D Live2D models: a **3D / 2D** switch at the top right of the stage flips the whole cast between the VRMs and the Live2D models, and is remembered per browser. The 2D models are driven by the same moods, gaze, blink, breathing, and lip sync as the 3D ones; each model is recoloured to its companion's design when it's built.
+The cast appears on stage as 2D Live2D models, driven by moods, gaze, blink, breathing, and lip sync; each model is recoloured to its companion's design when it's built (how each one should look is in [`character/appearance.md`](character/appearance.md)). Until her model is built, a companion shows as her initial with a note saying how to build it; chat and voice work either way.
 
 The models aren't in this repository and are never committed: each one is licensed from its creator. Get them from their listings:
 
@@ -112,18 +98,17 @@ Credits: [`apps/web/src/live2d/README.md`](apps/web/src/live2d/README.md).
 
 Set up, with the voice venv's Python available (the build uses Pillow, numpy, and scipy from it):
 
-1. Put each model in `assets/vrm/live2d/models/<folder>/`, either as the unpacked folder (`strawberry-angel`, `alexia`, `cincau-cincai`, `icegirl`, `tubasa-014`) or as the zip, then run `npm run live2d:import`. It unpacks zips safely (nothing in them is run) and writes a `report.json` per model listing its files and whether it loads.
-2. `npm run live2d:fetch` downloads the Live2D Cubism Core for Web and the Cubism Web Framework into `assets/vrm/live2d/vendor/`.
-3. `npm run live2d:rigs` builds each companion's recoloured model into `assets/vrm/live2d/build/`.
+1. Put each model in `assets/live2d/models/<folder>/`, either as the unpacked folder (`strawberry-angel`, `alexia`, `cincau-cincai`, `icegirl`, `tubasa-014`) or as the zip, then run `npm run live2d:import`. It unpacks zips safely (nothing in them is run) and writes a `report.json` per model listing its files and whether it loads.
+2. `npm run live2d:fetch` downloads the Live2D Cubism Core for Web and the Cubism Web Framework into `assets/live2d/vendor/`.
+3. `npm run live2d:rigs` builds each companion's recoloured model into `assets/live2d/build/`.
 
-Companions without a built model stay 3D; the switch only appears for those that have one. Everything under `assets/vrm/live2d/` is gitignored.
+Everything under `assets/live2d/` is gitignored.
 
 Troubleshooting:
 
-- **No 3D / 2D switch:** `assets/vrm/live2d/build/index.json` or the Core is missing. Run `npm run live2d:fetch` and `npm run live2d:rigs`, then reload.
-- **"No 2D model for her":** her model wasn't found under `models/`; `npm run live2d:rigs` says which one and why.
+- **"Her 2D model isn't built yet":** `assets/live2d/build/index.json` doesn't list her, or the Core is missing. Run `npm run live2d:fetch` and `npm run live2d:rigs`, then reload; `live2d:rigs` says which model it couldn't find under `models/` and why.
 - **`live2d:fetch` refuses the Core:** Live2D updated it and its checksum changed. Check their release notes, then run `npm run live2d:fetch -- --accept-core-update`.
-- **"Her model didn't load" / a blank stage:** WebGL is off or the GPU context was lost; use **Try again**, or check the browser console for `[live2d]` lines.
+- **"Her 2D model didn't load" / a blank stage:** WebGL is off or the GPU context was lost; use **Try again**, or check the browser console for `[live2d]` lines.
 
 ### Run the hub
 
@@ -171,11 +156,9 @@ node --import tsx tools/dev/e2e-kokoro-cast.mjs
 | `.env` | API keys |
 | `data/` | Local SQLite |
 | `tmp/` | Kokoro venv, HF cache, wav clips |
-| `*.vrm`, `*.safetensors`, `*.gguf`, audio | Models & meshes — place locally |
-| `assets/vrm/live2d/` | Live2D models, Cubism Core and framework, generated recolours — licences forbid redistribution |
+| `*.safetensors`, `*.gguf`, audio | Model weights and audio — place locally |
+| `assets/live2d/` | Live2D models, Cubism Core and framework, generated recolours — licences forbid redistribution |
 | `notes/**` | Private markdown (folder kept via `.gitkeep`) |
-
-VRM binaries: drop licensed files into `assets/vrm/` as named in that folder’s README. Only `manifest.json` is tracked.
 
 **Do not** use meshes or audio ripped from commercial games.
 

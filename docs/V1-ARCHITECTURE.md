@@ -19,7 +19,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 - Five models loaded at once, or free-for-all group chat
 - Ripped or extracted meshes, textures, or audio from commercial games
 - Heavy local production TTS stacks beyond the current Kokoro audition server
-- Full mail / Discord / Telegram / music / VRM polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works
+- Full mail / Discord / Telegram / music / stage polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works
 - Silent archival of every turn into long-term memory
 
 ---
@@ -29,7 +29,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 | Surface | Role in v1 |
 | --- | --- |
 | **Hub** | Fastify on this Mac. Keys, SQLite, character notes, agent registry, providers, speech prep. |
-| **Web client** | Vite + React page. Chat, presence / VRM stage, handoff UI, Say that. |
+| **Web client** | Vite + React page. Chat, Live2D stage, handoff UI, Say that. |
 | **macOS** | Same page in a desktop browser against `127.0.0.1`. Later, a thin menu-bar helper for a global talk hotkey and allowlisted Mac actions — not a second UI. |
 | **iOS** | Same page in Mobile Safari over Tailscale with `NEF_DEVICE_TOKEN` (after the phone step). Not a separate Swift app. |
 
@@ -73,7 +73,7 @@ Agents may emit a single machine action the hub parses and strips before display
 - `summon <agent_id> <short reason>`
 - `hand_back <short reason>`
 
-The hub validates the target, switches `active_agent_id`, loads that character + voice + VRM, and may run one short intro turn. Specialists do not quietly answer in Nef’s voice.
+The hub validates the target, switches `active_agent_id`, loads that character + voice + 2D model, and may run one short intro turn. Specialists do not quietly answer in Nef’s voice.
 
 Owner shortcuts: naming an agent (“Capella, take this”, “amy, please…”, “summon yuri”) brings her on stage before she answers (`apps/hub/address.ts`). She stays: a hand-back in that reply is ignored. Other agents' lines reach the speaker as quoted speech on the user side (`[Nef said] …`), never as her own turns.
 
@@ -143,7 +143,7 @@ Provider is a **slot**. v1 supports:
 | Tier | Starting point | Notes |
 | --- | --- | --- |
 | `fast` | One ~7–9B Q4 model (e.g. Qwen3.5 9B class) | All agents share this weights file; only prompts differ |
-| `deep` | Same model with long-session, or a larger model only when the Air is otherwise idle | Do not keep 27B+ resident beside browser + five VRM experiments |
+| `deep` | Same model with long-session, or a larger model only when the Air is otherwise idle | Do not keep 27B+ resident beside the browser and the stage |
 
 One local brain loaded at a time. Five personalities ≠ five simultaneous model loads.
 
@@ -170,43 +170,26 @@ Profiles live in `apps/hub/agents.ts`. Weights stay under `tmp/` (gitignored).
 
 ---
 
-## Face and motion (VRM)
+## Face and motion (Live2D)
+
+The stage is 2D only: each companion is a Live2D model. A 3D (VRM) stage shipped first and was removed on 3 Dec 2026 (decision log).
 
 | Rule | Decision |
 | --- | --- |
-| Format | VRM 0.x / 1.x via Three.js + `@pixiv/three-vrm` in the web client |
-| Loading | **Only the active agent’s VRM is loaded.** On handoff, dispose the previous mesh, load the next. |
-| Expressions | Map `default`, `quiet`, `bright`, `concerned` → VRM expression proxies |
-| Lips | From Say-that audio level (same amp path as today’s presence mark) |
-| Idle | Light breath / sway |
-| Thinking | Simple loop; no second model |
-| Fallback | Presence mark with agent label/color until a VRM is assigned |
+| Models | One licensed Live2D model per companion, bought or downloaded by the owner from its creator's listing (credits in `apps/web/src/live2d/README.md`). Never committed: `assets/live2d/` is gitignored. |
+| Look | Each model is recoloured to her design (`character/appearance.md`) by `npm run live2d:rigs`: the moc3's own drawables decide what is hair, eyeliner, iris, skin, or dress, and only texture copies change. Switches a model offers (outfits, accessories) are set per companion; pieces with no switch can be hidden at runtime. Proportions and meshes are never edited. |
+| Runtime | Live2D's Cubism Core for Web and the official Cubism Web Framework (5-r.4), fetched by `npm run live2d:fetch` into `assets/live2d/vendor/` with pinned checksums; loaded only when the stage first shows a companion. The hub serves `assets/live2d/` at `/live2d/`. |
+| Driving | `apps/web/src/Live2DStage.tsx` runs the shared mood mixer (`moods.ts`), gaze controller, blink, and lip sync (`visemes.ts`). One stage value space (`apps/web/src/live2d/haruParams.ts`) is mapped per model by a rig profile (`apps/web/src/live2d/rigs.ts`): its parameter ids, held switches, mood parameters (blush, tears, anger marks), and face parts for framing. Personas (`personas.ts`) add per-companion character, such as Ellie's look-away and Yuri's calm. |
+| Loading | One canvas and GL context for the stage's life; a handoff swaps only the model, keeping the outgoing one drawn until the next is ready, so only one model's textures are on the GPU. Textures decode at 4096 on desktops and 2048 on phones or low-memory devices. |
+| Framing | Every model is framed by its face, so the cast stands at one head height. |
+| Fallback | A companion with no built model shows as her initial in two rings, lit by her voice, with a note for the owner: "Her 2D model isn't built yet. Run `npm run live2d:rigs`." |
+| Failure | A broken model or a lost GL context shows her initial with **Try again**; a chunk that fails to load shows a reload button. The rest of the page keeps working. |
 
 ### Asset policy (non-negotiable)
 
 **Do not use meshes, textures, skeletons, or audio ripped or extracted from Genshin Impact, Honkai: Star Rail, Wuthering Waves, or any other commercial game.** Those assets are copyrighted. Putting them in this repo, serving them from the hub, or shipping them in a client is out of scope and not an allowed “test shortcut.”
 
-Allowed stand-ins for early web / Mac / iOS load and handoff tests:
-
-- Owner-made VRoid Studio exports
-- Explicitly redistributable sample VRMs (e.g. VRoid Hub models with a license that allows this private use, or upstream VRM samples)
-- Temporary primitive / presence-mark-only agents with no mesh
-
-Place files under `assets/vrm/<agent_id>.vrm` (gitignored binaries). Commit only license notes and paths, not stolen packs.
-
-### 2D stage (Live2D)
-
-Shipped 2 Dec 2026. The same companions can be shown as Live2D models instead of VRMs; one **3D / 2D** switch on the stage covers the whole cast, is remembered per browser, and survives handoffs. Companions without a built 2D model stay 3D.
-
-| Rule | Decision |
-| --- | --- |
-| Models | One licensed Live2D model per companion, bought or downloaded by the owner from its creator's listing (credits in `apps/web/src/live2d/README.md`). Never committed: `assets/vrm/live2d/models/` is gitignored. |
-| Look | Each model is recoloured to her design (`character/appearance.md`) by `npm run live2d:rigs`: the moc3's own drawables decide what is hair, eyeliner, iris, skin, or dress, and only texture copies change. Switches a model offers (outfits, accessories) are set per companion; pieces with no switch can be hidden at runtime. Proportions and meshes are never edited. |
-| Runtime | Live2D's Cubism Core for Web and the official Cubism Web Framework (5-r.4), fetched by `npm run live2d:fetch` into `assets/vrm/live2d/vendor/` with pinned checksums; loaded only when the 2D view is first opened. |
-| Driving | `apps/web/src/Live2DStage.tsx` reuses the 3D stage's mood mixer, gaze controller, blink, and lip sync. One stage value space (`apps/web/src/live2d/haruParams.ts`) is mapped per model by a rig profile (`apps/web/src/live2d/rigs.ts`): its parameter ids, held switches, mood parameters (blush, tears, anger marks), and face parts for framing. Personas (`personas.ts`) add 2D-only character, such as Ellie's look-away and Yuri's calm. |
-| Loading | One canvas and GL context for the 2D stage's life; a handoff swaps only the model, keeping the outgoing one drawn until the next is ready, so only one model's textures are on the GPU. Textures decode at 4096 on desktops and 2048 on phones or low-memory devices. |
-| Framing | Every model is framed by its face, so the cast stands at one head height. |
-| Failure | A missing or broken 2D model, a chunk that fails to load, or a lost GL context falls back to the VRM or a retry; the rest of the page keeps working. |
+Models come only from listings whose licence allows this private use; credits live in `apps/web/src/live2d/README.md`. Commit only licence notes and paths, never the model files.
 
 ---
 
@@ -218,7 +201,6 @@ Canonical config (TypeScript module or `agents/registry.json` — pick one in th
 id, displayName, shortName,
 characterPath,           # character/<id>.md
 voice: { provider, voiceId, language },
-vrmPath | null,
 modelTier: fast | deep | auto,
 capabilities: string[],  # routing tags
 personality summary      # one line for Nef’s router context
@@ -243,13 +225,13 @@ Keep existing thread + SSE message routes. Extend:
 
 ## UI composition (cast page)
 
-Shipped 29 Nov 2026 as a theatre: a night stage lit in the on-stage agent's colour (fades on handoff), a visual-novel dialogue box showing the line being spoken, five cast tokens (speaker glows), and the script (conversation) beside it on wide screens or below it on phones. Chats, Memory, Logs, and Long session live in a menu drawer. Until VRMs exist, each agent is a lettered sigil that reacts to mood and voice level.
+Shipped 29 Nov 2026 as a theatre: a night stage lit in the on-stage agent's colour (fades on handoff), a visual-novel dialogue box showing the line being spoken, five cast tokens (speaker glows), and the script (conversation) beside it on wide screens or below it on phones. Chats, Memory, Logs, and Long session live in a menu drawer. Each companion is her Live2D model; until it is built, she is a lettered sigil that reacts to mood and voice level.
 
 Original v1 brief:
 
 First useful cast viewport:
 
-- Stage: active companion (VRM or presence mark)
+- Stage: active companion (2D model or presence mark)
 - Transcript with speaker labels
 - Composer bound to active agent
 - Compact cast strip: who is available; tap/name to summon
@@ -266,7 +248,7 @@ Each step ends with something usable. Do not parallelize the whole list.
 
 Owner preference (28 Nov 2026): **VRM stage and responsive cast UI first**, then registry/brain.
 
-1. **VRM stage + cast strip** (web / Mac browser / iOS Safari one client): load/dispose one mesh, emotion + lip amp, mark fallback, `/vrm` assets. ✓
+1. **Stage + cast strip** (web / Mac browser / iOS Safari one client): load/dispose one model, emotion + lip amp, mark fallback. ✓ (built as a VRM stage; Live2D only since 3 Dec 2026)
 2. **Registry + character notes** for five agents. ✓
 3. **Active agent on threads** + speaker on messages + owner handoff API. ✓
 4. **Summon / hand_back** parsing in the model path, with a one-turn intro by the arriving agent. ✓
@@ -286,7 +268,7 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 - Transcript shows who spoke; stage matches active agent.
 - Local Ollama path works without cloud keys.
 - Daily usage summary shows tokens (and speak seconds when used).
-- At least two **licensed** VRMs (or one VRM + mark fallback) survive load → handoff → dispose on Mac browser without crashing; iOS Safari checked once Tailscale page works.
+- At least two **licensed** 2D models (or one model + mark fallback) survive load → handoff → dispose on Mac browser without crashing; iOS Safari checked once Tailscale page works.
 - No commercial game assets in the tree.
 
 ---
@@ -294,7 +276,6 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 ## Open owner choices (do not block coding)
 
 - Exact Ollama model tags after a short bake-off on this M3 Air
-- Five licensed VRM files (or staggered: Nef + Capella first)
 - When to enable ElevenLabs paid tier vs staying on Kokoro
 - Phone / Tailscale + `NEF_DEVICE_TOKEN` enforcement
 
@@ -315,3 +296,4 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 | 29 Nov 2026 | Thinking off for casual chat on fast agents, low effort for work-shaped messages, full for deep agents |
 | 29 Nov 2026 | Qwen3-TTS VoiceDesign is the default local voice, Kokoro the fallback |
 | 2 Dec 2026 | 2D view: licensed Live2D model per companion, recoloured to her design, behind a cast-wide 3D / 2D switch; model files and Live2D runtime never committed |
+| 3 Dec 2026 | 3D removed: the stage is Live2D only. The VRM stage, three.js, the VRoid tools, and the 3D / 2D switch are gone; assets moved to `assets/live2d/`, served at `/live2d/`; a companion without a built model shows her sigil and a note |

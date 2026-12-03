@@ -21,7 +21,7 @@ Typing stays available, but the normal session is spoken.
 
 ## Order
 
-1. **Clean-up** — architecture doc updated, `agent-desktop` kept out of `package.json` (run it with `npx` from `tmp/` for VRoid work only).
+1. **Clean-up** — architecture doc updated, `agent-desktop` kept out of `package.json` (run it with `npx` from `tmp/` when a task needs it).
 2. **Personality check** — fixed prompts per companion, baseline recorded, re-run after each milestone so tools don't flatten the characters.
 3. **Split `apps/hub/app.ts`** — turn orchestration in its own module, no behaviour change.
 4. **Voice loop** — transcription endpoint, talk button and conversation mode, spoken replies by default, transcripts logged.
@@ -29,7 +29,7 @@ Typing stays available, but the normal session is spoken.
 6. **Action spine** — registry, confirm cards, audit table, kill switch (`NEF_BRIDGES=0`), taint flag; first write action `notes.create`.
 7. Then the review's M1 (notes, reminders, memory proposals) and onward. The menu-bar helper's first job is the global talk hotkey.
 
-A 2D view landed 2 Dec 2026: the cast as Live2D models (licensed per companion, recoloured to her design) behind a 3D / 2D switch, driven by the same moods, gaze, and lip sync as the VRMs. See `V1-ARCHITECTURE.md` (Face and motion).
+The stage is 2D: the cast as Live2D models (licensed per companion, recoloured to her design), landed 2 Dec 2026; the 3D (VRM) stage was removed 3 Dec 2026. Moods, gaze, blink, and lip sync drive the 2D models, and a future camera face tracker points her eyes and head at the viewer through `setGazeTarget` (`apps/web/src/gaze.ts`), which the 2D stage reads every frame. See `V1-ARCHITECTURE.md` (Face and motion).
 
 Memory proposals landed early (1 Dec 2026), ahead of the action spine: typed memories, proposals the owner accepts in the panel or by saying yes, tasks closed by voice. Since 2 Dec 2026 memory writes are real tool calls (`save_memory`, `propose_memory`, `complete_task`, `correct_memory`) in a tool loop inside the streamed reply — the tool-calling spike's loop, with write tools gated by the existing consent rules rather than confirm cards. Summon and hand_back are still text directives.
 

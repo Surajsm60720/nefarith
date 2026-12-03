@@ -26,7 +26,8 @@ export type Config = {
   dataDir: string;
   dbPath: string;
   webDir: string;
-  vrmDir: string;
+  /** Live2D runtime and built models (gitignored), served at /live2d/. */
+  live2dDir: string;
   notesDir: string;
 };
 
@@ -63,7 +64,7 @@ export function loadConfig(): Config {
     dataDir,
     dbPath: resolve(dataDir, "nefarith.sqlite"),
     webDir: resolve(root, "dist/web"),
-    vrmDir: resolve(root, "assets/vrm"),
+    live2dDir: resolve(root, process.env.NEF_LIVE2D_DIR?.trim() || "assets/live2d"),
     notesDir: resolve(root, "notes"),
   };
 }

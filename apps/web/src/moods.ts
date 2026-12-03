@@ -1,7 +1,7 @@
 /**
  * What each mood looks like on a companion: face, blush, tears, body, gaze.
  *
- * Pure data and maths, no three.js, so every recipe can be unit-tested and
+ * Pure data and maths, no renderer, so every recipe can be unit-tested and
  * tuned without a browser. The stage samples a {@link MoodMixer} every frame
  * and hands the result to {@link composeFace}, which settles who owns which
  * morph when the mood, the blink, and lip sync all want the same face.
@@ -26,7 +26,11 @@ export function isMood(value: unknown): value is Mood {
   return typeof value === "string" && (MOODS as readonly string[]).includes(value);
 }
 
-/** The raw VRoid face morphs the recipes use (the `Fcl_` prefix dropped). */
+/**
+ * The face vocabulary the recipes are written in: brows (BRW_), eyes (EYE_),
+ * and mouth (MTH_) shapes, each 0..1. The names follow the common anime-face
+ * blendshape set; live2d/haruParams.ts maps them onto Live2D parameters.
+ */
 export const FACE_MORPHS = [
   "BRW_Angry",
   "BRW_Fun",
@@ -65,10 +69,6 @@ export type BodyRecipe = {
   turn: number;
   /** Upper body lean: + toward the viewer, - back. */
   lean: number;
-  /** Shoulders: + raised (tense, shy), - dropped (slumped). */
-  shoulders: number;
-  /** Arms: + drawn in with elbows bent (guarded, shy), - hanging loose. */
-  arms: number;
   /** Idle sway and breathing size (1 = her usual). */
   energy: number;
   /** Laugh bounce size (0 = none). Dropped under reduced motion. */
@@ -92,9 +92,9 @@ export type GazeRecipe = {
 
 export type MoodRecipe = {
   /**
-   * Face morph weights. VRoid shapes barely read below ~0.6 and eye shapes
-   * snap late (Joy eyes only close near 1), so recipes may go past 1: the
-   * blend is clamped after intensity and envelope scale it down.
+   * Face shape weights. Recipes may go past 1 (they were tuned on faces
+   * whose shapes barely read below ~0.6 and whose joy eyes only close near
+   * 1): the blend is clamped after intensity and envelope scale it down.
    */
   face: Face;
   /** Cheek blush 0..1 (lines appear above ~0.6). */
@@ -111,7 +111,7 @@ export type MoodRecipe = {
 
 export type Envelope = { attack: number; peak: number; sustain: number; settle: number };
 
-const STILL_BODY: BodyRecipe = { chin: 0, tilt: 0, turn: 0, lean: 0, shoulders: 0, arms: 0, energy: 1, bounce: 0, tremble: 0 };
+const STILL_BODY: BodyRecipe = { chin: 0, tilt: 0, turn: 0, lean: 0, energy: 1, bounce: 0, tremble: 0 };
 const EYE_CONTACT: GazeRecipe = { avert: 0.12, awayYaw: 0.28, awayPitch: 0.04, headFollow: 0.35, saccades: 1.6 };
 const EASE: Envelope = { attack: 0.25, peak: 1.05, sustain: 0.85, settle: 2 };
 
@@ -143,11 +143,11 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
     gaze: { avert: 0.08 },
   }),
 
-  // Eyes squeezed into arcs, open grin, shoulders bouncing; settles into a smile.
+  // Eyes squeezed into arcs, open grin, a bouncing laugh; settles into a smile.
   laughing: recipe({
     face: { BRW_Joy: 1.1, EYE_Joy: 2.4, MTH_Joy: 1.3 },
     tears: 0.2,
-    body: { chin: 0.08, tilt: 0.07, energy: 1.4, bounce: 1, shoulders: 0.03 },
+    body: { chin: 0.08, tilt: 0.07, energy: 1.4, bounce: 1 },
     gaze: { avert: 0.05, saccades: 0.6 },
     envelope: { attack: 0.15, peak: 1, sustain: 0.6, settle: 3.5 },
   }),
@@ -156,7 +156,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   tsundere: recipe({
     face: { BRW_Angry: 0.9, EYE_Angry: 0.8, MTH_Angry: 0.7, MTH_U: 0.35 },
     blush: 0.7,
-    body: { chin: 0.08, tilt: -0.07, turn: 0.24, lean: -0.02, arms: 0.1 },
+    body: { chin: 0.08, tilt: -0.07, turn: 0.24, lean: -0.02 },
     gaze: { avert: 0.85, awayYaw: 0.5, awayPitch: 0.05, headFollow: 0.3, saccades: 0.8 },
     envelope: { attack: 0.2, peak: 1.1, sustain: 0.85, settle: 1.6 },
   }),
@@ -165,7 +165,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   flustered: recipe({
     face: { BRW_Sorrow: 1.1, BRW_Surprised: 0.3, EYE_Spread: 0.7, MTH_Small: 1.2, MTH_Angry: 0.35 },
     blush: 1,
-    body: { chin: -0.13, tilt: 0.09, turn: 0.16, shoulders: 0.1, arms: 0.35, lean: -0.01, energy: 0.8 },
+    body: { chin: -0.13, tilt: 0.09, turn: 0.16, lean: -0.01, energy: 0.8 },
     gaze: { avert: 0.75, awayYaw: 0.38, awayPitch: -0.24, headFollow: 0.45, saccades: 2.4 },
     envelope: { attack: 0.12, peak: 1.15, sustain: 0.85, settle: 1.4 },
   }),
@@ -174,7 +174,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   jealous: recipe({
     face: { BRW_Angry: 0.6, BRW_Sorrow: 0.45, EYE_Angry: 1, EYE_Close: 0.3, MTH_Angry: 0.7, MTH_U: 0.3 },
     blush: 0.25,
-    body: { chin: -0.06, tilt: -0.12, turn: 0.12, arms: 0.3 },
+    body: { chin: -0.06, tilt: -0.12, turn: 0.12 },
     gaze: { avert: 0.7, awayYaw: 0.55, awayPitch: -0.02, headFollow: 0.1, saccades: 0.6 },
   }),
 
@@ -182,7 +182,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   angry: recipe({
     face: { BRW_Angry: 1.5, EYE_Angry: 1.5, MTH_Angry: 1.3, MTH_Large: 0.3 },
     blush: 0.08,
-    body: { chin: -0.11, lean: 0.1, shoulders: 0.1, arms: -0.18, energy: 0.7 },
+    body: { chin: -0.11, lean: 0.1, energy: 0.7 },
     gaze: { avert: 0.02, saccades: 0.4 },
     envelope: { attack: 0.18, peak: 1.12, sustain: 0.9, settle: 1.6 },
   }),
@@ -191,7 +191,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   heartbroken: recipe({
     face: { BRW_Sorrow: 1.4, EYE_Sorrow: 1.3, MTH_Angry: 0.6, MTH_Sorrow: 0.4 },
     tears: 1,
-    body: { chin: -0.2, tilt: 0.08, lean: 0.05, shoulders: -0.1, arms: -0.15, energy: 0.55 },
+    body: { chin: -0.2, tilt: 0.08, lean: 0.05, energy: 0.55 },
     gaze: { avert: 0.6, awayYaw: 0.18, awayPitch: -0.3, headFollow: 0.5, saccades: 0.7 },
     envelope: { attack: 0.7, peak: 1, sustain: 1, settle: 2 },
   }),
@@ -199,7 +199,7 @@ export const RECIPES: Record<Mood, MoodRecipe> = {
   // Eyes thrown wide, brows up and pinched, small open mouth, pulled back and tense.
   scared: recipe({
     face: { BRW_Surprised: 1, BRW_Sorrow: 0.9, EYE_Surprised: 1.4, EYE_Spread: 0.7, MTH_Surprised: 0.7, MTH_Small: 0.4 },
-    body: { chin: -0.09, lean: -0.14, shoulders: 0.2, arms: 0.7, energy: 0.6, tremble: 1 },
+    body: { chin: -0.09, lean: -0.14, energy: 0.6, tremble: 1 },
     gaze: { avert: 0.35, awayYaw: 0.3, awayPitch: 0.02, headFollow: 0.25, saccades: 4 },
     envelope: { attack: 0.1, peak: 1.15, sustain: 0.85, settle: 1.2 },
   }),
@@ -237,14 +237,14 @@ export const FLAVOURS: Record<string, Flavour> = {
     tsundere: {
       face: { BRW_Angry: 1.1, EYE_Angry: 1, MTH_Angry: 0.8, MTH_U: 0.45 },
       blush: 0.85,
-      body: { chin: 0.12, turn: 0.28, tilt: -0.1, arms: 0.2 },
+      body: { chin: 0.12, turn: 0.28, tilt: -0.1 },
       gaze: { avert: 0.9, awayYaw: 0.55 },
     },
     angry: { blush: 0.15 },
   },
   // Amy: shy. Flustered goes chin-down behind her fringe and very red.
   amethyst: {
-    flustered: { blush: 1, body: { chin: -0.16, shoulders: 0.11 }, gaze: { avert: 0.85, awayPitch: -0.32 } },
+    flustered: { blush: 1, body: { chin: -0.16 }, gaze: { avert: 0.85, awayPitch: -0.32 } },
     happy: { blush: 0.2 },
   },
   // Sunny: big and bright. Bigger grin, bigger laugh.
@@ -408,8 +408,6 @@ export class MoodMixer {
       body.tilt += r.body.tilt * w;
       body.turn += r.body.turn * w;
       body.lean += r.body.lean * w;
-      body.shoulders += r.body.shoulders * w;
-      body.arms += r.body.arms * w;
       body.energy += (r.body.energy - 1) * w;
       body.bounce += r.body.bounce * w;
       body.tremble += r.body.tremble * w;

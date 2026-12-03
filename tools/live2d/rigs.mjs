@@ -1,10 +1,10 @@
-// Build each companion's 2D model from the licensed Live2D models in assets/vrm/live2d/models/.
+// Build each companion's 2D model from the licensed Live2D models in assets/live2d/models/.
 //
 //   npm run live2d:rigs
 //   LIVE2D_STOCK=1 npm run live2d:rigs    use every model's own textures (no recolour), for comparison
 //
 // For each companion below, finds her model under models/ (by folder name, or by its moc3 file
-// name wherever it was unpacked), then writes assets/vrm/live2d/build/rigs/<id>/<id>.model3.json
+// name wherever it was unpacked), then writes assets/live2d/build/rigs/<id>/<id>.model3.json
 // pointing at the untouched original files, with recoloured, downscaled texture copies made by
 // tools/live2d/live2d_mesh_recolor.py (the moc3's own drawables decide what is hair, eyeliner, iris,
 // skin, dress…). Finally writes build/index.json: which companions have a 2D model and which rig
@@ -17,7 +17,7 @@ import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { dumpModel } from "./mesh-dump.mjs";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const LIVE2D = join(ROOT, "assets/vrm/live2d");
+const LIVE2D = join(ROOT, "assets/live2d");
 const MODELS = join(LIVE2D, "models");
 const BUILD = join(LIVE2D, "build");
 const STOCK = Boolean(process.env.LIVE2D_STOCK);

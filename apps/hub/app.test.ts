@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
@@ -14,7 +14,10 @@ import type { FastifyInstance } from "fastify";
 
 describe("fastify routes", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-app-"));
-  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  const live2dDir = join(dir, "live2d");
+  mkdirSync(join(live2dDir, "build"), { recursive: true });
+  writeFileSync(join(live2dDir, "build", "index.json"), JSON.stringify({ agents: ["nef"], models: { nef: { url: "build/rigs/nef/nef.model3.json", rig: "angel" } } }));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), live2dDir };
   const agents = loadAgents(cfg.root);
   let db: Db;
   let app: FastifyInstance;
@@ -76,12 +79,15 @@ describe("fastify routes", () => {
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: {} })).statusCode, 400);
   });
 
-  it("serves the cast VRM manifest", async () => {
-    const res = await app.inject({ method: "GET", url: "/vrm/manifest.json" });
+  it("serves the built 2D models, and nothing at the old 3D path", async () => {
+    const res = await app.inject({ method: "GET", url: "/live2d/build/index.json" });
     assert.equal(res.statusCode, 200);
-    const body = res.json() as { agents?: Array<{ id: string }> };
-    assert.ok(Array.isArray(body.agents));
-    assert.ok(body.agents?.some((agent) => agent.id === "nef"));
+    assert.equal(res.headers["cache-control"], "no-store");
+    const body = res.json() as { models?: Record<string, { url: string }> };
+    assert.equal(body.models?.nef?.url, "build/rigs/nef/nef.model3.json");
+    assert.equal((await app.inject({ method: "GET", url: "/live2d/build/rigs/nef/missing.json" })).statusCode, 404);
+    assert.equal((await app.inject({ method: "GET", url: "/live2d/../config.ts" })).statusCode, 404);
+    assert.equal((await app.inject({ method: "GET", url: "/vrm/manifest.json" })).statusCode, 404);
   });
 
   it("speaks with the message agent voice after the thread hands off", async () => {

@@ -48,7 +48,7 @@ describe("mood contract", () => {
     expect(isMood(3)).toBe(false);
   });
 
-  it("only uses face morphs every VRoid face has", () => {
+  it("only uses shapes the stage maps onto Live2D", () => {
     for (const mood of MOODS) {
       for (const name of Object.keys(RECIPES[mood].face)) expect(FACE_MORPHS).toContain(name);
     }

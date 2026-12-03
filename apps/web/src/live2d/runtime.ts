@@ -3,15 +3,15 @@
  *
  * Nothing here is bundled: the Cubism Core (Live2D Proprietary Software
  * License) and the official Cubism Web Framework (built into one ES module by
- * `npm run live2d:fetch`) live in assets/vrm/live2d/vendor/, the companions'
- * models in assets/vrm/live2d/build/ (`npm run live2d:rigs`), all gitignored,
- * and are loaded only when the 2D stage first opens. The types below describe
+ * `npm run live2d:fetch`) live in assets/live2d/vendor/, the companions'
+ * models in assets/live2d/build/ (`npm run live2d:rigs`), all gitignored,
+ * and are loaded only when the stage first shows a companion. The types below describe
  * the part of the framework the stage uses.
  */
 
 import type { RigProfile } from "./rigs.ts";
 
-export const LIVE2D_ROOT = "/vrm/live2d/";
+export const LIVE2D_ROOT = "/live2d/";
 const CORE_URL = `${LIVE2D_ROOT}vendor/core/live2dcubismcore.min.js`;
 const FRAMEWORK_URL = `${LIVE2D_ROOT}vendor/framework/framework.mjs`;
 const CAST_INDEX = `${LIVE2D_ROOT}build/index.json`;
@@ -520,8 +520,7 @@ export function faceMatrix(face: Bounds, aspect: number, faceShare = 0.15, faceY
 }
 
 /**
- * The model-view-projection matrix for a head-to-waist portrait, like the 3D
- * stage's framing. `top` and `span` are fractions of the model's height
+ * The model-view-projection matrix for a head-to-waist portrait. `top` and `span` are fractions of the model's height
  * measured from the top of the hair
  * (negative `top` leaves room above her for the cast row). Column-major, as WebGL expects.
  */

@@ -1,4 +1,4 @@
-// Fetch the Live2D runtime the 2D stage needs into assets/vrm/live2d/vendor/ (gitignored):
+// Fetch the Live2D runtime the stage needs into assets/live2d/vendor/ (gitignored):
 // the Cubism Core for Web and the Cubism Web Framework, built into one ES module.
 //
 //   npm run live2d:fetch            fetch what's missing
@@ -9,7 +9,7 @@
 //
 // Neither is committed: the Core is under the Live2D Proprietary Software License and the
 // framework under the Live2D Open Software License. The hub and the dev server serve
-// assets/vrm/ at /vrm/, so the stage loads them from /vrm/live2d/vendor/.
+// assets/live2d/ at /live2d/, so the stage loads them from /live2d/vendor/.
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const OUT = join(ROOT, "assets/vrm/live2d/vendor");
+const OUT = join(ROOT, "assets/live2d/vendor");
 const force = process.argv.includes("--force");
 const acceptCore = process.argv.includes("--accept-core-update");
 

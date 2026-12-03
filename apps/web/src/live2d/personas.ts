@@ -1,5 +1,5 @@
 /**
- * 2D-only character on top of the shared mood recipes: how a companion
+ * Per-companion character on top of the shared mood recipes: how a companion
  * carries herself on Haru when the mesh can't change. A persona sets her
  * resting pose (arm set, chin, head turn, resting brows and mouth, how often
  * her eyes come back to the viewer) and per-mood touches (extra parameter

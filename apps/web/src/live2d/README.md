@@ -10,8 +10,8 @@ The 2D stage shows each companion as a Live2D model made by these artists. The s
 | Amy | IceGirl | TianyeLulu | [booth.pm/items/5973194](https://booth.pm/items/5973194) |
 | Sunny | TUBASA_014 | BTRP (BTraphen) | [booth.pm/en/items/7115784](https://booth.pm/en/items/7115784) |
 
-None of these models are in this repository. Each one is bought or downloaded from its listing and placed in `assets/vrm/live2d/models/` (gitignored); `npm run live2d:rigs` then builds the recoloured copies the stage loads, in `assets/vrm/live2d/build/` (also gitignored). The terms of each listing apply.
+None of these models are in this repository. Each one is bought or downloaded from its listing and placed in `assets/live2d/models/` (gitignored); `npm run live2d:rigs` then builds the recoloured copies the stage loads, in `assets/live2d/build/` (also gitignored). The terms of each listing apply.
 
 The stage's own parameter space is named after Live2D's standard sample model Haru, whose parameter ids it uses; Haru herself isn't used.
 
-Runtime: Live2D Cubism Core for Web (Live2D Proprietary Software License) and the Cubism Web Framework (Live2D Open Software License), fetched by `npm run live2d:fetch` into `assets/vrm/live2d/vendor/`, never committed.
+Runtime: Live2D Cubism Core for Web (Live2D Proprietary Software License) and the Cubism Web Framework (Live2D Open Software License), fetched by `npm run live2d:fetch` into `assets/live2d/vendor/`, never committed.

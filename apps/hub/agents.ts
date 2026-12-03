@@ -37,7 +37,6 @@ export type AgentRecord = {
   displayName: string;
   shortName: string;
   accent: string;
-  vrmFile: string;
   characterPath: string;
   modelTier: AgentModelTier;
   voices: Record<VoiceLocale, VoiceProfile>;
@@ -58,7 +57,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     displayName: "Nefarith",
     shortName: "Nef",
     accent: "#0a5c5c",
-    vrmFile: "nef.vrm",
     file: "nefarith.md",
     modelTier: "fast",
     voices: {
@@ -91,7 +89,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     displayName: "Yuri",
     shortName: "Yuri",
     accent: "#5a4a7a",
-    vrmFile: "yuri.vrm",
     file: "yuri.md",
     modelTier: "fast",
     voices: {
@@ -124,7 +121,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     displayName: "Capella",
     shortName: "Ellie",
     accent: "#8a3a4a",
-    vrmFile: "capella.vrm",
     file: "capella.md",
     modelTier: "fast",
     voices: {
@@ -157,7 +153,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     displayName: "Amethyst",
     shortName: "Amy",
     accent: "#4a3a8a",
-    vrmFile: "amethyst.vrm",
     file: "amethyst.md",
     // Haiku for chat, Sonnet when the task needs it.
     modelTier: "auto",
@@ -191,7 +186,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     displayName: "Sonora",
     shortName: "Sunny",
     accent: "#c47820",
-    vrmFile: "sonora.vrm",
     file: "sonora.md",
     modelTier: "fast",
     voices: {
@@ -440,7 +434,6 @@ export function listAgents(agents: Map<AgentId, AgentRecord>) {
       displayName: agent.displayName,
       shortName: agent.shortName,
       accent: agent.accent,
-      file: agent.vrmFile,
       modelTier: agent.modelTier,
       voiceId: en.voiceId,
       voiceLang: en.voiceLang,

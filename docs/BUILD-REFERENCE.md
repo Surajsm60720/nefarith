@@ -1,7 +1,7 @@
 # Nefarith build reference
 
 Status: aligned with the shipped cast stack as of 28 November 2026.  
-For product shape (five agents, handoffs, VRM rules, usage meter), **`V1-ARCHITECTURE.md` wins**.
+For product shape (five agents, handoffs, stage rules, usage meter), **`V1-ARCHITECTURE.md` wins**.
 
 ## What this is
 
@@ -16,7 +16,7 @@ A personal companion hub on a Mac. Five agents share one web client; the owner t
 | Client | Vite + React; same page for Mac browser and later iPhone Safari. |
 | Cast | Nef, Yuri, Capella, Amethyst, Sonora — registry in `apps/hub/agents.ts`, notes in `character/`. |
 | Voice | Per-agent Kokoro EN + JP profiles + speed. UI `EN \| JP` toggle. Speak on request. |
-| Face | Optional VRM per agent; only the active mesh loaded. Licensed / owner-made only. |
+| Face | One licensed Live2D model per agent, recoloured to her design; only the on-stage model is on the GPU. 2D only since 3 Dec 2026. |
 | Meter | `usage_events` + Logs panel for LLM / TTS / handoff. |
 
 Retired local experiments (VoiceStudio, Phonon, Zonos) are **not** in the tree. Do not reintroduce them without a new measurement that beats Kokoro on this Mac.
@@ -28,7 +28,7 @@ Retired local experiments (VoiceStudio, Phonon, Zonos) are **not** in the tree. 
 MacBook Air M3, 24 GB unified memory. Fanless — sustained local inference throttles. Do not record serial numbers or hardware UUIDs in docs or commits.
 
 What fits: hub, browser, SQLite, one local TTS server (Kokoro), cloud LLM calls.  
-What does not: several large LLMs resident at once beside browser + VRMs.
+What does not: several large LLMs resident at once beside the browser and the stage.
 
 ## Configuration
 
@@ -44,6 +44,7 @@ Copy `.env.example` → `.env`. Keys used today:
 | `NEF_KOKORO_URL` / `NEF_KOKORO_MODEL` | Local TTS |
 | `ELEVENLABS_*` | Only when using cloud speech |
 | `NEF_PORT` | Hub port (default `8787`) |
+| `NEF_LIVE2D_DIR` | Where the Live2D runtime and built models live (default `assets/live2d`); point a test hub at another folder |
 | `NEF_DEVICE_TOKEN` | Reserved for later phone access; unused in code today |
 
 ## Layout
@@ -59,9 +60,9 @@ nefarith/
   apps/web/               React client (also what macOS and iOS will load)
   apps/macos/, apps/ios/  planned thin shells (README only)
   services/voice/         versioned Kokoro / Qwen speech server
-  tools/                  dev launcher, icons, live2d, personality, voice-lab, vrm
+  tools/                  dev launcher, icons, live2d, personality, voice-lab
   character/              five personality notes
-  assets/vrm/             manifest + local .vrm binaries (gitignored)
+  assets/live2d/          Live2D models, runtime, and built recolours (gitignored)
   notes/                  owner markdown (content gitignored)
   data/                   sqlite (gitignored)
   tmp/                    Kokoro venv + HF cache (gitignored)
@@ -69,14 +70,14 @@ nefarith/
 
 ## Secrets and models
 
-- Never commit `.env`, SQLite, wavs, VRM binaries, or Hugging Face weights.
+- Never commit `.env`, SQLite, wavs, Live2D models or runtime, or Hugging Face weights.
 - Kokoro downloads into `tmp/kokoro/hf-home/` — gitignored.
 - UniDic for Japanese is installed into the local venv, not the repo.
 - Rotate any key that was ever pasted into chat or a screenshot.
 
 ## Next build order (after cast loop)
 
-1. Licensed VRMs on disk for at least Nef + Capella  
+1. Licensed 2D models on disk for at least Nef + Capella  
 2. Capella friendship counter  
 3. Optional Ollama slot for offline brain tests  
 4. Notes FTS / explicit remember  
