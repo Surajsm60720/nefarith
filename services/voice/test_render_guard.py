@@ -25,6 +25,7 @@ from render_guard import (  # noqa: E402
     deadline_s_for,
     locked,
     TOKENS_PER_S,
+    _sentence_cuts,
     max_tokens_for,
     piece_max_tokens,
     spoken_len,
@@ -123,11 +124,45 @@ class Pieces(unittest.TestCase):
         "でもね、本当においしかったから後悔はしてないの。明日は四つ買ってくるから、一緒に食べようね！"
     )
 
+    QUOTES = (
+        'He said "Wow!" Then (quietly.) he left the room without another word. '
+        "She laughed: 'Really?' And then [after a pause] she said it again, louder this time. "
+        "「すごい！」って言ったら、みんな笑ったの。えっ？！本当！！『ほんとに？』って聞いたよ。"
+        "Mr. Smith met Dr. Jones at 5 p.m. on St. Mark St., e.g. by the U.S. embassy, i.e. downtown."
+    )
+
     def test_pieces_keep_every_word_in_order(self):
-        for text in (self.EN, self.JP):
+        for text in (self.EN, self.JP, self.QUOTES, self.QUOTES * 3, "word " * 98, "あいうえお" * 60):
+            for limit in (40, 140):
+                pieces = clone_pieces(text, limit)
+                self.assertGreater(len(pieces), 1)
+                self.assertEqual("".join("".join(pieces).split()), "".join(text.split()))
+
+    def test_quotes_and_brackets_stay_with_their_sentence(self):
+        def sentences(text: str) -> list[str]:
+            cuts = [0, *_sentence_cuts(text), len(text)]
+            return [text[a:b].strip() for a, b in zip(cuts, cuts[1:])]
+
+        self.assertEqual(sentences('He said "Wow!" Then (quietly.) left.'), ['He said "Wow!"', "Then (quietly.)", "left."])
+        self.assertEqual(sentences("「すごい！」って言った。次は？"), ["「すごい！」って言った。", "次は？"])
+        self.assertEqual(sentences("えっ？！本当！！すごい"), ["えっ？！", "本当！！", "すごい"])
+        self.assertEqual(sentences("「ねえ。聞いて！」"), ["「ねえ。聞いて！」"])
+
+    def test_abbreviations_do_not_end_a_sentence(self):
+        text = "Mr. Smith met Dr. Jones at 5 p.m. on St. Mark St. today. Then e.g. this, i.e. that. The U.S. is big. J. K. wrote."
+        self.assertEqual(len(_sentence_cuts(text)), 3)
+
+    def test_soft_ends_split_japanese(self):
+        text = "静かめにするね……たぶん五分くらい♪ねえ～聞いて‼わかった"
+        self.assertEqual(len(_sentence_cuts(text)), 4)
+
+    def test_no_punctuation_still_splits(self):
+        for text in ("word " * 98, "あいうえおかきくけこ" * 20, "ねえ" * 40 + "……" + "それでね" * 30 + "ー" + "もう" * 30):
             pieces = clone_pieces(text, 140)
             self.assertGreater(len(pieces), 1)
-            self.assertEqual("".join(pieces).replace(" ", ""), text.replace(" ", ""))
+            self.assertTrue(all(spoken_len(p) <= 140 * 1.3 for p in pieces), [spoken_len(p) for p in pieces])
+        # English is cut between words.
+        self.assertTrue(all(p.endswith("word") for p in clone_pieces("word " * 98, 140)))
 
     def test_pieces_are_whole_sentences_within_the_limit(self):
         for text in (self.EN, self.JP):
@@ -145,6 +180,19 @@ class Pieces(unittest.TestCase):
         pieces = clone_pieces(sentence, 140)
         self.assertGreater(len(pieces), 1)
         self.assertTrue(all(spoken_len(p) <= 140 * 1.3 for p in pieces))
+
+    def test_digits_and_prices_have_room_to_be_read(self):
+        # How these are actually said, at a clean reading's 0.09 s per character.
+        cases = {
+            "2026-12-03 14:45:30": "twenty twenty-six, December the third, fourteen forty-five and thirty seconds",
+            "It was $12.99, then $1,250,000, then 3.5% off at 14:45, and ¥3,480 for two.": (
+                "It was twelve dollars ninety-nine, then one million two hundred and fifty thousand dollars, "
+                "then three point five percent off at fourteen forty-five, and three thousand four hundred "
+                "and eighty yen for two."
+            ),
+        }
+        for written, said in cases.items():
+            self.assertGreater(piece_max_tokens(written) / TOKENS_PER_S, 0.09 * len(said) + 1.0, written)
 
     def test_piece_cap_fits_a_clean_reading_but_not_a_runaway(self):
         # Measured: clean renders took <= 0.09 s per spoken character, runaways >= 0.12 s.

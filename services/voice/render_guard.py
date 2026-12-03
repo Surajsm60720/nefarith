@@ -134,18 +134,94 @@ def client_gone(sock: socket.socket | None) -> bool:
         return True
 
 
-# Sentence ends: Latin punctuation followed by a space, or CJK punctuation.
-_SENTENCE_END = re.compile(r"(?<=[.!?…])[\"'”’)\]]*\s+|(?<=[。！？])[」』）]*\s*")
+# Sentence-final punctuation (plus soft ends: …, ♪, ～, ‼), then any closing
+# quotes or brackets. Matches are cut at their end, so nothing is dropped.
+_SENTENCE_END = re.compile(r"[.!?‼…。！？♪～]+[\"'”’)\]」』）】]*")
 _CLAUSE_END = re.compile(r"(?<=[,;:、，])\s*|\s+[—–-]\s+")
-
+# Last resorts inside an over-long run with no punctuation: after a space or a
+# soft mark, then after a long-vowel mark (which can sit inside a word).
+_SOFT_CUT = re.compile(r"(?<=[\s…～♪])")
+_LONG_VOWEL_CUT = re.compile(r"(?<=ー)")
+_OPENERS, _CLOSERS = "「『（【(", "」』）】)"
+_CJK_STOPS = set("。！？‼…♪～")
+# Words a full stop doesn't end a sentence after (compared lowercased, without
+# their final dot), plus any single letter (initials).
+_ABBREVIATIONS = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "e.g", "i.e", "a.m", "p.m", "u.s", "u.k"}
 
 _WIDE = re.compile(r"[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]")
+# Digits and the symbols read out as words ("1,250,000", "14:45", "3.5%")
+# take several times longer to say than letters.
+_SPELLED = re.compile(r"[\d%$¥€£&@#]")
 
 
 def spoken_len(text: str) -> int:
     """Length weighted for speaking time: a Japanese character takes about
-    twice as long to say as a Latin one."""
-    return len(text) + len(_WIDE.findall(text))
+    twice as long to say as a Latin one, a digit or a symbol read as a word
+    about five times."""
+    return len(text) + len(_WIDE.findall(text)) + 4 * len(_SPELLED.findall(text))
+
+
+def _is_wide(ch: str) -> bool:
+    return bool(_WIDE.match(ch))
+
+
+def _sentence_cuts(text: str) -> list[int]:
+    """Indexes where one sentence ends and the next begins."""
+    cuts: list[int] = []
+    for m in _SENTENCE_END.finditer(text):
+        end = m.end()
+        if end >= len(text):
+            continue
+        run = m.group()
+        # Inside a bracket or a Japanese quotation the sentence goes on.
+        before = text[:end]
+        if sum(before.count(c) for c in _OPENERS) > sum(before.count(c) for c in _CLOSERS):
+            continue
+        nxt = text[end]
+        if nxt.isspace():
+            if run[0] == "." and len(run.rstrip("\"'”’)]")) == 1:
+                word = text[: m.start()].split()[-1:] or [""]
+                word = word[0].lstrip("\"'“‘(").lower()
+                if word in _ABBREVIATIONS or (len(word) == 1 and word.isalpha()) or (
+                    "." in word and len(word.replace(".", "")) <= 3
+                ):
+                    continue
+            cuts.append(end)
+            continue
+        # No space after: only Japanese ends a sentence this way, and a closing
+        # quote followed by more text (「すごい！」って言った) is mid-sentence.
+        closed = run[-1] in "\"'”’)]」』）】"
+        wide = _is_wide(nxt) or (m.start() > 0 and _is_wide(text[m.start() - 1]))
+        if wide and not closed and any(c in _CJK_STOPS for c in run):
+            cuts.append(end)
+    return cuts
+
+
+def _split_long(unit: str, max_chars: int) -> list[str]:
+    """Cut a unit longer than ~1.3x max_chars: at a clause break if it has
+    one, else after a space or a soft Japanese mark, then after ー, else at
+    max_chars."""
+    out: list[str] = []
+    while spoken_len(unit) > max_chars * 1.3:
+        cut = 0
+        for pattern, hi in ((_CLAUSE_END, 1.1), (_SOFT_CUT, 1.0), (_LONG_VOWEL_CUT, 1.0)):
+            ends = [
+                m.end()
+                for m in pattern.finditer(unit)
+                if max_chars * 0.3 <= spoken_len(unit[: m.end()]) <= max_chars * hi
+            ]
+            if ends:
+                cut = ends[-1]
+                break
+        if not cut:
+            while cut < len(unit) - 1 and spoken_len(unit[: cut + 1]) <= max_chars:
+                cut += 1
+            cut = max(cut, 1)
+        out.append(unit[:cut].strip())
+        unit = unit[cut:].strip()
+    if unit:
+        out.append(unit)
+    return out
 
 
 # A piece's own cap is far tighter than a reply's: measured over the cast, a
@@ -169,31 +245,22 @@ def clone_pieces(text: str, max_chars: int) -> list[str]:
     the model leans on what it already said instead of the reference) and a
     missed end token babbles until the reply's cap. A piece starts fresh from
     the reference and has its own small cap. A sentence longer than
-    `max_chars` is cut at a clause break when it has one. Lengths are
+    `max_chars` is cut at a clause break, else at a space or soft mark,
+    else at `max_chars`. Nothing is dropped: the pieces joined are the text
+    (give or take spaces). Lengths are
     spoken_len(), so Japanese pieces hold about half the characters. 0 keeps
     the text whole.
     """
     text = " ".join(text.split())
     if max_chars <= 0 or spoken_len(text) <= max_chars:
         return [text] if text else []
-    sentences = [s.strip() for s in _SENTENCE_END.split(text) if s and s.strip()]
-    units: list[str] = []
-    for sentence in sentences:
-        while spoken_len(sentence) > max_chars * 1.3:
-            cuts = [
-                m.end()
-                for m in _CLAUSE_END.finditer(sentence)
-                if max_chars * 0.3 <= spoken_len(sentence[: m.end()]) <= max_chars * 1.1
-            ]
-            if not cuts:
-                break
-            units.append(sentence[: cuts[-1]].strip())
-            sentence = sentence[cuts[-1] :].strip()
-        units.append(sentence)
+    bounds = [0, *_sentence_cuts(text), len(text)]
+    sentences = [text[a:b].strip() for a, b in zip(bounds, bounds[1:]) if text[a:b].strip()]
+    units = [unit for sentence in sentences for unit in _split_long(sentence, max_chars)]
     pieces: list[str] = []
     for unit in units:
         if pieces and spoken_len(pieces[-1]) + 1 + spoken_len(unit) <= max_chars:
-            joiner = "" if re.search(r"[。！？」』）]$", pieces[-1]) else " "
+            joiner = "" if _is_wide(pieces[-1][-1]) or _is_wide(unit[0]) else " "
             pieces[-1] = f"{pieces[-1]}{joiner}{unit}"
         else:
             pieces.append(unit)
