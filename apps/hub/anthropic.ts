@@ -110,6 +110,8 @@ function clientFor(cfg: Config) {
 export type TranslateResult = {
   text: string;
   model: string;
+  /** Who answered, for the usage log; missing means Anthropic. */
+  provider?: string;
   latencyMs: number;
   inputTokens: number | null;
   outputTokens: number | null;

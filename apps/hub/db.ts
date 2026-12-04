@@ -1,4 +1,4 @@
-import { createSettingsStore } from "./settings.ts";
+import { createSettingsStore, settingsEnvFrom } from "./settings.ts";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
@@ -139,7 +139,7 @@ export function openDb(cfg: Config) {
   const glosses = createGlossStore(db);
   /** "Remind me to…": pending, fired, done and cancelled reminders (reminders.ts). */
   const reminders = createReminderStore(db);
-  const settings = createSettingsStore(db, { speech: process.env.NEF_SPEECH });
+  const settings = createSettingsStore(db, settingsEnvFrom(process.env));
 
   function inTransaction<T>(work: () => T): T {
     db.exec("BEGIN IMMEDIATE");

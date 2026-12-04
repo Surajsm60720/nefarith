@@ -11,7 +11,8 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
-import { hidesWordsBetweenTools, type createAnthropic } from "./anthropic.ts";
+import { hidesWordsBetweenTools } from "./anthropic.ts";
+import type { ChatClient } from "./chat-backend.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 import { playfulScare } from "./hard-moments.ts";
 import { careFor, chimeInCare, HELP_SAID, riskElsewhere, sentenceMood, shapeMood, STEADY_MOOD, whisperRecent, whisperState } from "./care.ts";
@@ -76,7 +77,8 @@ export type Arrival = {
 export type SpeakerTurnDeps = {
   cfg: Config;
   db: Db;
-  anthropic: ReturnType<typeof createAnthropic>;
+  /** The chat backend (Anthropic or an OpenAI-compatible one, chat-backend.ts). */
+  anthropic: ChatClient;
   agents: Map<AgentId, AgentRecord>;
   liveSpeech: LiveSpeech;
   speech: SpeechJobs;
@@ -237,6 +239,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let writtenMood: string | null = null;
     const tier = modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
     const useDeep = tier.tier === "deep";
+    /** The model this reply runs on, from whichever backend is active. */
+    const replyModel = () => anthropic.modelFor?.(useDeep) ?? (useDeep ? cfg.modelDeep : cfg.modelFast);
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
@@ -457,7 +461,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         thread_id: thread.id,
         message_id: assistant.id,
         agent_id: speaker.id,
-        provider: "anthropic",
+        provider: anthropic.provider ?? "anthropic",
         model,
         ok: timing?.ok !== false,
         latency_ms: timing?.latencyMs ?? null,
@@ -614,7 +618,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           : undefined,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
-    const toolsFirst = hidesWordsBetweenTools(useDeep ? cfg.modelDeep : cfg.modelFast)
+    const toolsFirst = hidesWordsBetweenTools(replyModel())
       ? "[context] If you use a memory tool this turn, call it first, before you say anything; then say your reply."
       : "";
     /**
@@ -749,8 +753,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             thread_id: thread.id,
             message_id: null,
             agent_id: speaker.id,
-            provider: "anthropic",
-            model: useDeep ? cfg.modelDeep : cfg.modelFast,
+            provider: anthropic.provider ?? "anthropic",
+            model: replyModel(),
             ok: false,
             latency_ms: timing?.latencyMs ?? null,
             ttft_ms: timing?.ttftMs ?? null,
@@ -767,7 +771,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             if (rest) emitStep(reader.push(rest));
             const final = reader.finish();
             emitStep(final);
-            persistAssistant(final.text, final.allSentences, useDeep ? cfg.modelDeep : cfg.modelFast, {
+            persistAssistant(final.text, final.allSentences, replyModel(), {
               latencyMs: timing?.latencyMs ?? null,
               ttftMs: timing?.ttftMs ?? null,
               inputTokens: null,
@@ -798,8 +802,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           thread_id: thread.id,
           message_id: null,
           agent_id: speaker.id,
-          provider: "anthropic",
-          model: useDeep ? cfg.modelDeep : cfg.modelFast,
+          provider: anthropic.provider ?? "anthropic",
+          model: replyModel(),
           ok: false,
           latency_ms: null,
           ttft_ms: null,
@@ -826,7 +830,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       );
       const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
-      if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, useDeep ? cfg.modelDeep : cfg.modelFast);
+      if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, replyModel());
     }
     live?.finish();
     return turnAction;

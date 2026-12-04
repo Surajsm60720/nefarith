@@ -63,8 +63,24 @@ import Testing
         #expect(ProviderProbe.modelIDs(gemini) == ["gemini-pro"])
     }
 
-    @Test func onlyAnthropicCanChatToday() {
-        #expect(LLMProvider.allCases.filter(\.hubSupported) == [.anthropic])
+    @Test func everyProviderCanChat() {
+        #expect(LLMProvider.allCases.allSatisfy { $0.hubSupported })
+    }
+
+    @Test func keyNamesMatchTheHub() {
+        #expect(LLMProvider.anthropic.hubKeyEnv == "ANTHROPIC_API_KEY")
+        #expect(LLMProvider.openai.hubKeyEnv == "OPENAI_API_KEY")
+        #expect(LLMProvider.openrouter.hubKeyEnv == "OPENROUTER_API_KEY")
+        #expect(LLMProvider.gemini.hubKeyEnv == "GEMINI_API_KEY")
+        #expect(LLMProvider.custom.hubKeyEnv == "NEF_CUSTOM_LLM_KEY")
+        #expect(LLMProvider.ollama.hubKeyEnv == nil && LLMProvider.lmstudio.hubKeyEnv == nil)
+        #expect(!LLMProvider.custom.needsKey && LLMProvider.custom.takesKey)
+    }
+
+    @Test func chatChoiceEncodesWithoutEmptyFields() throws {
+        let json = try JSONEncoder().encode(["chat": ChatChoice(provider: "ollama", model: "qwen3:8b")])
+        let decoded = try JSONSerialization.jsonObject(with: json) as? [String: [String: String]]
+        #expect(decoded == ["chat": ["provider": "ollama", "model": "qwen3:8b"]])
     }
 
     @Test func masksKeys() {

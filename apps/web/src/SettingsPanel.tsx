@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
-import { type HubSettings, VOICE_SETS, sourceNote } from "./settings.ts";
+import { type HubSettings, VOICE_SETS, chatLabel, sourceNote } from "./settings.ts";
 
 type Props = {
   refreshKey?: number;
@@ -88,6 +88,16 @@ export function SettingsPanel({ refreshKey }: Props) {
         <p className="logs-error" role="alert">
           {error}
         </p>
+      ) : null}
+
+      {settings?.chat ? (
+        <div className="settings-group">
+          <p className="settings-legend">Chat</p>
+          <p className="settings-value">{chatLabel(settings.chat.value)}</p>
+          {settings.chat.value.provider !== "anthropic" ? (
+            <p className="logs-note">The companions are written for Claude, so they may feel a little different on this model.</p>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="settings-group">

@@ -1,8 +1,9 @@
 import Foundation
 import Observation
 
-/// Chat model providers the owner can set up. Only providers the hub can talk to can be
-/// made active; the rest are saved and tested so switching later is one click.
+/// Chat model providers the owner can set up. The hub chats through Anthropic or any
+/// OpenAI-compatible server (apps/hub/openai-compat.ts); the active one is the hub's shared
+/// `chat` setting, so every surface uses the same backend.
 enum LLMProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     case anthropic, openai, openrouter, gemini, ollama, lmstudio, custom
 
@@ -33,9 +34,27 @@ enum LLMProvider: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 
     var isLocal: Bool { self == .ollama || self == .lmstudio }
-    var needsKey: Bool { !isLocal }
-    /// The hub only speaks Anthropic today (see docs/apps/DECISIONS.md).
-    var hubSupported: Bool { self == .anthropic }
+    /// Shows a key field. A custom server may or may not want one.
+    var takesKey: Bool { !isLocal }
+    var needsKey: Bool { takesKey && self != .custom }
+    /// Every provider here can chat: Anthropic natively, the rest over the OpenAI API.
+    var hubSupported: Bool { true }
+    /// Tuned on Claude: anything else may sound less like them.
+    var tunedFor: Bool { self == .anthropic }
+    /// Only these take a server address in the hub's setting; the named clouds always use their own.
+    var hubAddressable: Bool { self == .ollama || self == .lmstudio || self == .custom }
+
+    /// The environment variable the hub reads this provider's key from (apps/hub/chat-backend.ts).
+    var hubKeyEnv: String? {
+        switch self {
+        case .anthropic: "ANTHROPIC_API_KEY"
+        case .openai: "OPENAI_API_KEY"
+        case .openrouter: "OPENROUTER_API_KEY"
+        case .gemini: "GEMINI_API_KEY"
+        case .custom: "NEF_CUSTOM_LLM_KEY"
+        case .ollama, .lmstudio: nil
+        }
+    }
 
     var defaultBaseURL: String {
         switch self {
@@ -98,6 +117,14 @@ enum ConnectionResult: Equatable, Sendable {
     case untested, testing
     case ok(models: [String])
     case failed(String)
+}
+
+/// The hub's `chat` setting (`PATCH /api/settings`, apps/hub/settings.ts). Never a key.
+struct ChatChoice: Codable, Equatable, Sendable {
+    var provider: String
+    var model: String?
+    var deepModel: String?
+    var baseUrl: String?
 }
 
 /// The brain configuration: which provider chats, each provider's address and models, and
@@ -196,13 +223,66 @@ final class LLMConfig {
     /// shell or .env setup is never overridden by an empty field.
     func hubEnvironment() -> [String: String] {
         var env: [String: String] = [:]
-        if let key = Keychain.read(LLMProvider.anthropic.keychainAccount) { env["ANTHROPIC_API_KEY"] = key }
+        // Every saved key, so switching provider on any surface works without a restart.
+        for p in LLMProvider.allCases {
+            if let name = p.hubKeyEnv, let key = Keychain.read(p.keychainAccount) { env[name] = key }
+        }
+        // The custom key is only ever sent to the address saved here on the Mac (the hub checks it),
+        // so a setting changed from another device can't redirect the key.
+        if let s = settings[.custom], !s.baseURL.isEmpty { env["NEF_CUSTOM_LLM_BASE_URL"] = s.baseURL }
         if let s = settings[.anthropic] {
             if !s.baseURL.isEmpty { env["NEF_ANTHROPIC_BASE_URL"] = s.baseURL }
             if !s.fastModel.isEmpty { env["NEF_MODEL_FAST"] = s.fastModel }
             if !s.deepModel.isEmpty { env["NEF_MODEL_DEEP"] = s.deepModel }
         }
         return env
+    }
+
+    /// What "Use for Chat" sends the hub for `p`, or why it can't yet.
+    func hubChoice(_ p: LLMProvider) -> Result<ChatChoice, ChoiceProblem> {
+        // Anthropic's models and gateway still reach the hub as environment, as before.
+        if p == .anthropic { return .success(ChatChoice(provider: p.rawValue)) }
+        let s = value(p)
+        let model = s.fastModel.trimmingCharacters(in: .whitespaces)
+        guard !model.isEmpty else { return .failure(.needsModel) }
+        let deep = s.deepModel.trimmingCharacters(in: .whitespaces)
+        var choice = ChatChoice(provider: p.rawValue, model: model, deepModel: deep.isEmpty || deep == model ? nil : deep)
+        if p.hubAddressable {
+            let owned = (settings[p]?.baseURL ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if !owned.isEmpty { choice.baseUrl = owned }
+            if p == .custom && owned.isEmpty { return .failure(.needsAddress) }
+        }
+        return .success(choice)
+    }
+
+    enum ChoiceProblem: Error, Equatable {
+        case needsModel, needsAddress
+        var message: String {
+            switch self {
+            case .needsModel: "Choose a model first."
+            case .needsAddress: "Add the server address first."
+            }
+        }
+    }
+
+    /// A chat choice made on another surface: make it this Mac's too. Returns false when it
+    /// names a provider this app doesn't know.
+    @discardableResult
+    func adopt(_ choice: ChatChoice) -> Bool {
+        guard let p = LLMProvider(rawValue: choice.provider) else { return false }
+        if p != .anthropic, case .success(let mine) = hubChoice(p), mine == choice {
+            if active != p { active = p }
+            return true
+        }
+        if p != .anthropic {
+            var s = settings[p] ?? ProviderSettings()
+            if let model = choice.model { s.fastModel = model }
+            s.deepModel = choice.deepModel ?? ""
+            if p.hubAddressable { s.baseURL = choice.baseUrl ?? "" }
+            if settings[p] != s { settings[p] = s }
+        }
+        if active != p { active = p }
+        return true
     }
 
     private func save() {

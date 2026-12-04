@@ -438,3 +438,16 @@ describe("a screen that didn't open is never narrated (4 Dec)", () => {
     assert.equal(reportsRefusal("The package didn't come through the door until noon, though."), false);
   });
 });
+
+describe("a call written out in words is never shown (qwen3:8b, 4 Dec)", () => {
+  it("drops \"Open View: settings.voice.\" and holds it while it streams, but keeps speech", async () => {
+    const { dropToolCallText, toolCallHold } = await import("./reply-filter.ts");
+    assert.equal(dropToolCallText("Sure.\nOpen View: settings.voice.", true), "Sure.");
+    assert.equal(dropToolCallText("Set Reminder (stretch, 10 min)", true), "");
+    assert.equal(dropToolCallText("Complete task three first, then rest.", true), "Complete task three first, then rest.");
+    assert.equal(dropToolCallText("Open it whenever you like.", true), "Open it whenever you like.");
+    assert.notEqual(toolCallHold("Sure.\nOpen"), null);
+    assert.notEqual(toolCallHold("Sure.\nOpen View"), null);
+    assert.equal(toolCallHold("Sure.\nOpening it now"), null);
+  });
+});

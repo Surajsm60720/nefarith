@@ -96,3 +96,12 @@ describe("open_view", () => {
     assert.equal(clientKind(["macos"]), "web");
   });
 });
+
+describe("open_view written as text", () => {
+  it("counts as a claim, so the quiet pass makes the real call", async () => {
+    const { claimsToOpen: claims } = await import("./app-actions.ts");
+    assert.ok(claims("Open View: settings.voice."));
+    assert.ok(claims("open_view(settings)"));
+    assert.equal(claims("You can open the view from the menu."), false);
+  });
+});

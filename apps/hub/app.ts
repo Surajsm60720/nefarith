@@ -34,7 +34,9 @@ import { createEventStream, lazySse } from "./sse.ts";
 import { FRIENDSHIP_DAILY_CAP, friendshipLevel } from "./turn-context.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
-import { createTranslator, type createAnthropic, type Translate } from "./anthropic.ts";
+import { createTranslator, type Translate } from "./anthropic.ts";
+import type { ChatClient, ChatDescription } from "./chat-backend.ts";
+import type { ChatChoice } from "./settings.ts";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
@@ -104,7 +106,8 @@ const usageQuery = z.object({
 type Deps = {
   cfg: Config;
   db: Db;
-  anthropic: ReturnType<typeof createAnthropic>;
+  /** The chat backend: Anthropic, or a switchable one (chat-backend.ts) that follows the `chat` setting. */
+  anthropic: ChatClient & { use?(choice: ChatChoice): void; describe?(): ChatDescription };
   voice: ReturnType<typeof createVoice>;
   speechCache: ReturnType<typeof createSpeechCache>;
   agents: Map<AgentId, AgentRecord>;
@@ -184,7 +187,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const glosser = createGlosser({
     store: db.glosses,
     getMessage: (id) => db.getMessage(id),
-    translate: deps.translate ?? createTranslator(cfg),
+    translate: deps.translate ?? anthropic.translate ?? createTranslator(cfg),
     logUsage,
   });
   registerListenRoute(app, {
@@ -216,6 +219,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const settings = db.settings.resolve();
     // A new voice set takes effect on the next line she says, without a restart.
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
+    // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
+    if (changed.includes("chat")) anthropic.use?.(settings.chat.value);
     return { settings, changed };
   });
 
@@ -224,6 +229,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return {
       ok: true,
       model,
+      // Which backend answers: provider, models and address (never a key).
+      chat: anthropic.describe?.() ?? { provider: "anthropic", model: cfg.modelFast, deepModel: cfg.modelDeep, baseUrl: null },
       voice: voiceHealth,
       presence: hubPresence(agents),
       agents: listAgents(agents).map((agent) => agent.id),

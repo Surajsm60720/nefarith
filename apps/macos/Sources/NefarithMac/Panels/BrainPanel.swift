@@ -15,7 +15,21 @@ struct BrainPanel: View {
             editing = model.llm.active
             await model.llm.detectInherited(repo: model.repo)
         }
+        .task(id: model.llm.settings[model.llm.active]) {
+            // Models or address of the provider in use changed here: tell the hub, so every
+            // surface (and the next turn) uses them. Skips the first run, which is just the panel opening.
+            let current = model.llm.settings[model.llm.active]
+            guard sentSettings != nil else { sentSettings = .some(current); return }
+            guard sentSettings != .some(current) else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled, case .success(let choice) = model.llm.hubChoice(model.llm.active) else { return }
+            sentSettings = .some(current)
+            try? await SharedSettings.updateChat(choice)
+        }
     }
+
+    /// The active provider's settings last sent to the hub (nil until the panel has opened).
+    @State private var sentSettings: ProviderSettings?? = nil
 
     /// Providers as rows; the selected one opens its form right underneath.
     private func group(_ title: String, _ providers: [LLMProvider]) -> some View {
@@ -95,11 +109,13 @@ private struct ProviderDetail: View {
     @State private var showAdvanced = false
     @State private var replacing = false
     @State private var confirmRemove = false
+    @State private var switching = false
+    @State private var useProblem: String?
 
     var body: some View {
         let settings = model.llm.value(provider)
         VStack(alignment: .leading, spacing: 0) {
-            if provider.needsKey { keyRow }
+            if provider.takesKey { keyRow }
             if provider == .anthropic, model.llm.keyStored[.anthropic] != true, model.llm.inheritedAnthropic != .none {
                 CardRow {
                     Label(inheritedText, systemImage: "info.circle")
@@ -130,9 +146,13 @@ private struct ProviderDetail: View {
                     Button("Test Connection") { Task { await model.llm.test(provider, repo: model.repo) } }
                         .disabled(model.llm.result(provider) == .testing)
                     if provider.hubSupported && model.llm.active != provider {
-                        Button("Use for Chat") { model.llm.active = provider }
+                        Button("Use for Chat", action: useForChat)
+                            .disabled(switching)
                     }
                 }
+            }
+            if let useProblem {
+                Text(useProblem).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             if let footer {
                 Text(footer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -153,7 +173,10 @@ private struct ProviderDetail: View {
                     Button("Replace…") { replacing = true }
                     Button("Remove", role: .destructive) { confirmRemove = true }
                         .confirmationDialog("Remove the \(provider.title) key from this Mac?", isPresented: $confirmRemove) {
-                            Button("Remove Key", role: .destructive) { model.llm.removeKey(for: provider) }
+                            Button("Remove Key", role: .destructive) {
+                                model.llm.removeKey(for: provider)
+                                Task { await restartHubForKeys() }
+                            }
                         } message: {
                             Text("Chat stops working with \(provider.title) until you add a key again.")
                         }
@@ -253,7 +276,38 @@ private struct ProviderDetail: View {
         keyDraft = ""
         replacing = false
         revealKey = false
-        Task { await model.llm.test(provider, repo: model.repo) }
+        Task {
+            await model.llm.test(provider, repo: model.repo)
+            await restartHubForKeys()
+        }
+    }
+
+    /// Keys reach the hub only as environment when this app starts it, so a saved or removed
+    /// key needs a fresh hub. A hub started in Terminal can't be restarted from here.
+    private func restartHubForKeys() async {
+        guard model.services.hub == .running else { return }
+        await model.services.restartHub(repo: model.repo)
+    }
+
+    /// Makes this provider the hub's chat backend (a shared setting), then this Mac's choice.
+    private func useForChat() {
+        useProblem = nil
+        switch model.llm.hubChoice(provider) {
+        case .failure(let problem):
+            useProblem = problem.message
+        case .success(let choice):
+            switching = true
+            Task {
+                defer { switching = false }
+                do {
+                    if model.services.hub.isUp { try await SharedSettings.updateChat(choice) }
+                    // Without a hub yet, the next launch's reconcile sends it.
+                    model.llm.active = provider
+                } catch {
+                    useProblem = "The hub didn't take it. Check the address and model, then try again."
+                }
+            }
+        }
     }
 
     private var inheritedText: String {
@@ -265,7 +319,12 @@ private struct ProviderDetail: View {
     }
 
     private var footer: String? {
-        if provider.hubSupported { return nil }
-        return "Chat runs on Anthropic for now. Your \(provider.title) setup is saved, so switching is one click once it's supported."
+        if provider.tunedFor { return nil }
+        let feel = "The companions are tuned on Claude, so they may feel different here: plainer voice, and memory and reminder tools used less reliably."
+        if provider == .ollama {
+            return "Runs on this Mac, nothing leaves it. \(feel) Smaller models are slower to start a reply. Ollama needs a context of at least 16K (OLLAMA_CONTEXT_LENGTH=16384)."
+        }
+        if provider.isLocal { return "Runs on this Mac, nothing leaves it. \(feel) Load the model with a context of at least 16K." }
+        return feel
     }
 }

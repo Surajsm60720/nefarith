@@ -108,7 +108,9 @@ const OPEN_CLAIM =
   /(?:^|[.!?]\s+|,\s*)(?:(?:sure|okay|ok|fine|right|yep|alright)[,.!]?\s+)?(?:(?:i'll|i will|let me|i'm|i am|i've)\s+(?:just\s+|go(?:nna)?\s+)?(?:open(?:ing|ed)?|bring(?:ing)? (?:it |that |them )?up|pull(?:ing)? (?:it |that |them )?up|show(?:ing)? you)|opening (?:it|that|them|the|your|up))\b/i;
 
 export function claimsToOpen(reply: string): boolean {
-  return OPEN_CLAIM.test(reply.replace(/[’]/g, "'"));
+  const text = reply.replace(/[’]/g, "'");
+  // A call written as text ("Open View: settings.voice", "open_view(settings)") opened nothing either.
+  return OPEN_CLAIM.test(text) || /\bopen[ _-]?view\b\s*[:(]/i.test(text);
 }
 
 /*

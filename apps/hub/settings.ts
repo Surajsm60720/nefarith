@@ -12,11 +12,55 @@ import { z } from "zod";
 
 export const SPEECH_ENGINES = ["qwen", "kokoro", "elevenlabs"] as const;
 export const APPEARANCES = ["system", "light", "dark"] as const;
+/** Who the companions chat through. Everything but Anthropic speaks the OpenAI chat API (openai-compat.ts). */
+export const CHAT_PROVIDERS = ["anthropic", "openai", "openrouter", "gemini", "ollama", "lmstudio", "custom"] as const;
+export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
+/**
+ * Providers whose server address may be set. The named clouds always go to
+ * their own address, so a changed setting can never send their key elsewhere.
+ */
+export const CHAT_ADDRESSABLE: readonly ChatProvider[] = ["ollama", "lmstudio", "custom"];
+
+const modelId = z.string().trim().min(1).max(200).regex(/^[^\s]+$/, "a model id has no spaces");
+const httpUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .url()
+  .refine((value) => /^https?:$/.test(new URL(value).protocol), "must be an http or https address")
+  .refine((value) => !new URL(value).username && !new URL(value).password, "must not carry credentials");
+
+/**
+ * The chat backend: provider, the model for everyday replies, an optional
+ * deeper one, and a server address for local or custom servers. Never a key:
+ * keys come only from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, …).
+ */
+export const chatChoice = z
+  .object({
+    provider: z.enum(CHAT_PROVIDERS),
+    model: modelId.optional(),
+    deepModel: modelId.optional(),
+    baseUrl: httpUrl.optional(),
+  })
+  .strict()
+  .superRefine((choice, ctx) => {
+    if (choice.provider !== "anthropic" && !choice.model) {
+      ctx.addIssue({ code: "custom", path: ["model"], message: `${choice.provider} needs a model` });
+    }
+    if (choice.baseUrl && !CHAT_ADDRESSABLE.includes(choice.provider)) {
+      ctx.addIssue({ code: "custom", path: ["baseUrl"], message: `${choice.provider} always uses its own address` });
+    }
+    if (choice.provider === "custom" && !choice.baseUrl) {
+      ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "custom needs a server address" });
+    }
+  });
+export type ChatChoice = z.infer<typeof chatChoice>;
 
 export const settingsPatch = z
   .object({
     speech: z.enum(SPEECH_ENGINES).nullable(),
     appearance: z.enum(APPEARANCES).nullable(),
+    chat: chatChoice.nullable(),
   })
   .partial()
   .strict();
@@ -28,9 +72,66 @@ export type Resolved<T> = { value: T; source: SettingSource };
 export type Settings = {
   speech: Resolved<(typeof SPEECH_ENGINES)[number]>;
   appearance: Resolved<(typeof APPEARANCES)[number]>;
+  chat: Resolved<ChatChoice>;
 };
 
-export type SettingsEnv = { speech?: string };
+export type SettingsEnv = {
+  speech?: string;
+  /** NEF_CHAT_PROVIDER, NEF_CHAT_MODEL, NEF_CHAT_DEEP_MODEL, NEF_CHAT_BASE_URL (a hub run from .env). */
+  chatProvider?: string;
+  chatModel?: string;
+  chatDeepModel?: string;
+  chatBaseUrl?: string;
+  /** The Anthropic models the default chat uses (NEF_MODEL_FAST / NEF_MODEL_DEEP). */
+  modelFast?: string;
+  modelDeep?: string;
+};
+
+/** The chat settings a hub process starts with, from its environment. */
+export function settingsEnvFrom(env: NodeJS.ProcessEnv): SettingsEnv {
+  return {
+    speech: env.NEF_SPEECH,
+    chatProvider: env.NEF_CHAT_PROVIDER,
+    chatModel: env.NEF_CHAT_MODEL,
+    chatDeepModel: env.NEF_CHAT_DEEP_MODEL,
+    chatBaseUrl: env.NEF_CHAT_BASE_URL,
+    modelFast: env.NEF_MODEL_FAST,
+    modelDeep: env.NEF_MODEL_DEEP,
+  };
+}
+
+function parseChat(value: unknown): ChatChoice | null {
+  const parsed = chatChoice.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+function resolveChat(owner: string | undefined, env: SettingsEnv): Resolved<ChatChoice> {
+  if (owner) {
+    let stored: unknown = null;
+    try {
+      stored = JSON.parse(owner);
+    } catch {
+      stored = null;
+    }
+    const choice = parseChat(stored);
+    if (choice) return { value: choice, source: "owner" };
+  }
+  const provider = env.chatProvider?.trim().toLowerCase();
+  if (provider && provider !== "anthropic") {
+    const fields = { provider, model: env.chatModel?.trim(), deepModel: env.chatDeepModel?.trim(), baseUrl: env.chatBaseUrl?.trim() };
+    const choice = parseChat(Object.fromEntries(Object.entries(fields).filter(([, value]) => value)));
+    if (choice) return { value: choice, source: "env" };
+  }
+  // Anthropic with the configured tiers (config.ts), as the hub has always run.
+  return {
+    value: {
+      provider: "anthropic",
+      model: env.modelFast?.trim() || "claude-haiku-5-5",
+      deepModel: env.modelDeep?.trim() || "claude-sonnet-5-5",
+    },
+    source: provider === "anthropic" ? "env" : "default",
+  };
+}
 
 // Qwen3-TTS is the default voice set (config.ts speechSlot), falling back to Kokoro in the same server.
 const DEFAULTS = { speech: "qwen", appearance: "system" } as const;
@@ -60,6 +161,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     return {
       speech: pick(SPEECH_ENGINES, set.speech, env.speech, DEFAULTS.speech),
       appearance: pick(APPEARANCES, set.appearance, undefined, DEFAULTS.appearance),
+      chat: resolveChat(set.chat, env),
     };
   }
 
@@ -68,13 +170,14 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     /** Applies a validated patch: a value sets it, null goes back to env/default. Returns what changed. */
     apply(patch: SettingsPatch, now = new Date()): SettingKey[] {
       const before = resolve();
-      for (const [key, value] of Object.entries(patch) as [SettingKey, string | null | undefined][]) {
+      for (const [key, value] of Object.entries(patch) as [SettingKey, string | ChatChoice | null | undefined][]) {
         if (value === undefined) continue;
         if (value === null) remove.run(key);
-        else upsert.run(key, value, now.toISOString());
+        else upsert.run(key, typeof value === "string" ? value : JSON.stringify(value), now.toISOString());
       }
       const after = resolve();
-      return (Object.keys(after) as SettingKey[]).filter((key) => after[key].value !== before[key].value);
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      return (Object.keys(after) as SettingKey[]).filter((key) => !same(after[key].value, before[key].value));
     },
   };
 }

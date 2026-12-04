@@ -1,7 +1,7 @@
 import Foundation
 
 /// Settings the hub keeps for every surface (`GET/PATCH /api/settings`, apps/hub/settings.ts):
-/// the voice set and appearance. The Mac keeps a copy in its preferences so it works before
+/// the voice set, appearance and the chat backend. The Mac keeps a copy in its preferences so it works before
 /// the hub is up; the hub's owner-set value is the truth once it is.
 struct HubSettings: Decodable, Sendable {
     struct Resolved: Decodable, Sendable {
@@ -10,8 +10,15 @@ struct HubSettings: Decodable, Sendable {
         let source: String
         var ownerSet: Bool { source == "owner" }
     }
+    struct ResolvedChat: Decodable, Sendable {
+        let value: ChatChoice
+        let source: String
+        var ownerSet: Bool { source == "owner" }
+    }
     let speech: Resolved
     let appearance: Resolved
+    /// Missing on a hub from before chat providers.
+    let chat: ResolvedChat?
 }
 
 enum SharedSettings {
@@ -23,10 +30,20 @@ enum SharedSettings {
     }
 
     static func update(_ patch: [String: String]) async throws {
+        try await send(try JSONSerialization.data(withJSONObject: patch))
+    }
+
+    /// The chat backend every surface uses. Keys never go here: they reach the hub as
+    /// environment when this app starts it.
+    static func updateChat(_ choice: ChatChoice) async throws {
+        try await send(try JSONEncoder().encode(["chat": choice]))
+    }
+
+    private static func send(_ body: Data) async throws {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: patch)
+        request.httpBody = body
         let (_, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that setting (\(status)).") }
@@ -55,6 +72,13 @@ enum SharedSettings {
             push["appearance"] = prefs.appearance.rawValue
         }
         if !push.isEmpty { try? await update(push) }
+        // The chat backend: adopt one picked on another surface; otherwise send this Mac's,
+        // unless it's plain Anthropic, which the hub already runs by default.
+        if let chat = hub.chat, chat.ownerSet {
+            model.llm.adopt(chat.value)
+        } else if hub.chat != nil, model.llm.active != .anthropic, case .success(let mine) = model.llm.hubChoice(model.llm.active) {
+            try? await updateChat(mine)
+        }
     }
 }
 

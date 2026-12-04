@@ -235,7 +235,7 @@ export function createGlosser(deps: {
       thread_id: message.thread_id,
       message_id: message.id,
       agent_id: message.agent_id,
-      provider: "anthropic",
+      provider: results[0]!.provider ?? "anthropic",
       model,
       latency_ms: sum((r) => r.latencyMs),
       ttft_ms: null,

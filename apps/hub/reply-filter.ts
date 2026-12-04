@@ -613,15 +613,29 @@ const TOOL_MENTION = new RegExp(
   "gi",
 );
 const MAY_NAME_TOOL = new RegExp(TOOL_ALT, "i");
+/*
+ * A call written out in words at a line start: "Open View: settings.voice."
+ * (qwen3:8b through Ollama, 4 Dec). Only with a colon or bracket after, so
+ * "Complete task three first" is speech, not a call.
+ */
+const SPACED_NAMES = HUB_TOOL_NAMES.map((name) => name.replace(/_/g, " "));
+const SPACED_CALL_LINE = new RegExp(String.raw`^${CALL_MARKUP}(?:${SPACED_NAMES.map((name) => name.replace(" ", "[ \\t-]+")).join("|")})[ \t]*[:(]`, "i");
+
+/** An open line that could still become a call written in words: held until the next word decides. */
+function mayBecomeSpacedCall(open: string): boolean {
+  const head = open.replace(new RegExp(String.raw`^${CALL_MARKUP}`), "").toLowerCase().replace(/[-\t]/g, " ").replace(/ +/g, " ");
+  if (!head) return false;
+  return SPACED_NAMES.some((name) => name.startsWith(head) || (head.startsWith(name) && /^ ?$/.test(head.slice(name.length))));
+}
 
 /** Drop pseudo tool-call lines and tool names; `final` closes the last line. */
 export function dropToolCallText(text: string, final: boolean): string {
-  if (!MAY_NAME_TOOL.test(text)) return text;
+  if (!MAY_NAME_TOOL.test(text) && !text.split("\n").some((line) => SPACED_CALL_LINE.test(line))) return text;
   const lines = text.split("\n");
   const out: string[] = [];
   for (const [index, line] of lines.entries()) {
     const closed = index < lines.length - 1 || final;
-    if (PSEUDO_CALL_LINE.test(line)) {
+    if (PSEUDO_CALL_LINE.test(line) || SPACED_CALL_LINE.test(line)) {
       // An open line stays (held by the gate) until it ends.
       if (closed) continue;
       out.push(line);
@@ -649,7 +663,7 @@ export function toolCallHold(text: string): number | null {
   if (!open) return null;
   // The newline before it waits too: if the line turns out to be a directive, the gate holds that newline.
   const lineHold = Math.max(0, start - 1);
-  if (PSEUDO_CALL_LINE.test(open)) return lineHold;
+  if (PSEUDO_CALL_LINE.test(open) || SPACED_CALL_LINE.test(open) || mayBecomeSpacedCall(open)) return lineHold;
   // A name mid-line: held from there to the line's end, when it's taken out with its arguments.
   const named = new RegExp(String.raw`(?<![\w.])\`?[\w.]*?(?:${TOOL_ALT})`, "i").exec(open);
   if (named) return start + named.index;

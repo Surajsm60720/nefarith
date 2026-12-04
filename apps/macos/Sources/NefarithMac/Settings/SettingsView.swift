@@ -240,6 +240,7 @@ private struct AtAGlance: View {
         case .ok: return "\(p.title) · Connected"
         case .failed: return "\(p.title) · Needs attention"
         default:
+            if !p.takesKey { return "\(p.title) · On this Mac" }
             if model.llm.keyStored[p] == true { return "\(p.title) · Key saved" }
             if p == .anthropic, model.llm.inheritedAnthropic != .none { return "\(p.title) · Key from \(model.llm.inheritedAnthropic == .shell ? "shell" : ".env")" }
             return "\(p.title) · No key"

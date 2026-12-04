@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadAgents } from "./agents.ts";
 import { createApp } from "./app.ts";
-import { createAnthropic, createTranslator } from "./anthropic.ts";
+import { createSwitchableChat } from "./chat-backend.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -13,14 +13,15 @@ assertReady(cfg);
 
 const agents = loadAgents(cfg.root);
 const db = openDb(cfg);
-const anthropic = createAnthropic(cfg);
+// The owner's chat backend (Settings, any surface) wins over the environment; Anthropic by default.
+const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value);
 // The owner's voice choice (Settings, any surface) wins over NEF_SPEECH.
 cfg.speech = db.settings.resolve().speech.value;
 const voice = createSwitchableVoice(cfg);
 const speechCache = createSpeechCache();
 
-// A fired reminder is said in her own words: one short call on the fast model.
-const app = await createApp({ cfg, db, anthropic, voice, speechCache, agents, reminderWords: createTranslator(cfg) });
+// A fired reminder is said in her own words: one short call on the fast model (of whichever backend is active).
+const app = await createApp({ cfg, db, anthropic: chat, voice, speechCache, agents, reminderWords: chat.translate });
 
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
 console.log(`Nefarith hub on ${server}`);
@@ -28,7 +29,9 @@ console.log(`Cast: ${[...agents.keys()].join(", ")}`);
 if (!existsSync(resolve(cfg.webDir, "index.html"))) {
   console.log("Page: http://127.0.0.1:5173");
 }
-if (!cfg.anthropicApiKey) {
+const backend = chat.describe();
+if (backend.provider !== "anthropic") console.log(`Chat: ${backend.provider} (${backend.model})`);
+if (backend.provider === "anthropic" && !cfg.anthropicApiKey) {
   console.warn("ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key.");
 }
 

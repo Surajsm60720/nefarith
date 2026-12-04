@@ -89,13 +89,13 @@ export function createReminderComposer(deps: {
     const controller = new AbortController();
     const started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const log = (fields: { ok: boolean; detail: string; model?: string; latencyMs: number; inputTokens?: number | null; outputTokens?: number | null; usd?: number | null; meta?: Record<string, unknown> }) =>
+    const log = (fields: { ok: boolean; detail: string; model?: string; provider?: string; latencyMs: number; inputTokens?: number | null; outputTokens?: number | null; usd?: number | null; meta?: Record<string, unknown> }) =>
       deps.logUsage({
         kind: fields.ok ? "llm" : "error",
         thread_id: threadId,
         message_id: null,
         agent_id: agentId,
-        provider: "anthropic",
+        provider: fields.provider ?? "anthropic",
         model: fields.model ?? deps.model,
         ok: fields.ok,
         latency_ms: fields.latencyMs,
@@ -121,6 +121,7 @@ export function createReminderComposer(deps: {
       log({
         ok: true,
         model: result.model,
+        provider: result.provider,
         latencyMs: result.latencyMs,
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,

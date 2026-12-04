@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, it } from "vitest";
 import { loadAgents } from "./agents.ts";
 import { createApp } from "./app.ts";
 import { createAnthropic } from "./anthropic.ts";
+import { createSwitchableChat } from "./chat-backend.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -252,5 +253,42 @@ describe("fastify routes", () => {
       payload: { longSession: "yes" },
     });
     assert.equal(session.statusCode, 400);
+  });
+});
+
+describe("chat backend setting", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-chat-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), anthropicApiKey: "" };
+  let db: Db;
+  let app: FastifyInstance;
+  const offVoice = { health: async () => ({ ok: false, detail: "off" }) } as unknown as ReturnType<typeof createSwitchableVoice>;
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    // No keys in this environment, so health never reaches the network.
+    const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value, {});
+    app = await createApp({ cfg, db, anthropic: chat, voice: offVoice, speechCache: createSpeechCache(), agents: loadAgents(cfg.root) });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("switches the backend without a restart, reports it in health, and never shows a key", async () => {
+    const health = async () => (await app.inject({ method: "GET", url: "/api/health" })).json() as { chat: { provider: string; model: string } };
+    assert.equal((await health()).chat.provider, "anthropic");
+    const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "gpt-5.5" } } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual((res.json() as { changed: string[] }).changed, ["chat"]);
+    assert.deepEqual((await health()).chat, { provider: "openai", model: "gpt-5.5", deepModel: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
+    const settings = await app.inject({ method: "GET", url: "/api/settings" });
+    assert.deepEqual((settings.json() as { chat: unknown }).chat, { value: { provider: "openai", model: "gpt-5.5" }, source: "owner" });
+    assert.equal(/key/i.test(JSON.stringify((settings.json() as { chat: unknown }).chat)), false);
+    const keyed = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "m", apiKey: "sk-x" } } });
+    assert.equal(keyed.statusCode, 400);
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: null } });
+    assert.equal((await health()).chat.provider, "anthropic");
   });
 });
