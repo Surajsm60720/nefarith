@@ -1,4 +1,6 @@
-import type { Ref } from "react";
+import { useRef, type Ref } from "react";
+import { PresenceMark } from "./PresenceMark.tsx";
+import type { PresencePhase } from "./presenceMark.ts";
 import type { TalkPhase } from "./talk.ts";
 
 /** A small microphone, for the talk button and spoken lines in the script. */
@@ -13,28 +15,6 @@ export function MicGlyph({ className }: { className?: string }) {
         strokeWidth="1.8"
         strokeLinecap="round"
       />
-    </svg>
-  );
-}
-
-/** Her turn: three still bars, a voice, so "she's talking" doesn't rely on colour or motion. */
-function VoiceGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-      <rect x="5" y="9" width="3" height="6" rx="1.5" fill="currentColor" />
-      <rect x="10.5" y="5" width="3" height="14" rx="1.5" fill="currentColor" />
-      <rect x="16" y="8" width="3" height="8" rx="1.5" fill="currentColor" />
-    </svg>
-  );
-}
-
-/** Waiting on words: three dots. */
-function DotsGlyph() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-      <circle cx="6" cy="12" r="2" fill="currentColor" />
-      <circle cx="12" cy="12" r="2" fill="currentColor" />
-      <circle cx="18" cy="12" r="2" fill="currentColor" />
     </svg>
   );
 }
@@ -104,6 +84,30 @@ export function tapHint(state: MicState, conversation: boolean, speakerName: str
   }
 }
 
+/** Which presence mark the button shows for each state; null keeps the plain mic. */
+export function markFor(state: MicState): PresencePhase | null {
+  switch (state) {
+    case "holding":
+    case "listening":
+      return "listening";
+    case "hearing":
+    case "thinking":
+      return "thinking";
+    case "speaking":
+      return "speaking";
+    case "paused":
+    case "on":
+      return "idle";
+    default:
+      return null;
+  }
+}
+
+/** The live level `useTalk` writes on the button, for the listening ribbons. */
+function levelOf(button: HTMLButtonElement | null): number {
+  return Number(button?.style.getPropertyValue("--mic-level")) || 0;
+}
+
 /**
  * The mic button is conversation mode: on, it listens, sends when you pause,
  * and listens again after the reply. Its name stays "Conversation mode" and
@@ -114,9 +118,16 @@ export function MicButton(props: MicButtonProps) {
   const { disabled, onToggle, meterRef, speakerName, conversation } = props;
   const state = micState(props);
   const hint = tapHint(state, conversation, speakerName);
+  const mark = markFor(state);
+  const own = useRef<HTMLButtonElement | null>(null);
+  const setRef = (node: HTMLButtonElement | null) => {
+    own.current = node;
+    if (typeof meterRef === "function") meterRef(node);
+    else if (meterRef) (meterRef as { current: HTMLButtonElement | null }).current = node;
+  };
   return (
     <button
-      ref={meterRef}
+      ref={setRef}
       type="button"
       className="mic"
       data-phase={props.phase}
@@ -127,7 +138,11 @@ export function MicButton(props: MicButtonProps) {
       disabled={disabled}
       onClick={onToggle}
     >
-      {state === "speaking" ? <VoiceGlyph /> : state === "thinking" || state === "hearing" ? <DotsGlyph /> : <MicGlyph />}
+      {mark ? (
+        <PresenceMark phase={mark} level={mark === "listening" ? () => levelOf(own.current) : undefined} />
+      ) : (
+        <MicGlyph />
+      )}
     </button>
   );
 }

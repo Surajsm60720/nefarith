@@ -1,9 +1,19 @@
 @import "./panels.css";
 
 /*
- * The house is a small theatre: a night stage lit in the colour of whoever is
- * on it, a dialogue box for the line being spoken, and the script you pull
- * open when you want the whole conversation.
+ * The house is a small theatre: a night sky that runs under the title bar and
+ * the dock, a stage lit in the colour of whoever is on it, a glass dialogue
+ * box for the line being spoken, and the script you pull open when you want
+ * the whole conversation. The stage stays night in light and dark (the brand
+ * lives there); the panels you open (the menu, the script) follow the system
+ * appearance: moonlight in light mode, raised night glass in dark mode.
+ *
+ * The glass surfaces (composer, menu) borrow their layering from Wensity UI's
+ * Liquid Multimodal Input and AI Model Selector: a radial top light, a matte
+ * noise layer, edge shading and a thin conic rim; the sliding tab thumb is
+ * that selector's gliding pill, done in CSS.
+ * Source: https://ui.wensity.com/components/liquid-multimodal-input and
+ * https://ui.wensity.com/components/model-context-switcher (MIT).
  */
 
 /* Registered so the stage light can fade from one companion's colour to the next. */
@@ -13,27 +23,49 @@
   initial-value: #0a5c5c;
 }
 
+/* The composer's rim turns while the mic is open. */
+@property --rim-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
 :root {
   --night: #14121b;
   --night-2: #1d1a27;
+  --night-3: #262233;
   --night-line: #322e40;
   --moon: #ece9f4;
   --moon-dim: #a29db3;
-  --paper: #f2f4f7;
-  --paper-2: #e4e9ef;
-  --ink: #15202b;
-  --muted: #5a6a78;
-  --line: #c6d0da;
+  --hairline: rgb(255 255 255 / 0.08);
+  --hairline-hi: rgb(255 255 255 / 0.15);
+  --float-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 22px 50px -18px rgb(0 0 0 / 0.7);
+  /* Recording red: the mic is open. Softer than an alarm, still unmistakable. */
+  --rec: #e5484d;
+  /* Panels (menu, script): moonlight by default; raised night under dark mode, below. */
+  --paper: #f7f6fb;
+  --paper-2: #edebf3;
+  --surface: #ffffff;
+  --ink: #1b1830;
+  --muted: #625d75;
+  --line: #dcd8e6;
   --teal: #0a5c5c;
   --teal-deep: #074646;
+  --teal-text: #0a5252;
+  --focus: color-mix(in srgb, #0a5c5c 55%, white);
+  --toast: #1b1830;
   --danger: #8b2e2e;
   /* Error words: on paper (the Script), and on the night stage. */
   --danger-ink: color-mix(in oklab, var(--danger) 80%, #e0302a);
-  --danger-on-night: color-mix(in oklab, var(--danger) 30%, white);
+  --danger-on-night: color-mix(in oklab, #8b2e2e 30%, white);
   --font-brand: "Syne", sans-serif;
-  /* Japanese characters inside English lines fall back to the Japanese face. */
-  --font-ui: "Manrope", "Zen Maru Gothic", "Hiragino Sans", sans-serif;
+  /* The Mac's own face on Apple devices (the app should read as a Mac app), Manrope elsewhere.
+     Japanese characters inside English lines fall back to the Japanese face. */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Manrope", "Zen Maru Gothic", "Hiragino Sans", system-ui, sans-serif;
   --font-ja: "Zen Maru Gothic", "Hiragino Maru Gothic ProN", "Hiragino Sans", sans-serif;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Wensity's matte noise (MIT), laid over glass at a few percent. */
+  --matte: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.65 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -41,21 +73,51 @@
   color-scheme: dark;
 }
 
+/* Dark mode: the panels become raised night glass, so they belong to the stage. */
+@media (prefers-color-scheme: dark) {
+  .menu,
+  .script-panel {
+    --paper: #1b1825;
+    --paper-2: #282435;
+    --surface: #23202e;
+    --ink: #ece9f4;
+    --muted: #a39eb4;
+    --line: #363145;
+    --teal: #1f7a73;
+    --teal-deep: #17635d;
+    --teal-text: #82d2cb;
+    --focus: #6fc7c1;
+    --toast: #34304a;
+    --danger: #c95b5b;
+  }
+}
+
 * {
   box-sizing: border-box;
 }
 
+/* The page itself never scrolls or rubber-bands (WKWebView, Safari): only panels inside it do. */
 html,
 body {
   margin: 0;
   height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
 }
 
 body {
+  position: fixed;
+  inset: 0;
   font-family: var(--font-ui);
   color: var(--moon);
   background: var(--night);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
+}
+
+#root {
+  height: 100%;
 }
 
 [lang="ja"] {
@@ -64,29 +126,106 @@ body {
 
 button {
   font: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Every panel that scrolls keeps the scroll to itself. */
+.script,
+.memory-panel,
+.logs-panel,
+.logs-list,
+.settings-panel,
+.chats-panel,
+.thread-list,
+.dialogue-line,
+.cast {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.menu ::-webkit-scrollbar,
+.script-panel ::-webkit-scrollbar {
+  width: 10px;
+}
+
+.menu ::-webkit-scrollbar-thumb,
+.script-panel ::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 40%, transparent) padding-box;
 }
 
 /* ---------- Frame ---------- */
 
 .house {
   /* Accents are dark ink colours; lift them so they read as light on the night stage. */
-  --glow: color-mix(in oklab, var(--accent) 42%, white);
+  --glow: var(--stage-glow, color-mix(in oklab, var(--accent) 45%, white));
   --glow-soft: color-mix(in oklab, var(--accent) 28%, white);
-  height: 100dvh;
+  position: relative;
+  height: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
+  /* clip, not hidden: nothing (focus, scrollIntoView) can scroll the frame itself. */
+  overflow: clip;
+  isolation: isolate;
   transition: --accent 700ms ease;
 }
 
+/* The night sky, under everything: one painted layer, no animation. */
+.house::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(1px 1px at 12% 18%, rgb(255 255 255 / 0.55), transparent 60%),
+    radial-gradient(1px 1px at 27% 8%, rgb(255 255 255 / 0.35), transparent 60%),
+    radial-gradient(1.5px 1.5px at 41% 22%, rgb(255 255 255 / 0.4), transparent 60%),
+    radial-gradient(1px 1px at 63% 12%, rgb(255 255 255 / 0.45), transparent 60%),
+    radial-gradient(1px 1px at 78% 27%, rgb(255 255 255 / 0.3), transparent 60%),
+    radial-gradient(1.5px 1.5px at 88% 9%, rgb(255 255 255 / 0.5), transparent 60%),
+    radial-gradient(1px 1px at 6% 41%, rgb(255 255 255 / 0.25), transparent 60%),
+    radial-gradient(1px 1px at 94% 44%, rgb(255 255 255 / 0.25), transparent 60%),
+    radial-gradient(120% 70% at 50% 118%, color-mix(in oklab, var(--accent) 38%, transparent), transparent 62%),
+    radial-gradient(90% 60% at 50% -10%, color-mix(in oklab, var(--accent) 16%, #1d1a27), transparent 70%),
+    linear-gradient(180deg, #19162a, var(--night) 55%, #100e16);
+}
+
+/* Fine grain so the gradients never band. */
+.house::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--matte);
+  background-size: 240px 240px;
+  opacity: 0.045;
+  mix-blend-mode: overlay;
+}
+
 .topbar {
+  position: relative;
+  z-index: 2;
   min-width: 0;
+  min-height: 52px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: calc(10px + var(--safe-top)) calc(16px + var(--safe-right)) 10px calc(12px + var(--safe-left));
-  border-bottom: 1px solid var(--night-line);
+  gap: 10px;
+  padding: calc(8px + var(--safe-top)) calc(12px + var(--safe-right)) 8px calc(10px + var(--safe-left));
+}
+
+/* A hairline that fades out at both ends instead of a ruled border. */
+.topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--hairline) 18%, var(--hairline) 82%, transparent);
+  pointer-events: none;
 }
 
 /* Inside the Mac app the window's traffic lights sit over the top-left corner. */
@@ -98,131 +237,181 @@ html[data-native="macos"] .topbar {
   margin: 0;
   font-family: var(--font-brand);
   font-weight: 800;
-  font-size: 1.15rem;
-  letter-spacing: -0.02em;
+  font-size: 1.05rem;
+  letter-spacing: -0.01em;
   color: var(--moon);
+  user-select: none;
 }
 
 .chat-title {
   flex: 1;
   min-width: 0;
   margin: 0;
+  padding-left: 10px;
+  border-left: 1px solid var(--hairline);
   color: var(--moon-dim);
-  font-size: 0.88rem;
+  font-size: 0.84rem;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  user-select: none;
 }
 
+/* One glass capsule for the window's controls, like a Mac toolbar group. */
 .topbar-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.035);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
 }
 
 .menu-button {
-  width: 44px;
-  height: 44px;
+  width: 38px;
+  height: 38px;
+  flex: none;
   display: grid;
   place-items: center;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  border: 0;
+  border-radius: 11px;
   background: transparent;
   color: var(--moon);
   cursor: pointer;
+  transition: background-color 150ms ease;
 }
 
-.menu-button:hover,
+.menu-button:hover {
+  background: rgb(255 255 255 / 0.07);
+}
+
 .menu-button:focus-visible {
-  border-color: var(--night-line);
-  outline: none;
+  outline: 2px solid var(--glow);
+  outline-offset: 1px;
 }
 
+/* Two lines, the lower one shorter: quieter than a full hamburger. */
 .menu-glyph,
-.menu-glyph::before,
 .menu-glyph::after {
   display: block;
-  width: 18px;
-  height: 2px;
+  width: 16px;
+  height: 1.75px;
   border-radius: 2px;
   background: currentColor;
 }
 
 .menu-glyph {
   position: relative;
+  transform: translateY(-3px);
 }
 
-.menu-glyph::before,
+.menu-glyph::before {
+  content: none;
+}
+
 .menu-glyph::after {
   content: "";
   position: absolute;
   left: 0;
-}
-
-.menu-glyph::before {
-  top: -6px;
-}
-
-.menu-glyph::after {
   top: 6px;
+  width: 10px;
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 14px;
-  border: 1px solid var(--night-line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--moon);
-  font-size: 0.85rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.pill:hover,
-.pill:focus-visible {
-  border-color: var(--glow-soft);
-  outline: none;
-}
-
-.voice-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--moon-dim);
-  opacity: 0.6;
-}
-
-.voice-toggle.on .voice-dot {
-  background: #6fd6a6;
-  opacity: 1;
-  box-shadow: 0 0 8px #6fd6a6;
-}
-
-.segmented {
-  display: inline-flex;
-  padding: 3px;
-  border: 1px solid var(--night-line);
-  border-radius: 999px;
-}
-
-.segmented button {
-  min-width: 40px;
-  min-height: 30px;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 12px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--moon-dim);
   font-size: 0.8rem;
-  font-weight: 700;
+  font-weight: 600;
+  letter-spacing: -0.005em;
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.pill:hover {
+  background: rgb(255 255 255 / 0.07);
+  color: var(--moon);
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 1px;
+}
+
+.voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--moon-dim);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+.voice-toggle.on {
+  color: var(--moon);
+}
+
+.voice-toggle.on .voice-dot {
+  background: #6fd6a6;
+  box-shadow: 0 0 0 3px rgb(111 214 166 / 0.18), 0 0 10px rgb(111 214 166 / 0.7);
+}
+
+/* EN / JP: a thumb that glides between the two (Wensity's selection pill). */
+.segmented {
+  --i: 0;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.22);
+}
+
+.segmented:has(> button:nth-child(2)[aria-pressed="true"]) {
+  --i: 1;
+}
+
+.segmented::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 2);
+  border-radius: 999px;
+  background: var(--moon);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+  transform: translateX(calc(var(--i) * 100%));
+  transition: transform 320ms var(--ease-out);
+}
+
+.segmented button {
+  position: relative;
+  z-index: 1;
+  min-width: 36px;
+  min-height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--moon-dim);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: color 200ms ease;
 }
 
 .segmented button[aria-pressed="true"] {
-  background: var(--moon);
   color: var(--night);
 }
 
@@ -244,7 +433,8 @@ html[data-native="macos"] .topbar {
   grid-template-areas:
     "stage script"
     "dock script";
-  transition: grid-template-columns 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: clip;
+  transition: grid-template-columns 300ms var(--ease-out);
 }
 
 .room.script-open {
@@ -257,20 +447,21 @@ html[data-native="macos"] .topbar {
   grid-area: stage;
   position: relative;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   isolation: isolate;
 }
 
+/* Her light: a halo behind her head and a pool on the floor, in her colour. */
 .spotlight {
   position: absolute;
   inset: 0;
   z-index: -1;
   background:
-    radial-gradient(ellipse 44% 50% at 50% 36%, color-mix(in oklab, var(--glow) 30%, transparent), transparent 72%),
-    radial-gradient(ellipse 60% 70% at 50% 34%, color-mix(in oklab, var(--accent) 55%, transparent), transparent 78%),
-    radial-gradient(ellipse 38% 9% at 50% 80%, color-mix(in oklab, var(--glow) 22%, transparent), transparent 70%),
-    linear-gradient(180deg, var(--night-2), var(--night) 70%);
-  transition: opacity 600ms ease, transform 900ms ease;
+    radial-gradient(ellipse 34% 40% at 50% 34%, color-mix(in oklab, var(--glow) 22%, transparent), transparent 72%),
+    radial-gradient(ellipse 58% 62% at 50% 36%, color-mix(in oklab, var(--accent) 42%, transparent), transparent 76%),
+    radial-gradient(ellipse 30% 6% at 50% 84%, color-mix(in oklab, var(--glow) 26%, transparent), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 40%, transparent 55%, rgb(6 5 10 / 0.55));
+  transition: opacity 600ms ease, transform 900ms var(--ease-out);
 }
 
 .stage[data-emotion="quiet"] .spotlight {
@@ -489,12 +680,23 @@ html[data-native="macos"] .topbar {
   display: grid;
   gap: 8px;
   justify-items: center;
-  padding: 0 22px 10px;
+  padding: 0 22px 12px;
   pointer-events: none;
 }
 
 .stage-front > * {
   pointer-events: auto;
+}
+
+/* Glass that floats over her: blurred night, a lit top edge, a soft shadow. */
+.heard,
+.dialogue,
+.cast,
+.stage-notes .note-text,
+.stage-notes .reminder-chip,
+.line-actions .reminder-chip {
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
 }
 
 /* The owner's line, small, above hers: proof the mic heard right. */
@@ -504,12 +706,11 @@ html[data-native="macos"] .topbar {
   justify-self: end;
   display: grid;
   gap: 2px;
-  padding: 7px 12px 8px;
-  border-radius: 14px 14px 4px 14px;
-  background: color-mix(in oklab, var(--night-2) 82%, transparent);
-  border: 1px solid var(--night-line);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  padding: 8px 14px 9px;
+  border-radius: 18px 18px 6px 18px;
+  background: color-mix(in oklab, var(--night-3) 66%, transparent);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--float-shadow);
   font-size: 0.9rem;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -517,8 +718,8 @@ html[data-native="macos"] .topbar {
 
 .heard-label {
   color: var(--moon-dim);
-  font-size: 0.72rem;
-  font-weight: 700;
+  font-size: 0.7rem;
+  font-weight: 600;
 }
 
 .heard-text {
@@ -537,9 +738,9 @@ html[data-native="macos"] .topbar {
 }
 
 .dialogue-gloss {
-  margin: 6px 0 0;
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in oklab, var(--glow) 16%, transparent);
+  margin: 8px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -563,11 +764,9 @@ html[data-native="macos"] .topbar {
 }
 
 .stage-notes .note-text {
-  background: color-mix(in oklab, var(--night-2) 86%, transparent);
-  border: 1px solid var(--night-line);
+  background: color-mix(in oklab, var(--night-3) 66%, transparent);
+  border: 1px solid var(--hairline);
   color: var(--moon);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
 }
 
 .stage-notes .note-mark {
@@ -576,7 +775,7 @@ html[data-native="macos"] .topbar {
 
 .stage-notes .note-proposed .note-text {
   border: 1px dashed color-mix(in oklab, var(--glow) 55%, transparent);
-  background: color-mix(in oklab, var(--night-2) 86%, transparent);
+  background: color-mix(in oklab, var(--night-3) 66%, transparent);
   color: var(--moon);
 }
 
@@ -599,34 +798,65 @@ html[data-native="macos"] .topbar {
   outline-color: var(--glow);
 }
 
-/* Visual-novel dialogue box. */
+/* The dialogue box: night glass with her colour along the top edge. */
 .dialogue {
+  position: relative;
   width: 100%;
   max-width: 760px;
   margin: 0 auto;
-  padding: 12px 18px 16px;
-  border-radius: 16px;
-  border: 1px solid color-mix(in oklab, var(--glow) 28%, transparent);
-  background: color-mix(in oklab, var(--night) 78%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  padding: 14px 22px 18px;
+  border-radius: 24px;
+  border: 1px solid var(--hairline);
+  border-top-color: var(--hairline-hi);
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.05), rgb(255 255 255 / 0) 40%),
+    color-mix(in oklab, var(--night) 60%, transparent);
+  box-shadow: var(--float-shadow);
+}
+
+.dialogue::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 18%;
+  right: 18%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--glow) 80%, transparent), transparent);
+  pointer-events: none;
 }
 
 .nameplate {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--font-brand);
   font-weight: 700;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
+  letter-spacing: 0.005em;
   color: var(--glow);
+}
+
+/* Her presence mark beside her name: what she's doing, in her colour. */
+.nameplate-mark {
+  width: 26px;
+  height: 16px;
+  flex: none;
+}
+
+.mark {
+  display: block;
 }
 
 .dialogue-line {
   margin: 0;
-  min-height: 3em;
+  min-height: 2.5em;
   color: var(--moon);
-  font-size: clamp(1rem, 0.6rem + 0.9vw, 1.2rem);
-  font-weight: 500;
-  line-height: 1.5;
+  font-size: clamp(1.02rem, 0.7rem + 0.8vw, 1.24rem);
+  font-weight: 450;
+  letter-spacing: -0.012em;
+  line-height: 1.52;
+  text-wrap: pretty;
   overflow-wrap: anywhere;
 }
 
@@ -640,85 +870,111 @@ html[data-native="macos"] .topbar {
   letter-spacing: 0.2em;
 }
 
+/* The cast: a glass tray; the one on stage opens into a pill with her name and her mark. */
 .cast {
   position: absolute;
-  top: 8px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 1;
   max-width: calc(100% - 16px);
   display: flex;
-  justify-content: safe center;
-  gap: 6px;
-  /* Room inside the scroll box so glows and focus rings aren't clipped. */
-  padding: 10px 8px 6px;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--night) 46%, transparent);
+  box-shadow: var(--float-shadow);
   overflow-x: auto;
   scrollbar-width: none;
 }
 
+.cast::-webkit-scrollbar {
+  display: none;
+}
+
 .token {
   flex: none;
-  display: grid;
-  justify-items: center;
-  gap: 4px;
-  min-width: 60px;
-  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 4px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 999px;
   background: transparent;
   color: var(--moon-dim);
   cursor: pointer;
+  transition: background-color 300ms var(--ease-out), color 200ms ease;
 }
 
 .token-sigil {
-  width: 42px;
-  height: 42px;
+  width: 32px;
+  height: 32px;
+  flex: none;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  border: 1.5px solid color-mix(in oklab, var(--token-glow) 40%, transparent);
-  background: color-mix(in oklab, var(--token) 45%, var(--night));
-  color: color-mix(in oklab, var(--token-glow) 80%, white);
+  border: 1px solid color-mix(in oklab, var(--token-glow) 30%, transparent);
+  background:
+    radial-gradient(circle at 50% 30%, color-mix(in oklab, var(--token-glow) 20%, transparent), transparent 70%),
+    color-mix(in oklab, var(--token) 38%, var(--night));
+  color: var(--token-glow);
   font-family: var(--font-brand);
+  font-size: 0.8rem;
   font-weight: 700;
-  transition: box-shadow 300ms ease, border-color 300ms ease, transform 200ms ease;
+  transition: box-shadow 300ms ease, border-color 300ms ease, transform 200ms var(--ease-out);
 }
 
+.token-sigil .mark {
+  width: 20px;
+  height: 14px;
+}
+
+/* The name folds away on everyone but the one on stage. */
 .token-name {
-  font-size: 0.78rem;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  font-size: 0.8rem;
   font-weight: 600;
+  letter-spacing: -0.005em;
+  transition: max-width 360ms var(--ease-out), opacity 200ms ease, padding 360ms var(--ease-out);
 }
 
-.token:hover .token-sigil {
-  transform: translateY(-2px);
-}
-
-.token:focus-visible {
-  outline: 2px solid var(--token-glow);
-  outline-offset: 2px;
-}
-
-.token[aria-pressed="true"] {
+.token:hover {
+  background: rgb(255 255 255 / 0.06);
   color: var(--moon);
 }
 
+.token:hover .token-sigil {
+  transform: scale(1.06);
+}
+
+.token:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--token-glow);
+}
+
+.token[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--token-glow) 13%, transparent);
+  color: var(--moon);
+}
+
+.token[aria-pressed="true"] .token-name {
+  max-width: 9ch;
+  padding: 0 10px 0 8px;
+  opacity: 1;
+}
+
 .token[aria-pressed="true"] .token-sigil {
-  border-color: var(--token-glow);
-  box-shadow:
-    0 0 0 3px color-mix(in oklab, var(--token-glow) 22%, transparent),
-    0 0 20px color-mix(in oklab, var(--token-glow) 45%, transparent);
+  border-color: color-mix(in oklab, var(--token-glow) 70%, transparent);
+  box-shadow: 0 0 16px color-mix(in oklab, var(--token-glow) 35%, transparent);
 }
 
 .token[data-speaking] .token-sigil {
-  animation: speaking 1.1s ease-in-out infinite;
-}
-
-@keyframes speaking {
-  50% {
-    box-shadow:
-      0 0 0 6px color-mix(in oklab, var(--token-glow) 18%, transparent),
-      0 0 26px color-mix(in oklab, var(--token-glow) 60%, transparent);
-  }
+  border-color: var(--token-glow);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--token-glow) 18%, transparent), 0 0 18px color-mix(in oklab, var(--token-glow) 45%, transparent);
 }
 
 /* ---------- Script (conversation) ---------- */
@@ -729,12 +985,17 @@ html[data-native="macos"] .topbar {
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  overflow: hidden;
-  background: var(--paper);
+  overflow: clip;
+  background:
+    radial-gradient(ellipse 90% 50% at 50% -10%, color-mix(in srgb, var(--surface) 70%, transparent), transparent 70%),
+    color-mix(in srgb, var(--paper) 94%, transparent);
+  -webkit-backdrop-filter: blur(30px) saturate(1.4);
+  backdrop-filter: blur(30px) saturate(1.4);
   color: var(--ink);
-  border-radius: 22px 0 0 0;
-  color-scheme: light;
-  transition: visibility 0s linear 260ms;
+  border-left: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 20px 0 0 0;
+  color-scheme: light dark;
+  transition: visibility 0s linear 300ms;
 }
 
 /* Closed: out of the way and out of the tab order (it's also inert). */
@@ -753,36 +1014,34 @@ html[data-native="macos"] .topbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 12px 4px 16px;
+  padding: 12px 12px 6px 14px;
 }
 
 .script-tabs {
   flex: 1;
-  display: flex;
-  gap: 6px;
 }
 
 .script-close {
-  min-height: 36px;
+  min-height: 32px;
   padding: 0 12px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--ink);
-  font-size: 0.82rem;
+  color: var(--muted);
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
-.script-close:hover,
-.script-close:focus-visible {
-  border-color: var(--teal);
-  outline: none;
+.script-close:hover {
+  background: var(--paper-2);
+  color: var(--ink);
 }
 
 .script-close:focus-visible,
 .script-tabs .rail-tab:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -804,18 +1063,17 @@ html[data-native="macos"] .topbar {
 
 /* Script button in the top bar: a page with lines. */
 .script-glyph {
-  width: 12px;
-  height: 14px;
+  width: 11px;
+  height: 13px;
   border: 1.5px solid currentColor;
   border-radius: 3px;
-  background: linear-gradient(currentColor, currentColor) 2px 3px / 5px 1.5px no-repeat,
-    linear-gradient(currentColor, currentColor) 2px 7px / 5px 1.5px no-repeat;
-  opacity: 0.85;
+  background: linear-gradient(currentColor, currentColor) 2px 3px / 4px 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) 2px 6.5px / 4px 1.5px no-repeat;
 }
 
 .script-toggle.on {
-  border-color: var(--glow-soft);
-  background: color-mix(in oklab, var(--glow) 14%, transparent);
+  background: color-mix(in oklab, var(--glow) 16%, transparent);
+  color: var(--moon);
 }
 
 /* English under a Japanese line. */
@@ -958,7 +1216,7 @@ html[data-native="macos"] .topbar {
   gap: 8px;
   padding: 6px 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--teal) 7%, white);
+  background: color-mix(in srgb, var(--teal) 7%, var(--surface));
   color: var(--muted);
   font-size: 0.82rem;
   line-height: 1.45;
@@ -975,7 +1233,7 @@ html[data-native="macos"] .topbar {
 }
 
 .note-proposed .note-text {
-  background: white;
+  background: var(--surface);
   border: 1px dashed color-mix(in srgb, var(--teal) 45%, var(--line));
   color: var(--ink);
 }
@@ -1013,7 +1271,7 @@ html[data-native="macos"] .topbar {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--teal-deep);
+  color: var(--teal-text);
   font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1022,8 +1280,8 @@ html[data-native="macos"] .topbar {
 
 .note-open:hover,
 .note-open:focus-visible {
-  background: color-mix(in srgb, var(--teal) 10%, white);
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  background: color-mix(in srgb, var(--teal) 10%, var(--surface));
+  outline: 2px solid var(--focus);
   outline-offset: 0;
 }
 
@@ -1090,47 +1348,108 @@ html[data-native="macos"] .topbar {
   padding: 0 22px;
 }
 
+/* The composer: one glass capsule (layering after Wensity's Liquid Multimodal Input, MIT). */
 .composer {
+  position: relative;
+  isolation: isolate;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: 6px;
   align-items: end;
-  padding: 8px;
-  border: 1px solid var(--night-line);
-  border-radius: 20px;
-  background: var(--night-2);
-  transition: background-color 150ms ease, border-color 150ms ease;
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 28px;
+  background:
+    radial-gradient(ellipse 90% 70% at 50% -10%, #221f2e 0%, #121019 72%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px -12px rgb(0 0 0 / 0.6);
+  transition: border-color 200ms ease, box-shadow 200ms ease;
 }
 
-/* The mic is open: the whole composer says so, not just the button. */
+/* Shading at the top and bottom edges (the house's grain shows through). */
+.composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 0.12) 0%, transparent 28%, transparent 72%, rgb(0 0 0 / 0.22) 100%);
+}
+
+/* A 1px rim in her colour that lights up when you're in the composer. */
+.composer::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: conic-gradient(from var(--rim-angle), transparent 60%, color-mix(in oklab, var(--glow) 70%, transparent) 80%, var(--glow) 92%, transparent 100%);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 400ms ease;
+}
+
+.composer:hover {
+  border-color: rgb(255 255 255 / 0.12);
+}
+
+.composer:focus-within {
+  border-color: rgb(255 255 255 / 0.14);
+}
+
+.composer:focus-within::after {
+  opacity: 0.8;
+}
+
+/* The mic is open: the whole composer says so, not just the button. The rim turns red and moves. */
 .composer.live {
-  background: color-mix(in oklab, var(--danger) 16%, var(--night-2));
-  border-color: color-mix(in oklab, var(--danger) 60%, var(--night-line));
+  border-color: color-mix(in oklab, var(--rec) 45%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 30px -12px color-mix(in oklab, var(--rec) 45%, transparent);
+}
+
+.composer.live::after {
+  background: conic-gradient(from var(--rim-angle), transparent 55%, color-mix(in oklab, var(--rec) 70%, transparent) 78%, #ffa896 92%, transparent 100%);
+  opacity: 1;
+  animation: rim-turn 4s linear infinite;
+}
+
+@keyframes rim-turn {
+  to {
+    --rim-angle: 360deg;
+  }
 }
 
 .mic {
   --mic-level: 0;
+  position: relative;
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   padding: 0;
-  border: 1px solid color-mix(in oklab, var(--glow) 40%, transparent);
+  border: 1px solid rgb(255 255 255 / 0.1);
   border-radius: 50%;
-  background: color-mix(in oklab, var(--accent) 45%, var(--night));
+  background:
+    radial-gradient(circle at 50% 25%, rgb(255 255 255 / 0.1), transparent 70%),
+    color-mix(in oklab, var(--accent) 40%, var(--night));
   color: var(--moon);
   cursor: pointer;
   transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    border-color 120ms ease;
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease,
+    transform 160ms var(--ease-out);
 }
 
-.mic:hover,
-.mic:focus-visible {
-  border-color: var(--glow);
-  background: color-mix(in oklab, var(--accent) 65%, var(--night));
-  outline: none;
+.mic:hover {
+  border-color: color-mix(in oklab, var(--glow) 60%, transparent);
+}
+
+.mic:active:not(:disabled) {
+  transform: scale(0.94);
 }
 
 .mic:focus-visible {
@@ -1138,16 +1457,29 @@ html[data-native="macos"] .topbar {
   outline-offset: 2px;
 }
 
+/* Her mark inside the mic, in her colour (white on the red disc while it listens). */
+.mic .mark {
+  width: 26px;
+  height: 18px;
+  color: var(--glow);
+}
+
 .mic[data-phase="opening"],
 .mic[data-phase="listening"] {
-  border-color: var(--danger);
-  background: var(--danger);
+  border-color: transparent;
+  background: radial-gradient(circle at 50% 25%, rgb(255 255 255 / 0.22), transparent 70%), var(--rec);
   color: white;
 }
 
-/* The ring follows your voice, so you can see the mic hears you. */
+.mic[data-phase="listening"] .mark {
+  color: white;
+}
+
+/* The halo follows your voice, so you can see the mic hears you. */
 .mic[data-phase="listening"] {
-  box-shadow: 0 0 0 calc(2px + var(--mic-level) * 7px) color-mix(in oklab, var(--danger) 28%, transparent);
+  box-shadow:
+    0 0 0 calc(2px + var(--mic-level) * 7px) color-mix(in oklab, var(--rec) 26%, transparent),
+    0 4px 16px -4px color-mix(in oklab, var(--rec) 70%, transparent);
 }
 
 .mic[data-phase="opening"] {
@@ -1170,47 +1502,55 @@ html[data-native="macos"] .topbar {
 
 .composer textarea {
   width: 100%;
-  min-height: 52px;
+  min-height: 46px;
   max-height: 9rem;
   field-sizing: content;
   resize: none;
-  padding: 14px 12px;
-  border: 1px solid transparent;
+  padding: 12px 8px;
+  border: 0;
   border-radius: 14px;
   background: transparent;
   color: var(--moon);
   font: inherit;
   font-size: 1rem;
+  letter-spacing: -0.008em;
   line-height: 1.4;
+  outline: none;
+  caret-color: var(--glow);
 }
 
 .composer textarea::placeholder {
   color: var(--moon-dim);
-  opacity: 0.8;
+  opacity: 0.75;
 }
 
-.composer textarea:focus-visible {
-  outline: none;
-  border-color: var(--night-line);
-  background: color-mix(in oklab, var(--night) 60%, transparent);
-}
-
+/* Send: a round arrow that lights in her colour once there's something to send. */
 .send {
-  min-width: 76px;
-  min-height: 52px;
-  padding: 0 18px;
+  width: 40px;
+  height: 40px;
+  margin: 3px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: 14px;
-  background: var(--accent);
-  color: white;
-  font-weight: 700;
+  border-radius: 50%;
+  background: var(--moon);
+  color: var(--night);
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 160ms var(--ease-out), opacity 150ms ease;
 }
 
-.send:hover,
-.send:focus-visible {
-  background: color-mix(in oklab, var(--accent) 80%, white);
-  outline: none;
+.send svg {
+  width: 18px;
+  height: 18px;
+}
+
+.send:hover {
+  background: color-mix(in oklab, var(--glow) 55%, white);
+}
+
+.send:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .send:focus-visible {
@@ -1220,9 +1560,9 @@ html[data-native="macos"] .topbar {
 
 /* Nothing typed: the button steps back so the mic leads. */
 .send:disabled {
-  background: transparent;
+  background: rgb(255 255 255 / 0.06);
   color: var(--moon-dim);
-  opacity: 0.6;
+  opacity: 0.7;
   cursor: default;
 }
 
@@ -1230,7 +1570,7 @@ html[data-native="macos"] .topbar {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 4px 4px calc(8px + var(--safe-bottom)) 10px;
+  padding: 2px 18px calc(8px + var(--safe-bottom));
 }
 
 .status,
@@ -1241,7 +1581,7 @@ html[data-native="macos"] .topbar {
   margin: 0;
   padding-top: 6px;
   color: var(--moon-dim);
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   line-height: 1.4;
 }
 
@@ -1250,19 +1590,19 @@ html[data-native="macos"] .topbar {
 }
 
 .talk-hint {
-  opacity: 0.8;
+  opacity: 0.7;
 }
 
 /* Conversation on but not recording (her turn, catching what you said, paused for typing):
-   the mic is still held, so the button keeps a red ring, hollow, with her voice or dots
-   instead of the mic. Listening is the filled red disc with the mic. */
+   the mic is still held, so the button keeps a red ring, hollow, with her mark inside
+   instead of the mic. Listening is the filled red disc with rising ribbons. */
 .mic[data-state="speaking"],
 .mic[data-state="thinking"],
 .mic[data-state="hearing"],
 .mic[data-state="paused"],
 .mic[data-state="on"] {
-  border: 2px solid var(--danger);
-  background: color-mix(in oklab, var(--danger) 22%, var(--night));
+  border: 2px solid color-mix(in oklab, var(--rec) 85%, transparent);
+  background: color-mix(in oklab, var(--rec) 14%, var(--night));
   color: white;
 }
 
@@ -1271,12 +1611,16 @@ html[data-native="macos"] .topbar {
   color: var(--moon-dim);
 }
 
+.mic[data-state="paused"] .mark {
+  color: var(--moon-dim);
+}
+
 .mic[data-state="speaking"]:hover,
 .mic[data-state="thinking"]:hover,
 .mic[data-state="hearing"]:hover,
 .mic[data-state="paused"]:hover,
 .mic[data-state="on"]:hover {
-  background: color-mix(in oklab, var(--danger) 36%, var(--night));
+  background: color-mix(in oklab, var(--rec) 26%, var(--night));
 }
 
 /* Touch screens have no Space bar to hold. */
@@ -1302,42 +1646,49 @@ html[data-native="macos"] .topbar {
 }
 
 .status.error {
-  color: color-mix(in oklab, var(--danger) 40%, white);
+  color: color-mix(in oklab, var(--rec) 45%, white);
 }
 
-/* ---------- Menu drawer ---------- */
+/* ---------- Menu drawer: a floating panel, inset from the window edge ---------- */
 
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 30;
-  background: rgba(8, 7, 14, 0.5);
+  background: rgb(8 7 14 / 0.45);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 220ms ease;
+  transition: opacity 260ms ease;
 }
 
 .menu {
   position: fixed;
   z-index: 40;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: min(380px, 90vw);
+  top: calc(8px + var(--safe-top));
+  bottom: calc(8px + var(--safe-bottom));
+  left: calc(8px + var(--safe-left));
+  width: min(400px, calc(100vw - 16px - var(--safe-left) - var(--safe-right)));
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: calc(14px + var(--safe-top)) 16px calc(14px + var(--safe-bottom)) calc(16px + var(--safe-left));
-  background: var(--paper);
+  padding: 12px 14px 12px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 22px;
+  background:
+    radial-gradient(ellipse 90% 40% at 50% -6%, color-mix(in srgb, var(--surface) 75%, transparent), transparent 70%),
+    color-mix(in srgb, var(--paper) 92%, transparent);
+  -webkit-backdrop-filter: blur(30px) saturate(1.5);
+  backdrop-filter: blur(30px) saturate(1.5);
   color: var(--ink);
-  color-scheme: light;
-  transform: translateX(-104%);
-  transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: light dark;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), 0 30px 80px -20px rgb(0 0 0 / 0.6);
+  overflow: clip;
+  transform: translateX(calc(-100% - 24px));
+  transition: transform 360ms var(--ease-out);
 }
 
 .menu-open .menu {
   transform: none;
-  box-shadow: 24px 0 60px rgba(0, 0, 0, 0.35);
 }
 
 .menu-open .scrim {
@@ -1349,15 +1700,46 @@ html[data-native="macos"] .topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-height: 32px;
+  padding-left: 4px;
+}
+
+/* The traffic lights sit over the panel's top-left corner in the Mac app. */
+html[data-native="macos"] .menu-head {
+  padding-left: 66px;
 }
 
 .menu .brand {
-  color: var(--teal);
+  color: var(--ink);
+  font-size: 1rem;
 }
 
 .menu .pill {
+  min-height: 30px;
+  color: var(--muted);
+}
+
+.menu .pill:hover {
+  background: var(--paper-2);
   color: var(--ink);
-  border-color: var(--line);
+}
+
+.menu .pill:focus-visible {
+  outline-color: var(--focus);
+}
+
+/* The open section: it never grows the drawer; the section scrolls inside it. */
+.menu-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+}
+
+.menu-panel > * {
+  flex: 1;
+  min-height: 0;
 }
 
 .chats-panel {
@@ -1369,19 +1751,24 @@ html[data-native="macos"] .topbar {
 }
 
 .new-chat {
-  min-height: 44px;
+  min-height: 42px;
   border: 0;
   border-radius: 12px;
-  background: var(--ink);
+  background: var(--teal);
   color: white;
-  font-weight: 700;
+  font-weight: 650;
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.15), 0 1px 2px rgb(0 0 0 / 0.15);
+  transition: background-color 150ms ease;
 }
 
-.new-chat:hover,
+.new-chat:hover {
+  background: var(--teal-deep);
+}
+
 .new-chat:focus-visible {
-  background: #22303e;
-  outline: none;
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 .new-chat:disabled {
@@ -1397,6 +1784,7 @@ html[data-native="macos"] .topbar {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
+  background: var(--surface);
   font-size: 0.88rem;
   cursor: pointer;
 }
@@ -1415,6 +1803,13 @@ html[data-native="macos"] .topbar {
   font-size: 0.78rem;
 }
 
+/* Dark panels: her name in the script is her accent lifted, not darkened. */
+@media (prefers-color-scheme: dark) {
+  .script-panel .line-name {
+    color: color-mix(in oklab, var(--line-accent) 45%, white);
+  }
+}
+
 /* ---------- Narrow screens: the script is a sheet that pulls up under the stage ---------- */
 
 @media (max-width: 900px) {
@@ -1426,7 +1821,7 @@ html[data-native="macos"] .topbar {
       "stage"
       "script"
       "dock";
-    transition: grid-template-rows 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: grid-template-rows 300ms var(--ease-out);
   }
 
   .room.script-open {
@@ -1435,6 +1830,8 @@ html[data-native="macos"] .topbar {
   }
 
   .script-panel {
+    border-left: 0;
+    border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
     border-radius: 22px 22px 0 0;
   }
 
@@ -1468,7 +1865,8 @@ html[data-native="macos"] .topbar {
   }
 
   .dialogue {
-    padding: 10px 14px 12px;
+    padding: 11px 16px 13px;
+    border-radius: 20px;
   }
 
   .dialogue-line {
@@ -1492,7 +1890,7 @@ html[data-native="macos"] .topbar {
   }
 
   .brand {
-    font-size: 1rem;
+    font-size: 0.98rem;
   }
 
   /* The dot alone says on/off; the label stays for screen readers. */
@@ -1505,7 +1903,7 @@ html[data-native="macos"] .topbar {
   }
 
   .voice-toggle {
-    width: 40px;
+    width: 34px;
     padding: 0;
     justify-content: center;
   }
@@ -1520,31 +1918,21 @@ html[data-native="macos"] .topbar {
   }
 
   .script-toggle {
-    width: 44px;
+    width: 34px;
     padding: 0;
     justify-content: center;
-  }
-
-  .menu-button {
-    width: 40px;
   }
 
   .topbar {
     gap: 6px;
   }
 
-  .pill {
-    padding: 0 10px;
+  .cast {
+    top: 8px;
   }
 
-  .token {
-    min-width: 54px;
-    padding: 2px 4px;
-  }
-
-  .token-sigil {
-    width: 38px;
-    height: 38px;
+  .talk-row {
+    padding: 2px 14px calc(6px + var(--safe-bottom));
   }
 }
 
@@ -1569,12 +1957,19 @@ html[data-native="macos"] .topbar {
     min-width: 46px;
   }
 
-  .voice-toggle {
+  .voice-toggle,
+  .script-toggle {
     min-width: 44px;
   }
 
-  .segmented {
-    padding: 2px;
+  .token {
+    height: 44px;
+    padding: 4px;
+  }
+
+  .token-sigil {
+    width: 36px;
+    height: 36px;
   }
 }
 
@@ -1603,15 +1998,28 @@ html[data-native="macos"] .topbar {
   .menu,
   .scrim,
   .composer,
+  .composer::after,
   .mic,
+  .send,
   .room,
-  .script-panel {
+  .script-panel,
+  .segmented::before,
+  .rail-tabs::before,
+  .script-tabs::before,
+  .token,
+  .token-name,
+  .token-sigil {
     transition: none;
   }
 
-  /* A steady ring instead of one that moves with your voice. */
+  /* A steady ring instead of one that moves with your voice, and a still rim. */
   .mic[data-phase="listening"] {
-    box-shadow: 0 0 0 4px color-mix(in oklab, var(--danger) 28%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--rec) 28%, transparent);
+  }
+
+  .composer.live::after {
+    animation: none;
+    --rim-angle: 200deg;
   }
 
   .sigil,
@@ -1644,8 +2052,8 @@ html[data-native="macos"] .topbar {
   padding: 4px 12px 4px 10px;
   border: 1px solid color-mix(in srgb, var(--teal) 30%, var(--line));
   border-radius: 999px;
-  background: color-mix(in srgb, var(--teal) 7%, white);
-  color: var(--teal-deep);
+  background: color-mix(in srgb, var(--teal) 7%, var(--surface));
+  color: var(--teal-text);
   font-size: 0.8rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1654,15 +2062,15 @@ html[data-native="macos"] .topbar {
 
 .reminder-chip:hover,
 .reminder-chip:focus-visible {
-  background: color-mix(in srgb, var(--teal) 13%, white);
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  background: color-mix(in srgb, var(--teal) 13%, var(--surface));
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
 .note-reminder-cancelled .reminder-chip {
   color: var(--muted);
   border-color: var(--line);
-  background: white;
+  background: var(--surface);
 }
 
 .stage-notes .reminder-chip {

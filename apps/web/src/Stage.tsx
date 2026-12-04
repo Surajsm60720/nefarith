@@ -1,6 +1,8 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import type { CastAgent } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
+import { PresenceMark } from "./PresenceMark.tsx";
+import { glowFor, type PresencePhase } from "./presenceMark.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
 import { StageSigil } from "./StageSigil.tsx";
 import { isMostlyJapanese } from "./text.ts";
@@ -31,6 +33,10 @@ type Props = {
   activeId: string;
   speakingId: string | null;
   presence: PresenceState;
+  /** What she's doing, as the presence mark shows it (listening, thinking, speaking, resting). */
+  phase: PresencePhase;
+  /** The live mic level (0..1), so her mark rises with your voice while she listens. */
+  level?: () => number;
   /** The line shown in the dialogue box. */
   caption: string;
   /** Announce the line to screen readers (spoken lines only, not streaming text). */
@@ -48,17 +54,14 @@ type Props = {
 };
 
 
-/** Accent colours are dark; on the night stage they need a lifted tint to glow. */
-function glow(accent: string, amount: number) {
-  return `color-mix(in oklab, ${accent} ${amount}%, white)`;
-}
-
 export function Stage({
   agent,
   cast,
   activeId,
   speakingId,
   presence,
+  phase,
+  level,
   caption,
   announce,
   onSelect,
@@ -77,6 +80,7 @@ export function Stage({
       className="stage"
       data-state={state}
       data-emotion={presence.emotion}
+      data-phase={phase}
       style={{ ["--amp" as string]: presence.amp.toFixed(3) }}
       aria-label="Stage"
     >
@@ -116,7 +120,10 @@ export function Stage({
           </p>
         ) : null}
         <div className="dialogue" aria-live={announce ? "polite" : "off"}>
-          <p className="nameplate">{agent?.shortName ?? "Nef"}</p>
+          <p className="nameplate">
+            {agent ? <PresenceMark phase={phase} level={level} tint={glowFor(agent.id, agent.accent)} className="nameplate-mark" /> : null}
+            <span>{agent?.shortName ?? "Nef"}</span>
+          </p>
           <p
             className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
             lang={isMostlyJapanese(caption) ? "ja" : undefined}
@@ -137,6 +144,9 @@ export function Stage({
         {cast.map((member) => {
           const active = member.id === activeId;
           const speaking = member.id === speakingId;
+          const tint = glowFor(member.id, member.accent);
+          // Only the one on stage moves; the others rest, so the strip costs nothing while idle.
+          const markPhase: PresencePhase = speaking ? "speaking" : active ? phase : "idle";
           return (
             <button
               key={member.id}
@@ -145,11 +155,16 @@ export function Stage({
               aria-pressed={active}
               aria-label={`${member.displayName}${active ? ", on stage" : ""}`}
               data-speaking={speaking || undefined}
-              style={{ ["--token" as string]: member.accent, ["--token-glow" as string]: glow(member.accent, 55) }}
+              title={member.shortName}
+              style={{ ["--token" as string]: member.accent, ["--token-glow" as string]: tint }}
               onClick={() => onSelect(member.id)}
             >
               <span className="token-sigil" aria-hidden="true">
-                {member.displayName.charAt(0)}
+                {active || speaking ? (
+                  <PresenceMark phase={markPhase} level={active ? level : undefined} tint={tint} />
+                ) : (
+                  member.shortName.charAt(0)
+                )}
               </span>
               <span className="token-name">{member.shortName}</span>
             </button>

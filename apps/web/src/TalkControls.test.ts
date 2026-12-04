@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { micState, tapHint } from "./TalkControls.tsx";
+import { markFor, micState, tapHint } from "./TalkControls.tsx";
 
 const base = {
   phase: "idle" as const,
@@ -30,4 +30,18 @@ describe("the mic button's state and what a tap does", () => {
       assert.match(tapHint(got, props.conversation, "Ellie"), hint);
     });
   }
+});
+
+describe("the mark inside the mic button", () => {
+  it("is the plain mic when off, and her presence mark otherwise", () => {
+    assert.equal(markFor("off"), null);
+    assert.equal(markFor("opening"), null);
+    assert.equal(markFor("listening"), "listening");
+    assert.equal(markFor("holding"), "listening");
+    assert.equal(markFor("hearing"), "thinking");
+    assert.equal(markFor("thinking"), "thinking");
+    assert.equal(markFor("speaking"), "speaking");
+    assert.equal(markFor("on"), "idle");
+    assert.equal(markFor("paused"), "idle");
+  });
 });

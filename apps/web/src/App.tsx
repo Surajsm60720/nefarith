@@ -56,6 +56,7 @@ import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
+import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
 import { clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
@@ -1598,7 +1599,10 @@ export default function App() {
   return (
     <div
       className={`house${railOpen ? " menu-open" : ""}`}
-      style={{ ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c" }}
+      style={{
+        ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c",
+        ["--stage-glow" as string]: glowFor(stageAgent?.id, stageAgent?.accent ?? "#0a5c5c"),
+      }}
     >
       <header ref={topbarRef} className="topbar" inert={railOpen || undefined}>
         <button
@@ -1733,6 +1737,8 @@ export default function App() {
           activeId={activeAgentId}
           speakingId={speakingAgentId}
           presence={presence}
+          phase={nativePhase}
+          level={() => Number(micRef.current?.style.getPropertyValue("--mic-level")) || 0}
           caption={shownLine}
           announce={Boolean(caption) && !sheetCoversStage}
           gloss={dialogueGloss}
@@ -1921,7 +1927,18 @@ export default function App() {
               required
             />
             <button type="submit" className="send" disabled={busyNow || !draft.trim()}>
-              {streaming ? "…" : "Send"}
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                {streaming ? (
+                  <g fill="currentColor">
+                    <circle cx="6" cy="12" r="1.8" />
+                    <circle cx="12" cy="12" r="1.8" />
+                    <circle cx="18" cy="12" r="1.8" />
+                  </g>
+                ) : (
+                  <path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                )}
+              </svg>
+              <span className="sr-only">{streaming ? "Sending" : "Send"}</span>
             </button>
           </form>
           <div className="talk-row">

@@ -1,31 +1,117 @@
 /* Menu panels: section tabs, chats, Memory, Logs. */
 
-.rail-tabs {
+/* Section tabs: a track with a thumb that glides to the open one (Wensity's selection pill,
+   https://ui.wensity.com/components/model-context-switcher, MIT; done in CSS). */
+.rail-tabs,
+.script-tabs {
+  --i: 0;
+  --n: 4;
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-  margin-bottom: 12px;
+  grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--paper-2);
 }
 
-.rail-tab,
+.rail-tabs {
+  margin-bottom: 2px;
+}
+
+.script-tabs {
+  --n: 2;
+}
+
+.rail-tabs:has(> :nth-child(2).active),
+.script-tabs:has(> :nth-child(2).active) {
+  --i: 1;
+}
+
+.rail-tabs:has(> :nth-child(3).active) {
+  --i: 2;
+}
+
+.rail-tabs:has(> :nth-child(4).active) {
+  --i: 3;
+}
+
+.rail-tabs::before,
+.script-tabs::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / var(--n));
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  transform: translateX(calc(var(--i) * 100%));
+  transition: transform 340ms var(--ease-out);
+}
+
+.rail-tab {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 200ms ease;
+}
+
+.rail-tab:hover {
+  color: var(--ink);
+}
+
+.rail-tab.active {
+  color: var(--ink);
+}
+
+.rail-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* Filter chips inside a section. */
 .logs-filter {
-  min-height: 36px;
+  min-height: 32px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
   border-radius: 999px;
-  padding: 0.35rem 0.6rem;
+  padding: 0.3rem 0.7rem;
   cursor: pointer;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 600;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
-.rail-tab.active,
+.logs-filter:hover {
+  color: var(--ink);
+}
+
 .logs-filter.active {
-  background: color-mix(in srgb, var(--teal) 14%, white);
-  border-color: color-mix(in srgb, var(--teal) 40%, var(--line));
-  color: var(--teal-deep);
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.logs-filter:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 .logs-panel {
@@ -34,6 +120,7 @@
   gap: 10px;
   min-height: 0;
   flex: 1;
+  overflow-y: auto;
 }
 
 .logs-head {
@@ -47,7 +134,7 @@
   margin: 0;
   font-family: var(--font-brand);
   font-size: 1rem;
-  color: var(--teal-deep);
+  color: var(--teal-text);
 }
 
 .logs-sub,
@@ -64,8 +151,8 @@
   gap: 6px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--teal) 6%, white);
-  border: 1px solid color-mix(in srgb, var(--line) 70%, white);
+  background: color-mix(in srgb, var(--teal) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--line) 70%, var(--surface));
 }
 
 .logs-summary > div {
@@ -111,8 +198,8 @@
   gap: 2px;
   padding: 8px 9px;
   border-radius: 10px;
-  background: white;
-  border: 1px solid color-mix(in srgb, var(--line) 65%, white);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 65%, var(--surface));
   font-size: 0.74rem;
   line-height: 1.35;
 }
@@ -211,7 +298,7 @@
   font: inherit;
   font-size: 0.85rem;
   color: var(--ink);
-  background: white;
+  background: var(--surface);
 }
 
 .memory-add select {
@@ -224,9 +311,9 @@
 .memory-add input:focus-visible,
 .memory-add select:focus-visible,
 .memory-edit textarea:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
-  border-color: var(--teal);
+  border-color: var(--teal-text);
 }
 
 .memory-add button {
@@ -249,7 +336,7 @@
 }
 
 .memory-add button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -274,15 +361,15 @@
 .memory-item {
   padding: 9px 10px;
   border-radius: 12px;
-  background: white;
-  border: 1px solid color-mix(in srgb, var(--line) 65%, white);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 65%, var(--surface));
 }
 
 /* Waiting for your OK: not part of what companions use yet. */
 .memory-item.proposed {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--teal) 45%, var(--line));
-  background: color-mix(in srgb, var(--teal) 4%, white);
+  background: color-mix(in srgb, var(--teal) 4%, var(--surface));
 }
 
 .memory-item.done {
@@ -341,7 +428,7 @@
   gap: 2px 8px;
   padding: 5px 4px 5px 10px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--teal) 7%, white);
+  background: color-mix(in srgb, var(--teal) 7%, var(--surface));
   color: var(--muted);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -389,19 +476,19 @@
 }
 
 .memory-action:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
 .memory-action.primary {
-  color: var(--teal-deep);
+  color: var(--teal-text);
   border-color: color-mix(in srgb, var(--teal) 35%, var(--line));
 }
 
 .memory-action.primary:hover,
 .memory-action.primary:focus-visible {
-  background: color-mix(in srgb, var(--teal) 10%, white);
-  color: var(--teal-deep);
+  background: color-mix(in srgb, var(--teal) 10%, var(--surface));
+  color: var(--teal-text);
 }
 
 .memory-action.armed {
@@ -420,7 +507,7 @@
   gap: 2px;
   padding: 8px 10px 10px;
   border-radius: 12px;
-  background: color-mix(in srgb, #8a3a4a 6%, white);
+  background: color-mix(in srgb, #8a3a4a 6%, var(--surface));
   border: 1px solid color-mix(in srgb, #8a3a4a 22%, var(--line));
 }
 
@@ -448,7 +535,7 @@
   margin: 6px 0 4px;
   height: 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, #8a3a4a 12%, white);
+  background: color-mix(in srgb, #8a3a4a 12%, var(--surface));
   overflow: hidden;
 }
 
@@ -491,13 +578,13 @@
 
 .thread-item:hover,
 .thread-item:focus-visible {
-  background: color-mix(in srgb, var(--teal) 8%, white);
+  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
   outline: none;
 }
 
 .thread-item.active {
-  background: color-mix(in srgb, var(--teal) 14%, white);
-  color: var(--teal-deep);
+  background: color-mix(in srgb, var(--teal) 14%, var(--surface));
+  color: var(--teal-text);
   font-weight: 600;
 }
 
@@ -553,7 +640,7 @@
 }
 
 .thread-mark {
-  color: var(--teal);
+  color: var(--teal-text);
   font-weight: 700;
 }
 
@@ -587,7 +674,7 @@
 }
 
 .thread-icon:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -599,7 +686,7 @@
 }
 
 .thread-icon.armed {
-  background: color-mix(in srgb, var(--danger) 7%, white);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
 }
 
 .thread-icon:disabled {
@@ -623,12 +710,12 @@
 }
 
 .thread-pick:has(input:focus-visible) {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
 .thread-row.picked .thread-pick {
-  background: color-mix(in srgb, var(--danger) 7%, white);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
 }
 
 .thread-rename {
@@ -646,14 +733,14 @@
   padding: 0 0.7rem;
   border: 1px solid var(--teal);
   border-radius: 10px;
-  background: white;
+  background: var(--surface);
   color: var(--ink);
   font: inherit;
   font-size: 0.9rem;
 }
 
 .thread-rename input:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 40%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -670,9 +757,9 @@
 
 .chats-tool[aria-pressed="true"],
 .chats-tool[aria-expanded="true"] {
-  border-color: var(--teal);
-  color: var(--teal-deep);
-  background: color-mix(in srgb, var(--teal) 8%, white);
+  border-color: var(--teal-text);
+  color: var(--teal-text);
+  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
 }
 
 .chats-prune {
@@ -696,14 +783,14 @@
   padding: 0 0.5rem;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: white;
+  background: var(--surface);
   color: var(--ink);
   font: inherit;
   font-weight: 600;
 }
 
 .chats-prune-pick select:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -760,7 +847,7 @@
   gap: 8px;
   padding: 6px 6px 6px 12px;
   border-radius: 12px;
-  background: var(--ink);
+  background: var(--toast);
   color: white;
   overflow: hidden;
 }
@@ -825,7 +912,7 @@
 }
 
 .health.ok {
-  color: var(--teal-deep);
+  color: var(--teal-text);
 }
 
 .health.bad {
@@ -878,16 +965,16 @@
   align-items: center;
   gap: 5px;
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
-  background: white;
+  background: var(--surface);
   color: var(--ink);
   font-weight: 700;
 }
 
 .memory-action.memory-edit-button:hover,
 .memory-action.memory-edit-button:focus-visible {
-  border-color: var(--teal);
-  background: color-mix(in srgb, var(--teal) 8%, white);
-  color: var(--teal-deep);
+  border-color: var(--teal-text);
+  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
+  color: var(--teal-text);
 }
 
 /* Forget stays quiet and goes red only on its way to happening. */
@@ -1001,7 +1088,7 @@
   font: inherit;
   font-size: 0.85rem;
   color: var(--ink);
-  background: white;
+  background: var(--surface);
 }
 
 .reminder-add input[type="datetime-local"],
@@ -1011,9 +1098,9 @@
 
 .reminder-add input:focus-visible,
 .reminder-edit input:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
-  border-color: var(--teal);
+  border-color: var(--teal-text);
 }
 
 .reminder-add input[aria-invalid="true"],
@@ -1040,7 +1127,7 @@
 }
 
 .reminder-add button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--teal) 55%, white);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -1058,7 +1145,7 @@
 
 .reminder-when {
   margin: 2px 0 0;
-  color: var(--teal-deep);
+  color: var(--teal-text);
   font-size: 0.8rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1116,6 +1203,7 @@
   gap: 14px;
   min-height: 0;
   flex: 1;
+  overflow-y: auto;
 }
 
 .settings-group {
@@ -1183,7 +1271,7 @@
 }
 
 .settings-choice.active .settings-choice-title {
-  color: var(--teal-deep);
+  color: var(--teal-text);
 }
 
 .settings-choice-body {
@@ -1196,4 +1284,31 @@
   margin: 0;
   font-size: 0.88rem;
   font-weight: 600;
+}
+
+/* Dark mode: the few fixed colours that were picked for paper. */
+@media (prefers-color-scheme: dark) {
+  .bond-title {
+    color: #f0a3b1;
+  }
+
+  .bond-meter span {
+    background: #e07a8c;
+  }
+
+  .reminder-item.tone-late .reminder-tag {
+    color: #e6a565;
+  }
+}
+
+/* Cards in a section: a little lift off the panel. */
+.memory-item,
+.logs-item {
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.03);
+}
+
+.health {
+  margin: 0;
+  padding: 2px 4px 0;
+  font-size: 0.74rem;
 }
