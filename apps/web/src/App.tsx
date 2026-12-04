@@ -1419,9 +1419,12 @@ export default function App() {
     } else if (command.type === "summon" && isCastAgentId(command.agent)) {
       void selectAgent(command.agent);
     } else if (command.type === "refresh") {
-      // The Mac app talked with the window closed: show the new messages and logs.
+      // The Mac app changed something with the window closed (a talk, a quick reminder or note): reload.
       void reloadThreads().catch(() => undefined);
       setLogsTick((tick) => tick + 1);
+      // A reminder or note added from the menu bar shows up at once, not on the next poll.
+      setMemoryTick((tick) => tick + 1);
+      setRemindersTick((tick) => tick + 1);
     }
   };
   const topbarRef = useRef<HTMLElement | null>(null);

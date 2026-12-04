@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
         iconSwitcher.start()
+        NotificationCenter.default.addObserver(forName: .nefarithHubDataChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.theatre?.send(.refresh) }
+        }
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
         statusItem = StatusItemController(model: model, actions: self)
@@ -298,4 +301,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openGuide(_ sender: Any?) { showGuide() }
     @objc func talkAction(_ sender: Any?) { talk() }
     @objc func reloadTheatre(_ sender: Any?) { theatre?.reload() }
+}
+
+extension Notification.Name {
+    /// Something in the hub changed from native UI (a quick reminder or note): the page should reload.
+    static let nefarithHubDataChanged = Notification.Name("nefarithHubDataChanged")
 }

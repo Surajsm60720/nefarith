@@ -191,6 +191,7 @@ struct QuickAdd: View {
                 case .note: try await HubClient.remember(content)
                 }
                 status = .success
+                NotificationCenter.default.post(name: .nefarithHubDataChanged, object: nil)
                 message = kind == .reminder ? "Reminder set for \(preset.spoken)" : "\(companion.shortName) will remember"
                 text = ""
                 try? await Task.sleep(for: .milliseconds(700))
