@@ -92,8 +92,22 @@ describe("buildModelMessages", () => {
       "Asia/Kolkata",
       { id: "capella", names: { nef: "Nef", capella: "Ellie" } },
     );
-    assert.deepEqual(built[1], { role: "user", content: "[Nef said] Capella, yours." });
+    assert.deepEqual(built[1], { role: "user", content: "[Nef said, about you: “Capella” is you] Capella, yours." });
     assert.deepEqual(built[2], { role: "assistant", content: "Fine." });
+  });
+
+  it("marks a companion's line that names the speaker as about her (4 Dec)", () => {
+    const history = [
+      { role: "user" as const, content: "Can you bring up the settings menu for me, please?" },
+      { role: "assistant" as const, content: "Capella handles anything that touches the machine's setup, so she's the one.", agent_id: "nef" },
+    ];
+    const names = { nef: "Nef", capella: "Ellie", yuri: "Yuri" };
+    const at = new Date("2026-12-04T02:40:04.000Z");
+    assert.match(buildModelMessages(history, at, "UTC", { id: "capella", names })[1]!.content, /^\[Nef said, about you: “Capella” is you\] Capella handles/);
+    // Her short name counts too; a line about someone else stays plain.
+    const short = [{ ...history[0]! }, { role: "assistant" as const, content: "Ellie, yours.", agent_id: "nef" }];
+    assert.match(buildModelMessages(short, at, "UTC", { id: "capella", names })[1]!.content, /^\[Nef said, about you: “Ellie” is you\]/);
+    assert.match(buildModelMessages(history, at, "UTC", { id: "yuri", names })[1]!.content, /^\[Nef said\] Capella/);
   });
 
   it("marks the owner's words that sit among other companions' quoted lines (3 Dec)", () => {

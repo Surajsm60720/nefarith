@@ -2,6 +2,7 @@ import { withTimeNotes } from "./clock.ts";
 import { stripControlTags } from "./directive-gate.ts";
 import { isMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
+import { selfNames } from "./reply-filter.ts";
 import { toModelHistory } from "./sentences.ts";
 
 type TurnMessage = {
@@ -57,7 +58,11 @@ export function buildModelMessages(
       return { role: message.role, content: message.content };
     }
     const name = speaker.names[agentId] ?? agentId;
-    return { role: "user" as const, content: `[${name} said] ${message.content}`, quoted: true };
+    // A line that names her is marked as about her. Unmarked, on 4 Dec Nef's "Capella handles
+    // that, she's the one" read to Ellie (Capella) as someone else, and she passed it to "Capella".
+    const said = namesSaid(message.content, selfNames(speaker.id));
+    const about = said.length ? `, about you: ${said.map((n) => `“${n}” is you`).join(", ")}` : "";
+    return { role: "user" as const, content: `[${name} said${about}] ${message.content}`, quoted: true };
   });
   // The owner's words next to a quoted companion merge into one user turn with it. Unmarked, they
   // read as the companion still talking: on 3 Dec Sunny thanked Nef for the owner's "I am safe
@@ -72,3 +77,16 @@ export function buildModelMessages(
 
 /** Marks the owner's own lines where they sit among other companions' quoted ones. */
 export const OWNER_LABEL = "[The owner said]";
+
+/** Her names as written in a line ("Capella"), each once. */
+function namesSaid(text: string, names: string[]): string[] {
+  const found: string[] = [];
+  for (const name of names) {
+    const pattern = /^[a-z]+$/.test(name)
+      ? new RegExp(String.raw`(?<![\p{L}\p{N}])${name}(?![\p{L}\p{N}])`, "iu")
+      : new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "u");
+    const written = pattern.exec(text)?.[0];
+    if (written && !found.includes(written)) found.push(written);
+  }
+  return found;
+}

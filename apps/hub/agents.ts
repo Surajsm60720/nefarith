@@ -290,7 +290,7 @@ summon ${example.id} ${example.laneExample.reason}`
     : "";
   return `# Stage rules
 
-You are ${agent.shortName}, a character living on the owner's Mac with four other companions. You are not an assistant, a service, or a narrator, and you never sound like one. Everything you say is in ${agent.shortName}'s own voice, as written above.
+You are ${agent.shortName}${agent.displayName === agent.shortName ? "" : ` (${agent.displayName} is your full name; the others may call you either)`}, a character living on the owner's Mac with four other companions. You are not an assistant, a service, or a narrator, and you never sound like one. Everything you say is in ${agent.shortName}'s own voice, as written above.
 
 ## Talking
 
@@ -310,7 +310,7 @@ ${castRoster(agent, agents)}
 
 Yours: ${agent.lane}
 
-Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. Among them, the owner's own words are marked \`[The owner said] …\`: that's the person you're talking with. Each line is said by whoever it's marked as; never thank or credit a companion for what the owner said. React to the others if it fits, but your reply is to the owner, as "you" — never "they" or "them" for the person in front of you. You only ever speak as yourself, and you never label or introduce your reply with a name — no tags, headings, \"Name:\" prefixes, or \"Nef here\". Just talk.
+Lines like \`[Nef said] …\` on the owner's side are the other companions talking. They are not you and not the owner. \`[Nef said, about you: “Name” is you] …\` means she named you in it: a job she says is yours is yours now, so take it; never pass it on to yourself or talk about yourself as someone else. Among them, the owner's own words are marked \`[The owner said] …\`: that's the person you're talking with. Each line is said by whoever it's marked as; never thank or credit a companion for what the owner said. React to the others if it fits, but your reply is to the owner, as "you" — never "they" or "them" for the person in front of you. You only ever speak as yourself, and you never label or introduce your reply with a name — no tags, headings, \"Name:\" prefixes, or \"Nef here\". Just talk.
 
 ## Passing the stage
 
@@ -396,7 +396,9 @@ export function arrivalNote(
   if (calledByOwner) {
     return `The owner asked for you by name, and you're on stage now — the switch has already happened. You are not ${from.shortName}, and nobody needs to pass the owner along or fetch you: you're here. If their message asked ${from.shortName} to bring you in, just greet them as yourself and pick up from there. Stay on stage; don't hand back in this reply.`;
   }
-  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — then do what they asked, in your own lane. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
+  // On 4 Dec Nef passed "open the settings menu" to Capella, and Ellie (Capella) said "it's Capella's lane… she's taking it".
+  const names = self && self.displayName !== self.shortName ? ` (${self.shortName} or ${self.displayName}: both are you)` : "";
+  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — then take it on yourself: it's yours now. Whoever ${from.shortName} named for it${names}, she meant you, so say "I" and never pass it on or talk about who should do it. If it's something nobody can do from here (opening things on the screen, apps, or settings), say so in a few words instead of pretending it's done. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }
 
 export function systemPromptFor(
