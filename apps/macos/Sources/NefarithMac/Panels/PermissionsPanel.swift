@@ -85,8 +85,7 @@ private struct PermissionRow: View {
                     get: { model.prefs.isEnabled(capability) },
                     set: { model.prefs.setEnabled(capability, $0) }))
                     .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    .toggleStyle(.flow)
                     .help("Turn off to stop Nefarith using this, even though macOS allows it.")
             }
         }

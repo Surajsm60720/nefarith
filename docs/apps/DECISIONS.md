@@ -13,9 +13,10 @@ Questions that need the owner before the work goes further. Newest first. When o
 
 ## Settled
 
+- **4 Dec 2026**: the brand icon is the speech bubble with five voice bars, Nef's teal tallest in the middle; the night tile in dark mode and the moonlight tile in light mode. The crescent is retired, and so is the face concept (too flat as an illustration). Round order: look first, then the basics, then connectors.
 - **4 Dec 2026**: Claude through the tailnet gateway stays the chat setup; local models on Ollama are too slow on this Mac to use day to day. The `.env` Anthropic key moves into the app's Keychain once, at launch. ElevenLabs is parked: no surface offers it until the current features are done (the hub code stays, unused).
 
 - **4 Dec 2026**: the owner approved four next milestones, built in this order: companions open the app's own windows (7), shared settings in the hub (4), other chat providers (1), and talking with the window closed (2).
 
 - **4 Dec 2026**: Mac app = Swift (SwiftUI + AppKit, SwiftPM), web client in a WKWebView. iOS = Nitro UI conversion of the web client (later). Data only in the hub's SQLite.
-- **4 Dec 2026**: one brand icon for Mac and web (crescent and star on the night sky); the old interim "N" sigil is retired.
+- **4 Dec 2026** (superseded the same day): one brand icon for Mac and web (crescent and star on the night sky); the old interim "N" sigil is retired.

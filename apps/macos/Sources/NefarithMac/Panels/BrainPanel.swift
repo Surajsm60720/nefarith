@@ -5,14 +5,33 @@ import SwiftUI
 struct BrainPanel: View {
     @Environment(AppModel.self) private var model
     @State private var editing: LLMProvider = .anthropic
+    /// Which list shows: cloud providers, or models running on this Mac.
+    @State private var where_: ProviderPlace = .cloud
+
+    enum ProviderPlace: Hashable, CaseIterable {
+        case cloud, local
+        var title: String { self == .cloud ? "Cloud" : "On this Mac" }
+        var symbol: String { self == .cloud ? "cloud" : "desktopcomputer" }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.l) {
-            group("Cloud", LLMProvider.allCases.filter { !$0.isLocal })
-            group("On this Mac", LLMProvider.allCases.filter(\.isLocal))
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            GlassSegments(options: ProviderPlace.allCases, selection: $where_, label: \.title, systemImage: { $0.symbol })
+                .frame(maxWidth: 320)
+                .accessibilityLabel("Where the model runs")
+            group(LLMProvider.allCases.filter { $0.isLocal == (where_ == .local) })
+                .id(where_)
+                .transition(.opacity)
+        }
+        .animation(Theme.settle, value: where_)
+        .onChange(of: where_) { _, place in
+            // Open the one in use if it's in this list, else the first.
+            let list = LLMProvider.allCases.filter { $0.isLocal == (place == .local) }
+            if !list.contains(editing) { editing = list.contains(model.llm.active) ? model.llm.active : list[0] }
         }
         .task {
             editing = model.llm.active
+            where_ = model.llm.active.isLocal ? .local : .cloud
             await model.llm.detectInherited(repo: model.repo)
         }
         .task(id: model.llm.settings[model.llm.active]) {
@@ -32,8 +51,8 @@ struct BrainPanel: View {
     @State private var sentSettings: ProviderSettings?? = nil
 
     /// Providers as rows; the selected one opens its form right underneath.
-    private func group(_ title: String, _ providers: [LLMProvider]) -> some View {
-        SettingsCard(title: title) {
+    private func group(_ providers: [LLMProvider]) -> some View {
+        SettingsCard {
             ForEach(Array(providers.enumerated()), id: \.element) { i, p in
                 ProviderRow(provider: p, selected: editing == p, last: i == providers.count - 1 && editing != p) {
                     withAnimation(Theme.settle) { editing = p }
@@ -105,7 +124,6 @@ private struct ProviderDetail: View {
     let provider: LLMProvider
 
     @State private var keyDraft = ""
-    @State private var revealKey = false
     @State private var showAdvanced = false
     @State private var replacing = false
     @State private var confirmRemove = false
@@ -191,28 +209,8 @@ private struct ProviderDetail: View {
                 }
             } else {
                 HStack(spacing: 6) {
-                    Group {
-                        if revealKey {
-                            TextField("API key", text: $keyDraft, prompt: Text(provider.keyPlaceholder))
-                        } else {
-                            SecureField("API key", text: $keyDraft, prompt: Text(provider.keyPlaceholder))
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(width: 160)
-                    .onSubmit(saveKey)
-                    Button {
-                        revealKey.toggle()
-                    } label: {
-                        Image(systemName: revealKey ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(revealKey ? "Hide key" : "Show key")
-                    .accessibilityLabel(revealKey ? "Hide key" : "Show key")
-                    Button("Save", action: saveKey)
-                        .fixedSize()
-                        .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    KeyField(label: "\(provider.title) API key", text: $keyDraft, prompt: provider.keyPlaceholder, onSave: saveKey)
+                        .frame(width: 290)
                     if replacing {
                         Button("Cancel") { replacing = false; keyDraft = "" }
                     }
@@ -283,7 +281,6 @@ private struct ProviderDetail: View {
         model.llm.saveKey(key, for: provider)
         keyDraft = ""
         replacing = false
-        revealKey = false
         Task {
             await model.llm.test(provider, repo: model.repo)
             await restartHubForKeys()

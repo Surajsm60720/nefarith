@@ -43,6 +43,10 @@ final class QuickGuideController {
         self.panel = panel
     }
 
+    #if DEBUG
+    func debugNext() { next() }
+    #endif
+
     private func next() {
         if state.index >= GuideStop.all.count - 1 { finish(); return }
         state.index += 1
@@ -120,7 +124,7 @@ struct GuideStop {
 
     @MainActor static let all: [GuideStop] = [
         GuideStop(anchor: .statusItem, symbol: "moon.stars.fill", title: "She lives in your menu bar",
-                  body: { _ in "Click the moon to talk, bring someone in, or open Settings. It moves while she's listening." }),
+                  body: { _ in "Click the moon to talk, bring someone in or jot a reminder. Right-click it for more. It moves while she's listening." }),
         GuideStop(anchor: .cast, symbol: "person.3.fill", title: "Five companions",
                   body: { _ in "Click a name to bring her on stage, or just say it: “Hey Yuri.”" }),
         GuideStop(anchor: .micButton, symbol: "mic.fill", title: "Talk or type",
@@ -148,46 +152,66 @@ private struct GuideCard: View {
     var body: some View {
         let stop = GuideStop.all[state.index]
         let last = state.index == GuideStop.all.count - 1
-        VStack(spacing: 0) {
-            if state.arrow == .up { arrow(up: true) }
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                HStack(spacing: Theme.Space.s) {
-                    Image(systemName: stop.symbol)
-                        .foregroundStyle(model.prefs.activeCompanion.glow)
-                    Text(stop.title).font(.headline)
-                }
-                Text(stop.body(model))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Text("\(state.index + 1) of \(GuideStop.all.count)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                    Spacer()
-                    if !last {
-                        Button("Skip", action: onSkip)
-                            .keyboardShortcut(.cancelAction)
-                            .buttonStyle(.borderless)
+        let tint = model.prefs.activeCompanion.glow
+        // Card and arrow are one liquid shape: the pointer melts into the card through a neck.
+        GlassGroup(spacing: 8) {
+            VStack(spacing: 0) {
+                if state.arrow == .up { arrow(up: true) }
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    HStack(spacing: Theme.Space.s + 2) {
+                        Image(systemName: stop.symbol)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.night)
+                            .frame(width: 28, height: 28)
+                            .background(tint, in: .circle)
+                            .contentTransition(.symbolEffect(.replace))
+                        MorphText(text: stop.title)
+                            .font(.headline)
                     }
-                    Button(last ? "Done" : "Next", action: onNext)
-                        .keyboardShortcut(.defaultAction)
-                        .buttonStyle(.borderedProminent)
+                    Text(stop.body(model))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .id(state.index)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
+                    HStack(spacing: Theme.Space.s) {
+                        steps(tint: tint)
+                        Spacer()
+                        if !last {
+                            Button("Skip", action: onSkip)
+                                .keyboardShortcut(.cancelAction)
+                                .buttonStyle(.borderless)
+                        }
+                        Button(last ? "Done" : "Next", action: onNext)
+                            .keyboardShortcut(.defaultAction)
+                            .buttonStyle(.glassProminent)
+                            .tint(model.prefs.activeCompanion.accent)
+                    }
+                    .padding(.top, 4)
                 }
-                .padding(.top, 4)
+                .padding(Theme.Space.m + 2)
+                .frame(width: Self.width, alignment: .leading)
+                .glassSurface(.rect(cornerRadius: Theme.Radius.panel))
+                if state.arrow == .down { arrow(up: false) }
             }
-            .padding(Theme.Space.m + 2)
-            .frame(width: Self.width, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: Theme.Radius.panel))
-            .id(state.index)
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
-            if state.arrow == .down { arrow(up: false) }
         }
-        .animation(Theme.settle, value: state.index)
+        .animation(reduceMotion ? .easeOut(duration: 0.2) : Theme.settle, value: state.index)
         .padding(12)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Quick guide, step \(state.index + 1) of \(GuideStop.all.count)")
+    }
+
+    /// Where you are in the guide: a dot per stop, the current one stretched in her colour.
+    private func steps(tint: Color) -> some View {
+        HStack(spacing: 5) {
+            ForEach(GuideStop.all.indices, id: \.self) { i in
+                Capsule()
+                    .fill(i == state.index ? tint : Color.secondary.opacity(i < state.index ? 0.55 : 0.25))
+                    .frame(width: i == state.index ? 16 : 6, height: 6)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Step \(state.index + 1) of \(GuideStop.all.count)")
     }
 
     /// A small pointer under or over the card, slid along to the anchor.
@@ -196,8 +220,7 @@ private struct GuideCard: View {
             Spacer().frame(width: max(0, state.arrowX - 12 - 9))
             Color.clear
                 .frame(width: 18, height: 9)
-                .glassEffect(.regular, in: Triangle())
-                .rotationEffect(.degrees(up ? 180 : 0))
+                .glassEffect(.regular, in: Triangle(up: up))
             Spacer(minLength: 0)
         }
         .frame(width: Self.width)
@@ -205,11 +228,15 @@ private struct GuideCard: View {
 }
 
 private struct Triangle: Shape {
+    /// Points up (the card hangs under it) or down.
+    var up = false
+
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        let base = up ? rect.maxY : rect.minY
+        p.move(to: CGPoint(x: rect.minX, y: base))
+        p.addLine(to: CGPoint(x: rect.maxX, y: base))
+        p.addLine(to: CGPoint(x: rect.midX, y: up ? rect.minY : rect.maxY))
         p.closeSubpath()
         return p
     }

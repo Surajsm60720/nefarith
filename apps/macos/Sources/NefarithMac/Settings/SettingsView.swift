@@ -138,7 +138,7 @@ private struct GeneralPane: View {
                 CardRow {
                     Text("Open at login")
                 } trailing: {
-                    Toggle("Open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(.switch)
+                    Toggle("Open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow {
                     VStack(alignment: .leading, spacing: 1) {
@@ -146,7 +146,7 @@ private struct GeneralPane: View {
                         Text("When off, Nefarith lives in the menu bar.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Show in Dock", isOn: $prefs.showInDock).labelsHidden().toggleStyle(.switch)
+                    Toggle("Show in Dock", isOn: $prefs.showInDock).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -154,7 +154,7 @@ private struct GeneralPane: View {
                         Text("Turn off if you run them yourself with npm run dev.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Start services", isOn: $prefs.superviseServices).labelsHidden().toggleStyle(.switch)
+                    Toggle("Start services", isOn: $prefs.superviseServices).labelsHidden().toggleStyle(.flow)
                 }
             }
 
@@ -314,12 +314,15 @@ private struct AppearancePane: View {
                 CardRow(divider: false) {
                     Text("Appearance")
                 } trailing: {
-                    Picker("Appearance", selection: $prefs.appearance) {
-                        ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 240)
+                    GlassSegments(options: AppearanceMode.allCases, selection: $prefs.appearance, label: \.title, systemImage: { mode in
+                        switch mode {
+                        case .system: "circle.lefthalf.filled"
+                        case .light: "sun.max"
+                        case .dark: "moon"
+                        }
+                    })
+                    .frame(width: 300)
+                    .accessibilityLabel("Appearance")
                 }
             }
 
@@ -330,7 +333,7 @@ private struct AppearancePane: View {
                         Text("Shows her listening, thinking and talking.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Animate the menu bar icon", isOn: $prefs.animateMenuBar).labelsHidden().toggleStyle(.switch)
+                    Toggle("Animate the menu bar icon", isOn: $prefs.animateMenuBar).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -338,7 +341,7 @@ private struct AppearancePane: View {
                         Text("A small badge under the menu bar while you're in another app.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Show the listening pill", isOn: $prefs.showListeningHUD).labelsHidden().toggleStyle(.switch)
+                    Toggle("Show the listening pill", isOn: $prefs.showListeningHUD).labelsHidden().toggleStyle(.flow)
                 }
             }
 
@@ -355,13 +358,15 @@ private struct ListeningGallery: View {
 
     var body: some View {
         VStack(spacing: Theme.Space.m) {
-            Picker("State", selection: $phase) {
-                Text("Listening").tag(PresencePhase.listening)
-                Text("Thinking").tag(PresencePhase.thinking)
-                Text("Talking").tag(PresencePhase.speaking)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            GlassSegments(options: [PresencePhase.listening, .thinking, .speaking], selection: $phase, label: { phase in
+                switch phase {
+                case .listening: "Listening"
+                case .thinking: "Thinking"
+                default: "Talking"
+                }
+            })
+            .frame(maxWidth: 360)
+            .accessibilityLabel("State")
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 HStack(spacing: Theme.Space.m) {

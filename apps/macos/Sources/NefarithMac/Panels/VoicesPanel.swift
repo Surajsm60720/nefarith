@@ -8,12 +8,8 @@ struct VoicesPanel: View {
     var body: some View {
         @Bindable var prefs = model.prefs
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            HStack(spacing: Theme.Space.m) {
-                ForEach(VoicePack.allCases) { pack in
-                    PackCard(pack: pack, selected: prefs.voicePack == pack, installed: model.voices.missing(for: pack).isEmpty) {
-                        withAnimation(Theme.snap) { prefs.voicePack = pack }
-                    }
-                }
+            ChoiceList(options: VoicePack.allCases, selection: $prefs.voicePack, accessibilityLabel: { $0.title }) { pack, selected in
+                PackRow(pack: pack, selected: selected, installed: model.voices.missing(for: pack).isEmpty)
             }
 
             SettingsCard(title: "What's included", footer: footer) {
@@ -94,41 +90,34 @@ struct VoicesPanel: View {
     }
 }
 
-private struct PackCard: View {
+/// One voice set in the choice list: name, what it's like, and its size or "Installed".
+private struct PackRow: View {
     let pack: VoicePack
     let selected: Bool
     let installed: Bool
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                    Text(pack.title).font(.headline)
-                    Spacer()
-                    Text(installed ? "Installed" : ByteCountFormatter.string(fromByteCount: pack.approxBytes, countStyle: .file))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pack.title).fontWeight(selected ? .semibold : .regular)
                 Text(pack.detail)
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(Theme.Space.m)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.card))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.Radius.card)
-                    .strokeBorder(selected ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: selected ? 2 : 0.5)
+            Spacer(minLength: Theme.Space.m)
+            if installed {
+                Label("Installed", systemImage: "checkmark.circle.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(ByteCountFormatter.string(fromByteCount: pack.approxBytes, countStyle: .file))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

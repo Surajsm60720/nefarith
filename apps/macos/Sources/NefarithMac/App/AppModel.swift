@@ -28,6 +28,8 @@ final class AppModel {
     var talkNotice: TalkNotice?
     /// The theatre page has loaded and its bridge answered.
     var theatreReady = false
+    /// The menu bar popover is open; it shows her state itself, so the pill stays away.
+    var menuBarPopoverOpen = false
 
     /// Shortcuts macOS refused because another app holds them.
     var refusedShortcuts: [KeyShortcut] = []

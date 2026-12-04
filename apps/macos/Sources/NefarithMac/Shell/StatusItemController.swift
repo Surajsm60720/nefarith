@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The menu bar item: the crescent when idle, her animation while she's with you, and a
-/// menu to talk, bring someone in, open the stage or settings.
+/// The menu bar item: the crescent when idle, her animation while she's with you. A click opens
+/// the glass popover (talk, bring someone in, quick add); a right click or Control-click opens the
+/// classic menu, with Quit.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     let item: NSStatusItem
@@ -10,6 +11,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private unowned let actions: AppDelegate
     private var timer: Timer?
     private let start = Date()
+    private let menu = NSMenu()
+    private lazy var popover: MenuBarPopoverController = {
+        let popover = MenuBarPopoverController(model: model, actions: actions)
+        popover.onChange = { [weak self] open in self?.showPressed(open) }
+        return popover
+    }()
 
     init(model: AppModel, actions: AppDelegate) {
         self.model = model
@@ -19,10 +26,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         item.button?.image = MenuBarIcon.idle()
         item.button?.setAccessibilityLabel("Nefarith")
         item.button?.toolTip = "Nefarith"
-        let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
-        item.menu = menu
+        item.button?.target = self
+        item.button?.action = #selector(clicked(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         observe()
     }
 
@@ -73,6 +81,40 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func drawFrame() {
         let t = Date().timeIntervalSince(start)
         item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: model.micLevel, t: t)
+    }
+
+    // MARK: Click
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        if wantsMenu {
+            popover.close()
+            showMenu()
+        } else {
+            popover.toggle(from: sender)
+        }
+    }
+
+    /// The classic menu, attached only while it's open so a left click keeps opening the popover.
+    private func showMenu() {
+        item.menu = menu
+        item.button?.performClick(nil)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        // Detach after the click that opened it has finished tracking.
+        Task { @MainActor in self.item.menu = nil }
+    }
+
+    func closePopover() { popover.close() }
+
+    /// After the click that toggled it has finished tracking, or AppKit clears the highlight again.
+    private func showPressed(_ open: Bool) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(30))
+            self?.item.button?.highlight(open)
+        }
     }
 
     // MARK: Menu
@@ -131,6 +173,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return image
     }
 
+    #if DEBUG
+    func debugOpenPopover() {
+        if let button = item.button { popover.open(from: button) }
+    }
+    #endif
+
     @objc private func talkNow() { actions.talk() }
     @objc private func openTheatre() { actions.showTheatre() }
     @objc private func openSettings() { actions.showSettings() }
@@ -174,16 +222,7 @@ private struct MenuHeader: View {
         }
     }
 
-    private var status: String {
-        switch (services.hub, services.voice) {
-        case (.failed(let why), _): why
-        case (.starting, _): "Starting up…"
-        case (.stopped, _): "Not running"
-        case (_, .failed): "Chat is ready. Voices are off."
-        case (_, .starting): "Chat is ready. Voices are starting…"
-        default: "Ready"
-        }
-    }
+    private var status: String { ServiceSummary.text(services) }
 }
 
 extension NSMenuItem {

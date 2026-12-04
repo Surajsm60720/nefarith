@@ -176,3 +176,13 @@ if (existsSync(MAC_SOURCE)) {
   rmSync(work, { recursive: true, force: true });
   console.log("wrote apps/macos/Support/AppIcon.icns and AppIcon-1024.png");
 }
+
+// The light-appearance app icon ("moonlight"). The bundle icon (Finder, first launch) stays the dark one;
+// the running app switches the Dock icon to this when the appearance is light (AppIconSwitcher in apps/macos).
+const MAC_LIGHT = join(ROOT, "assets/brand/app-icon-macos-light.svg");
+if (existsSync(MAC_LIGHT)) {
+  const lightSvg = readFileSync(MAC_LIGHT, "utf8");
+  const light = rasterise(lightSvg, lightSvg, [{ file: "1024", size: 1024 }]);
+  writeFileSync(join(ROOT, "apps/macos/Support/AppIcon-Light-1024.png"), light["1024"]);
+  console.log("wrote apps/macos/Support/AppIcon-Light-1024.png");
+}

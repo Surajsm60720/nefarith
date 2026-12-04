@@ -22,6 +22,44 @@ enum HubClient {
             throw Failure(message: body ?? "The hub couldn't save that (\(status)).")
         }
     }
+
+    /// A reminder from the menu bar (`POST /api/reminders`). `at` goes as ISO 8601 with the
+    /// Mac's offset, which the hub stores as a fixed instant.
+    static func addReminder(text: String, at: Date, companion: Companion?) async throws {
+        var body: [String: Any] = ["text": text, "at": isoWithOffset(at)]
+        if let companion { body["agentId"] = companion.rawValue }
+        try await post("api/reminders", body)
+    }
+
+    /// Something the companions should remember, saved as the owner's own memory (`POST /api/memories`).
+    static func remember(_ content: String) async throws {
+        try await post("api/memories", ["kind": "fact", "content": content])
+    }
+
+    nonisolated static func isoWithOffset(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let f = ISO8601DateFormatter()
+        f.timeZone = timeZone
+        f.formatOptions = [.withInternetDateTime]
+        return f.string(from: date)
+    }
+
+    private static func post(_ path: String, _ body: [String: Any]) async throws {
+        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw Failure(message: "Can't reach the hub")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw Failure(message: message ?? "The hub couldn't save that (\(status)).")
+        }
+    }
 }
 
 /// What the owner told setup about themselves. Kept here until the hub is running, then

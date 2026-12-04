@@ -23,6 +23,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Nefarith"
 cp "$PKG/Support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$PKG/Support/AppIcon-Light-1024.png" "$APP/Contents/Resources/AppIcon-Light.png"
 
 VERSION="$(/usr/bin/sed -n 's/.*"version": "\(.*\)".*/\1/p' "$REPO/package.json" | head -1)"
 BUILD="$(git -C "$REPO" rev-list --count HEAD 2>/dev/null || echo 1)"

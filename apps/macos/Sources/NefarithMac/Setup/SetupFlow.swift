@@ -31,10 +31,12 @@ struct SetupFlow: View {
 
     @State private var step: SetupStep = .welcome
     @State private var forward = true
+    /// The furthest step reached this session, so the trail can go forward again after Back.
+    @State private var reached: SetupStep = .welcome
 
     var body: some View {
         HStack(spacing: 0) {
-            SetupSidebar(current: step)
+            SetupSidebar(current: step, reached: reached) { go(to: $0) }
                 .frame(width: 220)
             VStack(spacing: 0) {
                 ZStack {
@@ -53,6 +55,7 @@ struct SetupFlow: View {
         .ignoresSafeArea()
         .onAppear {
             step = SetupStep(rawValue: model.prefs.setupStep) ?? .welcome
+            reached = step
         }
     }
 
@@ -128,23 +131,30 @@ struct SetupFlow: View {
 
     private func go(_ delta: Int) {
         guard let next = SetupStep(rawValue: step.rawValue + delta) else { return }
-        forward = delta > 0
+        go(to: next)
+    }
+
+    private func go(to next: SetupStep) {
+        guard next != step else { return }
+        forward = next.rawValue > step.rawValue
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Theme.settle) { step = next }
+        if next.rawValue > reached.rawValue { reached = next }
         model.prefs.setupStep = next.rawValue
     }
 }
 
-/// The night-sky sidebar: the mark, the steps with where you are, her mark at the foot.
+/// The night-sky sidebar: the mark, the step trail, her mark at the foot.
 private struct SetupSidebar: View {
     @Environment(AppModel.self) private var model
     let current: SetupStep
+    let reached: SetupStep
+    var onSelect: (SetupStep) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                CrescentMark()
-                    .fill(Theme.moon)
-                    .frame(width: 22, height: 22)
+                BrandMark()
+                    .frame(width: 24, height: 24)
                 Text("Nefarith")
                     .font(.system(.title3, design: .rounded).weight(.semibold))
                     .foregroundStyle(Theme.moon)
@@ -153,11 +163,15 @@ private struct SetupSidebar: View {
             .padding(.bottom, Theme.Space.xl)
             .accessibilityElement(children: .combine)
 
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(SetupStep.allCases) { step in
-                    StepRow(step: step, state: state(of: step))
-                }
+            StepTrail(
+                steps: SetupStep.allCases.map(\.title),
+                current: current.rawValue,
+                reached: reached.rawValue
+            ) { index in
+                if let step = SetupStep(rawValue: index) { onSelect(step) }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Setup steps")
 
             Spacer()
 
@@ -185,40 +199,6 @@ private struct SetupSidebar: View {
         case .ready: "Almost there."
         default: "Change any of this later in Settings."
         }
-    }
-
-    private func state(of step: SetupStep) -> StepRow.State {
-        if step == current { return .current }
-        return step.rawValue < current.rawValue ? .done : .upcoming
-    }
-}
-
-private struct StepRow: View {
-    enum State { case done, current, upcoming }
-    let step: SetupStep
-    let state: State
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ZStack {
-                switch state {
-                case .done:
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.moonDim)
-                case .current:
-                    Circle().fill(Theme.moon).frame(width: 8, height: 8)
-                case .upcoming:
-                    Circle().strokeBorder(Theme.nightLine, lineWidth: 1.5).frame(width: 8, height: 8)
-                }
-            }
-            .frame(width: 16)
-            Text(step.title)
-                .font(.callout.weight(state == .current ? .semibold : .regular))
-                .foregroundStyle(state == .upcoming ? Theme.moonDim.opacity(0.7) : Theme.moon)
-        }
-        .padding(.vertical, 5)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(state == .current ? .isSelected : [])
-        .accessibilityValue(state == .done ? "Done" : state == .current ? "Current step" : "")
     }
 }
 

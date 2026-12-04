@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var hud: ListeningHUDController?
+    private let iconSwitcher = AppIconSwitcher()
     private var guide: QuickGuideController?
     let settingsNavigation = SettingsNavigation()
     private lazy var nativeTalk: NativeTalk = {
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
+        iconSwitcher.start()
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
         statusItem = StatusItemController(model: model, actions: self)
@@ -35,7 +37,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             showSetup()
         }
+        #if DEBUG
+        runDebugHooks()
+        #endif
     }
+
+    #if DEBUG
+    /// Screenshot hooks for development builds only:
+    /// `-NefDebugPill listening|thinking|speaking|notice|mic` shows the pill with the window hidden;
+    /// `-NefDebugPopover 1` opens the menu bar popover; `-NefDebugGuide <step>` opens the quick guide.
+    private func runDebugHooks() {
+        let defaults = UserDefaults.standard
+        if let pill = defaults.string(forKey: "NefDebugPill") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.5))
+                theatre?.window?.orderOut(nil)
+                NSApp.deactivate()
+                try? await Task.sleep(for: .seconds(0.5))
+                switch pill {
+                case "notice": model.talkNotice = .unheard
+                case "mic": model.talkNotice = .micDenied
+                case "thinking": model.presence = .thinking
+                case "speaking": model.presence = .speaking
+                default: model.presence = .listening; model.micLevel = 0.45
+                }
+            }
+        }
+        if defaults.object(forKey: "NefDebugGuide") != nil {
+            let step = defaults.integer(forKey: "NefDebugGuide")
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                showGuide()
+                try? await Task.sleep(for: .seconds(0.3))
+                for _ in 0..<step { guide?.debugNext() }
+            }
+        }
+        if defaults.bool(forKey: "NefDebugPopover") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2.5))
+                statusItem?.debugOpenPopover()
+            }
+        }
+    }
+    #endif
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.permissions.refresh()

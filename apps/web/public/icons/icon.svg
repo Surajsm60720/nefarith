@@ -1,28 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Nefarith house mark: crescent and star on the night stage. The macOS icon
-       (assets/brand/app-icon-macos.svg) uses the same geometry. Run `npm run icons` after editing. -->
+  <!-- Nefarith: a speech bubble with five voice bars, one per companion, Nef's teal tallest in the
+       middle. Full-bleed web version of assets/brand/app-icon-macos.svg; follows the light or dark
+       appearance where the browser allows it. Run `npm run icons` after editing. -->
   <title>Nefarith</title>
+  <style>
+    .t1{stop-color:#3A3058}.t2{stop-color:#100E17}.b1{stop-color:#FFFDFC}.b2{stop-color:#D7D0EA}.star{fill:#FFF6DD}
+    .n{fill:#1E9A92}.y{fill:#8B74C4}.c{fill:#E0607A}.a{fill:#6656D8}.s{fill:#EE9A2A}
+    @media (prefers-color-scheme: light){
+      .t1{stop-color:#F7F5FC}.t2{stop-color:#DAD4EB}.b1{stop-color:#342B4E}.b2{stop-color:#14121B}.star{fill:#E2B04A}
+      .n{fill:#8EDBD5}.y{fill:#CDBEF0}.c{fill:#F7A6B4}.a{fill:#B4A8F5}.s{fill:#FFD48A}
+    }
+  </style>
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2E2645"/>
-      <stop offset="0.55" stop-color="#1A1726"/>
-      <stop offset="1" stop-color="#14121B"/>
-    </linearGradient>
-    <radialGradient id="tide" cx="0.36" cy="0.62" r="0.55">
-      <stop offset="0" stop-color="#6FC7C1" stop-opacity="0.4"/>
-      <stop offset="1" stop-color="#0A5C5C" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="moonfill" x1="0.2" y1="0.1" x2="0.7" y2="1">
-      <stop offset="0" stop-color="#FBF9FF"/>
-      <stop offset="1" stop-color="#C9C2E0"/>
-    </linearGradient>
-    <mask id="crescent">
-      <circle cx="239.2" cy="256" r="106.4" fill="#fff"/>
-      <circle cx="292.4" cy="214" r="92.4" fill="#000"/>
-    </mask>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="t1"/><stop offset="1" class="t2"/></linearGradient>
+    <linearGradient id="bubble" x1=".2" y1="0" x2=".7" y2="1"><stop offset="0" class="b1"/><stop offset="1" class="b2"/></linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#sky)"/>
-  <rect width="512" height="512" rx="112" fill="url(#tide)"/>
-  <g mask="url(#crescent)"><circle cx="239.2" cy="256" r="106.4" fill="url(#moonfill)"/></g>
-  <path fill="#FFF6DD" d="M334.4 144 Q347 176.2 379.2 188.8 Q347 201.4 334.4 233.6 Q321.8 201.4 289.6 188.8 Q321.8 176.2 334.4 144 Z"/>
+  <rect width="512" height="512" rx="115" fill="url(#tile)"/>
+  <g transform="translate(-62.1 -62.1) scale(.6214)">
+    <path fill="url(#bubble)" d="M412 262h200c124 0 224 100 224 224s-100 224-224 224H470l-124 92c-12 9-28-3-24-17l30-98c-90-30-152-112-152-201 0-124 88-224 212-224z"/>
+    <rect class="c" x="352" y="430" width="48" height="112" rx="24"/><rect class="y" x="430" y="384" width="48" height="204" rx="24"/><rect class="n" x="508" y="330" width="48" height="312" rx="24"/><rect class="a" x="586" y="374" width="48" height="224" rx="24"/><rect class="s" x="664" y="420" width="48" height="132" rx="24"/>
+    <path class="star" d="M800 180q6 28 34 34q-28 6-34 34q-6-28-34-34q28-6 34-34z"/>
+  </g>
 </svg>

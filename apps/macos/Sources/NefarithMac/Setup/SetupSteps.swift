@@ -89,16 +89,9 @@ struct ProfileFields: View {
 
     var body: some View {
         @Bindable var profile = model.profile
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+        FloatingField(label: "Your name", text: $profile.name, prompt: "What they should call you", symbol: "person.fill", contentType: .givenName)
         SettingsCard {
-            CardRow {
-                Text("Name")
-            } trailing: {
-                TextField("Name", text: $profile.name, prompt: Text("Optional"))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
-                    .textContentType(.givenName)
-                    .labelsHidden()
-            }
             CardRow(divider: false) {
                 Toggle("Birthday", isOn: $hasBirthday)
                     .toggleStyle(.checkbox)
@@ -109,6 +102,7 @@ struct ProfileFields: View {
                     .disabled(!hasBirthday)
             }
         }
+        }
         .onAppear {
             if let saved = model.profile.birthday { hasBirthday = true; birthday = saved }
         }
@@ -117,18 +111,22 @@ struct ProfileFields: View {
     }
 }
 
-/// Five companions as selectable cards.
+/// Five companions as selectable cards. A mark moves only while the pointer is on her or
+/// for a moment after she's picked, so an open Settings window costs nothing at rest.
 struct CompanionPicker: View {
     @Binding var selection: Companion
+    @State private var hovered: Companion?
+    @State private var greeting: Companion?
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
             ForEach(Companion.allCases) { c in
                 Button {
                     withAnimation(Theme.snap) { selection = c }
+                    greeting = c
                 } label: {
                     VStack(spacing: 6) {
-                        CompanionEmblem(companion: c, phase: selection == c ? .listening : .idle, level: 0.35, size: 40)
+                        CompanionEmblem(companion: c, phase: hovered == c || greeting == c ? .listening : .idle, level: 0.35, size: 40)
                         Text(c.shortName).font(.callout.weight(selection == c ? .semibold : .regular))
                     }
                     .frame(maxWidth: .infinity)
@@ -144,6 +142,7 @@ struct CompanionPicker: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .onHover { hovered = $0 ? c : (hovered == c ? nil : hovered) }
                 .help(c.tagline)
                 .accessibilityLabel(c.shortName)
                 .accessibilityHint(c.tagline)
@@ -151,6 +150,11 @@ struct CompanionPicker: View {
             }
         }
         .padding(.vertical, 4)
+        .task(id: greeting) {
+            guard greeting != nil else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { greeting = nil }
+        }
     }
 }
 
@@ -322,7 +326,7 @@ struct PrivacyStep: View {
                 CardRow {
                     Text("Open at login")
                 } trailing: {
-                    Toggle("Open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(.switch)
+                    Toggle("Open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -330,7 +334,7 @@ struct PrivacyStep: View {
                         Text("When off, Nefarith lives in the menu bar.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Show in Dock", isOn: $prefs.showInDock).labelsHidden().toggleStyle(.switch)
+                    Toggle("Show in Dock", isOn: $prefs.showInDock).labelsHidden().toggleStyle(.flow)
                 }
             }
         }
@@ -356,58 +360,101 @@ struct PrivacyStep: View {
 
 struct ReadyStep: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let companion = model.prefs.activeCompanion
-        StepPage(
-            title: model.services.hub.isUp ? "\(companion.shortName) is ready" : "Starting up",
-            subtitle: model.services.hub.isUp
-                ? "Everything's running. Voices that are still loading finish in the background."
-                : "Nefarith is starting its server and voices. Chat works as soon as the hub is running."
-        ) {
-            HStack {
-                Spacer()
-                CompanionEmblem(companion: companion, phase: model.services.hub.isUp ? .listening : .thinking, level: 0.4, size: 96)
-                Spacer()
-            }
-            .padding(.vertical, Theme.Space.s)
-            SettingsCard {
-                CardRow {
-                    Text("Hub")
-                } trailing: {
-                    StatusLabel(model.services.hub)
+        ScrollView {
+            OutcomeStamp(
+                outcome: outcome,
+                successFill: Theme.night,
+                failureFill: .orange,
+                ink: colorScheme == .dark ? companion.glow : companion.accent,
+                size: 112
+            ) {
+                ListeningAnimation(companion: companion, phase: .listening, level: 0.4)
+            } copy: {
+                VStack(spacing: 6) {
+                    Text(title)
+                        .font(.largeTitle.weight(.semibold))
+                    Text(subtitle)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                CardRow {
-                    Text("Voices")
-                } trailing: {
-                    StatusLabel(model.services.voice, upText: voiceText)
-                }
-                CardRow(divider: false) {
-                    Text("Your details")
-                } trailing: {
-                    if model.profile.name.isEmpty && model.profile.birthday == nil && model.profile.wakePhrases.isEmpty {
-                        StatusLabel(text: "Skipped", tone: .neutral)
-                    } else if model.profile.synced {
-                        StatusLabel(text: "Saved as memories", tone: .ok)
-                    } else if let error = model.profile.syncError {
-                        StatusLabel(text: error, tone: .failed)
-                    } else {
-                        StatusLabel(text: "Waiting for the hub", tone: .busy)
+                .frame(maxWidth: 420)
+            } below: {
+                VStack(spacing: Theme.Space.m) {
+                    statusCard
+                    if case .failed = model.services.hub {
+                        HStack {
+                            Button("Show Logs") { NSWorkspace.shared.open(ManagedProcess.logsDirectory) }
+                            Button("Try Again") { Task { await model.services.startAll(repo: model.repo) } }
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
                 }
+                .frame(maxWidth: 420)
             }
-            if case .failed = model.services.hub {
-                HStack {
-                    Button("Try Again") { Task { await model.services.startAll(repo: model.repo) } }
-                    Button("Show Logs") { NSWorkspace.shared.open(ManagedProcess.logsDirectory) }
-                }
-            }
+            .padding(.horizontal, Theme.Space.xxl)
+            .padding(.top, 56)
+            .padding(.bottom, Theme.Space.l)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .task {
             if !model.services.hub.isUp { await model.services.startAll(repo: model.repo) }
         }
         .task(id: model.services.hub.isUp) {
             if model.services.hub.isUp { await model.profile.sync() }
+        }
+    }
+
+    private var outcome: StampOutcome {
+        if model.services.hub.isUp { return .success }
+        if case .failed = model.services.hub { return .failure }
+        return .waiting
+    }
+
+    private var title: String {
+        switch outcome {
+        case .success: "\(model.prefs.activeCompanion.shortName) is ready"
+        case .failure: "The hub didn't start"
+        case .waiting: "Starting up"
+        }
+    }
+
+    private var subtitle: String {
+        switch outcome {
+        case .success: "Everything's running. Voices still loading finish in the background."
+        case .failure: "Chat needs the hub. The log says what went wrong."
+        case .waiting: "Starting the server and voices. Chat works as soon as the hub is running."
+        }
+    }
+
+    private var statusCard: some View {
+        SettingsCard {
+            CardRow {
+                Text("Hub")
+            } trailing: {
+                StatusLabel(model.services.hub)
+            }
+            CardRow {
+                Text("Voices")
+            } trailing: {
+                StatusLabel(model.services.voice, upText: voiceText)
+            }
+            CardRow(divider: false) {
+                Text("Your details")
+            } trailing: {
+                if model.profile.name.isEmpty && model.profile.birthday == nil && model.profile.wakePhrases.isEmpty {
+                    StatusLabel(text: "Skipped", tone: .neutral)
+                } else if model.profile.synced {
+                    StatusLabel(text: "Saved as memories", tone: .ok)
+                } else if let error = model.profile.syncError {
+                    StatusLabel(text: error, tone: .failed)
+                } else {
+                    StatusLabel(text: "Waiting for the hub", tone: .busy)
+                }
+            }
         }
     }
 
