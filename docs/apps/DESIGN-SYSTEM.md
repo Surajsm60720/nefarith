@@ -40,9 +40,9 @@ Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast
 | `ListeningAnimation` | `Design/ListeningAnimation.swift` | The presence mark (shape by state, colour by companion) in one `Canvas` inside `TimelineView`; paused when idle or Reduce Motion is on | Port to a `<canvas>` with the same formulas (`ListeningStyles`) for the web mic button and the iOS app |
 | `CompanionEmblem` | `Design/Components.swift` | The mark on a night disc: how a companion appears in native UI | Cast strip avatar |
 | `BubbleMark` / `BrandMark` | `Shell/MenuBarIcon.swift` | The brand mark: a speech bubble with five voice bars (Ellie, Yuri, Nef tallest in the middle, Amy, Sunny). `BubbleMark` is the template glyph (bars cut out, widened for 16 pt); `BrandMark` draws it in colour (setup sidebar). Same geometry as `assets/brand/app-icon-macos.svg` | `apps/web/public/icons/icon.svg` |
-| Menu bar item | `Shell/StatusItemController.swift` | Template bubble mark when idle; widens to show her mark while active (15 fps, `ImageRenderer`). Left click opens the popover; right click or Control-click opens the classic menu (header, Talk, Bring In, Open, Settings, Quit) | iOS: none (Live Activity is out of scope) |
+| Menu bar item | `Shell/StatusItemController.swift` | Template bubble mark when idle; widens to a still glyph of her mark while active (wave, lights or bars, drawn with Core Graphics from `ListeningStyles.shapes`). Never animated: see Decisions. Left click opens the popover; right click or Control-click opens the classic menu (header, Talk, Bring In, Open, Settings, Quit) | iOS: none (Live Activity is out of scope) |
 | Menu bar popover | `Shell/MenuBarPopover.swift` | Glass panel like Control Center's: the cast in a `DepthCarousel` (her mark centred and moving, the others still; click one to bring her in without opening the window), "Ellie is here" and service status, the big `TalkButton`, `QuickAdd`, Open Nefarith and Settings. Non-activating but takes keys; closes on Escape, an outside click, another app coming forward, or the item. Content is built on open and dropped on close, so nothing animates while shut. The pill stays away while it's open | iOS: none; web: the cast strip and composer already cover it |
-| Listening pill | `Shell/ListeningHUD.swift` | Night-glass capsule under the menu bar (same in light and dark) with a hairline in her colour, while she's active and you're in another app or the window is closed; non-activating. Captions morph letter by letter (`MorphText`). A failed native talk lands a `StatusMorph` cross on her mark (amber for "Didn't catch that", "She's still answering", "Voices are still starting"; red for "Can't reach the hub", "Allow the microphone in System Settings" with Open Settings), cleared after a few seconds. Its SwiftUI content is removed once it has left | iOS: in-app banner |
+| Listening pill | `Shell/ListeningHUD.swift` | System Liquid Glass island (`glassEffect`, refraction and reflection, follows light and dark) under the menu bar, with a separate action bubble that splits off for Stop or Open Settings, while she's active and you're in another app or the window is closed; non-activating. Captions morph letter by letter (`MorphText`). A failed native talk lands a `StatusMorph` cross on her mark (amber for "Didn't catch that", "She's still answering", "Voices are still starting"; red for "Can't reach the hub", "Allow the microphone in System Settings" with Open Settings), cleared after a few seconds. Shows the hands-free caption ("Still listening", "Stopped listening") and the wake phrase that called her. Its SwiftUI content is removed once it has left | iOS: in-app banner |
 | `SetupFlow` | `Setup/SetupFlow.swift` | Installer-style tour, 9 steps, resumes where you left off; slides forward and back, cross-fades with Reduce Motion | iOS onboarding: same steps minus Mac-only ones |
 | `StepPage` | same | Title, one-line why, content; 480 pt column | |
 | `SettingsCard` / `CardRow` | `Design/Components.swift` | Grouped box with hairline rows, like System Settings | iOS `Form` sections; web panels |
@@ -52,6 +52,8 @@ Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast
 | `CameraPreview` | same | Live preview for the camera test | |
 | `CompanionPicker` | `Setup/SetupSteps.swift` | Five selectable cards with live marks | Cast strip |
 | `VoicesPanel`, `BrainPanel`, `PermissionsPanel`, `ShortcutsPanel` | `Panels/` | Shared by setup and Settings so both stay identical | Web settings page (to build) |
+| `NightBackdrop` / `SectionHeader` | `Design/Theme.swift`, `Design/Components.swift` | Settings sits on a quiet night gradient with her glow in the corner (moonlight in light mode); the sidebar carries the brand mark, each page opens with a header in her colour; cards use `cardSurface` instead of the default grouped form | Web: the night sky backdrop and glass panels |
+| `WakePhraseCard` | `Panels/ShortcutsPanel.swift` | Switch for "Hey Yuri" / "Hey Nef" wake phrases, the Speech Recognition state, and the cost note | iOS: Siri App Intents later |
 | `AtAGlance` | `Settings/SettingsView.swift` | Four tiles at the top of General with the current state of chat, voice, talk shortcut, appearance | |
 | Quick guide | `Guide/QuickGuide.swift` | Five glass cards pointing at the moon, the cast, the mic, the menu; the arrow and card are one liquid shape (`GlassGroup`), titles morph, step dots in her colour; Return/Escape | Web: coach marks over the same elements |
 | Pieces | `Design/Pieces/` | Ported from SwiftPieces (MIT + Commons Clause; `LICENSE-SwiftPieces.txt`), adapted to macOS (hover, Reduce Motion, no haptics). Shared springs and glass helpers in `PieceMotion`. Setup and Settings set: `StepTrail` (setup sidebar: glass beads with a moonlit puck; click a reached step to go back), `OutcomeStamp` (Ready step: ring in her colour, then her mark; a cross with Show Logs / Try Again if the hub fails), `KeyField` (API key entry with reveal and Save), `ChoiceList` (voice set), `FloatingField` (name), `GlassSegments` (Chat Model Cloud / On this Mac, Appearance), `.toggleStyle(.flow)` (every switch in Settings and the Privacy step). Menu bar set: `glassSurface` + `GlassGroup` (glass with hover and press), `StatusMorph` + `MorphText` (ring that closes into a check or cross; letter-by-letter captions), `DepthCarousel` (receding row, click a neighbour), `TalkButton` (from voice-recorder: click to talk, hold to talk and let go to send, live bars and timer), `QuickAdd` (from reminder-pill and glass-quick-add: reminder with the usual times via `POST /api/reminders`, or a note she remembers via `POST /api/memories`) | Web: same behaviours, built in CSS |
@@ -59,6 +61,9 @@ Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast
 ## Decisions
 
 - **App icon follows the appearance (4 Dec 2026).** Dark: the night tile (moonlit bubble, `app-icon-macos.svg`, also the bundle icon). Light: the moonlight tile (night bubble with glowing bars, `app-icon-macos-light.svg`), switched on the Dock icon at runtime by `AppIconSwitcher`. The web favicons follow `prefers-color-scheme`. `npm run icons` builds all of them.
+- **Menu bar glyph is still (4 Dec 2026).** Every `NSStatusItem` image change makes AppKit re-snapshot its replicants for each menu bar (`_updateReplicants`), about 15–20 % CPU at 15 fps no matter how cheap the drawing. So the item shows one still glyph per state; the motion lives in the pill. Measured: pill + menu bar went from ~26 % to ~7 % CPU while she's active.
+- **Hands-free by default, wake phrases opt-in (4 Dec 2026).** After a reply the mic reopens (450 ms after playback) until 8 s of silence, Escape, or the shortcut. Wake phrases use on-device `SFSpeechRecognizer` behind an energy gate; the mic stays open, which costs coreaudiod ~16 % CPU, so they're off by default and the card says so.
+- **Panels follow the appearance (4 Dec 2026).** The web drawer is moonlight in light mode and night glass in dark; the native pill uses system glass, so it follows too. The stage itself stays night.
 - **Native controls first.** Standard buttons, toggles, segmented pickers and `DatePicker` pick up Liquid Glass and accessibility for free. Glass is used only for floating surfaces (the pill, the guide, the menu bar popover).
 - **One accent per companion, used sparingly.** System blue stays the control accent so the UI reads as Mac; companion colour appears only in her mark.
 - **Ask permissions in context.** Only the microphone is marked as needed. Each permission shows why in one line, its state, and Allow / Open System Settings. Settings adds an in-app switch, because macOS lets the owner revoke only in System Settings.
@@ -87,14 +92,14 @@ Measure against these after every UI change (Activity Monitor or `top -pid`, idl
 | Surface | Budget |
 | --- | --- |
 | App idle (menu bar only) | ≤ 0.5 % CPU, no timers running |
-| Menu bar animation while active | ≤ 2 % CPU (15 fps `ImageRenderer`, 42×18 pt) |
-| Listening pill | One `Canvas` at ≤ 60 fps, removed when hidden |
+| Menu bar while active | One image per state change, no timer (animated images cost ~15–20 % in AppKit) |
+| Listening pill | One `Canvas` at ≤ 30 fps, removed when hidden; ~7 % CPU while shown (measured 4 Dec) |
+| Wake phrases | App ≤ 0.5 %; the open mic costs coreaudiod ~16 % — off by default |
 | Menu bar popover | Only the centred mark animates while open; content dropped on close (no `TimelineView` survives) |
 | Setup / Settings animations | Paused when the window closes; `TimelineView` paused when idle or Reduce Motion is on. A hidden SwiftUI view keeps ticking: take animated views out of the tree when hidden (the theatre placeholder does) |
 | Native talk | Mic engine only while listening, playback engine only while she speaks; nothing when idle |
 | Memory (app without web view) | ≤ 80 MB |
 
-If the menu bar animation goes over budget, swap `ImageRenderer` for direct Core Graphics drawing of the same shapes.
 
 ## Caveats
 
@@ -102,4 +107,4 @@ If the menu bar animation goes over budget, swap `ImageRenderer` for direct Core
 - **System Audio Recording** has no public status API: after asking, the app shows "Check in System Settings".
 - **macOS 27** hides menu item images by default; items that carry meaning set `preferredImageVisibility = .visible` (`NSMenuItem.showImage()`).
 - **Signing**: an ad-hoc build loses permission grants on every rebuild; the build script signs with an Apple Development identity to avoid that.
-- **The listening marks are drawn twice** (SwiftUI `Canvas` now; web/iOS later). Keep the formulas in `ListeningStyles` as the reference and port them, don't redesign them per platform.
+- **The presence marks are drawn twice**: SwiftUI `Canvas` (`ListeningStyles`) and the web port `apps/web/src/presenceMark.ts`. Keep the formulas in `ListeningStyles` as the reference and port them, don't redesign them per platform.
