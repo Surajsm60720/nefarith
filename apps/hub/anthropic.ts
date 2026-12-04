@@ -235,6 +235,12 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
        * its words go to `onQuietText` instead of the owner, and the reply ends there.
        */
       onEndTurn?: (text: string) => EndTurnNote | null;
+      /**
+       * The first round must be a tool call, before any words (tool_choice any, where the model
+       * allows it: thinking off). For a plain ask she can only answer by doing: on 4 Dec "can you try
+       * opening Discord" got "I can't open other apps" spoken before any follow-up could catch it.
+       */
+      forceToolFirst?: boolean;
       /** What a quiet round after a save wrote (never shown or spoken); the caller keeps only a summon/hand_back line. */
       onQuietText?: (text: string) => void;
       handlers: StreamHandlers;
@@ -298,7 +304,11 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             ...(args.tools?.length ? { tools: args.tools } : {}),
             messages,
             ...thinkingFields(plan, model),
-            ...(forceTool && silent === "tools" && canForceTool(thinkingFields(plan, model)) ? { tool_choice: { type: "any" } } : {}),
+            ...((forceTool && silent === "tools") || (args.forceToolFirst && rounds === 1 && !silent)
+              ? canForceTool(thinkingFields(plan, model))
+                ? { tool_choice: { type: "any" } }
+                : {}
+              : {}),
           } as Parameters<typeof client.messages.stream>[0]);
 
           stream.on("text", (delta) => {

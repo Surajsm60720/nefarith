@@ -1,5 +1,5 @@
-import { describeAction, installedApps, RAIL_VIEWS, type AppActionEvent, type ClientKind } from "./app-actions.ts";
-import { appOf, commandAction, parseMacCommands } from "./mac-commands.ts";
+import { describeAction, installedApps, RAIL_VIEWS, type AppActionEvent, type ClientKind, type MacAction } from "./app-actions.ts";
+import { appOf, commandAction, parseMacCommands, type RecentTarget } from "./mac-commands.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
@@ -42,8 +42,14 @@ export type TurnInput = {
 
 /** How long "it" keeps meaning the app the last app command was about. */
 export const RECENT_APP_MS = 10 * 60_000;
-/** Per chat, the app the last app or window action was about: "maximise it" next means that one. Kept in memory only. */
-const recentApps = new Map<string, { app: string; at: number }>();
+/**
+ * Per chat, kept in memory only: what the last app or window action was about ("maximise it" next
+ * means that one; after "minimise my window", whatever app was in front then), and the app or window
+ * actions of the last turn that had any, for "do it again".
+ */
+const recentApps = new Map<string, { target: RecentTarget; at: number }>();
+const lastActions = new Map<string, { actions: MacAction[]; at: number }>();
+const fresh = <T extends { at: number }>(entry: T | undefined): T | undefined => (entry && Date.now() - entry.at < RECENT_APP_MS ? entry : undefined);
 
 /** The thread's active companion, or Nef when it names someone unknown. */
 export function activeAgentFor(agents: SpeakerTurnDeps["agents"], threadAgentId: string): AgentRecord {
@@ -207,14 +213,18 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // A clear app or window command ("open Chrome", "minimise TextEdit") is carried out by the hub itself,
     // once, before anyone answers; she's told what was done (mac-commands.ts).
     const apps = input.apps ?? installedApps;
-    const recent = recentApps.get(thread.id);
-    const recentApp = recent && Date.now() - recent.at < RECENT_APP_MS ? recent.app : undefined;
-    const commands = parseMacCommands(content, apps(), { recentApp });
-    const actions = commands.flatMap((command) => commandAction(command) ?? []);
+    const recent = fresh(recentApps.get(thread.id));
+    let commands = parseMacCommands(content, apps(), { recent: recent?.target });
+    // 4 Dec: "Can you do it again then?" ran nothing, and she said "Safari's open again".
+    const repeated = commands.some((command) => command.kind === "repeat") ? (fresh(lastActions.get(thread.id))?.actions ?? []) : [];
+    if (commands.some((command) => command.kind === "repeat") && !repeated.length) commands = [];
+    const actions = repeated.length ? repeated : commands.flatMap((command) => commandAction(command) ?? []);
     const missing = commands.flatMap((command) => (command.kind === "missing_app" ? [command.name] : []));
     const macCommand = commands.length ? { actions, missing, carriedOut: client === "macos", windowControl } : undefined;
     /** The first of the page's drawer panels opened this turn: the others are tabs beside it, so they don't switch it. */
     let railOpened: string | null = null;
+    /** This turn's app and window actions, the hub's and hers. */
+    const turnActions: MacAction[] = [];
     const emitTurn: TurnEmit = (event, data) => {
       if (event === "action") {
         const action = data as AppActionEvent;
@@ -224,11 +234,14 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           railOpened = action.view;
         }
         if (action.type !== "open") {
+          turnActions.push(action);
           const app = appOf(action);
-          if (app) {
-            if (recentApps.size > 200) for (const [id, seen] of recentApps) if (Date.now() - seen.at > RECENT_APP_MS) recentApps.delete(id);
-            recentApps.set(thread.id, { app, at: Date.now() });
-          }
+          // A "recent" action keeps meaning the same window it did.
+          const target: RecentTarget | undefined = app ? { app } : action.type === "window" && action.target === "front" ? { front: true } : undefined;
+          if (target) {
+            if (recentApps.size > 200) for (const [id, seen] of recentApps) if (!fresh(seen)) recentApps.delete(id);
+            recentApps.set(thread.id, { target, at: Date.now() });
+          } else if (recent) recentApps.set(thread.id, { ...recent, at: Date.now() });
         }
       }
       emit(event, data);
@@ -237,6 +250,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       speakerTurn({
         macCommand,
         apps,
+        recentMac: Boolean(recent),
         thread,
         content,
         source,
@@ -288,6 +302,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         }
         before = speaker;
       }
+      // Only straight after: "do it again" after a joke isn't about apps.
+      if (turnActions.length) {
+        if (lastActions.size > 200) for (const [id, seen] of lastActions) if (!fresh(seen)) lastActions.delete(id);
+        lastActions.set(thread.id, { actions: [...turnActions], at: Date.now() });
+      } else lastActions.delete(thread.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logUsage({

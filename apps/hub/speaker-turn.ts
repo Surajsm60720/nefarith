@@ -1,4 +1,4 @@
-import { asksToOpen, asksWindowChange, asksWindowControl, claimsToOpen, claimsWindowChange, installedApps, createAppToolbox, deniesOpening, describeAction, needsAccessibility, OPEN_NOTE, viewNamed, type ClientKind, type MacAction } from "./app-actions.ts";
+import { quitCaveat, asksToOpen, asksWindowChange, asksWindowControl, claimsToOpen, claimsWindowChange, installedApps, createAppToolbox, deniesOpening, describeAction, needsAccessibility, OPEN_NOTE, viewNamed, type ClientKind, type MacAction } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -117,6 +117,8 @@ export type SpeakerTurnInput = {
   macCommand?: { actions: MacAction[]; missing?: string[]; carriedOut: boolean; windowControl?: boolean };
   /** The apps installed on the Mac (`installedApps`; tests pass their own). */
   apps?: () => string[];
+  /** An app or window action ran in this chat in the last few minutes: "do it again", "what about the other side" are about it. */
+  recentMac?: boolean;
 };
 
 /** Usage stamped on a finished reply. */
@@ -603,13 +605,18 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const ownerNameKnown = db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
     const macCommand = input.macCommand;
     /** In the Mac app, a window or app ask the hub couldn't read as a plain command: hers to do with control_window. */
-    const appNamed = appsNamed(content, (input.apps ?? installedApps)()).length > 0;
+    const installed = (input.apps ?? installedApps)();
+    const appNamed = appsNamed(content, installed).length > 0;
+    const onMac = (input.client ?? "web") === "macos";
     /** About a window or another app, not just "move on" or "you're right". */
     const windowTalk =
       (asksWindowChange(content) && (appNamed || /\b(?:it|that|this|window|windows|app|browser|screen)\b/i.test(content))) ||
       ((asksWindowControl(content) || asksToOpen(content)) && (appNamed || /\b(?:window|windows|app|browser|screen)\b/i.test(content)));
     // 4 Dec: "Can you try to maximize it?" and "minimize my current window" named no app, got no pass, and she said "done".
-    const windowAsked = !macCommand && (input.client ?? "web") === "macos" && asksWindowControl(content) && windowTalk;
+    // 4 Dec: "can you try opening Discord" (installed) got "I can't open other apps": an open ask naming an app counts too.
+    const windowAsked = !macCommand && onMac && ((asksWindowControl(content) && windowTalk) || (asksToOpen(content) && appNamed));
+    /** Naming an app, she answers by doing it first: no words before the call (thinking-off models). */
+    const forceToolFirst = windowAsked && appNamed;
     const appBox = createAppToolbox({
       ownerText: content,
       client: input.client ?? "web",
@@ -648,6 +655,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         ? {
             done: macCommand.actions.length ? macCommand.actions.map(describeAction).join(", then ") : undefined,
             missing: macCommand.missing,
+            caveat: macCommand.actions.map(quitCaveat).find(Boolean),
             carriedOut: macCommand.carriedOut,
             needsAccessibility: macCommand.carriedOut && macCommand.windowControl === false && macCommand.actions.some(needsAccessibility),
           }
@@ -697,6 +705,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
       tools: HUB_TOOLS,
+      forceToolFirst: forceToolFirst && !retry,
       onToolCalls: (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
@@ -743,11 +752,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // 4 Dec: "Maximising Safari now." / "Safari's minimised." with no call: on the Mac, a reply that claims an app or
         // window change nobody made gets the forced pass too, whatever the hub thought of the ask.
         if (
+          // 4 Dec: "Safari's open again. I'll put it on the right half…" for "do it again", nothing run.
           !macCommand &&
-          (input.client ?? "web") === "macos" &&
+          onMac &&
           appBox.calls() === 0 &&
-          (windowTalk || appNamed) &&
-          claimsWindowChange(saidSoFar)
+          (windowTalk || appNamed || input.recentMac || asksWindowControl(content)) &&
+          claimsWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0)
         ) {
           emitStep(reader.flush());
           return { note: OPEN_NOTE, requireTool: true as const };

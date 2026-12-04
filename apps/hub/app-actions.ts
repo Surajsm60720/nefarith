@@ -57,21 +57,23 @@ export function clientKind(header: unknown): ClientKind {
 }
 
 /** What can be done to an app's window (control_window, mac-commands.ts). */
-export const WINDOW_OPS = ["focus", "close", "quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"] as const;
+export const WINDOW_OPS = ["focus", "close", "quit", "force_quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"] as const;
 export type WindowOp = (typeof WINDOW_OPS)[number];
 export const WINDOW_ARRANGEMENTS = ["left", "right", "center"] as const;
 export type WindowArrangement = (typeof WINDOW_ARRANGEMENTS)[number];
 
 /**
  * An app or window action on the Mac. `target` is a named app, the frontmost other app's
- * window ("front"), or Nefarith's own window ("self").
+ * window ("front"), Nefarith's own window ("self"), or the app the Mac last acted on as "the
+ * window in front" ("recent": "minimise my window", then "maximise that window"; the hub never
+ * learns which app that was, the Mac remembers it).
  */
 export type MacAction =
   | { type: "open_app"; name: string }
   | {
       type: "window";
       op: WindowOp;
-      target: "app" | "front" | "self";
+      target: "app" | "front" | "self" | "recent";
       app?: string;
       arrangement?: WindowArrangement;
       width?: number;
@@ -85,18 +87,27 @@ export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window"] as con
 
 /** Window changes that need the Mac's Accessibility permission (quit, hide and focus don't). */
 export function needsAccessibility(action: MacAction): boolean {
-  return action.type === "window" && action.target !== "self" && !["quit", "hide", "focus"].includes(action.op);
+  return action.type === "window" && action.target !== "self" && !["quit", "force_quit", "hide", "focus"].includes(action.op);
+}
+
+/** A plain quit can be held up by an app asking to save: she shouldn't promise it's gone. */
+export function quitCaveat(action: MacAction): string {
+  if (action.type !== "window") return "";
+  if (action.op === "quit") return " Say it's quitting rather than that it's gone: a plain quit lets an app stop to ask about saving. Mention that only briefly, if at all.";
+  return "";
 }
 
 /** "opened Google Chrome", "moved TextEdit's window to the left half": what was done, for her context line. */
 export function describeAction(action: MacAction): string {
   if (action.type === "open_app") return `opened ${action.name}`;
-  const whose = action.target === "self" ? "the Nefarith window" : action.target === "front" ? "the front window" : `${action.app}'s window`;
-  const app = action.target === "app" ? action.app! : action.target === "self" ? "Nefarith" : "the front app";
+  const whose =
+    action.target === "self" ? "the Nefarith window" : action.target === "front" ? "the front window" : action.target === "recent" ? "that same window" : `${action.app}'s window`;
+  const app = action.target === "app" ? action.app! : action.target === "self" ? "Nefarith" : action.target === "recent" ? "that same app" : "the front app";
   switch (action.op) {
     case "focus": return `brought ${app} to the front`;
     case "close": return `closed ${whose}`;
-    case "quit": return `quit ${app}`;
+    case "quit": return `asked ${app} to quit`;
+    case "force_quit": return `force quit ${app}`;
     case "minimize": return `minimised ${whose}`;
     case "maximize": return `maximised ${whose}`;
     case "fullscreen": return `put ${whose} in full screen`;
@@ -111,9 +122,17 @@ export function asksWindowChange(ownerText: string): boolean {
   return /\b(?:close|quit|minimi[sz]e|maximi[sz]e|full[\s-]?screen|hide|snap|resize|centre|center|tile|un-?minimi[sz]e|restore|(?:left|right) (?:half|side))\b/i.test(ownerText);
 }
 
-/** Her reply says an app or window change happened or is happening ("Maximising Safari now.", "Safari's minimised."). */
-export function claimsWindowChange(reply: string): boolean {
-  return /\b(?:maximi[sz](?:ing|ed)|minimi[sz](?:ing|ed)|moving|moved|putting|snapping|tiling|resizing|resized|closing|closed|quitting|hiding|hidden|centring|centering|restoring|restored|launching|opening|(?:left|right) half|full[\s-]?screen)\b|['’]s (?:open|closed|quit|back|up)\b/i.test(reply);
+/**
+ * Her reply says an app or window change happened or is happening ("Maximising Safari now.",
+ * "Safari's open again.", "Right half, coming up."). Plainer verbs ("moving", "closing") count only
+ * when she names an app or a window (`named`), so "Moving on!" doesn't.
+ */
+export function claimsWindowChange(reply: string, named = false): boolean {
+  const text = reply.replace(/[’]/g, "'");
+  if (/\b(?:maximi[sz](?:ing|ed)|minimi[sz](?:ing|ed)|(?:left|right) half|full[\s-]?screen|force[\s-]?quit\w*|un-?minimi[sz]\w*)\b/i.test(text)) return true;
+  const plain =
+    /\b(?:opening|opened|launching|launched|moving|moved|putting|snapping|snapped|tiling|resizing|resized|closing|closed|quitting|quit|hiding|hidden|centring|centering|centred|centered|restoring|restored|bringing)\b|'s (?:open|closed|quit|back|up|gone|hidden|on the)\b/i;
+  return plain.test(text) && (named || /\b(?:the|that|this|your|its|front) (?:window|app)\b|\bit's (?:open|closed|quit|back|gone)\b/i.test(text));
 }
 
 /** The owner's words ask for something done to a window or app ("minimise", "put it on the left", "quit"). */
@@ -161,7 +180,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
     input_schema: {
       type: "object",
       properties: {
-        op: { type: "string", enum: [...WINDOW_OPS], description: "focus (bring to front), close (its window), quit (the app), minimize, maximize, fullscreen, hide, move (with arrangement), resize (with width and height)." },
+        op: { type: "string", enum: [...WINDOW_OPS], description: "focus (bring to front), close (its window), quit (the app), force_quit (only when they say force quit or kill), minimize, maximize, fullscreen, hide, move (with arrangement), resize (with width and height)." },
         app: { type: "string", description: "The app's name as they said it; leave out for the window in front, or \"Nefarith\" for this app's own window." },
         arrangement: { type: "string", enum: [...WINDOW_ARRANGEMENTS], description: "For move: the left or right half of the screen, or the centre." },
         width: { type: "integer", description: "For resize, in points." },
@@ -323,7 +342,23 @@ export function matchApp(query: string, apps: string[], options: { strict?: bool
     const found = apps.filter((app) => fits(appWords(app))).sort((a, b) => a.length - b.length || a.localeCompare(b));
     if (found.length) return found[0]!;
   }
-  return null;
+  // "VS Code", "vscode" → Visual Studio Code: only when exactly one app fits.
+  const nick = apps.filter((app) => appNicknames(app).includes(compact(q)));
+  return nick.length === 1 ? nick[0]! : null;
+}
+
+/**
+ * Short names for a multi-word app, letters only: initials of the leading words plus the rest
+ * ("visual studio code" → "vscode", "vsc"). Never shorter than three letters.
+ */
+export function appNicknames(app: string): string[] {
+  const words = appWords(app).split(" ").filter(Boolean);
+  if (words.length < 2) return [];
+  const out = new Set<string>();
+  for (let cut = 2; cut <= words.length; cut++) {
+    out.add(words.slice(0, cut).map((word) => word[0]).join("") + words.slice(cut).join(""));
+  }
+  return [...out].filter((nick) => nick.length >= 3);
 }
 
 const VIEW_WORDS: Record<AppView, string> = {
@@ -452,7 +487,7 @@ export function createAppToolbox(args: {
     if (args.windowControl === false && needsAccessibility(action)) {
       return { content: "Not done: their Mac hasn't allowed Nefarith to control other apps' windows yet. Tell them in a few words to allow Accessibility for Nefarith (a notice with a button is showing).", status: "unavailable" };
     }
-    return { content: `Done: ${describeAction(action)}.`, status: "opened" };
+    return { content: `Done: ${describeAction(action)}.${quitCaveat(action)}`, status: "opened" };
   }
 
   return {

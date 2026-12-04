@@ -70,4 +70,24 @@ import Testing
         #expect(!WindowControl.shouldWait(for: .focus, running: true, hasWindow: false, trusted: true))
         #expect(WindowControl.shouldWait(for: .quit, running: false, hasWindow: false, trusted: true))
     }
+
+    /// 4 Dec round 4: force quit, "that window" after a front-window command, and the pill when nothing happened.
+    @Test func readsForceQuitAndRecentTargets() {
+        let force = WindowCommand(["type": "window", "op": "force_quit", "target": "app", "app": "TextEdit"])
+        #expect(force == WindowCommand(op: .forceQuit, target: .app("TextEdit")))
+        #expect(force?.needsAccessibility == false)
+        #expect(WindowCommand(["type": "window", "op": "maximize", "target": "recent"]) == WindowCommand(op: .maximize, target: .recent))
+        #expect(!WindowControl.shouldWait(for: .forceQuit, running: true, hasWindow: false, trusted: true))
+    }
+
+    @Test func tellsTheOwnerWhenAChangeDidNotHappen() {
+        let quit = WindowCommand(op: .quit, target: .app("TextEdit"))
+        let force = WindowCommand(op: .forceQuit, target: .app("TextEdit"))
+        #expect(NativeTalk.notice(for: .done, quit) == nil)
+        #expect(NativeTalk.notice(for: .stillRunning("TextEdit"), quit) == .windowTrouble("TextEdit is still open: it may be asking to save"))
+        #expect(NativeTalk.notice(for: .stillRunning("TextEdit"), force) == .windowTrouble("TextEdit didn't quit"))
+        #expect(NativeTalk.notice(for: .notFound, WindowCommand(op: .maximize, target: .app("Google Chrome"))) == .windowTrouble("Couldn't find a Google Chrome window"))
+        #expect(NativeTalk.notice(for: .needsAccessibility, quit) == .accessibilityDenied)
+        #expect(TalkNotice.windowTrouble("x").showsOverTheatre)
+    }
 }

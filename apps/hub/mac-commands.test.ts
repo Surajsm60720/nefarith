@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
+import { matchApp } from "./app-actions.ts";
 import { appOf, commandAction, commandCore, parseMacCommand, parseMacCommands, type MacCommand } from "./mac-commands.ts";
 
-const apps = ["Google Chrome", "Safari", "Notes", "Music", "TextEdit", "Reminders", "System Settings", "Visual Studio Code", "Pages", "Finder"];
+const apps = ["Google Chrome", "Safari", "Notes", "Music", "TextEdit", "Reminders", "System Settings", "Visual Studio Code", "Pages", "Finder", "Discord", "Spotify", "Orion"];
 const parse = (text: string) => parseMacCommand(text, apps);
 const app = (name: string) => ({ kind: "app" as const, name });
 
@@ -21,7 +22,7 @@ describe("reading app and window commands from the owner's words", () => {
     ["Okay. Open TextEdit.", "TextEdit"],
     ["Open the Reminders app", "Reminders"],
     ["open system settings", "System Settings"],
-    ["Could you fire up VS Code", ""],
+    ["Could you fire up VS Code", "Visual Studio Code"],
   ];
   for (const [text, name] of opens) {
     it(`opens: ${text}`, () => {
@@ -128,6 +129,65 @@ describe("reading app and window commands from the owner's words", () => {
     assert.equal(appOf({ type: "open_app", name: "Safari" }), "Safari");
     assert.equal(appOf({ type: "window", op: "minimize", target: "app", app: "TextEdit" }), "TextEdit");
     assert.equal(appOf({ type: "window", op: "minimize", target: "front" }), undefined);
+  });
+
+  // 4 Dec round 4, thread 607bdbc6 14:00–14:06.
+  const more: [string, MacCommand[]][] = [
+    ["Yeah, I think you missed out. It never mind. Now, can you try opening Discord for me, please.", [{ kind: "open_app", name: "Discord" }]],
+    ["Fire up VS Code", [{ kind: "open_app", name: "Visual Studio Code" }]],
+    ["Can you get Discord up?", [{ kind: "open_app", name: "Discord" }]],
+    ["Can you try opening up Spotify", [{ kind: "open_app", name: "Spotify" }]],
+    ["I'd like Discord open please", [{ kind: "open_app", name: "Discord" }]],
+    ["open vscode", [{ kind: "open_app", name: "Visual Studio Code" }]],
+    ["Can you try minimising Safari?", [{ kind: "window", op: "minimize", target: app("Safari") }]],
+    ["Ah, can you force quit Chrome?", [{ kind: "window", op: "force_quit", target: app("Google Chrome") }]],
+    ["kill Spotify", [{ kind: "window", op: "force_quit", target: app("Spotify") }]],
+    ["quit Chrome", [{ kind: "window", op: "quit", target: app("Google Chrome") }]],
+    ["Can you minimize my present window?", [{ kind: "window", op: "minimize", target: { kind: "front" } }]],
+    [
+      "Ah, Chrome was not supposed to be maximized. It was Orion browser, which you minimize right now. Can you maximize the same?",
+      [{ kind: "window", op: "maximize", target: app("Orion") }],
+    ],
+    ["Maximise the Orion browser", [{ kind: "window", op: "maximize", target: app("Orion") }]],
+    [
+      "Okay, once again, can you open Safari, put it on the right side, maximize it, and then quit it.",
+      [
+        { kind: "open_app", name: "Safari" },
+        { kind: "window", op: "move", target: app("Safari"), arrangement: "right" },
+        { kind: "window", op: "maximize", target: app("Safari") },
+        { kind: "window", op: "quit", target: app("Safari") },
+      ],
+    ],
+    ["Can you do it again then?", [{ kind: "repeat" }]],
+    ["Ah well, it is not. So can you try it again for me, please.", [{ kind: "repeat" }]],
+    ["Open Notes, and then do it again", [{ kind: "open_app", name: "Notes" }]],
+  ];
+  for (const [text, commands] of more) it(`reads: ${text}`, () => assert.deepEqual(parseMacCommands(text, apps, { recentApp: "Google Chrome" }), commands));
+
+  it("'that window' after a front-window command means that same window, wherever the Mac finds it now", () => {
+    assert.deepEqual(parseMacCommand("Can you maximize that window now?", apps, { recent: { front: true } }), { kind: "window", op: "maximize", target: { kind: "recent" } });
+    assert.deepEqual(commandAction({ kind: "window", op: "maximize", target: { kind: "recent" } }), { type: "window", op: "maximize", target: "recent" });
+    // An app named earlier in the message still wins.
+    assert.deepEqual(parseMacCommand("Safari's the one. Maximise it.", apps, { recent: { front: true } }), { kind: "window", op: "maximize", target: app("Safari") });
+  });
+
+  it("'what about the right side' moves the same window", () => {
+    assert.deepEqual(parseMacCommand("What about right side?", apps, { recentApp: "Google Chrome" }), { kind: "window", op: "move", target: app("Google Chrome"), arrangement: "right" });
+  });
+
+  it("two apps named together leave 'it' unclear", () => {
+    assert.equal(parseMacCommand("Safari and Notes are open, close it.", apps, { recentApp: "TextEdit" }), null);
+  });
+
+  it("nicknames match only when one app fits", () => {
+    assert.equal(matchApp("vs code", ["Visual Studio Code"]), "Visual Studio Code");
+    assert.equal(matchApp("vsc", ["Visual Studio Code", "Video Stream Cutter"]), null);
+  });
+
+  it("everyday words with these verbs still do nothing", () => {
+    for (const text of ["Let's get this party going", "I'd like the story open-ended", "Run me through it", "Can you try opening up to me?", "kill time with me"]) {
+      assert.deepEqual(parseMacCommands(text, apps), [], text);
+    }
   });
 
   it("fires on nothing when no apps are known", () => assert.equal(parseMacCommand("open Chrome", []), null));

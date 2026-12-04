@@ -7,6 +7,8 @@ enum TalkNotice: Equatable, Sendable {
     case micDenied, hubDown, unheard, busy, voicesStarting, failed
     /// A companion was asked to change another app's window, and Accessibility isn't allowed.
     case accessibilityDenied
+    /// An app or window change didn't happen ("TextEdit didn't quit"): she may have said it did.
+    case windowTrouble(String)
 
     var text: String {
         switch self {
@@ -17,13 +19,28 @@ enum TalkNotice: Equatable, Sendable {
         case .voicesStarting: "Voices are still starting"
         case .failed: "Something went wrong"
         case .accessibilityDenied: "Allow Accessibility to control windows"
+        case .windowTrouble(let text): text
+        }
+    }
+
+    /// Shown even with the Nefarith window in front: it's about what she just did on the Mac.
+    var showsOverTheatre: Bool {
+        switch self {
+        case .accessibilityDenied, .windowTrouble: true
+        default: false
         }
     }
 
     /// The pill's button, if this notice has something to fix.
     var actionTitle: String? { self == .micDenied || self == .accessibilityDenied ? "Open Settings" : nil }
 
-    var seconds: Double { self == .micDenied || self == .accessibilityDenied ? 8 : 3.5 }
+    var seconds: Double {
+        switch self {
+        case .micDenied, .accessibilityDenied: 8
+        case .windowTrouble: 6
+        default: 3.5
+        }
+    }
 }
 
 /// Talking with the window closed, like Siri: listen on the Mac's mic, send the clip to the
@@ -584,10 +601,25 @@ final class NativeTalk {
             guard let self else { return }
             let outcome = await WindowControl.performWhenReady(command, ownWindow: ownWindow())
             Self.log("window \(command.op.rawValue): \(outcome)")
-            if outcome == .needsAccessibility { show(.accessibilityDenied) }
+            if let notice = Self.notice(for: outcome, command) { show(notice) }
         }
     }
     private var windowWork: Task<Void, Never>?
+
+    /// What the pill says when a window change didn't happen, so her "done" doesn't stand alone.
+    nonisolated static func notice(for outcome: WindowControl.Outcome, _ command: WindowCommand) -> TalkNotice? {
+        switch outcome {
+        case .done: return nil
+        case .needsAccessibility: return .accessibilityDenied
+        case .stillRunning(let name):
+            return .windowTrouble(command.op == .forceQuit ? "\(name) didn't quit" : "\(name) is still open: it may be asking to save")
+        case .notFound:
+            if let name = command.appName { return .windowTrouble(command.op == .quit || command.op == .forceQuit ? "\(name) isn't running" : "Couldn't find a \(name) window") }
+            return .windowTrouble("Couldn't find that window")
+        case .failed:
+            return .windowTrouble("Couldn't \(command.op == .forceQuit ? "force quit" : command.op.rawValue) \(command.appName ?? "that window")")
+        }
+    }
 
     /// Opens System Settings at whatever the pill's notice is about.
     func openNoticeSettings() {

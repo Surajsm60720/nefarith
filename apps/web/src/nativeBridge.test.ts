@@ -23,6 +23,8 @@ describe("native bridge", () => {
   it("passes a window change on, checked", () => {
     expect(windowToChange({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" })).toEqual({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" });
     expect(windowToChange({ type: "window", op: "close", target: "front" })).toEqual({ type: "window", op: "close", target: "front" });
+    expect(windowToChange({ type: "window", op: "maximize", target: "recent" })).toEqual({ type: "window", op: "maximize", target: "recent" });
+    expect(windowToChange({ type: "window", op: "force_quit", target: "app", app: "TextEdit" })).toEqual({ type: "window", op: "force_quit", target: "app", app: "TextEdit" });
     expect(windowToChange({ type: "window", op: "rm", target: "front" })).toBeNull();
     expect(windowToChange({ type: "window", op: "quit", target: "app", app: "/bin/sh" })).toBeNull();
     expect(windowToChange({ type: "window", op: "quit", target: "everything" })).toBeNull();

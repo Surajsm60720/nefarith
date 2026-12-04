@@ -57,7 +57,7 @@ final class ListeningHUDController {
         // popover says the same things itself, so the pill waits while it's open.
         let active = model.presence != .idle && model.prefs.showListeningHUD
         // Asking for Accessibility shows even over the stage: it's the only place its button is.
-        let show = (active || model.talkNotice != nil || model.talkNote != nil) && (!theatreFront || model.talkNotice == .accessibilityDenied) && !model.menuBarPopoverOpen
+        let show = (active || model.talkNotice != nil || model.talkNote != nil) && (!theatreFront || model.talkNotice?.showsOverTheatre == true) && !model.menuBarPopoverOpen
         hideTask?.cancel()
         if show {
             position()
@@ -225,7 +225,7 @@ private struct PillBody: View {
     /// Red when something needs fixing; amber when trying again is enough.
     private static func tone(_ notice: TalkNotice) -> Color {
         switch notice {
-        case .unheard, .busy, .voicesStarting, .accessibilityDenied: Color(hex: 0xF5A524)
+        case .unheard, .busy, .voicesStarting, .accessibilityDenied, .windowTrouble: Color(hex: 0xF5A524)
         case .micDenied, .hubDown, .failed: Color(hex: 0xF0524F)
         }
     }

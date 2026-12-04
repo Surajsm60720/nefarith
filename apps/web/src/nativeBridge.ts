@@ -55,7 +55,7 @@ export type NativeMessage =
 export type WindowMessage = {
   type: "window";
   op: string;
-  target: "app" | "front" | "self";
+  target: "app" | "front" | "self" | "recent";
   app?: string;
   arrangement?: "left" | "right" | "center";
   width?: number;
@@ -198,14 +198,14 @@ export function appToOpen(action: unknown): string | null {
   return name && name.length <= 80 && !/[/\\:~]/.test(name) ? name : null;
 }
 
-const WINDOW_OPS = ["focus", "close", "quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"];
+const WINDOW_OPS = ["focus", "close", "quit", "force_quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"];
 
 /** The window change a turn's `action` event asks the Mac for ({ type: "window", … }), checked, or null. */
 export function windowToChange(action: unknown): WindowMessage | null {
   if (!action || typeof action !== "object") return null;
   const a = action as Record<string, unknown>;
   if (a.type !== "window" || typeof a.op !== "string" || !WINDOW_OPS.includes(a.op)) return null;
-  if (a.target !== "app" && a.target !== "front" && a.target !== "self") return null;
+  if (a.target !== "app" && a.target !== "front" && a.target !== "self" && a.target !== "recent") return null;
   const message: WindowMessage = { type: "window", op: a.op, target: a.target };
   if (a.target === "app") {
     const app = appToOpen({ type: "open_app", name: a.app });

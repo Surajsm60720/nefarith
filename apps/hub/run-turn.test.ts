@@ -342,11 +342,14 @@ describe("a companion who comes in partway (4 Dec)", () => {
   let replyCalls: { name: string; input: Record<string, unknown> }[] = [];
   /** Whether each quiet pass forced a tool call. */
   const forced: boolean[] = [];
+  /** Whether each request had to start with a tool call. */
+  const firstForced: boolean[] = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
       sent.push({ trailing: args.trailingContext ?? "", last: args.history.at(-1)?.content ?? "" });
+      firstForced.push(Boolean(args.forceToolFirst));
       const raw = next;
       if (replyCalls.length) await args.onToolCalls?.(replyCalls.map((call, i) => ({ id: `toolu_${i}`, ...call })), { hiddenWords: false });
       args.handlers.onText(raw);
@@ -394,7 +397,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
       logUsage: createUsageLog(db),
       log: { warn: () => {} },
     });
-    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, apps: () => ["Google Chrome", "TextEdit", "Safari"], ...extra, emit: (event, data) => events.push({ event, data }) });
+    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, apps: () => ["Google Chrome", "TextEdit", "Safari", "Discord", "Orion"], ...extra, emit: (event, data) => events.push({ event, data }) });
     return { context: sent.at(-1)!.trailing, events };
   }
   /** The owner taps someone in the cast strip before talking (POST /handoff). */
@@ -536,6 +539,63 @@ describe("a companion who comes in partway (4 Dec)", () => {
     const { events } = await say("j12", "Can you open my reminders and my memories?", "mood happy 0.3\nReminders are open, and memories is the tab beside it.", "macos");
     replyCalls = [];
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
+  });
+
+  // 4 Dec round 4, thread 607bdbc6 14:00–14:06.
+  const actionsOf = (turn: { events: { event: string; data: unknown }[] }) => turn.events.filter((e) => e.event === "action").map((e) => e.data);
+
+  it("'that window' after 'minimise my present window' is the same window, not the chat's older app", async () => {
+    db.createThread("k1", "New chat", new Date().toISOString(), "nef");
+    await say("k1", "Can you open Google Chrome?", "mood happy 0.3\nThere.", "macos");
+    assert.deepEqual(actionsOf(await say("k1", "Can you minimize my present window?", "mood happy 0.3\nDone.", "macos")), [{ type: "window", op: "minimize", target: "front" }]);
+    const max = await say("k1", "Can you maximize that window now?", "mood happy 0.3\nDone.", "macos");
+    assert.deepEqual(actionsOf(max), [{ type: "window", op: "maximize", target: "recent" }]);
+    assert.match(max.context, /maximised that same window/);
+    // Named earlier in the message, it wins over anything recent.
+    const orion = await say("k1", "Ah, Chrome was not supposed to be maximized. It was Orion browser, which you minimize right now. Can you maximize the same?", "mood happy 0.3\nOrion.", "macos");
+    assert.deepEqual(actionsOf(orion), [{ type: "window", op: "maximize", target: "app", app: "Orion" }]);
+  });
+
+  it("runs a four-step list in order, and 'do it again' runs it once more (only right after)", async () => {
+    db.createThread("k2", "New chat", new Date().toISOString(), "nef");
+    const steps = [
+      { type: "open_app", name: "Safari" },
+      { type: "window", op: "move", target: "app", app: "Safari", arrangement: "right" },
+      { type: "window", op: "maximize", target: "app", app: "Safari" },
+      { type: "window", op: "quit", target: "app", app: "Safari" },
+    ];
+    const list = await say("k2", "Okay, once again, can you open Safari, put it on the right side, maximize it, and then quit it.", "mood happy 0.3\nAll done.", "macos");
+    assert.deepEqual(actionsOf(list), steps);
+    assert.match(list.context, /asked Safari to quit[^\n]*stop to ask about saving/);
+    assert.deepEqual(actionsOf(await say("k2", "Can you do it again then?", "mood happy 0.3\nAgain.", "macos")), steps);
+    await say("k2", "Tell me a joke.", "mood happy 0.3\nWhy did the window blush?", "macos");
+    assert.deepEqual(actionsOf(await say("k2", "Do it again.", "mood happy 0.3\nHa.", "macos")), []);
+  });
+
+  it("force quit is a force quit; plain quit stays plain", async () => {
+    db.createThread("k3", "New chat", new Date().toISOString(), "nef");
+    assert.deepEqual(actionsOf(await say("k3", "Ah, can you force quit Chrome?", "mood neutral 0.3\nGone.", "macos")), [{ type: "window", op: "force_quit", target: "app", app: "Google Chrome" }]);
+    assert.deepEqual(actionsOf(await say("k3", "quit Chrome", "mood neutral 0.3\nOkay.", "macos")), [{ type: "window", op: "quit", target: "app", app: "Google Chrome" }]);
+  });
+
+  it("an app ask the parser can't read must start with a tool call, and a refusal can't stand", async () => {
+    db.createThread("k4", "New chat", new Date().toISOString(), "nef");
+    const before = firstForced.length;
+    // Discord named, an opening word, no command shape the parser knows.
+    const { context } = await say("k4", "Discord, could you be a dear and have it opening on my screen?", "mood neutral 0.3\nDiscord's not one of my screens, and I can't open other apps from here.", "macos");
+    assert.equal(firstForced.at(-1), true);
+    assert.equal(firstForced.length, before + 1);
+    assert.match(context, /Call control_window for it now \(open_app to open one\)/);
+    // Her refusal still gets the forced quiet pass.
+    assert.equal(forced.at(-1), true);
+  });
+
+  it("a claim with nothing run gets the forced pass when the chat was just about an app", async () => {
+    db.createThread("k5", "New chat", new Date().toISOString(), "nef");
+    await say("k5", "open Safari", "mood happy 0.3\nThere.", "macos");
+    const before = forced.length;
+    await say("k5", "Hmm, how's it looking?", "mood happy 0.3\nSafari's open again. I'll put it on the right half.", "macos");
+    assert.equal(forced.length, before + 1);
   });
 
   it("opens the reminders she said she was opening (4 Dec: \"Reminders, opening now.\" opened nothing)", async () => {
