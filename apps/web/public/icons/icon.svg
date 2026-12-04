@@ -1,9 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Interim mark: Nef's cast sigil on the night stage. Replace this file and run `npm run icons`. -->
+  <!-- Nefarith house mark: crescent and star on the night stage. The macOS icon
+       (assets/brand/app-icon-macos.svg) uses the same geometry. Run `npm run icons` after editing. -->
   <title>Nefarith</title>
-  <rect width="512" height="512" rx="112" fill="#14121b"/>
-  <circle cx="256" cy="256" r="196" fill="#193237"/>
-  <circle cx="256" cy="256" r="196" fill="none" stroke="#7fa2a2" stroke-width="14"/>
-  <circle cx="256" cy="256" r="160" fill="none" stroke="#7fa2a2" stroke-opacity="0.3" stroke-width="5"/>
-  <path fill="#c4d6d6" d="M170 160H220V352H170Z M292 160H342V352H292Z M170 160H234L342 352H278Z"/>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E2645"/>
+      <stop offset="0.55" stop-color="#1A1726"/>
+      <stop offset="1" stop-color="#14121B"/>
+    </linearGradient>
+    <radialGradient id="tide" cx="0.36" cy="0.62" r="0.55">
+      <stop offset="0" stop-color="#6FC7C1" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#0A5C5C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="moonfill" x1="0.2" y1="0.1" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FBF9FF"/>
+      <stop offset="1" stop-color="#C9C2E0"/>
+    </linearGradient>
+    <mask id="crescent">
+      <circle cx="239.2" cy="256" r="106.4" fill="#fff"/>
+      <circle cx="292.4" cy="214" r="92.4" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sky)"/>
+  <rect width="512" height="512" rx="112" fill="url(#tide)"/>
+  <g mask="url(#crescent)"><circle cx="239.2" cy="256" r="106.4" fill="url(#moonfill)"/></g>
+  <path fill="#FFF6DD" d="M334.4 144 Q347 176.2 379.2 188.8 Q347 201.4 334.4 233.6 Q321.8 201.4 289.6 188.8 Q321.8 176.2 334.4 144 Z"/>
 </svg>

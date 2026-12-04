@@ -1,0 +1,129 @@
+/**
+ * The bridge between this page and a native host (the macOS app today, iOS later).
+ * In a plain browser every call here is a no-op, so the page behaves the same everywhere.
+ *
+ * Native → page: `window.dispatchEvent(new CustomEvent("nefarith:native", { detail }))`
+ *   { type: "talk" }                 toggle hands-free talking, like tapping the mic
+ *   { type: "stop" }                 stop listening, like Escape
+ *   { type: "summon", agent: id }    bring a companion on stage
+ *
+ * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
+ *   { type: "ready" }
+ *   { type: "presence", phase, agent }   phase: idle | listening | thinking | speaking
+ *   { type: "level", value }             mic level 0..1 while listening, at most 15 a second
+ *   { type: "stage", agent }             who is on stage changed
+ *   { type: "drag" }                     mouse down on empty top bar: move the window
+ *   { type: "zoom" }                     double-click on empty top bar: zoom the window
+ *
+ * The contract is documented in docs/apps/ARCHITECTURE.md; keep both in step.
+ */
+
+export type PresencePhase = "idle" | "listening" | "thinking" | "speaking";
+
+export type NativeCommand =
+  | { type: "talk" }
+  | { type: "stop" }
+  | { type: "summon"; agent: string };
+
+export type NativeMessage =
+  | { type: "ready" }
+  | { type: "presence"; phase: PresencePhase; agent: string }
+  | { type: "level"; value: number }
+  | { type: "stage"; agent: string }
+  | { type: "drag" }
+  | { type: "zoom" };
+
+type Handler = { postMessage(message: unknown): void };
+
+declare global {
+  interface Window {
+    __NEFARITH_NATIVE__?: { platform: string; version: string };
+    webkit?: { messageHandlers?: { nefarith?: Handler } };
+  }
+}
+
+function handler(): Handler | null {
+  if (typeof window === "undefined") return null;
+  return window.webkit?.messageHandlers?.nefarith ?? null;
+}
+
+/** "macos" inside the Mac app, null in a browser. */
+export function nativePlatform(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.__NEFARITH_NATIVE__?.platform ?? null;
+}
+
+export function postNative(message: NativeMessage): void {
+  try {
+    handler()?.postMessage(message);
+  } catch {
+    // The host went away mid-call; the page carries on.
+  }
+}
+
+/** Parse an event's detail into a command, or null if it isn't one. */
+export function parseCommand(detail: unknown): NativeCommand | null {
+  if (!detail || typeof detail !== "object") return null;
+  const d = detail as Record<string, unknown>;
+  if (d.type === "talk" || d.type === "stop") return { type: d.type };
+  if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
+  return null;
+}
+
+export function onNativeCommand(listener: (command: NativeCommand) => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const wrapped = (event: Event) => {
+    const command = parseCommand((event as CustomEvent).detail);
+    if (command) listener(command);
+  };
+  window.addEventListener("nefarith:native", wrapped);
+  return () => window.removeEventListener("nefarith:native", wrapped);
+}
+
+/** What the companion is doing, from the page's own state. Listening wins over the rest. */
+export function presenceFrom(state: {
+  micPhase: string;
+  transcribing: boolean;
+  streaming: boolean;
+  speaking: boolean;
+}): PresencePhase {
+  if (state.micPhase === "listening" || state.micPhase === "opening") return "listening";
+  if (state.speaking) return "speaking";
+  if (state.streaming || state.micPhase === "sending" || state.transcribing) return "thinking";
+  return "idle";
+}
+
+/** Sends mic levels at most `perSecond` times a second. */
+export function levelThrottle(send: (value: number) => void, perSecond = 15, now: () => number = () => performance.now()) {
+  let last = -Infinity;
+  return (value: number) => {
+    const t = now();
+    if (t - last < 1000 / perSecond) return;
+    last = t;
+    send(Math.round(Math.min(1, Math.max(0, value)) * 1000) / 1000);
+  };
+}
+
+const INTERACTIVE = "button, a, input, select, textarea, label, summary, [role], [contenteditable]";
+
+/**
+ * In the Mac app the top bar is the window's title bar: a press on its empty space moves the
+ * window and a double-click zooms it, as in any Mac app. No-op in a browser.
+ */
+export function windowDragFor(bar: HTMLElement | null): () => void {
+  if (!bar || !nativePlatform()) return () => undefined;
+  const empty = (event: MouseEvent) =>
+    event.button === 0 && event.target instanceof Element && !event.target.closest(INTERACTIVE);
+  const down = (event: MouseEvent) => {
+    if (empty(event) && event.detail === 1) postNative({ type: "drag" });
+  };
+  const double = (event: MouseEvent) => {
+    if (empty(event)) postNative({ type: "zoom" });
+  };
+  bar.addEventListener("mousedown", down);
+  bar.addEventListener("dblclick", double);
+  return () => {
+    bar.removeEventListener("mousedown", down);
+    bar.removeEventListener("dblclick", double);
+  };
+}

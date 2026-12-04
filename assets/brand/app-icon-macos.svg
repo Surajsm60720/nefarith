@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Nefarith app icon on the macOS grid: an 824 pt squircle centred in 1024, with the
+       crescent-and-star house mark. Same geometry as CrescentMark in apps/macos. -->
+  <title>Nefarith</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E2645"/>
+      <stop offset="0.55" stop-color="#1A1726"/>
+      <stop offset="1" stop-color="#100E17"/>
+    </linearGradient>
+    <radialGradient id="tide" cx="0.36" cy="0.62" r="0.55">
+      <stop offset="0" stop-color="#6FC7C1" stop-opacity="0.42"/>
+      <stop offset="0.6" stop-color="#0A5C5C" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#0A5C5C" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="moonfill" x1="0.2" y1="0.1" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#FBF9FF"/>
+      <stop offset="1" stop-color="#C9C2E0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="crescent">
+      <circle cx="478.4" cy="512" r="212.8" fill="#fff"/>
+      <circle cx="584.8" cy="428" r="184.8" fill="#000"/>
+    </mask>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="drop" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.32"/>
+    </filter>
+    <clipPath id="squircle">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+  <g filter="url(#drop)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#sky)"/>
+  </g>
+  <g clip-path="url(#squircle)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#tide)"/>
+    <!-- A few faint stars: the night stage. -->
+    <g fill="#ECE9F4">
+      <circle cx="258" cy="252" r="5" opacity="0.55"/>
+      <circle cx="770" cy="640" r="4" opacity="0.4"/>
+      <circle cx="318" cy="790" r="3.5" opacity="0.35"/>
+      <circle cx="812" cy="236" r="3" opacity="0.45"/>
+      <circle cx="702" cy="808" r="5" opacity="0.3"/>
+    </g>
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#rim)"/>
+  </g>
+  <!-- Moon glow, then the moon and star. -->
+  <g mask="url(#crescent)" opacity="0.55" filter="url(#glow)">
+    <circle cx="478.4" cy="512" r="212.8" fill="#6FC7C1"/>
+  </g>
+  <g mask="url(#crescent)">
+    <circle cx="478.4" cy="512" r="212.8" fill="url(#moonfill)"/>
+  </g>
+  <path fill="#FFF6DD" d="M668.8 288 Q694 352.4 758.4 377.6 Q694 402.8 668.8 467.2 Q643.6 402.8 579.2 377.6 Q643.6 352.4 668.8 288 Z"/>
+  <path fill="#FFE7A8" opacity="0.6" filter="url(#glow)" d="M668.8 318 Q688 362 728 377.6 Q688 393 668.8 437 Q649 393 609 377.6 Q649 362 668.8 318 Z"/>
+</svg>

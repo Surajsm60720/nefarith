@@ -18,6 +18,8 @@ type Options = {
   submit: (clip: Blob, heard: () => void, signal: AbortSignal) => Promise<SubmitResult>;
   /** Gets `--mic-level` (0..1) while listening, for the meter. */
   levelRef: RefObject<HTMLElement | null>;
+  /** The same level as a number, for a native host's listening animation. */
+  onLevel?: (level: number) => void;
 };
 
 const INTERACTIVE =
@@ -48,8 +50,11 @@ export function useTalk(options: Options) {
         openMic,
         submit: (clip, heard, signal) => opts.current.submit(clip, heard, signal),
         beforeListen: () => opts.current.beforeListen(),
-        meter: (level) =>
-          opts.current.levelRef.current?.style.setProperty("--mic-level", Math.min(1, level * 8).toFixed(3)),
+        meter: (level) => {
+          const shown = Math.min(1, level * 8);
+          opts.current.levelRef.current?.style.setProperty("--mic-level", shown.toFixed(3));
+          opts.current.onLevel?.(shown);
+        },
       }),
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
@@ -110,6 +115,8 @@ export function useTalk(options: Options) {
   return {
     ...state,
     toggleMic: () => controller.tap(),
+    /** Stop listening, as Escape does. */
+    stop: () => controller.escape(),
     dismissNotice: () => controller.dismissNotice(),
   };
 }

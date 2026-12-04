@@ -1,4 +1,5 @@
-// Build the web icon set from one SVG: favicons, Apple touch icon, PWA icons, and the manifest.
+// Build the web icon set from one SVG: favicons, Apple touch icon, PWA icons, and the manifest,
+// plus the macOS app icon (apps/macos/Support/AppIcon.icns) from assets/brand/app-icon-macos.svg.
 //
 //   npm run icons
 //
@@ -58,7 +59,7 @@ function findChrome() {
 }
 
 /** Draws the SVGs into a canvas per output inside headless Chrome and returns PNG bytes per file. */
-function rasterise(svg, smallSvg) {
+function rasterise(svg, smallSvg, outputs = OUTPUTS) {
   const work = mkdtempSync(join(tmpdir(), "nef-icons-"));
   try {
     const page = join(work, "render.html");
@@ -66,7 +67,7 @@ function rasterise(svg, smallSvg) {
     writeFileSync(
       page,
       `<!doctype html><meta charset="utf-8"><pre id="out"></pre><script>
-const outputs = ${JSON.stringify(OUTPUTS)};
+const outputs = ${JSON.stringify(outputs)};
 const load = (src) => new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = () => fail(); img.src = src; });
 Promise.all([load(${JSON.stringify(url(svg))}), load(${JSON.stringify(url(smallSvg))})]).then(([full, small]) => {
   const result = {};
@@ -154,3 +155,24 @@ writeFileSync(join(PUBLIC, "favicon.ico"), ico(sizes));
 console.log("wrote apps/web/public/favicon.ico (16, 32, 48)");
 writeFileSync(join(PUBLIC, "manifest.webmanifest"), `${JSON.stringify(manifest, null, 2)}\n`);
 console.log("wrote apps/web/public/manifest.webmanifest");
+
+// The macOS app icon: every size iconutil expects, from the macOS-grid drawing (the squircle
+// sits inside a transparent margin, so nothing is filled behind it).
+const MAC_SOURCE = join(ROOT, "assets/brand/app-icon-macos.svg");
+if (existsSync(MAC_SOURCE)) {
+  const macSvg = readFileSync(MAC_SOURCE, "utf8");
+  const sizes = [16, 32, 64, 128, 256, 512, 1024];
+  const macPngs = rasterise(macSvg, macSvg, sizes.map((size) => ({ file: `${size}`, size })));
+  const work = mkdtempSync(join(tmpdir(), "nef-iconset-"));
+  const set = join(work, "AppIcon.iconset");
+  execFileSync("mkdir", ["-p", set]);
+  for (const size of [16, 32, 128, 256, 512]) {
+    writeFileSync(join(set, `icon_${size}x${size}.png`), macPngs[`${size}`]);
+    writeFileSync(join(set, `icon_${size}x${size}@2x.png`), macPngs[`${size * 2}`]);
+  }
+  const out = join(ROOT, "apps/macos/Support/AppIcon.icns");
+  execFileSync("iconutil", ["-c", "icns", "-o", out, set]);
+  writeFileSync(join(ROOT, "apps/macos/Support/AppIcon-1024.png"), macPngs["1024"]);
+  rmSync(work, { recursive: true, force: true });
+  console.log("wrote apps/macos/Support/AppIcon.icns and AppIcon-1024.png");
+}

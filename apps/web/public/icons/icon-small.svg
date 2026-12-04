@@ -1,6 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- The same mark drawn for 16–48 px (browser tabs): the coin fills the square, the N is heavier. -->
+  <!-- The house mark for 16–48 px (browser tabs): the crescent fills the square, no gradients. -->
   <title>Nefarith</title>
-  <circle cx="256" cy="256" r="242" fill="#193237" stroke="#7fa2a2" stroke-width="28"/>
-  <path fill="#d2e0e0" d="M126 110H204V402H126Z M308 110H386V402H308Z M126 110H226L386 402H286Z"/>
+  <defs>
+    <mask id="crescent">
+      <circle cx="225" cy="270" r="200" fill="#fff"/>
+      <circle cx="330" cy="190" r="172" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="512" height="512" rx="120" fill="#1E1A2B"/>
+  <g mask="url(#crescent)"><circle cx="225" cy="270" r="200" fill="#ECE9F4"/></g>
+  <path fill="#FFE7A8" d="M400 60 Q420 112 472 132 Q420 152 400 204 Q380 152 328 132 Q380 112 400 60 Z"/>
 </svg>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   agentById,
   isCastAgentId,
@@ -57,6 +57,7 @@ import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./
 import { MicButton } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
+import { levelThrottle, onNativeCommand, postNative, presenceFrom, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -1367,6 +1368,7 @@ export default function App() {
     }
   }, [railOpen]);
 
+  const nativeLevel = useMemo(() => levelThrottle((value) => postNative({ type: "level", value })), []);
   const talk = useTalk({
     canTalk: Boolean(activeId) && !streaming,
     busy: streaming || speaking || speechPending || nudgeSpeaking,
@@ -1380,7 +1382,41 @@ export default function App() {
     },
     submit: sendVoice,
     levelRef: micRef,
+    onLevel: nativeLevel,
   });
+
+  // The Mac app's menu bar, listening pill and hotkeys (no-ops in a browser).
+  const nativePhase = presenceFrom({
+    micPhase: talk.phase,
+    transcribing: talk.transcribing,
+    streaming,
+    speaking: speaking || speechPending || nudgeSpeaking,
+  });
+  const nativeAgent = speakingAgentId ?? activeAgentId;
+  useEffect(() => {
+    postNative({ type: "presence", phase: nativePhase, agent: nativeAgent });
+  }, [nativePhase, nativeAgent]);
+  useEffect(() => {
+    postNative({ type: "stage", agent: activeAgentId });
+  }, [activeAgentId]);
+  const nativeCommand = useRef<(command: NativeCommand) => void>(() => undefined);
+  nativeCommand.current = (command) => {
+    if (command.type === "talk") {
+      if (talk.conversation && typingPause) setTypingPause(false);
+      else talk.toggleMic();
+    } else if (command.type === "stop") {
+      talk.stop();
+    } else if (command.type === "summon" && isCastAgentId(command.agent)) {
+      void selectAgent(command.agent);
+    }
+  };
+  const topbarRef = useRef<HTMLElement | null>(null);
+  useEffect(() => windowDragFor(topbarRef.current), []);
+  useEffect(() => {
+    const off = onNativeCommand((command) => nativeCommand.current(command));
+    postNative({ type: "ready" });
+    return off;
+  }, []);
 
   /** What screen readers hear about talking: conversation mode on or off, not every turn of it. */
   const [talkSaid, setTalkSaid] = useState("");
@@ -1527,7 +1563,7 @@ export default function App() {
       className={`house${railOpen ? " menu-open" : ""}`}
       style={{ ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c" }}
     >
-      <header className="topbar" inert={railOpen || undefined}>
+      <header ref={topbarRef} className="topbar" inert={railOpen || undefined}>
         <button
           ref={menuButtonRef}
           type="button"

@@ -89,6 +89,11 @@ button {
   border-bottom: 1px solid var(--night-line);
 }
 
+/* Inside the Mac app the window's traffic lights sit over the top-left corner. */
+html[data-native="macos"] .topbar {
+  padding-left: 84px;
+}
+
 .brand {
   margin: 0;
   font-family: var(--font-brand);
