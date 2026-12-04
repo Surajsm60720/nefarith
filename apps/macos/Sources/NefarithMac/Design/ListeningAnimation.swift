@@ -5,11 +5,10 @@ enum PresencePhase: String, Codable, Sendable {
     case idle, listening, thinking, speaking
 }
 
-/// Each companion's own "I'm listening" mark, drawn in a Canvas so it costs one layer
-/// and nothing when idle. `level` is the live mic level (0...1) while listening.
-///
-/// Nef: Tide (slow rings). Yuri: Ribbon (silk waves). Ellie: Spark (snappy bars).
-/// Amy: Fireflies (shy orbiting lights). Sunny: Sunburst (bouncing rays).
+/// The presence mark: one shape per state, the same for every companion, in her colour.
+/// Resting: a still, flat ribbon. Listening: the ribbon waves with your voice. Thinking: small
+/// lights roam. Speaking: bars in a speech rhythm. Drawn in a Canvas so it costs one layer and
+/// nothing when idle. `level` is the live mic level (0...1) while listening.
 struct ListeningAnimation: View {
     let companion: Companion
     var phase: PresencePhase = .listening
@@ -65,36 +64,19 @@ enum ListeningStyles {
         phase: PresencePhase,
         tint: Color
     ) {
-        switch companion {
-        case .nef: tide(&gc, size, t, energy, phase, tint)
-        case .yuri: ribbon(&gc, size, t, energy, phase, tint)
-        case .capella: spark(&gc, size, t, energy, phase, tint)
-        case .amethyst: fireflies(&gc, size, t, energy, phase, tint)
-        case .sonora: sunburst(&gc, size, t, energy, phase, tint)
+        // The companion only sets the colour (`tint`); the state picks the shape.
+        switch phase {
+        case .idle, .listening: ribbon(&gc, size, t, energy, phase, tint)
+        case .thinking: fireflies(&gc, size, t, energy, phase, tint)
+        case .speaking: spark(&gc, size, t, energy, phase, tint)
         }
     }
 
-    // Nef: rings rise from the centre like a slow tide; the core breathes with your voice.
-    private static func tide(_ gc: inout GraphicsContext, _ size: CGSize, _ t: Double, _ e: Double, _ phase: PresencePhase, _ tint: Color) {
-        let c = CGPoint(x: size.width / 2, y: size.height / 2)
-        let maxR = min(size.width, size.height) / 2
-        let speed = phase == .thinking ? 0.18 : 0.38
-        for i in 0..<3 {
-            let p = (t * speed + Double(i) / 3).truncatingRemainder(dividingBy: 1)
-            let r = maxR * (0.28 + 0.72 * p)
-            let alpha = (1 - p) * (0.25 + 0.6 * e)
-            let ring = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-            gc.stroke(ring, with: .color(tint.opacity(alpha)), lineWidth: max(1, maxR * 0.06 * (1 - p * 0.5)))
-        }
-        let core = maxR * (0.22 + 0.16 * e)
-        gc.fill(Path(ellipseIn: CGRect(x: c.x - core, y: c.y - core, width: core * 2, height: core * 2)), with: .color(tint.opacity(0.9)))
-    }
-
-    // Yuri: three silk ribbons, phase-shifted, rising with your voice.
+    // Listening (and, still, resting): three silk ribbons, phase-shifted, rising with your voice.
     private static func ribbon(_ gc: inout GraphicsContext, _ size: CGSize, _ t: Double, _ e: Double, _ phase: PresencePhase, _ tint: Color) {
         let mid = size.height / 2
         let amp = size.height * (0.08 + 0.32 * e)
-        let speed = phase == .thinking ? 0.9 : 2.0
+        let speed = 2.0
         for k in 0..<3 {
             var path = Path()
             let offset = Double(k) * 0.9
@@ -111,14 +93,14 @@ enum ListeningStyles {
         }
     }
 
-    // Ellie: five bars that snap to attention, quick and a little impatient.
+    // Speaking: five bars that jump in a syllable rhythm.
     private static func spark(_ gc: inout GraphicsContext, _ size: CGSize, _ t: Double, _ e: Double, _ phase: PresencePhase, _ tint: Color) {
         let count = 5
         let gap = size.width * 0.07
         let barW = (size.width - gap * CGFloat(count - 1)) / CGFloat(count) * 0.7
         let total = barW * CGFloat(count) + gap * CGFloat(count - 1)
         let x0 = (size.width - total) / 2
-        let tick = phase == .thinking ? 3.0 : 9.0
+        let tick = 9.0
         for i in 0..<count {
             // Stepped, not smooth: each bar jumps to a new height a few times a second.
             let step = floor(t * tick + Double(i) * 0.37)
@@ -130,55 +112,31 @@ enum ListeningStyles {
         }
     }
 
-    // Amy: small lights that drift shyly, then gather in when she hears you.
+    // Thinking: small lights roam inside the space, each on its own slow wandering path.
     private static func fireflies(_ gc: inout GraphicsContext, _ size: CGSize, _ t: Double, _ e: Double, _ phase: PresencePhase, _ tint: Color) {
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
         let maxR = min(size.width, size.height) / 2
-        let count = 6
-        let speed = phase == .thinking ? 0.25 : 0.5
-        for i in 0..<count {
-            let base = Double(i) / Double(count) * .pi * 2
-            // A hesitant orbit: the angle eases forward and pauses.
-            let hesitate = sin(t * 1.3 + Double(i)) * 0.35
-            let a = base + t * speed + hesitate
-            let gather = 1 - 0.45 * e
-            let r = maxR * CGFloat(0.62 * gather + 0.08 * sin(t * 2 + Double(i) * 1.7))
-            let p = CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
-            let glow = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * 3 + Double(i) * 2.1)) * (0.4 + 0.6 * e)
+        for i in 0..<6 {
+            let k = Double(i)
+            // Two unrelated frequencies per light: a path that never quite repeats.
+            let x = sin(t * (0.53 + k * 0.07) + k * 2.1) * 0.6 + sin(t * (0.91 + k * 0.05) + k) * 0.25
+            let y = cos(t * (0.47 + k * 0.06) + k * 1.3) * 0.6 + sin(t * (0.77 + k * 0.04) + k * 2.7) * 0.25
+            let p = CGPoint(x: c.x + CGFloat(x) * maxR * 0.78, y: c.y + CGFloat(y) * maxR * 0.78)
+            let glow = 0.4 + 0.6 * (0.5 + 0.5 * sin(t * 2.4 + k * 2.1))
             let d = maxR * 0.17
             gc.fill(Path(ellipseIn: CGRect(x: p.x - d, y: p.y - d, width: d * 2, height: d * 2)), with: .color(tint.opacity(glow * 0.3)))
             let core = d * 0.5
             gc.fill(Path(ellipseIn: CGRect(x: p.x - core, y: p.y - core, width: core * 2, height: core * 2)), with: .color(tint.opacity(glow)))
         }
     }
-
-    // Sunny: a little sun whose rays bounce around it in a wave.
-    private static func sunburst(_ gc: inout GraphicsContext, _ size: CGSize, _ t: Double, _ e: Double, _ phase: PresencePhase, _ tint: Color) {
-        let c = CGPoint(x: size.width / 2, y: size.height / 2)
-        let maxR = min(size.width, size.height) / 2
-        let core = maxR * (0.3 + 0.06 * e)
-        gc.fill(Path(ellipseIn: CGRect(x: c.x - core, y: c.y - core, width: core * 2, height: core * 2)), with: .color(tint))
-        let rays = 10
-        let speed = phase == .thinking ? 1.5 : 5.0
-        for i in 0..<rays {
-            let a = Double(i) / Double(rays) * .pi * 2 + t * 0.4
-            let bounce = 0.5 + 0.5 * sin(t * speed - Double(i) * 0.9)
-            let inner = core + maxR * 0.1
-            let outer = inner + maxR * CGFloat(0.12 + 0.42 * e * bounce)
-            var ray = Path()
-            ray.move(to: CGPoint(x: c.x + cos(a) * inner, y: c.y + sin(a) * inner))
-            ray.addLine(to: CGPoint(x: c.x + cos(a) * outer, y: c.y + sin(a) * outer))
-            gc.stroke(ray, with: .color(tint.opacity(0.85)), style: StrokeStyle(lineWidth: max(1.2, maxR * 0.1), lineCap: .round))
-        }
-    }
 }
 
-#Preview("Listening marks") {
+#Preview("Presence marks") {
     HStack(spacing: 24) {
-        ForEach(Companion.allCases) { c in
+        ForEach([PresencePhase.idle, .listening, .thinking, .speaking], id: \.self) { phase in
             VStack {
-                ListeningAnimation(companion: c, level: 0.5).frame(width: 64, height: 64)
-                Text(c.shortName).foregroundStyle(.white)
+                ListeningAnimation(companion: .nef, phase: phase, level: 0.5).frame(width: 64, height: 64)
+                Text(phase.rawValue).foregroundStyle(.white)
             }
         }
     }

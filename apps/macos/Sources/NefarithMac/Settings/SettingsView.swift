@@ -345,14 +345,14 @@ private struct AppearancePane: View {
                 }
             }
 
-            SettingsCard(title: "How each one listens") {
+            SettingsCard(title: "How they show what they're doing") {
                 ListeningGallery()
             }
         }
     }
 }
 
-/// All five listening marks, live, with a phase switch to preview each state.
+/// The presence mark in each companion's colour, live, with a switch to preview each state.
 private struct ListeningGallery: View {
     @State private var phase: PresencePhase = .listening
 
@@ -374,7 +374,6 @@ private struct ListeningGallery: View {
                         VStack(spacing: 6) {
                             CompanionEmblem(companion: c, phase: phase, level: 0.3 + 0.3 * abs(sin(t * 1.7 + Double(i))), size: 56)
                             Text(c.shortName).font(.callout.weight(.medium))
-                            Text(c.listeningStyleName).font(.caption).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity)
                     }

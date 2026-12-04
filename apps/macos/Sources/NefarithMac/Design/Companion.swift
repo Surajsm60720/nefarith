@@ -63,17 +63,6 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// The name of her listening animation, shown in Settings.
-    var listeningStyleName: String {
-        switch self {
-        case .nef: "Tide"
-        case .yuri: "Ribbon"
-        case .capella: "Spark"
-        case .amethyst: "Fireflies"
-        case .sonora: "Sunburst"
-        }
-    }
-
     var initial: String { String(shortName.prefix(1)) }
 }
 

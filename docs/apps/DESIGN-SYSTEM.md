@@ -4,7 +4,7 @@ The native UI's components, the decisions behind them, and their caveats. Writte
 
 ## Direction
 
-Nefarith is a home for five companions, not a dashboard. The native chrome is **quiet, system-native Mac** (SF Pro, semantic colours, standard controls, Liquid Glass where the system uses it), with the brand in one place: the **night sky** (the setup sidebar, the stage, the icon) and **each companion's own listening mark**. Copy is short, plain and from the owner's side.
+Nefarith is a home for five companions, not a dashboard. The native chrome is **quiet, system-native Mac** (SF Pro, semantic colours, standard controls, Liquid Glass where the system uses it), with the brand in one place: the **night sky** (the setup sidebar, the stage, the icon) and **the presence mark in each companion's colour**. Copy is short, plain and from the owner's side.
 
 The bar is Apple's own apps: the setup tour follows the macOS Installer (steps down a sidebar, Back/Continue at the bottom), Settings follows System Settings (sidebar of coloured tiles, grouped cards), the menu bar item behaves like a system extra, and permissions are asked in context with a reason and a test.
 
@@ -23,21 +23,21 @@ The bar is Apple's own apps: the setup tour follows the macOS Installer (steps d
 
 Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast.ts`):
 
-| Companion | Accent (light UI) | Glow (dark UI) | Listening mark |
-| --- | --- | --- | --- |
-| Nef | `#0A5C5C` | `#6FC7C1` | **Tide**: slow rings rise from a breathing core |
-| Yuri | `#5A4A7A` | `#B9A6E3` | **Ribbon**: three silk waves, tapered at the ends |
-| Ellie | `#8A3A4A` | `#F0899B` | **Spark**: five bars that snap in steps, a little impatient |
-| Amy | `#4A3A8A` | `#9C8CF0` | **Fireflies**: shy lights that drift, then gather when she hears you |
-| Sunny | `#C47820` | `#FFC163` | **Sunburst**: a small sun with bouncing rays |
+| Companion | Accent (light UI) | Glow (dark UI) |
+| --- | --- | --- |
+| Nef | `#0A5C5C` | `#6FC7C1` |
+| Yuri | `#5A4A7A` | `#B9A6E3` |
+| Ellie | `#8A3A4A` | `#F0899B` |
+| Amy | `#4A3A8A` | `#9C8CF0` |
+| Sunny | `#C47820` | `#FFC163` |
 
-Each mark has three phases: listening (driven by the mic level), thinking (slower, dimmer), speaking (a syllable rhythm).
+**Presence mark (4 Dec 2026):** one shape per state, the same for every companion, drawn in her colour. Resting: a still, flat ribbon. Listening: three silk ribbons that rise with the mic level. Thinking: six small lights roaming inside the space. Speaking: five bars in a syllable rhythm. It replaced the earlier one-mark-per-companion set (Tide, Ribbon, Spark, Fireflies, Sunburst): the owner chose one state language over per-companion identity, which the colour and name already carry.
 
 ## Components
 
 | Component (Swift) | File | Does | Web / iOS counterpart |
 | --- | --- | --- | --- |
-| `ListeningAnimation` | `Design/ListeningAnimation.swift` | Per-companion mark in one `Canvas` inside `TimelineView`; paused when idle or Reduce Motion is on | Port to a `<canvas>` with the same formulas (`ListeningStyles`) for the web mic button and the iOS app |
+| `ListeningAnimation` | `Design/ListeningAnimation.swift` | The presence mark (shape by state, colour by companion) in one `Canvas` inside `TimelineView`; paused when idle or Reduce Motion is on | Port to a `<canvas>` with the same formulas (`ListeningStyles`) for the web mic button and the iOS app |
 | `CompanionEmblem` | `Design/Components.swift` | The mark on a night disc: how a companion appears in native UI | Cast strip avatar |
 | `BubbleMark` / `BrandMark` | `Shell/MenuBarIcon.swift` | The brand mark: a speech bubble with five voice bars (Ellie, Yuri, Nef tallest in the middle, Amy, Sunny). `BubbleMark` is the template glyph (bars cut out, widened for 16 pt); `BrandMark` draws it in colour (setup sidebar). Same geometry as `assets/brand/app-icon-macos.svg` | `apps/web/public/icons/icon.svg` |
 | Menu bar item | `Shell/StatusItemController.swift` | Template bubble mark when idle; widens to show her mark while active (15 fps, `ImageRenderer`). Left click opens the popover; right click or Control-click opens the classic menu (header, Talk, Bring In, Open, Settings, Quit) | iOS: none (Live Activity is out of scope) |
