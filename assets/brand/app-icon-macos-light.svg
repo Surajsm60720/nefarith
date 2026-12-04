@@ -18,5 +18,4 @@
     <rect x="352" y="430" width="48" height="112" rx="24" fill="#F0899B"/><rect x="430" y="384" width="48" height="204" rx="24" fill="#B9A6E3"/><rect x="508" y="330" width="48" height="312" rx="24" fill="#6FC7C1"/><rect x="586" y="374" width="48" height="224" rx="24" fill="#9C8CF0"/><rect x="664" y="420" width="48" height="132" rx="24" fill="#FFC163"/>
   </g>
   <rect x="352" y="430" width="48" height="112" rx="24" fill="#F7A6B4"/><rect x="430" y="384" width="48" height="204" rx="24" fill="#CDBEF0"/><rect x="508" y="330" width="48" height="312" rx="24" fill="#8EDBD5"/><rect x="586" y="374" width="48" height="224" rx="24" fill="#B4A8F5"/><rect x="664" y="420" width="48" height="132" rx="24" fill="#FFD48A"/>
-  <path fill="#E2B04A" d="M800 180q6 28 34 34q-28 6-34 34q-6-28-34-34q28-6 34-34z"/>
 </svg>

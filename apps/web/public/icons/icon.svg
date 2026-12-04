@@ -4,10 +4,10 @@
        appearance where the browser allows it. Run `npm run icons` after editing. -->
   <title>Nefarith</title>
   <style>
-    .t1{stop-color:#3A3058}.t2{stop-color:#100E17}.b1{stop-color:#FFFDFC}.b2{stop-color:#D7D0EA}.star{fill:#FFF6DD}
+    .t1{stop-color:#3A3058}.t2{stop-color:#100E17}.b1{stop-color:#FFFDFC}.b2{stop-color:#D7D0EA}
     .n{fill:#1E9A92}.y{fill:#8B74C4}.c{fill:#E0607A}.a{fill:#6656D8}.s{fill:#EE9A2A}
     @media (prefers-color-scheme: light){
-      .t1{stop-color:#F7F5FC}.t2{stop-color:#DAD4EB}.b1{stop-color:#342B4E}.b2{stop-color:#14121B}.star{fill:#E2B04A}
+      .t1{stop-color:#F7F5FC}.t2{stop-color:#DAD4EB}.b1{stop-color:#342B4E}.b2{stop-color:#14121B}
       .n{fill:#8EDBD5}.y{fill:#CDBEF0}.c{fill:#F7A6B4}.a{fill:#B4A8F5}.s{fill:#FFD48A}
     }
   </style>
@@ -19,6 +19,5 @@
   <g transform="translate(-62.1 -62.1) scale(.6214)">
     <path fill="url(#bubble)" d="M412 262h200c124 0 224 100 224 224s-100 224-224 224H470l-124 92c-12 9-28-3-24-17l30-98c-90-30-152-112-152-201 0-124 88-224 212-224z"/>
     <rect class="c" x="352" y="430" width="48" height="112" rx="24"/><rect class="y" x="430" y="384" width="48" height="204" rx="24"/><rect class="n" x="508" y="330" width="48" height="312" rx="24"/><rect class="a" x="586" y="374" width="48" height="224" rx="24"/><rect class="s" x="664" y="420" width="48" height="132" rx="24"/>
-    <path class="star" d="M800 180q6 28 34 34q-28 6-34 34q-6-28-34-34q28-6 34-34z"/>
   </g>
 </svg>
