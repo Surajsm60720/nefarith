@@ -24,19 +24,19 @@ Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). 
 apps/
   hub/        Fastify hub (TypeScript, tests beside the code)
   web/        Vite + React client, also the client macOS and iOS will load
-  macos/      planned: menu-bar helper (README only)
-  ios/        planned: thin shell over the web client (README only)
+  macos/      Mac app (Swift): menu bar, setup, Settings, shortcuts; shows the web client
+  ios/        planned: the web client converted with Nitro UI (README only)
 services/
   voice/      local speech server (Python): Kokoro, Qwen3-TTS, Qwen3-ASR
 tools/
   dev/        npm run dev launcher, voice end-to-end smoke
-  icons/      web icon set from one SVG (npm run icons)
+  icons/      web and macOS icons from the brand SVGs (npm run icons)
   live2d/     Live2D import, fetch, and recolour pipeline
   personality/  personality and memory checks, scenario sets
   voice-lab/  mood-delivery listening lab
-docs/         architecture, build notes, roadmap, check reports
+docs/         architecture, build notes, roadmap, check reports; docs/apps/ for the native apps
 character/    companion notes
-assets/       local Live2D models and runtime (gitignored)
+assets/       brand/ icon sources; live2d/ local models and runtime (gitignored)
 ```
 
 ## Requirements
@@ -141,7 +141,8 @@ npm run dev                                                                    #
 | After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
 | A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |
 | `assets/live2d/vendor/` is missing (fresh clone) | `npm run live2d:fetch` |
-| After replacing `apps/web/public/icons/icon.svg` | `npm run icons` |
+| After replacing `apps/web/public/icons/icon.svg` or `assets/brand/app-icon-macos.svg` | `npm run icons` |
+| Build the Mac app | `apps/macos/scripts/build-app.sh`, then open `apps/macos/build/Nefarith.app` |
 | Compare the previous voice mood settings | `NEF_MOOD_DELIVERY=classic npm run dev` |
 | Blind voice listening test | `tmp/kokoro/venv/bin/python -I tools/voice-lab/page.py serve`, then open http://127.0.0.1:8798 |
 | Personality check (costs a few cents) | `node --import tsx tools/personality/check.mjs --judge` |

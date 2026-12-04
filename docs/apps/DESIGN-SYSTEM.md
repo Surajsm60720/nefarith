@@ -1,0 +1,100 @@
+# Design system and UI blueprint
+
+The native UI's components, the decisions behind them, and their caveats. Written for the macOS app first and meant as the blueprint for iOS: each component lists its web/iOS counterpart.
+
+## Direction
+
+Nefarith is a home for five companions, not a dashboard. The native chrome is **quiet, system-native Mac** (SF Pro, semantic colours, standard controls, Liquid Glass where the system uses it), with the brand in one place: the **night sky** (the setup sidebar, the stage, the icon) and **each companion's own listening mark**. Copy is short, plain and from the owner's side.
+
+The bar is Apple's own apps: the setup tour follows the macOS Installer (steps down a sidebar, Back/Continue at the bottom), Settings follows System Settings (sidebar of coloured tiles, grouped cards), the menu bar item behaves like a system extra, and permissions are asked in context with a reason and a test.
+
+## Tokens
+
+| Token | Value | Source |
+| --- | --- | --- |
+| night | `#14121B` | `--night` in `apps/web/src/styles.css` |
+| night raised | `#1E1B28` | |
+| night line | `#322E40` | `--night-line` |
+| moon | `#ECE9F4` | `--moon` |
+| moon dim | `#A29DB3` | `--moon-dim` |
+| spacing | 4, 8, 12, 20, 28, 40 pt | `Theme.Space` |
+| radius | control 8, card 12, panel 18 | `Theme.Radius` |
+| motion | `settle`: spring 0.38 s, damping 1 (state changes); `snap`: 0.24 s, 0.9 (presses) | `Theme` |
+
+Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast.ts`):
+
+| Companion | Accent (light UI) | Glow (dark UI) | Listening mark |
+| --- | --- | --- | --- |
+| Nef | `#0A5C5C` | `#6FC7C1` | **Tide**: slow rings rise from a breathing core |
+| Yuri | `#5A4A7A` | `#B9A6E3` | **Ribbon**: three silk waves, tapered at the ends |
+| Ellie | `#8A3A4A` | `#F0899B` | **Spark**: five bars that snap in steps, a little impatient |
+| Amy | `#4A3A8A` | `#9C8CF0` | **Fireflies**: shy lights that drift, then gather when she hears you |
+| Sunny | `#C47820` | `#FFC163` | **Sunburst**: a small sun with bouncing rays |
+
+Each mark has three phases: listening (driven by the mic level), thinking (slower, dimmer), speaking (a syllable rhythm).
+
+## Components
+
+| Component (Swift) | File | Does | Web / iOS counterpart |
+| --- | --- | --- | --- |
+| `ListeningAnimation` | `Design/ListeningAnimation.swift` | Per-companion mark in one `Canvas` inside `TimelineView`; paused when idle or Reduce Motion is on | Port to a `<canvas>` with the same formulas (`ListeningStyles`) for the web mic button and the iOS app |
+| `CompanionEmblem` | `Design/Components.swift` | The mark on a night disc: how a companion appears in native UI | Cast strip avatar |
+| `CrescentMark` | `Shell/MenuBarIcon.swift` | The house mark (crescent + star) as a `Shape` | `apps/web/public/icons/icon.svg` |
+| Menu bar item | `Shell/StatusItemController.swift` | Template crescent when idle; widens to show her mark while active (15 fps, `ImageRenderer`); menu with header, Talk, Bring In, Open, Settings, Quit | iOS: none (Live Activity is out of scope) |
+| Listening pill | `Shell/ListeningHUD.swift` | Glass capsule under the menu bar while she's active and you're in another app; non-activating | iOS: in-app banner |
+| `SetupFlow` | `Setup/SetupFlow.swift` | Installer-style tour, 9 steps, resumes where you left off; slides forward and back, cross-fades with Reduce Motion | iOS onboarding: same steps minus Mac-only ones |
+| `StepPage` | same | Title, one-line why, content; 480 pt column | |
+| `SettingsCard` / `CardRow` | `Design/Components.swift` | Grouped box with hairline rows, like System Settings | iOS `Form` sections; web panels |
+| `StatusLabel` | same | Icon + text for ok, warning, failed, neutral, busy | Web status chips |
+| `ShortcutRecorder` | same | Click, press keys; Escape cancels, Delete clears; refuses plain keys, warns on known conflicts; pauses global shortcuts while recording | iOS: none |
+| `MicTester` | same | Live level from `AVAudioEngine` for the permission test, drives her mark | Web: `mic.ts` meter |
+| `CameraPreview` | same | Live preview for the camera test | |
+| `CompanionPicker` | `Setup/SetupSteps.swift` | Five selectable cards with live marks | Cast strip |
+| `VoicesPanel`, `BrainPanel`, `PermissionsPanel`, `ShortcutsPanel` | `Panels/` | Shared by setup and Settings so both stay identical | Web settings page (to build) |
+| `AtAGlance` | `Settings/SettingsView.swift` | Four tiles at the top of General with the current state of chat, voice, talk shortcut, appearance | |
+| Quick guide | `Guide/QuickGuide.swift` | Five glass cards with an arrow, pointing at the moon, the cast, the mic, the menu; Return/Escape | Web: coach marks over the same elements |
+
+## Decisions
+
+- **Native controls first.** Standard buttons, toggles, segmented pickers and `DatePicker` pick up Liquid Glass and accessibility for free. Glass is used only for floating surfaces (the pill, the guide).
+- **One accent per companion, used sparingly.** System blue stays the control accent so the UI reads as Mac; companion colour appears only in her mark.
+- **Ask permissions in context.** Only the microphone is marked as needed. Each permission shows why in one line, its state, and Allow / Open System Settings. Settings adds an in-app switch, because macOS lets the owner revoke only in System Settings.
+- **Keys never shown twice.** After saving, the field becomes "Saved in Keychain" with Replace and Remove (confirmed).
+- **Honest unsupported states.** Providers the hub can't chat with yet can be saved and tested, with a footer saying so; no fake "active" state.
+- **Every step can be left.** Only the machine check (Node, packages) and a working chat key block Continue, and the chat step offers "Set Up Later".
+- **Theatre window = web stage.** The top bar is the title bar: traffic lights get 84 px of room, and empty space drags and double-click zooms, like a native title bar.
+
+## References and licences
+
+Researched on 4 Dec 2026. Nothing was copied; these informed patterns only.
+
+| Source | What it offered | Licence note |
+| --- | --- | --- |
+| Apple HIG: Onboarding, Settings, Menu bar | The bar for every surface | Apple guidelines |
+| macOS Installer, System Settings | Step sidebar; settings sidebar with tiles | Apple |
+| [swiftpieces.com](https://swiftpieces.com) | SwiftUI pieces (controls, glass, flows), iOS-first | Free pieces are MIT + Commons Clause; Pro is paid. Don't paste code into this public repo without checking `/license`. |
+| [screensdesign.com](https://screensdesign.com) | Onboarding and permission flows from top apps | Screenshots for inspiration only |
+| [navbar.gallery](https://www.navbar.gallery) | Sidebar layouts | Screenshots for inspiration only |
+| [ui.wensity.com](https://ui.wensity.com) | React components (a Dynamic Island–style toast informed the pill; follow-cursor labels the guide) | 41 free components MIT; Pro may not be redistributed. Its WebGL "Siri orb" was rejected for cost. |
+
+## Performance budget
+
+Measure against these after every UI change (Activity Monitor or `top -pid`, idle, theatre closed, M3 Air):
+
+| Surface | Budget |
+| --- | --- |
+| App idle (menu bar only) | ≤ 0.5 % CPU, no timers running |
+| Menu bar animation while active | ≤ 2 % CPU (15 fps `ImageRenderer`, 42×18 pt) |
+| Listening pill | One `Canvas` at ≤ 60 fps, removed when hidden |
+| Setup / Settings animations | Paused when the window closes; `TimelineView` paused when idle or Reduce Motion is on |
+| Memory (app without web view) | ≤ 80 MB |
+
+If the menu bar animation goes over budget, swap `ImageRenderer` for direct Core Graphics drawing of the same shapes.
+
+## Caveats
+
+- **Talking from another app**: the web page stops the mic when its window is hidden (WebKit marks the page hidden), so the talk shortcut brings the window forward. The pill shows when the window is visible but another app is in front. A native capture path would allow talking with the window closed; see `DECISIONS.md`.
+- **System Audio Recording** has no public status API: after asking, the app shows "Check in System Settings".
+- **macOS 27** hides menu item images by default; items that carry meaning set `preferredImageVisibility = .visible` (`NSMenuItem.showImage()`).
+- **Signing**: an ad-hoc build loses permission grants on every rebuild; the build script signs with an Apple Development identity to avoid that.
+- **The listening marks are drawn twice** (SwiftUI `Canvas` now; web/iOS later). Keep the formulas in `ListeningStyles` as the reference and port them, don't redesign them per platform.

@@ -1,0 +1,88 @@
+# Apps architecture
+
+How the Nefarith surfaces fit together, which folder owns what, and the rules for changing them. Read this before editing anything under `apps/`, `services/` or `assets/brand/`.
+
+## Surfaces
+
+| Surface | Stack | Status | Owns |
+| --- | --- | --- | --- |
+| **Hub** (`apps/hub`) | Node 24, Fastify, SQLite | Shipping | Threads, chat log, memory, LLM turns, speech proxy, reminders. The only place data lives. |
+| **Web client** (`apps/web`) | Vite, React | Shipping | Stage (Live2D), chat, Memory, Reminders, Logs. The one UI every platform shows. |
+| **Voice** (`services/voice`) | Python, MLX | Shipping | Kokoro and Qwen3-TTS voices, Qwen3-ASR transcription, on `127.0.0.1:8792`. |
+| **macOS app** (`apps/macos`) | Swift 6, SwiftUI + AppKit, SwiftPM | M0 in progress | Menu bar item, setup tour, Settings, quick guide, global shortcuts, permissions, keychain, starting and stopping the hub and voice server. Shows the web client in a WKWebView. |
+| **iOS app** (`apps/ios`) | Web client converted with [Nitro UI](https://nitro-ui.com) | Later | Same features as the web client, plus what Safari can't do. Doesn't apply to the Mac app. |
+| **Self-hosted web** | Hub + web client on one machine | Shipping (local) | The whole app on a home server, reached from phones and other machines over Tailscale or the LAN. |
+
+## Folders
+
+```
+apps/
+  hub/        core: API, data, model calls (TypeScript, tests beside the code)
+  web/        the shared client (React); nativeBridge.ts talks to native hosts
+  macos/      Swift package: Sources/NefarithMac/{App,Shell,Setup,Settings,Panels,Guide,Design,Services}
+              Support/ (Info.plist, AppIcon.icns), scripts/ (build-app.sh, check.sh), Tests/
+  ios/        later: Nitro UI conversion of apps/web
+services/
+  voice/      local speech server
+assets/
+  brand/      the app icon sources (committed). assets/live2d/ is licensed and never committed.
+tools/        dev launcher, icon builder, Live2D pipeline, personality checks
+docs/apps/    this file, DESIGN-SYSTEM.md (UI blueprint), DECISIONS.md (open questions)
+```
+
+macOS source layout:
+
+| Folder | What's in it |
+| --- | --- |
+| `App/` | Entry point, `AppDelegate` (windows, shortcuts, services), `AppModel`, main menu |
+| `Shell/` | Menu bar item and icon, theatre window (WKWebView + bridge), listening pill |
+| `Setup/` | The first-run tour: `SetupFlow` (container, sidebar) and `SetupSteps` |
+| `Panels/` | Reusable panes shared by setup and Settings: voices, chat model, permissions, shortcuts |
+| `Settings/` | The Settings window and its panes |
+| `Guide/` | The first-launch quick guide |
+| `Design/` | Theme tokens, `Companion`, listening animations, shared components |
+| `Services/` | Shell environment, process supervision, permissions, hotkeys, keychain, providers, voice installer, hub client |
+
+## Rules
+
+1. **Data lives in the hub.** Native apps never keep a second copy of chats or memories. Owner details from setup (name, birthday, wake phrases) are saved as hub memories (`name`, `birthday`, `wake.<id>`), so the web client and the companions see them too.
+2. **UI lives in the web client.** Native code adds only what a browser can't do: menu bar, global shortcuts, permissions, keychain, process supervision, OS bridges. A feature that could work in a browser goes in `apps/web` so every surface gets it.
+3. **Native changes reach the web.** When a native change touches shared behaviour (a setting, a copy string the companions see, the brand), make the same change for the web client in the same commit. The app icon is one source: `npm run icons` builds both the web icons and `apps/macos/Support/AppIcon.icns` from `apps/web/public/icons/icon.svg` and `assets/brand/app-icon-macos.svg`.
+4. **Secrets stay out of the web view.** Keys live in the macOS keychain (service `com.nefarith.mac.keys`) and reach the hub only as environment variables when the app starts it. Never pass a key over the bridge or into the page.
+5. **Model files are never committed** (`assets/live2d/`, `tmp/`). Check `git ls-files` before pushing.
+
+## Native bridge (page ↔ host)
+
+Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowController`. In a browser every call is a no-op.
+
+| Direction | Message | Meaning |
+| --- | --- | --- |
+| host → page | `CustomEvent("nefarith:native", {detail})` with `{type:"talk"}` | Toggle hands-free talking, like tapping the mic |
+| host → page | `{type:"stop"}` | Stop listening, like Escape |
+| host → page | `{type:"summon", agent}` | Bring a companion on stage (`nef`, `yuri`, `capella`, `amethyst`, `sonora`) |
+| page → host | `webkit.messageHandlers.nefarith.postMessage({type:"ready"})` | Page loaded; queued commands are sent |
+| page → host | `{type:"presence", phase, agent}` | `idle`, `listening`, `thinking`, `speaking`: drives the menu bar icon and listening pill |
+| page → host | `{type:"level", value}` | Mic level 0–1, at most 15 per second |
+| page → host | `{type:"stage", agent}` | Who is on stage |
+| page → host | `{type:"drag"}` / `{type:"zoom"}` | Press or double-click on empty top bar: move or zoom the window |
+
+The host also sets `window.__NEFARITH_NATIVE__ = {platform, version}` and `<html data-native="macos">` before the page loads, so CSS can make room for the traffic lights.
+
+## Processes (macOS)
+
+- At launch (after setup) the app starts the voice server (`tmp/kokoro/venv/bin/python services/voice/serve.py`) and the hub (`node node_modules/tsx/dist/cli.mjs apps/hub/index.ts`), with the owner's **login-shell environment** (a Finder-launched app has none, and the Anthropic gateway lives there), plus keys from the keychain and `NEF_SPEECH` from the voice choice.
+- If a hub or voice server is already running (`npm run dev`), the app uses it and says "started in Terminal". It can't restart those, and keys saved in the app only reach a hub the app started.
+- Both children get `NEF_PARENT_PID` and exit within two seconds if the app dies, so no orphan holds the port. The hub reports `{pid, launcher}` at `GET /api/health/identity`.
+- Logs: `~/Library/Logs/Nefarith/{hub,voice,voice-install}.log`, trimmed past 5 MB.
+- The theatre loads Vite (`:5173`) when it's running, otherwise the hub's built page (`:8787`, from `dist/web`, built automatically if missing).
+
+## Building
+
+```bash
+apps/macos/scripts/build-app.sh          # release → apps/macos/build/Nefarith.app
+apps/macos/scripts/build-app.sh --debug
+apps/macos/scripts/check.sh              # compile, print diagnostics only
+cd apps/macos && swift test              # logic tests
+```
+
+The build is signed with the first Apple Development identity in the keychain (or `NEF_SIGN_IDENTITY`), so macOS keeps permission grants across rebuilds.
