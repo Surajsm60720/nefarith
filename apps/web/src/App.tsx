@@ -47,6 +47,7 @@ import {
 } from "./reminders.ts";
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
+import { SettingsPanel } from "./SettingsPanel.tsx";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
 import { Notice, ReminderChipLine, Script } from "./Script.tsx";
@@ -147,7 +148,7 @@ export default function App() {
   /** A spoken message is on its way (transcribing or answering). */
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [railTab, setRailTab] = useState<"memory" | "reminders" | "logs">("memory");
+  const [railTab, setRailTab] = useState<"memory" | "reminders" | "logs" | "settings">("memory");
   /** The Script (full transcript) beside or under the stage. */
   const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
@@ -168,6 +169,7 @@ export default function App() {
   const [notices, setNotices] = useState<MemoryNotice[]>([]);
   const [noticeSaid, setNoticeSaid] = useState("");
   const [logsTick, setLogsTick] = useState(0);
+  const [settingsTick, setSettingsTick] = useState(0);
   const [remindersTick, setRemindersTick] = useState(0);
   /** Done and Snooze under each line a reminder went off as, until handled. Kept across chats: each sits under its own line. */
   const [firedChips, setFiredChips] = useState<ReminderChip[]>([]);
@@ -1569,6 +1571,7 @@ export default function App() {
       setMemoryTick((tick) => tick + 1);
       setRailOpen(true);
     } else {
+      if (target.tab === "settings") setSettingsTick((tick) => tick + 1);
       setRailTab(target.tab);
       setRailOpen(true);
     }
@@ -1660,7 +1663,7 @@ export default function App() {
           </button>
         </div>
         <div className="rail-tabs" role="tablist" aria-label="Menu sections">
-          {(["memory", "reminders", "logs"] as const).map((tab) => (
+          {(["memory", "reminders", "logs", "settings"] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1674,9 +1677,10 @@ export default function App() {
                 if (tab === "memory") setMemoryTick((tick) => tick + 1);
                 if (tab === "reminders") setRemindersTick((tick) => tick + 1);
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
+                if (tab === "settings") setSettingsTick((tick) => tick + 1);
               }}
             >
-              {tab === "memory" ? "Memory" : tab === "reminders" ? "Reminders" : "Logs"}
+              {tab === "memory" ? "Memory" : tab === "reminders" ? "Reminders" : tab === "logs" ? "Logs" : "Settings"}
             </button>
           ))}
         </div>
@@ -1700,6 +1704,8 @@ export default function App() {
                 if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
               }}
             />
+          ) : railTab === "settings" ? (
+            <SettingsPanel refreshKey={settingsTick} />
           ) : (
             <LogsPanel refreshKey={logsTick} />
           )}

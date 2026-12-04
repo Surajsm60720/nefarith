@@ -142,7 +142,7 @@ export function clientHeaders(): Record<string, string> {
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
 export type ViewTarget =
-  | { kind: "rail"; tab: "memory" | "reminders" | "logs" }
+  | { kind: "rail"; tab: "memory" | "reminders" | "logs" | "settings" }
   | { kind: "script"; view: "chats" }
   | { kind: "native"; view: string };
 
@@ -150,7 +150,9 @@ export function viewTarget(view: unknown): ViewTarget | null {
   if (view === "memory" || view === "reminders" || view === "logs") return { kind: "rail", tab: view };
   if (view === "chats") return { kind: "script", view: "chats" };
   if (typeof view === "string" && (/^settings(?:\.[a-z]+)?$/.test(view) || view === "guide" || view === "setup")) {
-    return nativePlatform() ? { kind: "native", view } : null;
+    if (nativePlatform()) return { kind: "native", view };
+    // In a browser, the page's own Settings holds what every surface shares (the voices).
+    return view === "settings" || view === "settings.voice" ? { kind: "rail", tab: "settings" } : null;
   }
   return null;
 }

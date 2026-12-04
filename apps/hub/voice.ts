@@ -399,3 +399,26 @@ export function getSpeechError(error: unknown): SpeechError {
     message: error instanceof Error ? error.message : String(error),
   };
 }
+
+export type HubVoice = ReturnType<typeof createVoice>;
+
+/**
+ * A voice whose engine can change while the hub runs (Settings › Voice, from any
+ * surface). Every call goes to the current engine; `use` swaps it and updates
+ * cfg.speech, which speech cache keys and usage logs read.
+ */
+export function createSwitchableVoice(cfg: Config): HubVoice & { use(slot: Config["speech"]): void } {
+  let current = createVoice(cfg);
+  const use = (slot: Config["speech"]) => {
+    if (slot === cfg.speech) return;
+    cfg.speech = slot;
+    current = createVoice(cfg);
+  };
+  return new Proxy({ use } as HubVoice & { use(slot: Config["speech"]): void }, {
+    get(target, key) {
+      if (key === "use") return target.use;
+      const value = (current as Record<PropertyKey, unknown>)[key];
+      return typeof value === "function" ? value.bind(current) : value;
+    },
+  });
+}

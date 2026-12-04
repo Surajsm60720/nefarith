@@ -48,7 +48,9 @@ describe("views a companion opens", () => {
     (globalThis as { window?: unknown }).window = {};
     expect(viewTarget("reminders")).toEqual({ kind: "rail", tab: "reminders" });
     expect(viewTarget("chats")).toEqual({ kind: "script", view: "chats" });
-    expect(viewTarget("settings")).toBeNull();
+    expect(viewTarget("settings")).toEqual({ kind: "rail", tab: "settings" });
+    expect(viewTarget("settings.voice")).toEqual({ kind: "rail", tab: "settings" });
+    expect(viewTarget("settings.chat")).toBeNull();
     expect(clientHeaders()).toEqual({});
     (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1" } };
     expect(viewTarget("settings.voice")).toEqual({ kind: "native", view: "settings.voice" });

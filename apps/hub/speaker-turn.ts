@@ -1,4 +1,4 @@
-import { asksToOpen, claimsToOpen, createAppToolbox, OPEN_NOTE, type ClientKind } from "./app-actions.ts";
+import { asksToOpen, claimsToOpen, createAppToolbox, deniesOpening, OPEN_NOTE, type ClientKind } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -582,7 +582,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       timeZone: zone,
     });
     const remindersBox = reminderBox;
-    const appBox = createAppToolbox({ ownerText: content, client: input.client ?? "web", onOpen: (action) => emit("action", action) });
+    // Her reply before the owner's message, for "general settings" answering "which one?".
+    const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
+    const appBox = createAppToolbox({ ownerText: content, client: input.client ?? "web", previousReply, onOpen: (action) => emit("action", action) });
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -682,7 +684,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
         // "I'll open it" with no open_view call opened nothing: one quiet pass to make the call.
-        if (appBox.calls() === 0 && asksToOpen(content) && claimsToOpen(parseHandoffDirective(gate.raw()).cleanText)) {
+        const saidSoFar = parseHandoffDirective(gate.raw()).cleanText;
+        if (appBox.calls() === 0 && asksToOpen(content) && (claimsToOpen(saidSoFar) || deniesOpening(saidSoFar, selfNames(speaker.id)))) {
           emitStep(reader.flush());
           return OPEN_NOTE;
         }

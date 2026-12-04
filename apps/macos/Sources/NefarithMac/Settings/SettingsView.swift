@@ -281,10 +281,11 @@ private struct VoicePane: View {
             }
         }
         .onChange(of: prefs.voicePack) {
-            // The pack decides which voice engine the hub uses and whether Qwen loads.
+            // The pack decides which engine the hub speaks with (a shared setting, applied
+            // without restarting the hub) and whether the voice server loads Qwen.
             Task {
+                try? await SharedSettings.update(["speech": prefs.voicePack.speechSlot])
                 await model.services.restartVoice(repo: model.repo)
-                actions.restartHub()
             }
         }
     }

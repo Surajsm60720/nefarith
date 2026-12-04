@@ -201,7 +201,7 @@ export function turnContext(args: {
     lines.push(`[context] Already done this turn by whoever answered before you: ${args.doneThisTurn.join("; ")}. Don't call a tool for any of it again.`);
   }
   if (args.browserScreens) {
-    lines.push("[context] They're in a web browser, not the Mac app: Settings, the guide and setup are only in the Nefarith Mac app, so say that in a few words rather than offering to open them, and don't list what else you can open.");
+    lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app, so for those say that in a few words rather than offering to open them, and don't list what else you can open.");
   }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {

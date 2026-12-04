@@ -1,3 +1,5 @@
+import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
+import { settingsPatch } from "./settings.ts";
 import { clientKind } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -143,6 +145,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const undoMs = deps.undoMs ?? UNDO_MS;
   const liveSpeech = createLiveSpeech();
   const app = Fastify({ logger: false });
+  registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
   const logUsage = createUsageLog(db);
   const speech = createSpeechJobs({
     cfg,
@@ -202,6 +205,19 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   function localeForThread(thread: { voice_locale?: string | null }): VoiceLocale {
     return normalizeVoiceLocale(thread.voice_locale);
   }
+
+  // Settings every surface shares (settings.ts). Keys are never here.
+  app.get("/api/settings", async () => db.settings.resolve());
+
+  app.patch("/api/settings", async (request, reply) => {
+    const parsed = settingsPatch.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send(zodError(parsed.error));
+    const changed = db.settings.apply(parsed.data);
+    const settings = db.settings.resolve();
+    // A new voice set takes effect on the next line she says, without a restart.
+    if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
+    return { settings, changed };
+  });
 
   app.get("/api/health", async () => {
     const [model, voiceHealth] = await Promise.all([anthropic.health(), voice.health()]);

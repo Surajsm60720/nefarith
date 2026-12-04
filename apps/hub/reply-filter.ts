@@ -694,7 +694,7 @@ const FAIL_NOUN = "memory|memories|note|notes|line|correction|change|edit|update
 const FAIL_SUBJECT = String.raw`(?:(?<=^|[,;:—–]\s*|\b(?:and|but|so|because|since|though|hm+|mm+|ah|oh|ugh|sorry|okay|ok)[,\s]+)(?:that one|this one|that|this|it)|\b(?:the|your|my|that|this) (?:[\p{L}'-]+ ){0,3}?(?:${FAIL_NOUN}))`;
 /** Where the failing verb's clause ends: "didn't take" yes, "didn't take long" no. */
 const CLAUSE_END = String.raw`(?=(?:\s+(?:just now|right now|now|earlier|before|there|then|yet|either|this time|that time|after all|properly|again|on my (?:end|side)))*(?:\s*(?:[,.!?…;:—–)]|$)|\s+(?:and|but|so|because)\b))`;
-const FAIL_VERB = String.raw`(?:(?:didn't|did not|hasn't|has not|won't|wouldn't|doesn't|does not)\s+(?:go through|change|take|work|save|stick|update|land|get (?:saved|changed|updated|through))|(?:wasn't|was not|isn't|is not|hasn't been|has not been)\s+(?:saved|changed|updated|corrected|kept)|failed|got refused|was refused)${CLAUSE_END}`;
+const FAIL_VERB = String.raw`(?:(?:didn't|did not|hasn't|has not|won't|wouldn't|doesn't|does not)\s+(?:go through|come through|change|take|work|save|stick|update|land|open|load|show up|get (?:saved|changed|updated|through))|(?:wasn't|was not|isn't|is not|hasn't been|has not been)\s+(?:saved|changed|updated|corrected|kept)|failed|got refused|was refused)${CLAUSE_END}`;
 const FAILED_SUBJECT = new RegExp(String.raw`${FAIL_SUBJECT}\s+(?:(?:still|really|actually|just|quite)\s+)?${FAIL_VERB}`, "iu");
 /** "I couldn't update it", "I wasn't able to change the chicken line". */
 const COULD_NOT = new RegExp(

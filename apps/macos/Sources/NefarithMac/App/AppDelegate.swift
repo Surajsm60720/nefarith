@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSettings(_ section: SettingsSection? = nil) {
         if let section { settingsNavigation.selection = section }
+        Task { await SharedSettings.reconcile(model) }
         if settingsWindow == nil {
             let view = SettingsView(actions: self)
                 .environment(model)
@@ -176,7 +177,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func startServices() {
         guard model.prefs.superviseServices else { return }
-        Task { await model.services.startAll(repo: model.repo) }
+        Task {
+            await model.services.startAll(repo: model.repo)
+            await SharedSettings.reconcile(model)
+        }
     }
 
     func restartHub() {
@@ -195,6 +199,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.applyAppearance()
+                // Every surface shares it (the hub's /api/settings); no-op if the hub isn't up.
+                if let mode = self?.model.prefs.appearance.rawValue { try? await SharedSettings.update(["appearance": mode]) }
                 self?.applyDockPolicy(windowOpen: true)
                 self?.observePreferences()
             }

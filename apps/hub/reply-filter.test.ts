@@ -429,3 +429,12 @@ describe("after a tool round she carries on, never starts over (Yuri, live check
     assert.equal(roundGate("No peanuts, ever, love.\n", "Want me to keep anything else about food?", 3), "No peanuts, ever, love.\nWant me to keep anything else about food?");
   });
 });
+
+describe("a screen that didn't open is never narrated (4 Dec)", () => {
+  it("drops \"that didn't come through on my end\"", async () => {
+    const { reportsRefusal } = await import("./reply-filter.ts");
+    assert.ok(reportsRefusal("Hmm, that didn't come through on my end."));
+    assert.ok(reportsRefusal("Ugh, it didn't open."));
+    assert.equal(reportsRefusal("The package didn't come through the door until noon, though."), false);
+  });
+});

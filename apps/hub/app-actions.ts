@@ -27,8 +27,13 @@ export const APP_VIEWS = [
 ] as const;
 export type AppView = (typeof APP_VIEWS)[number];
 
-/** Screens only a native app has. In a browser they can't be opened. */
-const NATIVE_ONLY = new Set<AppView>(APP_VIEWS.filter((view) => view.startsWith("settings") || view === "guide" || view === "setup"));
+/**
+ * Screens only a native app has. In a browser they can't be opened. Settings
+ * and its voice section open the page's own shared Settings panel there.
+ */
+const NATIVE_ONLY = new Set<AppView>(
+  APP_VIEWS.filter((view) => (view.startsWith("settings.") && view !== "settings.voice") || view === "guide" || view === "setup"),
+);
 
 /** Who is showing the page: the Mac app, or a plain browser (self-hosted, phone). */
 export type ClientKind = "macos" | "web";
@@ -81,6 +86,20 @@ export function asksToOpen(ownerText: string): boolean {
 }
 
 /*
+ * Her last reply offered to open something or asked which screen ("the general
+ * settings, or the voice section?"). A short answer to it ("general settings")
+ * is the owner's ask too: on 4 Dec that answer was refused, and she said
+ * "that didn't come through on my end".
+ */
+const OFFER = /\b(?:open|bring (?:it |that )?up|pull (?:it |that )?up|show you)\b|開|見せ/i;
+
+export function answersOpenOffer(ownerText: string, previousReply: string | undefined): boolean {
+  if (!previousReply || !/[?？]\s*$/.test(previousReply.trim()) || !OFFER.test(previousReply)) return false;
+  // A short pick or yes, not a new topic.
+  return ownerText.trim().split(/\s+/).length <= 8;
+}
+
+/*
  * "I'll open it for you" with no open_view call opens nothing (live check,
  * 4 Dec: "Where do I change the chat model?" → "I'll open it for you").
  * A negative ("I can't open…") is not a claim.
@@ -90,6 +109,19 @@ const OPEN_CLAIM =
 
 export function claimsToOpen(reply: string): boolean {
   return OPEN_CLAIM.test(reply.replace(/[’]/g, "'"));
+}
+
+/*
+ * "I can't open windows from here" or "that's Capella's job" from Capella, when
+ * the owner asked for one of the app's screens: an old chat where she said so
+ * keeps her saying it (4 Dec). She can, so she gets the same quiet pass.
+ */
+const OPEN_DENIAL = /\b(?:can't|cannot|can not|don't|do not|isn't something i)\s+(?:\w+\s+){0,2}(?:open|bring (?:it |that |them )?up|pull (?:it |that |them )?up|show)\b/i;
+
+export function deniesOpening(reply: string, selfNames: string[]): boolean {
+  const text = reply.replace(/[’]/g, "'");
+  if (OPEN_DENIAL.test(text)) return true;
+  return selfNames.some((name) => /^[a-z]+$/.test(name) && new RegExp(String.raw`\b${name}(?:'s)?\b`, "i").test(text));
 }
 
 /** The quiet follow-up when she said she'd open a screen but made no call. */
@@ -113,8 +145,14 @@ const VIEW_WORDS: Record<AppView, string> = {
 };
 
 /** One reply's app actions. Each opened view becomes an `action` event; the same view opens once. */
-export function createAppToolbox(args: { ownerText: string; client: ClientKind; onOpen: (event: AppActionEvent) => void }) {
-  const asked = asksToOpen(args.ownerText);
+export function createAppToolbox(args: {
+  ownerText: string;
+  client: ClientKind;
+  onOpen: (event: AppActionEvent) => void;
+  /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
+  previousReply?: string;
+}) {
+  const asked = asksToOpen(args.ownerText) || answersOpenOffer(args.ownerText, args.previousReply);
   const opened: AppView[] = [];
   let calls = 0;
 
@@ -127,7 +165,7 @@ export function createAppToolbox(args: { ownerText: string; client: ClientKind; 
     if (NATIVE_ONLY.has(target) && args.client !== "macos") {
       // Not a refusal to hide: she should tell them where it lives.
       return {
-        content: `Can't open ${VIEW_WORDS[target]} here: it's in the Nefarith Mac app, and they're in a browser. Tell them in a few words.`,
+        content: `Can't open ${VIEW_WORDS[target]} here: it's in the Nefarith Mac app, and they're in a browser (the voice settings open here). Tell them in a few words.`,
         status: "unavailable",
       };
     }

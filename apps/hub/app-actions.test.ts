@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { APP_TOOLS, APP_VIEWS, asksToOpen, claimsToOpen, clientKind, createAppToolbox, type AppActionEvent } from "./app-actions.ts";
+import { APP_TOOLS, APP_VIEWS, asksToOpen, claimsToOpen, deniesOpening, clientKind, createAppToolbox, type AppActionEvent } from "./app-actions.ts";
 import { roundGuidance, roundSettled } from "./memory-tools.ts";
 
 const call = (view: unknown) => ({ id: `toolu_${Math.random()}`, name: "open_view", input: { view } });
@@ -37,10 +37,13 @@ describe("open_view", () => {
   it("in a browser opens the page's own panels, and says where native screens live", () => {
     const { events, tools } = box("show me my reminders and open settings", "web");
     assert.equal(tools.apply(call("reminders")).status, "opened");
-    const settings = tools.apply(call("settings.voice"));
-    assert.equal(settings.status, "unavailable");
-    assert.match(settings.content, /Mac app/);
-    assert.deepEqual(events, [{ type: "open", view: "reminders" }]);
+    const keys = tools.apply(call("settings.chat"));
+    assert.equal(keys.status, "unavailable");
+    assert.match(keys.content, /Mac app/);
+    assert.equal(tools.apply(call("guide")).status, "unavailable");
+    // The page has its own shared Settings (voices).
+    assert.equal(tools.apply(call("settings")).status, "opened");
+    assert.deepEqual(events, [{ type: "open", view: "reminders" }, { type: "open", view: "settings" }]);
   });
 
   it("an unavailable screen goes back to her to say so", () => {
@@ -65,6 +68,25 @@ describe("open_view", () => {
       assert.equal(claimsToOpen(text), false, text);
     }
     assert.ok(asksToOpen("Where do I change the chat model?"));
+  });
+
+  it("takes a short answer to her own offer as the ask (4 Dec: \"general settings\")", () => {
+    const offer = "I can open it for you right now. Which one do you want: the general settings, or the voice section specifically?";
+    const events: AppActionEvent[] = [];
+    const tools = createAppToolbox({ ownerText: "general settings", client: "macos", previousReply: offer, onOpen: (event) => events.push(event) });
+    assert.equal(tools.apply(call("settings")).status, "opened");
+    // Not after a reply that offered nothing, nor for a long new topic.
+    const plain = createAppToolbox({ ownerText: "general settings", client: "macos", previousReply: "Morning. Coffee first?", onOpen: () => {} });
+    assert.equal(plain.apply(call("settings")).status, "refused");
+    const long = createAppToolbox({ ownerText: "actually never mind, tell me about your day and what you had for breakfast", client: "macos", previousReply: offer, onOpen: () => {} });
+    assert.equal(long.apply(call("settings")).status, "refused");
+  });
+
+  it("catches her saying she can't, or naming herself as someone else (4 Dec)", () => {
+    const ellie = ["capella", "ellie"];
+    assert.ok(deniesOpening("I can't open windows from here, though.", ellie));
+    assert.ok(deniesOpening("Opening screens is Capella's job, not mine.", ellie));
+    assert.equal(deniesOpening("Here you go.", ellie), false);
   });
 
   it("reads the client header", () => {

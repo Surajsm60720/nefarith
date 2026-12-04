@@ -6,7 +6,7 @@ import { createAnthropic, createTranslator } from "./anthropic.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
-import { createVoice } from "./voice.ts";
+import { createSwitchableVoice } from "./voice.ts";
 
 const cfg = loadConfig();
 assertReady(cfg);
@@ -14,7 +14,9 @@ assertReady(cfg);
 const agents = loadAgents(cfg.root);
 const db = openDb(cfg);
 const anthropic = createAnthropic(cfg);
-const voice = createVoice(cfg);
+// The owner's voice choice (Settings, any surface) wins over NEF_SPEECH.
+cfg.speech = db.settings.resolve().speech.value;
+const voice = createSwitchableVoice(cfg);
 const speechCache = createSpeechCache();
 
 // A fired reminder is said in her own words: one short call on the fast model.

@@ -1,3 +1,4 @@
+import { createSettingsStore } from "./settings.ts";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
@@ -138,6 +139,7 @@ export function openDb(cfg: Config) {
   const glosses = createGlossStore(db);
   /** "Remind me to…": pending, fired, done and cancelled reminders (reminders.ts). */
   const reminders = createReminderStore(db);
+  const settings = createSettingsStore(db, { speech: process.env.NEF_SPEECH });
 
   function inTransaction<T>(work: () => T): T {
     db.exec("BEGIN IMMEDIATE");
@@ -155,6 +157,7 @@ export function openDb(cfg: Config) {
     memory,
     glosses,
     reminders,
+    settings,
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
 

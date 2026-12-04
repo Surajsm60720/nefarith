@@ -9,7 +9,7 @@ import { createAnthropic } from "./anthropic.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { createSpeechCache } from "./speech-cache.ts";
-import { createVoice } from "./voice.ts";
+import { createSwitchableVoice } from "./voice.ts";
 import type { FastifyInstance } from "fastify";
 
 describe("fastify routes", () => {
@@ -28,7 +28,7 @@ describe("fastify routes", () => {
       cfg,
       db,
       anthropic: createAnthropic(cfg),
-      voice: createVoice(cfg),
+      voice: createSwitchableVoice(cfg),
       speechCache: createSpeechCache(),
       agents,
     });
@@ -46,6 +46,19 @@ describe("fastify routes", () => {
     const body = res.json() as { pid: number; launcher: string };
     assert.equal(body.pid, process.pid);
     assert.equal(body.launcher, process.env.NEF_LAUNCHER?.trim() || "terminal");
+  });
+
+  it("shares settings: a voice change applies without a restart, and other sites can't change it", async () => {
+    const before = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string } };
+    const target = before.speech.value === "kokoro" ? "qwen" : "kokoro";
+    const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: target } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual((res.json() as { changed: string[] }).changed, ["speech"]);
+    assert.equal(cfg.speech, target);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: "loud" } })).statusCode, 400);
+    const blocked = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: "qwen" }, headers: { origin: "https://evil.example.com" } });
+    assert.equal(blocked.statusCode, 403);
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: null } });
   });
 
   it("lists the cast registry", async () => {
@@ -117,7 +130,7 @@ describe("fastify routes", () => {
       cfg,
       db,
       anthropic: createAnthropic(cfg),
-      voice: mockVoice as ReturnType<typeof createVoice>,
+      voice: mockVoice as ReturnType<typeof createSwitchableVoice>,
       speechCache: createSpeechCache(),
       agents,
     });

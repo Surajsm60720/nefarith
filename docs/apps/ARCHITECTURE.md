@@ -51,6 +51,12 @@ macOS source layout:
 4. **Secrets stay out of the web view.** Keys live in the macOS keychain (service `com.nefarith.mac.keys`) and reach the hub only as environment variables when the app starts it. Never pass a key over the bridge or into the page.
 5. **Model files are never committed** (`assets/live2d/`, `tmp/`). Check `git ls-files` before pushing.
 
+## Shared settings and who may call the hub
+
+- `GET /api/settings` and `PATCH /api/settings` (`apps/hub/settings.ts`) hold what every surface shares: the voice set (`speech`: `qwen` = Expressive, `kokoro` = Light, `elevenlabs`) and `appearance`. Each value resolves as owner-set > environment (`NEF_SPEECH`) > default, and reports its `source`. A voice change applies to the next line without restarting the hub (`createSwitchableVoice`).
+- The Mac app reconciles at launch and whenever Settings opens: a value set on any surface wins; otherwise the Mac's own choice is sent. The web drawer has a Settings tab for the voice set. Keys, the chat model, shortcuts and permissions are never settings: they stay on the Mac.
+- `apps/hub/request-guard.ts` runs on every request. Host must be this machine, a private network or a tailnet name (DNS rebinding is refused), and changes that carry an Origin must come from one of those too. Extra names: `NEF_ALLOWED_HOSTS`. The hub still binds to `127.0.0.1`; reach it from other devices with `tailscale serve` or a LAN reverse proxy.
+
 ## Native bridge (page ↔ host)
 
 Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowController`. In a browser every call is a no-op.
