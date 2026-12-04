@@ -167,16 +167,20 @@ export function createReminderStore(db: DatabaseSync) {
       return result(id);
     },
 
-    /** New words or a new time, for a reminder that hasn't fired. */
+    /**
+     * New words or a new time for one still waiting. A new time also brings
+     * back one that went off and isn't done: pending again, as if it had
+     * never fired, so it goes off (and is shown) at the new time.
+     */
     update(id: number, patch: { text?: string; dueAt?: string }): ReminderUpdateResult {
       const current = get(id);
       if (!current) return { ok: false, error: "not-found" };
-      if (current.status !== "pending") return { ok: false, error: "not-pending" };
-      db.prepare(`UPDATE reminders SET text = ?, due_at = ? WHERE id = ? AND status = 'pending'`).run(
-        patch.text ?? current.text,
-        patch.dueAt ?? current.due_at,
-        id,
-      );
+      const rescheduled = current.status === "fired" && patch.dueAt !== undefined;
+      if (current.status !== "pending" && !rescheduled) return { ok: false, error: "not-pending" };
+      db.prepare(
+        `UPDATE reminders SET text = ?, due_at = ?, status = 'pending', fired_at = NULL, seen_at = NULL, late = 0, message_id = NULL
+         WHERE id = ? AND status IN ('pending', 'fired')`,
+      ).run(patch.text ?? current.text, patch.dueAt ?? current.due_at, id);
       return result(id);
     },
 

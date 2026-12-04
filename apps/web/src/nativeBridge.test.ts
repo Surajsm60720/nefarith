@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
+import { appToOpen, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
 
 describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
@@ -12,6 +12,18 @@ describe("native bridge", () => {
     expect(parseCommand({ type: "rm -rf" })).toBeNull();
     expect(parseCommand(null)).toBeNull();
     expect(parseCommand("talk")).toBeNull();
+  });
+
+  it("lets a native talk open the page's own panels, and nothing else (4 Dec: reminders)", () => {
+    for (const view of ["memory", "reminders", "logs", "chats"]) expect(parseCommand({ type: "open", view })).toEqual({ type: "open", view });
+    expect(parseCommand({ type: "open", view: "settings" })).toBeNull();
+    expect(parseCommand({ type: "open" })).toBeNull();
+  });
+
+  it("passes only an app's name on to the Mac app", () => {
+    expect(appToOpen({ type: "open_app", name: "Google Chrome" })).toBe("Google Chrome");
+    expect(appToOpen({ type: "open", view: "reminders" })).toBeNull();
+    for (const name of ["/Applications/Safari.app", "https://example.com", "~/x", "", 7]) expect(appToOpen({ type: "open_app", name })).toBeNull();
   });
 
   it("reports listening over everything else, then speaking, then thinking", () => {

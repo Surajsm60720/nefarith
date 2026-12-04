@@ -237,7 +237,7 @@ const REASON_COPY: Record<ReminderReason, string> = {
   ambiguous: "That time happens twice when the clocks go back. Pick another time.",
   nonexistent: "That time is skipped when the clocks go forward. Pick another time.",
   "not-found": "That reminder is gone.",
-  "not-pending": "It has already gone off, so it can't be changed.",
+  "not-pending": "It went off before you saved. Pick a new time to bring it back.",
   "not-cancelled": "That reminder is already back.",
   expired: "Too late to bring that one back.",
   cancelled: "That reminder was deleted.",

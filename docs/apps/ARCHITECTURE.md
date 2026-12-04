@@ -68,6 +68,7 @@ Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowContr
 | host → page | `{type:"stop"}` | Stop listening, like Escape |
 | host → page | `{type:"summon", agent}` | Bring a companion on stage (`nef`, `yuri`, `capella`, `amethyst`, `sonora`) |
 | host → page | `{type:"refresh"}` | A turn happened outside the page (native talk with the window closed): reload the chat list and the open chat |
+| host → page | `{type:"open", view}` | A native talk opened one of the page's panels (`memory`, `reminders`, `logs`, `chats`): the window comes up and the page opens it |
 | page → host | `webkit.messageHandlers.nefarith.postMessage({type:"ready"})` | Page loaded; queued commands are sent |
 | page → host | `{type:"presence", phase, agent}` | `idle`, `listening`, `thinking`, `speaking`: drives the menu bar icon and listening pill |
 | page → host | `{type:"level", value}` | Mic level 0–1, at most 15 per second |
@@ -75,8 +76,11 @@ Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowContr
 | page → host | `{type:"thread", id}` | The chat open on the page; talking with the window closed goes into it |
 | page → host | `{type:"drag"}` / `{type:"zoom"}` | Press or double-click on empty top bar: move or zoom the window |
 | page → host | `{type:"open", view}` | A companion opened a native screen: `settings`, `settings.<section>` (chat, voice, shortcuts, permissions, appearance, services), `guide`, `setup` (opens Settings › Setup & Help) |
+| page → host | `{type:"openApp", name}` | A companion opened an app on the Mac (`open_app`): only its name; `Services/AppLauncher.swift` finds the `.app` in the app folders and launches it |
 
 Turn requests from inside the app send `x-nef-client: macos`, so the hub knows which screens a companion can open. When she calls the hub's `open_view` tool (`apps/hub/app-actions.ts`), the turn's SSE stream carries `event: action` with `{type:"open", view}`. The page opens its own panels (memory, reminders, logs, chats) in any browser and passes native screens to the host. In a plain browser she's told those screens live in the Mac app.
+
+The hub's `open_app` tool opens an app installed on the Mac by name ("open Chrome"), in the Mac app only. The hub matches the name against the `.app` bundles in `/Applications`, `/System/Applications` (and their `Utilities`), `~/Applications` and Finder, so she can say "not installed" before anything happens; the action is `{type:"open_app", name}` with the installed name. The page passes it on as `openApp`, native talk handles it directly, and `AppLauncher` looks the name up again with the same folders and matching and launches only that bundle: never a path, file, URL or command. In a browser she says it works only in the Mac app.
 
 The host also sets `window.__NEFARITH_NATIVE__ = {platform, version}` and `<html data-native="macos">` before the page loads, so CSS can make room for the traffic lights.
 

@@ -4,12 +4,19 @@ import WebKit
 
 /// Commands the app sends into the theatre page. The page listens for
 /// `nefarith:native` events; see `apps/web/src/nativeBridge.ts`.
+/// The page's own panels a companion can open (open_view), as the page names them.
+enum PageView: String, CaseIterable {
+    case memory, reminders, logs, chats
+}
+
 enum TheatreCommand {
     case talk
     case stopTalking
     case summon(Companion)
     /// A turn happened outside the page (native talk): reload the open chat.
     case refresh
+    /// A native talk opened one of the page's own panels.
+    case open(PageView)
 
     var json: String {
         switch self {
@@ -17,6 +24,7 @@ enum TheatreCommand {
         case .stopTalking: #"{"type":"stop"}"#
         case .summon(let c): #"{"type":"summon","agent":"\#(c.rawValue)"}"#
         case .refresh: #"{"type":"refresh"}"#
+        case .open(let view): #"{"type":"open","view":"\#(view.rawValue)"}"#
         }
     }
 }
@@ -205,6 +213,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
+        case "openApp":
+            // A companion opened an app on the Mac (the hub's open_app): only a name comes in.
+            if let name = message["name"] as? String { AppLauncher.open(named: name) }
         case "thread":
             if let id = message["id"] as? String, !id.isEmpty { model.openThreadID = id }
         case "stage":

@@ -543,6 +543,55 @@ describe("reminders over HTTP", () => {
     const logged = db.listUsageEvents({ kind: "info" }).find((event) => event.detail === "reminder fired: take the pasta off");
     assert.ok(logged);
   });
+
+  it("gives one that went off a new time: pending again, nothing left of the firing, and it goes off again then", async () => {
+    const start = clock;
+    const thread = db.createThread("resched-1", "Chat", clock.toISOString(), "nef");
+    const due = db.reminders.add({ text: "move the car", dueAt: new Date(clock.getTime() + MIN).toISOString(), threadId: thread.id, agentId: null, now: clock.toISOString() });
+    clock = new Date(start.getTime() + MIN + 1000);
+    fireDueReminders({ db, now: clock, timeZone: LONDON });
+    const fired = db.reminders.get(due.id)!;
+    assert.equal(fired.status, "fired");
+    assert.ok(fired.message_id);
+
+    // Words alone can't change one that went off; a time in the past is refused.
+    const wordsOnly = await app.inject({ method: "PATCH", url: `/api/reminders/${due.id}`, payload: { text: "move the van" } });
+    assert.equal(wordsOnly.statusCode, 409);
+    assert.equal(wordsOnly.json().reason, "not-pending");
+    const past = await app.inject({ method: "PATCH", url: `/api/reminders/${due.id}`, payload: { at: "2026-12-03T15:00" } });
+    assert.equal(past.statusCode, 400);
+    assert.equal(past.json().reason, "past");
+    assert.equal(db.reminders.get(due.id)?.status, "fired");
+
+    const moved = await app.inject({ method: "PATCH", url: `/api/reminders/${due.id}`, payload: { text: "move the van", at: "2026-12-03T19:15" } });
+    assert.equal(moved.statusCode, 200);
+    const view = moved.json().reminder;
+    assert.equal(view.status, "pending");
+    assert.equal(view.text, "move the van");
+    assert.equal(view.dueAt, "2026-12-03T19:15:00.000Z");
+    assert.equal(view.dueLocal, "today at 7:15 pm");
+    assert.equal(view.firedAt, null);
+    assert.equal(view.seenAt, null);
+    assert.equal(view.late, false);
+    assert.equal(db.reminders.get(due.id)?.message_id, null);
+    // Not re-sent as an unseen nudge, and listed as coming up, not in the past week.
+    assert.equal(db.reminders.unseenFired().some((r) => r.id === due.id), false);
+    const lists = (await app.inject({ method: "GET", url: "/api/reminders" })).json();
+    assert.equal(lists.pending.some((r: { id: number }) => r.id === due.id), true);
+    assert.equal(lists.recent.some((r: { id: number }) => r.id === due.id), false);
+
+    assert.equal(fireDueReminders({ db, now: new Date("2026-12-03T19:14:00Z"), timeZone: LONDON }).some((e) => e.id === due.id), false);
+    const again = fireDueReminders({ db, now: new Date("2026-12-03T19:15:05Z"), timeZone: LONDON }).find((e) => e.id === due.id);
+    assert.ok(again);
+    assert.equal(again.late, false);
+    assert.equal(again.text, "move the van");
+
+    // Done stays done.
+    await app.inject({ method: "POST", url: `/api/reminders/${due.id}/done` });
+    const locked = await app.inject({ method: "PATCH", url: `/api/reminders/${due.id}`, payload: { at: "2026-12-03T21:00" } });
+    assert.equal(locked.statusCode, 409);
+    clock = start;
+  });
 });
 
 describe("reminders in a turn", () => {

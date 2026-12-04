@@ -82,8 +82,15 @@ describe("cast voices", () => {
     const agents = loadAgents(loadConfig().root);
     for (const agent of agents.values()) {
       const prompt = systemPromptFor(agent, "en", agents);
-      assert.match(prompt, /Your memory, reminder and open_view tools are your only tools here \(open_view opens this app's own screens, nothing else on the Mac\); call them, and never write a tool's name or a tool call as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
+      assert.match(prompt, /Your memory, reminder, open_view and open_app tools are your only tools here \(open_view opens this app's own screens; open_app opens an app installed on their Mac by name, only in the Mac app; nothing else on the Mac: no files, websites or commands\); call them, and never write a tool's name or a tool call as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
       assert.match(prompt, /end with exactly one line/);
+    }
+  });
+
+  it("never puts a name on the owner they didn't give, least of all a companion's (4 Dec: \"thank you, Nefarith\")", () => {
+    const agents = loadAgents(loadConfig().root);
+    for (const agent of agents.values()) {
+      assert.match(systemPromptFor(agent, "en", agents), /their name if a `\[memory preference …\]` line gives it; never make one up, and never call them by a name from the cast \(Nefarith, Amy, Sunny…\)/);
     }
   });
 

@@ -31,7 +31,7 @@ struct WakeMatcher: Sendable {
 
     /// Each companion's names, aliases and the mishearings speech recognition tends to give.
     static let names: [Companion: [String]] = [
-        .nef: ["nef", "nefarith", "neff", "nev", "neph", "nerf"],
+        .nef: ["nef", "nefarith", "neff", "nev", "neph", "nerf", "nephew", "neffy", "neft", "nefferith", "neferith"],
         .yuri: ["yuri", "yury", "yuuri", "uri", "youre", "yuree"],
         .capella: ["ellie", "elly", "elli", "elle", "ally", "allie", "capella", "capela"],
         .amethyst: ["amy", "aimee", "amie", "ami", "amethyst"],
@@ -311,12 +311,26 @@ final class WakeEngine: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var session = 0
+    /// A session whose audio has ended, waiting for the recognizer's final words.
+    private var finishing: Int?
+    /// How long to wait for those final words before giving up.
+    private static let finalWait: DispatchTimeInterval = .milliseconds(1500)
     private var forward: AsyncStream<[Float]>.Continuation?
     private var matched: Companion?
     private var stopped = false
 
     private let lock = NSLock()
     private var latestRemainder = ""
+
+    /// `NEF_WAKE_LOG_TEXT=1` (or a debug build) writes what the recognizer heard to talk.log,
+    /// to see why a phrase was missed. Off otherwise: what it hears isn't kept.
+    private static let logText: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return ProcessInfo.processInfo.environment["NEF_WAKE_LOG_TEXT"] == "1"
+        #endif
+    }()
 
     #if DEBUG
     /// `NEF_WAKE_FAKE=yuri` (and `NEF_WAKE_FAKE_REST="what's for dinner"`): see `startRecognition`.
@@ -436,7 +450,9 @@ final class WakeEngine: @unchecked Sendable {
         if request != nil {
             heard.append(chunk)
             request?.append(Self.buffer(chunk))
-            if event == .close { endRecognition() }
+            // A short phrase ("Hey Nef") often isn't in any partial result: the name only
+            // settles in the final one. So end the audio and wait for it, instead of cancelling.
+            if event == .close { finishRecognition() }
             return
         }
         preroll.append(chunk)
@@ -511,9 +527,7 @@ final class WakeEngine: @unchecked Sendable {
             beginForwarding(match)
             return
         }
-        #if DEBUG
-        if let text = texts.first { NativeTalk.log("wake: partial “\(text)”") }
-        #endif
+        if Self.logText, let text = texts.first { NativeTalk.log("wake: partial “\(text)”") }
     }
 
     private func beginForwarding(_ match: WakeMatcher.Match) {
@@ -540,7 +554,20 @@ final class WakeEngine: @unchecked Sendable {
         Task { @MainActor in onMatch(handoff) }
     }
 
+    private func finishRecognition() {
+        request?.endAudio()
+        request = nil
+        let id = session
+        finishing = id
+        queue.asyncAfter(deadline: .now() + Self.finalWait) { [self] in
+            guard finishing == id, session == id, matched == nil else { return }
+            NativeTalk.log("wake: speech, no name")
+            endRecognition()
+        }
+    }
+
     private func endRecognition() {
+        finishing = nil
         request?.endAudio()
         task?.cancel()
         request = nil

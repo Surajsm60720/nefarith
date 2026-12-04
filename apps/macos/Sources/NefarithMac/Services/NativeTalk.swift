@@ -424,6 +424,8 @@ final class NativeTalk {
                     if data["type"] as? String == "open", let view = data["view"] as? String {
                         Self.log("open \(view)")
                         openView(view)
+                    } else if data["type"] as? String == "open_app", let name = data["name"] as? String {
+                        AppLauncher.open(named: name)
                     }
                 case "error":
                     Self.log("turn error: \(data["error"] as? String ?? event.data)")

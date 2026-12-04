@@ -209,7 +209,8 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
     if (pendingRef.current.has(reminder.id)) return;
     setEditingId(reminder.id);
     setEditText(reminder.text);
-    setEditAt(toLocalInput(new Date(reminder.dueAt)));
+    // One that went off needs a new time: start from the next sensible one.
+    setEditAt(reminder.status === "fired" ? suggestedTime() : toLocalInput(new Date(reminder.dueAt)));
     setEditError("");
     setError("");
   }
@@ -223,7 +224,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
   async function saveEdit(event: FormEvent, reminder: Reminder) {
     event.preventDefault();
     const text = editText.trim();
-    const timeChanged = editAt !== toLocalInput(new Date(reminder.dueAt));
+    const timeChanged = reminder.status === "fired" || editAt !== toLocalInput(new Date(reminder.dueAt));
     const problem = draftProblem(text, editAt);
     if (problem && (timeChanged || !text)) {
       setEditError(problem);
@@ -243,6 +244,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
         body: JSON.stringify(patch),
       });
       const saved = readLists({ pending: [body.reminder] }).pending[0];
+      if (reminder.status === "fired") onChanged?.(saved ?? { ...reminder, status: "pending" });
       say(saved ? `Saved. ${sentenceCase(saved.dueLocal)}.` : "Saved.");
       stopEdit(reminder.id);
     } catch (err) {
@@ -324,44 +326,58 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
   const recent = lists?.recent ?? [];
   const minAt = toLocalInput(new Date(now + 60_000));
 
+  /** The edit form in place of a row: words and time for one coming up, a new time for one that went off. */
+  function editRow(reminder: Reminder, inFlight: true | undefined) {
+    const again = reminder.status === "fired";
+    return (
+      <li key={reminder.id} data-reminder={reminder.id} className="memory-item reminder-item editing" aria-busy={inFlight}>
+        <form className="reminder-edit" noValidate onSubmit={(event) => void saveEdit(event, reminder)} onKeyDown={(event) => onEditKey(event, reminder.id)}>
+          <label className="reminder-field">
+            <span>Remind me to</span>
+            <input
+              value={editText}
+              maxLength={TEXT_MAX}
+              autoFocus={!again}
+              aria-invalid={Boolean(editError) || undefined}
+              aria-describedby={editError ? `reminder-edit-error-${reminder.id}` : undefined}
+              onChange={(event) => setEditText(event.target.value)}
+            />
+          </label>
+          <label className="reminder-field">
+            <span>{again ? "Remind me again" : "When"}</span>
+            <input
+              type="datetime-local"
+              value={editAt}
+              min={minAt}
+              autoFocus={again}
+              aria-describedby={editError ? `reminder-edit-error-${reminder.id}` : undefined}
+              onChange={(event) => {
+                setEditAt(event.target.value);
+                if (editError) setEditError("");
+              }}
+            />
+          </label>
+          {editError ? (
+            <p className="logs-error" id={`reminder-edit-error-${reminder.id}`} role="alert">
+              {editError}
+            </p>
+          ) : null}
+          <div className="memory-actions">
+            <button type="button" className="memory-action" onClick={() => stopEdit(reminder.id)}>
+              Cancel
+            </button>
+            <button type="submit" className="memory-action primary" aria-disabled={inFlight} disabled={!editText.trim()}>
+              Save
+            </button>
+          </div>
+        </form>
+      </li>
+    );
+  }
+
   function row(reminder: Reminder) {
     const inFlight = pending.has(reminder.id) || undefined;
-    if (editingId === reminder.id) {
-      return (
-        <li key={reminder.id} data-reminder={reminder.id} className="memory-item reminder-item editing" aria-busy={inFlight}>
-          <form className="reminder-edit" onSubmit={(event) => void saveEdit(event, reminder)} onKeyDown={(event) => onEditKey(event, reminder.id)}>
-            <label className="reminder-field">
-              <span>Remind me to</span>
-              <input
-                value={editText}
-                maxLength={TEXT_MAX}
-                autoFocus
-                aria-invalid={Boolean(editError) || undefined}
-                aria-describedby={editError ? `reminder-edit-error-${reminder.id}` : undefined}
-                onChange={(event) => setEditText(event.target.value)}
-              />
-            </label>
-            <label className="reminder-field">
-              <span>When</span>
-              <input type="datetime-local" value={editAt} min={minAt} onChange={(event) => setEditAt(event.target.value)} />
-            </label>
-            {editError ? (
-              <p className="logs-error" id={`reminder-edit-error-${reminder.id}`} role="alert">
-                {editError}
-              </p>
-            ) : null}
-            <div className="memory-actions">
-              <button type="button" className="memory-action" onClick={() => stopEdit(reminder.id)}>
-                Cancel
-              </button>
-              <button type="submit" className="memory-action primary" aria-disabled={inFlight} disabled={!editText.trim()}>
-                Save
-              </button>
-            </div>
-          </form>
-        </li>
-      );
-    }
+    if (editingId === reminder.id) return editRow(reminder, inFlight);
     // "in 2 h" helps today; past a day the date already says it.
     const soon = Date.parse(reminder.dueAt) - now < 86_400_000 ? untilWords(reminder.dueAt, now) : "";
     return (
@@ -415,6 +431,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
   function recentRow(reminder: Reminder) {
     const tag = recentTag(reminder);
     const inFlight = pending.has(reminder.id) || undefined;
+    if (editingId === reminder.id) return editRow(reminder, inFlight);
     return (
       <li key={reminder.id} data-reminder={reminder.id} className={`memory-item reminder-item past tone-${tag.tone}`} aria-busy={inFlight}>
         <p className="memory-text">
@@ -428,6 +445,16 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
           </span>
           {reminder.status === "fired" ? (
             <span className="memory-actions">
+              <button
+                type="button"
+                className="memory-action memory-edit-button"
+                data-action="edit"
+                aria-disabled={inFlight}
+                aria-label={`New time: ${reminder.text}`}
+                onClick={() => startEdit(reminder)}
+              >
+                New time
+              </button>
               <button
                 type="button"
                 className="memory-action"

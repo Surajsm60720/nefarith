@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "vitest";
 import { createMemoryStore, ftsQuery, normalizeMemoryKey } from "./memory-store.ts";
 import { chunkNote } from "./notes.ts";
-import { friendshipLevel, turnContext } from "./turn-context.ts";
+import { callsByCastName, friendshipLevel, turnContext } from "./turn-context.ts";
 
 describe("memory store", () => {
   const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
@@ -281,5 +281,25 @@ describe("the watch note after a crisis elsewhere (owner, 3 Dec: a birthday line
     assert.match(turnContext({ ...base, browserScreens: true }) ?? "", /only in the Nefarith Mac app/);
     assert.doesNotMatch(turnContext(base) ?? "", /Mac app/);
     assert.match(turnContext({ ...base, openAsked: true }) ?? "", /even if you opened it earlier/);
+  });
+});
+
+describe("the owner's name (4 Dec: Amy called the owner \"Nefarith\")", () => {
+  it("spots a reply that calls someone by a cast name", () => {
+    assert.ok(callsByCastName("Oh. Um... thank you, Nefarith. I was just being silly."));
+    assert.ok(callsByCastName("Ha, Nefarith, now that's a lovely bit of mischief."));
+    assert.equal(callsByCastName("Nef handles that one, not me."), false);
+    assert.equal(callsByCastName("Thank you, love."), false);
+  });
+
+  it("tells a companion coming in partway what she's answering, and that she doesn't know their name", () => {
+    const context = turnContext({ speakerId: "sonora", memories: [], notes: [], joining: "Hey Sunny, do you mind taking a walk?" }) ?? "";
+    assert.match(context, /coming into this chat partway[^\n]*\("Hey Sunny, do you mind taking a walk\?"\)/);
+    assert.match(context, /You don't know their name[^\n]*Never call them Nefarith/);
+    // A name they gave is kept: no name line.
+    assert.doesNotMatch(turnContext({ speakerId: "sonora", memories: [], notes: [], joining: "hi", ownerNameKnown: true }) ?? "", /their name/);
+    // Talking with them all along: neither.
+    assert.doesNotMatch(turnContext({ speakerId: "sonora", memories: [], notes: [] }) ?? "", /partway|their name/);
+    assert.match(turnContext({ speakerId: "amethyst", memories: [], notes: [], calledOwnerByCastName: true }) ?? "", /You don't know their name/);
   });
 });

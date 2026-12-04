@@ -25,6 +25,9 @@ import Testing
         #expect(who("hey ally") == .capella)
         #expect(who("Hey a cappella") == .capella)
         #expect(who("Hey Neff") == .nef)
+        // What the recognizer wrote for "Hey Nef" in testing.
+        #expect(who("Hey nephew") == .nef)
+        #expect(who("hey Neferith what time is it") == .nef)
         #expect(who("Hey Nev") == .nef)
         #expect(who("Hey Nef arith") == .nef)
         #expect(who("Hey Nefereth") == .nef)

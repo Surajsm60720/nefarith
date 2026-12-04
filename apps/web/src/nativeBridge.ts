@@ -7,6 +7,8 @@
  *   { type: "stop" }                 stop listening, like Escape
  *   { type: "summon", agent: id }    bring a companion on stage
  *   { type: "refresh" }              a turn happened outside the page (native talk): reload the open chat
+ *   { type: "open", view }           a companion opened one of the page's panels during a native talk:
+ *                                    memory | reminders | logs | chats
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -17,6 +19,7 @@
  *   { type: "drag" }                     mouse down on empty top bar: move the window
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
  *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
+ *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -31,7 +34,8 @@ export type NativeCommand =
   | { type: "talk" }
   | { type: "stop" }
   | { type: "summon"; agent: string }
-  | { type: "refresh" };
+  | { type: "refresh" }
+  | { type: "open"; view: "memory" | "reminders" | "logs" | "chats" };
 
 export type NativeMessage =
   | { type: "ready" }
@@ -41,7 +45,8 @@ export type NativeMessage =
   | { type: "thread"; id: string }
   | { type: "drag" }
   | { type: "zoom" }
-  | { type: "open"; view: string };
+  | { type: "open"; view: string }
+  | { type: "openApp"; name: string };
 
 type Handler = { postMessage(message: unknown): void };
 
@@ -77,6 +82,9 @@ export function parseCommand(detail: unknown): NativeCommand | null {
   const d = detail as Record<string, unknown>;
   if (d.type === "talk" || d.type === "stop" || d.type === "refresh") return { type: d.type };
   if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
+  if (d.type === "open" && (d.view === "memory" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
+    return { type: "open", view: d.view };
+  }
   return null;
 }
 
@@ -159,4 +167,16 @@ export function viewTarget(view: unknown): ViewTarget | null {
     return view === "settings" || view === "settings.voice" ? { kind: "rail", tab: "settings" } : null;
   }
   return null;
+}
+
+/**
+ * The app a turn's `action` event asks the Mac to open ({ type: "open_app", name }), or null.
+ * Only a name goes to the host; it finds the app itself and launches nothing but an app.
+ */
+export function appToOpen(action: unknown): string | null {
+  if (!action || typeof action !== "object") return null;
+  const a = action as Record<string, unknown>;
+  if (a.type !== "open_app" || typeof a.name !== "string") return null;
+  const name = a.name.trim();
+  return name && name.length <= 80 && !/[/\\:~]/.test(name) ? name : null;
 }

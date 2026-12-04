@@ -1,4 +1,4 @@
-import { asksToOpen, claimsToOpen, createAppToolbox, deniesOpening, OPEN_NOTE, type ClientKind } from "./app-actions.ts";
+import { asksToOpen, claimsToOpen, createAppToolbox, deniesOpening, OPEN_NOTE, viewNamed, type ClientKind } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -41,7 +41,7 @@ import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
-import { replyLanguage, turnContext } from "./turn-context.ts";
+import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
@@ -588,6 +588,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const remindersBox = reminderBox;
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
+    // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
+    const replyBefore = before.findLast((message) => message.role === "assistant");
+    const joining = !chimeIn && replyBefore != null && replyBefore.agent_id !== speaker.id;
+    const ownerNameKnown = db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
     const appBox = createAppToolbox({ ownerText: content, client: input.client ?? "web", previousReply, onOpen: (action) => emit("action", action) });
     const trailing = turnContext({
       speakerId: speaker.id,
@@ -612,6 +616,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       openAsked: asksToOpen(content),
       playfulScare: playfulScare(content),
       doneThisTurn: doneBefore,
+      joining: joining ? content : undefined,
+      ownerNameKnown,
+      calledOwnerByCastName: replyBefore?.agent_id === speaker.id && callsByCastName(replyBefore.content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
       reminders:
         listed || recentFired.length || talksTime
@@ -690,7 +697,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       onEndTurn: () => {
         // "I'll open it" with no open_view call opened nothing: one quiet pass to make the call.
         const saidSoFar = parseHandoffDirective(gate.raw()).cleanText;
-        if (appBox.calls() === 0 && asksToOpen(content) && (claimsToOpen(saidSoFar) || deniesOpening(saidSoFar, selfNames(speaker.id)))) {
+        // 4 Dec: "Reminders, opening now." with no call slipped past the claim check, so asking for a screen
+        // by name ("open the reminder page") gets the pass too.
+        if (appBox.calls() === 0 && asksToOpen(content) && (claimsToOpen(saidSoFar) || deniesOpening(saidSoFar, selfNames(speaker.id)) || viewNamed(content))) {
           emitStep(reader.flush());
           return OPEN_NOTE;
         }

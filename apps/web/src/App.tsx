@@ -59,7 +59,7 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { appToOpen, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -665,6 +665,9 @@ export default function App() {
           // A companion opened a screen: one of this page's panels, or a native window.
           const action = payload as unknown as { type?: string; view?: unknown };
           if (action.type === "open") openView(action.view);
+          // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
+          const app = appToOpen(action);
+          if (app) postNative({ type: "openApp", name: app });
         } else if (eventName === "agent") {
           const arriving = payload as {
             id?: string;
@@ -1419,6 +1422,9 @@ export default function App() {
       talk.stop();
     } else if (command.type === "summon" && isCastAgentId(command.agent)) {
       void selectAgent(command.agent);
+    } else if (command.type === "open") {
+      // A native talk opened one of this page's panels.
+      openView(command.view);
     } else if (command.type === "refresh") {
       // The Mac app changed something with the window closed (a talk, a quick reminder or note): reload.
       void reloadThreads().catch(() => undefined);

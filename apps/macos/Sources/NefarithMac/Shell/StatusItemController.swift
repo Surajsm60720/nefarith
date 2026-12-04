@@ -131,11 +131,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         bring.submenu = sub
         menu.addItem(bring)
 
+        // A quick way to close the mic without opening Settings.
+        let wake = action("Listen for “Hey …”", #selector(toggleWake))
+        wake.state = model.prefs.listenForWakePhrases ? .on : .off
+        menu.addItem(wake)
+
         menu.addItem(.separator())
         menu.addItem(action("Open Nefarith", #selector(openTheatre), key: "o"))
         menu.addItem(action("Settings…", #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(action("Quit Nefarith", #selector(quit), key: "q"))
+    }
+
+    @objc private func toggleWake() {
+        model.prefs.listenForWakePhrases.toggle()
     }
 
     private func action(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {

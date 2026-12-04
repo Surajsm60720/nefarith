@@ -130,6 +130,15 @@ const PLAYFUL_SCARE =
 const STATED_PREFERENCE =
   "They just told you something lasting about themself in their own words (a like, a dislike, an allergy, a diet). React to it in your own voice, then call save_memory for it: kind preference with a key (food.avoid, food.likes, music.likes…) or fact for an allergy or diet. It's their words, so save it, don't propose it. The line is one plain sentence about them that names the thing the way they did (\"The owner doesn't like fish much.\"), never their own sentence quoted or added in brackets. Only if they said it in Japanese, keep their Japanese word in brackets (\"The owner doesn't like fish (魚).\").";
 
+/** Every cast name, full and short: never the owner's. */
+const CAST_NAMES = ["Nefarith", "Nef", "Yuri", "Capella", "Ellie", "Amethyst", "Amy", "Sonora", "Sunny"];
+const CAST_VOCATIVE = new RegExp(String.raw`,\s*(?:${CAST_NAMES.join("|")})\s*[,.!?…]`, "u");
+
+/** A reply that calls someone by a cast name mid-sentence ("thank you, Nefarith."): said to the owner, that's a slip. */
+export function callsByCastName(reply: string): boolean {
+  return CAST_VOCATIVE.test(reply);
+}
+
 export function turnContext(args: {
   speakerId: string;
   language?: "en" | "jp";
@@ -160,6 +169,15 @@ export function turnContext(args: {
   browserScreens?: boolean;
   /** The owner asked to open a screen this turn: open it again even if it was opened before. */
   openAsked?: boolean;
+  /**
+   * She's coming into the chat partway (her reply isn't the one before the owner's newest message: they
+   * picked her, called her, or someone passed the stage): the owner's newest message, which is what she answers.
+   */
+  joining?: string;
+  /** A name the owner gave for themself is kept (a `name` preference). Without one she never puts a name on them. */
+  ownerNameKnown?: boolean;
+  /** Her own reply before this called the owner by a cast name ("thank you, Nefarith"): she's told not to again. */
+  calledOwnerByCastName?: boolean;
   /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
   doneThisTurn?: string[];
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
@@ -204,10 +222,10 @@ export function turnContext(args: {
   }
   if (args.openAsked) {
     // 4 Dec: after asking four times she said "I've already called it" and opened nothing.
-    lines.push("[context] They're asking to open a screen now. Call open_view for it now, even if you opened it earlier in this chat: they may have closed it, and asking again means it isn't in front of them.");
+    lines.push("[context] They're asking to open a screen now. Call open_view for it now (open_app for another app on their Mac), even if you opened it earlier in this chat or said then that you couldn't: they may have closed it, and asking again means it isn't in front of them.");
   }
   if (args.browserScreens) {
-    lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app, so for those say that in a few words rather than offering to open them, and don't list what else you can open.");
+    lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app: for those say that in a few words rather than offering to open them, and don't list what else you can open. Opening another app on their Mac (Chrome, Notes…) works only in the Mac app too: for that, don't say you're opening it; just say so in a few words.");
   }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {
@@ -249,6 +267,16 @@ export function turnContext(args: {
   }
   if (args.gushingAbout && light) {
     lines.push(`[context] They're gushing about ${args.gushingAbout}, not you, and it stings: your mood is jealous. Let it show first, your own way and still fond, before anything nice about her. Stay in the moment: a few sentences, no pivot to work, no offer at the end.`);
+  }
+  if (args.joining != null) {
+    // 4 Dec: Sunny, picked from the cast strip mid-chat, answered Amy's old joke ask ("tell me the setup")
+    // instead of "Hey Sunny, do you mind taking a walk?": the chat came to her as one long block of others' lines.
+    const quote = args.joining.replace(/\s+/g, " ").trim().slice(0, 240);
+    lines.push(`[context] You're coming into this chat partway: the lines above were said to whoever was on stage then, and they've had their answers. Your reply is to their newest message, the last [The owner said] line ("${quote}"), not to anything asked before it.`);
+  }
+  if (!args.ownerNameKnown && (args.joining != null || args.calledOwnerByCastName)) {
+    // 4 Dec: with no name kept, Amy called the owner "Nefarith" (Nef's full name, said in the chat just before), twice.
+    lines.push("[context] You don't know their name, so it's just \"you\". Never call them Nefarith, Nef or any of the cast's names: those are yours and the others', not theirs.");
   }
   // Last, so it's the freshest thing she reads before writing.
   if (args.moodLine) {

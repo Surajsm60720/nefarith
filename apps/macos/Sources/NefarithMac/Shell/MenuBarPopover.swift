@@ -186,6 +186,8 @@ private struct PopoverContent: View {
     let actions: AppDelegate
     let close: () -> Void
     let onHeight: (CGFloat) -> Void
+    /// The quick add is open and takes Escape itself (out of its time picker, or folding up).
+    @State private var quickAddHoldsEscape = false
 
     var body: some View {
         let companion = model.onStage
@@ -201,11 +203,13 @@ private struct PopoverContent: View {
             footer
         }
         .background {
-            // Escape closes the panel (the quick-add field takes it first while it's open).
+            // Escape closes the panel; while the quick add is open, it takes Escape itself.
             Button("Close", action: close)
                 .keyboardShortcut(.cancelAction)
+                .disabled(quickAddHoldsEscape)
                 .hidden()
         }
+        .onPreferenceChange(QuickAddHoldsEscape.self) { quickAddHoldsEscape = $0 }
         .padding(16)
         .frame(width: MenuBarPopoverController.width)
         .fixedSize(horizontal: false, vertical: true)

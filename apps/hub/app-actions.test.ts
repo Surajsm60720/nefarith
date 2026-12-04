@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { APP_TOOLS, APP_VIEWS, asksToOpen, claimsToOpen, deniesOpening, clientKind, createAppToolbox, type AppActionEvent } from "./app-actions.ts";
+import { APP_TOOLS, APP_VIEWS, appFolders, asksToOpen, claimsToOpen, cleanAppName, deniesOpening, clientKind, createAppToolbox, installedApps, matchApp, viewNamed, type AppActionEvent } from "./app-actions.ts";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { roundGuidance, roundSettled } from "./memory-tools.ts";
 
 const call = (view: unknown) => ({ id: `toolu_${Math.random()}`, name: "open_view", input: { view } });
@@ -11,7 +14,7 @@ function box(ownerText: string, client: "macos" | "web" = "macos") {
 
 describe("open_view", () => {
   it("is one closed tool listing every view", () => {
-    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view"]);
+    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app"]);
     assert.equal(APP_TOOLS[0]!.input_schema.additionalProperties, false);
     assert.deepEqual((APP_TOOLS[0]!.input_schema.properties.view as { enum: string[] }).enum, [...APP_VIEWS]);
     assert.ok(Object.isFrozen(APP_TOOLS));
@@ -105,5 +108,101 @@ describe("open_view written as text", () => {
     assert.ok(claims("Open View: settings.voice."));
     assert.ok(claims("open_view(settings)"));
     assert.equal(claims("You can open the view from the menu."), false);
+  });
+});
+
+describe("open_view, 4 Dec: \"Reminders, opening now.\" opened nothing", () => {
+  it("hears that as a promise to open", () => {
+    for (const text of ["Reminders, opening now.", "Chats, coming up.", "Here you go.", "Okay, bringing them up."]) assert.ok(claimsToOpen(text), text);
+    for (const text of ["Your meeting is at six.", "I can't open that one."]) assert.equal(claimsToOpen(text), false, text);
+  });
+
+  it("knows which screen the owner's words name", () => {
+    assert.equal(viewNamed("Can you open the reminder page for me, please?"), "reminders");
+    assert.equal(viewNamed("Can you show me my, uh, chats."), "chats");
+    assert.equal(viewNamed("pull up my memories"), "memory");
+    assert.equal(viewNamed("open the settings"), "settings");
+    assert.equal(viewNamed("Can you open Google Chrome for me?"), null);
+  });
+});
+
+describe("open_app", () => {
+  const apps = ["Google Chrome", "Safari", "Notes", "Music", "FaceTime", "Visual Studio Code", "Chrome Remote Desktop"];
+  const app = (name: unknown) => ({ id: `toolu_${Math.random()}`, name: "open_app", input: { name } });
+  function appBox(ownerText: string, client: "macos" | "web" = "macos", installed = apps) {
+    const events: AppActionEvent[] = [];
+    return { events, tools: createAppToolbox({ ownerText, client, apps: () => installed, onOpen: (event) => events.push(event) }) };
+  }
+
+  it("finds an app the way it's said", () => {
+    assert.equal(matchApp("Chrome", apps), "Google Chrome");
+    assert.equal(matchApp("google chrome", apps), "Google Chrome");
+    assert.equal(matchApp("the Chrome browser", apps), "Google Chrome");
+    assert.equal(matchApp("SAFARI", apps), "Safari");
+    assert.equal(matchApp("the Notes app", apps), "Notes");
+    assert.equal(matchApp("face time", apps), "FaceTime");
+    assert.equal(matchApp("Visual Studio", apps), "Visual Studio Code");
+    assert.equal(matchApp("Photoshop", apps), null);
+    assert.equal(matchApp("note", apps), null);
+  });
+
+  it("opens an installed app in the Mac app (4 Dec: \"Can you open Google Chrome for me?\")", () => {
+    const { events, tools } = appBox("Can you open Google Chrome for me?");
+    const outcome = tools.apply(app("Chrome"));
+    assert.equal(outcome.status, "opened");
+    assert.match(outcome.content, /Opened Google Chrome/);
+    assert.deepEqual(events, [{ type: "open_app", name: "Google Chrome" }]);
+    assert.equal(tools.apply(app("Google Chrome")).status, "duplicate");
+    assert.equal(events.length, 1);
+  });
+
+  it("says so when it isn't installed, and guesses nothing", () => {
+    const { events, tools } = appBox("open Photoshop");
+    const outcome = tools.apply(app("Photoshop"));
+    assert.equal(outcome.status, "unavailable");
+    assert.match(outcome.content, /No app called "Photoshop" is installed/);
+    assert.equal(events.length, 0);
+  });
+
+  it("in a browser says it works only in the Mac app", () => {
+    const { events, tools } = appBox("Can you open Safari?", "web");
+    const outcome = tools.apply(app("Safari"));
+    assert.equal(outcome.status, "unavailable");
+    assert.match(outcome.content, /only in the Nefarith Mac app/);
+    assert.equal(events.length, 0);
+  });
+
+  it("takes only a name: never a path, URL or command", () => {
+    for (const bad of ["/Applications/Safari.app", "../../bin/sh", "~/x", "https://example.com", "file:///etc/passwd", "Safari; rm -rf /", "$(id)", "`whoami`", "", 42, null]) {
+      assert.equal(cleanAppName(bad), null, String(bad));
+      const { events, tools } = appBox("open it");
+      assert.equal(tools.apply(app(bad)).status, "refused", String(bad));
+      assert.equal(events.length, 0);
+    }
+    assert.equal(cleanAppName(" Safari.app "), "Safari");
+  });
+
+  it("opens nothing they didn't ask for", () => {
+    const { events, tools } = appBox("I love Safari");
+    assert.equal(tools.apply(app("Safari")).status, "refused");
+    assert.equal(events.length, 0);
+  });
+
+  it("lists only .app bundles in the app folders, and passes the name on when it can't see any", () => {
+    const root = mkdtempSync(join(tmpdir(), "nef-apps-"));
+    try {
+      for (const entry of ["Google Chrome.app", "Notes.app", "notes.txt", ".Hidden.app"]) mkdirSync(join(root, entry));
+      const found = installedApps([root, join(root, "missing")]);
+      assert.ok(found.includes("Google Chrome") && found.includes("Notes"));
+      assert.ok(!found.includes("notes.txt") && !found.includes(".Hidden"));
+      assert.deepEqual(installedApps([join(root, "missing")]), []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    assert.ok(appFolders("/Users/x").includes("/Users/x/Applications"));
+    // A hub that can't see the Mac's apps (not on the Mac): the Mac app looks the name up itself.
+    const { events, tools } = appBox("open Notes", "macos", []);
+    assert.equal(tools.apply(app("Notes")).status, "opened");
+    assert.deepEqual(events, [{ type: "open_app", name: "Notes" }]);
   });
 });

@@ -326,3 +326,116 @@ describe("care and whisper across a chat", () => {
     for (const context of all) assert.match(context, /reach real help now/);
   });
 });
+
+describe("a companion who comes in partway (4 Dec)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-joining-"));
+  const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  let db: Db;
+  let next = "mood happy 0.5\nSure.";
+  /** What each request carried: the hub lines and the newest history line. */
+  const sent: { trailing: string; last: string }[] = [];
+  /** The quiet pass's note, when the hub asked for one. */
+  const notes: string[] = [];
+  /** A tool call the scripted model makes only in the quiet pass. */
+  let quietCall: { name: string; input: Record<string, unknown> } | null = null;
+
+  const anthropic: ReturnType<typeof createAnthropic> = {
+    health: async () => ({ ok: true, detail: "scripted" }),
+    async streamReply(args) {
+      sent.push({ trailing: args.trailingContext ?? "", last: args.history.at(-1)?.content ?? "" });
+      const raw = next;
+      args.handlers.onText(raw);
+      const note = args.onEndTurn?.(raw);
+      if (note) {
+        notes.push(note);
+        if (quietCall) await args.onToolCalls?.([{ id: "toolu_quiet", ...quietCall }], { hiddenWords: false });
+      }
+      const parsed = parseReply(raw);
+      args.handlers.onDone({
+        text: raw,
+        emotion: parsed.emotion,
+        model: "claude-haiku-5-5",
+        sentences: parsed.sentences,
+        latencyMs: 1,
+        ttftMs: 1,
+        inputTokens: 1,
+        outputTokens: 1,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        thinking: "off",
+      });
+    },
+  };
+
+  beforeAll(() => {
+    db = openDb(testCfg);
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function say(threadId: string, content: string, reply: string, client: "macos" | "web" = "web") {
+    next = reply;
+    const events: { event: string; data: unknown }[] = [];
+    const runTurn = createTurnRunner({
+      cfg: testCfg,
+      db,
+      anthropic,
+      agents,
+      liveSpeech: createLiveSpeech(),
+      speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, emit: (event, data) => events.push({ event, data }) });
+    return { context: sent.at(-1)!.trailing, events };
+  }
+  /** The owner taps someone in the cast strip before talking (POST /handoff). */
+  const pick = (threadId: string, agentId: string) => db.setActiveAgent(threadId, agentId, new Date().toISOString());
+
+  it("answers the newest message and never names the owner after the cast", async () => {
+    db.createThread("j1", "New chat", new Date().toISOString(), "nef");
+    const nefTurn = await say("j1", "Hey, Nef, Nefarith.", "mood happy 0.4\nHey yourself. Did you just want to say my full name?");
+    // Nef has been talking with them all along: nothing extra.
+    assert.doesNotMatch(nefTurn.context, /coming into this chat partway|don't know their name/);
+
+    pick("j1", "amethyst");
+    const joke = await say("j1", "Can you go ahead and tell me some joke right now?", "mood laughing 0.6\nHa, Nefarith, now that's a lovely bit of mischief.");
+    assert.match(joke.context, /coming into this chat partway[^\n]*\("Can you go ahead and tell me some joke right now\?"\)/);
+    assert.match(joke.context, /You don't know their name[^\n]*Never call them Nefarith/);
+
+    // Her own last reply called them "Nefarith": told not to again, though she isn't new here now.
+    const thanks = await say("j1", "Nobody's judging you, Amy.", "mood flustered 0.5\nOh. Um, thank you.");
+    assert.doesNotMatch(thanks.context, /coming into this chat partway/);
+    assert.match(thanks.context, /You don't know their name/);
+
+    // Sunny, picked next, answers the walk, not the old joke ask.
+    pick("j1", "sonora");
+    const walk = await say("j1", "Hey Sunny, do you mind taking a walk?", "mood happy 0.6\nA walk? Yes!");
+    assert.match(walk.context, /\("Hey Sunny, do you mind taking a walk\?"\), not to anything asked before it/);
+    assert.doesNotMatch(walk.context, /tell me some joke/);
+    // The owner's newest line is the last thing in her history.
+    assert.equal(sent.at(-1)!.last, "Hey Sunny, do you mind taking a walk?");
+  });
+
+  it("with a name kept, says nothing about names", async () => {
+    db.memory.save({ content: "The owner's name is Sam.", kind: "preference", key: "name", origin: "owner", now: new Date().toISOString() });
+    db.createThread("j2", "New chat", new Date().toISOString(), "nef");
+    await say("j2", "Hey Nef.", "mood happy 0.4\nHey.");
+    pick("j2", "yuri");
+    const context = (await say("j2", "Hey Yuri, how are you?", "mood happy 0.4\nWell, thank you.")).context;
+    assert.match(context, /coming into this chat partway/);
+    assert.doesNotMatch(context, /don't know their name/);
+    db.memory.list({ kind: "preference" }).forEach((memory) => db.memory.remove(memory.id));
+  });
+
+  it("opens the reminders she said she was opening (4 Dec: \"Reminders, opening now.\" opened nothing)", async () => {
+    db.createThread("j3", "New chat", new Date().toISOString(), "nef");
+    quietCall = { name: "open_view", input: { view: "reminders" } };
+    const { events } = await say("j3", "Can you open the reminder page for me, please?", "mood neutral 0.2\nReminders, opening now.", "macos");
+    quietCall = null;
+    assert.equal(notes.length, 1);
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
+  });
+});

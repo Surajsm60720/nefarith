@@ -35,7 +35,7 @@ const zodError = (error: z.ZodError) =>
 
 const REMINDER_ERRORS = {
   "not-found": [404, "Reminder not found"],
-  "not-pending": [409, "Only a reminder that hasn't gone off can be changed"],
+  "not-pending": [409, "Only a reminder still waiting can have its words changed; one that went off can be given a new time"],
   "not-cancelled": [409, "That reminder wasn't cancelled"],
   expired: [404, "Too late to bring that one back"],
   cancelled: [409, "That reminder was cancelled"],

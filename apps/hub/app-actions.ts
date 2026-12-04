@@ -1,3 +1,6 @@
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
 
 /**
@@ -6,10 +9,11 @@ import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
  * panels anywhere, and the native windows (Settings, guide, setup) through
  * the Mac app's bridge (apps/web/src/nativeBridge.ts).
  *
- * Nothing here touches the machine itself. Other apps and System Settings
- * stay out of reach, so a companion says plainly she can't open those.
+ * open_app opens an app installed on the Mac ("open Chrome"), in the Mac app
+ * only: the hub finds the app by name in the usual app folders and the Mac app
+ * launches that .app bundle (AppLauncher.swift). Nothing else on the machine
+ * is reachable: no files, websites or commands.
  */
-
 export const APP_VIEWS = [
   "settings",
   "settings.chat",
@@ -42,17 +46,17 @@ export function clientKind(header: unknown): ClientKind {
   return typeof header === "string" && header.trim().toLowerCase() === "macos" ? "macos" : "web";
 }
 
-/** The `action` event a turn sends when a screen should open. */
-export type AppActionEvent = { type: "open"; view: AppView };
+/** The `action` event a turn sends when a screen or an app should open. */
+export type AppActionEvent = { type: "open"; view: AppView } | { type: "open_app"; name: string };
 
-export const APP_TOOL_NAMES = ["open_view"] as const;
+export const APP_TOOL_NAMES = ["open_view", "open_app"] as const;
 
 /** Sent after the reminder tools on every reply, in this fixed order: part of the cached prefix. */
 export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
   {
     name: "open_view",
     description:
-      "Open one of this app's own screens when the owner asks to see or open it (\"bring up Settings\", \"show me my reminders\", \"open the voice settings\", \"show me the guide again\"). Anyone can do this; no summon. Only this app's screens: other apps, files and the Mac's System Settings are out of reach. The result says whether it opened.",
+      "Open one of this app's own screens when the owner asks to see or open it (\"bring up Settings\", \"show me my reminders\", \"open the voice settings\", \"show me the guide again\"). Anyone can do this; no summon. Only this app's screens: another app on their Mac goes through open_app; files are out of reach. The result says whether it opened.",
     input_schema: {
       type: "object",
       properties: {
@@ -64,6 +68,19 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
         },
       },
       required: ["view"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "open_app",
+    description:
+      "Open an app installed on their Mac (\"open Chrome\", \"launch Notes\", \"can you open Music?\") when they ask for it. Anyone can do this; no summon. Apps only, by name: never a file, a website or a command. Works only in the Nefarith Mac app. The result says whether it opened or isn't installed.",
+    input_schema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "The app's name, as they said it: Chrome, Safari, Notes, Music, Visual Studio Code…" },
+      },
+      required: ["name"],
       additionalProperties: false,
     },
   },
@@ -105,7 +122,7 @@ export function answersOpenOffer(ownerText: string, previousReply: string | unde
  * A negative ("I can't open…") is not a claim.
  */
 const OPEN_CLAIM =
-  /(?:^|[.!?]\s+|,\s*)(?:(?:sure|okay|ok|fine|right|yep|alright)[,.!]?\s+)?(?:(?:i'll|i will|let me|i'm|i am|i've)\s+(?:just\s+|go(?:nna)?\s+)?(?:open(?:ing|ed)?|bring(?:ing)? (?:it |that |them )?up|pull(?:ing)? (?:it |that |them )?up|show(?:ing)? you)|opening (?:it|that|them|the|your|up))\b/i;
+  /(?:^|[.!?]\s+|,\s*)(?:(?:sure|okay|ok|fine|right|yep|alright)[,.!]?\s+)?(?:(?:i'll|i will|let me|i'm|i am|i've)\s+(?:just\s+|go(?:nna)?\s+)?(?:open(?:ing|ed)?|bring(?:ing)? (?:it |that |them )?up|pull(?:ing)? (?:it |that |them )?up|show(?:ing)? you)|opening (?:it|that|them|the|your|up|now|right now)|(?:bringing|pulling) (?:it |that |them )?up|coming (?:right )?up|here (?:it is|they are|you go))\b/i;
 
 export function claimsToOpen(reply: string): boolean {
   const text = reply.replace(/[’]/g, "'");
@@ -130,7 +147,96 @@ export function deniesOpening(reply: string, selfNames: string[]): boolean {
 
 /** The quiet follow-up when she said she'd open a screen but made no call. */
 export const OPEN_NOTE =
-  "[context] You told them you'd open a screen, but you didn't call open_view, so nothing opened. If they asked to see one of this app's screens, call open_view now with it. Write no words: nothing you write now is shown. If there's nothing to open, reply with nothing.";
+  "[context] You told them you'd open something, but you didn't call open_view or open_app, so nothing opened. If they asked to see one of this app's screens, call open_view now with it; if they asked for another app on their Mac, call open_app with its name. Write no words: nothing you write now is shown. If there's nothing to open, reply with nothing.";
+
+/** The app screen the owner's words name ("the reminder page", "my chats"), if any. */
+export function viewNamed(ownerText: string): AppView | null {
+  const text = ownerText.toLowerCase();
+  if (/\breminders?\b|リマインダー/.test(text)) return "reminders";
+  if (/\bmemor(?:y|ies)\b|記憶|メモリー/.test(text)) return "memory";
+  if (/\bchats?\b|\bconversations?\b|会話|チャット/.test(text)) return "chats";
+  if (/\blogs?\b|ログ/.test(text)) return "logs";
+  if (/\bsettings?\b|\bpreferences\b|設定/.test(text)) return "settings";
+  if (/\bguide\b|\btour\b|ガイド/.test(text)) return "guide";
+  return null;
+}
+
+/*
+ * Apps on the Mac. The hub runs on the owner's Mac, so it can see which apps
+ * are installed and tell her "not installed" before she says anything; the
+ * Mac app looks the name up again itself and only ever launches a .app bundle
+ * from these folders (AppLauncher.swift keeps the same list and matching).
+ */
+export function appFolders(home = homedir()): string[] {
+  return ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", join(home, "Applications")];
+}
+
+/** Names of the apps in the usual folders ("Google Chrome", "Notes"), plus Finder. Empty when none can be read. */
+export function installedApps(folders = appFolders()): string[] {
+  const names = new Set<string>();
+  for (const folder of folders) {
+    let entries: string[];
+    try {
+      entries = readdirSync(folder);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) if (entry.endsWith(".app") && !entry.startsWith(".")) names.add(entry.slice(0, -4));
+  }
+  if (names.size && existsSync("/System/Library/CoreServices/Finder.app")) names.add("Finder");
+  return [...names];
+}
+
+/** What can be an app's name: letters, numbers, spaces and a little punctuation. Never a path, URL or command. */
+const APP_NAME = /^[\p{L}\p{N}][\p{L}\p{N} .&+'’()-]{0,79}$/u;
+
+export function cleanAppName(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  const trimmed = name.trim().replace(/\.app$/i, "").trim();
+  if (!APP_NAME.test(trimmed) || trimmed.includes("..")) return null;
+  return trimmed;
+}
+
+/** Lowercase words: "Google Chrome.app" → "google chrome". */
+function appWords(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/\.app$/, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/** "the Chrome app", "Safari browser": the name without the words around it. */
+function queryWords(query: string): string {
+  const words = appWords(query);
+  const bare = words.replace(/^(?:the|my)\s+/, "").replace(/\s+(?:app|application|browser)$/, "").trim();
+  return bare || words;
+}
+
+/**
+ * The installed app a spoken name means: the same name ("notes" → Notes),
+ * the same letters ("face time" → FaceTime), the last or first words
+ * ("chrome" → Google Chrome, "visual studio" → Visual Studio Code), then the
+ * words anywhere in it. Shortest wins among equals. Null when none fits.
+ */
+export function matchApp(query: string, apps: string[]): string | null {
+  const q = queryWords(query);
+  if (!q) return null;
+  const compact = (text: string) => text.replace(/\s+/g, "");
+  const tiers: ((name: string) => boolean)[] = [
+    (name) => name === q,
+    (name) => compact(name) === compact(q),
+    (name) => name.endsWith(` ${q}`) || name.startsWith(`${q} `),
+    (name) => ` ${name} `.includes(` ${q} `),
+  ];
+  for (const fits of tiers) {
+    const found = apps.filter((app) => fits(appWords(app))).sort((a, b) => a.length - b.length || a.localeCompare(b));
+    if (found.length) return found[0]!;
+  }
+  return null;
+}
 
 const VIEW_WORDS: Record<AppView, string> = {
   settings: "Settings",
@@ -153,6 +259,8 @@ export function createAppToolbox(args: {
   ownerText: string;
   client: ClientKind;
   onOpen: (event: AppActionEvent) => void;
+  /** The apps installed on the Mac (`installedApps`); empty when the hub can't see them, and then any name is passed on. */
+  apps?: () => string[];
   /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
   previousReply?: string;
 }) {
@@ -179,14 +287,39 @@ export function createAppToolbox(args: {
     return { content: `Opened ${VIEW_WORDS[target]} on their screen.`, status: "opened" };
   }
 
+  const launched: string[] = [];
+  function openApp(name: unknown): ToolOutcome {
+    const wanted = cleanAppName(name);
+    if (!wanted) return { content: `Not opened: "${String(name).slice(0, 80)}" isn't an app's name. Only apps open, by name.`, is_error: true, status: "refused" };
+    if (!asked) return { content: "Not opened: they didn't ask to open anything in their latest message.", is_error: true, status: "refused" };
+    if (args.client !== "macos") {
+      return {
+        content: `Can't open ${wanted} from here: opening apps on their Mac works only in the Nefarith Mac app, and they're in a browser. Tell them in a few words.`,
+        status: "unavailable",
+      };
+    }
+    const apps = (args.apps ?? installedApps)();
+    const found = apps.length ? matchApp(wanted, apps) : wanted;
+    if (!found) {
+      return { content: `No app called "${wanted}" is installed on their Mac. Tell them in a few words; don't guess another app.`, status: "unavailable" };
+    }
+    if (launched.includes(found)) return { content: `${found} is already opening.`, status: "duplicate" };
+    launched.push(found);
+    args.onOpen({ type: "open_app", name: found });
+    return { content: `Opened ${found} on their Mac.`, status: "opened" };
+  }
+
   return {
     handles: isAppTool,
     opened,
+    /** Apps opened this reply, by their installed name. */
+    launched,
     /** One app tool call. Never throws. */
     apply(call: ToolCall): ToolOutcome {
       calls += 1;
       const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
       if (call.name === "open_view") return open(input.view);
+      if (call.name === "open_app") return openApp(input.name);
       return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
     },
     calls: () => calls,

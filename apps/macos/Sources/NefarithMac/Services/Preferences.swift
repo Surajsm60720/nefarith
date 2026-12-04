@@ -25,6 +25,7 @@ final class Preferences {
         talkShortcutEnabled = defaults.object(forKey: Key.talkShortcutEnabled) as? Bool ?? true
         keepListening = defaults.object(forKey: Key.keepListening) as? Bool ?? true
         listenForWakePhrases = defaults.bool(forKey: Key.listenForWakePhrases)
+        wakeOnlyOnPower = defaults.bool(forKey: Key.wakeOnlyOnPower)
         voicePack = defaults.string(forKey: Key.voicePack).flatMap(VoicePack.init(rawValue:)) ?? .recommended
         capabilityToggles = Self.decode(defaults.data(forKey: Key.capabilityToggles)) ?? [:]
         setupStep = defaults.integer(forKey: Key.setupStep)
@@ -49,6 +50,8 @@ final class Preferences {
     var keepListening: Bool { didSet { defaults.set(keepListening, forKey: Key.keepListening) } }
     /// Keep the mic open for "Hey Yuri" and the like. Off until the owner turns it on.
     var listenForWakePhrases: Bool { didSet { defaults.set(listenForWakePhrases, forKey: Key.listenForWakePhrases) } }
+    /// Wake phrases pause on battery: the open mic keeps macOS's audio service busy.
+    var wakeOnlyOnPower: Bool { didSet { defaults.set(wakeOnlyOnPower, forKey: Key.wakeOnlyOnPower) } }
     var companionShortcuts: [Companion: KeyShortcut] {
         didSet { defaults.set(Self.encode(companionShortcuts), forKey: Key.companionShortcuts) }
     }
@@ -77,6 +80,7 @@ final class Preferences {
         static let companionShortcuts = "companionShortcuts"
         static let keepListening = "keepListening"
         static let listenForWakePhrases = "listenForWakePhrases"
+        static let wakeOnlyOnPower = "wakeOnlyOnPower"
         static let voicePack = "voicePack"
         static let capabilityToggles = "capabilityToggles"
     }

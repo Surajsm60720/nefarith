@@ -36,6 +36,9 @@ final class AppModel {
     var wakeListening = false
     /// Speech Recognition, which wake phrases need. Not in `permissions`: only wake phrases use it.
     var speechPermission: PermissionState = .notAsked
+    /// The screen is locked or asleep: nobody's there to say "Hey …".
+    var screenAway = false
+    var onBattery = false
     /// The theatre page has loaded and its bridge answered.
     var theatreReady = false
     /// The menu bar popover is open; it shows her state itself, so the pill stays away.

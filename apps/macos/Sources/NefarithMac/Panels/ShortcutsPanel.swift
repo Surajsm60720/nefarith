@@ -77,7 +77,7 @@ struct WakePhraseCard: View {
                 Toggle(isOn: Binding(get: { prefs.listenForWakePhrases }, set: { turn($0) })) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Listen for “Hey …”")
-                        Text("The mic stays on while this is on. What it hears is turned into words on this Mac and not kept.")
+                        Text("The mic stays on while this is on, so macOS shows the mic indicator. It pauses while the screen is locked or asleep. What it hears is turned into words on this Mac and not kept.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +88,21 @@ struct WakePhraseCard: View {
                 if prefs.listenForWakePhrases, let fix = blocker {
                     Button(fix.button) { fix.action() }
                 }
+            }
+            if prefs.listenForWakePhrases {
+                CardRow(divider: false) {
+                    Toggle(isOn: Binding(get: { prefs.wakeOnlyOnPower }, set: { prefs.wakeOnlyOnPower = $0 })) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Only when plugged in")
+                            Text(model.prefs.wakeOnlyOnPower && model.onBattery
+                                 ? "Paused now: you're on battery."
+                                 : "Saves battery: the open mic keeps the Mac's audio busy.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                } trailing: { EmptyView() }
             }
         }
     }

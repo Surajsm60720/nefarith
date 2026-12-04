@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return talk
     }()
     private lazy var wake = WakeListener(model: model)
+    private lazy var macPresence = MacPresence(model: model)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
@@ -33,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openMicSettings() })
         registerShortcuts()
         observePreferences()
+        macPresence.start()
         startWakePhrases()
         Task { await model.llm.detectInherited(repo: model.repo) }
 
@@ -198,10 +200,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Opens a screen a companion asked for: "settings", "settings.<section>", "guide" or "setup".
-    /// Setup opens Settings › Setup & Help, where running it again is confirmed: a companion never
-    /// closes the stage mid-conversation.
+    /// Opens a screen a companion asked for: "settings", "settings.<section>", "guide" or "setup",
+    /// or one of the page's panels (memory, reminders, logs, chats: from a native talk, the window
+    /// comes up and the page opens it). Setup opens Settings › Setup & Help, where running it again
+    /// is confirmed: a companion never closes the stage mid-conversation.
     func openView(_ view: String) {
+        if let panel = PageView(rawValue: view) {
+            showTheatre()
+            theatre?.send(.open(panel))
+            return
+        }
         switch view {
         case "guide": showGuide()
         case "setup": showSettings(.setup)
@@ -282,7 +290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let allowed = mic && (debug || model.speechPermission == .granted)
             // Paused while native talk or the page has the mic, or she's thinking or speaking.
             let free = !model.nativeTalking && model.presence == .idle
-            return wanted && allowed && free && model.prefs.setupCompleted && model.prefs.isEnabled(.microphone)
+            // Nobody to hear while the screen is locked or asleep; on battery if the owner asked.
+            let useful = !model.screenAway && !(model.prefs.wakeOnlyOnPower && model.onBattery)
+            return wanted && allowed && free && useful && model.prefs.setupCompleted && model.prefs.isEnabled(.microphone)
         }
         wake.onWake = { [weak self] handoff in
             guard let self else { handoff.stop(); return }

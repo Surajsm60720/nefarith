@@ -209,7 +209,7 @@ describe("error words", () => {
   });
 
   it("covers the action refusals and a hub that's down", () => {
-    expect(reminderErrorText(new ReminderError(409, "not-pending", "x"))).toMatch(/already gone off/);
+    expect(reminderErrorText(new ReminderError(409, "not-pending", "x"))).toMatch(/went off before you saved/);
     expect(reminderErrorText(new ReminderError(404, "expired", "x"))).toBe("Too late to bring that one back.");
     expect(reminderErrorText(new ReminderError(0, null, ""))).toBe("Couldn't reach Nefarith. Try again.");
     expect(reminderErrorText(new ReminderError(502, null, "Bad gateway"))).toBe("Couldn't reach Nefarith. Try again.");
