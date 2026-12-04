@@ -1,0 +1,216 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private var statusItem: StatusItemController?
+    private var theatre: TheatreWindowController?
+    private var setupWindow: NSWindow?
+    private var settingsWindow: NSWindow?
+    private var hud: ListeningHUDController?
+    private var guide: QuickGuideController?
+    let settingsNavigation = SettingsNavigation()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        applyAppearance()
+        applyDockPolicy(windowOpen: true)
+        NSApp.mainMenu = MainMenu.build(target: self)
+        statusItem = StatusItemController(model: model, actions: self)
+        hud = ListeningHUDController(model: model)
+        registerShortcuts()
+        observePreferences()
+        Task { await model.llm.detectInherited(repo: model.repo) }
+
+        if model.prefs.setupCompleted {
+            startServices()
+            showTheatre()
+            if !model.prefs.guideCompleted { showGuide(after: 1.2) }
+        } else {
+            showSetup()
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.permissions.refresh()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { model.prefs.setupCompleted ? showTheatre() : showSetup() }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.services.stopAll()
+    }
+
+    // MARK: Windows
+
+    func showTheatre() {
+        guard model.prefs.setupCompleted else { showSetup(); return }
+        if theatre == nil {
+            theatre = TheatreWindowController(model: model, actions: self)
+        }
+        applyDockPolicy(windowOpen: true)
+        theatre?.present()
+    }
+
+    func showSetup() {
+        if setupWindow == nil {
+            let view = SetupFlow(onFinish: { [weak self] in self?.finishSetup() })
+                .environment(model)
+            let host = NSHostingController(rootView: view)
+            // Full-bleed: the night sidebar runs under the title bar to every edge.
+            host.safeAreaRegions = []
+            let window = NSWindow(contentViewController: host)
+            window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.isMovableByWindowBackground = true
+            window.title = "Set Up Nefarith"
+            window.setContentSize(NSSize(width: 760, height: 580))
+            window.center()
+            window.isReleasedWhenClosed = false
+            setupWindow = window
+        }
+        applyDockPolicy(windowOpen: true)
+        NSApp.activate()
+        setupWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func showSettings(_ section: SettingsSection? = nil) {
+        if let section { settingsNavigation.selection = section }
+        if settingsWindow == nil {
+            let view = SettingsView(actions: self)
+                .environment(model)
+                .environment(settingsNavigation)
+            let controller = NSHostingController(rootView: view)
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            window.titlebarAppearsTransparent = false
+            window.toolbarStyle = .unified
+            window.title = "Settings"
+            window.setContentSize(NSSize(width: 820, height: 600))
+            window.minSize = NSSize(width: 700, height: 460)
+            window.setFrameAutosaveName("NefarithSettings")
+            window.center()
+            window.isReleasedWhenClosed = false
+            settingsWindow = window
+        }
+        applyDockPolicy(windowOpen: true)
+        NSApp.activate()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func showGuide(after delay: TimeInterval = 0) {
+        Task { @MainActor in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            if guide == nil {
+                guide = QuickGuideController(model: model, statusItem: statusItem, actions: self)
+            }
+            guide?.start()
+        }
+    }
+
+    func rerunSetup() {
+        model.prefs.setupCompleted = false
+        model.prefs.setupStep = 0
+        theatre?.close()
+        settingsWindow?.close()
+        setupWindow = nil
+        showSetup()
+    }
+
+    private func finishSetup() {
+        model.prefs.setupCompleted = true
+        model.prefs.setupStep = 0
+        setupWindow?.close()
+        setupWindow = nil
+        startServices()
+        showTheatre()
+        if !model.prefs.guideCompleted { showGuide(after: 1.0) }
+    }
+
+    // MARK: Talk and summon
+
+    func talk(to companion: Companion? = nil) {
+        if let companion { summon(companion) }
+        showTheatre()
+        theatre?.send(.talk)
+    }
+
+    func summon(_ companion: Companion) {
+        model.prefs.activeCompanion = companion
+        showTheatre()
+        theatre?.send(.summon(companion))
+    }
+
+    func registerShortcuts() {
+        var bindings: [(KeyShortcut, () -> Void)] = []
+        if model.prefs.talkShortcutEnabled {
+            bindings.append((model.prefs.talkShortcut, { [weak self] in self?.talk() }))
+        }
+        for (companion, shortcut) in model.prefs.companionShortcuts {
+            bindings.append((shortcut, { [weak self] in self?.talk(to: companion) }))
+        }
+        model.refusedShortcuts = HotKeyCenter.shared.register(bindings)
+    }
+
+    // MARK: Services
+
+    func startServices() {
+        guard model.prefs.superviseServices else { return }
+        Task { await model.services.startAll(repo: model.repo) }
+    }
+
+    func restartHub() {
+        Task {
+            await model.services.restartHub(repo: model.repo)
+            theatre?.reload()
+        }
+    }
+
+    // MARK: Preferences that change the app itself
+
+    private func observePreferences() {
+        withObservationTracking {
+            _ = model.prefs.appearance
+            _ = model.prefs.showInDock
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.applyAppearance()
+                self?.applyDockPolicy(windowOpen: true)
+                self?.observePreferences()
+            }
+        }
+    }
+
+    func applyAppearance() {
+        NSApp.appearance = switch model.prefs.appearance {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// In the Dock while a window is open (or always, if the owner wants); menu bar only otherwise.
+    func applyDockPolicy(windowOpen: Bool) {
+        let regular = model.prefs.showInDock || windowOpen
+        NSApp.setActivationPolicy(regular ? .regular : .accessory)
+    }
+
+    func windowsDidClose() {
+        let anyVisible = [theatre?.window, setupWindow, settingsWindow].contains { $0?.isVisible == true }
+        if !anyVisible && !model.prefs.showInDock { applyDockPolicy(windowOpen: false) }
+    }
+
+    // MARK: Menu actions
+
+    @objc func openTheatre(_ sender: Any?) { showTheatre() }
+    @objc func openSettings(_ sender: Any?) { showSettings() }
+    @objc func openGuide(_ sender: Any?) { showGuide() }
+    @objc func talkAction(_ sender: Any?) { talk() }
+    @objc func reloadTheatre(_ sender: Any?) { theatre?.reload() }
+}

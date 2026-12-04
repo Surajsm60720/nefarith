@@ -1,0 +1,237 @@
+import Foundation
+import Observation
+
+/// Starts, watches and stops the hub and the voice server. If one is already running
+/// (`npm run dev` in a terminal), the app uses it and says so instead of starting another.
+@MainActor
+@Observable
+final class Services {
+    enum State: Equatable {
+        case stopped
+        case starting
+        /// Started by this app.
+        case running
+        /// Started by someone else (a terminal); we use it but can't restart it.
+        case attached
+        case failed(String)
+
+        var isUp: Bool { self == .running || self == .attached }
+    }
+
+    nonisolated static let hubURL = URL(string: "http://127.0.0.1:8787")!
+    nonisolated static let viteURL = URL(string: "http://127.0.0.1:5173")!
+    nonisolated static let voiceURL = URL(string: "http://127.0.0.1:8792")!
+
+    private(set) var hub: State = .stopped
+    private(set) var voice: State = .stopped
+    private(set) var voiceHealth: VoiceHealth?
+    /// Where the theatre loads from: Vite in development, the hub's built page otherwise.
+    private(set) var theatreURL: URL = Services.hubURL
+
+    private var hubProcess: ManagedProcess?
+    private var voiceProcess: ManagedProcess?
+    private var pollTask: Task<Void, Never>?
+    private let defaults = UserDefaults.standard
+
+    var hubEnvironment: () -> [String: String] = { [:] }
+    var voiceEnvironment: () -> [String: String] = { [:] }
+
+    func startAll(repo: URL?) async {
+        guard let repo else {
+            hub = .failed("Couldn't find the Nefarith folder.")
+            return
+        }
+        await startVoice(repo: repo)
+        await startHub(repo: repo)
+        startPolling()
+    }
+
+    func stopAll() {
+        pollTask?.cancel()
+        hubProcess?.stop()
+        voiceProcess?.stop()
+        hubProcess = nil
+        voiceProcess = nil
+        if hub == .running { hub = .stopped }
+        if voice == .running { voice = .stopped }
+    }
+
+    func restartHub(repo: URL?) async {
+        guard let repo else { return }
+        if hub == .attached { return }
+        hubProcess?.stop(grace: 2)
+        hubProcess = nil
+        try? await Task.sleep(for: .milliseconds(600))
+        await startHub(repo: repo)
+    }
+
+    func restartVoice(repo: URL?) async {
+        guard let repo else { return }
+        if voice == .attached { return }
+        voiceProcess?.stop(grace: 2)
+        voiceProcess = nil
+        try? await Task.sleep(for: .milliseconds(600))
+        await startVoice(repo: repo)
+    }
+
+    // MARK: Hub
+
+    private func startHub(repo: URL) async {
+        if hubProcess?.isRunning == true || hub == .attached || hub == .starting { return }
+        hub = .starting
+        if let health = await Self.hubIdentity() {
+            // Ours from a previous run that crashed: replace it so it picks up current keys.
+            if health.launcher == "mac", let pid = health.pid, pid == defaults.integer(forKey: "hub.lastPid") {
+                kill(pid_t(pid), SIGTERM)
+                try? await Task.sleep(for: .seconds(1))
+            } else {
+                hub = .attached
+                theatreURL = await Self.reachable(Self.viteURL) ? Self.viteURL : Self.hubURL
+                return
+            }
+        }
+        guard let node = await Shell.which("node") else {
+            hub = .failed("Node.js isn't installed.")
+            return
+        }
+        if !FileManager.default.fileExists(atPath: repo.appending(path: "dist/web/index.html").path) {
+            let npm = await Shell.which("npm")
+            if let npm {
+                _ = await Shell.run(npm, ["run", "build"], cwd: repo, environment: await Shell.loginEnvironment(), timeout: 300)
+            }
+        }
+        var env = await Shell.loginEnvironment()
+        env.merge(hubEnvironment()) { _, new in new }
+        env["NEF_LAUNCHER"] = "mac"
+        env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        let process = ManagedProcess(
+            name: "hub", executable: node,
+            arguments: ["node_modules/tsx/dist/cli.mjs", "apps/hub/index.ts"],
+            cwd: repo, environment: env)
+        do {
+            try process.start { [weak self] status in
+                Task { @MainActor in
+                    guard let self, self.hubProcess === process else { return }
+                    self.hubProcess = nil
+                    self.hub = .failed(status == 0 ? "The hub stopped." : "The hub quit with an error. Details are in the hub log.")
+                }
+            }
+        } catch {
+            hub = .failed("Couldn't start the hub: \(error.localizedDescription)")
+            return
+        }
+        hubProcess = process
+        defaults.set(Int(process.pid), forKey: "hub.lastPid")
+        for _ in 0..<60 {
+            if await Self.reachable(Self.hubURL.appending(path: "api/agents")) {
+                hub = .running
+                theatreURL = Self.hubURL
+                return
+            }
+            if hubProcess == nil { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        hub = .failed("The hub didn't answer within 30 seconds. Details are in the hub log.")
+    }
+
+    // MARK: Voice
+
+    private func startVoice(repo: URL) async {
+        if voiceProcess?.isRunning == true || voice == .attached || voice == .starting { return }
+        voice = .starting
+        if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+            voice = .attached
+            voiceHealth = await VoiceHealth.fetch()
+            return
+        }
+        let python = repo.appending(path: "tmp/kokoro/venv/bin/python")
+        guard FileManager.default.isExecutableFile(atPath: python.path) else {
+            voice = .failed("Voices aren't installed yet.")
+            return
+        }
+        var env = await Shell.loginEnvironment()
+        env["NEF_KOKORO_WRITE_CLIPS"] = "0"
+        env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        env.merge(voiceEnvironment()) { _, new in new }
+        let process = ManagedProcess(
+            name: "voice", executable: python.path,
+            arguments: ["services/voice/serve.py"], cwd: repo, environment: env)
+        do {
+            try process.start { [weak self] status in
+                Task { @MainActor in
+                    guard let self, self.voiceProcess === process else { return }
+                    self.voiceProcess = nil
+                    self.voice = .failed(status == 0 ? "The voice server stopped." : "The voice server quit with an error. Details are in the voice log.")
+                }
+            }
+        } catch {
+            voice = .failed("Couldn't start the voice server: \(error.localizedDescription)")
+            return
+        }
+        voiceProcess = process
+        // Kokoro loads in a few seconds; Qwen and speech recognition keep loading in the background.
+        for _ in 0..<90 {
+            if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+                voice = .running
+                voiceHealth = await VoiceHealth.fetch()
+                return
+            }
+            if voiceProcess == nil { return }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        voice = .failed("The voice server didn't answer within 90 seconds. Details are in the voice log.")
+    }
+
+    // MARK: Health
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self else { return }
+                if self.voice.isUp { self.voiceHealth = await VoiceHealth.fetch() }
+                if self.hub == .attached, !(await Self.reachable(Self.hubURL.appending(path: "api/agents"))) {
+                    self.hub = .failed("The hub you started in Terminal stopped.")
+                }
+            }
+        }
+    }
+
+    struct HubIdentity: Decodable { var pid: Int?; var launcher: String? }
+
+    /// Is a hub on :8787, and who started it?
+    static func hubIdentity() async -> HubIdentity? {
+        guard await reachable(hubURL.appending(path: "api/agents")) else { return nil }
+        var request = URLRequest(url: hubURL.appending(path: "api/health/identity"), timeoutInterval: 2)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return HubIdentity() }
+        return (try? JSONDecoder().decode(HubIdentity.self, from: data)) ?? HubIdentity()
+    }
+
+    static func reachable(_ url: URL) async -> Bool {
+        var request = URLRequest(url: url, timeoutInterval: 1.5)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse).map { $0.statusCode < 500 } ?? false
+    }
+}
+
+/// The voice server's own report: which models are loaded.
+struct VoiceHealth: Decodable, Equatable, Sendable {
+    var ok: Bool
+    var model: String?
+    var qwen: String?
+    var stt: String?
+
+    var ttsReady: Bool { ok }
+    var qwenReady: Bool { qwen == "ready" }
+    var sttReady: Bool { stt == "ready" }
+
+    static func fetch() async -> VoiceHealth? {
+        let request = URLRequest(url: Services.voiceURL.appending(path: "health"), timeoutInterval: 2)
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return try? JSONDecoder().decode(VoiceHealth.self, from: data)
+    }
+}

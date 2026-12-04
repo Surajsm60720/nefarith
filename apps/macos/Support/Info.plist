@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>Nefarith</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>com.nefarith.mac</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Nefarith</string>
+	<key>CFBundleDisplayName</key><string>Nefarith</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>__VERSION__</string>
+	<key>CFBundleVersion</key><string>__BUILD__</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.lifestyle</string>
+	<key>LSMinimumSystemVersion</key><string>26.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSSupportsAutomaticTermination</key><false/>
+	<key>NSHumanReadableCopyright</key><string>Nefarith</string>
+	<key>NSMicrophoneUsageDescription</key><string>Nefarith listens when you talk to a companion. Audio is turned into text on this Mac and isn't kept.</string>
+	<key>NSCameraUsageDescription</key><string>Nefarith uses the camera only when you turn it on, so the companion on stage can look at you.</string>
+	<key>NSAudioCaptureUsageDescription</key><string>Nefarith can listen to what's playing on your Mac when you ask, like a video you're watching together.</string>
+	<key>NefRepoRoot</key><string>__REPO__</string>
+</dict>
+</plist>

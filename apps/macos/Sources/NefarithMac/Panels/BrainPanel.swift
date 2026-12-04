@@ -1,0 +1,271 @@
+import SwiftUI
+
+/// Chat model setup: pick a provider, add its key, test it, choose models. Used by setup
+/// and Settings → Chat Model.
+struct BrainPanel: View {
+    @Environment(AppModel.self) private var model
+    @State private var editing: LLMProvider = .anthropic
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            group("Cloud", LLMProvider.allCases.filter { !$0.isLocal })
+            group("On this Mac", LLMProvider.allCases.filter(\.isLocal))
+        }
+        .task {
+            editing = model.llm.active
+            await model.llm.detectInherited(repo: model.repo)
+        }
+    }
+
+    /// Providers as rows; the selected one opens its form right underneath.
+    private func group(_ title: String, _ providers: [LLMProvider]) -> some View {
+        SettingsCard(title: title) {
+            ForEach(Array(providers.enumerated()), id: \.element) { i, p in
+                ProviderRow(provider: p, selected: editing == p, last: i == providers.count - 1 && editing != p) {
+                    withAnimation(Theme.settle) { editing = p }
+                }
+                if editing == p {
+                    ProviderDetail(provider: p)
+                        .padding(.leading, 32)
+                        .padding(.bottom, Theme.Space.s)
+                        .transition(.opacity)
+                    if i < providers.count - 1 { Divider() }
+                }
+            }
+        }
+    }
+}
+
+private struct ProviderRow: View {
+    @Environment(AppModel.self) private var model
+    let provider: LLMProvider
+    let selected: Bool
+    let last: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            CardRow(divider: !last) {
+                HStack(spacing: Theme.Space.m) {
+                    Image(systemName: provider.isLocal ? "desktopcomputer" : "cloud")
+                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(provider.title).fontWeight(selected ? .semibold : .regular)
+                        Text(provider.summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } trailing: {
+                HStack(spacing: 6) {
+                    badge
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(selected ? 90 : 0))
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private var badge: some View {
+        if model.llm.active == provider {
+            Text("In use")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.accentColor.opacity(0.15), in: .capsule)
+                .foregroundStyle(Color.accentColor)
+        } else if case .ok = model.llm.result(provider) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Connected")
+        } else if model.llm.keyStored[provider] == true {
+            Image(systemName: "key.fill").foregroundStyle(.secondary).accessibilityLabel("Key saved")
+        }
+    }
+}
+
+private struct ProviderDetail: View {
+    @Environment(AppModel.self) private var model
+    let provider: LLMProvider
+
+    @State private var keyDraft = ""
+    @State private var revealKey = false
+    @State private var showAdvanced = false
+    @State private var replacing = false
+    @State private var confirmRemove = false
+
+    var body: some View {
+        let settings = model.llm.value(provider)
+        VStack(alignment: .leading, spacing: 0) {
+            if provider.needsKey { keyRow }
+            if provider == .anthropic, model.llm.keyStored[.anthropic] != true, model.llm.inheritedAnthropic != .none {
+                CardRow {
+                    Label(inheritedText, systemImage: "info.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } trailing: { EmptyView() }
+            }
+            if provider == .anthropic {
+                DisclosureGroup("Gateway and models", isExpanded: $showAdvanced) {
+                    VStack(spacing: 0) {
+                        baseURLRow(settings)
+                        modelRows(settings)
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(.vertical, 8)
+                Divider()
+            } else {
+                baseURLRow(settings)
+                modelRows(settings)
+            }
+            CardRow(divider: false) {
+                StatusLabel(model.llm.result(provider))
+                    .fixedSize(horizontal: false, vertical: true)
+            } trailing: {
+                HStack {
+                    Button("Test Connection") { Task { await model.llm.test(provider, repo: model.repo) } }
+                        .disabled(model.llm.result(provider) == .testing)
+                    if provider.hubSupported && model.llm.active != provider {
+                        Button("Use for Chat") { model.llm.active = provider }
+                    }
+                }
+            }
+            if let footer {
+                Text(footer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { showAdvanced = !(model.llm.settings[.anthropic]?.baseURL.isEmpty ?? true) }
+    }
+
+    private var keyRow: some View {
+        CardRow {
+            Text("API key")
+        } trailing: {
+            if model.llm.keyStored[provider] == true && !replacing {
+                HStack(spacing: Theme.Space.s) {
+                    Label("Saved in Keychain", systemImage: "lock.fill")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button("Replace…") { replacing = true }
+                    Button("Remove", role: .destructive) { confirmRemove = true }
+                        .confirmationDialog("Remove the \(provider.title) key from this Mac?", isPresented: $confirmRemove) {
+                            Button("Remove Key", role: .destructive) { model.llm.removeKey(for: provider) }
+                        } message: {
+                            Text("Chat stops working with \(provider.title) until you add a key again.")
+                        }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Group {
+                        if revealKey {
+                            TextField("API key", text: $keyDraft, prompt: Text(provider.keyPlaceholder))
+                        } else {
+                            SecureField("API key", text: $keyDraft, prompt: Text(provider.keyPlaceholder))
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(width: 160)
+                    .onSubmit(saveKey)
+                    Button {
+                        revealKey.toggle()
+                    } label: {
+                        Image(systemName: revealKey ? "eye.slash" : "eye")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(revealKey ? "Hide key" : "Show key")
+                    .accessibilityLabel(revealKey ? "Hide key" : "Show key")
+                    Button("Save", action: saveKey)
+                        .fixedSize()
+                        .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if replacing {
+                        Button("Cancel") { replacing = false; keyDraft = "" }
+                    }
+                }
+            }
+        }
+    }
+
+    private func baseURLRow(_ settings: ProviderSettings) -> some View {
+        CardRow {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(provider == .anthropic ? "Gateway address" : "Server address")
+                if provider == .anthropic {
+                    Text("Leave empty to use your shell or .env setting.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } trailing: {
+            TextField("Address", text: binding(\.baseURL), prompt: Text(provider.defaultBaseURL.isEmpty ? "https://…" : provider.defaultBaseURL))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .frame(width: 240)
+        }
+    }
+
+    @ViewBuilder
+    private func modelRows(_ settings: ProviderSettings) -> some View {
+        modelRow("Everyday model", "Quick replies", \.fastModel, settings.fastModel)
+        modelRow("Deeper model", "Harder questions", \.deepModel, settings.deepModel)
+    }
+
+    private func modelRow(_ title: String, _ detail: String, _ key: WritableKeyPath<ProviderSettings, String>, _ current: String) -> some View {
+        CardRow {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        } trailing: {
+            HStack(spacing: 4) {
+                TextField(title, text: binding(key), prompt: Text(current.isEmpty ? "Model id" : current))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(width: 210)
+                if case .ok(let models) = model.llm.result(provider), !models.isEmpty {
+                    Menu {
+                        ForEach(models.prefix(60), id: \.self) { id in
+                            Button(id) { model.llm.update(provider) { $0[keyPath: key] = id } }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Choose from this provider's models")
+                }
+            }
+        }
+    }
+
+    private func binding(_ key: WritableKeyPath<ProviderSettings, String>) -> Binding<String> {
+        Binding(
+            get: { model.llm.settings[provider]?[keyPath: key] ?? "" },
+            set: { value in model.llm.update(provider) { $0[keyPath: key] = value } })
+    }
+
+    private func saveKey() {
+        let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        model.llm.saveKey(key, for: provider)
+        keyDraft = ""
+        replacing = false
+        revealKey = false
+        Task { await model.llm.test(provider, repo: model.repo) }
+    }
+
+    private var inheritedText: String {
+        switch model.llm.inheritedAnthropic {
+        case .shell: "Using the key from your shell. Add one here to use a different key."
+        case .dotenv: "Using the key in the Nefarith folder's .env file. Add one here to use a different key."
+        case .none: ""
+        }
+    }
+
+    private var footer: String? {
+        if provider.hubSupported { return nil }
+        return "Chat runs on Anthropic for now. Your \(provider.title) setup is saved, so switching is one click once it's supported."
+    }
+}

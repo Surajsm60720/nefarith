@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Global shortcuts and voice commands. Used by setup and Settings → Shortcuts.
+struct ShortcutsPanel: View {
+    @Environment(AppModel.self) private var model
+    var showVoiceCommands = true
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        VStack(alignment: .leading, spacing: Theme.Space.l) {
+            SettingsCard(title: "Talk", footer: refusedText) {
+                CardRow(divider: false) {
+                    Toggle(isOn: $prefs.talkShortcutEnabled) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Talk to whoever's on stage")
+                            Text("Press again to stop.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .onChange(of: prefs.talkShortcutEnabled) { reregister() }
+                } trailing: {
+                    ShortcutRecorder(shortcut: Binding(
+                        get: { prefs.talkShortcut },
+                        set: { prefs.talkShortcut = $0 ?? .defaultTalk }), allowsClear: false, onCommit: reregister)
+                        .disabled(!prefs.talkShortcutEnabled)
+                }
+            }
+
+            SettingsCard(title: "Call someone in", footer: "Opens Nefarith with her on stage and starts listening.") {
+                ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
+                    CardRow(divider: i < Companion.allCases.count - 1) {
+                        HStack(spacing: Theme.Space.s) {
+                            CompanionEmblem(companion: c, size: 24)
+                            Text(c.shortName)
+                        }
+                    } trailing: {
+                        ShortcutRecorder(shortcut: Binding(
+                            get: { prefs.companionShortcuts[c] },
+                            set: { prefs.companionShortcuts[c] = $0 }), placeholder: "Add Shortcut", onCommit: reregister)
+                    }
+                }
+            }
+
+            if showVoiceCommands { VoiceCommandsCard() }
+        }
+    }
+
+    private var refusedText: String? {
+        guard !model.refusedShortcuts.isEmpty else { return nil }
+        let list = model.refusedShortcuts.map(\.displayString).joined(separator: ", ")
+        return "Another app is already using \(list). Pick a different shortcut."
+    }
+
+    private func reregister() {
+        (NSApp.delegate as? AppDelegate)?.registerShortcuts()
+    }
+}
+
+/// What you can say to bring someone in, and your own phrase for each.
+struct VoiceCommandsCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsCard(
+            title: "Voice commands",
+            footer: "Saying a name always works. Your own phrases are saved as memories, so each companion knows hers."
+        ) {
+            CardRow {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Built in")
+                    Text("“Hey Amy”  ·  “Can I talk to Yuri?”  ·  “Ellie, look at this”  ·  「ユリ、ちょっと見て」  ·  “Everyone, thoughts?”")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            } trailing: { EmptyView() }
+            ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
+                CardRow(divider: i < Companion.allCases.count - 1) {
+                    HStack(spacing: Theme.Space.s) {
+                        CompanionEmblem(companion: c, size: 24)
+                        Text(c.shortName)
+                    }
+                } trailing: {
+                    TextField("Your phrase for \(c.shortName)", text: Binding(
+                        get: { model.profile.wakePhrases[c] ?? "" },
+                        set: { model.profile.wakePhrases[c] = $0.isEmpty ? nil : $0 }),
+                        prompt: Text(example(c)))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 220)
+                }
+            }
+        }
+    }
+
+    private func example(_ c: Companion) -> String {
+        switch c {
+        case .nef: "e.g. “Nef, you there?”"
+        case .yuri: "e.g. “Sis, got a minute?”"
+        case .capella: "e.g. “Ellie, finish this”"
+        case .amethyst: "e.g. “Amy, quick question”"
+        case .sonora: "e.g. “Sunny, draft this”"
+        }
+    }
+}

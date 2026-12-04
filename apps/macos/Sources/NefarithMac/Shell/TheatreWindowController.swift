@@ -1,0 +1,313 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+/// Commands the app sends into the theatre page. The page listens for
+/// `nefarith:native` events; see `apps/web/src/nativeBridge.ts`.
+enum TheatreCommand {
+    case talk
+    case stopTalking
+    case summon(Companion)
+
+    var json: String {
+        switch self {
+        case .talk: #"{"type":"talk"}"#
+        case .stopTalking: #"{"type":"stop"}"#
+        case .summon(let c): #"{"type":"summon","agent":"\#(c.rawValue)"}"#
+        }
+    }
+}
+
+/// The main window: the web theatre (stage, chat, memory) in a WKWebView, with a native
+/// placeholder while the hub starts or if it can't.
+@MainActor
+final class TheatreWindowController: NSWindowController, NSWindowDelegate {
+    private let model: AppModel
+    private unowned let actions: AppDelegate
+    private let webView: TheatreWebView
+    private let bridge: Bridge
+    private var pending: [TheatreCommand] = []
+    private var loadedURL: URL?
+    private let placeholder: NSHostingView<AnyView>
+
+    init(model: AppModel, actions: AppDelegate) {
+        self.model = model
+        self.actions = actions
+
+        let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.isElementFullscreenEnabled = true
+        let controller = WKUserContentController()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        controller.addUserScript(WKUserScript(
+            source: """
+            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)" };
+            document.documentElement.dataset.native = "macos";
+            """,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController = controller
+        webView = TheatreWebView(frame: .zero, configuration: config)
+        webView.isInspectable = true
+        webView.underPageBackgroundColor = NSColor(Theme.night)
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.alphaValue = 0
+
+        bridge = Bridge()
+        placeholder = NSHostingView(rootView: AnyView(EmptyView()))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = "Nefarith"
+        window.backgroundColor = NSColor(Theme.night)
+        window.minSize = NSSize(width: 720, height: 520)
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.setFrameAutosaveName("NefarithTheatre")
+        if !window.setFrameUsingName("NefarithTheatre") { window.center() }
+        super.init(window: window)
+        window.delegate = self
+
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(Theme.night).cgColor
+        for view in [webView, placeholder] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                view.topAnchor.constraint(equalTo: container.topAnchor),
+                view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        }
+        window.contentView = container
+
+        controller.add(bridge, name: "nefarith")
+        webView.navigationDelegate = bridge
+        webView.uiDelegate = bridge
+        bridge.owner = self
+        placeholder.rootView = AnyView(TheatrePlaceholder(onRetry: { [weak self] in self?.retry() }).environment(model))
+        observeServices()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func present() {
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+        loadIfReady()
+    }
+
+    func send(_ command: TheatreCommand) {
+        guard model.theatreReady else { pending.append(command); return }
+        let js = "window.dispatchEvent(new CustomEvent('nefarith:native', { detail: \(command.json) }))"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func reload() {
+        model.theatreReady = false
+        loadedURL = nil
+        loadIfReady()
+    }
+
+    private func retry() {
+        if model.services.hub.isUp { reload() } else { actions.startServices() }
+    }
+
+    // MARK: Loading
+
+    private func observeServices() {
+        withObservationTracking {
+            _ = model.services.hub
+            _ = model.services.theatreURL
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.loadIfReady()
+                self?.observeServices()
+            }
+        }
+    }
+
+    private func loadIfReady() {
+        let hubUp = model.services.hub.isUp
+        if !hubUp {
+            placeholder.isHidden = false
+            return
+        }
+        let url = model.services.theatreURL
+        guard loadedURL != url else { return }
+        loadedURL = url
+        model.theatreReady = false
+        webView.load(URLRequest(url: url))
+    }
+
+    fileprivate func didFinishLoading() {
+        placeholder.isHidden = true
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
+            webView.animator().alphaValue = 1
+        }
+    }
+
+    fileprivate func didFailLoading() {
+        loadedURL = nil
+        webView.alphaValue = 0
+        placeholder.isHidden = false
+    }
+
+    fileprivate func handle(_ message: [String: Any]) {
+        switch message["type"] as? String {
+        case "ready":
+            model.theatreReady = true
+            let queued = pending
+            pending.removeAll()
+            queued.forEach(send)
+        case "presence":
+            if let raw = message["phase"] as? String, let phase = PresencePhase(rawValue: raw) {
+                model.presence = phase
+                if phase != .listening { model.micLevel = 0 }
+            }
+            if let agent = (message["agent"] as? String).flatMap(Companion.init(rawValue:)) { model.onStage = agent }
+        case "level":
+            if let value = message["value"] as? Double { model.micLevel = value }
+        case "drag":
+            // The press that started this is still held: hand it to the window to move.
+            if let down = webView.lastMouseDown, Date().timeIntervalSince(webView.lastMouseDownAt) < 0.5 {
+                window?.performDrag(with: down)
+            }
+        case "zoom":
+            window?.performZoom(nil)
+        case "stage":
+            if let agent = (message["agent"] as? String).flatMap(Companion.init(rawValue:)) {
+                model.onStage = agent
+                model.prefs.activeCompanion = agent
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: Window
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Keep the page alive; closing just hides the window.
+        sender.orderOut(nil)
+        actions.windowsDidClose()
+        return false
+    }
+
+    /// WebKit delegates; kept separate so the controller isn't retained by WebKit.
+    private final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+        weak var owner: TheatreWindowController?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any] else { return }
+            MainActor.assumeIsolated { owner?.handle(body) }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            MainActor.assumeIsolated { owner?.didFinishLoading() }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            MainActor.assumeIsolated { owner?.didFailLoading() }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            MainActor.assumeIsolated { owner?.reload() }
+        }
+
+        /// The page may use the mic and camera only when it's our own local hub.
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(Self.isLocal(origin.host) ? .grant : .deny)
+        }
+
+        /// Links to anywhere else open in the default browser.
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor action: WKNavigationAction,
+            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+        ) {
+            if let url = action.request.url, let host = url.host(), !Self.isLocal(host), url.scheme?.hasPrefix("http") == true {
+                NSWorkspace.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url { NSWorkspace.shared.open(url) }
+            return nil
+        }
+
+        static func isLocal(_ host: String) -> Bool { host == "127.0.0.1" || host == "localhost" || host == "::1" }
+    }
+}
+
+/// What the window shows until the stage loads: starting up, or what went wrong.
+private struct TheatrePlaceholder: View {
+    @Environment(AppModel.self) private var model
+    let onRetry: () -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.night.ignoresSafeArea()
+            VStack(spacing: Theme.Space.l) {
+                ListeningAnimation(companion: model.prefs.activeCompanion, phase: failure == nil ? .thinking : .idle)
+                    .frame(width: 72, height: 72)
+                VStack(spacing: Theme.Space.s) {
+                    Text(failure == nil ? "Getting the house ready…" : "The stage couldn't open")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(Theme.moon)
+                    Text(failure ?? "Starting the hub and voices.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.moonDim)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380)
+                }
+                if failure != nil {
+                    HStack(spacing: Theme.Space.m) {
+                        Button("Try Again", action: onRetry).keyboardShortcut(.defaultAction)
+                        Button("Show Logs") { NSWorkspace.shared.open(ManagedProcess.logsDirectory) }
+                    }
+                    .controlSize(.large)
+                } else {
+                    ProgressView().controlSize(.small).tint(Theme.moonDim)
+                }
+            }
+            .padding(Theme.Space.xxl)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var failure: String? {
+        switch model.services.hub {
+        case .failed(let why): why
+        case .stopped where !model.prefs.superviseServices: "Start the hub with npm run dev, or let Nefarith start it in Settings → General."
+        default: nil
+        }
+    }
+}
+
+/// Remembers the last mouse-down, so a drag the page asks for can start from it.
+final class TheatreWebView: WKWebView {
+    private(set) var lastMouseDown: NSEvent?
+    private(set) var lastMouseDownAt = Date.distantPast
+
+    override func mouseDown(with event: NSEvent) {
+        lastMouseDown = event
+        lastMouseDownAt = Date()
+        super.mouseDown(with: event)
+    }
+}
