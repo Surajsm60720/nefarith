@@ -609,6 +609,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       statedPreference: statedPreference(content) && !hardTime && !doneBefore.some((line) => line.startsWith("saved")),
       joke: looksLikeJoke(content),
       browserScreens: (input.client ?? "web") === "web" && asksToOpen(content),
+      openAsked: asksToOpen(content),
       playfulScare: playfulScare(content),
       doneThisTurn: doneBefore,
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,

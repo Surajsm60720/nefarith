@@ -158,6 +158,8 @@ export function turnContext(args: {
    * and setup aren't here, so she says so instead of "opening it now".
    */
   browserScreens?: boolean;
+  /** The owner asked to open a screen this turn: open it again even if it was opened before. */
+  openAsked?: boolean;
   /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
   doneThisTurn?: string[];
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
@@ -199,6 +201,10 @@ export function turnContext(args: {
   if (args.doneThisTurn?.length) {
     // A chime-in re-tried corrections Nef had already made (live check, 3 Dec): both were refused.
     lines.push(`[context] Already done this turn by whoever answered before you: ${args.doneThisTurn.join("; ")}. Don't call a tool for any of it again.`);
+  }
+  if (args.openAsked) {
+    // 4 Dec: after asking four times she said "I've already called it" and opened nothing.
+    lines.push("[context] They're asking to open a screen now. Call open_view for it now, even if you opened it earlier in this chat: they may have closed it, and asking again means it isn't in front of them.");
   }
   if (args.browserScreens) {
     lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app, so for those say that in a few words rather than offering to open them, and don't list what else you can open.");

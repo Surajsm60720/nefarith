@@ -67,10 +67,12 @@ Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowContr
 | host → page | `CustomEvent("nefarith:native", {detail})` with `{type:"talk"}` | Toggle hands-free talking, like tapping the mic |
 | host → page | `{type:"stop"}` | Stop listening, like Escape |
 | host → page | `{type:"summon", agent}` | Bring a companion on stage (`nef`, `yuri`, `capella`, `amethyst`, `sonora`) |
+| host → page | `{type:"refresh"}` | A turn happened outside the page (native talk with the window closed): reload the chat list and the open chat |
 | page → host | `webkit.messageHandlers.nefarith.postMessage({type:"ready"})` | Page loaded; queued commands are sent |
 | page → host | `{type:"presence", phase, agent}` | `idle`, `listening`, `thinking`, `speaking`: drives the menu bar icon and listening pill |
 | page → host | `{type:"level", value}` | Mic level 0–1, at most 15 per second |
 | page → host | `{type:"stage", agent}` | Who is on stage |
+| page → host | `{type:"thread", id}` | The chat open on the page; talking with the window closed goes into it |
 | page → host | `{type:"drag"}` / `{type:"zoom"}` | Press or double-click on empty top bar: move or zoom the window |
 | page → host | `{type:"open", view}` | A companion opened a native screen: `settings`, `settings.<section>` (chat, voice, shortcuts, permissions, appearance, services), `guide`, `setup` (opens Settings › Setup & Help) |
 
@@ -78,12 +80,16 @@ Turn requests from inside the app send `x-nef-client: macos`, so the hub knows w
 
 The host also sets `window.__NEFARITH_NATIVE__ = {platform, version}` and `<html data-native="macos">` before the page loads, so CSS can make room for the traffic lights.
 
+### Talking with the window closed (native talk)
+
+With the stage in front and key, the talk shortcut goes to the page (`{type:"talk"}`). Otherwise the app talks itself (`Services/NativeTalk.swift`), like Siri: `AVAudioEngine` mic → 16 kHz mono 16-bit WAV, ended by the same voice-activity rules as `apps/web/src/vad.ts` (`VoiceActivity` in `Services/TalkAudio.swift`) → `POST /api/threads/:id/listen` on the newest chat with `x-nef-client: macos` → the turn's SSE (`agent` sets who's on stage, `action` opens native screens) → each `speechId`'s clips from `GET /api/speech/:id/:index` played on an `AVAudioPlayerNode`. It drives `presence`, `micLevel` and `onStage`, so the menu bar item and the pill follow; page presence messages are ignored while it runs. Pressing again sends (or cancels if nothing was said yet), cancels while thinking, and interrupts her while she speaks (`POST /api/speech/stop`, then listens). Escape cancels while the pill shows. A per-companion shortcut hands the chat to her first (`/handoff`). When the turn ends the page gets `{type:"refresh"}`. Both audio engines stop as soon as they're done. Log: `~/Library/Logs/Nefarith/talk.log`. Test hook: `NEF_TALK_TEST_WAV` (see `apps/macos/README.md`).
+
 ## Processes (macOS)
 
 - At launch (after setup) the app starts the voice server (`tmp/kokoro/venv/bin/python services/voice/serve.py`) and the hub (`node node_modules/tsx/dist/cli.mjs apps/hub/index.ts`), with the owner's **login-shell environment** (a Finder-launched app has none, and the Anthropic gateway lives there), plus keys from the keychain and `NEF_SPEECH` from the voice choice.
 - If a hub or voice server is already running (`npm run dev`), the app uses it and says "started in Terminal". It can't restart those, and keys saved in the app only reach a hub the app started.
 - Both children get `NEF_PARENT_PID` and exit within two seconds if the app dies, so no orphan holds the port. The hub reports `{pid, launcher}` at `GET /api/health/identity`.
-- Logs: `~/Library/Logs/Nefarith/{hub,voice,voice-install}.log`, trimmed past 5 MB.
+- Logs: `~/Library/Logs/Nefarith/{hub,voice,voice-install}.log`, trimmed past 5 MB; `talk.log` (native talk) past 1 MB.
 - The theatre loads Vite (`:5173`) when it's running, otherwise the hub's built page (`:8787`, from `dist/web`, built automatically if missing).
 
 ## Building

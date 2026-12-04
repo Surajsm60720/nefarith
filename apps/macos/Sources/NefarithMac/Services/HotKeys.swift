@@ -131,6 +131,9 @@ final class HotKeyCenter {
     private var actions: [UInt32: () -> Void] = [:]
     private var nextID: UInt32 = 1
     private var handler: EventHandlerRef?
+    private var escapeRef: EventHotKeyRef?
+    private var escapeAction: (() -> Void)?
+    private static let escapeID: UInt32 = .max
 
     private init() {}
 
@@ -165,7 +168,25 @@ final class HotKeyCenter {
     /// Pause shortcuts while one is being recorded, so pressing the current one doesn't fire it.
     func suspend() { unregisterAll() }
 
-    fileprivate func fire(_ id: UInt32) { actions[id]?() }
+    /// Plain Escape, held only while the listening pill is up (it's every other app's key
+    /// the rest of the time). Kept apart from `register`, which replaces the owner's shortcuts.
+    func setEscape(_ action: (() -> Void)?) {
+        escapeAction = action
+        if action != nil, escapeRef == nil {
+            installHandlerIfNeeded()
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: OSType(0x4E454652), id: Self.escapeID)
+            if RegisterEventHotKey(UInt32(kVK_Escape), 0, id, GetEventDispatcherTarget(), 0, &ref) == noErr { escapeRef = ref }
+        } else if action == nil, let ref = escapeRef {
+            UnregisterEventHotKey(ref)
+            escapeRef = nil
+        }
+    }
+
+    fileprivate func fire(_ id: UInt32) {
+        if id == Self.escapeID { escapeAction?(); return }
+        actions[id]?()
+    }
 
     private func installHandlerIfNeeded() {
         guard handler == nil else { return }

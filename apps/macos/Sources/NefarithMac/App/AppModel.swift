@@ -20,6 +20,12 @@ final class AppModel {
     var micLevel: Double = 0
     /// Who's on stage, as the theatre reports it.
     var onStage: Companion = .nef
+    /// A native talk session (window closed) is running; the page's presence is ignored meanwhile.
+    var nativeTalking = false
+    /// The chat the page has open (bridge `thread`); talking with the window closed goes into it.
+    var openThreadID: String?
+    /// A short note in the pill after a native talk didn't go through; clears itself.
+    var talkNotice: TalkNotice?
     /// The theatre page has loaded and its bridge answered.
     var theatreReady = false
 

@@ -41,7 +41,7 @@ Each mark has three phases: listening (driven by the mic level), thinking (slowe
 | `CompanionEmblem` | `Design/Components.swift` | The mark on a night disc: how a companion appears in native UI | Cast strip avatar |
 | `CrescentMark` | `Shell/MenuBarIcon.swift` | The house mark (crescent + star) as a `Shape` | `apps/web/public/icons/icon.svg` |
 | Menu bar item | `Shell/StatusItemController.swift` | Template crescent when idle; widens to show her mark while active (15 fps, `ImageRenderer`); menu with header, Talk, Bring In, Open, Settings, Quit | iOS: none (Live Activity is out of scope) |
-| Listening pill | `Shell/ListeningHUD.swift` | Glass capsule under the menu bar while she's active and you're in another app; non-activating | iOS: in-app banner |
+| Listening pill | `Shell/ListeningHUD.swift` | Glass capsule under the menu bar while she's active and you're in another app or the window is closed; non-activating. Also shows a short note when a native talk fails ("Didn't catch that", "Can't reach the hub", "Allow the microphone in System Settings" with Open Settings), cleared after a few seconds | iOS: in-app banner |
 | `SetupFlow` | `Setup/SetupFlow.swift` | Installer-style tour, 9 steps, resumes where you left off; slides forward and back, cross-fades with Reduce Motion | iOS onboarding: same steps minus Mac-only ones |
 | `StepPage` | same | Title, one-line why, content; 480 pt column | |
 | `SettingsCard` / `CardRow` | `Design/Components.swift` | Grouped box with hairline rows, like System Settings | iOS `Form` sections; web panels |
@@ -86,14 +86,15 @@ Measure against these after every UI change (Activity Monitor or `top -pid`, idl
 | App idle (menu bar only) | ≤ 0.5 % CPU, no timers running |
 | Menu bar animation while active | ≤ 2 % CPU (15 fps `ImageRenderer`, 42×18 pt) |
 | Listening pill | One `Canvas` at ≤ 60 fps, removed when hidden |
-| Setup / Settings animations | Paused when the window closes; `TimelineView` paused when idle or Reduce Motion is on |
+| Setup / Settings animations | Paused when the window closes; `TimelineView` paused when idle or Reduce Motion is on. A hidden SwiftUI view keeps ticking: take animated views out of the tree when hidden (the theatre placeholder does) |
+| Native talk | Mic engine only while listening, playback engine only while she speaks; nothing when idle |
 | Memory (app without web view) | ≤ 80 MB |
 
 If the menu bar animation goes over budget, swap `ImageRenderer` for direct Core Graphics drawing of the same shapes.
 
 ## Caveats
 
-- **Talking from another app**: the web page stops the mic when its window is hidden (WebKit marks the page hidden), so the talk shortcut brings the window forward. The pill shows when the window is visible but another app is in front. A native capture path would allow talking with the window closed; see `DECISIONS.md`.
+- **Talking from another app**: the web page stops the mic when its window is hidden (WebKit marks the page hidden), so with the stage not in front the app captures and plays audio itself (native talk, `Services/NativeTalk.swift`; see ARCHITECTURE.md). Its voice-activity numbers copy `apps/web/src/vad.ts`; change both together. Plain Escape is held as a global shortcut only while the pill is up.
 - **System Audio Recording** has no public status API: after asking, the app shows "Check in System Settings".
 - **macOS 27** hides menu item images by default; items that carry meaning set `preferredImageVisibility = .visible` (`NSMenuItem.showImage()`).
 - **Signing**: an ad-hoc build loses permission grants on every rebuild; the build script signs with an Apple Development identity to avoid that.

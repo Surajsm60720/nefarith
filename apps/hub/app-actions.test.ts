@@ -87,6 +87,8 @@ describe("open_view", () => {
     assert.ok(deniesOpening("I can't open windows from here, though.", ellie));
     assert.ok(deniesOpening("Opening screens is Capella's job, not mine.", ellie));
     assert.equal(deniesOpening("Here you go.", ellie), false);
+    assert.ok(deniesOpening("Third time asking: I've already called it, and I can't see your screen.", ellie));
+    assert.ok(deniesOpening("I already sent that, and the voice settings should be up on your screen.", ellie));
   });
 
   it("reads the client header", () => {

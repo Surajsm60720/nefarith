@@ -6,12 +6,14 @@
  *   { type: "talk" }                 toggle hands-free talking, like tapping the mic
  *   { type: "stop" }                 stop listening, like Escape
  *   { type: "summon", agent: id }    bring a companion on stage
+ *   { type: "refresh" }              a turn happened outside the page (native talk): reload the open chat
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
  *   { type: "presence", phase, agent }   phase: idle | listening | thinking | speaking
  *   { type: "level", value }             mic level 0..1 while listening, at most 15 a second
  *   { type: "stage", agent }             who is on stage changed
+ *   { type: "thread", id }               the chat open on the page (native talk uses it too)
  *   { type: "drag" }                     mouse down on empty top bar: move the window
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
  *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
@@ -28,13 +30,15 @@ export type PresencePhase = "idle" | "listening" | "thinking" | "speaking";
 export type NativeCommand =
   | { type: "talk" }
   | { type: "stop" }
-  | { type: "summon"; agent: string };
+  | { type: "summon"; agent: string }
+  | { type: "refresh" };
 
 export type NativeMessage =
   | { type: "ready" }
   | { type: "presence"; phase: PresencePhase; agent: string }
   | { type: "level"; value: number }
   | { type: "stage"; agent: string }
+  | { type: "thread"; id: string }
   | { type: "drag" }
   | { type: "zoom" }
   | { type: "open"; view: string };
@@ -71,7 +75,7 @@ export function postNative(message: NativeMessage): void {
 export function parseCommand(detail: unknown): NativeCommand | null {
   if (!detail || typeof detail !== "object") return null;
   const d = detail as Record<string, unknown>;
-  if (d.type === "talk" || d.type === "stop") return { type: d.type };
+  if (d.type === "talk" || d.type === "stop" || d.type === "refresh") return { type: d.type };
   if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
   return null;
 }

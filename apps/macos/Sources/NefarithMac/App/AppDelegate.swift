@@ -11,13 +11,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hud: ListeningHUDController?
     private var guide: QuickGuideController?
     let settingsNavigation = SettingsNavigation()
+    private lazy var nativeTalk: NativeTalk = {
+        let talk = NativeTalk(model: model)
+        talk.openView = { [weak self] view in self?.openView(view) }
+        talk.turnFinished = { [weak self] in self?.theatre?.send(.refresh) }
+        return talk
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
         statusItem = StatusItemController(model: model, actions: self)
-        hud = ListeningHUDController(model: model)
+        hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openMicSettings() })
         registerShortcuts()
         observePreferences()
         Task { await model.llm.detectInherited(repo: model.repo) }
@@ -150,15 +156,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Talk and summon
 
+    /// The talk shortcut. With the stage in front, the page talks (it has the mic). Otherwise
+    /// the app listens itself, like Siri, and the window stays where it is.
     func talk(to companion: Companion? = nil) {
-        if let companion { summon(companion) }
-        showTheatre()
-        theatre?.send(.talk)
+        guard model.prefs.setupCompleted else { showSetup(); return }
+        let pageBusy = model.presence != .idle && !model.nativeTalking
+        if !nativeTalk.isActive, theatre?.isFrontAndKey == true || pageBusy {
+            if let companion { summon(companion) }
+            showTheatre()
+            theatre?.send(.talk)
+            return
+        }
+        if let companion { summon(companion, present: false) }
+        nativeTalk.toggle(addressing: companion)
     }
 
-    func summon(_ companion: Companion) {
+    /// Brings her on stage. `present: false` switches without showing the window (a
+    /// per-companion shortcut while it's hidden); the page follows when it next looks.
+    func summon(_ companion: Companion, present: Bool = true) {
         model.prefs.activeCompanion = companion
-        showTheatre()
+        if present {
+            showTheatre()
+        } else {
+            model.onStage = companion
+        }
         theatre?.send(.summon(companion))
     }
 

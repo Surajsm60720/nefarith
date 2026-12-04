@@ -1405,6 +1405,10 @@ export default function App() {
   useEffect(() => {
     postNative({ type: "stage", agent: activeAgentId });
   }, [activeAgentId]);
+  // The chat open here: talking with the window closed goes into it too.
+  useEffect(() => {
+    if (activeId) postNative({ type: "thread", id: activeId });
+  }, [activeId]);
   const nativeCommand = useRef<(command: NativeCommand) => void>(() => undefined);
   nativeCommand.current = (command) => {
     if (command.type === "talk") {
@@ -1414,6 +1418,10 @@ export default function App() {
       talk.stop();
     } else if (command.type === "summon" && isCastAgentId(command.agent)) {
       void selectAgent(command.agent);
+    } else if (command.type === "refresh") {
+      // The Mac app talked with the window closed: show the new messages and logs.
+      void reloadThreads().catch(() => undefined);
+      setLogsTick((tick) => tick + 1);
     }
   };
   const topbarRef = useRef<HTMLElement | null>(null);

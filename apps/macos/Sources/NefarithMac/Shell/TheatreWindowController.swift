@@ -8,12 +8,15 @@ enum TheatreCommand {
     case talk
     case stopTalking
     case summon(Companion)
+    /// A turn happened outside the page (native talk): reload the open chat.
+    case refresh
 
     var json: String {
         switch self {
         case .talk: #"{"type":"talk"}"#
         case .stopTalking: #"{"type":"stop"}"#
         case .summon(let c): #"{"type":"summon","agent":"\#(c.rawValue)"}"#
+        case .refresh: #"{"type":"refresh"}"#
         }
     }
 }
@@ -29,6 +32,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private var pending: [TheatreCommand] = []
     private var loadedURL: URL?
     private let placeholder: NSHostingView<AnyView>
+    private var placeholderShown: Bool?
 
     init(model: AppModel, actions: AppDelegate) {
         self.model = model
@@ -90,7 +94,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         webView.navigationDelegate = bridge
         webView.uiDelegate = bridge
         bridge.owner = self
-        placeholder.rootView = AnyView(TheatrePlaceholder(onRetry: { [weak self] in self?.retry() }).environment(model))
+        showPlaceholder(true)
         observeServices()
     }
 
@@ -107,6 +111,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let js = "window.dispatchEvent(new CustomEvent('nefarith:native', { detail: \(command.json) }))"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
+
+    /// Visible and the window you're typing in: the page does the talking.
+    var isFrontAndKey: Bool { NSApp.isActive && window?.isVisible == true && window?.isKeyWindow == true }
 
     func reload() {
         model.theatreReady = false
@@ -135,7 +142,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private func loadIfReady() {
         let hubUp = model.services.hub.isUp
         if !hubUp {
-            placeholder.isHidden = false
+            showPlaceholder(true)
             return
         }
         let url = model.services.theatreURL
@@ -146,7 +153,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     }
 
     fileprivate func didFinishLoading() {
-        placeholder.isHidden = true
+        showPlaceholder(false)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.25
             webView.animator().alphaValue = 1
@@ -156,7 +163,18 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     fileprivate func didFailLoading() {
         loadedURL = nil
         webView.alphaValue = 0
-        placeholder.isHidden = false
+        showPlaceholder(true)
+    }
+
+    /// The placeholder's mark animates, and a hidden SwiftUI view keeps ticking: take it out
+    /// of the tree once the stage is up so the closed app costs nothing.
+    private func showPlaceholder(_ visible: Bool) {
+        guard placeholderShown != visible else { return }
+        placeholderShown = visible
+        placeholder.isHidden = !visible
+        placeholder.rootView = visible
+            ? AnyView(TheatrePlaceholder(onRetry: { [weak self] in self?.retry() }).environment(model))
+            : AnyView(EmptyView())
     }
 
     fileprivate func handle(_ message: [String: Any]) {
@@ -166,6 +184,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             let queued = pending
             pending.removeAll()
             queued.forEach(send)
+        case "presence" where model.nativeTalking, "level" where model.nativeTalking:
+            // A native talk owns presence until it ends; the hidden page reports stale state.
+            break
         case "presence":
             if let raw = message["phase"] as? String, let phase = PresencePhase(rawValue: raw) {
                 model.presence = phase
@@ -184,6 +205,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
+        case "thread":
+            if let id = message["id"] as? String, !id.isEmpty { model.openThreadID = id }
         case "stage":
             if let agent = (message["agent"] as? String).flatMap(Companion.init(rawValue:)) {
                 model.onStage = agent

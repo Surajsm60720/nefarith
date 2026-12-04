@@ -7,6 +7,8 @@ describe("native bridge", () => {
     expect(parseCommand({ type: "stop" })).toEqual({ type: "stop" });
     expect(parseCommand({ type: "summon", agent: "yuri" })).toEqual({ type: "summon", agent: "yuri" });
     expect(parseCommand({ type: "summon" })).toBeNull();
+    expect(parseCommand({ type: "refresh" })).toEqual({ type: "refresh" });
+    expect(parseCommand({ type: "refresh", agent: "yuri" })).toEqual({ type: "refresh" });
     expect(parseCommand({ type: "rm -rf" })).toBeNull();
     expect(parseCommand(null)).toBeNull();
     expect(parseCommand("talk")).toBeNull();

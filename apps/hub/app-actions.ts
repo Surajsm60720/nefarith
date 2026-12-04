@@ -123,6 +123,8 @@ const OPEN_DENIAL = /\b(?:can't|cannot|can not|don't|do not|isn't something i)\s
 export function deniesOpening(reply: string, selfNames: string[]): boolean {
   const text = reply.replace(/[’]/g, "'");
   if (OPEN_DENIAL.test(text)) return true;
+  // "I already sent that", "I've already called it": a repeat ask means it isn't open.
+  if (/\balready (?:sent|called|opened|brought|pulled|did)\b|\bshould (?:already )?be (?:up|open)\b/i.test(text)) return true;
   return selfNames.some((name) => /^[a-z]+$/.test(name) && new RegExp(String.raw`\b${name}(?:'s)?\b`, "i").test(text));
 }
 

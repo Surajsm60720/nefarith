@@ -280,5 +280,6 @@ describe("the watch note after a crisis elsewhere (owner, 3 Dec: a birthday line
     const base = { speakerId: "nef", memories: [], notes: [] };
     assert.match(turnContext({ ...base, browserScreens: true }) ?? "", /only in the Nefarith Mac app/);
     assert.doesNotMatch(turnContext(base) ?? "", /Mac app/);
+    assert.match(turnContext({ ...base, openAsked: true }) ?? "", /even if you opened it earlier/);
   });
 });
