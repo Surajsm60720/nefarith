@@ -153,6 +153,11 @@ export function turnContext(args: {
   joke?: boolean;
   /** A scare told for fun: a ghost, a haunting, a creak said with "funny" (`playfulScare`). */
   playfulScare?: boolean;
+  /**
+   * The owner asked to open a screen from a plain browser: Settings, the guide
+   * and setup aren't here, so she says so instead of "opening it now".
+   */
+  browserScreens?: boolean;
   /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
   doneThisTurn?: string[];
   /** Short name of the companion the owner is gushing about (`gushesAbout`), never the speaker. */
@@ -194,6 +199,9 @@ export function turnContext(args: {
   if (args.doneThisTurn?.length) {
     // A chime-in re-tried corrections Nef had already made (live check, 3 Dec): both were refused.
     lines.push(`[context] Already done this turn by whoever answered before you: ${args.doneThisTurn.join("; ")}. Don't call a tool for any of it again.`);
+  }
+  if (args.browserScreens) {
+    lines.push("[context] They're in a web browser, not the Mac app: Settings, the guide and setup are only in the Nefarith Mac app, so say that in a few words rather than offering to open them, and don't list what else you can open.");
   }
   if (args.statedPreference && !args.rememberAsked) lines.push(`[context] ${STATED_PREFERENCE}`);
   if (args.rememberAsked) {

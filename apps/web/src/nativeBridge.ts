@@ -14,6 +14,11 @@
  *   { type: "stage", agent }             who is on stage changed
  *   { type: "drag" }                     mouse down on empty top bar: move the window
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
+ *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
+ *
+ * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
+ * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
+ * is routed by viewTarget: the page's own panels here, native screens to the host.
  *
  * The contract is documented in docs/apps/ARCHITECTURE.md; keep both in step.
  */
@@ -31,7 +36,8 @@ export type NativeMessage =
   | { type: "level"; value: number }
   | { type: "stage"; agent: string }
   | { type: "drag" }
-  | { type: "zoom" };
+  | { type: "zoom" }
+  | { type: "open"; view: string };
 
 type Handler = { postMessage(message: unknown): void };
 
@@ -126,4 +132,25 @@ export function windowDragFor(bar: HTMLElement | null): () => void {
     bar.removeEventListener("mousedown", down);
     bar.removeEventListener("dblclick", double);
   };
+}
+
+/** Headers for a turn request: tells the hub when the page is inside a native app. */
+export function clientHeaders(): Record<string, string> {
+  const platform = nativePlatform();
+  return platform ? { "x-nef-client": platform } : {};
+}
+
+/** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
+export type ViewTarget =
+  | { kind: "rail"; tab: "memory" | "reminders" | "logs" }
+  | { kind: "script"; view: "chats" }
+  | { kind: "native"; view: string };
+
+export function viewTarget(view: unknown): ViewTarget | null {
+  if (view === "memory" || view === "reminders" || view === "logs") return { kind: "rail", tab: view };
+  if (view === "chats") return { kind: "script", view: "chats" };
+  if (typeof view === "string" && (/^settings(?:\.[a-z]+)?$/.test(view) || view === "guide" || view === "setup")) {
+    return nativePlatform() ? { kind: "native", view } : null;
+  }
+  return null;
 }

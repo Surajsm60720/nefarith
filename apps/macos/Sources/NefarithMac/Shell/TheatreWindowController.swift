@@ -181,6 +181,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             }
         case "zoom":
             window?.performZoom(nil)
+        case "open":
+            // A companion opened one of the app's own screens (the hub's open_view tool).
+            if let view = message["view"] as? String { actions.openView(view) }
         case "stage":
             if let agent = (message["agent"] as? String).flatMap(Companion.init(rawValue:)) {
                 model.onStage = agent

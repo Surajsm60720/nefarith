@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { levelThrottle, parseCommand, presenceFrom } from "./nativeBridge.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
 
 describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
@@ -35,5 +35,26 @@ describe("native bridge", () => {
     t = 250;
     push(-1);
     expect(sent).toEqual([0.5, 1, 0]);
+  });
+});
+
+describe("views a companion opens", () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  it("routes panels to the page and native screens to the Mac app", () => {
+    // In a browser, native screens have nowhere to go, and no client header is sent.
+    (globalThis as { window?: unknown }).window = {};
+    expect(viewTarget("reminders")).toEqual({ kind: "rail", tab: "reminders" });
+    expect(viewTarget("chats")).toEqual({ kind: "script", view: "chats" });
+    expect(viewTarget("settings")).toBeNull();
+    expect(clientHeaders()).toEqual({});
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1" } };
+    expect(viewTarget("settings.voice")).toEqual({ kind: "native", view: "settings.voice" });
+    expect(viewTarget("guide")).toEqual({ kind: "native", view: "guide" });
+    expect(clientHeaders()).toEqual({ "x-nef-client": "macos" });
+    expect(viewTarget("settings.voice; rm")).toBeNull();
+    expect(viewTarget(42)).toBeNull();
   });
 });

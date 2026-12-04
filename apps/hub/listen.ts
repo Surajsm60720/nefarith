@@ -1,3 +1,4 @@
+import { clientKind, type ClientKind } from "./app-actions.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { addressedAgents, SPOKEN_NAMES } from "./address.ts";
 import type { Config } from "./config.ts";
@@ -237,14 +238,14 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       const release = turnLock.acquire(thread.id);
       if (!release) return reply.code(409).send(THREAD_BUSY);
       try {
-        await listenAndAnswer(thread, wav, wavInfo.seconds, reply);
+        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(request.headers["x-nef-client"]));
       } finally {
         release();
       }
     });
   });
 
-  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply) {
+  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply, client: ClientKind = "web") {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
     // Hanging up also calls off the transcription (and any second hearing) on the voice server.
@@ -310,6 +311,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         content: heard.text.slice(0, 20_000),
         source: "voice",
         speak: true,
+        client,
         emit: sse.emit,
       });
     } finally {

@@ -65,6 +65,9 @@ Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowContr
 | page → host | `{type:"level", value}` | Mic level 0–1, at most 15 per second |
 | page → host | `{type:"stage", agent}` | Who is on stage |
 | page → host | `{type:"drag"}` / `{type:"zoom"}` | Press or double-click on empty top bar: move or zoom the window |
+| page → host | `{type:"open", view}` | A companion opened a native screen: `settings`, `settings.<section>` (chat, voice, shortcuts, permissions, appearance, services), `guide`, `setup` (opens Settings › Setup & Help) |
+
+Turn requests from inside the app send `x-nef-client: macos`, so the hub knows which screens a companion can open. When she calls the hub's `open_view` tool (`apps/hub/app-actions.ts`), the turn's SSE stream carries `event: action` with `{type:"open", view}`. The page opens its own panels (memory, reminders, logs, chats) in any browser and passes native screens to the host. In a plain browser she's told those screens live in the Mac app.
 
 The host also sets `window.__NEFARITH_NATIVE__ = {platform, version}` and `<html data-native="macos">` before the page loads, so CSS can make room for the traffic lights.
 

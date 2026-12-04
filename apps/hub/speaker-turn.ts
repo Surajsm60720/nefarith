@@ -1,3 +1,4 @@
+import { asksToOpen, claimsToOpen, createAppToolbox, OPEN_NOTE, type ClientKind } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -88,6 +89,8 @@ export type SpeakerTurnInput = {
   /** The owner's message this turn answers. */
   content: string;
   source: InputSource;
+  /** Who shows the page; decides which screens open_view can reach. */
+  client?: ClientKind;
   speaker: AgentRecord;
   arrival?: Arrival;
   voiceLocale: VoiceLocale;
@@ -579,6 +582,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       timeZone: zone,
     });
     const remindersBox = reminderBox;
+    const appBox = createAppToolbox({ ownerText: content, client: input.client ?? "web", onOpen: (action) => emit("action", action) });
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -598,6 +602,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Someone before her this turn already kept it: she isn't told to save it again.
       statedPreference: statedPreference(content) && !hardTime && !doneBefore.some((line) => line.startsWith("saved")),
       joke: looksLikeJoke(content),
+      browserScreens: (input.client ?? "web") === "web" && asksToOpen(content),
       playfulScare: playfulScare(content),
       doneThisTurn: doneBefore,
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
@@ -646,7 +651,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       onToolCalls: (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
-        const results = calls.map((call) => (remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call)));
+        const results = calls.map((call) =>
+          appBox.handles(call.name) ? appBox.apply(call) : remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call),
+        );
         calls.forEach((call, index) => {
           const outcome = results[index]!;
           toolLog.push({ name: call.name, status: outcome.status, ...(outcome.status === "refused" ? { why: outcome.content } : {}) });
@@ -674,6 +681,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
+        // "I'll open it" with no open_view call opened nothing: one quiet pass to make the call.
+        if (appBox.calls() === 0 && asksToOpen(content) && claimsToOpen(parseHandoffDirective(gate.raw()).cleanText)) {
+          emitStep(reader.flush());
+          return OPEN_NOTE;
+        }
         // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.
         if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && box.fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
           memoryCheck = { claim: "fix", retried: true };

@@ -57,7 +57,7 @@ import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./
 import { MicButton } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { levelThrottle, onNativeCommand, postNative, presenceFrom, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -658,6 +658,10 @@ export default function App() {
           setStageMood(payload as StageMoodInput); // stage mood: her face reacts before she speaks
         } else if (eventName === "memory") {
           noteMemory(payload, liveAgentId);
+        } else if (eventName === "action") {
+          // A companion opened a screen: one of this page's panels, or a native window.
+          const action = payload as unknown as { type?: string; view?: unknown };
+          if (action.type === "open") openView(action.view);
         } else if (eventName === "agent") {
           const arriving = payload as {
             id?: string;
@@ -757,7 +761,7 @@ export default function App() {
     try {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...clientHeaders() },
         body: JSON.stringify({ content, speak: voiceOn }),
       });
       if (!res.ok || !res.body) {
@@ -809,7 +813,7 @@ export default function App() {
     try {
       res = await fetch(`/api/threads/${threadId}/listen`, {
         method: "POST",
-        headers: { "content-type": "audio/wav" },
+        headers: { "content-type": "audio/wav", ...clientHeaders() },
         body: clip,
         signal,
       });
@@ -1549,6 +1553,25 @@ export default function App() {
     event.preventDefault();
     setScriptView(next);
     requestAnimationFrame(() => document.getElementById(`script-tab-${next}`)?.focus());
+  }
+
+  /** Opens what a companion's open_view asked for; native screens go to the Mac app. */
+  function openView(view: unknown) {
+    const target = viewTarget(view);
+    if (!target) return;
+    if (target.kind === "native") postNative({ type: "open", view: target.view });
+    else if (target.kind === "script") {
+      toggleScript(true);
+      setScriptView(target.view);
+    } else if (target.tab === "reminders") openReminders();
+    else if (target.tab === "memory") {
+      setRailTab("memory");
+      setMemoryTick((tick) => tick + 1);
+      setRailOpen(true);
+    } else {
+      setRailTab(target.tab);
+      setRailOpen(true);
+    }
   }
 
   function openMemory() {

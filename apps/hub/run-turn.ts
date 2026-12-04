@@ -1,3 +1,4 @@
+import type { ClientKind } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
@@ -24,6 +25,8 @@ export type TurnInput = {
   source: InputSource;
   /** Speak each reply while it streams. */
   speak: boolean;
+  /** Who shows the page: the Mac app can open its own windows; a browser can't. */
+  client?: ClientKind;
   /**
    * Receives the turn's events in order: user, then per speaker agent,
    * delta/sentence…, done (or error). Not called until the owner's message is
@@ -132,7 +135,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
   }
 
   return async function runTurn(input: TurnInput): Promise<void> {
-    const { thread, content, source, speak, emit } = input;
+    const { thread, content, source, speak, emit, client = "web" } = input;
     // A new turn supersedes the chat's earlier replies: stop any still rendering
     // so the voice server is free for this one.
     deps.liveSpeech.stopGroup(thread.id);
@@ -196,6 +199,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         thread,
         content,
         source,
+        client,
         speaker,
         arrival,
         voiceLocale,

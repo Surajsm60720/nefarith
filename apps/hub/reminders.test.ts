@@ -1,3 +1,4 @@
+import { APP_TOOLS } from "./app-actions.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { get as httpGet, type IncomingMessage } from "node:http";
@@ -185,7 +186,7 @@ describe("reminder tools", () => {
       assert.equal(tool.input_schema.additionalProperties, false);
     }
     assert.ok(Object.isFrozen(REMINDER_TOOLS) && Object.isFrozen(HUB_TOOLS));
-    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name), [...MEMORY_TOOLS, ...REMINDER_TOOLS].map((tool) => tool.name));
+    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name), [...MEMORY_TOOLS, ...REMINDER_TOOLS, ...APP_TOOLS].map((tool) => tool.name));
   });
 
   it("refuses set_reminder when the owner didn't ask", () => {

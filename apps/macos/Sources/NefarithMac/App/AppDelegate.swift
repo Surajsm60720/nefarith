@@ -114,6 +114,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Opens a screen a companion asked for: "settings", "settings.<section>", "guide" or "setup".
+    /// Setup opens Settings › Setup & Help, where running it again is confirmed: a companion never
+    /// closes the stage mid-conversation.
+    func openView(_ view: String) {
+        switch view {
+        case "guide": showGuide()
+        case "setup": showSettings(.setup)
+        case "settings": showSettings()
+        default:
+            guard view.hasPrefix("settings."), let section = SettingsSection(rawValue: String(view.dropFirst("settings.".count))) else { return }
+            showSettings(section)
+        }
+    }
+
     func rerunSetup() {
         model.prefs.setupCompleted = false
         model.prefs.setupStep = 0

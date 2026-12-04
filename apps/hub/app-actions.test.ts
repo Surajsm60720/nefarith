@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { APP_TOOLS, APP_VIEWS, asksToOpen, claimsToOpen, clientKind, createAppToolbox, type AppActionEvent } from "./app-actions.ts";
+import { roundGuidance, roundSettled } from "./memory-tools.ts";
+
+const call = (view: unknown) => ({ id: `toolu_${Math.random()}`, name: "open_view", input: { view } });
+function box(ownerText: string, client: "macos" | "web" = "macos") {
+  const events: AppActionEvent[] = [];
+  return { events, tools: createAppToolbox({ ownerText, client, onOpen: (event) => events.push(event) }) };
+}
+
+describe("open_view", () => {
+  it("is one closed tool listing every view", () => {
+    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view"]);
+    assert.equal(APP_TOOLS[0]!.input_schema.additionalProperties, false);
+    assert.deepEqual((APP_TOOLS[0]!.input_schema.properties.view as { enum: string[] }).enum, [...APP_VIEWS]);
+    assert.ok(Object.isFrozen(APP_TOOLS));
+  });
+
+  it("opens Settings when the owner asked (4 Dec: \"bring up the settings menu\")", () => {
+    const { events, tools } = box("Can you bring up the settings menu for me, please?");
+    const outcome = tools.apply(call("settings"));
+    assert.equal(outcome.status, "opened");
+    assert.deepEqual(events, [{ type: "open", view: "settings" }]);
+    // The same screen twice in one reply opens once.
+    assert.equal(tools.apply(call("settings")).status, "duplicate");
+    assert.equal(events.length, 1);
+  });
+
+  it("opens nothing the owner didn't ask to see", () => {
+    const { events, tools } = box("I'm so tired of these settings.");
+    assert.equal(tools.apply(call("settings")).status, "refused");
+    assert.equal(tools.apply(call("nonsense")).status, "refused");
+    assert.equal(events.length, 0);
+  });
+
+  it("in a browser opens the page's own panels, and says where native screens live", () => {
+    const { events, tools } = box("show me my reminders and open settings", "web");
+    assert.equal(tools.apply(call("reminders")).status, "opened");
+    const settings = tools.apply(call("settings.voice"));
+    assert.equal(settings.status, "unavailable");
+    assert.match(settings.content, /Mac app/);
+    assert.deepEqual(events, [{ type: "open", view: "reminders" }]);
+  });
+
+  it("an unavailable screen goes back to her to say so", () => {
+    const outcome = { content: "Can't open…", status: "unavailable" as const };
+    assert.equal(roundSettled([outcome], "Sure."), false);
+    assert.match(roundGuidance([outcome], { spoken: "Sure.", hiddenWords: false, next: "speak" }), /say where it is/);
+    assert.equal(roundSettled([{ content: "Opened Settings.", status: "opened" }], "Here you go."), true);
+  });
+
+  it("hears asks in English and Japanese", () => {
+    for (const text of ["open the voice settings", "pull up my memories", "where's the guide?", "show me the chats", "設定を開いて", "リマインダーを見せて"]) {
+      assert.ok(asksToOpen(text), text);
+    }
+    for (const text of ["I love you", "set a reminder for 6", "the settings are fine"]) assert.equal(asksToOpen(text), false, text);
+  });
+
+  it("catches a promise to open with no call (4 Dec live check)", () => {
+    for (const text of ["Settings, then the chat section. I'll open it for you.", "Sure, opening it now.", "Let me bring it up.", "Okay, I'm pulling up your reminders."]) {
+      assert.ok(claimsToOpen(text), text);
+    }
+    for (const text of ["I can't open System Settings from here.", "Open it from the menu bar.", "You can find it under Settings."]) {
+      assert.equal(claimsToOpen(text), false, text);
+    }
+    assert.ok(asksToOpen("Where do I change the chat model?"));
+  });
+
+  it("reads the client header", () => {
+    assert.equal(clientKind("macos"), "macos");
+    assert.equal(clientKind(" MacOS "), "macos");
+    assert.equal(clientKind(undefined), "web");
+    assert.equal(clientKind(["macos"]), "web");
+  });
+});

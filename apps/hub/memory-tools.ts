@@ -4,6 +4,7 @@ import { hardMoment } from "./appraisal.ts";
 import { answerToProposal, contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, ownerSuppliesFix, savePlanFor, statedObjects } from "./memory-intent.ts";
 import { MEMORY_KINDS, normalizeContent, withoutOwnersAside, type Memory, type MemoryKind } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
+import { APP_TOOLS } from "./app-actions.ts";
 
 /**
  * Memory writes as real tool calls. The model calls a tool; the hub applies
@@ -101,16 +102,17 @@ export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
 
 /**
  * Every tool a companion's reply is sent, in a fixed order: memory, then
- * reminders (reminders.ts). One frozen constant, so the cached prefix holds.
+ * reminders (reminders.ts), then app screens (app-actions.ts). One frozen
+ * constant, so the cached prefix holds.
  */
-export const HUB_TOOLS: readonly ToolDefinition[] = Object.freeze([...MEMORY_TOOLS, ...REMINDER_TOOLS]);
+export const HUB_TOOLS: readonly ToolDefinition[] = Object.freeze([...MEMORY_TOOLS, ...REMINDER_TOOLS, ...APP_TOOLS]);
 
 export type ToolCall = { id: string; name: string; input: unknown };
 /** What a call did: the model reads `content`; the hub reads `status` to decide whether the reply is complete. */
 export type ToolOutcome = {
   content: string;
   is_error?: boolean;
-  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused";
+  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused" | "opened" | "unavailable";
   /** The result holds something the owner should hear once (the reminder notice): she gets to say it. */
   tellOwner?: boolean;
 };
@@ -496,7 +498,7 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
   return outcomes.every((outcome) =>
-    outcome.tellOwner ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+    outcome.tellOwner || outcome.status === "unavailable" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );
 }
 
@@ -528,6 +530,9 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
     parts.push(
       "That didn't go through. Don't report it: no \"it didn't change\", \"it didn't take\" or \"it didn't work\", no apology, no reason, no rule, no promise to do it later. Say nothing more about it, or ask one short, plain question about what they want (like what it should say instead).",
     );
+  }
+  if (outcomes.some((outcome) => outcome.status === "unavailable")) {
+    parts.push("That screen isn't in this window: say where it is in a few words of your own, without apologising.");
   }
   if (tell) parts.push(tell.trim());
   parts.push(`${tell ? "Otherwise don't" : "Don't"} mention these notes. A summon line you owe goes last.`);

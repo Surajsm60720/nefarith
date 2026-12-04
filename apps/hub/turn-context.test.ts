@@ -276,4 +276,9 @@ describe("the watch note after a crisis elsewhere (owner, 3 Dec: a birthday line
   it("real signs still put the emergency number or a crisis line first", () => {
     assert.match(watch(["watch"]), /if there is one, the emergency number or a crisis line comes first/);
   });
+  it("tells her in a browser which screens aren't here, only when the owner asks to open one", () => {
+    const base = { speakerId: "nef", memories: [], notes: [] };
+    assert.match(turnContext({ ...base, browserScreens: true }) ?? "", /only in the Nefarith Mac app/);
+    assert.doesNotMatch(turnContext(base) ?? "", /Mac app/);
+  });
 });

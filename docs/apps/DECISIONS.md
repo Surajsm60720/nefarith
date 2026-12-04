@@ -9,10 +9,12 @@ Questions that need the owner before the work goes further. Newest first. When o
 3. **Custom wake phrases.** Phrases set in Shortcuts are saved as `wake.<id>` memories, so each companion knows hers, but the hub's name detection (`apps/hub/address.ts`) doesn't use them yet. Decide whether they should also bring her on stage deterministically.
 4. **Settings the web needs too.** Speech engine, wake phrases and appearance are set natively today (speech via `NEF_SPEECH` when the app starts the hub). For the self-hosted web and iOS, they should move to a hub `/api/settings` (precedence: owner setting > env > default), with a Host/Origin check on the hub before any settings write is exposed. Needs a call on whether keys may ever be set from the web (recommendation: no; keys stay on the machine running the hub).
 5. **ElevenLabs.** Shown as "coming later" in Voices. Decide when, and whether cloud speech becomes a third voice set.
-7. **Companions acting on the Mac.** On 4 Dec the owner asked Nef to "bring up the settings menu". Nobody could, so she passed it to Ellie, who now says plainly that she can't. The Mac app could make this real: a short allowlist of app actions (open Settings, show the guide, bring someone in) sent from the hub through the bridge, with anything that changes the machine confirmed first. Recommendation: start with the app's own windows, which carry no risk.
+7. **Companions acting on the Mac, beyond the app's own screens.** Opening the app's screens is done (`open_view`). Next would be a short allowlist of Mac actions (open an app, a folder, a URL), each confirmed by the owner. Not started.
 6. **Distribution.** The app is built and signed locally for development. Shipping to others needs a Developer ID, notarization, a bundled Node/Python or an installer, and an update channel (Sparkle or similar).
 
 ## Settled
+
+- **4 Dec 2026**: the owner approved four next milestones, built in this order: companions open the app's own windows (7), shared settings in the hub (4), other chat providers (1), and talking with the window closed (2).
 
 - **4 Dec 2026**: Mac app = Swift (SwiftUI + AppKit, SwiftPM), web client in a WKWebView. iOS = Nitro UI conversion of the web client (later). Data only in the hub's SQLite.
 - **4 Dec 2026**: one brand icon for Mac and web (crescent and star on the night sky); the old interim "N" sigil is retired.

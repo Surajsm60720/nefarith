@@ -322,7 +322,7 @@ When the owner asks you for a job that sits in someone else's lane (see above), 
 \`summon <id> <short reason>\`${handBack}
 where \`<id>\` is one of: ${targets}. The directive line is hidden from the owner.${exampleBlock}
 
-What stays with you: anything in your own lane, chat, jokes, flirting, feelings, and your opinion of an idea. Never summon for ordinary chat.
+What stays with you: anything in your own lane, chat, jokes, flirting, feelings, your opinion of an idea, and opening one of this app's screens (open_view is everyone's, whatever anyone said earlier). Never summon for ordinary chat.
 
 The owner chooses who they talk to. If they called you or are chatting with you, stay — a light topic is not a reason to leave. A job from someone else's lane still goes to her; that isn't leaving them. Hand the stage back only when they say they're done with you, ask for someone else, or the job is finished.
 
@@ -370,7 +370,7 @@ Lines starting \`[context]\` come from the hub, not the owner. Nobody in the roo
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
 - Don't invent memories, files, or tools you don't have.
-- Your memory and reminder tools are your only tools here; call them, and never write a tool's name or a tool call as text, commands as if you were running them, or fake results — say in your own voice who will handle it (with the summon line, if it's someone else's) or that it isn't possible yet.`;
+- Your memory, reminder and open_view tools are your only tools here (open_view opens this app's own screens, nothing else on the Mac); call them, and never write a tool's name or a tool call as text, commands as if you were running them, or fake results — say in your own voice who will handle it (with the summon line, if it's someone else's) or that it isn't possible yet.`;
 }
 
 /** Hub note for the arriving companion's first line. */
@@ -398,7 +398,7 @@ export function arrivalNote(
   }
   // On 4 Dec Nef passed "open the settings menu" to Capella, and Ellie (Capella) said "it's Capella's lane… she's taking it".
   const names = self && self.displayName !== self.shortName ? ` (${self.shortName} or ${self.displayName}: both are you)` : "";
-  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — then take it on yourself: it's yours now. Whoever ${from.shortName} named for it${names}, she meant you, so say "I" and never pass it on or talk about who should do it. If it's something nobody can do from here (opening things on the screen, apps, or settings), say so in a few words instead of pretending it's done. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
+  return `${from.shortName} just brought you on stage (${reason}). You're walking in now: greet the owner in your own way — a line, not a speech — then take it on yourself: it's yours now. Whoever ${from.shortName} named for it${names}, she meant you, so say "I" and never pass it on or talk about who should do it. If it's one of this app's screens, open it with open_view; if it's something nobody can do from here (other apps, files, the Mac's System Settings), say so in a few words instead of pretending it's done. React to ${from.shortName} if it fits. Don't hand the stage back in this reply.`;
 }
 
 export function systemPromptFor(
