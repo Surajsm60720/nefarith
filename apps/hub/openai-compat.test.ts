@@ -211,6 +211,36 @@ describe("openai-compatible chat", () => {
     assert.deepEqual(sent.at(-1), { role: "user", content: "[note] You said you'd open it. Call open_view now." });
   });
 
+  it("runs two calls from one turn and answers each, even when it ends with \"stop\" (4 Dec)", async () => {
+    scripts.push({
+      chunks: [
+        text("Opening both."),
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "a1", function: { name: "open_view", arguments: '{"view":"reminders"}' } }, { index: 1, id: "a2", function: { name: "open_view", arguments: '{"view":"memory"}' } }] } }] },
+        finish("stop"),
+      ],
+    });
+    scripts.push({ chunks: [text("There."), finish("stop")] });
+    const seen: ToolCall[] = [];
+    let notes = 0;
+    const { out, handlers } = collect();
+    await client().streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: HUB_TOOLS,
+      onEndTurn: () => (notes += 1, null),
+      onToolCalls: (calls) => (seen.push(...calls), { results: calls.map(() => ({ content: "opened.", status: "opened" as const })), next: "speak" as const }),
+      handlers,
+    });
+    assert.equal(out.error, null);
+    assert.deepEqual(seen.map((call) => call.input), [{ view: "reminders" }, { view: "memory" }]);
+    const sent = requests[1]!.body.messages as Record<string, unknown>[];
+    assert.deepEqual(sent.slice(-2), [
+      { role: "tool", tool_call_id: "a1", content: "opened." },
+      { role: "tool", tool_call_id: "a2", content: "opened." },
+    ]);
+  });
+
   it("strips <think> reasoning so it is never shown or spoken", async () => {
     scripts.push({ chunks: [text("<thi"), text("nk>The owner wants a hello. Keep it short.</th"), text("ink>\n\nmood happy\nHi"), text(" there."), finish("stop")] });
     const { out, handlers } = collect();

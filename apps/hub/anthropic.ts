@@ -56,6 +56,18 @@ export function thinkingFields(plan: ThinkingPlan, model: string): Record<string
   return {};
 }
 
+/**
+ * The hub's note for one quiet follow-up after the reply ends. `requireTool`: the follow-up must
+ * make a call (sent as tool_choice "any" where the model allows it, i.e. with thinking off). On
+ * 4 Dec Haiku answered "Moving TextEdit to the left half now." twice, with no call, even after the note.
+ */
+export type EndTurnNote = string | { note: string; requireTool: true };
+
+/** Whether a request with these thinking fields may force a tool call (tool_choice any/tool needs thinking off). */
+export function canForceTool(fields: Record<string, unknown>): boolean {
+  return (fields.thinking as { type?: string } | undefined)?.type === "disabled";
+}
+
 export type StreamHandlers = {
   onText: (delta: string) => void;
   onDone: (result: {
@@ -222,7 +234,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
        * follow-up (asked at most once per reply): its tool calls are applied,
        * its words go to `onQuietText` instead of the owner, and the reply ends there.
        */
-      onEndTurn?: (text: string) => string | null;
+      onEndTurn?: (text: string) => EndTurnNote | null;
       /** What a quiet round after a save wrote (never shown or spoken); the caller keeps only a summon/hand_back line. */
       onQuietText?: (text: string) => void;
       handlers: StreamHandlers;
@@ -267,6 +279,8 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
        */
       let quiet: null | "handoff" | "tools" = null;
       let firstTextRound: number | null = null;
+      /** The quiet follow-up must make a call (`EndTurnNote.requireTool`). */
+      let forceTool = false;
       try {
         for (;;) {
           rounds += 1;
@@ -284,6 +298,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             ...(args.tools?.length ? { tools: args.tools } : {}),
             messages,
             ...thinkingFields(plan, model),
+            ...(forceTool && silent === "tools" && canForceTool(thinkingFields(plan, model)) ? { tool_choice: { type: "any" } } : {}),
           } as Parameters<typeof client.messages.stream>[0]);
 
           stream.on("text", (delta) => {
@@ -335,7 +350,12 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           // A cut-off or refused turn may hold a half-written call: never run it.
           // The handoff round only gets to write a summon line: its calls are never applied.
           if (silent === "handoff") break;
-          if (final.stop_reason === "tool_use" && calls.length && args.onToolCalls && toolRounds < MAX_TOOL_ROUNDS) {
+          // A cut-off or refused turn may hold a half-written call: never run it. Any other ending with calls in it
+          // runs them: on 4 Dec two open_view calls came back on a turn the hub didn't treat as a tool turn, the
+          // follow-up pass sent them back unanswered, and the API refused the request (400, "tool_use ids were
+          // found without tool_result blocks"). Same rule as the OpenAI-compatible path.
+          const complete = final.stop_reason !== "max_tokens" && final.stop_reason !== "refusal";
+          if (complete && calls.length && args.onToolCalls && toolRounds < MAX_TOOL_ROUNDS) {
             toolRounds += 1;
             toolCalls += calls.length;
             closeLine();
@@ -362,13 +382,16 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             });
             continue;
           }
-          if (final.stop_reason === "tool_use" && calls.length) {
-            // Out of rounds: the calls go unanswered, so nothing was applied.
+          if (calls.length) {
+            // Out of rounds (or cut off): the calls go unanswered, so nothing was applied.
             toolCalls += calls.length;
           }
-          if (!followUp && args.onEndTurn && final.stop_reason === "end_turn" && final.content.length) {
-            const note = args.onEndTurn(raw);
+          // Never after unanswered calls: the turn sent back would hold tool_use blocks with no results.
+          if (!followUp && args.onEndTurn && complete && !calls.length && final.content.length) {
+            const asked = args.onEndTurn(raw);
+            const note = typeof asked === "string" ? asked : asked?.note;
             if (note) {
+              forceTool = typeof asked === "object" && asked != null && asked.requireTool;
               followUp = true;
               quiet = "tools";
               closeLine();

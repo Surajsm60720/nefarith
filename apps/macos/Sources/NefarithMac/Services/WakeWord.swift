@@ -38,6 +38,10 @@ struct WakeMatcher: Sendable {
         .sonora: ["sunny", "sonny", "sunni", "sonora"],
     ]
 
+    /// Whole phrases the recognizer runs together into one ordinary word ("Hey Nef" → "Enough").
+    /// They count only when they're all that was said, so "that's enough" never wakes anyone.
+    static let runTogether: [String: Companion] = ["enough": .nef, "henef": .nef, "heynef": .nef]
+
     /// The greeting may come a word or two in ("oh hey Yuri"), never deeper.
     static let maxLeadingWords = 2
 
@@ -72,6 +76,7 @@ struct WakeMatcher: Sendable {
         let raw = Self.tokens(transcript)
         guard !raw.isEmpty else { return nil }
         let words = raw.map(Self.phonetic)
+        if raw.count == 1, let companion = Self.runTogether[raw[0]] { return Match(companion: companion, remainder: "") }
 
         for (companion, phrase) in custom {
             for start in 0...min(Self.maxLeadingWords, max(0, words.count - phrase.count)) where words.count >= start + phrase.count {

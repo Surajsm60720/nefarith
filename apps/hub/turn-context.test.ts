@@ -301,5 +301,18 @@ describe("the owner's name (4 Dec: Amy called the owner \"Nefarith\")", () => {
     // Talking with them all along: neither.
     assert.doesNotMatch(turnContext({ speakerId: "sonora", memories: [], notes: [] }) ?? "", /partway|their name/);
     assert.match(turnContext({ speakerId: "amethyst", memories: [], notes: [], calledOwnerByCastName: true }) ?? "", /You don't know their name/);
+    // Already on stage, nothing wrong in her last reply, still no name kept: the line stays.
+    assert.match(turnContext({ speakerId: "amethyst", memories: [], notes: [], ownerNameKnown: false }) ?? "", /You don't know their name/);
+  });
+});
+
+describe("window asks in the Mac app (4 Dec)", () => {
+  it("tells her to call control_window when the hub couldn't read a plain command", () => {
+    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], windowAsked: true }) ?? "", /Call control_window for it now[^\n]*whatever was said earlier/);
+  });
+  it("tells her what the hub already did, or why it couldn't", () => {
+    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "opened Google Chrome", carriedOut: true } }) ?? "", /Done already[^\n]*opened Google Chrome[^\n]*Never say you can't/);
+    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "minimised Safari's window", carriedOut: true, needsAccessibility: true } }) ?? "", /allow Accessibility/);
+    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "opened Safari", carriedOut: false } }) ?? "", /works only in the Nefarith Mac app/);
   });
 });

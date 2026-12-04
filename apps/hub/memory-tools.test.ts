@@ -506,6 +506,76 @@ describe("streamReply with tools", () => {
     assert.equal(hidden, false);
   });
 
+  /** Every tool_use in a request is answered by a tool_result in the very next message (the API's rule). */
+  function answeredEverywhere(requests: Record<string, unknown>[]) {
+    for (const request of requests) {
+      const msgs = request.messages as { role: string; content: unknown }[];
+      msgs.forEach((message, index) => {
+        const blocks = Array.isArray(message.content) ? (message.content as { type: string; id?: string; tool_use_id?: string }[]) : [];
+        const ids = blocks.filter((block) => block.type === "tool_use").map((block) => block.id);
+        if (!ids.length) return;
+        const after = msgs[index + 1];
+        const results = Array.isArray(after?.content) ? (after.content as { type: string; tool_use_id?: string }[]) : [];
+        assert.equal(after?.role, "user");
+        assert.deepEqual(results.filter((block) => block.type === "tool_result").map((block) => block.tool_use_id), ids);
+      });
+    }
+  }
+
+  it("runs two calls in one turn and answers both, however the turn ended (4 Dec: 400 \"tool_use ids without tool_result\")", async () => {
+    for (const stop of ["tool_use", "end_turn"]) {
+      const { client, requests } = fakeClient([
+        { text: ["Opening the reminders and your memories."], tools: [{ name: "open_view", input: { view: "reminders" } }, { name: "open_view", input: { view: "memory" } }], stop },
+        { text: ["There."] },
+      ]);
+      const ran: unknown[] = [];
+      let notes = 0;
+      const { seen, handlers: h } = handlers();
+      await createAnthropic(gateway, client).streamReply({
+        system: "s",
+        history,
+        deep: false,
+        tools: MEMORY_TOOLS,
+        onToolCalls: (l) => (ran.push(...l.map((call) => call.input)), { results: l.map(() => ({ content: "Opened.", status: "opened" as const })), next: "speak" as const }),
+        // The "said she'd open it" pass must never send her unanswered calls back.
+        onEndTurn: () => (notes += 1, "[context] call open_view now"),
+        handlers: h,
+      });
+      assert.equal(seen.error, null, stop);
+      assert.deepEqual(ran, [{ view: "reminders" }, { view: "memory" }], stop);
+      assert.ok(requests.length >= 2, stop);
+      answeredEverywhere(requests);
+    }
+  });
+
+  it("forces a call in the quiet follow-up when the hub says one is owed, where the model allows it (4 Dec)", async () => {
+    for (const [cfg, forced] of [[gateway, true], [{ ...gateway, modelFast: "claude-sonnet-5-5" }, false]] as const) {
+      const { client, requests } = fakeClient([{ text: ["Moving TextEdit to the left half now."] }, { tools: [{ name: "control_window", input: { op: "move", app: "TextEdit", arrangement: "left" } }] }]);
+      let ran = 0;
+      await createAnthropic(cfg, client).streamReply({
+        system: "s",
+        history,
+        deep: false,
+        tools: MEMORY_TOOLS,
+        onToolCalls: (l) => ((ran += l.length), { results: l.map(() => ({ content: "Done.", status: "opened" as const })) }),
+        onEndTurn: () => ({ note: "[context] call control_window", requireTool: true as const }),
+        handlers: handlers().handlers,
+      });
+      assert.equal(ran, 1);
+      assert.equal(requests[0]!.tool_choice, undefined);
+      assert.deepEqual(requests[1]!.tool_choice, forced ? { type: "any" } : undefined);
+    }
+  });
+
+  it("never sends a follow-up after calls nobody ran", async () => {
+    const { client, requests } = fakeClient([{ text: ["Hm."], tools: [{ name: "open_view", input: { view: "reminders" } }, { name: "open_view", input: { view: "memory" } }], stop: "end_turn" }]);
+    let notes = 0;
+    await createAnthropic(gateway, client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onEndTurn: () => (notes += 1, "[context] x"), handlers: handlers().handlers });
+    assert.equal(notes, 0);
+    assert.equal(requests.length, 1);
+    answeredEverywhere(requests);
+  });
+
   it("asks for one silent follow-up at most when the reply ends", async () => {
     const { client, requests } = fakeClient([{ text: ["Noted!"] }, { text: ["I did say noted."], tools: [{ name: "save_memory", input: {} }] }, { text: ["Saved."] }]);
     let asked = 0;

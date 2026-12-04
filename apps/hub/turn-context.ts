@@ -176,6 +176,13 @@ export function turnContext(args: {
   joining?: string;
   /** A name the owner gave for themself is kept (a `name` preference). Without one she never puts a name on them. */
   ownerNameKnown?: boolean;
+  /**
+   * An app or window command the hub read from their message and carried out itself ("opened Google Chrome"),
+   * or couldn't (a browser). `needsAccessibility`: it needs the Mac's Accessibility permission, which isn't given.
+   */
+  macCommand?: { done: string; carriedOut: boolean; needsAccessibility?: boolean };
+  /** In the Mac app, they asked for something done to an app or window the hub couldn't read as a plain command. */
+  windowAsked?: boolean;
   /** Her own reply before this called the owner by a cast name ("thank you, Nefarith"): she's told not to again. */
   calledOwnerByCastName?: boolean;
   /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
@@ -223,6 +230,20 @@ export function turnContext(args: {
   if (args.openAsked) {
     // 4 Dec: after asking four times she said "I've already called it" and opened nothing.
     lines.push("[context] They're asking to open a screen now. Call open_view for it now (open_app for another app on their Mac), even if you opened it earlier in this chat or said then that you couldn't: they may have closed it, and asking again means it isn't in front of them.");
+  }
+  if (args.macCommand) {
+    // 4 Dec: Yuri copied an earlier "I can't open other apps" from the chat instead of opening Chrome.
+    const { done, carriedOut } = args.macCommand;
+    if (!carriedOut) {
+      lines.push(`[context] They asked for something on their Mac (it would have ${done}). They're in a web browser, and that works only in the Nefarith Mac app: tell them so in a few words, naming the Mac app. Nobody else can do it from here either, so don't pass it on, and don't say you're doing it.`);
+    } else if (args.macCommand.needsAccessibility) {
+      lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
+    } else {
+      lines.push(`[context] Done already, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you did. Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app or control_window for it again.`);
+    }
+  }
+  if (args.windowAsked) {
+    lines.push("[context] They're asking for something done to an app or a window on their Mac. Call control_window for it now (open_app to open one): you can, whatever was said earlier in this chat. Don't offer or ask first.");
   }
   if (args.browserScreens) {
     lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app: for those say that in a few words rather than offering to open them, and don't list what else you can open. Opening another app on their Mac (Chrome, Notes…) works only in the Mac app too: for that, don't say you're opening it; just say so in a few words.");
@@ -274,8 +295,10 @@ export function turnContext(args: {
     const quote = args.joining.replace(/\s+/g, " ").trim().slice(0, 240);
     lines.push(`[context] You're coming into this chat partway: the lines above were said to whoever was on stage then, and they've had their answers. Your reply is to their newest message, the last [The owner said] line ("${quote}"), not to anything asked before it.`);
   }
-  if (!args.ownerNameKnown && (args.joining != null || args.calledOwnerByCastName)) {
-    // 4 Dec: with no name kept, Amy called the owner "Nefarith" (Nef's full name, said in the chat just before), twice.
+  // ownerNameKnown is always set by a real turn: with no name kept, every turn gets this line.
+  if (args.ownerNameKnown === false || (!args.ownerNameKnown && (args.joining != null || args.calledOwnerByCastName))) {
+    // 4 Dec: with no name kept, Amy called the owner "Nefarith" (Nef's full name, said in the chat earlier), three times,
+    // the last while already on stage, copying her own earlier reply.
     lines.push("[context] You don't know their name, so it's just \"you\". Never call them Nefarith, Nef or any of the cast's names: those are yours and the others', not theirs.");
   }
   // Last, so it's the freshest thing she reads before writing.

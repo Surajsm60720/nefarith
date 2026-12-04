@@ -100,8 +100,9 @@ enum AppLauncher {
         NativeTalk.log("open app \(url.lastPathComponent)")
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
             if let error { NativeTalk.log("open app failed: \(error.localizedDescription)") }
+            else { NativeTalk.log("opened \(app?.localizedName ?? url.lastPathComponent) (pid \(app?.processIdentifier ?? 0))") }
         }
         return true
     }

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 import WebKit
 
@@ -53,7 +54,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         controller.addUserScript(WKUserScript(
             source: """
-            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)" };
+            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)", ax: \(AXIsProcessTrusted()) };
             document.documentElement.dataset.native = "macos";
             """,
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -189,6 +190,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         switch message["type"] as? String {
         case "ready":
             model.theatreReady = true
+            refreshAccessibility()
             let queued = pending
             pending.removeAll()
             queued.forEach(send)
@@ -216,6 +218,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "openApp":
             // A companion opened an app on the Mac (the hub's open_app): only a name comes in.
             if let name = message["name"] as? String { AppLauncher.open(named: name) }
+        case "window":
+            // A window change on the Mac (the hub's control_window, or a command it read).
+            actions.windowCommand(message)
         case "thread":
             if let id = message["id"] as? String, !id.isEmpty { model.openThreadID = id }
         case "stage":
@@ -229,6 +234,17 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: Window
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        refreshAccessibility()
+    }
+
+    /// Tells the page whether window changes are allowed (sent with each turn as `x-nef-ax`).
+    private func refreshAccessibility() {
+        guard model.theatreReady else { return }
+        let js = "window.__NEFARITH_NATIVE__ && (window.__NEFARITH_NATIVE__.ax = \(AXIsProcessTrusted()))"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Keep the page alive; closing just hides the window.

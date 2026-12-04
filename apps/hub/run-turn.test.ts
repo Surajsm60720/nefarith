@@ -347,7 +347,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
       args.handlers.onText(raw);
       const note = args.onEndTurn?.(raw);
       if (note) {
-        notes.push(note);
+        notes.push(typeof note === "string" ? note : note.note);
         if (quietCall) await args.onToolCalls?.([{ id: "toolu_quiet", ...quietCall }], { hiddenWords: false });
       }
       const parsed = parseReply(raw);
@@ -375,7 +375,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function say(threadId: string, content: string, reply: string, client: "macos" | "web" = "web") {
+  async function say(threadId: string, content: string, reply: string, client: "macos" | "web" = "web", extra: { windowControl?: boolean } = {}) {
     next = reply;
     const events: { event: string; data: unknown }[] = [];
     const runTurn = createTurnRunner({
@@ -388,7 +388,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
       logUsage: createUsageLog(db),
       log: { warn: () => {} },
     });
-    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, emit: (event, data) => events.push({ event, data }) });
+    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, apps: () => ["Google Chrome", "TextEdit", "Safari"], ...extra, emit: (event, data) => events.push({ event, data }) });
     return { context: sent.at(-1)!.trailing, events };
   }
   /** The owner taps someone in the cast strip before talking (POST /handoff). */
@@ -397,8 +397,9 @@ describe("a companion who comes in partway (4 Dec)", () => {
   it("answers the newest message and never names the owner after the cast", async () => {
     db.createThread("j1", "New chat", new Date().toISOString(), "nef");
     const nefTurn = await say("j1", "Hey, Nef, Nefarith.", "mood happy 0.4\nHey yourself. Did you just want to say my full name?");
-    // Nef has been talking with them all along: nothing extra.
-    assert.doesNotMatch(nefTurn.context, /coming into this chat partway|don't know their name/);
+    // Nef has been talking with them all along: not joining. With no name kept, she still gets the name line.
+    assert.doesNotMatch(nefTurn.context, /coming into this chat partway/);
+    assert.match(nefTurn.context, /don't know their name/);
 
     pick("j1", "amethyst");
     const joke = await say("j1", "Can you go ahead and tell me some joke right now?", "mood laughing 0.6\nHa, Nefarith, now that's a lovely bit of mischief.");
@@ -430,12 +431,49 @@ describe("a companion who comes in partway (4 Dec)", () => {
     db.memory.list({ kind: "preference" }).forEach((memory) => db.memory.remove(memory.id));
   });
 
+  it("opens an app the owner asked for, whatever an old refusal in the chat says (4 Dec: Yuri and Chrome)", async () => {
+    db.createThread("j4", "New chat", new Date().toISOString(), "nef");
+    const notesBefore = notes.length;
+    await say("j4", "Can you open Google Chrome for me?", "mood neutral 0.2\nGoogle Chrome isn't one of my screens, and I can't open other apps from here.");
+    pick("j4", "yuri");
+    const { context, events } = await say("j4", "Hey Yuri, can you open Google Chrome for me?", "mood neutral 0.3\nChrome's not one of my screens.", "macos");
+    // The hub opened it before she said anything; she's told it's done and that the old refusal is out of date.
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open_app", name: "Google Chrome" }]);
+    assert.ok(events.findIndex((e) => e.event === "action") < events.findIndex((e) => e.event === "agent"));
+    assert.match(context, /Done already, as they asked: the house opened Google Chrome on their Mac[^\n]*Never say you can't/);
+    // No quiet "you said you'd open it" pass on top.
+    assert.equal(notes.length, notesBefore);
+  });
+
+  it("from a browser, does nothing and tells her it's Mac-app only; without Accessibility, tells her that", async () => {
+    db.createThread("j5", "New chat", new Date().toISOString(), "nef");
+    const browser = await say("j5", "minimise TextEdit", "mood neutral 0.3\nOnly in the Mac app.");
+    assert.equal(browser.events.filter((e) => e.event === "action").length, 0);
+    assert.match(browser.context, /They're in a web browser, and that works only in the Nefarith Mac app/);
+    const denied = await say("j5", "put TextEdit on the left half", "mood neutral 0.3\nI need permission.", "macos", { windowControl: false });
+    assert.deepEqual(denied.events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" }]);
+    assert.match(denied.context, /hasn't allowed Nefarith to control other apps' windows yet/);
+    // Everyday words do nothing.
+    const chat = await say("j5", "I want to open up to you about something.", "mood soft 0.4\nGo on.", "macos");
+    assert.equal(chat.events.filter((e) => e.event === "action").length, 0);
+  });
+
+  it("a window ask she only talks about gets the quiet pass, and her call carries it out (4 Dec: \"Left half, coming up.\")", async () => {
+    db.createThread("j6", "New chat", new Date().toISOString(), "nef");
+    quietCall = { name: "control_window", input: { op: "move", app: "TextEdit", arrangement: "left" } };
+    const { context, events } = await say("j6", "Could you move TextEdit over so it only takes up the left side?", "mood neutral 0.2\nLeft half, coming up.", "macos");
+    quietCall = null;
+    assert.match(context, /Call control_window for it now/);
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" }]);
+  });
+
   it("opens the reminders she said she was opening (4 Dec: \"Reminders, opening now.\" opened nothing)", async () => {
     db.createThread("j3", "New chat", new Date().toISOString(), "nef");
+    const notesBefore3 = notes.length;
     quietCall = { name: "open_view", input: { view: "reminders" } };
     const { events } = await say("j3", "Can you open the reminder page for me, please?", "mood neutral 0.2\nReminders, opening now.", "macos");
     quietCall = null;
-    assert.equal(notes.length, 1);
+    assert.equal(notes.length, notesBefore3 + 1);
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
   });
 });

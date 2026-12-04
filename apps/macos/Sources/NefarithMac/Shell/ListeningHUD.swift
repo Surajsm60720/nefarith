@@ -56,7 +56,8 @@ final class ListeningHUDController {
         // A note about a failed talk always shows: it's the only answer the owner gets. The
         // popover says the same things itself, so the pill waits while it's open.
         let active = model.presence != .idle && model.prefs.showListeningHUD
-        let show = (active || model.talkNotice != nil || model.talkNote != nil) && !theatreFront && !model.menuBarPopoverOpen
+        // Asking for Accessibility shows even over the stage: it's the only place its button is.
+        let show = (active || model.talkNotice != nil || model.talkNote != nil) && (!theatreFront || model.talkNotice == .accessibilityDenied) && !model.menuBarPopoverOpen
         hideTask?.cancel()
         if show {
             position()
@@ -224,7 +225,7 @@ private struct PillBody: View {
     /// Red when something needs fixing; amber when trying again is enough.
     private static func tone(_ notice: TalkNotice) -> Color {
         switch notice {
-        case .unheard, .busy, .voicesStarting: Color(hex: 0xF5A524)
+        case .unheard, .busy, .voicesStarting, .accessibilityDenied: Color(hex: 0xF5A524)
         case .micDenied, .hubDown, .failed: Color(hex: 0xF0524F)
         }
     }

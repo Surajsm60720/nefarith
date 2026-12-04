@@ -59,7 +59,7 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { appToOpen, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { appToOpen, windowToChange, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -668,6 +668,8 @@ export default function App() {
           // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
           const app = appToOpen(action);
           if (app) postNative({ type: "openApp", name: app });
+          const change = windowToChange(action);
+          if (change) postNative(change);
         } else if (eventName === "agent") {
           const arriving = payload as {
             id?: string;

@@ -392,7 +392,8 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
           }
           if (calls.length) toolCalls += calls.length;
           if (!followUp && args.onEndTurn && complete && !calls.length && roundText) {
-            const note = args.onEndTurn(raw);
+            const asked = args.onEndTurn(raw);
+            const note = typeof asked === "string" ? asked : asked?.note;
             if (note) {
               followUp = true;
               quiet = "tools";

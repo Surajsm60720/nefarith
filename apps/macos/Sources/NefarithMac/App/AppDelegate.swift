@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var nativeTalk: NativeTalk = {
         let talk = NativeTalk(model: model)
         talk.openView = { [weak self] view in self?.openView(view) }
+        talk.ownWindow = { [weak self] in self?.theatre?.window }
         talk.turnFinished = { [weak self] in self?.theatre?.send(.refresh) }
         talk.pageHasFocus = { [weak self] in self?.theatre?.isFrontAndKey == true }
         return talk
@@ -31,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
         statusItem = StatusItemController(model: model, actions: self)
-        hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openMicSettings() })
+        hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openNoticeSettings() })
         registerShortcuts()
         observePreferences()
         macPresence.start()
@@ -218,6 +219,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard view.hasPrefix("settings."), let section = SettingsSection(rawValue: String(view.dropFirst("settings.".count))) else { return }
             showSettings(section)
         }
+    }
+
+    /// A window change a companion made from the page (the theatre forwards it).
+    func windowCommand(_ data: [String: Any]) {
+        nativeTalk.runWindowCommand(data)
     }
 
     func rerunSetup() {

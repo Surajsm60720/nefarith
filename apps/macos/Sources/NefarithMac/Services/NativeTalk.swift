@@ -5,6 +5,8 @@ import Observation
 /// Something to tell the owner in the pill after a native talk didn't go through.
 enum TalkNotice: Equatable, Sendable {
     case micDenied, hubDown, unheard, busy, voicesStarting, failed
+    /// A companion was asked to change another app's window, and Accessibility isn't allowed.
+    case accessibilityDenied
 
     var text: String {
         switch self {
@@ -14,13 +16,14 @@ enum TalkNotice: Equatable, Sendable {
         case .busy: "She's still answering"
         case .voicesStarting: "Voices are still starting"
         case .failed: "Something went wrong"
+        case .accessibilityDenied: "Allow Accessibility to control windows"
         }
     }
 
     /// The pill's button, if this notice has something to fix.
-    var actionTitle: String? { self == .micDenied ? "Open Settings" : nil }
+    var actionTitle: String? { self == .micDenied || self == .accessibilityDenied ? "Open Settings" : nil }
 
-    var seconds: Double { self == .micDenied ? 8 : 3.5 }
+    var seconds: Double { self == .micDenied || self == .accessibilityDenied ? 8 : 3.5 }
 }
 
 /// Talking with the window closed, like Siri: listen on the Mac's mic, send the clip to the
@@ -53,6 +56,8 @@ final class NativeTalk {
     private let model: AppModel
     /// Opens a native screen the companion asked for (`action` events).
     var openView: (String) -> Void = { _ in }
+    /// Nefarith's own main window, for a window change aimed at it.
+    var ownWindow: () -> NSWindow? = { nil }
     /// A turn finished: the theatre should reload the open chat.
     var turnFinished: () -> Void = {}
     /// The stage is front and key: hands-free hands over to the page's own conversation mode.
@@ -426,6 +431,8 @@ final class NativeTalk {
                         openView(view)
                     } else if data["type"] as? String == "open_app", let name = data["name"] as? String {
                         AppLauncher.open(named: name)
+                    } else if data["type"] as? String == "window" {
+                        runWindowCommand(data)
                     }
                 case "error":
                     Self.log("turn error: \(data["error"] as? String ?? event.data)")
@@ -563,6 +570,27 @@ final class NativeTalk {
         updateEscape()
     }
 
+    /// A window change from a turn (native talk, or the page through the theatre). Without
+    /// Accessibility it shows the pill's notice instead of prompting mid-conversation.
+    func runWindowCommand(_ data: [String: Any]) {
+        guard let command = WindowCommand(data) else {
+            Self.log("window: not a command")
+            return
+        }
+        let outcome = WindowControl.perform(command, ownWindow: ownWindow())
+        Self.log("window \(command.op.rawValue): \(outcome)")
+        if outcome == .needsAccessibility { show(.accessibilityDenied) }
+    }
+
+    /// Opens System Settings at whatever the pill's notice is about.
+    func openNoticeSettings() {
+        if model.talkNotice == .accessibilityDenied {
+            NSWorkspace.shared.open(Capability.accessibility.settingsURL)
+        } else {
+            openMicSettings()
+        }
+    }
+
     private func show(_ notice: TalkNotice) {
         model.talkNotice = notice
         updateEscape()
@@ -642,6 +670,8 @@ final class NativeTalk {
         request.httpMethod = "POST"
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        // Whether she may change other apps' windows: the hub tells her if she can't.
+        request.setValue(AXIsProcessTrusted() ? "1" : "0", forHTTPHeaderField: "x-nef-ax")
         request.httpBody = wav
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

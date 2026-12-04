@@ -1,6 +1,6 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
 import { settingsPatch } from "./settings.ts";
-import { clientKind } from "./app-actions.ts";
+import { clientKind, windowControlFrom } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -519,6 +519,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         source: "typed",
         speak: parsed.data.speak === true,
         client: clientKind(request.headers["x-nef-client"]),
+        windowControl: windowControlFrom(request.headers["x-nef-ax"]),
         emit: sse.emit,
       });
     } finally {

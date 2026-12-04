@@ -14,7 +14,7 @@ function box(ownerText: string, client: "macos" | "web" = "macos") {
 
 describe("open_view", () => {
   it("is one closed tool listing every view", () => {
-    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app"]);
+    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app", "control_window"]);
     assert.equal(APP_TOOLS[0]!.input_schema.additionalProperties, false);
     assert.deepEqual((APP_TOOLS[0]!.input_schema.properties.view as { enum: string[] }).enum, [...APP_VIEWS]);
     assert.ok(Object.isFrozen(APP_TOOLS));
@@ -204,5 +204,59 @@ describe("open_app", () => {
     const { events, tools } = appBox("open Notes", "macos", []);
     assert.equal(tools.apply(app("Notes")).status, "opened");
     assert.deepEqual(events, [{ type: "open_app", name: "Notes" }]);
+  });
+});
+
+describe("control_window", () => {
+  const apps = ["TextEdit", "Safari", "Google Chrome"];
+  const win = (input: Record<string, unknown>) => ({ id: `toolu_${Math.random()}`, name: "control_window", input });
+  function winBox(ownerText: string, client: "macos" | "web" = "macos", extra: { windowControl?: boolean } = {}) {
+    const events: AppActionEvent[] = [];
+    return { events, tools: createAppToolbox({ ownerText, client, apps: () => apps, onOpen: (event) => events.push(event), ...extra }) };
+  }
+
+  it("changes a named app's window, the front one, or Nefarith's own", () => {
+    const { events, tools } = winBox("put TextEdit on the left half and minimise Safari");
+    assert.equal(tools.apply(win({ op: "move", app: "textedit", arrangement: "left" })).status, "opened");
+    assert.equal(tools.apply(win({ op: "minimize", app: "Safari" })).status, "opened");
+    assert.equal(tools.apply(win({ op: "minimize", app: "Safari" })).status, "duplicate");
+    assert.equal(tools.apply(win({ op: "fullscreen" })).status, "opened");
+    assert.equal(tools.apply(win({ op: "maximize", app: "Nefarith" })).status, "opened");
+    assert.deepEqual(events, [
+      { type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" },
+      { type: "window", op: "minimize", target: "app", app: "Safari" },
+      { type: "window", op: "fullscreen", target: "front" },
+      { type: "window", op: "maximize", target: "self" },
+    ]);
+  });
+
+  it("refuses what isn't a window change, an unknown app, or Nefarith quitting itself", () => {
+    const { events, tools } = winBox("quit everything and move it");
+    assert.equal(tools.apply(win({ op: "explode" })).status, "refused");
+    assert.equal(tools.apply(win({ op: "move", app: "TextEdit" })).status, "refused");
+    assert.equal(tools.apply(win({ op: "resize", app: "TextEdit", width: 5, height: 5 })).status, "refused");
+    assert.equal(tools.apply(win({ op: "quit", app: "/bin/sh" })).status, "refused");
+    assert.equal(tools.apply(win({ op: "quit", app: "Photoshop" })).status, "unavailable");
+    assert.equal(tools.apply(win({ op: "quit", app: "Nefarith" })).status, "unavailable");
+    assert.equal(events.length, 0);
+    assert.equal(winBox("I love you").tools.apply(win({ op: "minimize", app: "Safari" })).status, "refused");
+  });
+
+  it("in a browser says it works only in the Mac app", () => {
+    const { events, tools } = winBox("minimise Safari", "web");
+    const outcome = tools.apply(win({ op: "minimize", app: "Safari" }));
+    assert.equal(outcome.status, "unavailable");
+    assert.match(outcome.content, /only in the Nefarith Mac app/);
+    assert.equal(events.length, 0);
+  });
+
+  it("without Accessibility, sends it (the Mac shows its notice) and tells her to say so", () => {
+    const { events, tools } = winBox("minimise Safari", "macos", { windowControl: false });
+    const outcome = tools.apply(win({ op: "minimize", app: "Safari" }));
+    assert.equal(outcome.status, "unavailable");
+    assert.match(outcome.content, /Accessibility/);
+    assert.equal(events.length, 1);
+    // Quitting needs no permission.
+    assert.equal(winBox("quit Safari", "macos", { windowControl: false }).tools.apply(win({ op: "quit", app: "Safari" })).status, "opened");
   });
 });

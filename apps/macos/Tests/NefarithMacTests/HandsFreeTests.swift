@@ -27,6 +27,9 @@ import Testing
         #expect(who("Hey Neff") == .nef)
         // What the recognizer wrote for "Hey Nef" in testing.
         #expect(who("Hey nephew") == .nef)
+        #expect(who("Enough") == .nef)
+        #expect(who("That's enough") == nil)
+        #expect(who("Enough of this") == nil)
         #expect(who("hey Neferith what time is it") == .nef)
         #expect(who("Hey Nev") == .nef)
         #expect(who("Hey Nef arith") == .nef)

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appToOpen, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
+import { appToOpen, windowToChange, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
 
 describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
@@ -18,6 +18,14 @@ describe("native bridge", () => {
     for (const view of ["memory", "reminders", "logs", "chats"]) expect(parseCommand({ type: "open", view })).toEqual({ type: "open", view });
     expect(parseCommand({ type: "open", view: "settings" })).toBeNull();
     expect(parseCommand({ type: "open" })).toBeNull();
+  });
+
+  it("passes a window change on, checked", () => {
+    expect(windowToChange({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" })).toEqual({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" });
+    expect(windowToChange({ type: "window", op: "close", target: "front" })).toEqual({ type: "window", op: "close", target: "front" });
+    expect(windowToChange({ type: "window", op: "rm", target: "front" })).toBeNull();
+    expect(windowToChange({ type: "window", op: "quit", target: "app", app: "/bin/sh" })).toBeNull();
+    expect(windowToChange({ type: "window", op: "quit", target: "everything" })).toBeNull();
   });
 
   it("passes only an app's name on to the Mac app", () => {

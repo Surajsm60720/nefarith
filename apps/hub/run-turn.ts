@@ -1,4 +1,5 @@
-import type { ClientKind } from "./app-actions.ts";
+import { describeAction, installedApps, type ClientKind } from "./app-actions.ts";
+import { commandAction, parseMacCommand } from "./mac-commands.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
@@ -27,6 +28,10 @@ export type TurnInput = {
   speak: boolean;
   /** Who shows the page: the Mac app can open its own windows; a browser can't. */
   client?: ClientKind;
+  /** The Mac app's word on whether Nefarith may control other apps' windows (Accessibility); undefined when unknown. */
+  windowControl?: boolean;
+  /** The apps installed on the Mac, for reading a command (tests pass their own). */
+  apps?: () => string[];
   /**
    * Receives the turn's events in order: user, then per speaker agent,
    * delta/sentence…, done (or error). Not called until the owner's message is
@@ -135,7 +140,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
   }
 
   return async function runTurn(input: TurnInput): Promise<void> {
-    const { thread, content, source, speak, emit, client = "web" } = input;
+    const { thread, content, source, speak, emit, client = "web", windowControl } = input;
     // A new turn supersedes the chat's earlier replies: stop any still rendering
     // so the voice server is free for this one.
     deps.liveSpeech.stopGroup(thread.id);
@@ -194,8 +199,17 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
     const voiceLocale = normalizeVoiceLocale(thread.voice_locale);
     const speakers = called.length ? called.map((id) => requireAgent(agents, id)) : [agent];
+    // A clear app or window command ("open Chrome", "minimise TextEdit") is carried out by the hub itself,
+    // once, before anyone answers; she's told what was done (mac-commands.ts).
+    const apps = input.apps ?? installedApps;
+    const command = parseMacCommand(content, apps());
+    const macCommand = command
+      ? { action: commandAction(command), carriedOut: client === "macos", windowControl }
+      : undefined;
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
       speakerTurn({
+        macCommand,
+        apps,
         thread,
         content,
         source,
@@ -212,6 +226,24 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
     try {
       emit("user", userMessage);
+      if (macCommand?.carriedOut) {
+        emit("action", macCommand.action);
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: userMessage.id,
+          agent_id: null,
+          provider: "hub",
+          model: null,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail: `mac command: ${describeAction(macCommand.action)}`,
+          meta: JSON.stringify({ action: macCommand.action, windowControl: windowControl ?? null }),
+        });
+      }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       // Capella warms up when the owner talks to her or hands her a job.

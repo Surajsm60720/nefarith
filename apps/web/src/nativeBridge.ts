@@ -20,6 +20,8 @@
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
  *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
+ *   { type: "window", op, target, app?, arrangement?, width?, height? }
+ *                                        a window change on the Mac (control_window, or a command the hub read)
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -46,13 +48,26 @@ export type NativeMessage =
   | { type: "drag" }
   | { type: "zoom" }
   | { type: "open"; view: string }
-  | { type: "openApp"; name: string };
+  | { type: "openApp"; name: string }
+  | WindowMessage;
+
+/** A window change for the Mac app to carry out. */
+export type WindowMessage = {
+  type: "window";
+  op: string;
+  target: "app" | "front" | "self";
+  app?: string;
+  arrangement?: "left" | "right" | "center";
+  width?: number;
+  height?: number;
+};
 
 type Handler = { postMessage(message: unknown): void };
 
 declare global {
   interface Window {
-    __NEFARITH_NATIVE__?: { platform: string; version: string };
+    /** Set by the host; `ax` is whether it may control other apps' windows (Accessibility), kept fresh by the host. */
+    __NEFARITH_NATIVE__?: { platform: string; version: string; ax?: boolean };
     webkit?: { messageHandlers?: { nefarith?: Handler } };
   }
 }
@@ -149,7 +164,9 @@ export function windowDragFor(bar: HTMLElement | null): () => void {
 /** Headers for a turn request: tells the hub when the page is inside a native app. */
 export function clientHeaders(): Record<string, string> {
   const platform = nativePlatform();
-  return platform ? { "x-nef-client": platform } : {};
+  if (!platform) return {};
+  const ax = typeof window === "undefined" ? undefined : window.__NEFARITH_NATIVE__?.ax;
+  return typeof ax === "boolean" ? { "x-nef-client": platform, "x-nef-ax": ax ? "1" : "0" } : { "x-nef-client": platform };
 }
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
@@ -179,4 +196,26 @@ export function appToOpen(action: unknown): string | null {
   if (a.type !== "open_app" || typeof a.name !== "string") return null;
   const name = a.name.trim();
   return name && name.length <= 80 && !/[/\\:~]/.test(name) ? name : null;
+}
+
+const WINDOW_OPS = ["focus", "close", "quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"];
+
+/** The window change a turn's `action` event asks the Mac for ({ type: "window", … }), checked, or null. */
+export function windowToChange(action: unknown): WindowMessage | null {
+  if (!action || typeof action !== "object") return null;
+  const a = action as Record<string, unknown>;
+  if (a.type !== "window" || typeof a.op !== "string" || !WINDOW_OPS.includes(a.op)) return null;
+  if (a.target !== "app" && a.target !== "front" && a.target !== "self") return null;
+  const message: WindowMessage = { type: "window", op: a.op, target: a.target };
+  if (a.target === "app") {
+    const app = appToOpen({ type: "open_app", name: a.app });
+    if (!app) return null;
+    message.app = app;
+  }
+  if (a.arrangement === "left" || a.arrangement === "right" || a.arrangement === "center") message.arrangement = a.arrangement;
+  if (typeof a.width === "number" && typeof a.height === "number") {
+    message.width = a.width;
+    message.height = a.height;
+  }
+  return message;
 }

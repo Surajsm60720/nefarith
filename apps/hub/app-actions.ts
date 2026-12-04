@@ -42,14 +42,71 @@ const NATIVE_ONLY = new Set<AppView>(
 /** Who is showing the page: the Mac app, or a plain browser (self-hosted, phone). */
 export type ClientKind = "macos" | "web";
 
+/** `x-nef-ax: 1|0` from the Mac app: whether Nefarith may control other apps' windows (Accessibility). Unknown: undefined. */
+export function windowControlFrom(header: unknown): boolean | undefined {
+  if (header === "1" || header === "true") return true;
+  if (header === "0" || header === "false") return false;
+  return undefined;
+}
+
 export function clientKind(header: unknown): ClientKind {
   return typeof header === "string" && header.trim().toLowerCase() === "macos" ? "macos" : "web";
 }
 
-/** The `action` event a turn sends when a screen or an app should open. */
-export type AppActionEvent = { type: "open"; view: AppView } | { type: "open_app"; name: string };
+/** What can be done to an app's window (control_window, mac-commands.ts). */
+export const WINDOW_OPS = ["focus", "close", "quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"] as const;
+export type WindowOp = (typeof WINDOW_OPS)[number];
+export const WINDOW_ARRANGEMENTS = ["left", "right", "center"] as const;
+export type WindowArrangement = (typeof WINDOW_ARRANGEMENTS)[number];
 
-export const APP_TOOL_NAMES = ["open_view", "open_app"] as const;
+/**
+ * An app or window action on the Mac. `target` is a named app, the frontmost other app's
+ * window ("front"), or Nefarith's own window ("self").
+ */
+export type MacAction =
+  | { type: "open_app"; name: string }
+  | {
+      type: "window";
+      op: WindowOp;
+      target: "app" | "front" | "self";
+      app?: string;
+      arrangement?: WindowArrangement;
+      width?: number;
+      height?: number;
+    };
+
+/** The `action` event a turn sends when a screen or an app should open, or a window change. */
+export type AppActionEvent = { type: "open"; view: AppView } | MacAction;
+
+export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window"] as const;
+
+/** Window changes that need the Mac's Accessibility permission (quit, hide and focus don't). */
+export function needsAccessibility(action: MacAction): boolean {
+  return action.type === "window" && action.target !== "self" && !["quit", "hide", "focus"].includes(action.op);
+}
+
+/** "opened Google Chrome", "moved TextEdit's window to the left half": what was done, for her context line. */
+export function describeAction(action: MacAction): string {
+  if (action.type === "open_app") return `opened ${action.name}`;
+  const whose = action.target === "self" ? "the Nefarith window" : action.target === "front" ? "the front window" : `${action.app}'s window`;
+  const app = action.target === "app" ? action.app! : action.target === "self" ? "Nefarith" : "the front app";
+  switch (action.op) {
+    case "focus": return `brought ${app} to the front`;
+    case "close": return `closed ${whose}`;
+    case "quit": return `quit ${app}`;
+    case "minimize": return `minimised ${whose}`;
+    case "maximize": return `maximised ${whose}`;
+    case "fullscreen": return `put ${whose} in full screen`;
+    case "hide": return `hid ${app}`;
+    case "move": return `moved ${whose} to the ${action.arrangement === "center" ? "centre of the screen" : `${action.arrangement} half of the screen`}`;
+    case "resize": return `resized ${whose} to ${action.width} by ${action.height}`;
+  }
+}
+
+/** The owner's words ask for something done to a window or app ("minimise", "put it on the left", "quit"). */
+export function asksWindowControl(ownerText: string): boolean {
+  return /\b(?:close|quit|exit|minimi[sz]e|maximi[sz]e|zoom|full[\s-]?screen|hide|move|put|snap|resize|centre|center|left|right|focus|switch|bring|shrink|expand|dock)\b/i.test(ownerText);
+}
 
 /** Sent after the reminder tools on every reply, in this fixed order: part of the cached prefix. */
 export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
@@ -81,6 +138,23 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
         name: { type: "string", description: "The app's name, as they said it: Chrome, Safari, Notes, Music, Visual Studio Code…" },
       },
       required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "control_window",
+    description:
+      "Change an app's window on their Mac when they ask (\"minimise Safari\", \"put Notes on the left half\", \"make this full screen\", \"quit TextEdit\", \"close this window\"). Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says whether it was done.",
+    input_schema: {
+      type: "object",
+      properties: {
+        op: { type: "string", enum: [...WINDOW_OPS], description: "focus (bring to front), close (its window), quit (the app), minimize, maximize, fullscreen, hide, move (with arrangement), resize (with width and height)." },
+        app: { type: "string", description: "The app's name as they said it; leave out for the window in front, or \"Nefarith\" for this app's own window." },
+        arrangement: { type: "string", enum: [...WINDOW_ARRANGEMENTS], description: "For move: the left or right half of the screen, or the centre." },
+        width: { type: "integer", description: "For resize, in points." },
+        height: { type: "integer", description: "For resize, in points." },
+      },
+      required: ["op"],
       additionalProperties: false,
     },
   },
@@ -147,7 +221,7 @@ export function deniesOpening(reply: string, selfNames: string[]): boolean {
 
 /** The quiet follow-up when she said she'd open a screen but made no call. */
 export const OPEN_NOTE =
-  "[context] You told them you'd open something, but you didn't call open_view or open_app, so nothing opened. If they asked to see one of this app's screens, call open_view now with it; if they asked for another app on their Mac, call open_app with its name. Write no words: nothing you write now is shown. If there's nothing to open, reply with nothing.";
+  "[context] You told them you'd open or change something, but you made no call, so nothing happened. If they asked to see one of this app's screens, call open_view now with it; for another app on their Mac, call open_app with its name; for a change to a window or an app (move, minimise, close, quit…), call control_window. Write no words: nothing you write now is shown. If there's nothing to do, reply with nothing.";
 
 /** The app screen the owner's words name ("the reminder page", "my chats"), if any. */
 export function viewNamed(ownerText: string): AppView | null {
@@ -221,7 +295,7 @@ function queryWords(query: string): string {
  * ("chrome" → Google Chrome, "visual studio" → Visual Studio Code), then the
  * words anywhere in it. Shortest wins among equals. Null when none fits.
  */
-export function matchApp(query: string, apps: string[]): string | null {
+export function matchApp(query: string, apps: string[], options: { strict?: boolean } = {}): string | null {
   const q = queryWords(query);
   if (!q) return null;
   const compact = (text: string) => text.replace(/\s+/g, "");
@@ -229,7 +303,8 @@ export function matchApp(query: string, apps: string[]): string | null {
     (name) => name === q,
     (name) => compact(name) === compact(q),
     (name) => name.endsWith(` ${q}`) || name.startsWith(`${q} `),
-    (name) => ` ${name} `.includes(` ${q} `),
+    // Words anywhere in a name only for her own calls: a command read from speech needs a closer fit.
+    ...(options.strict ? [] : [(name: string) => ` ${name} `.includes(` ${q} `)]),
   ];
   for (const fits of tiers) {
     const found = apps.filter((app) => fits(appWords(app))).sort((a, b) => a.length - b.length || a.localeCompare(b));
@@ -261,6 +336,10 @@ export function createAppToolbox(args: {
   onOpen: (event: AppActionEvent) => void;
   /** The apps installed on the Mac (`installedApps`); empty when the hub can't see them, and then any name is passed on. */
   apps?: () => string[];
+  /** Done already this turn by the hub's own command reading (mac-commands.ts): her call for the same is a duplicate. */
+  done?: MacAction[];
+  /** The Mac app said Nefarith may not control other apps' windows (Accessibility): false. Unknown: undefined. */
+  windowControl?: boolean;
   /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
   previousReply?: string;
 }) {
@@ -303,10 +382,56 @@ export function createAppToolbox(args: {
     if (!found) {
       return { content: `No app called "${wanted}" is installed on their Mac. Tell them in a few words; don't guess another app.`, status: "unavailable" };
     }
-    if (launched.includes(found)) return { content: `${found} is already opening.`, status: "duplicate" };
+    if (launched.includes(found) || args.done?.some((done) => done.type === "open_app" && done.name === found)) {
+      return { content: `${found} is already opening.`, status: "duplicate" };
+    }
     launched.push(found);
     args.onOpen({ type: "open_app", name: found });
     return { content: `Opened ${found} on their Mac.`, status: "opened" };
+  }
+
+  const changed: MacAction[] = [];
+  function controlWindow(input: Record<string, unknown>): ToolOutcome {
+    const op = input.op;
+    if (typeof op !== "string" || !(WINDOW_OPS as readonly string[]).includes(op)) {
+      return { content: `Not done: "${String(op).slice(0, 40)}" isn't something a window can do.`, is_error: true, status: "refused" };
+    }
+    if (!asksWindowControl(args.ownerText) && !asked) {
+      return { content: "Not done: they didn't ask for anything to be done to a window in their latest message.", is_error: true, status: "refused" };
+    }
+    const arrangement = typeof input.arrangement === "string" && (WINDOW_ARRANGEMENTS as readonly string[]).includes(input.arrangement) ? (input.arrangement as WindowArrangement) : undefined;
+    if (op === "move" && !arrangement) return { content: "Not done: move needs an arrangement (left, right or center).", is_error: true, status: "refused" };
+    const width = Number(input.width);
+    const height = Number(input.height);
+    const sized = Number.isInteger(width) && Number.isInteger(height) && width >= 200 && height >= 150 && width <= 10000 && height <= 10000;
+    if (op === "resize" && !sized) return { content: "Not done: resize needs a width and height in points (at least 200 by 150).", is_error: true, status: "refused" };
+    let action: MacAction;
+    const appName = input.app == null || input.app === "" ? null : cleanAppName(input.app);
+    if (input.app != null && input.app !== "" && !appName) return { content: `Not done: "${String(input.app).slice(0, 80)}" isn't an app's name.`, is_error: true, status: "refused" };
+    const base = { type: "window" as const, op: op as WindowOp, ...(arrangement ? { arrangement } : {}), ...(op === "resize" ? { width, height } : {}) };
+    if (!appName) action = { ...base, target: "front" };
+    else if (/^nefarith$/i.test(appName)) {
+      if (op === "quit") return { content: "Not done: Nefarith doesn't quit itself from a conversation; they can quit from the menu bar.", status: "unavailable" };
+      action = { ...base, target: "self" };
+    } else {
+      const apps = (args.apps ?? installedApps)();
+      const found = apps.length ? matchApp(appName, apps) : appName;
+      if (!found) return { content: `No app called "${appName}" is installed on their Mac. Tell them in a few words.`, status: "unavailable" };
+      action = { ...base, target: "app", app: found };
+    }
+    if (args.client !== "macos") {
+      return { content: "Can't do that from here: changing windows on their Mac works only in the Nefarith Mac app, and they're in a browser. Tell them in a few words.", status: "unavailable" };
+    }
+    const key = JSON.stringify(action);
+    if (changed.some((done) => JSON.stringify(done) === key) || args.done?.some((done) => JSON.stringify(done) === key)) {
+      return { content: "Already done.", status: "duplicate" };
+    }
+    changed.push(action);
+    args.onOpen(action);
+    if (args.windowControl === false && needsAccessibility(action)) {
+      return { content: "Not done: their Mac hasn't allowed Nefarith to control other apps' windows yet. Tell them in a few words to allow Accessibility for Nefarith (a notice with a button is showing).", status: "unavailable" };
+    }
+    return { content: `Done: ${describeAction(action)}.`, status: "opened" };
   }
 
   return {
@@ -320,6 +445,7 @@ export function createAppToolbox(args: {
       const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
       if (call.name === "open_view") return open(input.view);
       if (call.name === "open_app") return openApp(input.name);
+      if (call.name === "control_window") return controlWindow(input);
       return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
     },
     calls: () => calls,

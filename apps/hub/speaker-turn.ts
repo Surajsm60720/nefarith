@@ -1,4 +1,4 @@
-import { asksToOpen, claimsToOpen, createAppToolbox, deniesOpening, OPEN_NOTE, viewNamed, type ClientKind } from "./app-actions.ts";
+import { asksToOpen, asksWindowControl, claimsToOpen, installedApps, createAppToolbox, deniesOpening, describeAction, needsAccessibility, OPEN_NOTE, viewNamed, type ClientKind, type MacAction } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -11,6 +11,7 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
+import { appsNamed } from "./mac-commands.ts";
 import { hidesWordsBetweenTools } from "./anthropic.ts";
 import type { ChatClient } from "./chat-backend.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
@@ -108,6 +109,13 @@ export type SpeakerTurnInput = {
    * so a chime-in doesn't call the tools again. Her own effects are added once her reply is kept.
    */
   doneThisTurn?: string[];
+  /**
+   * A clear app or window command the hub read from the owner's message (mac-commands.ts): carried out
+   * already in the Mac app, or not possible from a browser. She's told, and her own call for it is a duplicate.
+   */
+  macCommand?: { action: MacAction; carriedOut: boolean; windowControl?: boolean };
+  /** The apps installed on the Mac (`installedApps`; tests pass their own). */
+  apps?: () => string[];
 };
 
 /** Usage stamped on a finished reply. */
@@ -592,7 +600,22 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const replyBefore = before.findLast((message) => message.role === "assistant");
     const joining = !chimeIn && replyBefore != null && replyBefore.agent_id !== speaker.id;
     const ownerNameKnown = db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
-    const appBox = createAppToolbox({ ownerText: content, client: input.client ?? "web", previousReply, onOpen: (action) => emit("action", action) });
+    const macCommand = input.macCommand;
+    /** In the Mac app, a window or app ask the hub couldn't read as a plain command: hers to do with control_window. */
+    const windowAsked =
+      !macCommand &&
+      (input.client ?? "web") === "macos" &&
+      asksWindowControl(content) &&
+      (appsNamed(content, (input.apps ?? installedApps)()).length > 0 || /\b(?:this|the|that|front) window\b/i.test(content));
+    const appBox = createAppToolbox({
+      ownerText: content,
+      client: input.client ?? "web",
+      previousReply,
+      onOpen: (action) => emit("action", action),
+      done: macCommand?.carriedOut ? [macCommand.action] : undefined,
+      apps: input.apps,
+      windowControl: input.macCommand?.windowControl,
+    });
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -617,6 +640,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       playfulScare: playfulScare(content),
       doneThisTurn: doneBefore,
       joining: joining ? content : undefined,
+      windowAsked,
+      macCommand: macCommand
+        ? {
+            done: describeAction(macCommand.action),
+            carriedOut: macCommand.carriedOut,
+            needsAccessibility: macCommand.carriedOut && macCommand.windowControl === false && needsAccessibility(macCommand.action),
+          }
+        : undefined,
       ownerNameKnown,
       calledOwnerByCastName: replyBefore?.agent_id === speaker.id && callsByCastName(replyBefore.content),
       gushingAbout: gushedAbout ? names[gushedAbout] : undefined,
@@ -699,9 +730,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const saidSoFar = parseHandoffDirective(gate.raw()).cleanText;
         // 4 Dec: "Reminders, opening now." with no call slipped past the claim check, so asking for a screen
         // by name ("open the reminder page") gets the pass too.
-        if (appBox.calls() === 0 && asksToOpen(content) && (claimsToOpen(saidSoFar) || deniesOpening(saidSoFar, selfNames(speaker.id)) || viewNamed(content))) {
+        // 4 Dec: "Left half, coming up." for "move TextEdit so it only takes up the left side", and no call:
+        // asked for a window change and made no call at all, she gets the same quiet pass.
+        if (windowAsked && appBox.calls() === 0) {
           emitStep(reader.flush());
-          return OPEN_NOTE;
+          return { note: OPEN_NOTE, requireTool: true as const };
+        }
+        if (!macCommand && appBox.calls() === 0 && asksToOpen(content) && (claimsToOpen(saidSoFar) || deniesOpening(saidSoFar, selfNames(speaker.id)) || viewNamed(content))) {
+          emitStep(reader.flush());
+          // She said she was opening it, or they named one of this app's screens: there's something to call.
+          return claimsToOpen(saidSoFar) || (viewNamed(content) && !deniesOpening(saidSoFar, selfNames(speaker.id))) ? { note: OPEN_NOTE, requireTool: true as const } : OPEN_NOTE;
         }
         // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.
         if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && box.fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
