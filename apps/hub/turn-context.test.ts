@@ -311,7 +311,7 @@ describe("window asks in the Mac app (4 Dec)", () => {
     assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], windowAsked: true }) ?? "", /Call control_window for it now[^\n]*whatever was said earlier/);
   });
   it("tells her what the hub already did, or why it couldn't", () => {
-    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "opened Google Chrome", carriedOut: true } }) ?? "", /Done already[^\n]*opened Google Chrome[^\n]*Never say you can't/);
+    assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "opened Google Chrome", carriedOut: true } }) ?? "", /Done just now[^\n]*opened Google Chrome[^\n]*Never say you can't/);
     assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "minimised Safari's window", carriedOut: true, needsAccessibility: true } }) ?? "", /allow Accessibility/);
     assert.match(turnContext({ speakerId: "yuri", memories: [], notes: [], macCommand: { done: "opened Safari", carriedOut: false } }) ?? "", /works only in the Nefarith Mac app/);
   });

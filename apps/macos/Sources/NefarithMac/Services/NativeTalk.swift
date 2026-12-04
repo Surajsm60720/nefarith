@@ -577,10 +577,17 @@ final class NativeTalk {
             Self.log("window: not a command")
             return
         }
-        let outcome = WindowControl.perform(command, ownWindow: ownWindow())
-        Self.log("window \(command.op.rawValue): \(outcome)")
-        if outcome == .needsAccessibility { show(.accessibilityDenied) }
+        // In order, one after another: a move for an app that's still launching waits for it (up to 5 s).
+        let previous = windowWork
+        windowWork = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let outcome = await WindowControl.performWhenReady(command, ownWindow: ownWindow())
+            Self.log("window \(command.op.rawValue): \(outcome)")
+            if outcome == .needsAccessibility { show(.accessibilityDenied) }
+        }
     }
+    private var windowWork: Task<Void, Never>?
 
     /// Opens System Settings at whatever the pill's notice is about.
     func openNoticeSettings() {

@@ -58,4 +58,16 @@ import Testing
         #expect(WindowControl.flipped(half, primaryHeight: 900) == CGRect(x: 0, y: 25, width: 720, height: 805))
         #expect(WindowControl.flipped(WindowControl.flipped(half, primaryHeight: 900), primaryHeight: 900) == half)
     }
+
+    /// 4 Dec: "open Safari and put it on the left side" moved nothing: the app hadn't started yet.
+    @Test func waitsForAnAppThatIsStillLaunching() {
+        #expect(WindowControl.shouldWait(for: .move, running: false, hasWindow: false, trusted: true))
+        #expect(WindowControl.shouldWait(for: .move, running: true, hasWindow: false, trusted: true))
+        #expect(!WindowControl.shouldWait(for: .move, running: true, hasWindow: true, trusted: true))
+        // Without Accessibility there's no seeing windows: don't wait for one, say so.
+        #expect(!WindowControl.shouldWait(for: .maximize, running: true, hasWindow: false, trusted: false))
+        // Quit, hide and focus need only the app.
+        #expect(!WindowControl.shouldWait(for: .focus, running: true, hasWindow: false, trusted: true))
+        #expect(WindowControl.shouldWait(for: .quit, running: false, hasWindow: false, trusted: true))
+    }
 }

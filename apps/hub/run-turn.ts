@@ -1,5 +1,5 @@
-import { describeAction, installedApps, type ClientKind } from "./app-actions.ts";
-import { commandAction, parseMacCommand } from "./mac-commands.ts";
+import { describeAction, installedApps, RAIL_VIEWS, type AppActionEvent, type ClientKind } from "./app-actions.ts";
+import { appOf, commandAction, parseMacCommands } from "./mac-commands.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
@@ -39,6 +39,11 @@ export type TurnInput = {
    */
   emit: TurnEmit;
 };
+
+/** How long "it" keeps meaning the app the last app command was about. */
+export const RECENT_APP_MS = 10 * 60_000;
+/** Per chat, the app the last app or window action was about: "maximise it" next means that one. Kept in memory only. */
+const recentApps = new Map<string, { app: string; at: number }>();
 
 /** The thread's active companion, or Nef when it names someone unknown. */
 export function activeAgentFor(agents: SpeakerTurnDeps["agents"], threadAgentId: string): AgentRecord {
@@ -202,10 +207,32 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // A clear app or window command ("open Chrome", "minimise TextEdit") is carried out by the hub itself,
     // once, before anyone answers; she's told what was done (mac-commands.ts).
     const apps = input.apps ?? installedApps;
-    const command = parseMacCommand(content, apps());
-    const macCommand = command
-      ? { action: commandAction(command), carriedOut: client === "macos", windowControl }
-      : undefined;
+    const recent = recentApps.get(thread.id);
+    const recentApp = recent && Date.now() - recent.at < RECENT_APP_MS ? recent.app : undefined;
+    const commands = parseMacCommands(content, apps(), { recentApp });
+    const actions = commands.flatMap((command) => commandAction(command) ?? []);
+    const missing = commands.flatMap((command) => (command.kind === "missing_app" ? [command.name] : []));
+    const macCommand = commands.length ? { actions, missing, carriedOut: client === "macos", windowControl } : undefined;
+    /** The first of the page's drawer panels opened this turn: the others are tabs beside it, so they don't switch it. */
+    let railOpened: string | null = null;
+    const emitTurn: TurnEmit = (event, data) => {
+      if (event === "action") {
+        const action = data as AppActionEvent;
+        if (action.type === "open" && RAIL_VIEWS.has(action.view)) {
+          // 4 Dec: "open my reminders and my memories" ended on Memory; they wanted Reminders.
+          if (railOpened && railOpened !== action.view) return;
+          railOpened = action.view;
+        }
+        if (action.type !== "open") {
+          const app = appOf(action);
+          if (app) {
+            if (recentApps.size > 200) for (const [id, seen] of recentApps) if (Date.now() - seen.at > RECENT_APP_MS) recentApps.delete(id);
+            recentApps.set(thread.id, { app, at: Date.now() });
+          }
+        }
+      }
+      emit(event, data);
+    };
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
       speakerTurn({
         macCommand,
@@ -218,7 +245,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         arrival,
         voiceLocale,
         speakLive: speak,
-        emit,
+        emit: emitTurn,
         recallAlso: answered.accepted.map((memory) => memory.id),
         savedThisTurn,
         doneThisTurn,
@@ -226,8 +253,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
     try {
       emit("user", userMessage);
-      if (macCommand?.carriedOut) {
-        emit("action", macCommand.action);
+      for (const action of macCommand?.carriedOut ? macCommand.actions : []) {
+        emitTurn("action", action);
         logUsage({
           kind: "info",
           thread_id: thread.id,
@@ -240,8 +267,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           input_tokens: null,
           output_tokens: null,
           chars: null,
-          detail: `mac command: ${describeAction(macCommand.action)}`,
-          meta: JSON.stringify({ action: macCommand.action, windowControl: windowControl ?? null }),
+          detail: `mac command: ${describeAction(action)}`,
+          meta: JSON.stringify({ action, windowControl: windowControl ?? null }),
         });
       }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);

@@ -31,6 +31,9 @@ export const APP_VIEWS = [
 ] as const;
 export type AppView = (typeof APP_VIEWS)[number];
 
+/** Views that are tabs of the page's one side drawer: opening a second one in a turn would hide the first. */
+export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "reminders", "logs"]);
+
 /**
  * Screens only a native app has. In a browser they can't be opened. Settings
  * and its voice section open the page's own shared Settings panel there.
@@ -101,6 +104,16 @@ export function describeAction(action: MacAction): string {
     case "move": return `moved ${whose} to the ${action.arrangement === "center" ? "centre of the screen" : `${action.arrangement} half of the screen`}`;
     case "resize": return `resized ${whose} to ${action.width} by ${action.height}`;
   }
+}
+
+/** A plain window change asked for ("maximise it", "put it on the left half"): narrower than `asksWindowControl`. */
+export function asksWindowChange(ownerText: string): boolean {
+  return /\b(?:close|quit|minimi[sz]e|maximi[sz]e|full[\s-]?screen|hide|snap|resize|centre|center|tile|un-?minimi[sz]e|restore|(?:left|right) (?:half|side))\b/i.test(ownerText);
+}
+
+/** Her reply says an app or window change happened or is happening ("Maximising Safari now.", "Safari's minimised."). */
+export function claimsWindowChange(reply: string): boolean {
+  return /\b(?:maximi[sz](?:ing|ed)|minimi[sz](?:ing|ed)|moving|moved|putting|snapping|tiling|resizing|resized|closing|closed|quitting|hiding|hidden|centring|centering|restoring|restored|launching|opening|(?:left|right) half|full[\s-]?screen)\b|['’]s (?:open|closed|quit|back|up)\b/i.test(reply);
 }
 
 /** The owner's words ask for something done to a window or app ("minimise", "put it on the left", "quit"). */
@@ -361,6 +374,14 @@ export function createAppToolbox(args: {
       };
     }
     if (opened.includes(target)) return { content: `${VIEW_WORDS[target]} is already open.`, status: "duplicate" };
+    const railFirst = opened.find((view) => RAIL_VIEWS.has(view));
+    if (railFirst && RAIL_VIEWS.has(target)) {
+      // 4 Dec: "open my reminders and my memories" ended on Memory. One drawer, so the first one asked for stays.
+      return {
+        content: `${VIEW_WORDS[railFirst]} is open; ${VIEW_WORDS[target]} is a tab right beside it in the same drawer. Tell them so in a few words.`,
+        status: "duplicate",
+      };
+    }
     opened.push(target);
     args.onOpen({ type: "open", view: target });
     return { content: `Opened ${VIEW_WORDS[target]} on their screen.`, status: "opened" };

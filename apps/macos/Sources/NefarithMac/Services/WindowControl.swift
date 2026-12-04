@@ -88,6 +88,34 @@ enum WindowControl {
 
     // MARK: Doing it
 
+    /// Whether to wait before acting: the app is still launching, or launched with no window yet.
+    /// 4 Dec: "open Safari and put it on the left side" ran the move in the same second as the open: "no such app running".
+    static func shouldWait(for op: WindowCommand.Op, running: Bool, hasWindow: Bool, trusted: Bool) -> Bool {
+        if !running { return true }
+        switch op {
+        case .quit, .hide, .focus: return false
+        default: return trusted && !hasWindow
+        }
+    }
+
+    /// `perform`, after waiting up to `limit` for a named app that's launching and its first window.
+    @MainActor
+    static func performWhenReady(_ command: WindowCommand, ownWindow: NSWindow?, limit: Duration = .seconds(5)) async -> Outcome {
+        guard case .app = command.target else { return perform(command, ownWindow: ownWindow) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        while clock.now - start < limit {
+            let app = runningApp(for: command.target)
+            let trusted = AXIsProcessTrusted()
+            let hasWindow = app.map { frontWindow(of: AXUIElementCreateApplication($0.processIdentifier)) != nil } ?? false
+            guard shouldWait(for: command.op, running: app != nil, hasWindow: hasWindow, trusted: trusted) else { break }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        let waited = clock.now - start
+        if waited > .milliseconds(200) { NativeTalk.log("window \(command.op.rawValue): waited \(waited.formatted(.units(allowed: [.milliseconds]))) for the app") }
+        return perform(command, ownWindow: ownWindow)
+    }
+
     @MainActor
     static func perform(_ command: WindowCommand, ownWindow: NSWindow?) -> Outcome {
         if command.target == .ownWindow { return performOwn(command, window: ownWindow) }
@@ -107,6 +135,12 @@ enum WindowControl {
             return app.isTerminated ? .notFound : .done
         case .focus:
             NativeTalk.log("window focus \(name)")
+            // "Bring it back" after "minimise it": activating alone leaves the window in the Dock.
+            if AXIsProcessTrusted() {
+                let windows: [AXUIElement] = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) ?? []
+                let minimized = windows.filter { (attribute($0, kAXMinimizedAttribute) as Bool?) == true }
+                if minimized.count == windows.count, let window = minimized.first { _ = set(window, kAXMinimizedAttribute, kCFBooleanFalse) }
+            }
             return app.activate() ? .done : .failed
         default:
             break

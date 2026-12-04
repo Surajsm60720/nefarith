@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { commandAction, commandCore, parseMacCommand, type MacCommand } from "./mac-commands.ts";
+import { appOf, commandAction, commandCore, parseMacCommand, parseMacCommands, type MacCommand } from "./mac-commands.ts";
 
 const apps = ["Google Chrome", "Safari", "Notes", "Music", "TextEdit", "Reminders", "System Settings", "Visual Studio Code", "Pages", "Finder"];
 const parse = (text: string) => parseMacCommand(text, apps);
@@ -63,19 +63,72 @@ describe("reading app and window commands from the owner's words", () => {
     "Open the reminder page for me, please.",
     "Show me my memories.",
     "Can you open the settings?",
-    "Open Photoshop.",
     "I love Safari.",
     "Notes are great, open minded people too.",
     "Can you move on to the left side of the story?",
     "Quit it.",
     "Quit yourself.",
     "Close the door.",
-    "Put it on the left.",
     "Safari and Notes are open, close it.",
     "Hey, how was your day? Mine was fine, thanks.",
     "Close it.",
   ];
   for (const text of ordinary) it(`ignores: ${text}`, () => assert.equal(parse(text), null));
+
+  // 4 Dec, thread 607bdbc6: "it" and "my current window" read as nothing, and she claimed it was done.
+  const recent = (text: string, recentApp?: string) => parseMacCommand(text, apps, { recentApp });
+  const pronouns: [string, string | undefined, MacCommand][] = [
+    ["Can you try to maximize it?", "Safari", { kind: "window", op: "maximize", target: app("Safari") }],
+    ["Can you minimize it, please?", "Safari", { kind: "window", op: "minimize", target: app("Safari") }],
+    ["Can you make it to the left half of the screen?", "Safari", { kind: "window", op: "move", target: app("Safari"), arrangement: "left" }],
+    ["Bring it back.", "Safari", { kind: "window", op: "focus", target: app("Safari") }],
+    ["Restore that window", "TextEdit", { kind: "window", op: "focus", target: app("TextEdit") }],
+    ["Quit it.", "TextEdit", { kind: "window", op: "quit", target: app("TextEdit") }],
+    ["Close it.", "TextEdit", { kind: "window", op: "close", target: app("TextEdit") }],
+    ["Maximise it", undefined, { kind: "window", op: "maximize", target: { kind: "front" } }],
+    ["Put it on the left.", undefined, { kind: "window", op: "move", target: { kind: "front" }, arrangement: "left" }],
+    ["Can you try to minimize my current window.", undefined, { kind: "window", op: "minimize", target: { kind: "front" } }],
+    ["Can you try to minimize my current window.", "Safari", { kind: "window", op: "minimize", target: { kind: "front" } }],
+    ["minimise my window", undefined, { kind: "window", op: "minimize", target: { kind: "front" } }],
+    ["maximise the window in front", undefined, { kind: "window", op: "maximize", target: { kind: "front" } }],
+    ["put the front window on the right half", undefined, { kind: "window", op: "move", target: { kind: "front" }, arrangement: "right" }],
+    ["hide the current app", undefined, { kind: "window", op: "hide", target: { kind: "front" } }],
+    ["minimise whatever's in front", undefined, { kind: "window", op: "minimize", target: { kind: "front" } }],
+    ["maximise the browser", undefined, { kind: "window", op: "maximize", target: { kind: "front" } }],
+  ];
+  for (const [text, recentApp, command] of pronouns) {
+    it(`resolves: ${text} (recent ${recentApp ?? "none"})`, () => assert.deepEqual(recent(text, recentApp), command));
+  }
+  it("doesn't close or quit a bare 'it' with nothing to point at", () => {
+    assert.equal(recent("Close it."), null);
+    assert.equal(recent("Quit it."), null);
+  });
+
+  it("reads 'open X and put it on the right half' as two steps on the same app", () => {
+    assert.deepEqual(parseMacCommands("Can you open Safari and put it on the right half of my screen?", apps), [
+      { kind: "open_app", name: "Safari" },
+      { kind: "window", op: "move", target: app("Safari"), arrangement: "right" },
+    ]);
+    assert.deepEqual(parseMacCommands("open TextEdit, then maximise it", apps, { recentApp: "Notes" }), [
+      { kind: "open_app", name: "TextEdit" },
+      { kind: "window", op: "maximize", target: app("TextEdit") },
+    ]);
+  });
+
+  it("says an app isn't installed instead of reading nothing", () => {
+    assert.deepEqual(parse("Open Photoshop."), { kind: "missing_app", name: "Photoshop" });
+    assert.deepEqual(parse("can you launch Final Cut Pro"), { kind: "missing_app", name: "Final Cut Pro" });
+    assert.equal(commandAction({ kind: "missing_app", name: "Photoshop" }), null);
+    for (const text of ["I want to open up to you about something.", "Start a story for me.", "Open the reminder page for me, please.", "open it"]) {
+      assert.equal(parse(text), null, text);
+    }
+  });
+
+  it("knows which app an action was about", () => {
+    assert.equal(appOf({ type: "open_app", name: "Safari" }), "Safari");
+    assert.equal(appOf({ type: "window", op: "minimize", target: "app", app: "TextEdit" }), "TextEdit");
+    assert.equal(appOf({ type: "window", op: "minimize", target: "front" }), undefined);
+  });
 
   it("fires on nothing when no apps are known", () => assert.equal(parseMacCommand("open Chrome", []), null));
 

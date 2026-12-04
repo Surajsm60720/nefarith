@@ -338,16 +338,22 @@ describe("a companion who comes in partway (4 Dec)", () => {
   const notes: string[] = [];
   /** A tool call the scripted model makes only in the quiet pass. */
   let quietCall: { name: string; input: Record<string, unknown> } | null = null;
+  /** Tool calls the scripted model makes in its own reply. */
+  let replyCalls: { name: string; input: Record<string, unknown> }[] = [];
+  /** Whether each quiet pass forced a tool call. */
+  const forced: boolean[] = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
       sent.push({ trailing: args.trailingContext ?? "", last: args.history.at(-1)?.content ?? "" });
       const raw = next;
+      if (replyCalls.length) await args.onToolCalls?.(replyCalls.map((call, i) => ({ id: `toolu_${i}`, ...call })), { hiddenWords: false });
       args.handlers.onText(raw);
       const note = args.onEndTurn?.(raw);
       if (note) {
         notes.push(typeof note === "string" ? note : note.note);
+        forced.push(typeof note !== "string" && note.requireTool);
         if (quietCall) await args.onToolCalls?.([{ id: "toolu_quiet", ...quietCall }], { hiddenWords: false });
       }
       const parsed = parseReply(raw);
@@ -440,7 +446,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
     // The hub opened it before she said anything; she's told it's done and that the old refusal is out of date.
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open_app", name: "Google Chrome" }]);
     assert.ok(events.findIndex((e) => e.event === "action") < events.findIndex((e) => e.event === "agent"));
-    assert.match(context, /Done already, as they asked: the house opened Google Chrome on their Mac[^\n]*Never say you can't/);
+    assert.match(context, /Done just now, as they asked: the house opened Google Chrome on their Mac[^\n]*Never say you can't/);
     // No quiet "you said you'd open it" pass on top.
     assert.equal(notes.length, notesBefore);
   });
@@ -465,6 +471,71 @@ describe("a companion who comes in partway (4 Dec)", () => {
     quietCall = null;
     assert.match(context, /Call control_window for it now/);
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" }]);
+  });
+
+  // 4 Dec, thread 607bdbc6.
+  it("'maximise it' after opening Safari means Safari, and 'my current window' the one in front", async () => {
+    db.createThread("j7", "New chat", new Date().toISOString(), "nef");
+    const actions = (turn: { events: { event: string; data: unknown }[] }) => turn.events.filter((e) => e.event === "action").map((e) => e.data);
+    assert.deepEqual(actions(await say("j7", "open Safari", "mood happy 0.3\nThere.", "macos")), [{ type: "open_app", name: "Safari" }]);
+    const max = await say("j7", "Can you try to maximize it?", "mood happy 0.3\nDone.", "macos");
+    assert.deepEqual(actions(max), [{ type: "window", op: "maximize", target: "app", app: "Safari" }]);
+    assert.match(max.context, /Done just now, as they asked: the house [^\n]*Safari/);
+    assert.deepEqual(actions(await say("j7", "Can you make it to the left half of the screen?", "mood happy 0.3\nLeft.", "macos")), [
+      { type: "window", op: "move", target: "app", app: "Safari", arrangement: "left" },
+    ]);
+    assert.deepEqual(actions(await say("j7", "Can you try to minimize my current window.", "mood happy 0.3\nOkay.", "macos")), [
+      { type: "window", op: "minimize", target: "front" },
+    ]);
+  });
+
+  it("'it' with no app action in this chat yet is the window in front; a different chat doesn't share it", async () => {
+    db.createThread("j8", "New chat", new Date().toISOString(), "nef");
+    const { events } = await say("j8", "Maximise it, please.", "mood happy 0.3\nThere.", "macos");
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "window", op: "maximize", target: "front" }]);
+  });
+
+  it("opens and moves in one sentence, in order (4 Dec: 'open Safari and put it on the left side')", async () => {
+    db.createThread("j9", "New chat", new Date().toISOString(), "nef");
+    const { events, context } = await say("j9", "Can you open Safari and put it on the right half of my screen?", "mood happy 0.3\nThere.", "macos");
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [
+      { type: "open_app", name: "Safari" },
+      { type: "window", op: "move", target: "app", app: "Safari", arrangement: "right" },
+    ]);
+    assert.match(context, /opened Safari, then [^\n]*right/);
+  });
+
+  it("an app that isn't installed: nothing runs, and she's told it isn't on this Mac (4 Dec: Photoshop)", async () => {
+    db.createThread("j10", "New chat", new Date().toISOString(), "nef");
+    const { events, context } = await say("j10", "open Photoshop", "mood neutral 0.3\nPhotoshop isn't on this Mac.", "macos");
+    assert.equal(events.filter((e) => e.event === "action").length, 0);
+    assert.match(context, /no app called Photoshop is installed on this Mac/);
+    assert.doesNotMatch(context, /Done just now/);
+  });
+
+  it("a claimed window change with no call gets a forced pass (4 Dec: \"Maximising Safari now.\")", async () => {
+    db.createThread("j11", "New chat", new Date().toISOString(), "nef");
+    const before = forced.length;
+    // The parser can't read this one; she claims it anyway.
+    const { context } = await say("j11", "Could you blow up that Safari thing so it fills everything?", "mood happy 0.3\nMaximising Safari now.", "macos");
+    assert.equal(forced.length, before + 1);
+    assert.equal(forced.at(-1), true);
+    assert.doesNotMatch(context, /Done just now/);
+    // Not on a plain chat line that happens to say "moving".
+    const chat = forced.length;
+    await say("j11", "Let's move on, tell me about your day.", "mood happy 0.3\nMoving on! My day was lovely.", "macos");
+    assert.equal(forced.length, chat);
+  });
+
+  it("opens the first drawer panel asked for and tells her the other is beside it (4 Dec: reminders and memories)", async () => {
+    db.createThread("j12", "New chat", new Date().toISOString(), "nef");
+    replyCalls = [
+      { name: "open_view", input: { view: "reminders" } },
+      { name: "open_view", input: { view: "memory" } },
+    ];
+    const { events } = await say("j12", "Can you open my reminders and my memories?", "mood happy 0.3\nReminders are open, and memories is the tab beside it.", "macos");
+    replyCalls = [];
+    assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
   });
 
   it("opens the reminders she said she was opening (4 Dec: \"Reminders, opening now.\" opened nothing)", async () => {

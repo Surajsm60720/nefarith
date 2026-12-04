@@ -180,7 +180,7 @@ export function turnContext(args: {
    * An app or window command the hub read from their message and carried out itself ("opened Google Chrome"),
    * or couldn't (a browser). `needsAccessibility`: it needs the Mac's Accessibility permission, which isn't given.
    */
-  macCommand?: { done: string; carriedOut: boolean; needsAccessibility?: boolean };
+  macCommand?: { done?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean };
   /** In the Mac app, they asked for something done to an app or window the hub couldn't read as a plain command. */
   windowAsked?: boolean;
   /** Her own reply before this called the owner by a cast name ("thank you, Nefarith"): she's told not to again. */
@@ -233,13 +233,20 @@ export function turnContext(args: {
   }
   if (args.macCommand) {
     // 4 Dec: Yuri copied an earlier "I can't open other apps" from the chat instead of opening Chrome.
-    const { done, carriedOut } = args.macCommand;
-    if (!carriedOut) {
+    const { done, carriedOut, missing = [] } = args.macCommand;
+    if (missing.length) {
+      // 4 Dec: "open Photoshop" got "not something I can open from here"; it just isn't on the Mac.
+      const names = missing.join(" or ");
+      lines.push(`[context] Nothing opened for ${names}: no app called ${names} is installed on this Mac. Say so in a few words; don't say you're opening it, and don't guess another app.`);
+    }
+    if (!done) {
+      // Only missing apps: nothing ran.
+    } else if (!carriedOut) {
       lines.push(`[context] They asked for something on their Mac (it would have ${done}). They're in a web browser, and that works only in the Nefarith Mac app: tell them so in a few words, naming the Mac app. Nobody else can do it from here either, so don't pass it on, and don't say you're doing it.`);
     } else if (args.macCommand.needsAccessibility) {
       lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
     } else {
-      lines.push(`[context] Done already, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you did. Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app or control_window for it again.`);
+      lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app or control_window for it again.`);
     }
   }
   if (args.windowAsked) {
