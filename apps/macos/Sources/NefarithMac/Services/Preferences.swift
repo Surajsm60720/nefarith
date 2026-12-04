@@ -23,6 +23,8 @@ final class Preferences {
         talkShortcut = Self.decode(defaults.data(forKey: Key.talkShortcut)) ?? .defaultTalk
         companionShortcuts = Self.decode(defaults.data(forKey: Key.companionShortcuts)) ?? [:]
         talkShortcutEnabled = defaults.object(forKey: Key.talkShortcutEnabled) as? Bool ?? true
+        keepListening = defaults.object(forKey: Key.keepListening) as? Bool ?? true
+        listenForWakePhrases = defaults.bool(forKey: Key.listenForWakePhrases)
         voicePack = defaults.string(forKey: Key.voicePack).flatMap(VoicePack.init(rawValue:)) ?? .recommended
         capabilityToggles = Self.decode(defaults.data(forKey: Key.capabilityToggles)) ?? [:]
         setupStep = defaults.integer(forKey: Key.setupStep)
@@ -43,6 +45,10 @@ final class Preferences {
     var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     var talkShortcut: KeyShortcut { didSet { defaults.set(Self.encode(talkShortcut), forKey: Key.talkShortcut) } }
     var talkShortcutEnabled: Bool { didSet { defaults.set(talkShortcutEnabled, forKey: Key.talkShortcutEnabled) } }
+    /// Hands-free: after she answers with the window closed, listen again (the web's conversation mode).
+    var keepListening: Bool { didSet { defaults.set(keepListening, forKey: Key.keepListening) } }
+    /// Keep the mic open for "Hey Yuri" and the like. Off until the owner turns it on.
+    var listenForWakePhrases: Bool { didSet { defaults.set(listenForWakePhrases, forKey: Key.listenForWakePhrases) } }
     var companionShortcuts: [Companion: KeyShortcut] {
         didSet { defaults.set(Self.encode(companionShortcuts), forKey: Key.companionShortcuts) }
     }
@@ -69,6 +75,8 @@ final class Preferences {
         static let talkShortcut = "talkShortcut"
         static let talkShortcutEnabled = "talkShortcutEnabled"
         static let companionShortcuts = "companionShortcuts"
+        static let keepListening = "keepListening"
+        static let listenForWakePhrases = "listenForWakePhrases"
         static let voicePack = "voicePack"
         static let capabilityToggles = "capabilityToggles"
     }

@@ -38,6 +38,21 @@ tail ~/Library/Logs/Nefarith/talk.log
 
 The turn is real: it adds messages to the newest chat.
 
+Hands-free: give several comma-separated files and each turn reads the next one; `NEF_TALK_TEST_TURNS=N` repeats the last file up to N turns. After that it feeds silence, so the session ends on its own after 8 seconds ("hands-free: ended (quiet)" in the log). In debug builds `-NefDebugTalk 1` hides the window and presses the shortcut for you:
+
+```bash
+say -o /tmp/t1.aiff "Quick test. Say hi back in five words or fewer." && afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/t1.aiff /tmp/t1.wav
+say -o /tmp/t2.aiff "Thanks. That's all for now." && afconvert -f WAVE -d LEI16@16000 -c 1 /tmp/t2.aiff /tmp/t2.wav
+NEF_TALK_TEST_WAV=/tmp/t1.wav,/tmp/t2.wav <debug app>/Contents/MacOS/Nefarith -NefDebugTalk 1 &
+```
+
+### Testing wake phrases without speaking (debug builds)
+
+- `NEF_WAKE_TEST_WAV=/path/hey-yuri.wav` feeds the file to the wake listener in place of the mic (then 10 s of quiet), and also recognizes it once on device and logs what the matcher makes of it. Both need Speech Recognition allowed.
+- `NEF_WAKE_FAKE=yuri` (with `NEF_WAKE_FAKE_REST="what's for dinner"` for words after the phrase) stands in for the recognizer: 0.8 s after sound starts it "hears" the phrase, so the hand-off to native talk can be tested without the permission.
+- `NEF_WAKE_FORCE=1` runs the mic and the energy gate without Speech Recognition, to measure the idle cost. `-NefDebugHideTheatre 1` closes the window after launch.
+- `-superviseServices NO` keeps a test copy from starting (and later stopping) its own hub.
+
 The build signs with your first Apple Development identity (or `NEF_SIGN_IDENTITY`), so permission grants survive rebuilds. Logs are in `~/Library/Logs/Nefarith/`.
 
 ## Docs

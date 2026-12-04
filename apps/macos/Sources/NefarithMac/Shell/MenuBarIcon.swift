@@ -70,36 +70,58 @@ struct BrandMark: View {
     }
 }
 
-/// Renders the status item image. Idle is a still template glyph; while she listens,
-/// thinks or speaks, the item widens and shows her own animation beside the mark.
+/// Renders the status item image. Idle is a still template glyph; while she listens, thinks or
+/// speaks, the item widens and shows the presence mark beside it. Drawn straight with Core Graphics
+/// from the same shapes the SwiftUI mark uses: no SwiftUI render per frame, so the 15 fps
+/// animation stays inside its budget.
 @MainActor
 enum MenuBarIcon {
     static let height: CGFloat = 18
     static let activeWidth: CGFloat = 42
 
-    static func idle() -> NSImage {
-        render(width: height) {
-            BubbleMark(bold: true).fill(.black, style: FillStyle(eoFill: true)).frame(width: 17, height: 17)
-        }
+    private static let idleImage: NSImage = template(width: height) { ctx in
+        fillBubble(ctx, in: CGRect(x: 0.5, y: 0.5, width: 17, height: 17))
     }
+
+    static func idle() -> NSImage { idleImage }
 
     static func active(_ companion: Companion, phase: PresencePhase, level: Double, t: Double) -> NSImage {
         let energy = ListeningAnimation.energy(phase: phase, level: level, t: t)
-        return render(width: activeWidth) {
-            HStack(spacing: 3) {
-                BubbleMark(bold: true).fill(.black, style: FillStyle(eoFill: true)).frame(width: 16, height: 16)
-                Canvas { gc, size in
-                    ListeningStyles.draw(companion, in: &gc, size: size, t: t, energy: energy, phase: phase, tint: .black)
+        let markRect = CGRect(x: 20.5, y: 1, width: 20, height: 16)
+        let shapes = ListeningStyles.shapes(size: markRect.size, t: t, energy: energy, phase: phase)
+        return template(width: activeWidth) { ctx in
+            fillBubble(ctx, in: CGRect(x: 1.5, y: 1, width: 16, height: 16))
+            ctx.translateBy(x: markRect.minX, y: markRect.minY)
+            for shape in shapes {
+                ctx.setAlpha(shape.opacity)
+                ctx.addPath(shape.path.cgPath)
+                switch shape.paint {
+                case .fill:
+                    ctx.fillPath()
+                case .stroke(let width):
+                    ctx.setLineWidth(width)
+                    ctx.setLineCap(.round)
+                    ctx.setLineJoin(.round)
+                    ctx.strokePath()
                 }
-                .frame(width: 20, height: 16)
             }
         }
     }
 
-    private static func render(width: CGFloat, @ViewBuilder _ content: () -> some View) -> NSImage {
-        let renderer = ImageRenderer(content: content().frame(width: width, height: height))
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
-        let image = renderer.nsImage ?? NSImage(size: NSSize(width: width, height: height))
+    private static func fillBubble(_ ctx: CGContext, in rect: CGRect) {
+        ctx.addPath(BubbleMark(bold: true).path(in: rect).cgPath)
+        ctx.fillPath(using: .evenOdd)
+    }
+
+    /// A black template image drawn in top-left-origin coordinates (like SwiftUI paths).
+    private static func template(width: CGFloat, _ draw: @escaping (CGContext) -> Void) -> NSImage {
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            draw(ctx)
+            return true
+        }
         image.isTemplate = true
         return image
     }

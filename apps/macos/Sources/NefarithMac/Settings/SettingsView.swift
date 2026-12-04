@@ -32,6 +32,20 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
+    /// One line under the pane's title on what lives there.
+    var subtitle: String {
+        switch self {
+        case .general: "Who you are, who greets you, and how Nefarith starts."
+        case .chat: "The model the companions think with."
+        case .voice: "How they sound, and how they hear you."
+        case .shortcuts: "Keys that work from any app."
+        case .permissions: "What Nefarith may use on this Mac."
+        case .appearance: "Light or dark, and how they show what they're doing."
+        case .services: "The hub and voices running on this Mac."
+        case .setup: "The guide, the setup tour, and a check of your Mac."
+        }
+    }
+
     var tint: Color {
         switch self {
         case .general: .gray
@@ -67,25 +81,32 @@ struct SettingsView: View {
                         Label {
                             Text(section.title)
                         } icon: {
-                            Image(systemName: section.symbol)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
-                                .background(section.tint.gradient, in: .rect(cornerRadius: 5))
+                            SectionTile(section: section, size: 20)
                         }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .safeAreaInset(edge: .top, spacing: Theme.Space.s) { SidebarBrand() }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
         } detail: {
             ScrollView {
-                pane(nav.selection)
-                    .frame(maxWidth: 560, alignment: .leading)
-                    .padding(Theme.Space.xl)
-                    .frame(maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: Theme.Space.xl) {
+                    PaneHeader(section: nav.selection)
+                    pane(nav.selection)
+                }
+                .frame(maxWidth: 560, alignment: .leading)
+                .padding(.horizontal, Theme.Space.xl)
+                .padding(.top, Theme.Space.l)
+                .padding(.bottom, Theme.Space.xxl)
+                .frame(maxWidth: .infinity)
             }
             .navigationTitle(nav.selection.title)
+            .toolbar(removing: .title)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
+        // One sky behind the sidebar and the pane, so the window reads as one piece.
+        .background { NightBackdrop(companion: model.onStage).ignoresSafeArea() }
         .task(id: model.profile.synced) {
             // Owner edits to name, birthday or phrases reach the hub's memories shortly after typing stops.
             guard !model.profile.synced, model.services.hub.isUp else { return }
@@ -109,6 +130,73 @@ struct SettingsView: View {
     }
 }
 
+/// The coloured square behind a section's symbol, as System Settings draws them.
+private struct SectionTile: View {
+    let section: SettingsSection
+    var size: CGFloat = 20
+
+    var body: some View {
+        Image(systemName: section.symbol)
+            .font(.system(size: size * 0.55, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(section.tint.gradient, in: .rect(cornerRadius: size * 0.26, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0)], startPoint: .top, endPoint: .center), lineWidth: 0.5)
+            }
+    }
+}
+
+/// The pane's title with its tile and one line on what's there, over the night sky.
+private struct PaneHeader: View {
+    let section: SettingsSection
+
+    var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            SectionTile(section: section, size: 40)
+                .shadow(color: section.tint.opacity(0.35), radius: 8, y: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(section.title)
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
+                Text(section.subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, Theme.Space.xs)
+        .id(section)
+        .transition(.opacity)
+    }
+}
+
+/// The brand at the top of the sidebar: the bubble on a night tile, and who's here.
+private struct SidebarBrand: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [Theme.nightRaised, Theme.night], startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(model.onStage.glow.opacity(0.35), lineWidth: 0.75)
+                BrandMark().padding(6)
+            }
+            .frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Nefarith").font(.system(.headline, design: .rounded))
+                Text("\(model.onStage.shortName) is here").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.top, Theme.Space.xs)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: - General
 
 private struct GeneralPane: View {
@@ -124,10 +212,10 @@ private struct GeneralPane: View {
             AtAGlance()
 
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                Text("About you").font(.headline)
+                SectionHeader("About you")
                 ProfileFields()
                 Text("Saved as memories so the companions know. Edit or delete them in the Memory panel.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
             }
 
             SettingsCard(title: "Who greets you first") {
@@ -212,11 +300,7 @@ private struct AtAGlance: View {
             nav.selection = section
         } label: {
             HStack(spacing: Theme.Space.m) {
-                Image(systemName: section.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(section.tint.gradient, in: .rect(cornerRadius: 7))
+                SectionTile(section: section, size: 28)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.callout.weight(.medium))
                     Text(value).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -225,8 +309,7 @@ private struct AtAGlance: View {
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(Theme.Space.m)
-            .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.card))
-            .overlay { RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5) }
+            .cardSurface()
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -329,11 +412,11 @@ private struct AppearancePane: View {
             SettingsCard(title: "While she's with you", footer: "Animations stop when Reduce Motion is on in System Settings → Accessibility.") {
                 CardRow {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Animate the menu bar icon")
-                        Text("Shows her listening, thinking and talking.").font(.caption).foregroundStyle(.secondary)
+                        Text("Show her state in the menu bar")
+                        Text("A wave, lights or bars beside the icon while she listens, thinks or talks.").font(.caption).foregroundStyle(.secondary)
                     }
                 } trailing: {
-                    Toggle("Animate the menu bar icon", isOn: $prefs.animateMenuBar).labelsHidden().toggleStyle(.flow)
+                    Toggle("Show her state in the menu bar", isOn: $prefs.animateMenuBar).labelsHidden().toggleStyle(.flow)
                 }
                 CardRow(divider: false) {
                     VStack(alignment: .leading, spacing: 1) {

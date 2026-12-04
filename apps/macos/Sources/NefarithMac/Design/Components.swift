@@ -282,14 +282,30 @@ struct SettingsCard<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             if let title {
-                Text(title).font(.headline)
+                SectionHeader(title)
             }
             VStack(alignment: .leading, spacing: 0) { content }
                 .groupedSurface()
             if let footer {
                 Text(footer).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Theme.Space.xs)
             }
         }
+    }
+}
+
+/// The title over a group: a touch smaller and quieter than a headline, set in from the card's
+/// edge so it lines up with the rows inside.
+struct SectionHeader: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Theme.Space.xs)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

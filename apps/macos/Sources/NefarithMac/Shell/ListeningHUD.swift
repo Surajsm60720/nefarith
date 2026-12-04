@@ -41,6 +41,7 @@ final class ListeningHUDController {
             _ = model.presence
             _ = model.prefs.showListeningHUD
             _ = model.talkNotice
+            _ = model.talkNote
             _ = model.menuBarPopoverOpen
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -55,7 +56,7 @@ final class ListeningHUDController {
         // A note about a failed talk always shows: it's the only answer the owner gets. The
         // popover says the same things itself, so the pill waits while it's open.
         let active = model.presence != .idle && model.prefs.showListeningHUD
-        let show = (active || model.talkNotice != nil) && !theatreFront && !model.menuBarPopoverOpen
+        let show = (active || model.talkNotice != nil || model.talkNote != nil) && !theatreFront && !model.menuBarPopoverOpen
         hideTask?.cancel()
         if show {
             position()
@@ -114,92 +115,117 @@ private struct ListeningPill: View {
     }
 }
 
-/// Always night glass, like the stage: her colours are made for it, and it reads the same over
-/// a light or a dark menu bar.
+/// System Liquid Glass, shaped like an island under the menu bar. It follows the Mac's appearance
+/// like the system's own floating UI, so the glass and its text read over light or dark content.
+/// One glass shape per job: the island (her mark and caption) and, for a notice that needs a fix,
+/// a separate action bubble that splits off the island and melts back into it when it's gone.
 private struct PillBody: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var glass
     let state: HUDState
     let onAction: () -> Void
 
     var body: some View {
         let companion = model.onStage
         let notice = model.presence == .idle ? model.talkNotice : nil
+        LiquidGroup(spacing: 6) {
+            // Apart at rest (two glass shapes), close enough that the bubble pulls out of the island.
+            HStack(spacing: 8) {
+                island(companion, notice)
+                    .liquidSurface(Capsule(), tint: legibility)
+                    .glassEffectID("island", in: glass)
+                if let title = notice?.actionTitle {
+                    // A plain button on interactive glass, not `.glass`: the panel is never key, and a
+                    // system button would draw itself as inactive.
+                    Button(action: onAction) {
+                        Text(title)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .frame(height: Self.height(notice))
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidSurface(Capsule(), tint: legibility, interactive: true)
+                    .glassEffectID("action", in: glass)
+                    .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .leading)))
+                    .help("Opens Privacy & Security › Microphone")
+                }
+            }
+        }
+        // The island grows out of the menu bar: narrow and short, then springs to its size.
+        .scaleEffect(x: state.visible || reduceMotion ? 1 : 0.5, y: state.visible || reduceMotion ? 1 : 0.6, anchor: .top)
+        .offset(y: state.visible || reduceMotion ? 0 : -10)
+        .opacity(state.visible ? 1 : 0)
+        .animation(state.visible ? (reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.45, bounce: 0.22)) : .easeIn(duration: 0.18), value: state.visible)
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0.2), value: notice)
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.38, bounce: 0.12), value: model.presence)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 6)
+    }
+
+    private func island(_ companion: Companion, _ notice: TalkNotice?) -> some View {
         HStack(spacing: 10) {
             ZStack {
-                ListeningAnimation(companion: companion, phase: model.presence, level: model.micLevel)
-                    .opacity(notice == nil ? 1 : 0.35)
-                    .scaleEffect(notice == nil || reduceMotion ? 1 : 0.8)
+                ListeningAnimation(companion: companion, phase: model.presence, level: model.micLevel, onDark: colorScheme == .dark)
+                    .opacity(notice == nil ? 1 : 0)
+                    .scaleEffect(notice == nil || reduceMotion ? 1 : 0.6)
                 if let notice {
-                    // The talk's outcome lands on her mark: the ring closes and the cross draws.
-                    StatusMorph(state: .failure, size: 20, failure: Self.tone(notice), ink: Theme.night)
+                    // The talk's outcome lands where her mark was: the ring closes and the cross draws.
+                    StatusMorph(state: .failure, size: 22, failure: Self.tone(notice))
                         .transition(.opacity)
                 }
             }
             .frame(width: 30, height: 30)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(companion.shortName)
                     .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                    .foregroundStyle(Theme.moon)
-                MorphText(text: notice?.text ?? caption)
-                    .font(.caption.weight(notice == nil ? .regular : .medium))
-                    .foregroundStyle(notice == nil ? Theme.moonDim : Theme.moon)
+                    .foregroundStyle(.primary)
+                MorphText(text: notice?.text ?? note ?? caption)
+                    .font(.subheadline.weight(notice == nil ? .regular : .medium))
+                    .foregroundStyle(notice == nil ? .secondary : .primary)
             }
             .fixedSize()
-            Spacer(minLength: 0)
-            if let title = notice?.actionTitle {
-                // Our own glass, not `.glass`: the panel is never key, and a system button
-                // would draw itself as inactive.
-                Button(action: onAction) {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.moon)
-                        .padding(.horizontal, 12)
-                        .frame(height: 28)
-                        .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .glassSurface(.capsule, tint: Color.white.opacity(0.08), interactive: true)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
-            }
         }
-        .padding(.leading, 9)
-        .padding(.trailing, notice?.actionTitle == nil ? 18 : 8)
-        .frame(height: 48)
-        .frame(minWidth: 172)
+        .padding(.leading, 10)
+        .padding(.trailing, 20)
+        .frame(height: Self.height(notice))
+        .frame(minWidth: 168, alignment: .leading)
         .fixedSize()
-        .glassSurface(.capsule, tint: Theme.night.opacity(0.78))
-        .overlay {
-            // A hairline in her colour, so the pill says who it is before you read it.
-            Capsule().strokeBorder(companion.glow.opacity(notice == nil ? 0.28 : 0.12), lineWidth: 0.75)
-        }
-        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
-        .environment(\.colorScheme, .dark)
-        .scaleEffect(state.visible || reduceMotion ? 1 : 0.86, anchor: .top)
-        .offset(y: state.visible || reduceMotion ? 0 : -14)
-        .opacity(state.visible ? 1 : 0)
-        .animation(state.visible ? Theme.settle : .easeIn(duration: 0.2), value: state.visible)
-        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.4, bounce: 0.18), value: notice)
-        .animation(.easeOut(duration: 0.2), value: model.presence)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 4)
         .accessibilityElement(children: .combine)
     }
 
+    /// A little body inside the glass so the caption holds over busy text, as the system's own
+    /// glass does for content; lighter on a light Mac, darker on a dark one.
+    private var legibility: Color {
+        colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.4)
+    }
+
+    /// A notice stands a little taller, the way an alert pushes the island open.
+    private static func height(_ notice: TalkNotice?) -> CGFloat { notice == nil ? 46 : 52 }
+
+    /// A calm line after a hands-free talk ends on its own; no cross, no button.
+    private var note: String? { model.presence == .idle ? model.talkNote : nil }
+
+    /// Hands-free says what happens next, so the owner knows the mic will open again.
     private var caption: String {
-        switch model.presence {
-        case .listening: "Listening"
-        case .thinking: "Thinking"
-        case .speaking: "Talking"
-        case .idle: " "
+        switch (model.presence, model.handsFree) {
+        case (.listening, false): "Listening"
+        case (.listening, true): "Listening, hands-free"
+        case (.thinking, _): "Thinking"
+        case (.speaking, false): "Talking"
+        case (.speaking, true): "Talking, then listening"
+        case (.idle, _): " "
         }
     }
 
     /// Red when something needs fixing; amber when trying again is enough.
     private static func tone(_ notice: TalkNotice) -> Color {
         switch notice {
-        case .unheard, .busy, .voicesStarting: Color(hex: 0xFFC163)
-        case .micDenied, .hubDown, .failed: Color(hex: 0xFF6B6B)
+        case .unheard, .busy, .voicesStarting: Color(hex: 0xF5A524)
+        case .micDenied, .hubDown, .failed: Color(hex: 0xF0524F)
         }
     }
 }

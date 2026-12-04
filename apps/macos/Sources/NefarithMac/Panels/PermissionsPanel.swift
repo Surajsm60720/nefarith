@@ -15,11 +15,54 @@ struct PermissionsPanel: View {
             SettingsCard(title: "For later", footer: "Nothing here is used until you turn on a feature that needs it.") {
                 let rest = Capability.allCases.filter { !$0.isEssential }
                 ForEach(Array(rest.enumerated()), id: \.element) { i, c in
-                    PermissionRow(capability: c, showSwitch: showSwitches, last: i == rest.count - 1)
+                    PermissionRow(capability: c, showSwitch: showSwitches, last: false)
                 }
+                SpeechRecognitionRow()
             }
         }
-        .onAppear { model.permissions.refresh() }
+        .onAppear {
+            model.permissions.refresh()
+            model.refreshSpeechPermission()
+        }
+    }
+}
+
+/// Speech Recognition, for wake phrases only. Not a `Capability`: nothing else uses it, and
+/// the in-app switch for it is the wake phrase toggle in Shortcuts.
+private struct SpeechRecognitionRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let state = model.speechPermission
+        HStack(alignment: .center, spacing: Theme.Space.m) {
+            Image(systemName: "waveform.badge.mic")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(.teal, in: .rect(cornerRadius: 6))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Speech Recognition")
+                Text("So saying “Hey Yuri” can wake her. Only if you turn on wake phrases in Shortcuts.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                StatusLabel(state).font(.caption)
+            }
+            Spacer(minLength: Theme.Space.m)
+            switch state {
+            case .notAsked, .asked:
+                Button("Allow") {
+                    Task {
+                        _ = await SpeechPermission.request()
+                        model.refreshSpeechPermission()
+                    }
+                }
+            case .denied:
+                Button("Open System Settings") { NSWorkspace.shared.open(SpeechPermission.settingsURL) }
+            case .granted:
+                EmptyView()
+            }
+        }
+        .padding(.vertical, 9)
     }
 }
 

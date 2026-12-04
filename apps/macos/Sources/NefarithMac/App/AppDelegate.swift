@@ -16,8 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let talk = NativeTalk(model: model)
         talk.openView = { [weak self] view in self?.openView(view) }
         talk.turnFinished = { [weak self] in self?.theatre?.send(.refresh) }
+        talk.pageHasFocus = { [weak self] in self?.theatre?.isFrontAndKey == true }
         return talk
     }()
+    private lazy var wake = WakeListener(model: model)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
@@ -31,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openMicSettings() })
         registerShortcuts()
         observePreferences()
+        startWakePhrases()
         Task { await model.llm.detectInherited(repo: model.repo) }
 
         if model.prefs.setupCompleted {
@@ -75,6 +78,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for _ in 0..<step { guide?.debugNext() }
             }
         }
+        // `-NefDebugHideTheatre 1`: close the window after launch, the owner's usual state (for CPU measurements).
+        if defaults.bool(forKey: "NefDebugHideTheatre") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                theatre?.window?.orderOut(nil)
+                NSApp.deactivate()
+            }
+        }
+        // `-NefDebugTalk 1`: hide the window and press the talk shortcut, as the owner would.
+        if defaults.bool(forKey: "NefDebugTalk") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(6))
+                theatre?.window?.orderOut(nil)
+                NSApp.deactivate()
+                try? await Task.sleep(for: .seconds(0.5))
+                talk()
+            }
+        }
+        // `NEF_WAKE_TEST_WAV`: recognize the file once on device and log what the matcher makes of it
+        // (the wake engine also reads it in place of the mic).
+        if let file = WakeListener.testWAV {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                WakeListener.recognizeFile(file)
+            }
+        }
         if defaults.bool(forKey: "NefDebugPopover") {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2.5))
@@ -86,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.permissions.refresh()
+        model.refreshSpeechPermission()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -239,6 +269,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bindings.append((shortcut, { [weak self] in self?.talk(to: companion) }))
         }
         model.refusedShortcuts = HotKeyCenter.shared.register(bindings)
+    }
+
+    // MARK: Wake phrases
+
+    private func startWakePhrases() {
+        wake.shouldListen = { [weak self] in
+            guard let model = self?.model else { return false }
+            let debug = WakeListener.forced || WakeListener.testWAV != nil
+            let wanted = model.prefs.listenForWakePhrases || debug
+            let mic = model.permissions.state(.microphone) == .granted || WakeListener.testWAV != nil
+            let allowed = mic && (debug || model.speechPermission == .granted)
+            // Paused while native talk or the page has the mic, or she's thinking or speaking.
+            let free = !model.nativeTalking && model.presence == .idle
+            return wanted && allowed && free && model.prefs.setupCompleted && model.prefs.isEnabled(.microphone)
+        }
+        wake.onWake = { [weak self] handoff in
+            guard let self else { handoff.stop(); return }
+            self.woke(handoff)
+        }
+        observeWake()
+        observeWakePhrases()
+        // The hub's `wake.<id>` memories, once it's had time to start.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            self?.wake.reloadPhrases()
+        }
+    }
+
+    /// "Hey Yuri": she comes on stage without the window opening and the turn goes on hands-free.
+    /// With the stage in front, the page listens instead, as it does for the shortcut.
+    private func woke(_ handoff: WakeHandoff) {
+        guard model.prefs.setupCompleted, !nativeTalk.isActive else { handoff.stop(); return }
+        let companion = handoff.companion
+        if theatre?.isFrontAndKey == true {
+            handoff.stop()
+            summon(companion)
+            theatre?.send(.talk)
+            return
+        }
+        summon(companion, present: false)
+        nativeTalk.startFromWake(handoff)
+    }
+
+    private func observeWake() {
+        withObservationTracking {
+            _ = wake.shouldListen()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.wake.refresh()
+                self?.observeWake()
+            }
+        }
+        wake.refresh()
+    }
+
+    private func observeWakePhrases() {
+        withObservationTracking {
+            _ = model.profile.wakePhrases
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.wake.reloadPhrases()
+                self?.observeWakePhrases()
+            }
+        }
     }
 
     // MARK: Services

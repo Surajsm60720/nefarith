@@ -26,6 +26,16 @@ final class AppModel {
     var openThreadID: String?
     /// A short note in the pill after a native talk didn't go through; clears itself.
     var talkNotice: TalkNotice?
+    /// A calm line for the pill when a hands-free talk ends on its own ("Stopped listening").
+    /// Clears itself after a few seconds. For the pill: show it like `talkNotice` (presence idle,
+    /// no notice), but neutral, with no cross and no button.
+    var talkNote: String?
+    /// Native talk is hands-free this turn: after she answers it listens again.
+    var handsFree = false
+    /// The mic is open for wake phrases ("Hey Yuri"); paused while anything else has it.
+    var wakeListening = false
+    /// Speech Recognition, which wake phrases need. Not in `permissions`: only wake phrases use it.
+    var speechPermission: PermissionState = .notAsked
     /// The theatre page has loaded and its bridge answered.
     var theatreReady = false
     /// The menu bar popover is open; it shows her state itself, so the pill stays away.
@@ -36,8 +46,13 @@ final class AppModel {
 
     var repo: URL? { Repo.root(prefs) }
 
+    func refreshSpeechPermission() {
+        speechPermission = SpeechPermission.state
+    }
+
     init() {
         onStage = prefs.activeCompanion
+        speechPermission = SpeechPermission.state
         services.hubEnvironment = { [llm, prefs] in
             var env = llm.hubEnvironment()
             env["NEF_SPEECH"] = prefs.voicePack.speechSlot

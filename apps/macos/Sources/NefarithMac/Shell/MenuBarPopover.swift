@@ -210,6 +210,13 @@ private struct PopoverContent: View {
         .frame(width: MenuBarPopoverController.width)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+        .background {
+            // Her light behind the cast, the same glow Settings' sky carries: one language for both.
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(RadialGradient(colors: [companion.glow.opacity(0.22), companion.glow.opacity(0)], center: .top, startRadius: 0, endRadius: 200))
+                .animation(.easeInOut(duration: 0.5), value: companion)
+                .allowsHitTesting(false)
+        }
         .glassSurface(.rect(cornerRadius: 24))
         // Grows from the menu bar item, a little, and leaves faster than it came.
         .scaleEffect(state.shown || reduceMotion ? 1 : 0.96, anchor: .top)
@@ -247,6 +254,13 @@ private struct PopoverContent: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
+                if let hint = wakeHint(companion) {
+                    Label(hint, systemImage: "waveform")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                        .transition(.opacity)
+                }
             }
             .frame(maxWidth: .infinity)
             .animation(.easeOut(duration: 0.2), value: statusText)
@@ -281,6 +295,13 @@ private struct PopoverContent: View {
         case .thinking: "\(c.shortName) is thinking"
         case .speaking: "\(c.shortName) is talking"
         }
+    }
+
+    /// While the mic is open for wake phrases, the words that call her.
+    private func wakeHint(_ c: Companion) -> String? {
+        guard model.wakeListening, model.presence == .idle else { return nil }
+        let phrase = model.profile.wakePhrases[c]?.trimmingCharacters(in: .whitespaces) ?? ""
+        return "Say “\(phrase.isEmpty ? "Hey \(c.shortName)" : phrase)” to talk"
     }
 
     private var statusText: String { ServiceSummary.text(model.services) }

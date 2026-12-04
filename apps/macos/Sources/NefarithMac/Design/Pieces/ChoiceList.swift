@@ -34,10 +34,12 @@ struct ChoiceList<Option: Hashable, Row: View>: View {
         }
         .coordinateSpace(.named("ChoiceList"))
         .overlay(alignment: .topLeading) { radioDrop }
-        .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.card))
+        .cardSurface()
         .overlay {
-            RoundedRectangle(cornerRadius: Theme.Radius.card)
-                .strokeBorder(focused ? Color.accentColor.opacity(0.6) : Color(nsColor: .separatorColor).opacity(0.6), lineWidth: focused ? 2 : 0.5)
+            if focused {
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 2)
+            }
         }
         .focusable(isEnabled, interactions: .activate)
         .focused($focused)

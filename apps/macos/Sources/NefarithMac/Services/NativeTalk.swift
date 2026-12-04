@@ -30,8 +30,19 @@ enum TalkNotice: Equatable, Sendable {
 /// Nothing runs while idle: the capture engine stops as soon as the clip is taken, the
 /// playback engine as soon as she's done.
 ///
+/// Hands-free (`prefs.keepListening`, on by default): after she answers, it listens again, and
+/// keeps going until the owner goes quiet for 8 seconds, presses Escape, or presses the shortcut
+/// while talking (which sends that turn and stops after her answer). The mic is never open while
+/// her reply plays, and opens a beat after it ends, so her own voice can't start the next turn.
+/// The rules are `ConversationLoop` in `TalkAudio.swift`.
+///
+/// A wake phrase ("Hey Yuri", `WakeWord.swift`) starts a session with the mic stream the phrase
+/// was heard on, so nothing said after it is lost.
+///
 /// Test hook: with `NEF_TALK_TEST_WAV=/path/to.wav` in the environment, the clip comes from
-/// that file instead of the mic (paced like live audio); the rest runs unchanged.
+/// that file instead of the mic (paced like live audio); the rest runs unchanged. Several
+/// comma-separated files are used one per turn; `NEF_TALK_TEST_TURNS=N` repeats the last file
+/// up to N turns. After that, silence, so a hands-free session ends on its own.
 @MainActor
 @Observable
 final class NativeTalk {
@@ -44,10 +55,19 @@ final class NativeTalk {
     var openView: (String) -> Void = { _ in }
     /// A turn finished: the theatre should reload the open chat.
     var turnFinished: () -> Void = {}
+    /// The stage is front and key: hands-free hands over to the page's own conversation mode.
+    var pageHasFocus: () -> Bool = { false }
 
     private var generation = 0
     private var addressed: Companion?
+    /// The chat this session talks in, once known; every turn of a session stays in it.
+    private var thread: String?
+    private var loop = ConversationLoop(handsFree: false)
     private var capture: MicCapture?
+    /// The wake phrase's mic stream, while a turn is reading from it.
+    private var wake: WakeHandoff?
+    /// The clip so far may be only the wake phrase ("Hey Yuri", then a pause).
+    private var wakePhraseOnly = false
     private var feeder: Task<Void, Never>?
     private var chunks: AsyncStream<[Float]>.Continuation?
     private var samples: [Float] = []
@@ -57,10 +77,22 @@ final class NativeTalk {
     private var player: ReplyPlayer?
     private var speechIds: [String] = []
     private var noticeTask: Task<Void, Never>?
+    private var noteTask: Task<Void, Never>?
 
-    nonisolated static let testWAV: URL? = {
-        guard let path = ProcessInfo.processInfo.environment["NEF_TALK_TEST_WAV"], !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path)
+    private enum Source {
+        case mic
+        case file(URL)
+        /// Debug: quiet, for a hands-free session's test to end in.
+        case silence
+        case wake(WakeHandoff)
+    }
+
+    nonisolated static let testWAVs: [URL] = {
+        guard let list = ProcessInfo.processInfo.environment["NEF_TALK_TEST_WAV"], !list.isEmpty else { return [] }
+        return list.split(separator: ",").map { URL(fileURLWithPath: String($0)) }
+    }()
+    nonisolated static let testTurns: Int = {
+        Int(ProcessInfo.processInfo.environment["NEF_TALK_TEST_TURNS"] ?? "") ?? testWAVs.count
     }()
 
     init(model: AppModel) {
@@ -75,12 +107,27 @@ final class NativeTalk {
     func toggle(addressing companion: Companion? = nil) {
         switch phase {
         case .idle: start(addressing: companion)
-        case .listening: stopListening()
+        case .listening:
+            // Mid-sentence: send it, and stop after her answer. Before a word: stop now.
+            if vad.heard { loop.ownerSent() }
+            stopListening()
         case .thinking: cancel()
         case .speaking:
+            // Cut in: she stops and the same session listens.
             bargeIn()
-            start(addressing: companion)
+            if let companion {
+                addressed = companion
+                model.onStage = companion
+            }
+            beginTurn(gen: generation)
         }
+    }
+
+    /// A wake phrase was heard: she comes on stage and the turn starts from the phrase's own
+    /// mic stream. The caller has already put her on stage.
+    func startFromWake(_ handoff: WakeHandoff) {
+        guard phase == .idle else { handoff.stop(); return }
+        start(addressing: handoff.companion, wake: handoff)
     }
 
     /// Escape: drop everything, say nothing.
@@ -91,6 +138,7 @@ final class NativeTalk {
         if !ids.isEmpty { Task { await Self.stopSpeech(ids) } }
         set(.idle)
         clearNotice()
+        clearNote()
     }
 
     func openMicSettings() {
@@ -100,41 +148,91 @@ final class NativeTalk {
 
     // MARK: Listening
 
-    private func start(addressing companion: Companion?) {
+    private func start(addressing companion: Companion?, wake handoff: WakeHandoff? = nil) {
         reset()
         clearNotice()
+        clearNote()
         addressed = companion
+        thread = nil
+        loop = ConversationLoop(handsFree: model.prefs.keepListening, byWake: handoff != nil)
         if let companion { model.onStage = companion }
         let gen = generation
-        if let file = Self.testWAV {
+        if let handoff {
+            Self.log("start (wake phrase, \(handoff.companion.rawValue))")
+            beginTurn(gen: gen, source: .wake(handoff))
+            return
+        }
+        if let file = Self.testWAVs.first {
             Self.log("start (test file \(file.lastPathComponent))")
-            beginListening(gen: gen, fromFile: file)
+            beginTurn(gen: gen)
             return
         }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            beginListening(gen: gen, fromFile: nil)
+            beginTurn(gen: gen)
         case .notDetermined:
             // The owner pressed the shortcut: asking now is what they'd expect.
             Task {
                 let granted = await AVCaptureDevice.requestAccess(for: .audio)
                 guard gen == generation else { return }
                 model.permissions.refresh()
-                if granted { beginListening(gen: gen, fromFile: nil) } else { show(.micDenied) }
+                if granted { beginTurn(gen: gen) } else { show(.micDenied) }
             }
         default:
             show(.micDenied)
         }
     }
 
-    private func beginListening(gen: Int, fromFile file: URL?) {
+    /// The next turn of the session: the wake stream, a test file, or the mic.
+    private func beginTurn(gen: Int, source: Source? = nil) {
+        loop.beginTurn()
+        model.handsFree = loop.continues
+        if let source {
+            beginListening(gen: gen, source: source)
+        } else if !Self.testWAVs.isEmpty {
+            let index = loop.turn - 1
+            beginListening(gen: gen, source: index < Self.testTurns ? .file(Self.testWAVs[min(index, Self.testWAVs.count - 1)]) : .silence)
+        } else {
+            beginListening(gen: gen, source: .mic)
+        }
+    }
+
+    /// She's finished: listen again once her voice has died away.
+    private func listenAgain(gen: Int) {
+        guard !pageHasFocus() else {
+            Self.log("the stage has focus; hands-free hands over to the page")
+            endSession()
+            return
+        }
+        vad = VoiceActivity()
+        set(.listening)
+        work = Task { [weak self] in
+            try? await Task.sleep(for: ConversationLoop.reopenDelay)
+            guard let self, gen == self.generation, self.phase == .listening else { return }
+            self.beginTurn(gen: gen)
+        }
+    }
+
+    private func beginListening(gen: Int, source: Source) {
         samples.removeAll(keepingCapacity: true)
         vad = VoiceActivity()
-        let (stream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
-        chunks = continuation
-        if let file {
+        vad.waitMs = loop.waitMs
+        wakePhraseOnly = false
+        let (ownStream, continuation) = AsyncStream<[Float]>.makeStream(bufferingPolicy: .unbounded)
+        var stream = ownStream
+        switch source {
+        case .file(let file):
+            chunks = continuation
             feeder = Task.detached { await Self.feed(file: file, into: continuation) }
-        } else {
+        case .silence:
+            chunks = continuation
+            feeder = Task.detached { await Self.feedSilence(into: continuation) }
+        case .wake(let handoff):
+            continuation.finish()
+            wake = handoff
+            stream = handoff.stream
+        case .mic:
+            chunks = continuation
             let mic = MicCapture()
             do {
                 try mic.start(continuation)
@@ -142,11 +240,23 @@ final class NativeTalk {
             } catch {
                 Self.log("mic failed: \(error.localizedDescription)")
                 continuation.finish()
-                show(.failed)
+                chunks = nil
+                endSession(.notice(.failed))
                 return
             }
         }
         set(.listening)
+        if case .wake(let handoff) = source {
+            // What was said since the speech began, the phrase included, goes in first.
+            wakePhraseOnly = true
+            let step = WAV.sampleRate / 10
+            var offset = 0
+            while offset < handoff.prefill.count, phase == .listening, gen == generation {
+                take(Array(handoff.prefill[offset..<min(offset + step, handoff.prefill.count)]))
+                offset += step
+            }
+            guard phase == .listening, gen == generation else { return }
+        }
         work = Task { [weak self] in
             for await chunk in stream {
                 guard let self, gen == self.generation, self.phase == .listening else { return }
@@ -169,12 +279,29 @@ final class NativeTalk {
         }
         let ms = Double(chunk.count) * 1000 / Double(WAV.sampleRate)
         switch vad.push(level: rms, ms: ms) {
-        case .end?, .max?: stopListening()
+        case .end?:
+            if wakePhraseOnly, let wake {
+                wakePhraseOnly = false
+                // Just "Hey Yuri" (no words after it, and short: the run-up, the phrase and the
+                // pause come to about two seconds): drop it and listen for what they want.
+                // Anything longer goes as it is, in case recognition hadn't caught up.
+                let seconds = Double(samples.count) / Double(WAV.sampleRate)
+                if wake.remainder().trimmingCharacters(in: .whitespaces).isEmpty, seconds < 3 {
+                    Self.log("wake phrase alone; listening for the rest")
+                    wake.stopRecognizing()
+                    samples.removeAll(keepingCapacity: true)
+                    vad = VoiceActivity()
+                    vad.waitMs = ConversationLoop.followUpWaitMs
+                    return
+                }
+                wake.stopRecognizing()
+            }
+            stopListening()
+        case .max?: stopListening()
         case .idle?:
             endCapture()
             Self.log("nothing said")
-            set(.idle)
-            show(.unheard)
+            turnEnded(gen: generation, .silent)
         default: break
         }
     }
@@ -184,13 +311,12 @@ final class NativeTalk {
         endCapture()
         guard vad.heard else {
             Self.log("stopped before speech")
-            set(.idle)
+            endSession()
             return
         }
         let seconds = Double(samples.count) / Double(WAV.sampleRate)
         guard seconds >= 0.3 else {
-            set(.idle)
-            show(.unheard)
+            turnEnded(gen: generation, .unheard)
             return
         }
         let clip = samples.withUnsafeBufferPointer(WAV.int16)
@@ -208,6 +334,11 @@ final class NativeTalk {
         feeder = nil
         chunks?.finish()
         chunks = nil
+        if let wake {
+            self.wake = nil
+            wake.stop()
+        }
+        wakePhraseOnly = false
         model.micLevel = 0
     }
 
@@ -215,8 +346,19 @@ final class NativeTalk {
 
     private func send(_ wav: Data, gen: Int) async {
         do {
-            let thread = try await Self.currentThread(preferring: model.openThreadID)
-            if let addressed { await Self.handOff(thread: thread, to: addressed) }
+            let thread: String
+            if let known = self.thread {
+                thread = known
+            } else {
+                thread = try await Self.currentThread(preferring: model.openThreadID)
+                guard gen == generation else { return }
+                self.thread = thread
+                Self.log("chat \(thread)")
+            }
+            if let addressed {
+                await Self.handOff(thread: thread, to: addressed)
+                self.addressed = nil
+            }
             guard gen == generation else { return }
             var response = try await Self.listen(thread: thread, wav: wav)
             if case .busy = response.failure {
@@ -227,7 +369,7 @@ final class NativeTalk {
             }
             if let failure = response.failure {
                 Self.log("listen refused: \(failure)")
-                finish(gen: gen, notice: failure)
+                turnEnded(gen: gen, failure == .unheard ? .unheard : .failed(failure))
                 return
             }
             guard let bytes = response.bytes else { return }
@@ -238,10 +380,10 @@ final class NativeTalk {
             return
         } catch let error as URLError where [.cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .timedOut].contains(error.code) {
             Self.log("hub unreachable: \(error.localizedDescription)")
-            finish(gen: gen, notice: .hubDown)
+            turnEnded(gen: gen, .failed(.hubDown))
         } catch {
             Self.log("turn failed: \(error.localizedDescription)")
-            finish(gen: gen, notice: .failed)
+            turnEnded(gen: gen, .failed(.failed))
         }
     }
 
@@ -268,7 +410,7 @@ final class NativeTalk {
                     Self.log("heard: \((data["text"] as? String)?.prefix(80) ?? "")")
                 case "unheard":
                     queue.finish()
-                    finish(gen: gen, notice: .unheard)
+                    turnEnded(gen: gen, .unheard)
                     return
                 case "user":
                     tookTurn = true
@@ -298,7 +440,7 @@ final class NativeTalk {
         await playback.value
         guard gen == generation else { return }
         if tookTurn { turnFinished() }
-        finish(gen: gen, notice: failed ? .failed : nil)
+        turnEnded(gen: gen, failed ? .failed(.failed) : .replied)
     }
 
     /// Plays one reply's clips in order: 0, 1, 2… until the hub says there are no more.
@@ -363,13 +505,32 @@ final class NativeTalk {
         if !ids.isEmpty { Task { await Self.stopSpeech(ids) } }
     }
 
-    private func finish(gen: Int, notice: TalkNotice?) {
+    /// A turn is over: listen again, or end the session, as the loop says.
+    private func turnEnded(gen: Int, _ outcome: ConversationLoop.Outcome) {
         guard gen == generation else { return }
         player?.stop()
         player = nil
         speechIds.removeAll()
+        switch loop.after(outcome) {
+        case .listen:
+            Self.log("hands-free: listening again (turn \(loop.turn + 1))")
+            listenAgain(gen: gen)
+        case .end(let ending):
+            endSession(ending)
+        }
+    }
+
+    /// Back to idle, with a word in the pill if there's one to say.
+    private func endSession(_ ending: ConversationLoop.Ending? = nil) {
+        reset()
         set(.idle)
-        if let notice { show(notice) }
+        switch ending {
+        case .notice(let notice)?: show(notice)
+        case .quiet?:
+            Self.log("hands-free: ended (quiet)")
+            note("Stopped listening")
+        case nil: break
+        }
     }
 
     /// Stops everything in flight and invalidates its callbacks.
@@ -381,7 +542,6 @@ final class NativeTalk {
         player?.stop()
         player = nil
         speechIds.removeAll()
-        addressed = nil
     }
 
     // MARK: State
@@ -390,6 +550,7 @@ final class NativeTalk {
         if next != phase { Self.log("phase \(next)") }
         phase = next
         model.nativeTalking = next != .idle
+        if next == .idle { model.handsFree = false }
         model.presence = switch next {
         case .idle: .idle
         case .listening: .listening
@@ -409,6 +570,23 @@ final class NativeTalk {
             guard !Task.isCancelled, let self, self.model.talkNotice == notice else { return }
             self.clearNotice()
         }
+    }
+
+    /// A calm line for the pill (`model.talkNote`), not a problem to fix; clears itself.
+    private func note(_ text: String) {
+        model.talkNote = text
+        noteTask?.cancel()
+        noteTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled, let self, self.model.talkNote == text else { return }
+            self.model.talkNote = nil
+        }
+    }
+
+    private func clearNote() {
+        noteTask?.cancel()
+        noteTask = nil
+        model.talkNote = nil
     }
 
     private func clearNotice() {
@@ -508,6 +686,17 @@ final class NativeTalk {
             let chunk: [Float] = (offset..<end).map { $0 < samples.count ? samples[$0] : 0 }
             continuation.yield(chunk)
             offset = end
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Quiet at the pace of live audio, until the turn gives up waiting.
+    nonisolated private static func feedSilence(into continuation: AsyncStream<[Float]>.Continuation) async {
+        defer { continuation.finish() }
+        let chunk = [Float](repeating: 0, count: WAV.sampleRate / 10)
+        for _ in 0..<600 {
+            if Task.isCancelled { return }
+            continuation.yield(chunk)
             try? await Task.sleep(for: .milliseconds(100))
         }
     }

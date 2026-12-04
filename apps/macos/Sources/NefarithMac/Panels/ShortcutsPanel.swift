@@ -9,7 +9,7 @@ struct ShortcutsPanel: View {
         @Bindable var prefs = model.prefs
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             SettingsCard(title: "Talk", footer: refusedText) {
-                CardRow(divider: false) {
+                CardRow {
                     Toggle(isOn: $prefs.talkShortcutEnabled) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Talk to whoever's on stage")
@@ -24,7 +24,18 @@ struct ShortcutsPanel: View {
                         set: { prefs.talkShortcut = $0 ?? .defaultTalk }), allowsClear: false, onCommit: reregister)
                         .disabled(!prefs.talkShortcutEnabled)
                 }
+                CardRow(divider: false) {
+                    Toggle(isOn: $prefs.keepListening) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Keep listening after she answers")
+                            Text("Stops when you go quiet for a few seconds, or press Esc.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                } trailing: { EmptyView() }
             }
+
+            WakePhraseCard()
 
             SettingsCard(title: "Call someone in", footer: "Opens Nefarith with her on stage and starts listening.") {
                 ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
@@ -53,6 +64,72 @@ struct ShortcutsPanel: View {
 
     private func reregister() {
         (NSApp.delegate as? AppDelegate)?.registerShortcuts()
+    }
+}
+
+/// "Hey Yuri" with the window closed: opt in, and the Speech Recognition permission it needs.
+struct WakePhraseCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsCard(title: "Wake phrases", footer: footer) {
+            CardRow(divider: false) {
+                Toggle(isOn: Binding(get: { prefs.listenForWakePhrases }, set: { turn($0) })) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Listen for “Hey …”")
+                        Text("The mic stays on while this is on. What it hears is turned into words on this Mac and not kept.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.checkbox)
+            } trailing: {
+                if prefs.listenForWakePhrases, let fix = blocker {
+                    Button(fix.button) { fix.action() }
+                }
+            }
+        }
+    }
+
+    private var footer: String {
+        if prefs.listenForWakePhrases, let fix = blocker { return fix.why }
+        return "Say “Hey Nef”, “Hey Yuri”, “Hey Ellie”, “Hey Amy” or “Hey Sunny”, or your own phrase below, and keep talking."
+    }
+
+    private var prefs: Preferences { model.prefs }
+
+    /// What stops it listening, and how to fix it.
+    private var blocker: (why: String, button: String, action: () -> Void)? {
+        switch (model.speechPermission, model.permissions.state(.microphone)) {
+        case (.denied, _):
+            return ("Speech Recognition is off for Nefarith in System Settings.", "Open System Settings",
+                    { NSWorkspace.shared.open(SpeechPermission.settingsURL) })
+        case (.notAsked, _), (.asked, _):
+            return ("Needs Speech Recognition to hear the phrase.", "Allow", { Task { await askSpeech() } })
+        case (_, .denied):
+            return ("The microphone is off for Nefarith in System Settings.", "Open System Settings",
+                    { model.permissions.open(.microphone) })
+        case (_, .notAsked), (_, .asked):
+            return ("Needs the microphone.", "Allow", { Task { await model.permissions.request(.microphone) } })
+        default:
+            return nil
+        }
+    }
+
+    /// Turning it on asks for what it needs, there and then.
+    private func turn(_ on: Bool) {
+        prefs.listenForWakePhrases = on
+        guard on else { return }
+        Task {
+            if model.permissions.state(.microphone) == .notAsked { await model.permissions.request(.microphone) }
+            if model.speechPermission == .notAsked { await askSpeech() }
+        }
+    }
+
+    private func askSpeech() async {
+        _ = await SpeechPermission.request()
+        model.refreshSpeechPermission()
     }
 }
 

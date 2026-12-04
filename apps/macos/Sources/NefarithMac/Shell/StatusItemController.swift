@@ -9,8 +9,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     let item: NSStatusItem
     private let model: AppModel
     private unowned let actions: AppDelegate
-    private var timer: Timer?
-    private let start = Date()
     private let menu = NSMenu()
     private lazy var popover: MenuBarPopoverController = {
         let popover = MenuBarPopoverController(model: model, actions: actions)
@@ -50,37 +48,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         updateAnimation()
     }
 
+    /// While she's active the item widens to show the state as a still glyph (wave, lights or bars),
+    /// redrawn only when the state changes. It used to animate at 15 fps, but every new image makes
+    /// AppKit re-snapshot the item for each menu bar on screen (about 15% CPU), and the pill right
+    /// underneath already animates the same state.
     private func updateAnimation() {
-        let animate = model.presence != .idle && model.prefs.animateMenuBar
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if animate {
+        if model.presence != .idle && model.prefs.animateMenuBar {
             item.length = MenuBarIcon.activeWidth
-            guard timer == nil else { return }
-            // 15 fps is plenty at this size and keeps the cost near zero.
-            let timer = Timer(timeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.drawFrame() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-            drawFrame()
+            item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: 0.5, t: 0.6)
         } else {
-            timer?.invalidate()
-            timer = nil
-            if model.presence != .idle {
-                // Reduced motion: a still frame says she's active without moving.
-                item.length = MenuBarIcon.activeWidth
-                item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: 0.5, t: 0.6)
-            } else {
-                item.length = NSStatusItem.squareLength
-                item.button?.image = MenuBarIcon.idle()
-            }
+            item.length = NSStatusItem.squareLength
+            item.button?.image = MenuBarIcon.idle()
         }
         item.button?.setAccessibilityValue(ListeningAnimation.label(model.onStage, model.presence))
-    }
-
-    private func drawFrame() {
-        let t = Date().timeIntervalSince(start)
-        item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: model.micLevel, t: t)
     }
 
     // MARK: Click
