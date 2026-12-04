@@ -13,7 +13,6 @@ You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`
 | Voice server (`services/voice/`) | Local Python speech server: TTS and transcription |
 | Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
 | Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
-| ElevenLabs (optional) | Cloud TTS when you set `NEF_SPEECH=elevenlabs` |
 | Live2D (`assets/live2d/`) | The companions on stage — licensed 2D models you buy or download yourself |
 
 Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md).

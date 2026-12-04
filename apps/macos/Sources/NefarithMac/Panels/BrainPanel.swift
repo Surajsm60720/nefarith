@@ -116,6 +116,14 @@ private struct ProviderDetail: View {
         let settings = model.llm.value(provider)
         VStack(alignment: .leading, spacing: 0) {
             if provider.takesKey { keyRow }
+            if provider == .anthropic, model.llm.importedAnthropic, model.llm.keyStored[.anthropic] == true {
+                CardRow {
+                    Label("Moved here from the Nefarith folder's .env, with your gateway address. The .env file is unchanged.", systemImage: "checkmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } trailing: { EmptyView() }
+            }
             if provider == .anthropic, model.llm.keyStored[.anthropic] != true, model.llm.inheritedAnthropic != .none {
                 CardRow {
                     Label(inheritedText, systemImage: "info.circle")

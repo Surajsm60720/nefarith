@@ -8,11 +8,12 @@ Questions that need the owner before the work goes further. Newest first. When o
 2. **Talking with the window closed.** Built (native talk, see ARCHITECTURE.md). Open: the voice-activity numbers are copied from the web, not shared through the hub; native talk uses the newest chat, so if the page has an older chat open, the refresh won't show the new turn there; there's no hands-free conversation mode natively (one exchange per press).
 3. **Custom wake phrases.** Phrases set in Shortcuts are saved as `wake.<id>` memories, so each companion knows hers, but the hub's name detection (`apps/hub/address.ts`) doesn't use them yet. Decide whether they should also bring her on stage deterministically.
 4. **Shared settings, next keys.** Done for the voice set, appearance and the chat backend (`/api/settings`). Wake phrases stay memories. Keys never will be settings.
-5. **ElevenLabs.** Shown as "coming later" in Voices. Decide when, and whether cloud speech becomes a third voice set.
 7. **Companions acting on the Mac, beyond the app's own screens.** Opening the app's screens is done (`open_view`). Next would be a short allowlist of Mac actions (open an app, a folder, a URL), each confirmed by the owner. Not started.
 6. **Distribution.** The app is built and signed locally for development. Shipping to others needs a Developer ID, notarization, a bundled Node/Python or an installer, and an update channel (Sparkle or similar).
 
 ## Settled
+
+- **4 Dec 2026**: Claude through the tailnet gateway stays the chat setup; local models on Ollama are too slow on this Mac to use day to day. The `.env` Anthropic key moves into the app's Keychain once, at launch. ElevenLabs is parked: no surface offers it until the current features are done (the hub code stays, unused).
 
 - **4 Dec 2026**: the owner approved four next milestones, built in this order: companions open the app's own windows (7), shared settings in the hub (4), other chat providers (1), and talking with the window closed (2).
 

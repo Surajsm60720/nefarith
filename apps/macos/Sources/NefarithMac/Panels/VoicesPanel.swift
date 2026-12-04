@@ -72,7 +72,7 @@ struct VoicesPanel: View {
     }
 
     private var footer: String {
-        "Downloads go to the Nefarith folder (tmp/kokoro) and never into git. ElevenLabs cloud voices are coming in a later update."
+        "Downloads go to the Nefarith folder (tmp/kokoro) and never into git."
     }
 
     private func downloadLabel(_ missing: [VoiceModel]) -> String {

@@ -141,6 +141,8 @@ final class LLMConfig {
     private(set) var inheritedAnthropic: InheritedKey = .none
 
     enum InheritedKey: Equatable { case none, shell, dotenv }
+    /// The key was just moved here from the shell or .env (this launch), for a one-line note.
+    private(set) var importedAnthropic = false
 
     private let defaults = UserDefaults.standard
 
@@ -191,8 +193,25 @@ final class LLMConfig {
     }
 
     /// Notice keys that already reach the hub without this app: the shell or the repo's .env.
+    /// The first time one is found and none is saved here, it moves into the keychain (and a
+    /// gateway address into the Gateway field), so Settings shows the setup that's really in use.
+    /// Once only: a key the owner later removes here isn't brought back. The .env file is left as it is.
     func detectInherited(repo: URL?) async {
         let env = await Shell.loginEnvironment()
+        let importedFlag = "llm.importedInheritedAnthropic"
+        if !defaults.bool(forKey: importedFlag), Keychain.read(LLMProvider.anthropic.keychainAccount) == nil {
+            let dot = repo.flatMap { DotEnv.read($0.appending(path: ".env")) } ?? [:]
+            if let key = env["ANTHROPIC_API_KEY"].nonEmpty ?? dot["ANTHROPIC_API_KEY"].nonEmpty {
+                saveKey(key, for: .anthropic)
+                let gateway = env["NEF_ANTHROPIC_BASE_URL"].nonEmpty ?? dot["NEF_ANTHROPIC_BASE_URL"].nonEmpty
+                    ?? env["ANTHROPIC_BASE_URL"].nonEmpty ?? dot["ANTHROPIC_BASE_URL"].nonEmpty
+                if let gateway, settings[.anthropic]?.baseURL.isEmpty ?? true {
+                    update(.anthropic) { $0.baseURL = gateway }
+                }
+                defaults.set(true, forKey: importedFlag)
+                importedAnthropic = true
+            }
+        }
         if let key = env["ANTHROPIC_API_KEY"], !key.isEmpty { inheritedAnthropic = .shell; return }
         if let repo, let dot = DotEnv.read(repo.appending(path: ".env")), let key = dot["ANTHROPIC_API_KEY"], !key.isEmpty {
             inheritedAnthropic = .dotenv

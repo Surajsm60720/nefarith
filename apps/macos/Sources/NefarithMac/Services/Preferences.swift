@@ -92,7 +92,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Which local speech models to install. Cloud voices (ElevenLabs) come later.
+/// Which local speech models to install.
 enum VoicePack: String, CaseIterable, Identifiable, Sendable {
     case recommended, light
     var id: String { rawValue }
