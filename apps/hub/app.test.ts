@@ -40,6 +40,14 @@ describe("fastify routes", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("says who started it, without touching the network", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/health/identity" });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as { pid: number; launcher: string };
+    assert.equal(body.pid, process.pid);
+    assert.equal(body.launcher, process.env.NEF_LAUNCHER?.trim() || "terminal");
+  });
+
   it("lists the cast registry", async () => {
     const res = await app.inject({ method: "GET", url: "/api/agents" });
     assert.equal(res.statusCode, 200);

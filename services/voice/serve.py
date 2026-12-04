@@ -44,6 +44,27 @@ from render_guard import (  # noqa: E402
     piece_max_tokens,
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
+
+
+def watch_parent() -> None:
+    """When the Mac app starts this server it passes its pid; exit if that app goes away,
+    so a crash never leaves an orphan holding the port and the models in memory."""
+    raw = os.environ.get("NEF_PARENT_PID", "").strip()
+    if not raw.isdigit():
+        return
+    parent = int(raw)
+
+    def loop() -> None:
+        while True:
+            time.sleep(2)
+            try:
+                os.kill(parent, 0)
+            except ProcessLookupError:
+                os._exit(0)
+            except PermissionError:
+                pass
+
+    threading.Thread(target=loop, name="parent-watch", daemon=True).start()
 ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
 ROOT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
@@ -880,6 +901,7 @@ def write_cast_clips() -> None:
 if __name__ == "__main__":
     if os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
         write_cast_clips()
+    watch_parent()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Kokoro listen page on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()

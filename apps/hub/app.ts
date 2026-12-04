@@ -213,6 +213,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     };
   });
 
+  // Cheap, no network: who started this hub, so the Mac app can tell its own orphan
+  // from a hub running in a terminal.
+  app.get("/api/health/identity", async () => ({
+    pid: process.pid,
+    launcher: process.env.NEF_LAUNCHER?.trim() || "terminal",
+  }));
+
   app.get("/api/agents", async () => {
     return { agents: listAgents(agents) };
   });
