@@ -60,7 +60,7 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { macMessage, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { macMessage, clientHeaders, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -1741,7 +1741,8 @@ export default function App() {
           </button>
         </div>
         <div className="rail-tabs" role="tablist" aria-label="Menu sections">
-          {(["memory", "reminders", "logs", "settings"] as const).map((tab) => (
+          {/* Inside the Mac app, its own Settings window holds all of this; the tab is for browsers. */}
+          {(nativePlatform() ? (["memory", "reminders", "logs"] as const) : (["memory", "reminders", "logs", "settings"] as const)).map((tab) => (
             <button
               key={tab}
               type="button"

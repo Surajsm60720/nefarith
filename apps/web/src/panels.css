@@ -18,6 +18,11 @@
   margin-bottom: 2px;
 }
 
+/* Three tabs inside the Mac app (its own Settings window replaces the fourth). */
+.rail-tabs:not(:has(> :nth-child(4))) {
+  --n: 3;
+}
+
 .script-tabs {
   --n: 2;
 }
