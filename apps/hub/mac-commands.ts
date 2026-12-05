@@ -1,4 +1,4 @@
-import { appNicknames, matchApp, viewNamed, type MacAction, type WindowArrangement, type WindowOp } from "./app-actions.ts";
+import { appNicknames, matchApp, viewNamed, type ArrangeLayout, type MacAction, type WindowArrangement, type WindowOp } from "./app-actions.ts";
 
 /**
  * Clear commands for apps and windows on the Mac, read straight from the
@@ -76,6 +76,8 @@ export type MacCommand =
   | { kind: "missing_app"; name: string }
   /** "do it again": the last commands in this chat, once more (run-turn.ts keeps them). */
   | { kind: "repeat" }
+  /** Tile these apps' windows; none: the windows on screen now. */
+  | { kind: "arrange"; apps: string[]; layout?: ArrangeLayout }
   | { kind: "window"; op: WindowOp; target: CommandTarget; arrangement?: WindowArrangement; width?: number; height?: number };
 
 /**
@@ -279,35 +281,145 @@ const RULES: Rule[] = [
  * (`installedApps`); with none known, nothing fires. `recent`: what the last app or window
  * action in this chat was about, for "it" when the message names no app before it.
  */
-export function parseMacCommands(text: string, apps: string[], options: { recentApp?: string; recent?: RecentTarget } = {}): MacCommand[] {
+export function parseMacCommands(text: string, apps: string[], options: MacCommandOptions = {}): MacCommand[] {
   if (!apps.length) return [];
   const recent = options.recent ?? (options.recentApp ? { app: options.recentApp } : undefined);
   const context: Context = { mentions: appMentions(text, apps), text: text.toLowerCase().replace(/[’]/g, "'"), recent, at: 0 };
   const commands: MacCommand[] = [];
-  // Sentences, then clauses: commas, "and", "then", "and then".
-  const SPLIT = /(?<=[.!?。])\s+|\n+|\s*,\s*(?:and then|and|then)?\s*|\s+(?:and then|and|then)\s+/giu;
-  let from = 0;
-  const clauses: { raw: string; at: number }[] = [];
-  for (const m of text.matchAll(SPLIT)) {
-    clauses.push({ raw: text.slice(from, m.index), at: from });
-    from = m.index! + m[0].length;
-  }
-  clauses.push({ raw: text.slice(from), at: from });
-  for (const { raw, at } of clauses) {
-    // "and the left half" is no clause, but "now" / "okay" leads are stripped by commandCore.
-    const core = commandCore(raw);
-    if (!core) continue;
-    context.at = at;
-    const command = readOne(core, apps, context, raw);
-    if (!command) continue;
-    commands.push(command);
-    // "…and put it on the left": "it" is the app just named.
-    if (command.kind === "open_app") context.current = command.name;
-    else if (command.kind === "window" && command.target.kind === "app") context.current = command.target.name;
+  /** Apps this message opened or acted on, in order: "open A, B and C and arrange them". */
+  const touched: string[] = [];
+  const touch = (name: string) => touched.includes(name) || touched.push(name);
+  // A short answer to her offer of layouts ("the latter option", "side by side, please").
+  // Only an answer: naming apps makes it a new ask (5 Dec: "Put Calculator and Chess side by side" re-tiled the last three).
+  const chosen = (options.recentGroup?.length ?? 0) >= 2 && !context.mentions.length ? layoutChoice(text, options.offer) : null;
+  if (chosen) return [{ kind: "arrange", apps: (options.recentGroup ?? []).slice(0, 6), layout: chosen }];
+  for (const sentence of pieces(text, /(?<=[.!?。])\s+|\n+/gu, 0)) {
+    let previous: MacCommand | null = null;
+    // Clauses: commas, "and", "then", "and then".
+    for (const { raw, at } of pieces(sentence.raw, /\s*,\s*(?:and then|and|then)?\s*|\s+(?:and then|and|then)\s+/giu, sentence.at)) {
+      const core = commandCore(raw);
+      if (!core) continue;
+      context.at = at;
+      // "…and arrange them so I can see them all": the rest of the sentence is the arrangement.
+      const rest = text.slice(at, sentence.at + sentence.raw.length);
+      if (arrangeClause(core, rest, apps)) {
+        const command = readArrange(rest, apps, touched, options.recentGroup ?? []);
+        if (command) commands.push(command);
+        break;
+      }
+      let command = readOne(core, apps, context, raw);
+      // "open Discord, Spotify and Octave": a bare name takes the verb before it.
+      if (!command && previous) command = sameVerb(previous, core, apps, raw);
+      if (!command) continue;
+      commands.push(command);
+      previous = command;
+      // "…and put it on the left": "it" is the app just named.
+      if (command.kind === "open_app") {
+        context.current = command.name;
+        touch(command.name);
+      } else if (command.kind === "window" && command.target.kind === "app") {
+        context.current = command.target.name;
+        touch(command.target.name);
+      }
+    }
   }
   // "do it again" stands alone: next to other commands it's those.
   const repeat = commands.filter((command) => command.kind === "repeat");
   return repeat.length && repeat.length < commands.length ? commands.filter((command) => command.kind !== "repeat") : commands.slice(0, repeat.length ? 1 : undefined);
+}
+
+export type MacCommandOptions = {
+  recentApp?: string;
+  recent?: RecentTarget;
+  /** The apps of the last turn in this chat that acted on apps: "arrange them" means these. */
+  recentGroup?: string[];
+  /** Her reply just before this message: "the latter option" picks from the layouts it offered. */
+  offer?: string;
+};
+
+/** Text split by `re`, each piece with where it starts in the whole message. */
+function pieces(text: string, re: RegExp, base: number): { raw: string; at: number }[] {
+  const out: { raw: string; at: number }[] = [];
+  let from = 0;
+  for (const m of text.matchAll(re)) {
+    out.push({ raw: text.slice(from, m.index), at: base + from });
+    from = m.index! + m[0].length;
+  }
+  out.push({ raw: text.slice(from), at: base + from });
+  return out;
+}
+
+/** The previous command again for a clause that's only an app's name ("…, Spotify and Octave"). */
+function sameVerb(previous: MacCommand, core: string, apps: string[], original: string): MacCommand | null {
+  if (previous.kind !== "open_app" && previous.kind !== "missing_app" && !(previous.kind === "window" && previous.target.kind === "app")) return null;
+  if (PRONOUN.test(core) || core.split(/\s+/).length > 4) return null;
+  const name = matchApp(core.replace(/^(?:the|my)\s+/, "").replace(/\s+(?:app|application|browser)$/, ""), apps, { strict: true });
+  if (previous.kind === "window") return name ? { ...previous, target: { kind: "app", name } } : null;
+  if (name) return { kind: "open_app", name };
+  const missing = missingName(core, original);
+  return missing ? { kind: "missing_app", name: missing } : null;
+}
+
+/*
+ * Layouts named in words, in the order they come. 5 Dec: she offered "side by side, or one on the
+ * left and two stacked on the right?" and "the latter option" ran nothing.
+ */
+const LAYOUT_WORDS: [ArrangeLayout, RegExp][] = [
+  ["main_left", /stacked (?:up )?on the right|\bon the left(?: half| side)?,? (?:and|with) (?:the )?(?:other|others|rest|two|three|both)\b[^.?!]*\bright\b|\bleft (?:main|big)\b|\bbig one on the left\b/],
+  ["main_right", /stacked (?:up )?on the left|\bon the right(?: half| side)?,? (?:and|with) (?:the )?(?:other|others|rest|two|three|both)\b[^.?!]*\bleft\b|\bright (?:main|big)\b|\bbig one on the right\b/],
+  ["columns", /side[\s-]by[\s-]side|\bin columns\b|\bcolumns\b|next to each other|\bin a row\b|\bthirds\b|\bvertical split\b/],
+  ["rows", /top and bottom|one above the other|on top of each other|stacked vertically|\bin rows\b|\brows\b|horizontal split/],
+  ["grid", /\bgrid\b|\b2\s*(?:x|by|×)\s*2\b|two by two|four corners|\bquarters\b|\bquadrants\b/],
+];
+
+export function layoutsIn(text: string): ArrangeLayout[] {
+  const lower = text.toLowerCase().replace(/[’]/g, "'");
+  return LAYOUT_WORDS.flatMap(([layout, re]) => {
+    const at = lower.search(re);
+    return at >= 0 ? [{ layout, at }] : [];
+  })
+    .sort((a, b) => a.at - b.at)
+    .map((found) => found.layout);
+}
+
+/** A clause that asks for windows to be arranged, not just mentions a layout. */
+const ARRANGE_VERB = /^(?:re-?arrange|arrange|tile|lay (?:\w+ )?out|organi[sz]e|split (?:the |my )?screen|set (?:them|these|those) up)\b/;
+const PLURAL = /\b(?:them|these|those|they|all|both|everything|the (?:windows|apps)|all (?:two|three|four|of them))\b/;
+function arrangeClause(core: string, rest: string, apps: string[]): boolean {
+  const about = commandCore(rest);
+  // "organise my week" isn't about windows: it names them, two apps, or a layout.
+  const windowsMeant = PLURAL.test(about) || /\b(?:windows?|apps|screen)\b/.test(about) || layoutsIn(about).length > 0 || appsNamed(about, apps).length >= 2;
+  if (ARRANGE_VERB.test(core)) return windowsMeant;
+  if (/^(?:put|place|set|get|have|make|show|lay|move)\b/.test(core) && layoutsIn(about).length && (PLURAL.test(about) || appsNamed(about, apps).length >= 2)) return true;
+  if (/\bso (?:that )?i can see (?:them|these|those|all|both|everything)\b/.test(core)) return true;
+  return /^(?:they(?:'re| are)|those are|these are)\s+(?:still\s+)?not (?:tiled|arranged|side by side)/.test(core);
+}
+
+/** The arrangement a clause asks for: the apps it names (two or more), else this message's, else the last turn's. */
+function readArrange(rest: string, apps: string[], touched: string[], recentGroup: string[]): MacCommand | null {
+  const named = appsNamed(rest, apps);
+  const layout = layoutsIn(rest)[0];
+  const chosen = named.length >= 2 ? named : touched.length >= 2 ? touched : recentGroup.length >= 2 ? recentGroup : named.length === 1 ? null : [];
+  if (!chosen) return null;
+  return { kind: "arrange", apps: chosen.slice(0, 6), ...(layout ? { layout } : {}) };
+}
+
+/** "the latter option", "the first one", "side by side please", "yes, do that": a pick from the layouts she offered. */
+function layoutChoice(text: string, offer?: string): ArrangeLayout | null {
+  if (!offer) return null;
+  // An offer asks ("…, or stacked on the right?") or lists options; "They're side by side now." offers nothing.
+  const offers = offer.includes("?") || /\b(?:option|options|one:|two:|either)\b/i.test(offer);
+  const offered = offers && /\b(?:windows?|tile|tiled|tiling|arrange|stack(?:ed)?|screen|half|halves|layout)\b/i.test(offer) ? layoutsIn(offer) : [];
+  if (!offered.length) return null;
+  const said = commandCore(text);
+  if (said.length > 80) return null;
+  const named = layoutsIn(said);
+  if (named.length === 1 && said.split(/\s+/).length <= 8) return named[0]!;
+  if (/\b(?:the )?(?:latter|last|second|2nd)\b|\boption (?:two|2|b)\b/.test(said)) return offered.length >= 2 ? offered.at(-1)! : null;
+  if (/\b(?:the )?(?:former|first|1st)\b|\boption (?:one|1|a)\b/.test(said)) return offered[0]!;
+  // One layout offered ("Want them side by side?"): a plain yes takes it.
+  if (offered.length === 1 && /^(?:yes|yeah|yep|sure|ok(?:ay)?|please|do it|do that|go ahead|sounds good|that works|perfect)\b/.test(said)) return offered[0]!;
+  return null;
 }
 
 function readOne(core: string, apps: string[], context: Context, original: string): MacCommand | null {
@@ -325,18 +437,20 @@ function readOne(core: string, apps: string[], context: Context, original: strin
 }
 
 /** The first command in the message, or null. */
-export function parseMacCommand(text: string, apps: string[], options: { recentApp?: string; recent?: RecentTarget } = {}): MacCommand | null {
+export function parseMacCommand(text: string, apps: string[], options: MacCommandOptions = {}): MacCommand | null {
   return parseMacCommands(text, apps, options)[0] ?? null;
 }
 
 /** The app a command or action is about, for "it" next time. */
 export function appOf(action: MacAction): string | undefined {
+  if (action.type === "arrange") return undefined;
   return action.type === "open_app" ? action.name : action.target === "app" ? action.app : undefined;
 }
 
 /** The action event the page or native talk carries out. */
 export function commandAction(command: MacCommand): MacAction | null {
   if (command.kind === "missing_app" || command.kind === "repeat") return null;
+  if (command.kind === "arrange") return { type: "arrange", apps: command.apps, ...(command.layout ? { layout: command.layout } : {}) };
   if (command.kind === "open_app") return { type: "open_app", name: command.name };
   const { op, target: who, arrangement, width, height } = command;
   return {

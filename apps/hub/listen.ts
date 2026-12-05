@@ -1,6 +1,7 @@
 import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts";
+import { reportsResultsFrom } from "./mac-results.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { addressedAgents, SPOKEN_NAMES } from "./address.ts";
+import { addressedAgents, SPOKEN_NAMES, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
 import type { Db, Thread } from "./db.ts";
 import type { RunTurn } from "./run-turn.ts";
@@ -18,7 +19,8 @@ export const LISTEN_BODY_LIMIT = BYTES_PER_SECOND * MAX_SPEECH_SECONDS + 1024;
 const TRANSCRIBE_TIMEOUT_MS = 45_000;
 
 /** Why the owner's words couldn't be heard, for the UI to explain. */
-export type UnheardReason = "loading" | "down" | "bad-audio" | "failed";
+/** off: the owner turned listening off ("I'll mostly type"); the voice server runs without it. */
+export type UnheardReason = "loading" | "down" | "off" | "bad-audio" | "failed";
 
 export type Transcript = { text: string; lang: "en" | "ja" | null; ms: number };
 
@@ -168,7 +170,7 @@ export function createTranscriber(cfg: Pick<Config, "kokoroUrl">, timeoutMs = TR
     };
     if (res.status === 503) {
       const status = typeof body.status === "string" ? body.status : "";
-      if (status === "off") throw new TranscribeError(503, "down", "Transcription is turned off on the voice server");
+      if (status === "off") throw new TranscribeError(503, "off", "Transcription is turned off on the voice server");
       if (status.startsWith("failed")) {
         throw new TranscribeError(503, "down", `Transcription failed to load: ${status.slice(7).trim()}`);
       }
@@ -238,14 +240,14 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       const release = turnLock.acquire(thread.id);
       if (!release) return reply.code(409).send(THREAD_BUSY);
       try {
-        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(request.headers["x-nef-client"]), windowControlFrom(request.headers["x-nef-ax"]));
+        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(request.headers["x-nef-client"]), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]));
       } finally {
         release();
       }
     });
   });
 
-  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply, client: ClientKind = "web", windowControl?: boolean) {
+  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply, client: ClientKind = "web", windowControl?: boolean, reportsResults = false) {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
     // Hanging up also calls off the transcription (and any second hearing) on the voice server.
@@ -277,7 +279,10 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       });
     let heard: Transcript;
     try {
-      heard = await transcriber.transcribe(wav, { prefer: thread.voice_locale === "jp" ? "ja" : "en" }, hangUp.signal);
+      // The owner's own wake phrases ("Sis") are hotwords too, so a call by one comes out spelt the way address.ts looks for it.
+      const own = wakePhrasesFrom(db.memory.wakePhrases()).map((wake) => wake.phrase.replace(/,/g, " "));
+      const hints = { prefer: thread.voice_locale === "jp" ? ("ja" as const) : ("en" as const), ...(own.length ? { names: [...SPOKEN_NAMES, ...own] } : {}) };
+      heard = await transcriber.transcribe(wav, hints, hangUp.signal);
     } catch (error) {
       const failure =
         error instanceof TranscribeError
@@ -313,6 +318,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         speak: true,
         client,
         windowControl,
+        reportsResults,
         emit: sse.emit,
       });
     } finally {

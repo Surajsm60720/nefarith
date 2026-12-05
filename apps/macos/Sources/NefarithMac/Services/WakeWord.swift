@@ -59,12 +59,26 @@ struct WakeMatcher: Sendable {
         var phrases: [(Companion, [String])] = []
         for c in Companion.allCases {
             for phrase in custom[c] ?? [] {
-                let tokens = Self.tokens(phrase).map(Self.phonetic)
+                let raw = Self.tokens(phrase)
+                // A phrase that's only a greeting or filler ("Hey", "OK", "Morning") would catch everything said.
+                guard !Self.isOnlyFiller(raw) else { continue }
+                let tokens = raw.map(Self.phonetic)
                 if !tokens.isEmpty, !phrases.contains(where: { $0.0 == c && $0.1 == tokens }) { phrases.append((c, tokens)) }
             }
         }
         // Longest first, so "hey sis come here" beats "hey sis".
         self.custom = phrases.sorted { $0.1.count > $1.1.count }
+    }
+
+    /// Greetings and filler that can't be a phrase on their own. Kept in step with
+    /// `FILLER` in apps/hub/address.ts.
+    static let filler: Set<String> = greetings.union([
+        "hello", "yo", "oi", "oy", "morning", "evening", "afternoon", "night", "good", "there",
+        "so", "and", "oh", "um", "uh", "well", "excuse", "me", "ah", "wait",
+    ])
+
+    static func isOnlyFiller(_ raw: [String]) -> Bool {
+        raw.allSatisfy { filler.contains($0) }
     }
 
     /// Hints for the recognizer, so the names come out spelt right.

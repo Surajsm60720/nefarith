@@ -46,16 +46,29 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
+    /// The tile colour: System Settings' hues, each taken a touch deeper and cooler so the
+    /// set sits on the night sky as one family (appearance is Nef's teal).
     var tint: Color {
         switch self {
-        case .general: .gray
-        case .chat: .indigo
-        case .voice: .pink
-        case .shortcuts: .blue
-        case .permissions: .orange
-        case .appearance: .teal
-        case .services: .green
-        case .setup: .purple
+        case .general: Color(hex: 0x76718A)
+        case .chat: Color(hex: 0x5D5AE0)
+        case .voice: Color(hex: 0xDC5579)
+        case .shortcuts: Color(hex: 0x3A80E2)
+        case .permissions: Color(hex: 0xE5852C)
+        case .appearance: Color(hex: 0x1F9D94)
+        case .services: Color(hex: 0x34A562)
+        case .setup: Color(hex: 0x9160E0)
+        }
+    }
+
+    /// Optical size of the symbol inside its tile: wide symbols run smaller so every tile
+    /// reads at the same weight.
+    var glyphScale: CGFloat {
+        switch self {
+        case .chat: 0.46
+        case .services: 0.5
+        case .shortcuts, .permissions: 0.54
+        default: 0.56
         }
     }
 }
@@ -75,19 +88,8 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var nav = nav
         NavigationSplitView {
-            List(selection: $nav.selection) {
-                ForEach(SettingsSection.allCases) { section in
-                    NavigationLink(value: section) {
-                        Label {
-                            Text(section.title)
-                        } icon: {
-                            SectionTile(section: section, size: 20)
-                        }
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .safeAreaInset(edge: .top, spacing: Theme.Space.s) { SidebarBrand() }
+            SettingsSidebar()
+                .safeAreaInset(edge: .top, spacing: Theme.Space.m) { SidebarBrand() }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
         } detail: {
             ScrollView {
@@ -130,21 +132,176 @@ struct SettingsView: View {
     }
 }
 
-/// The coloured square behind a section's symbol, as System Settings draws them.
-private struct SectionTile: View {
-    let section: SettingsSection
-    var size: CGFloat = 20
+/// The sections down the left. Drawn rather than a `List`, so the selection can be a quiet
+/// glass highlight in her colour instead of the system-blue pill. Keeps the list's keyboard
+/// behaviour: Tab focuses it, the arrows, Home and End move the selection, and typing a
+/// letter jumps to the first section that starts with it. VoiceOver reads each row as a
+/// button and the current one as selected.
+private struct SettingsSidebar: View {
+    @Environment(AppModel.self) private var model
+    @Environment(SettingsNavigation.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: Bool
+    @Namespace private var highlight
 
     var body: some View {
-        Image(systemName: section.symbol)
-            .font(.system(size: size * 0.55, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(section.tint.gradient, in: .rect(cornerRadius: size * 0.26, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0)], startPoint: .top, endPoint: .center), lineWidth: 0.5)
+        ScrollView {
+            VStack(spacing: 2) {
+                ForEach(SettingsSection.allCases) { section in
+                    SidebarRow(
+                        section: section,
+                        selected: nav.selection == section,
+                        emphasized: focused,
+                        companion: model.onStage,
+                        highlight: highlight
+                    ) {
+                        select(section)
+                        focused = true
+                    }
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, Theme.Space.s)
+        }
+        .scrollIndicators(.never)
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .defaultFocus($focused, true)
+        .onKeyPress(.upArrow) { step(-1) }
+        .onKeyPress(.downArrow) { step(1) }
+        .onKeyPress(.home) { jump(to: SettingsSection.allCases.first) }
+        .onKeyPress(.end) { jump(to: SettingsSection.allCases.last) }
+        .onKeyPress(characters: .letters) { press in
+            // ⌘S and friends belong to the menus, never to the jump.
+            guard press.modifiers.subtracting(.shift).isEmpty else { return .ignored }
+            let letter = press.characters.lowercased()
+            let matches = SettingsSection.allCases.filter { $0.title.lowercased().hasPrefix(letter) }
+            guard !matches.isEmpty else { return .ignored }
+            // Typing the same letter again moves on to the next section that starts with it.
+            let next = matches.firstIndex(of: nav.selection).map { matches[($0 + 1) % matches.count] } ?? matches[0]
+            return jump(to: next)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Settings sections")
+    }
+
+    private func select(_ section: SettingsSection) {
+        guard section != nav.selection else { return }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12)) { nav.selection = section }
+    }
+
+    private func step(_ delta: Int) -> KeyPress.Result {
+        let all = SettingsSection.allCases
+        guard let i = all.firstIndex(of: nav.selection) else { return .ignored }
+        return jump(to: all[min(max(i + delta, 0), all.count - 1)])
+    }
+
+    private func jump(to section: SettingsSection?) -> KeyPress.Result {
+        guard let section else { return .ignored }
+        select(section)
+        return .handled
+    }
+}
+
+/// One section in the sidebar: tile and title, a hover wash, and when selected a pane of glass
+/// in her colour that slides from row to row. Brighter while the sidebar has keyboard focus,
+/// like a list's selection in the key window.
+private struct SidebarRow: View {
+    let section: SettingsSection
+    let selected: Bool
+    let emphasized: Bool
+    let companion: Companion
+    let highlight: Namespace.ID
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                SectionTile(section: section, size: 22)
+                Text(section.title)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 32)
+            .background {
+                if selected {
+                    selection.matchedGeometryEffect(id: "selection", in: highlight)
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05))
+                }
+            }
+            .contentShape(.rect(cornerRadius: 9))
+        }
+        .buttonStyle(SidebarPress())
+        .focusable(false)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var selection: some View {
+        let dark = colorScheme == .dark
+        let high = contrast == .increased
+        let tint = dark ? companion.glow : companion.accent
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        let fill = high ? 0.26 : (dark ? (emphasized ? 0.2 : 0.13) : (emphasized ? 0.13 : 0.08))
+        return ZStack {
+            shape.fill(tint.opacity(fill))
+            // Light along the top edge: the highlight reads as glass, not paint.
+            shape.fill(LinearGradient(colors: [.white.opacity(dark ? 0.07 : 0.45), .white.opacity(0)], startPoint: .top, endPoint: .center))
+            shape.strokeBorder(
+                high ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(emphasized ? 0.42 : 0.24)),
+                lineWidth: high ? 1 : 0.75)
+        }
+        .shadow(color: tint.opacity(dark && emphasized ? 0.18 : 0), radius: 6, y: 1)
+    }
+}
+
+/// A row sinks a hair under the pointer, the way a sidebar row answers a click.
+private struct SidebarPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+    }
+}
+
+/// The coloured square behind a section's symbol, as System Settings draws them: a lit
+/// gradient, a hairline catching the light at the top, and a soft contact shadow.
+private struct SectionTile: View {
+    let section: SettingsSection
+    var size: CGFloat = 22
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        let base = section.tint
+        Image(systemName: section.symbol)
+            .font(.system(size: size * section.glyphScale, weight: .semibold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
+            .frame(width: size, height: size)
+            .background {
+                shape.fill(LinearGradient(
+                    colors: [base.mix(with: .white, by: 0.18), base, base.mix(with: .black, by: 0.12)],
+                    startPoint: .top, endPoint: .bottom))
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.08), .black.opacity(0.12)], startPoint: .top, endPoint: .bottom),
+                    lineWidth: contrast == .increased ? 1 : 0.5)
+            }
+            .shadow(color: .black.opacity(0.16), radius: size * 0.04, y: size * 0.03)
+            .accessibilityHidden(true)
     }
 }
 
@@ -171,28 +328,41 @@ private struct PaneHeader: View {
     }
 }
 
-/// The brand at the top of the sidebar: the bubble on a night tile, and who's here.
+/// The brand at the top of the sidebar: the bubble on a night tile lit from above in her
+/// colour, the wordmark, and who's here with a dot in her colour.
 private struct SidebarBrand: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let her = model.onStage
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         HStack(spacing: 10) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LinearGradient(colors: [Theme.nightRaised, Theme.night], startPoint: .top, endPoint: .bottom))
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(model.onStage.glow.opacity(0.35), lineWidth: 0.75)
-                BrandMark().padding(6)
+                shape.fill(LinearGradient(colors: [Theme.nightRaised, Theme.night], startPoint: .top, endPoint: .bottom))
+                // Her light rising behind the bubble.
+                shape.fill(RadialGradient(colors: [her.glow.opacity(0.35), her.glow.opacity(0)], center: .top, startRadius: 0, endRadius: 26))
+                BrandMark().padding(7)
+                shape.strokeBorder(
+                    LinearGradient(colors: [her.glow.opacity(contrast == .increased ? 0.9 : 0.5), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom),
+                    lineWidth: 0.75)
             }
             .frame(width: 34, height: 34)
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Nefarith").font(.system(.headline, design: .rounded))
-                Text("\(model.onStage.shortName) is here").font(.caption).foregroundStyle(.secondary)
+            .shadow(color: her.glow.opacity(0.22), radius: 6, y: 2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Nefarith")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    .tracking(0.2)
+                HStack(spacing: 5) {
+                    Circle().fill(her.glow).frame(width: 6, height: 6)
+                    Text("\(her.shortName) is here").font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Theme.Space.m)
+        .padding(.horizontal, 16)
         .padding(.top, Theme.Space.xs)
+        .animation(.easeInOut(duration: 0.4), value: her)
         .accessibilityElement(children: .combine)
     }
 }
@@ -221,6 +391,8 @@ private struct GeneralPane: View {
             SettingsCard(title: "Who greets you first") {
                 CompanionPicker(selection: $prefs.activeCompanion)
             }
+
+            LanguagePanel()
 
             SettingsCard(title: "Startup", footer: loginError) {
                 CardRow {
@@ -351,6 +523,7 @@ private struct VoicePane: View {
         @Bindable var prefs = model.prefs
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             VoicesPanel()
+            SpeechPanel()
             SettingsCard(title: "Speech recognition", footer: "Speech is turned into text on this Mac by Qwen3-ASR. Audio isn't kept.") {
                 CardRow(divider: false) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -576,6 +749,7 @@ private struct SetupHelpPane: View {
                 }
             }
             Button("Check Again") { Task { await model.machine.run(repo: model.repo) } }
+                .buttonStyle(.glass)
                 .disabled(model.machine.running)
         }
         .task { if model.machine.items.isEmpty { await model.machine.run(repo: model.repo) } }

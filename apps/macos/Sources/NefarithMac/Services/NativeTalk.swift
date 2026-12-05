@@ -5,6 +5,8 @@ import Observation
 /// Something to tell the owner in the pill after a native talk didn't go through.
 enum TalkNotice: Equatable, Sendable {
     case micDenied, hubDown, unheard, busy, voicesStarting, failed
+    /// The owner chose "Mostly type": speech recognition is off, so talking can't be heard.
+    case listeningOff
     /// A companion was asked to change another app's window, and Accessibility isn't allowed.
     case accessibilityDenied
     /// An app or window change didn't happen ("TextEdit didn't quit"): she may have said it did.
@@ -17,6 +19,7 @@ enum TalkNotice: Equatable, Sendable {
         case .unheard: "Didn't catch that"
         case .busy: "She's still answering"
         case .voicesStarting: "Voices are still starting"
+        case .listeningOff: "Talking is off in Settings › Voice"
         case .failed: "Something went wrong"
         case .accessibilityDenied: "Allow Accessibility to control windows"
         case .windowTrouble(let text): text
@@ -182,6 +185,10 @@ final class NativeTalk {
         if let handoff {
             Self.log("start (wake phrase, \(handoff.companion.rawValue))")
             beginTurn(gen: gen, source: .wake(handoff))
+            return
+        }
+        if !model.prefs.speechRecognition, Self.testWAVs.isEmpty {
+            show(.listeningOff)
             return
         }
         if let file = Self.testWAVs.first {
@@ -438,7 +445,8 @@ final class NativeTalk {
                     tookTurn = true
                 case "agent":
                     if let agent = (data["id"] as? String).flatMap(Companion.init(rawValue:)) { model.onStage = agent }
-                    if let id = data["speechId"] as? String, !id.isEmpty {
+                    // "Speak replies" off: the words show in the pill, nothing is played.
+                    if let id = data["speechId"] as? String, !id.isEmpty, model.prefs.speakReplies != false {
                         speechIds.append(id)
                         queue.yield(id)
                     }
@@ -446,10 +454,9 @@ final class NativeTalk {
                     if data["type"] as? String == "open", let view = data["view"] as? String {
                         Self.log("open \(view)")
                         openView(view)
-                    } else if data["type"] as? String == "open_app", let name = data["name"] as? String {
-                        AppLauncher.open(named: name)
-                    } else if data["type"] as? String == "window" {
-                        runWindowCommand(data)
+                    } else {
+                        // Open an app, change a window, arrange several: in order, each reported back.
+                        runMacAction(data)
                     }
                 case "error":
                     Self.log("turn error: \(data["error"] as? String ?? event.data)")
@@ -589,22 +596,94 @@ final class NativeTalk {
 
     /// A window change from a turn (native talk, or the page through the theatre). Without
     /// Accessibility it shows the pill's notice instead of prompting mid-conversation.
-    func runWindowCommand(_ data: [String: Any]) {
-        guard let command = WindowCommand(data) else {
-            Self.log("window: not a command")
-            return
-        }
-        // In order, one after another: a move for an app that's still launching waits for it (up to 5 s).
+    /// An app or window action from a turn (native talk's own stream, or the page through its host):
+    /// open an app, change a window, or arrange several. In order, one after another (a move for an
+    /// app that's still launching waits for it, up to 5 s). When the action carries the hub's `id`,
+    /// what came of it goes back to the hub before she answers (apps/hub/mac-results.ts).
+    func runMacAction(_ data: [String: Any]) {
+        let id = data["id"] as? String
         let previous = windowWork
         windowWork = Task { @MainActor [weak self] in
             await previous?.value
             guard let self else { return }
-            let outcome = await WindowControl.performWhenReady(command, ownWindow: ownWindow())
-            Self.log("window \(command.op.rawValue): \(outcome)")
-            if let notice = Self.notice(for: outcome, command) { show(notice) }
+            let report = await perform(data)
+            if let id { Self.report(id: id, report) }
         }
     }
     private var windowWork: Task<Void, Never>?
+
+    /// What the hub hears back: a status from apps/hub/mac-results.ts and a few words of detail.
+    struct MacReport: Equatable, Sendable {
+        var status: String
+        var detail: String?
+    }
+
+    private func perform(_ data: [String: Any]) async -> MacReport {
+        // "Let her control apps and windows" off in Settings › Permissions.
+        guard model.prefs.controlApps else {
+            Self.log("mac action: off in Settings")
+            return MacReport(status: "off")
+        }
+        switch data["type"] as? String {
+        case "open_app", "openApp":
+            guard let name = data["name"] as? String else { return MacReport(status: "failed", detail: "no app name") }
+            switch await AppLauncher.open(named: name) {
+            case .done: return MacReport(status: "done")
+            case .notInstalled: return MacReport(status: "not_installed", detail: "\(name.prefix(80)) isn't installed")
+            case .failed(let why): return MacReport(status: "failed", detail: why)
+            }
+        case "arrange":
+            guard let command = ArrangeCommand(data) else { return MacReport(status: "failed", detail: "not an arrangement") }
+            let arranged = await WindowControl.arrange(command)
+            let report = Self.report(for: arranged)
+            if report.status != "done" { show(arranged.needsAccessibility ? .accessibilityDenied : .windowTrouble(report.detail.map { "Couldn't arrange: \($0)" } ?? "Couldn't arrange the windows")) }
+            return report
+        case "window":
+            guard let command = WindowCommand(data) else {
+                Self.log("window: not a command")
+                return MacReport(status: "failed", detail: "not a window change")
+            }
+            let outcome = await WindowControl.performWhenReady(command, ownWindow: ownWindow())
+            Self.log("window \(command.op.rawValue): \(outcome)")
+            if let notice = Self.notice(for: outcome, command) { show(notice) }
+            return Self.report(for: outcome, command)
+        default:
+            return MacReport(status: "failed", detail: "not an action")
+        }
+    }
+
+    /// A window change's outcome, for the hub.
+    nonisolated static func report(for outcome: WindowControl.Outcome, _ command: WindowCommand) -> MacReport {
+        switch outcome {
+        case .done: MacReport(status: "done")
+        case .needsAccessibility: MacReport(status: "needs_accessibility")
+        case .notFound: MacReport(status: "not_found", detail: command.appName.map { "no \($0) window, or it isn't running" })
+        case .failed: MacReport(status: "failed")
+        case .stillRunning(let name): MacReport(status: "still_running", detail: "\(name) is still open")
+        }
+    }
+
+    /// An arrangement's outcome: done when every window went where it should.
+    nonisolated static func report(for arranged: WindowControl.Arranged) -> MacReport {
+        if arranged.needsAccessibility { return MacReport(status: "needs_accessibility") }
+        let missed = arranged.missed.map { "\($0.0): \($0.1)" }.joined(separator: "; ")
+        if arranged.missed.isEmpty { return MacReport(status: "done") }
+        return MacReport(status: arranged.placed.isEmpty ? "not_found" : "partial", detail: missed)
+    }
+
+    /// Tells the hub what came of an action it's waiting on. Best effort: the hub stops waiting after a few seconds.
+    nonisolated static func report(id: String, _ report: MacReport) {
+        var body: [String: String] = ["id": id, "status": report.status]
+        if let detail = report.detail { body["detail"] = String(detail.prefix(400)) }
+        log("mac result \(report.status)\(report.detail.map { ": \($0)" } ?? "")")
+        Task.detached {
+            var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/results"), timeoutInterval: 4)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            _ = try? await URLSession.shared.data(for: request)
+        }
+    }
 
     /// What the pill says when a window change didn't happen, so her "done" doesn't stand alone.
     nonisolated static func notice(for outcome: WindowControl.Outcome, _ command: WindowCommand) -> TalkNotice? {
@@ -709,6 +788,8 @@ final class NativeTalk {
         request.httpMethod = "POST"
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        // Each app or window action's result comes back to the hub (runMacAction): it waits for them.
+        request.setValue("1", forHTTPHeaderField: "x-nef-results")
         // Whether she may change other apps' windows: the hub tells her if she can't.
         request.setValue(AXIsProcessTrusted() ? "1" : "0", forHTTPHeaderField: "x-nef-ax")
         request.httpBody = wav
@@ -723,6 +804,7 @@ final class NativeTalk {
         let notice: TalkNotice = switch (status, reason) {
         case (409, _): .busy
         case (503, "loading"?): .voicesStarting
+        case (503, "off"?): .listeningOff
         case (503, _), (502, _), (504, _): .hubDown
         case (400, "bad-audio"?): .unheard
         default: .failed

@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
             window.title = "Set Up Nefarith"
-            window.setContentSize(NSSize(width: 760, height: 580))
+            window.setContentSize(NSSize(width: 760, height: 620))
             window.center()
             window.isReleasedWhenClosed = false
             setupWindow = window
@@ -223,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A window change a companion made from the page (the theatre forwards it).
     func windowCommand(_ data: [String: Any]) {
-        nativeTalk.runWindowCommand(data)
+        nativeTalk.runMacAction(data)
     }
 
     func rerunSetup() {
@@ -298,7 +298,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let free = !model.nativeTalking && model.presence == .idle
             // Nobody to hear while the screen is locked or asleep; on battery if the owner asked.
             let useful = !model.screenAway && !(model.prefs.wakeOnlyOnPower && model.onBattery)
-            return wanted && allowed && free && useful && model.prefs.setupCompleted && model.prefs.isEnabled(.microphone)
+            // "Mostly type": the voice server can't hear, so waking her would only end in an error.
+            let hearing = model.prefs.speechRecognition
+            return wanted && allowed && free && useful && hearing && model.prefs.setupCompleted && model.prefs.isEnabled(.microphone)
         }
         wake.onWake = { [weak self] handoff in
             guard let self else { handoff.stop(); return }

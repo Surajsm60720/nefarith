@@ -1,3 +1,4 @@
+import { newThreadLocale } from "./settings.ts";
 import { randomUUID } from "node:crypto";
 import { atRiskNow } from "./care.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -728,7 +729,8 @@ export type ReminderEvent = {
 type SchedulerDb = Pick<
   Db,
   "reminders" | "getThread" | "listThreads" | "createThread" | "addMessage" | "touchThread" | "getMessage" | "inTransaction" | "listMessages"
->;
+> &
+  Partial<Pick<Db, "settings">>;
 
 /**
  * Who says a fired reminder: whoever said its chat line, else whoever was
@@ -834,7 +836,13 @@ export function fireDueReminders(args: { db: SchedulerDb; now: Date; timeZone?: 
       const thread =
         (reminder.thread_id ? db.getThread(reminder.thread_id) : undefined) ??
         db.listThreads()[0] ??
-        db.createThread(randomUUID(), "Reminders", nowIso, reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : "nef");
+        db.createThread(
+          randomUUID(),
+          "Reminders",
+          nowIso,
+          reminder.agent_id && isAgentId(reminder.agent_id) ? reminder.agent_id : "nef",
+          newThreadLocale(db.settings?.resolve().replyLanguage.value ?? "auto"),
+        );
       // Whoever is on stage in that chat says it, whoever set it.
       const agentId = thread.active_agent_id && isAgentId(thread.active_agent_id) ? thread.active_agent_id : "nef";
       const composed = args.lines?.get(reminder.id);

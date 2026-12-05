@@ -599,7 +599,7 @@ export function metaLeadHold(text: string, names: string[]): number | null {
  */
 
 /** Every tool the hub gives a companion (HUB_TOOLS); a test keeps the two in step. */
-export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "open_view", "open_app", "control_window"] as const;
+export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "open_view", "open_app", "control_window", "arrange_windows"] as const;
 const TOOL_ALT = HUB_TOOL_NAMES.join("|");
 /** Markup a pseudo call may sit behind: backticks, bold, a bullet, a bracket. */
 const CALL_MARKUP = String.raw`[ \t\`*_>\-•\[(]*`;

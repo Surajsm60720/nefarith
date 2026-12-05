@@ -295,10 +295,12 @@ function channel() {
   FakeSource.made = [];
   const timers: { run: () => void; ms: number; cleared: boolean }[] = [];
   const got: ReminderEvent[] = [];
+  const settings: string[] = [];
   const handle = createEventChannel({
     url: "/api/events",
     open: (url) => new FakeSource(url),
     onReminder: (e) => got.push(e),
+    onSettings: (data) => settings.push(data),
     setTimer: (run, ms) => {
       const timer = { run, ms, cleared: false };
       timers.push(timer);
@@ -309,7 +311,7 @@ function channel() {
     },
     random: () => 0.5,
   });
-  return { handle, timers, got, last: () => FakeSource.made.at(-1)! };
+  return { handle, timers, got, settings, last: () => FakeSource.made.at(-1)! };
 }
 
 describe("the push channel", () => {
@@ -318,6 +320,12 @@ describe("the push channel", () => {
     t.last().emit("reminder", event());
     t.last().emit("reminder", { nope: true });
     expect(t.got.map((e) => e.id)).toEqual([4]);
+  });
+
+  it("passes settings changes on", () => {
+    const t = channel();
+    t.last().emit("settings", { changed: ["speakReplies"], speakReplies: { value: false, source: "owner" } });
+    expect(t.settings.map((data) => JSON.parse(data).changed)).toEqual([["speakReplies"]]);
   });
 
   it("reconnects after an error with a growing wait, reset once it opens", () => {

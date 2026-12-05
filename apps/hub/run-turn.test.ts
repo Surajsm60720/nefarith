@@ -8,6 +8,7 @@ import type { createAnthropic } from "./anthropic.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
 import { createLiveSpeech } from "./live-speech.ts";
+import { createMacResults, type MacResult } from "./mac-results.ts";
 import { arrivalFor, castFor, createTurnRunner } from "./run-turn.ts";
 import { parseReply } from "./sentences.ts";
 import { createSpeechCache } from "./speech-cache.ts";
@@ -344,14 +345,23 @@ describe("a companion who comes in partway (4 Dec)", () => {
   const forced: boolean[] = [];
   /** Whether each request had to start with a tool call. */
   const firstForced: boolean[] = [];
+  /** The tools each request offered, and what her tool calls got back. */
+  const offered: string[][] = [];
+  const toolResults: string[] = [];
+  /** What the scripted Mac answers for each action it's sent (none: it never answers). */
+  let macAnswer: ((action: Record<string, unknown>) => { status: MacResult["status"]; detail?: string } | null) | null = null;
 
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
       sent.push({ trailing: args.trailingContext ?? "", last: args.history.at(-1)?.content ?? "" });
       firstForced.push(Boolean(args.forceToolFirst));
+      offered.push((args.tools ?? []).map((tool) => tool.name));
       const raw = next;
-      if (replyCalls.length) await args.onToolCalls?.(replyCalls.map((call, i) => ({ id: `toolu_${i}`, ...call })), { hiddenWords: false });
+      if (replyCalls.length) {
+        const round = await args.onToolCalls?.(replyCalls.map((call, i) => ({ id: `toolu_${i}`, ...call })), { hiddenWords: false });
+        toolResults.push(...(round?.results ?? []).map((result) => result.content));
+      }
       args.handlers.onText(raw);
       const note = args.onEndTurn?.(raw);
       if (note) {
@@ -384,9 +394,10 @@ describe("a companion who comes in partway (4 Dec)", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function say(threadId: string, content: string, reply: string, client: "macos" | "web" = "web", extra: { windowControl?: boolean } = {}) {
+  async function say(threadId: string, content: string, reply: string, client: "macos" | "web" = "web", extra: { windowControl?: boolean; reportsResults?: boolean } = {}) {
     next = reply;
     const events: { event: string; data: unknown }[] = [];
+    const results = createMacResults(80);
     const runTurn = createTurnRunner({
       cfg: testCfg,
       db,
@@ -396,8 +407,16 @@ describe("a companion who comes in partway (4 Dec)", () => {
       speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
       logUsage: createUsageLog(db),
       log: { warn: () => {} },
+      macResults: results,
     });
-    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, apps: () => ["Google Chrome", "TextEdit", "Safari", "Discord", "Orion"], ...extra, emit: (event, data) => events.push({ event, data }) });
+    const emit = (event: string, data: unknown) => {
+      events.push({ event, data });
+      // The scripted Mac: answers each action it's sent, a moment later.
+      const action = data as Record<string, unknown>;
+      const answer = event === "action" && typeof action.id === "string" ? macAnswer?.(action) : null;
+      if (answer) setTimeout(() => results.report({ id: action.id as string, ...answer }), 5);
+    };
+    await runTurn({ thread: db.getThread(threadId)!, content, source: "voice", speak: false, client, apps: () => ["Google Chrome", "TextEdit", "Safari", "Discord", "Orion", "Notes", "Calculator"], ...extra, emit });
     return { context: sent.at(-1)!.trailing, events };
   }
   /** The owner taps someone in the cast strip before talking (POST /handoff). */
@@ -585,7 +604,7 @@ describe("a companion who comes in partway (4 Dec)", () => {
     const { context } = await say("k4", "Discord, could you be a dear and have it opening on my screen?", "mood neutral 0.3\nDiscord's not one of my screens, and I can't open other apps from here.", "macos");
     assert.equal(firstForced.at(-1), true);
     assert.equal(firstForced.length, before + 1);
-    assert.match(context, /Call control_window for it now \(open_app to open one\)/);
+    assert.match(context, /Call control_window for it now \(open_app to open one, arrange_windows to tile several\)/);
     // Her refusal still gets the forced quiet pass.
     assert.equal(forced.at(-1), true);
   });
@@ -596,6 +615,88 @@ describe("a companion who comes in partway (4 Dec)", () => {
     const before = forced.length;
     await say("k5", "Hmm, how's it looking?", "mood happy 0.3\nSafari's open again. I'll put it on the right half.", "macos");
     assert.equal(forced.length, before + 1);
+  });
+
+  // 5 Dec: she said things were done the Mac never did, and promised what nothing would do.
+  describe("what the Mac really did", () => {
+    const strip = (data: unknown) => {
+      const { id: _id, ...rest } = data as Record<string, unknown>;
+      return rest;
+    };
+    it("waits for the Mac and tells her what didn't happen", async () => {
+      db.createThread("m1", "New chat", new Date().toISOString(), "nef");
+      macAnswer = (action) => (action.type === "open_app" ? { status: "done" } : { status: "not_found", detail: "TextEdit has no window" });
+      const { events, context } = await say("m1", "open TextEdit and put it on the right half", "mood neutral 0.3\nOpened, but no window to move.", "macos", { reportsResults: true });
+      macAnswer = null;
+      const actions = events.filter((e) => e.event === "action").map((e) => e.data as Record<string, unknown>);
+      assert.ok(actions.every((action) => typeof action.id === "string"));
+      assert.deepEqual(actions.map(strip), [{ type: "open_app", name: "TextEdit" }, { type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "right" }]);
+      assert.match(context, /Done just now, as they asked: the house opened TextEdit on their Mac/);
+      assert.match(context, /It did NOT work on their Mac: moved TextEdit's window to the right half of the screen: nothing to act on[^\n]*TextEdit has no window/);
+    });
+    it("says so when the Mac doesn't answer in time", async () => {
+      db.createThread("m2", "New chat", new Date().toISOString(), "nef");
+      const { context } = await say("m2", "quit Safari", "mood neutral 0.3\nAsked.", "macos", { reportsResults: true });
+      assert.match(context, /The Mac hasn't confirmed these yet: asked Safari to quit/);
+      assert.doesNotMatch(context, /Done just now/);
+    });
+    it("her own call waits too, and a failure comes back to her as not done", async () => {
+      db.createThread("m3", "New chat", new Date().toISOString(), "nef");
+      macAnswer = () => ({ status: "partial", detail: "Notes: no window" });
+      replyCalls = [{ name: "arrange_windows", input: { apps: ["TextEdit", "Notes"], layout: "columns" } }];
+      const before = toolResults.length;
+      await say("m3", "Can you tidy up my screen so TextEdit and Notes are both visible?", "mood neutral 0.3\nOnly TextEdit moved.", "macos", { reportsResults: true });
+      replyCalls = [];
+      macAnswer = null;
+      assert.match(toolResults[before]!, /^Not done on their Mac: arranged TextEdit and Notes side by side: only partly done \(Notes: no window\)/);
+    });
+    it("opens three, arranges them, and takes a layout from her own offer", async () => {
+      db.createThread("m4", "New chat", new Date().toISOString(), "nef");
+      const first = await say("m4", "can you open TextEdit, Notes and Calculator for me please and arrange them such that i can see them all in a single workspace??", "mood happy 0.3\nThere.", "macos");
+      assert.deepEqual(first.events.filter((e) => e.event === "action").map((e) => e.data), [
+        { type: "open_app", name: "TextEdit" },
+        { type: "open_app", name: "Notes" },
+        { type: "open_app", name: "Calculator" },
+        { type: "arrange", apps: ["TextEdit", "Notes", "Calculator"] },
+      ]);
+      await say("m4", "Hmm, what do you think?", "mood happy 0.3\nSide by side, or one on the left and two stacked on the right?", "macos");
+      const latter = await say("m4", "the latter option", "mood happy 0.3\nDone.", "macos");
+      assert.deepEqual(latter.events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "arrange", apps: ["TextEdit", "Notes", "Calculator"], layout: "main_left" }]);
+      assert.match(latter.context, /arranged TextEdit, Notes and Calculator TextEdit on the left half and Notes and Calculator stacked on the right/);
+    });
+    it("a promise with nothing queued gets the forced pass", async () => {
+      db.createThread("m5", "New chat", new Date().toISOString(), "nef");
+      await say("m5", "open Safari and Notes", "mood happy 0.3\nThere.", "macos");
+      const before = forced.length;
+      await say("m5", "Hmm, they look messy.", "mood happy 0.3\nI'll set that up now: Safari on the left, Notes stacked on the right.", "macos");
+      assert.equal(forced.length, before + 1);
+      assert.equal(forced.at(-1), true);
+    });
+    it("options described for a question aren't a claim (5 Dec: the forced pass arranged the wrong apps)", async () => {
+      db.createThread("m7", "New chat", new Date().toISOString(), "nef");
+      await say("m7", "open TextEdit, Notes and Calculator", "mood happy 0.3\nThere.", "macos");
+      const before = forced.length;
+      await say("m7", "What layouts could you do for these three? Give me two options.", "mood happy 0.3\nOne: TextEdit on the left half, Notes and Calculator stacked on the right. Two: all three side by side.", "macos");
+      assert.equal(forced.length, before);
+      // A promise still counts, question or not.
+      await say("m7", "Which one would you pick?", "mood happy 0.3\nThe first. I'll set that up now.", "macos");
+      assert.equal(forced.length, before + 1);
+    });
+    it("with app control off: no Mac tools, nothing run, and she says where to turn it on", async () => {
+      db.settings.apply({ bridges: "off" });
+      try {
+        db.createThread("m6", "New chat", new Date().toISOString(), "nef");
+        const { events, context } = await say("m6", "open TextEdit", "mood neutral 0.3\nThat's off.", "macos");
+        assert.equal(events.filter((e) => e.event === "action").length, 0);
+        assert.match(context, /turned off[^\n]*Settings › Permissions, "Let her control apps and windows"/);
+        assert.ok(!offered.at(-1)!.some((name) => ["open_app", "control_window", "arrange_windows"].includes(name)));
+        assert.ok(offered.at(-1)!.includes("open_view"));
+      } finally {
+        db.settings.apply({ bridges: null });
+      }
+      const back = await say("m6", "open TextEdit", "mood neutral 0.3\nThere.", "macos");
+      assert.deepEqual(back.events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open_app", name: "TextEdit" }]);
+    });
   });
 
   it("opens the reminders she said she was opening (4 Dec: \"Reminders, opening now.\" opened nothing)", async () => {

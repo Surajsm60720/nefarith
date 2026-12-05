@@ -190,6 +190,47 @@ describe("reading app and window commands from the owner's words", () => {
     }
   });
 
+  // 5 Dec, thread 607bdbc6 03:57: three apps opened, nothing arranged, then "the latter option" ran nothing.
+  describe("arranging several windows", () => {
+    const group = ["Discord", "Spotify", "Octave"];
+    const withOctave = [...apps, "Octave"];
+    const arrange = (names: string[], layout?: string) => ({ kind: "arrange", apps: names, ...(layout ? { layout } : {}) });
+    it("opens a list of apps and arranges them", () => {
+      assert.deepEqual(
+        parseMacCommands("can you open discord, spotify and Octave for me please and arrange them such that i can see them all in a single workspace??", withOctave),
+        [{ kind: "open_app", name: "Discord" }, { kind: "open_app", name: "Spotify" }, { kind: "open_app", name: "Octave" }, arrange(group)],
+      );
+    });
+    it("names the apps and the layout in one clause", () => {
+      assert.deepEqual(parseMacCommands("Arrange Safari and Notes side by side", apps), [arrange(["Safari", "Notes"], "columns")]);
+      assert.deepEqual(parseMacCommands("tile TextEdit, Notes and Safari in a grid", apps), [arrange(["TextEdit", "Notes", "Safari"], "grid")]);
+      assert.deepEqual(parseMacCommands("Put Notes and Safari side by side", apps), [arrange(["Notes", "Safari"], "columns")]);
+    });
+    it("'them' is the last group of apps acted on", () => {
+      assert.deepEqual(parseMacCommands("They are not tiled yet", withOctave, { recentGroup: group }), [arrange(group)]);
+      assert.deepEqual(parseMacCommands("Can you put them side by side?", withOctave, { recentGroup: group }), [arrange(group, "columns")]);
+      assert.deepEqual(parseMacCommands("arrange them so I can see them all", withOctave), [arrange([])]);
+    });
+    it("picks a layout from her offer", () => {
+      const offer = "Want them side by side, or one on the left and two stacked on the right?";
+      assert.deepEqual(parseMacCommands("the latter option", withOctave, { recentGroup: group, offer }), [arrange(group, "main_left")]);
+      assert.deepEqual(parseMacCommands("The first one, please.", withOctave, { recentGroup: group, offer }), [arrange(group, "columns")]);
+      assert.deepEqual(parseMacCommands("Yes, do that.", withOctave, { recentGroup: group, offer: "Shall I tile them side by side?" }), [arrange(group, "columns")]);
+      // Nothing to arrange, or no layout offered: nothing.
+      assert.deepEqual(parseMacCommands("the latter option", withOctave, { offer }), []);
+      assert.deepEqual(parseMacCommands("the latter option", withOctave, { recentGroup: group, offer: "Tea or coffee?" }), []);
+      assert.deepEqual(parseMacCommands("We grew up side by side.", withOctave, { recentGroup: group, offer: "Tell me about your sister." }), []);
+      // A statement isn't an offer, and naming apps is a new ask (5 Dec: "Put Calculator and Chess side by side").
+      assert.deepEqual(parseMacCommands("side by side", withOctave, { recentGroup: group, offer: "Done. They're side by side across the screen now." }), []);
+      assert.deepEqual(parseMacCommands("Put Calculator and Safari side by side.", [...withOctave, "Calculator"], { recentGroup: group, offer: "Side by side, or stacked on the right?" }), [arrange(["Calculator", "Safari"], "columns")]);
+    });
+    it("everyday words don't arrange anything", () => {
+      for (const text of ["Organise my week for me", "Let's split the bill", "Arrange a meeting with Sam", "Put the past behind us", "I can see them all from here"]) {
+        assert.deepEqual(parseMacCommands(text, withOctave, { recentGroup: group }), [], text);
+      }
+    });
+  });
+
   it("fires on nothing when no apps are known", () => assert.equal(parseMacCommand("open Chrome", []), null));
 
   it("turns a command into the action the Mac carries out", () => {

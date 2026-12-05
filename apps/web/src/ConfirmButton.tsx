@@ -20,7 +20,7 @@ export function ConfirmButton(props: {
   ariaLabel?: string;
   /** Its name once armed, when `confirmLabel` alone doesn't say what goes ("Delete “Trip”?"). */
   confirmAriaLabel?: string;
-  /** Defaults to the Memory panel's small pill. */
+  /** Defaults to a quiet button (`btn btn-quiet`). */
   baseClass?: string;
 }) {
   const [armed, setArmed] = useState(false);
@@ -37,7 +37,7 @@ export function ConfirmButton(props: {
       setArmed(false);
     }
   }, [props.disabled]);
-  const base = props.baseClass ?? "memory-action";
+  const base = props.baseClass ?? "btn btn-quiet";
   return (
     <>
       <button

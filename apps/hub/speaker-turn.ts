@@ -1,4 +1,4 @@
-import { quitCaveat, asksToOpen, asksWindowChange, asksWindowControl, claimsToOpen, claimsWindowChange, installedApps, createAppToolbox, deniesOpening, describeAction, needsAccessibility, OPEN_NOTE, viewNamed, type ClientKind, type MacAction } from "./app-actions.ts";
+import { asksArrange, asksForInfo, promisesWindowChange, BRIDGES_OFF, MAC_TOOL_NAMES, quitCaveat, asksToOpen, asksWindowChange, asksWindowControl, claimsToOpen, claimsWindowChange, installedApps, createAppToolbox, deniesOpening, describeAction, needsAccessibility, OPEN_NOTE, viewNamed, type ClientKind, type MacAction } from "./app-actions.ts";
 import { randomUUID } from "node:crypto";
 import {
   arrivalNote,
@@ -12,6 +12,7 @@ import {
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
 import { appsNamed } from "./mac-commands.ts";
+import type { MacOutcome, MacResult, MacResults } from "./mac-results.ts";
 import { hidesWordsBetweenTools } from "./anthropic.ts";
 import type { ChatClient } from "./chat-backend.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
@@ -85,7 +86,45 @@ export type SpeakerTurnDeps = {
   speech: SpeechJobs;
   logUsage: LogUsage;
   log: { warn(obj: unknown, msg: string): void };
+  /** Where the Mac's action results arrive (mac-results.ts); the hub's own registry unless a test passes one. */
+  macResults?: MacResults;
 };
+
+/** What the hub read as plain Mac commands this turn, and (when the Mac reports) what came of each. */
+export type MacCommandDone = { actions: MacAction[]; missing?: string[]; carriedOut: boolean; windowControl?: boolean; outcomes?: MacOutcome[] };
+
+/** Her tools with "Let her control apps and windows" off: the Mac ones are gone (open_view stays). */
+const HUB_TOOLS_NO_MAC = Object.freeze(HUB_TOOLS.filter((tool) => !MAC_TOOL_NAMES.includes(tool.name)));
+
+/** Her context's account of the hub's own commands: done, didn't happen (and why), or not confirmed. */
+export function macReport(command: MacCommandDone): { done?: string; failed?: string; unconfirmed?: string } {
+  const join = (items: string[]) => (items.length ? items.join(", then ") : undefined);
+  if (!command.outcomes) return { done: join(command.actions.map(describeAction)) };
+  const done = command.outcomes.filter((outcome) => outcome.result?.status === "done");
+  const failed = command.outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done");
+  const unconfirmed = command.outcomes.filter((outcome) => !outcome.result);
+  return {
+    done: join(done.map((outcome) => describeAction(outcome.action))),
+    failed: failed.length ? failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result)}`).join("; ") : undefined,
+    unconfirmed: unconfirmed.length ? unconfirmed.map((outcome) => describeAction(outcome.action)).join("; ") : undefined,
+  };
+}
+
+/** Why an action didn't happen, in her context's words. */
+export function resultWords(result: MacResult | null): string {
+  if (!result) return "the Mac didn't confirm it in time";
+  const detail = result.detail ? ` (${result.detail})` : "";
+  switch (result.status) {
+    case "done": return "done";
+    case "partial": return `only partly done${detail}`;
+    case "not_installed": return `that app isn't installed${detail}`;
+    case "not_found": return `nothing to act on: not running, or no window${detail}`;
+    case "needs_accessibility": return "their Mac hasn't allowed Nefarith to control other apps' windows (Accessibility)";
+    case "still_running": return `it's still open, probably asking to save something${detail}`;
+    case "off": return "app and window control is turned off in Nefarith's Settings › Permissions";
+    case "failed": return `it failed${detail}`;
+  }
+}
 
 export type SpeakerTurnInput = {
   thread: Thread;
@@ -114,7 +153,11 @@ export type SpeakerTurnInput = {
    * already in the Mac app, or not possible from a browser. She's told, and her own call for it is a duplicate.
    */
   /** What the hub read as plain Mac commands this turn (mac-commands.ts): done already, or apps not installed. */
-  macCommand?: { actions: MacAction[]; missing?: string[]; carriedOut: boolean; windowControl?: boolean };
+  macCommand?: MacCommandDone;
+  /** "Let her control apps and windows" is on (settings.ts `bridges`); off, she has no Mac tools. Default on. */
+  bridges?: boolean;
+  /** Set when the Mac reports what came of each action: her app tools wait for it before she goes on. */
+  macResults?: MacResults;
   /** The apps installed on the Mac (`installedApps`; tests pass their own). */
   apps?: () => string[];
   /** An app or window action ran in this chat in the last few minutes: "do it again", "what about the other side" are about it. */
@@ -614,17 +657,28 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ((asksWindowControl(content) || asksToOpen(content)) && (appNamed || /\b(?:window|windows|app|browser|screen)\b/i.test(content)));
     // 4 Dec: "Can you try to maximize it?" and "minimize my current window" named no app, got no pass, and she said "done".
     // 4 Dec: "can you try opening Discord" (installed) got "I can't open other apps": an open ask naming an app counts too.
-    const windowAsked = !macCommand && onMac && ((asksWindowControl(content) && windowTalk) || (asksToOpen(content) && appNamed));
+    const bridges = input.bridges !== false;
+    const windowAsked = bridges && !macCommand && onMac && ((asksWindowControl(content) && windowTalk) || (asksToOpen(content) && appNamed) || asksArrange(content));
+    /** Off in Settings, and they asked for something on their Mac: she says where to turn it on. */
+    const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
+    /** Each app or window action her tools send, with the Mac's answer to come (mac-results.ts). */
+    const sentToMac: { action: MacAction; result: Promise<MacResult | null> }[] = [];
     /** Naming an app, she answers by doing it first: no words before the call (thinking-off models). */
     const forceToolFirst = windowAsked && appNamed;
     const appBox = createAppToolbox({
       ownerText: content,
       client: input.client ?? "web",
       previousReply,
-      onOpen: (action) => emit("action", action),
+      onOpen: (action) => {
+        if (action.type === "open" || !input.macResults || !onMac) return emit("action", action);
+        const tracked = input.macResults.track();
+        sentToMac.push({ action, result: tracked.result });
+        emit("action", { ...action, id: tracked.id });
+      },
       done: macCommand?.carriedOut ? macCommand.actions : undefined,
       apps: input.apps,
       windowControl: input.macCommand?.windowControl,
+      bridges,
     });
     const trailing = turnContext({
       speakerId: speaker.id,
@@ -651,13 +705,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       doneThisTurn: doneBefore,
       joining: joining ? content : undefined,
       windowAsked,
+      bridgesOff: bridgesOffAsked ? BRIDGES_OFF : undefined,
       macCommand: macCommand
         ? {
-            done: macCommand.actions.length ? macCommand.actions.map(describeAction).join(", then ") : undefined,
+            ...macReport(macCommand),
             missing: macCommand.missing,
-            caveat: macCommand.actions.map(quitCaveat).find(Boolean),
+            // Reported back: a quit that went is gone, one that didn't is in `failed`.
+            caveat: macCommand.outcomes ? undefined : macCommand.actions.map(quitCaveat).find(Boolean),
             carriedOut: macCommand.carriedOut,
-            needsAccessibility: macCommand.carriedOut && macCommand.windowControl === false && macCommand.actions.some(needsAccessibility),
+            needsAccessibility:
+              !macCommand.outcomes && macCommand.carriedOut && macCommand.windowControl === false && macCommand.actions.some(needsAccessibility),
           }
         : undefined,
       ownerNameKnown,
@@ -704,13 +761,29 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       deep: useDeep,
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
-      tools: HUB_TOOLS,
+      tools: bridges ? HUB_TOOLS : HUB_TOOLS_NO_MAC,
       forceToolFirst: forceToolFirst && !retry,
-      onToolCalls: (calls, info) => {
+      onToolCalls: async (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
-        const results = calls.map((call) =>
-          appBox.handles(call.name) ? appBox.apply(call) : remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call),
+        const sentBefore: number[] = [];
+        const results = calls.map((call) => {
+          sentBefore.push(sentToMac.length);
+          return appBox.handles(call.name) ? appBox.apply(call) : remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call);
+        });
+        // 5 Dec: what the Mac did, before she goes on ("Calculator's on the right half now." when it wasn't).
+        await Promise.all(
+          calls.map(async (_call, index) => {
+            const sent = sentToMac.slice(sentBefore[index], sentBefore[index + 1] ?? sentToMac.length);
+            if (!sent.length) return;
+            const settled = await Promise.all(sent.map((item) => item.result));
+            const failed = sent.flatMap((item, at) => (settled[at]?.status === "done" ? [] : [`${describeAction(item.action)}: ${resultWords(settled[at] ?? null)}`]));
+            if (!failed.length) return;
+            results[index] = {
+              content: `Not done on their Mac: ${failed.join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`,
+              status: "unavailable",
+            };
+          }),
         );
         calls.forEach((call, index) => {
           const outcome = results[index]!;
@@ -746,6 +819,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // 4 Dec: "Left half, coming up." for "move TextEdit so it only takes up the left side", and no call:
         // asked for a window change and made no call at all, she gets the same quiet pass.
         if (windowAsked && appBox.calls() === 0) {
+          // (Off in Settings: no Mac tools, so no pass; her context says where to turn it on.)
           emitStep(reader.flush());
           return { note: OPEN_NOTE, requireTool: true as const };
         }
@@ -755,9 +829,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           // 4 Dec: "Safari's open again. I'll put it on the right half…" for "do it again", nothing run.
           !macCommand &&
           onMac &&
+          bridges &&
           appBox.calls() === 0 &&
-          (windowTalk || appNamed || input.recentMac || asksWindowControl(content)) &&
-          claimsWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0)
+          (windowTalk || appNamed || input.recentMac || asksWindowControl(content) || asksArrange(content)) &&
+          // A question gets options described ("TextEdit on the left half…"): only a promise counts then.
+          (asksForInfo(content)
+            ? promisesWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0)
+            : claimsWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0))
         ) {
           emitStep(reader.flush());
           return { note: OPEN_NOTE, requireTool: true as const };

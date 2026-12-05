@@ -54,9 +54,31 @@ export function isMostlyJapanese(text: string): boolean {
   return jp > 0 && jp >= latin / 3;
 }
 
-/** Reply language: the JP toggle, or the owner writing in Japanese. */
-export function replyLanguage(locale: "en" | "jp", ownerText: string): "en" | "jp" {
-  return locale === "jp" || isMostlyJapanese(ownerText) ? "jp" : "en";
+/**
+ * The house reply language (shared setting `replyLanguage`, settings.ts), read
+ * once per turn. The hub points it at its settings store (app.ts); until then,
+ * and if reading fails, replies follow the message.
+ */
+let houseLanguage: () => "auto" | "en" | "jp" = () => "auto";
+export function useHouseLanguage(read: () => "auto" | "en" | "jp"): void {
+  houseLanguage = read;
+}
+function currentHouseLanguage(): "auto" | "en" | "jp" {
+  try {
+    return houseLanguage();
+  } catch {
+    return "auto";
+  }
+}
+
+/**
+ * Reply language: the chat's JP switch, else the owner writing in Japanese,
+ * unless the house language is English, which keeps English replies.
+ */
+export function replyLanguage(locale: "en" | "jp", ownerText: string, house = currentHouseLanguage()): "en" | "jp" {
+  if (locale === "jp") return "jp";
+  if (house === "en") return "en";
+  return isMostlyJapanese(ownerText) ? "jp" : "en";
 }
 
 /** `[memory preference #3]`, `[memory task #12]`: the id lets her close a task (`done 12`) or correct a line (`fix #3 …`). */
@@ -180,7 +202,9 @@ export function turnContext(args: {
    * An app or window command the hub read from their message and carried out itself ("opened Google Chrome"),
    * or couldn't (a browser). `needsAccessibility`: it needs the Mac's Accessibility permission, which isn't given.
    */
-  macCommand?: { done?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string };
+  macCommand?: { done?: string; failed?: string; unconfirmed?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string };
+  /** "Let her control apps and windows" is off and they asked for something on their Mac: what to tell them. */
+  bridgesOff?: string;
   /** In the Mac app, they asked for something done to an app or window the hub couldn't read as a plain command. */
   windowAsked?: boolean;
   /** Her own reply before this called the owner by a cast name ("thank you, Nefarith"): she's told not to again. */
@@ -245,12 +269,20 @@ export function turnContext(args: {
       lines.push(`[context] They asked for something on their Mac (it would have ${done}). They're in a web browser, and that works only in the Nefarith Mac app: tell them so in a few words, naming the Mac app. Nobody else can do it from here either, so don't pass it on, and don't say you're doing it.`);
     } else if (args.macCommand.needsAccessibility) {
       lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
-    } else {
+    } else if (done) {
       lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app or control_window for it again.${args.macCommand.caveat ?? ""}`);
     }
+    // 5 Dec: she said "Calculator's on the right half now." when the Mac had found no Calculator.
+    if (carriedOut && args.macCommand.failed) {
+      lines.push(`[context] It did NOT work on their Mac: ${args.macCommand.failed}. Say that first, plainly, in a few words. Don't say it's done or being done, and don't say you'll do it: nothing more will happen unless they ask again.`);
+    }
+    if (carriedOut && args.macCommand.unconfirmed) {
+      lines.push(`[context] The Mac hasn't confirmed these yet: ${args.macCommand.unconfirmed}. Say you've asked for it; don't say it's done.`);
+    }
   }
+  if (args.bridgesOff) lines.push(`[context] They asked for something on their Mac, but ${args.bridgesOff}`);
   if (args.windowAsked) {
-    lines.push("[context] They're asking for something done to an app or a window on their Mac. Call control_window for it now (open_app to open one): you can, whatever was said earlier in this chat. Don't offer or ask first.");
+    lines.push("[context] They're asking for something done to an app or a window on their Mac. Call control_window for it now (open_app to open one, arrange_windows to tile several): you can, whatever was said earlier in this chat. Don't offer or ask first, and never say you'll do it later: do it now or say you can't.");
   }
   if (args.browserScreens) {
     lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app: for those say that in a few words rather than offering to open them, and don't list what else you can open. Opening another app on their Mac (Chrome, Notes…) works only in the Mac app too: for that, don't say you're opening it; just say so in a few words.");

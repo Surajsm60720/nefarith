@@ -54,7 +54,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         controller.addUserScript(WKUserScript(
             source: """
-            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)", ax: \(AXIsProcessTrusted()) };
+            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)", ax: \(AXIsProcessTrusted()), results: true };
             document.documentElement.dataset.native = "macos";
             """,
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -215,11 +215,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
-        case "openApp":
-            // A companion opened an app on the Mac (the hub's open_app): only a name comes in.
-            if let name = message["name"] as? String { AppLauncher.open(named: name) }
-        case "window":
-            // A window change on the Mac (the hub's control_window, or a command it read).
+        case "openApp", "window", "arrange":
+            // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
+            // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.
             actions.windowCommand(message)
         case "thread":
             if let id = message["id"] as? String, !id.isEmpty { model.openThreadID = id }

@@ -464,6 +464,13 @@ export function createMemoryStore(db: DatabaseSync) {
       return db.prepare(`DELETE FROM memories WHERE id = ?`).run(id).changes > 0;
     },
 
+    /** The owner's active `wake.<id>` preferences: their own phrases for calling each companion. */
+    wakePhrases(): { key: string; content: string }[] {
+      return db
+        .prepare(`SELECT key, content FROM memories WHERE status = 'active' AND key LIKE 'wake.%' ORDER BY id`)
+        .all() as { key: string; content: string }[];
+    },
+
     /** Newest first. Without a status, everything except archived. */
     list(args: { kind?: MemoryKind; status?: MemoryStatus; limit?: number } = {}): Memory[] {
       const where: string[] = [];

@@ -23,6 +23,23 @@ enum HubClient {
         }
     }
 
+    /// Archive the active memory under a single-valued key (a wake phrase the owner cleared),
+    /// so it stops counting. Nothing under the key is fine.
+    static func archivePreference(key: String) async throws {
+        let (data, _) = try await URLSession.shared.data(for: URLRequest(url: Services.hubURL.appending(path: "api/memories"), timeoutInterval: 5))
+        let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["memories"] as? [[String: Any]] ?? []
+        for memory in list where memory["key"] as? String == key && (memory["status"] as? String ?? "active") == "active" {
+            guard let id = memory["id"] as? Int else { continue }
+            var request = URLRequest(url: Services.hubURL.appending(path: "api/memories/\(id)"), timeoutInterval: 5)
+            request.httpMethod = "PATCH"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["status": "archived"])
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else { throw Failure(message: "The hub couldn't remove that phrase (\(status)).") }
+        }
+    }
+
     /// A reminder from the menu bar (`POST /api/reminders`). `at` goes as ISO 8601 with the
     /// Mac's offset, which the hub stores as a fixed instant.
     static func addReminder(text: String, at: Date, companion: Companion?) async throws {
@@ -69,7 +86,18 @@ enum HubClient {
 final class OwnerProfile {
     var name: String { didSet { save(); synced = false } }
     var birthday: Date? { didSet { save(); synced = false } }
-    var wakePhrases: [Companion: String] { didSet { save(); synced = false } }
+    var wakePhrases: [Companion: String] {
+        didSet {
+            clearedWake = clearedWake.union(Self.cleared(from: oldValue, to: wakePhrases))
+                .subtracting(wakePhrases.filter { !Self.isBlank($0.value) }.keys)
+            save()
+            synced = false
+        }
+    }
+    /// Phrases the owner cleared whose `wake.<id>` memory still has to be archived on the hub.
+    private(set) var clearedWake: Set<Companion> {
+        didSet { defaults.set(clearedWake.map(\.rawValue).sorted(), forKey: "profile.wakeCleared") }
+    }
     private(set) var synced: Bool { didSet { defaults.set(synced, forKey: "profile.synced") } }
     private(set) var syncError: String?
 
@@ -84,7 +112,17 @@ final class OwnerProfile {
         } else {
             wakePhrases = [:]
         }
+        clearedWake = Set((defaults.stringArray(forKey: "profile.wakeCleared") ?? []).compactMap(Companion.init(rawValue:)))
         synced = defaults.bool(forKey: "profile.synced")
+    }
+
+    nonisolated static func isBlank(_ phrase: String) -> Bool {
+        phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Companions whose phrase was set and is now empty or gone.
+    nonisolated static func cleared(from old: [Companion: String], to new: [Companion: String]) -> Set<Companion> {
+        Set(old.filter { !isBlank($0.value) && isBlank(new[$0.key] ?? "") }.keys)
     }
 
     /// "14 March": day and month only; the year is nobody's business unless they say.
@@ -102,6 +140,11 @@ final class OwnerProfile {
                 let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !p.isEmpty else { continue }
                 try await HubClient.savePreference(key: "wake.\(companion.rawValue)", content: "Calls \(companion.shortName) with “\(p)”")
+            }
+            // A cleared phrase stops bringing her in: its memory is archived (still in Memory, not active).
+            for companion in clearedWake.sorted(by: { $0.rawValue < $1.rawValue }) {
+                try await HubClient.archivePreference(key: "wake.\(companion.rawValue)")
+                clearedWake.remove(companion)
             }
             synced = true
             syncError = nil

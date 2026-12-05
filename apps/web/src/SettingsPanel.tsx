@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
   type HubSettings,
+  type ReplyLanguage,
   type VoiceFilesReport,
+  REPLY_LANGUAGES,
   VOICE_SETS,
   chatLabel,
   packFor,
@@ -13,14 +15,16 @@ import {
 
 type Props = {
   refreshKey?: number;
+  /** "Speak replies" changed here: the page's Voice switch follows. */
+  onSpeakReplies?: (on: boolean) => void;
 };
 
 /**
- * Settings every surface shares, kept by the hub (/api/settings): the voice set
- * today. Keys, shortcuts and permissions belong to the machine, so they stay in
+ * Settings every surface shares, kept by the hub (/api/settings): the voice set,
+ * speaking replies and the reply language. Keys, shortcuts and permissions belong to the machine, so they stay in
  * the Mac app; inside it, a button opens its Settings window.
  */
-export function SettingsPanel({ refreshKey }: Props) {
+export function SettingsPanel({ refreshKey, onSpeakReplies }: Props) {
   const [settings, setSettings] = useState<HubSettings | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -65,19 +69,40 @@ export function SettingsPanel({ refreshKey }: Props) {
 
   async function choose(speech: string) {
     if (!settings || saving || settings.speech.value === speech) return;
+    await save({ speech });
+  }
+
+  async function chooseSpeakReplies(on: boolean) {
+    if (!settings?.speakReplies || saving) return;
+    // Already the house choice: nothing to save, but this page still follows it (its Voice switch may differ).
+    if (settings.speakReplies.value === on && settings.speakReplies.source === "owner") {
+      onSpeakReplies?.(on);
+      return;
+    }
+    if (await save({ speakReplies: on })) onSpeakReplies?.(on);
+  }
+
+  async function chooseLanguage(replyLanguage: ReplyLanguage) {
+    if (!settings?.replyLanguage || saving || settings.replyLanguage.value === replyLanguage) return;
+    await save({ replyLanguage });
+  }
+
+  async function save(patch: Record<string, string | boolean>): Promise<boolean> {
     setSaving(true);
     try {
       const res = await fetch("/api/settings", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ speech }),
+        body: JSON.stringify(patch),
       });
       const body = (await res.json().catch(() => ({}))) as { settings?: HubSettings; error?: string };
       if (!res.ok || !body.settings) throw new Error(body.error || `That didn't save (${res.status}).`);
       setSettings(body.settings);
       setError("");
+      return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -115,6 +140,59 @@ export function SettingsPanel({ refreshKey }: Props) {
         {settings ? <p className="logs-note">{sourceNote(settings.speech.source)} Changes apply to the next line she says.</p> : null}
       </fieldset>
 
+      {settings?.speakReplies ? (
+        <fieldset className="settings-group" disabled={saving}>
+          <legend className="settings-legend">Replies</legend>
+          <div className="settings-choices" role="radiogroup" aria-label="Replies">
+            {[
+              { on: true, title: "Speak them", body: "She says each reply out loud." },
+              { on: false, title: "Text only", body: "Play any reply when you want to hear it." },
+            ].map((choice) => {
+              const selected = settings.speakReplies?.value === choice.on;
+              return (
+                <button
+                  key={choice.title}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`settings-choice${selected ? " active" : ""}`}
+                  onClick={() => void chooseSpeakReplies(choice.on)}
+                >
+                  <span className="settings-choice-title">{choice.title}</span>
+                  <span className="settings-choice-body">{choice.body}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="logs-note">How every device starts. The Voice switch above the chat changes it until the page reloads.</p>
+        </fieldset>
+      ) : null}
+
+      {settings?.replyLanguage ? (
+        <fieldset className="settings-group" disabled={saving}>
+          <legend className="settings-legend">Reply language</legend>
+          <div className="settings-choices" role="radiogroup" aria-label="Reply language">
+            {REPLY_LANGUAGES.map((language) => {
+              const selected = settings.replyLanguage?.value === language.id;
+              return (
+                <button
+                  key={language.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`settings-choice${selected ? " active" : ""}`}
+                  onClick={() => void chooseLanguage(language.id)}
+                >
+                  <span className="settings-choice-title">{language.title}</span>
+                  <span className="settings-choice-body">{language.body}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="logs-note">The EN/JP switch above a chat still changes that chat.</p>
+        </fieldset>
+      ) : null}
+
       {error ? (
         <p className="logs-error" role="alert">
           {error}
@@ -143,7 +221,7 @@ export function SettingsPanel({ refreshKey }: Props) {
       <div className="settings-group">
         <p className="settings-legend">Chat model, keys, shortcuts and permissions</p>
         {native ? (
-          <button type="button" className="ghost" onClick={() => postNative({ type: "open", view: "settings" })}>
+          <button type="button" className="btn" onClick={() => postNative({ type: "open", view: "settings" })}>
             Open Mac Settings
           </button>
         ) : (
@@ -207,7 +285,7 @@ function VoiceFiles({
               <code className="settings-command">{command}</code>
             </>
           )}
-          <button type="button" className="ghost" onClick={onCheck} disabled={checking}>
+          <button type="button" className="btn" onClick={onCheck} disabled={checking} aria-busy={checking || undefined}>
             {checking ? "Checking…" : "Check again"}
           </button>
         </>

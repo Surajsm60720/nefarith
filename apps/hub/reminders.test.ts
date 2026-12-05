@@ -544,6 +544,19 @@ describe("reminders over HTTP", () => {
     assert.ok(logged);
   });
 
+  it("pushes a shared-settings change to open pages, and nothing when nothing changed", async () => {
+    const live = readEvents(`${base}/api/events`, 300);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: false } });
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: false } });
+    const body = await live;
+    const sent = body.split("event: settings\ndata: ").slice(1).map((chunk) => JSON.parse(chunk.split("\n")[0]!));
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].changed, ["speakReplies"]);
+    assert.deepEqual(sent[0].speakReplies, { value: false, source: "owner" });
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: null } });
+  });
+
   it("gives one that went off a new time: pending again, nothing left of the firing, and it goes off again then", async () => {
     const start = clock;
     const thread = db.createThread("resched-1", "Chat", clock.toISOString(), "nef");

@@ -84,26 +84,42 @@ enum AppLauncher {
         return url
     }
 
-    /// Opens the app a companion asked for. Returns false when no installed app fits.
-    @MainActor @discardableResult
-    static func open(named name: String) -> Bool {
+    /// What came of opening an app: launched, nothing installed by that name, or the launch failed.
+    enum Opened: Equatable, Sendable { case done, notInstalled, failed(String) }
+
+    /// The app bundle to launch for a name, checked; nil (logged) when none fits.
+    @MainActor
+    private static func bundle(named name: String) -> URL? {
         guard let url = resolve(name) else {
             NativeTalk.log("open app: nothing installed fits \"\(name.prefix(80))\"")
-            return false
+            return nil
         }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue,
               Bundle(url: url)?.bundleIdentifier != nil else {
             NativeTalk.log("open app: \(url.lastPathComponent) isn't an app bundle")
-            return false
+            return nil
         }
+        return url
+    }
+
+    /// Opens the app a companion asked for, and says once it has launched (or why not).
+    @MainActor
+    static func open(named name: String) async -> Opened {
+        guard let url = bundle(named: name) else { return .notInstalled }
         NativeTalk.log("open app \(url.lastPathComponent)")
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
-            if let error { NativeTalk.log("open app failed: \(error.localizedDescription)") }
-            else { NativeTalk.log("opened \(app?.localizedName ?? url.lastPathComponent) (pid \(app?.processIdentifier ?? 0))") }
+        return await withCheckedContinuation { continuation in
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+                if let error {
+                    NativeTalk.log("open app failed: \(error.localizedDescription)")
+                    continuation.resume(returning: .failed(error.localizedDescription))
+                } else {
+                    NativeTalk.log("opened \(app?.localizedName ?? url.lastPathComponent) (pid \(app?.processIdentifier ?? 0))")
+                    continuation.resume(returning: .done)
+                }
+            }
         }
-        return true
     }
 }

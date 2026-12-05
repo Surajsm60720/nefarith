@@ -53,6 +53,15 @@ final class AppModel {
         speechPermission = SpeechPermission.state
     }
 
+    /// What the voice server starts with: the light pack skips the expressive model, and
+    /// "I'll mostly type" skips speech recognition.
+    nonisolated static func voiceEnvironment(pack: VoicePack, speechRecognition: Bool) -> [String: String] {
+        var env: [String: String] = [:]
+        if pack != .recommended { env["NEF_QWEN"] = "0" }
+        if !speechRecognition { env["NEF_STT"] = "0" }
+        return env
+    }
+
     init() {
         onStage = prefs.activeCompanion
         speechPermission = SpeechPermission.state
@@ -62,8 +71,7 @@ final class AppModel {
             return env
         }
         services.voiceEnvironment = { [prefs] in
-            // The light and cloud packs skip loading the expressive model.
-            prefs.voicePack == .recommended ? [:] : ["NEF_QWEN": "0"]
+            Self.voiceEnvironment(pack: prefs.voicePack, speechRecognition: prefs.speechRecognition)
         }
     }
 }

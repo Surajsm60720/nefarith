@@ -131,7 +131,7 @@ export function LogsPanel({ refreshKey = 0 }: Props) {
           <p className="logs-title">Logs</p>
           <p className="logs-sub">{day || "Today"} · debug trail</p>
         </div>
-        <button type="button" className="ghost" onClick={() => void refresh()}>
+        <button type="button" className="btn" onClick={() => void refresh()}>
           Refresh
         </button>
       </div>

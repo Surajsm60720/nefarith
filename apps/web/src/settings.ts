@@ -6,7 +6,73 @@ export type HubSettings = {
   appearance: { value: string; source: SettingSource };
   /** Which model the companions chat through. Chosen in the Mac app, where the keys live. */
   chat?: { value: ChatChoice; source: SettingSource };
+  /** Whether replies are spoken out loud by default. Missing on an older hub. */
+  speakReplies?: { value: boolean; source: SettingSource };
+  /** What language replies come in (`auto` follows each message). Missing on an older hub. */
+  replyLanguage?: { value: ReplyLanguage; source: SettingSource };
 };
+
+export type ReplyLanguage = "auto" | "en" | "jp";
+
+/** The reply languages, named as the Mac app names them (ReplyLanguage in apps/macos). */
+export const REPLY_LANGUAGES: readonly { id: ReplyLanguage; title: string; body: string }[] = [
+  { id: "auto", title: "Follow my message", body: "English, or Japanese when you write in Japanese." },
+  { id: "en", title: "English", body: "English, even when you write in Japanese." },
+  { id: "jp", title: "Japanese", body: "New chats start in Japanese." },
+];
+
+/** The house's "speak replies" when someone has chosen it, else null (the page decides). */
+export function houseSpeak(house: HubSettings["speakReplies"] | undefined): boolean | null {
+  return house?.source === "owner" ? house.value : null;
+}
+
+/**
+ * The Voice switch above the chat, flipped on this device: what it was set to,
+ * and the house value it overrode. Kept in localStorage (`nef.voiceOverride`).
+ */
+export type VoiceOverride = { on: boolean; house: boolean | null };
+
+export function parseVoiceOverride(raw: string | null): VoiceOverride | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<VoiceOverride>;
+    if (typeof value.on !== "boolean" || !(value.house === null || typeof value.house === "boolean")) return null;
+    return { on: value.on, house: value.house };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether voice is on when the page opens. The switch flipped on this device
+ * wins, until the house choice changes after it; then the house choice
+ * (setup or Settings, any device) wins; with no house choice, what this
+ * browser had before (`nef.voice`).
+ */
+export function voiceOnAtLoad(saved: string | null, override: VoiceOverride | null, house: HubSettings["speakReplies"] | undefined): boolean {
+  const chosen = houseSpeak(house);
+  if (override && override.house === chosen) return override.on;
+  if (chosen !== null) return chosen;
+  return saved !== "off";
+}
+
+/** The `settings` event on /api/events: a shared setting changed on some surface. */
+export type SettingsEvent = { changed: string[]; speakReplies?: HubSettings["speakReplies"] };
+
+export function parseSettingsEvent(data: string): SettingsEvent | null {
+  try {
+    const value = JSON.parse(data) as { changed?: unknown; speakReplies?: { value?: unknown; source?: unknown } };
+    if (!Array.isArray(value.changed) || !value.changed.every((key) => typeof key === "string")) return null;
+    const speak = value.speakReplies;
+    const speakReplies =
+      speak && typeof speak.value === "boolean" && (speak.source === "owner" || speak.source === "env" || speak.source === "default")
+        ? { value: speak.value, source: speak.source as SettingSource }
+        : undefined;
+    return { changed: value.changed as string[], ...(speakReplies ? { speakReplies } : {}) };
+  } catch {
+    return null;
+  }
+}
 
 const PROVIDER_NAMES: Record<string, string> = {
   anthropic: "Claude (Anthropic)",

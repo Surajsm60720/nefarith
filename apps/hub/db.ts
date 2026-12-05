@@ -190,11 +190,12 @@ export function openDb(cfg: Config) {
         | undefined;
     },
 
-    createThread(id: string, title: string, now: string, activeAgentId = "nef"): Thread {
+    /** `voiceLocale`: the house reply language's start for a new chat (settings.ts `newThreadLocale`). */
+    createThread(id: string, title: string, now: string, activeAgentId = "nef", voiceLocale: "en" | "jp" = "en"): Thread {
       db.prepare(
         `INSERT INTO threads (id, title, long_session, active_agent_id, voice_locale, created_at, updated_at)
-         VALUES (?, ?, 0, ?, 'en', ?, ?)`,
-      ).run(id, title, activeAgentId, now, now);
+         VALUES (?, ?, 0, ?, ?, ?, ?)`,
+      ).run(id, title, activeAgentId, voiceLocale, now, now);
       return this.getThread(id)!;
     },
 

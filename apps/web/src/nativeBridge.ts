@@ -48,8 +48,12 @@ export type NativeMessage =
   | { type: "drag" }
   | { type: "zoom" }
   | { type: "open"; view: string }
-  | { type: "openApp"; name: string }
+  | { type: "openApp"; name: string; id?: string }
+  | ArrangeMessage
   | WindowMessage;
+
+/** Several apps' windows tiled on the Mac's screen (no apps: the windows on screen now). */
+export type ArrangeMessage = { type: "arrange"; apps: string[]; layout?: string; id?: string };
 
 /** A window change for the Mac app to carry out. */
 export type WindowMessage = {
@@ -60,6 +64,8 @@ export type WindowMessage = {
   arrangement?: "left" | "right" | "center";
   width?: number;
   height?: number;
+  /** The hub's action id: the Mac reports what came of it (apps/hub/mac-results.ts). */
+  id?: string;
 };
 
 type Handler = { postMessage(message: unknown): void };
@@ -67,7 +73,7 @@ type Handler = { postMessage(message: unknown): void };
 declare global {
   interface Window {
     /** Set by the host; `ax` is whether it may control other apps' windows (Accessibility), kept fresh by the host. */
-    __NEFARITH_NATIVE__?: { platform: string; version: string; ax?: boolean };
+    __NEFARITH_NATIVE__?: { platform: string; version: string; ax?: boolean; results?: boolean };
     webkit?: { messageHandlers?: { nefarith?: Handler } };
   }
 }
@@ -165,8 +171,14 @@ export function windowDragFor(bar: HTMLElement | null): () => void {
 export function clientHeaders(): Record<string, string> {
   const platform = nativePlatform();
   if (!platform) return {};
-  const ax = typeof window === "undefined" ? undefined : window.__NEFARITH_NATIVE__?.ax;
-  return typeof ax === "boolean" ? { "x-nef-client": platform, "x-nef-ax": ax ? "1" : "0" } : { "x-nef-client": platform };
+  const native = typeof window === "undefined" ? undefined : window.__NEFARITH_NATIVE__;
+  const ax = native?.ax;
+  return {
+    "x-nef-client": platform,
+    ...(typeof ax === "boolean" ? { "x-nef-ax": ax ? "1" : "0" } : {}),
+    // A host that reports each Mac action's result back to the hub: the turn waits for them.
+    ...(native?.results ? { "x-nef-results": "1" } : {}),
+  };
 }
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
@@ -199,6 +211,24 @@ export function appToOpen(action: unknown): string | null {
 }
 
 const WINDOW_OPS = ["focus", "close", "quit", "force_quit", "minimize", "maximize", "fullscreen", "hide", "move", "resize"];
+
+const ARRANGE_LAYOUTS = ["columns", "rows", "main_left", "main_right", "grid"];
+const actionId = (value: unknown) => (typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value) ? { id: value } : {});
+
+/** What the Mac host gets for a turn's app or window `action` event (open an app, change a window, arrange several), or null. */
+export function macMessage(action: unknown): NativeMessage | null {
+  if (!action || typeof action !== "object") return null;
+  const a = action as Record<string, unknown>;
+  const name = appToOpen(action);
+  if (name) return { type: "openApp", name, ...actionId(a.id) };
+  if (a.type === "arrange" && Array.isArray(a.apps)) {
+    const apps = a.apps.map((app) => appToOpen({ type: "open_app", name: app })).filter((app): app is string => Boolean(app)).slice(0, 6);
+    if (apps.length !== a.apps.length) return null;
+    return { type: "arrange", apps, ...(typeof a.layout === "string" && ARRANGE_LAYOUTS.includes(a.layout) ? { layout: a.layout } : {}), ...actionId(a.id) };
+  }
+  const change = windowToChange(action);
+  return change ? { ...change, ...actionId(a.id) } : null;
+}
 
 /** The window change a turn's `action` event asks the Mac for ({ type: "window", … }), checked, or null. */
 export function windowToChange(action: unknown): WindowMessage | null {

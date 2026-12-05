@@ -15,10 +15,18 @@ struct HubSettings: Decodable, Sendable {
         let source: String
         var ownerSet: Bool { source == "owner" }
     }
+    struct ResolvedBool: Decodable, Sendable {
+        let value: Bool
+        let source: String
+        var ownerSet: Bool { source == "owner" }
+    }
     let speech: Resolved
     let appearance: Resolved
     /// Missing on a hub from before chat providers.
     let chat: ResolvedChat?
+    /// Missing on a hub from before the speaking and language settings.
+    let speakReplies: ResolvedBool?
+    let replyLanguage: Resolved?
 }
 
 enum SharedSettings {
@@ -31,6 +39,31 @@ enum SharedSettings {
 
     static func update(_ patch: [String: String]) async throws {
         try await send(try JSONSerialization.data(withJSONObject: patch))
+    }
+
+    /// Speaking replies, chosen on this Mac. Kept here first, then sent; if the hub isn't
+    /// running (setup), the next reconcile sends it.
+    @MainActor
+    static func setSpeakReplies(_ on: Bool, model: AppModel) {
+        model.prefs.speakReplies = on
+        queue("speakReplies", on, model: model)
+    }
+
+    /// The reply language, chosen on this Mac. Sent the same way.
+    @MainActor
+    static func setReplyLanguage(_ language: ReplyLanguage, model: AppModel) {
+        model.prefs.replyLanguage = language
+        queue("replyLanguage", language.rawValue, model: model)
+    }
+
+    @MainActor
+    private static func queue(_ key: String, _ value: Any, model: AppModel) {
+        model.prefs.unsentSettings.insert(key)
+        Task { @MainActor in
+            guard (try? await send(try JSONSerialization.data(withJSONObject: [key: value]))) != nil else { return }
+            // Only if nothing newer was chosen meanwhile.
+            model.prefs.unsentSettings.subtract(sentAndCurrent([key: value], model.prefs))
+        }
     }
 
     /// The chat backend every surface uses. Keys never go here: they reach the hub as
@@ -72,6 +105,8 @@ enum SharedSettings {
             push["appearance"] = prefs.appearance.rawValue
         }
         if !push.isEmpty { try? await update(push) }
+        await reconcileControlApps(model)
+        await reconcileHouse(hub, prefs)
         // The chat backend: adopt one picked on another surface; otherwise send this Mac's,
         // unless it's plain Anthropic, which the hub already runs by default.
         if let chat = hub.chat, chat.ownerSet {
@@ -79,6 +114,45 @@ enum SharedSettings {
         } else if hub.chat != nil, model.llm.active != .anthropic, case .success(let mine) = model.llm.hubChoice(model.llm.active) {
             try? await updateChat(mine)
         }
+    }
+}
+
+extension SharedSettings {
+    /// Speaking replies and the reply language: a choice made here and not yet sent goes
+    /// first; otherwise a value chosen on any surface is adopted; otherwise this Mac's
+    /// choice, if it made one, is sent. Nothing is sent for a choice never made, so the
+    /// web's own Voice switch keeps working until someone chooses.
+    @MainActor
+    static func reconcileHouse(_ hub: HubSettings, _ prefs: Preferences) async {
+        var push: [String: Any] = [:]
+        if let shared = hub.speakReplies {
+            if let mine = prefs.speakReplies, prefs.unsentSettings.contains("speakReplies") || !shared.ownerSet {
+                if mine != shared.value || !shared.ownerSet { push["speakReplies"] = mine } else { prefs.unsentSettings.remove("speakReplies") }
+            } else if shared.ownerSet {
+                prefs.speakReplies = shared.value
+            }
+        }
+        if let shared = hub.replyLanguage {
+            if let mine = prefs.replyLanguage, prefs.unsentSettings.contains("replyLanguage") || !shared.ownerSet {
+                if mine.rawValue != shared.value || !shared.ownerSet { push["replyLanguage"] = mine.rawValue } else { prefs.unsentSettings.remove("replyLanguage") }
+            } else if shared.ownerSet, let language = ReplyLanguage(rawValue: shared.value) {
+                prefs.replyLanguage = language
+            }
+        }
+        guard !push.isEmpty, (try? await send(try JSONSerialization.data(withJSONObject: push))) != nil else { return }
+        // Only what was sent, and only if nothing newer was chosen while it was on its way.
+        prefs.unsentSettings.subtract(sentAndCurrent(push, prefs))
+    }
+
+    @MainActor
+    static func sentAndCurrent(_ sent: [String: Any], _ prefs: Preferences) -> Set<String> {
+        Set(sent.keys.filter { key in
+            switch key {
+            case "speakReplies": (sent[key] as? Bool) == prefs.speakReplies
+            case "replyLanguage": (sent[key] as? String) == prefs.replyLanguage?.rawValue
+            default: false
+            }
+        })
     }
 }
 

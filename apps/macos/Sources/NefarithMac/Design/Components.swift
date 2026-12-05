@@ -320,7 +320,9 @@ struct CardRow<Leading: View, Trailing: View>: View {
             HStack(alignment: .center, spacing: Theme.Space.m) {
                 leading
                 Spacer(minLength: Theme.Space.m)
-                trailing.layoutPriority(1)
+                // Every action in a card is a Liquid Glass capsule, so Settings and setup share
+                // one button look; a button that sets its own style keeps it.
+                trailing.layoutPriority(1).buttonStyle(.glass)
             }
             .padding(.vertical, 8)
             if divider { Divider() }

@@ -68,12 +68,14 @@ struct VoicesPanel: View {
                 Button("Cancel") { model.voices.cancel() }
             } else if !voices.isReady(pack) {
                 Button(mainLabel) { download(keys: nil) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
+                    .tint(model.onStage.controlTint)
             }
             if case .failed = voices.phase {
                 Button("Show Log") { NSWorkspace.shared.open(ManagedProcess.logsDirectory.appending(path: "voice-install.log")) }
             }
         }
+        .buttonStyle(.glass)
     }
 
     private var mainLabel: String {

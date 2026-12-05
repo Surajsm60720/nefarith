@@ -1,4 +1,4 @@
-import type { AgentId } from "./agents.ts";
+import { isAgentId, type AgentId } from "./agents.ts";
 
 /**
  * Every name the owner might use for a companion, including what speech-to-text
@@ -231,15 +231,120 @@ export function asksEveryone(text: string): boolean {
   return false;
 }
 
+/** One of the owner's own phrases for calling a companion ("Sis" for Yuri), from a `wake.<id>` memory. */
+export type WakePhrase = { phrase: string; id: AgentId };
+
+/**
+ * Where the owner's phrases come from. The hub points this at its memories
+ * (app.ts); until then there are none. Read on every call, so a phrase saved in
+ * Settings or by asking her counts from the next message.
+ */
+let wakeSource: () => readonly WakePhrase[] = () => [];
+export function useWakePhrases(source: () => readonly WakePhrase[]): void {
+  wakeSource = source;
+}
+function currentWakePhrases(): readonly WakePhrase[] {
+  try {
+    return wakeSource();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The phrase inside a `wake.<id>` memory: "Calls Yuri with “Sis”" → "Sis".
+ * The same rule as `WakeMatcher.phrase(fromMemory:)` in the Mac app.
+ */
+export function wakePhraseFromMemory(content: string): string | null {
+  const trim = (text: string) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "");
+  for (const [open, close] of [["“", "”"], ['"', '"'], ["「", "」"]] as const) {
+    const start = content.indexOf(open);
+    if (start < 0) continue;
+    const end = content.indexOf(close, start + 1);
+    if (end < 0) continue;
+    const inner = trim(content.slice(start + 1, end));
+    if (inner) return inner;
+  }
+  const at = content.search(/ with /i);
+  if (at >= 0) {
+    const rest = trim(content.slice(at + " with ".length));
+    if (rest) return rest;
+  }
+  return null;
+}
+
+/** The owner's phrases from their active `wake.<id>` memories; unknown companions are skipped. */
+export function wakePhrasesFrom(memories: readonly { key: string | null; content: string }[]): WakePhrase[] {
+  const out: WakePhrase[] = [];
+  for (const memory of memories) {
+    const id = /^wake\.([a-z]+)$/.exec(memory.key ?? "")?.[1];
+    if (!id || !isAgentId(id)) continue;
+    const phrase = wakePhraseFromMemory(memory.content);
+    if (phrase) out.push({ phrase, id });
+  }
+  return out;
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const CJK_END = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff]$/;
+/**
+ * Greetings and filler that can't be a phrase on their own: "Hey", "OK" or
+ * "Morning" would catch every message. Kept in step with `WakeMatcher.filler`
+ * in the Mac app.
+ */
+const FILLER = new Set([
+  "hey", "hay", "hei", "hi", "hiya", "hello", "yo", "oi", "oy", "ok", "okay", "morning", "evening", "afternoon", "night", "good", "there",
+  "so", "and", "oh", "um", "uh", "well", "excuse", "me", "ah", "wait",
+]);
+/** After a Latin phrase: what makes it a call, as after a name said on its own ("Sis, …", "sis got a minute"). Not "sis can't come". */
+const WAKE_AFTER = `(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}(?!['’]t\\b)))`;
+/** After a Japanese phrase: not a particle that makes it the subject or a possessive (「お姉ちゃんが来た」「お姉ちゃんの」). */
+const WAKE_AFTER_JA = "(?![がはもの])";
+
+/**
+ * The owner's own phrase opening the message ("Sis, got a minute?" when "Sis"
+ * calls Yuri), counted like calling her by name: followed by what follows a
+ * name said on its own (a pause, a question, "you", "got", "can you"…). A
+ * greeting may come before a phrase that has none ("hey sis"), and a phrase's
+ * own greeting may be any greeting ("hi sis" for "Hey sis"). Only at the
+ * start: later on it's more likely talk about someone. Mentions ("Sis just
+ * texted me", "Sis is sick") don't count, and neither do phrases made only of
+ * greetings or filler.
+ */
+function wakePhraseHit(clean: string, phrases: readonly WakePhrase[]): { index: number; end: number; id: AgentId } | null {
+  const sorted = [...phrases].sort((a, b) => b.phrase.length - a.phrase.length);
+  for (const { phrase, id } of sorted) {
+    const words = normalize(phrase)
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean);
+    if (!words.length || words.every((word) => FILLER.has(word))) continue;
+    const greeted = words.length > 1 && new RegExp(`^${GREET}$`, "i").test(words[0]!);
+    const body = greeted ? words.slice(1) : words;
+    if (body.join("").length < 2) continue;
+    const joined = body.map(escapeRegExp).join("[\\s,.!?;:~'-]+");
+    const lead = greeted ? `${GREET}\\s*,?\\s+` : `(?:${GREET}\\s*,?\\s+)?`;
+    const tail = CJK_END.test(body.at(-1)!) ? WAKE_AFTER_JA : `(?![\\p{L}\\p{N}])${WAKE_AFTER}`;
+    const match = new RegExp(`^\\s*${lead}(${joined})${tail}`, "iu").exec(clean);
+    if (!match?.[1]) continue;
+    if (MENTION_AFTER.test(clean.slice(match[0].length))) continue;
+    return { index: match[0].length - match[1].length, end: match[0].length, id };
+  }
+  return null;
+}
+
 /**
  * Every companion the owner is talking to by name in this message, in the
- * order they were named. Mentions ("Ellie's checklist", "Capella would be good
+ * order they were named. One of the owner's own wake phrases opening the
+ * message counts as her name. Mentions ("Ellie's checklist", "Capella would be good
  * for this", "my friend amy") don't count, and neither does an everyday word
  * that happens to be a name ("a sunny afternoon", "it's sunny").
  */
-export function addressedAgents(text: string): AgentId[] {
+export function addressedAgents(text: string, wakePhrases: readonly WakePhrase[] = currentWakePhrases()): AgentId[] {
   const clean = normalize(text);
   const hits: { index: number; id: AgentId }[] = [];
+  const wake = wakePhrases.length ? wakePhraseHit(clean, wakePhrases) : null;
+  if (wake) hits.push(wake);
   const atStart = (index: number) => /^\s*(?:(?:hey|hi|hello|yo|oi|ok|okay)\s*,?\s*)?$/i.test(clean.slice(0, index));
 
   const addLatin = (name: string, index: number, kind: Kind, matchEnd: number) => {
@@ -284,14 +389,16 @@ export function addressedAgents(text: string): AgentId[] {
       if (name && id) hits.push({ index: (match.index ?? 0) + match[0].indexOf(name), id });
     }
   }
+  // The owner's own phrase wins over a cast name inside it ("Amy" or "Hey Nef" set for Yuri), as on the Mac.
+  const kept = wake ? hits.filter((hit) => hit === wake || hit.index >= wake.end) : hits;
   const order: AgentId[] = [];
-  for (const hit of hits.sort((a, b) => a.index - b.index)) if (!order.includes(hit.id)) order.push(hit.id);
+  for (const hit of kept.sort((a, b) => a.index - b.index)) if (!order.includes(hit.id)) order.push(hit.id);
   return order;
 }
 
 /** The single companion to bring on stage, if it is not the one already there (latest address wins). */
-export function addressedAgent(text: string, current: AgentId): AgentId | null {
-  const all = addressedAgents(text);
+export function addressedAgent(text: string, current: AgentId, wakePhrases?: readonly WakePhrase[]): AgentId | null {
+  const all = addressedAgents(text, wakePhrases);
   const last = all.at(-1) ?? null;
   return last && last !== current ? last : null;
 }

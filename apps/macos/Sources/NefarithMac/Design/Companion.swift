@@ -41,6 +41,12 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var accent: Color { Color(hex: accentHex) }
 
+    /// Her colour behind white words on a filled control (a prominent button): the accent, with
+    /// Sunny's amber taken darker so white text keeps 4.5:1.
+    var controlTint: Color {
+        self == .sonora ? Color(hex: 0x9A5A12) : accent
+    }
+
     /// A lighter tone of the accent that reads on the night stage and in dark mode.
     var glow: Color {
         switch self {

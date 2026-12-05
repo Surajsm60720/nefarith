@@ -245,6 +245,22 @@ describe("reply language", () => {
     assert.equal(isMostlyJapanese("えっ、あの…ありがとうございます。"), true);
     assert.equal(isMostlyJapanese("Okay, 了解 then"), false);
   });
+
+  it("stays in English when the house language is English, unless the chat is switched to JP", async () => {
+    const { replyLanguage, useHouseLanguage } = await import("./turn-context.ts");
+    assert.equal(replyLanguage("en", "元気？", "en"), "en");
+    assert.equal(replyLanguage("jp", "hello", "en"), "jp");
+    assert.equal(replyLanguage("en", "元気？", "auto"), "jp");
+    assert.equal(replyLanguage("en", "元気？", "jp"), "jp");
+    // Read from the hub's settings each turn; a failed read follows the message.
+    useHouseLanguage(() => "en");
+    assert.equal(replyLanguage("en", "元気？"), "en");
+    useHouseLanguage(() => {
+      throw new Error("database closed");
+    });
+    assert.equal(replyLanguage("en", "元気？"), "jp");
+    useHouseLanguage(() => "auto");
+  });
 });
 
 describe("the watch note after a crisis elsewhere (owner, 3 Dec: a birthday line got 'earlier you said…')", () => {

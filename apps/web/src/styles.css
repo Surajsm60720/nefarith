@@ -58,7 +58,10 @@
   /* Error words: on paper (the Script), and on the night stage. */
   --danger-ink: color-mix(in oklab, var(--danger) 80%, #e0302a);
   --danger-on-night: color-mix(in oklab, #8b2e2e 30%, white);
-  --font-brand: "Syne", sans-serif;
+  /* The house's names (Nefarith, the five companions, panel titles): SF Pro Rounded on Apple
+     devices, the same face the Mac app's Settings uses for its brand and pane titles; Nunito,
+     its closest open cousin, elsewhere. Calm and friendly, without Syne's stretched letters. */
+  --font-brand: ui-rounded, "SF Pro Rounded", "Nunito", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   /* The Mac's own face on Apple devices (the app should read as a Mac app), Manrope elsewhere.
      Japanese characters inside English lines fall back to the Japanese face. */
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Manrope", "Zen Maru Gothic", "Hiragino Sans", system-ui, sans-serif;
@@ -236,9 +239,9 @@ html[data-native="macos"] .topbar {
 .brand {
   margin: 0;
   font-family: var(--font-brand);
-  font-weight: 800;
-  font-size: 1.05rem;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  font-size: 1.02rem;
+  letter-spacing: 0.012em;
   color: var(--moon);
   user-select: none;
 }
@@ -585,7 +588,7 @@ html[data-native="macos"] .topbar {
 
 .sigil-letter {
   font-family: var(--font-brand);
-  font-weight: 800;
+  font-weight: 700;
   font-size: calc(var(--size) * 0.42);
   line-height: 1;
   color: color-mix(in oklab, var(--glow) 70%, white);

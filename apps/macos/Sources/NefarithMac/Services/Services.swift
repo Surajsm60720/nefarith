@@ -147,6 +147,7 @@ final class Services {
         let attempt = voiceStart
         voice = .starting
         if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+            guard attempt == voiceStart else { return }
             voice = .attached
             voiceHealth = await VoiceHealth.fetch()
             return
@@ -157,6 +158,8 @@ final class Services {
             return
         }
         var env = await Shell.loginEnvironment()
+        // A restart started meanwhile owns the server now: don't spawn a second one.
+        guard attempt == voiceStart else { return }
         env["NEF_KOKORO_WRITE_CLIPS"] = "0"
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         env.merge(voiceEnvironment()) { _, new in new }

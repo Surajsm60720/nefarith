@@ -483,7 +483,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
               ) : null}
             </>
           ) : null}
-          <button type="submit" disabled={!draft.trim() || !memories}>
+          <button type="submit" className="btn btn-primary btn-lg" disabled={!draft.trim() || !memories}>
             {holder ? "Replace" : "Save"}
           </button>
         </form>
@@ -503,7 +503,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
           loadError ? (
             <li className="logs-empty">
               <span className="logs-error">Couldn't load memories. {loadError}</span>{" "}
-              <button type="button" className="memory-action" onClick={() => void refresh()}>
+              <button type="button" className="btn btn-quiet" onClick={() => void refresh()}>
                 Try again
               </button>
             </li>
@@ -549,12 +549,12 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                       </p>
                     ) : null}
                     <div className="memory-actions">
-                      <button type="button" className="memory-action" onClick={() => cancelEdit(memory.id)}>
+                      <button type="button" className="btn btn-quiet" onClick={() => cancelEdit(memory.id)}>
                         Cancel
                       </button>
                       <button
                         type="button"
-                        className="memory-action primary"
+                        className="btn btn-primary"
                         disabled={!editText.trim()}
                         onClick={() => saveEdit(memory)}
                       >
@@ -575,7 +575,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                         </span>
                         <button
                           type="button"
-                          className="memory-action"
+                          className="btn btn-quiet"
                           data-action="undo"
                           aria-disabled={flight}
                           aria-label={`Undo: change back to ${memory.previous_content}`}
@@ -604,7 +604,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                         <>
                           <button
                             type="button"
-                            className="memory-action"
+                            className="btn btn-quiet"
                             aria-disabled={flight}
                             onClick={() => decide(memory, "reject")}
                           >
@@ -612,7 +612,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                           </button>
                           <button
                             type="button"
-                            className="memory-action primary"
+                            className="btn btn-primary"
                             aria-disabled={flight}
                             onClick={() => decide(memory, "accept")}
                           >
@@ -634,7 +634,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                           {memory.kind === "task" ? (
                             <button
                               type="button"
-                              className="memory-action"
+                              className="btn btn-quiet"
                               data-action="toggle"
                               aria-disabled={flight}
                               onClick={() => setDone(memory, !done)}
@@ -645,7 +645,7 @@ export function MemoryPanel({ refreshKey = 0, nameFor, filter, onFilter, onDecid
                           {done ? null : (
                             <button
                               type="button"
-                              className="memory-action memory-edit-button"
+                              className="btn memory-edit-button"
                               data-action="edit"
                               aria-disabled={flight}
                               aria-label={`Edit: ${memory.content}`}

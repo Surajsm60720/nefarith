@@ -12,6 +12,7 @@ export type TalkNotice =
   | "mic-failed"
   | "loading"
   | "down"
+  | "off"
   | "offline"
   | "busy"
   | "gone"
@@ -22,7 +23,7 @@ export type TalkNotice =
   | "quiet";
 
 /** Why the hub couldn't take a recording. */
-export type SubmitFailure = "loading" | "down" | "offline" | "busy" | "gone" | "bad-audio" | "failed";
+export type SubmitFailure = "loading" | "down" | "off" | "offline" | "busy" | "gone" | "bad-audio" | "failed";
 
 /** What the hub made of a recording. */
 export type SubmitResult =
@@ -41,6 +42,7 @@ const ERRORS = new Set<TalkNotice>([
   "mic-failed",
   "loading",
   "down",
+  "off",
   "offline",
   "busy",
   "gone",
@@ -97,6 +99,8 @@ function noticeLine(notice: TalkNotice, mode: TalkMode): string {
       return "Speech recognition is still loading. Try again in a minute, or type.";
     case "down":
       return "The voice server isn't running, so nothing can be heard. Type instead.";
+    case "off":
+      return "Listening is off, since you chose to mostly type. Turn it on in the Mac app's Settings › Voice, or type.";
     case "offline":
       return "Can't reach the hub. Check it's running, then try again.";
     case "busy":

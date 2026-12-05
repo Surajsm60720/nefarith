@@ -305,12 +305,12 @@ describe("POST /api/threads/:id/listen", () => {
     assert.equal(thread.json().messages.length, 0);
   });
 
-  it("reports transcription switched off or failed as down", async () => {
+  it("reports transcription the owner switched off as off", async () => {
     const id = await newThread();
     next = { status: 503, body: { error: "Transcription is not ready", status: "off" } };
     const res = await listen(id, wav(0.5));
     assert.equal(res.statusCode, 503);
-    assert.equal(res.json().reason, "down");
+    assert.equal(res.json().reason, "off");
   });
 
   it("reports a voice server that isn't running", async () => {

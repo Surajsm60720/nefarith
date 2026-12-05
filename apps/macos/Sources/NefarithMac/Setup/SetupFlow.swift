@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The steps of the first-run tour, in order.
+/// The steps of the first-run tour, in order. Adding, removing or moving a step changes
+/// the saved `setupStep` index: bump `layout` and teach `migrated` the old order.
 enum SetupStep: Int, CaseIterable, Identifiable {
-    case welcome, aboutYou, machine, voices, brain, permissions, shortcuts, privacy, ready
+    case welcome, aboutYou, machine, brain, voices, speech, language, permissions, shortcuts, privacy, connectors, ready
 
     var id: Int { rawValue }
 
@@ -11,13 +12,33 @@ enum SetupStep: Int, CaseIterable, Identifiable {
         case .welcome: "Welcome"
         case .aboutYou: "About You"
         case .machine: "Your Mac"
-        case .voices: "Voices"
         case .brain: "Chat Model"
+        case .voices: "Voices"
+        case .speech: "Speaking"
+        case .language: "Language"
         case .permissions: "Permissions"
         case .shortcuts: "Shortcuts"
         case .privacy: "Privacy"
+        case .connectors: "Connectors"
         case .ready: "Ready"
         }
+    }
+
+    /// The order `setupStep` is saved in. 0 was the first, nine-step tour.
+    static let layout = 1
+
+    /// The first tour's order, so a saved index from it lands on the same step.
+    private static let firstLayout: [SetupStep] = [.welcome, .aboutYou, .machine, .voices, .brain, .permissions, .shortcuts, .privacy, .ready]
+
+    /// A saved step index in this tour's order. From the first tour, an owner midway resumes
+    /// on the earliest step they haven't finished, so a step added or moved before where they
+    /// were isn't skipped. Out of range goes back to Welcome.
+    static func migrated(_ index: Int, fromLayout saved: Int, completed: Bool = false) -> Int {
+        guard saved < layout else { return SetupStep(rawValue: index)?.rawValue ?? 0 }
+        guard firstLayout.indices.contains(index) else { return 0 }
+        if completed { return firstLayout[index].rawValue }
+        let finished = Set(firstLayout.prefix(index))
+        return (allCases.first { !finished.contains($0) } ?? firstLayout[index]).rawValue
     }
 }
 
@@ -51,7 +72,7 @@ struct SetupFlow: View {
             }
             .background(.background)
         }
-        .frame(width: 760, height: 580)
+        .frame(width: 760, height: 620)
         .ignoresSafeArea()
         .onAppear {
             step = SetupStep(rawValue: model.prefs.setupStep) ?? .welcome
@@ -67,9 +88,12 @@ struct SetupFlow: View {
         case .machine: MachineStep()
         case .voices: VoicesStep()
         case .brain: BrainStep()
+        case .speech: SpeechStep()
+        case .language: LanguageStep()
         case .permissions: PermissionsStep()
         case .shortcuts: ShortcutsStep()
         case .privacy: PrivacyStep()
+        case .connectors: ConnectorsStep()
         case .ready: ReadyStep()
         }
     }
@@ -96,7 +120,7 @@ struct SetupFlow: View {
                 if step == .ready { onFinish() } else { go(1) }
             }
             .keyboardShortcut(.defaultAction)
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.glassProminent)
             .disabled(!canContinue)
         }
         .controlSize(.large)
@@ -196,6 +220,7 @@ private struct SetupSidebar: View {
     private var footnote: String {
         switch current {
         case .welcome: "\(model.prefs.activeCompanion.shortName) is waiting."
+        case .connectors: "Nothing here is turned on."
         case .ready: "Almost there."
         default: "Change any of this later in Settings."
         }

@@ -363,10 +363,10 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             </p>
           ) : null}
           <div className="memory-actions">
-            <button type="button" className="memory-action" onClick={() => stopEdit(reminder.id)}>
+            <button type="button" className="btn btn-quiet" onClick={() => stopEdit(reminder.id)}>
               Cancel
             </button>
-            <button type="submit" className="memory-action primary" aria-disabled={inFlight} disabled={!editText.trim()}>
+            <button type="submit" className="btn btn-primary" aria-disabled={inFlight} disabled={!editText.trim()}>
               Save
             </button>
           </div>
@@ -393,7 +393,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             {/* Delete leads, away from Done and Edit; Undo is above the list. */}
             <button
               type="button"
-              className="memory-action memory-forget"
+              className="btn btn-quiet memory-forget"
               aria-disabled={inFlight}
               aria-label={`Delete: ${reminder.text}`}
               onClick={() => void remove(reminder)}
@@ -403,7 +403,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             <span className="memory-gap" aria-hidden="true" />
             <button
               type="button"
-              className="memory-action"
+              className="btn btn-quiet"
               data-action="done"
               aria-disabled={inFlight}
               aria-label={`Done: ${reminder.text}`}
@@ -413,7 +413,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             </button>
             <button
               type="button"
-              className="memory-action memory-edit-button"
+              className="btn memory-edit-button"
               data-action="edit"
               aria-disabled={inFlight}
               aria-label={`Edit: ${reminder.text}`}
@@ -447,7 +447,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             <span className="memory-actions">
               <button
                 type="button"
-                className="memory-action memory-edit-button"
+                className="btn memory-edit-button"
                 data-action="edit"
                 aria-disabled={inFlight}
                 aria-label={`New time: ${reminder.text}`}
@@ -457,7 +457,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
               </button>
               <button
                 type="button"
-                className="memory-action"
+                className="btn btn-quiet"
                 aria-disabled={inFlight}
                 aria-label={`Mark done: ${reminder.text}`}
                 onClick={() => markDone(reminder)}
@@ -512,7 +512,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
             if (addError) setAddError("");
           }}
         />
-        <button type="submit" aria-disabled={adding || undefined}>
+        <button type="submit" className="btn btn-primary btn-lg" aria-disabled={adding || undefined} aria-busy={adding || undefined}>
           Add
         </button>
         {addError ? (
@@ -535,7 +535,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
         loadError ? (
           <p className="logs-empty">
             <span className="logs-error">Couldn't load reminders. {loadError}</span>{" "}
-            <button type="button" className="memory-action" onClick={() => void refresh()}>
+            <button type="button" className="btn btn-quiet" onClick={() => void refresh()}>
               Try again
             </button>
           </p>
@@ -548,7 +548,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
           {live.length ? (
             <div className="chats-undo reminders-undo" role="group" aria-label="Deleted">
               <p className="chats-undo-text">{undoWords(live)}</p>
-              <button type="button" className="memory-action primary" onClick={() => void undo()}>
+              <button type="button" className="btn btn-primary" onClick={() => void undo()}>
                 Undo
               </button>
               <span

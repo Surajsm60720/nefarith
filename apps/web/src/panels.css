@@ -133,7 +133,9 @@
 .logs-title {
   margin: 0;
   font-family: var(--font-brand);
-  font-size: 1rem;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.005em;
   color: var(--teal-text);
 }
 
@@ -273,7 +275,7 @@
   grid-column: 1 / 3;
 }
 
-.memory-add button {
+.memory-add .btn {
   grid-row: 1;
   grid-column: 3;
 }
@@ -314,35 +316,6 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
   border-color: var(--teal-text);
-}
-
-.memory-add button {
-  border: 0;
-  border-radius: 12px;
-  min-height: 44px;
-  padding: 0 0.95rem;
-  font: inherit;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: white;
-  background: var(--teal);
-  cursor: pointer;
-}
-
-.memory-add button:hover,
-.memory-add button:focus-visible {
-  background: var(--teal-deep);
-  outline: none;
-}
-
-.memory-add button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.memory-add button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .memory-list {
@@ -455,50 +428,224 @@
   font-size: 0.72rem;
 }
 
-.memory-action {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
+/* ---------- Buttons: one set for every panel ----------
+   .btn            secondary: a small pane of glass on the panel (the default)
+   .btn-primary    the one action a group leads with, in teal
+   .btn-quiet      no surface until you point at it: Cancel, row actions
+   .btn-danger     words in red; filled red once a ConfirmButton is armed
+   .btn-lg         44 px, beside a 44 px field (add forms)
+   .btn-icon       square, for a glyph with an aria-label
+   States: hover, :active (sinks), :focus-visible ring, :disabled, aria-disabled /
+   aria-busy (still pressable, cursor waits; aria-busy adds a spinner),
+   aria-pressed / aria-expanded (a toggle that's on), .armed (about to delete). */
+.btn {
+  --btn-h: 36px;
+  --btn-bg: color-mix(in srgb, var(--surface) 72%, transparent);
+  --btn-bg-hover: var(--surface);
+  --btn-fg: var(--ink);
+  --btn-line: color-mix(in srgb, var(--ink) 13%, transparent);
+  --btn-line-hover: color-mix(in srgb, var(--ink) 24%, transparent);
+  /* Glass: light catching the top edge, a hair of shadow under it. */
+  --btn-sheen: inset 0 1px 0 rgb(255 255 255 / 0.75);
+  --btn-shadow: 0 1px 2px rgb(27 24 48 / 0.07);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-height: var(--btn-h);
+  padding: 0 14px;
+  border: 1px solid var(--btn-line);
   border-radius: 999px;
-  min-height: 32px;
-  padding: 0.2rem 0.65rem;
+  background: var(--btn-bg);
+  color: var(--btn-fg);
+  box-shadow: var(--btn-sheen), var(--btn-shadow);
   font: inherit;
-  font-size: 0.74rem;
+  font-size: 0.78rem;
   font-weight: 600;
+  letter-spacing: -0.003em;
+  line-height: 1.1;
+  white-space: nowrap;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 120ms var(--ease-out);
 }
 
-.memory-action:hover,
-.memory-action:focus-visible {
-  border-color: var(--line);
-  color: var(--ink);
-  outline: none;
+@media (prefers-color-scheme: dark) {
+  .btn {
+    --btn-bg: color-mix(in srgb, white 5%, transparent);
+    --btn-bg-hover: color-mix(in srgb, white 10%, transparent);
+    --btn-line: rgb(255 255 255 / 0.11);
+    --btn-line-hover: rgb(255 255 255 / 0.2);
+    --btn-sheen: inset 0 1px 0 rgb(255 255 255 / 0.07);
+    --btn-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  }
 }
 
-.memory-action:focus-visible {
+.btn:hover:not(:disabled) {
+  background: var(--btn-bg-hover);
+  border-color: var(--btn-line-hover);
+}
+
+/* Answers on the press, not the release. */
+.btn:active:not(:disabled, [aria-disabled="true"]) {
+  transform: scale(0.96);
+  transition-duration: 60ms;
+}
+
+.btn:focus-visible {
   outline: 2px solid var(--focus);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
-.memory-action.primary {
-  color: var(--teal-text);
-  border-color: color-mix(in srgb, var(--teal) 35%, var(--line));
-}
-
-.memory-action.primary:hover,
-.memory-action.primary:focus-visible {
-  background: color-mix(in srgb, var(--teal) 10%, var(--surface));
-  color: var(--teal-text);
-}
-
-.memory-action.armed {
-  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
-  color: var(--danger);
-}
-
-.memory-action:disabled {
-  opacity: 0.45;
+.btn:disabled {
+  opacity: 0.42;
   cursor: not-allowed;
+  box-shadow: none;
+}
+
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.btn[aria-busy="true"]:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+/* Working: a small ring turns before the words. */
+.btn[aria-busy="true"]::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  flex: none;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: btn-spin 700ms linear infinite;
+}
+
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-primary {
+  --btn-bg: var(--teal);
+  --btn-bg-hover: var(--teal-deep);
+  --btn-fg: white;
+  --btn-line: transparent;
+  --btn-line-hover: transparent;
+  --btn-sheen: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  --btn-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+  font-weight: 650;
+}
+
+.btn-quiet {
+  --btn-bg: transparent;
+  --btn-bg-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --btn-fg: var(--muted);
+  --btn-line: transparent;
+  --btn-line-hover: transparent;
+  --btn-sheen: 0 0 #0000;
+  --btn-shadow: 0 0 #0000;
+}
+
+.btn-quiet:hover:not(:disabled, .armed) {
+  color: var(--ink);
+}
+
+.btn-danger:not(:disabled) {
+  --btn-fg: var(--danger);
+  --btn-line: color-mix(in srgb, var(--danger) 32%, transparent);
+  --btn-line-hover: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+/* A toggle that's on: tinted glass with teal words. */
+.btn[aria-pressed="true"],
+.btn[aria-expanded="true"] {
+  --btn-bg: color-mix(in srgb, var(--teal) 10%, var(--surface));
+  --btn-bg-hover: color-mix(in srgb, var(--teal) 14%, var(--surface));
+  --btn-fg: var(--teal-text);
+  --btn-line: color-mix(in srgb, var(--teal-text) 45%, transparent);
+  --btn-line-hover: var(--teal-text);
+}
+
+/* Armed (press again to delete): it says so in red. */
+.btn.armed {
+  --btn-bg: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  --btn-bg-hover: color-mix(in srgb, var(--danger) 13%, var(--surface));
+  --btn-fg: var(--danger);
+  --btn-line: color-mix(in srgb, var(--danger) 50%, transparent);
+  --btn-line-hover: var(--danger);
+}
+
+.btn-danger.armed {
+  --btn-bg: var(--danger);
+  --btn-bg-hover: color-mix(in srgb, var(--danger) 88%, black);
+  --btn-fg: white;
+  --btn-line: transparent;
+  --btn-line-hover: transparent;
+}
+
+.btn-lg {
+  --btn-h: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 0.85rem;
+}
+
+.btn-icon {
+  min-width: var(--btn-h);
+  padding: 0 8px;
+}
+
+/* Touch gets full-size targets. */
+@media (pointer: coarse) {
+  .btn {
+    --btn-h: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+
+  .btn[aria-busy="true"]::before {
+    animation-duration: 2s;
+  }
+}
+
+/* Increase Contrast: every button shows its edge, quiet ones included. */
+@media (prefers-contrast: more) {
+  .btn {
+    --btn-line: color-mix(in srgb, var(--ink) 55%, transparent);
+    --btn-line-hover: var(--ink);
+  }
+
+  .btn-quiet {
+    --btn-fg: var(--ink);
+  }
+
+  .btn-primary {
+    --btn-line: var(--teal-deep);
+  }
+}
+
+@media (forced-colors: active) {
+  .btn {
+    border-color: ButtonText;
+  }
 }
 
 .bond {
@@ -652,46 +799,11 @@
 }
 
 .thread-icon {
-  display: inline-grid;
-  place-items: center;
-  min-width: 34px;
-  min-height: 34px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.74rem;
   font-weight: 700;
-  cursor: pointer;
 }
 
-.thread-icon:hover,
-.thread-icon:focus-visible {
-  border-color: var(--line);
-  color: var(--ink);
-}
-
-.thread-icon:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.thread-icon.thread-delete:hover,
-.thread-icon.thread-delete:focus-visible,
-.thread-icon.armed {
-  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+.thread-icon.thread-delete:hover:not(:disabled) {
   color: var(--danger);
-}
-
-.thread-icon.armed {
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
-}
-
-.thread-icon:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
 }
 
 /* Select mode: the whole row is the checkbox's label. */
@@ -750,18 +862,6 @@
   gap: 6px;
 }
 
-.chats-tool {
-  border-color: var(--line);
-  color: var(--ink);
-}
-
-.chats-tool[aria-pressed="true"],
-.chats-tool[aria-expanded="true"] {
-  border-color: var(--teal-text);
-  color: var(--teal-text);
-  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
-}
-
 .chats-prune {
   display: grid;
   gap: 8px;
@@ -808,18 +908,6 @@
   font-size: 0.8rem;
 }
 
-/* The button that deletes for real: red words, quiet until armed. */
-.memory-action.chats-danger:not(:disabled) {
-  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
-  color: var(--danger);
-}
-
-.memory-action.chats-danger.armed {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: white;
-}
-
 .chats-selectbar {
   display: flex;
   align-items: center;
@@ -862,15 +950,18 @@
   white-space: nowrap;
 }
 
-.chats-undo .memory-action.primary {
-  border-color: color-mix(in srgb, white 45%, transparent);
-  color: white;
+/* On the dark toast, Undo is an outline in white. */
+.chats-undo .btn-primary {
+  --btn-bg: transparent;
+  --btn-bg-hover: color-mix(in srgb, white 14%, transparent);
+  --btn-line: color-mix(in srgb, white 45%, transparent);
+  --btn-line-hover: white;
+  --btn-sheen: 0 0 #0000;
+  --btn-shadow: 0 0 #0000;
 }
 
-.chats-undo .memory-action.primary:hover,
-.chats-undo .memory-action.primary:focus-visible {
-  background: color-mix(in srgb, white 14%, transparent);
-  color: white;
+.chats-undo .btn:focus-visible {
+  outline-color: white;
 }
 
 /* How long Undo has left: a line that runs out along the bottom. */
@@ -894,13 +985,6 @@
 @media (prefers-reduced-motion: reduce) {
   .chats-undo-clock {
     display: none;
-  }
-}
-
-@media (pointer: coarse) {
-  .thread-icon {
-    min-width: 44px;
-    min-height: 44px;
   }
 }
 
@@ -932,11 +1016,6 @@
 
 /* ---------- Memory: review pass ---------- */
 
-.memory-action[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: progress;
-}
-
 .memory-item[aria-busy="true"] .memory-text {
   opacity: 0.7;
 }
@@ -959,28 +1038,13 @@
   margin: 0;
 }
 
-/* Edit is a real button: outlined, ink, with a pencil. You can't miss it. */
-.memory-action.memory-edit-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
-  background: var(--surface);
-  color: var(--ink);
-  font-weight: 700;
-}
-
-.memory-action.memory-edit-button:hover,
-.memory-action.memory-edit-button:focus-visible {
-  border-color: var(--teal-text);
-  background: color-mix(in srgb, var(--teal) 8%, var(--surface));
-  color: var(--teal-text);
+/* Edit is a real button (secondary glass, with a pencil): you can't miss it. */
+.memory-edit-button:hover:not(:disabled) {
+  --btn-fg: var(--teal-text);
 }
 
 /* Forget stays quiet and goes red only on its way to happening. */
-.memory-action.memory-forget:hover,
-.memory-action.memory-forget:focus-visible {
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+.btn-quiet.memory-forget:hover:not(:disabled) {
   color: var(--danger);
 }
 
@@ -1002,6 +1066,8 @@
   /* On its own line, Forget goes to the far left and Edit to the far right. */
   .memory-meta .memory-forget {
     margin-right: auto;
+    /* A quiet button's words line up with the text above it. */
+    margin-left: -10px;
   }
 
   .memory-meta .memory-gap {
@@ -1010,7 +1076,6 @@
 }
 
 @media (pointer: coarse) {
-  .memory-action,
   .note-open,
   .memory-filters .logs-filter {
     min-height: 44px;
@@ -1106,34 +1171,6 @@
 .reminder-add input[aria-invalid="true"],
 .reminder-edit input[aria-invalid="true"] {
   border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
-}
-
-.reminder-add button {
-  border: 0;
-  border-radius: 12px;
-  min-height: 44px;
-  padding: 0 1.1rem;
-  font: inherit;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: white;
-  background: var(--teal);
-  cursor: pointer;
-}
-
-.reminder-add button:hover,
-.reminder-add button:focus-visible {
-  background: var(--teal-deep);
-}
-
-.reminder-add button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.reminder-add button[aria-disabled="true"] {
-  opacity: 0.6;
-  cursor: wait;
 }
 
 .reminders-heading {

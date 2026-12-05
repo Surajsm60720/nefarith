@@ -30,7 +30,7 @@ enum ScreenshotTour {
                     }
                 }
                 NSApp.windows.first(where: { $0.frameAutosaveName == "NefarithSettings" })?.orderOut(nil)
-                for (name, step) in [("setup-welcome", SetupStep.welcome), ("setup-chat", .brain), ("setup-finish", .ready), ("extra-setup-voices", .voices), ("extra-setup-about", .aboutYou)] {
+                for (name, step) in [("setup-welcome", SetupStep.welcome), ("setup-chat", .brain), ("setup-finish", .ready), ("extra-setup-voices", .voices), ("extra-setup-about", .aboutYou), ("extra-setup-speech", .speech), ("extra-setup-language", .language), ("extra-setup-connectors", .connectors)] {
                     delegate.model.prefs.setupStep = step.rawValue
                     let window = setupWindow(delegate)
                     try? await Task.sleep(for: .seconds(step == .ready ? 4 : 2.5))
@@ -61,7 +61,7 @@ enum ScreenshotTour {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.title = "Set Up Nefarith (screenshot)"
-        window.setContentSize(NSSize(width: 760, height: 580))
+        window.setContentSize(NSSize(width: 760, height: 620))
         window.center()
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)

@@ -12,6 +12,21 @@ import { z } from "zod";
 
 export const SPEECH_ENGINES = ["qwen", "kokoro", "elevenlabs"] as const;
 export const APPEARANCES = ["system", "light", "dark"] as const;
+/** "Let her control apps and windows" (open_app, control_window, arrange_windows and the hub's own command reading). */
+export const BRIDGE_STATES = ["on", "off"] as const;
+/**
+ * What language the companions reply in. `auto` follows each message (English,
+ * or Japanese when the owner writes in Japanese); `en` stays in English; `jp`
+ * starts new chats in Japanese. A chat's own EN/JP switch (`voice_locale`)
+ * still wins for that chat.
+ */
+export const REPLY_LANGUAGES = ["auto", "en", "jp"] as const;
+export type ReplyLanguage = (typeof REPLY_LANGUAGES)[number];
+
+/** The `voice_locale` a new chat starts with under the house language. */
+export function newThreadLocale(language: ReplyLanguage): "en" | "jp" {
+  return language === "jp" ? "jp" : "en";
+}
 /** Who the companions chat through. Everything but Anthropic speaks the OpenAI chat API (openai-compat.ts). */
 export const CHAT_PROVIDERS = ["anthropic", "openai", "openrouter", "gemini", "ollama", "lmstudio", "custom"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
@@ -61,6 +76,10 @@ export const settingsPatch = z
     speech: z.enum(SPEECH_ENGINES).nullable(),
     appearance: z.enum(APPEARANCES).nullable(),
     chat: chatChoice.nullable(),
+    /** Whether replies are spoken out loud by default. Each surface may still switch it for a while. */
+    speakReplies: z.boolean().nullable(),
+    replyLanguage: z.enum(REPLY_LANGUAGES).nullable(),
+    bridges: z.enum(BRIDGE_STATES).nullable(),
   })
   .partial()
   .strict();
@@ -73,6 +92,9 @@ export type Settings = {
   speech: Resolved<(typeof SPEECH_ENGINES)[number]>;
   appearance: Resolved<(typeof APPEARANCES)[number]>;
   chat: Resolved<ChatChoice>;
+  speakReplies: Resolved<boolean>;
+  replyLanguage: Resolved<ReplyLanguage>;
+  bridges: Resolved<(typeof BRIDGE_STATES)[number]>;
 };
 
 export type SettingsEnv = {
@@ -82,6 +104,8 @@ export type SettingsEnv = {
   chatModel?: string;
   chatDeepModel?: string;
   chatBaseUrl?: string;
+  /** NEF_BRIDGES=0 turns app and window control off for this hub, whatever any app set. */
+  bridges?: string;
   /** The Anthropic models the default chat uses (NEF_MODEL_FAST / NEF_MODEL_DEEP). */
   modelFast?: string;
   modelDeep?: string;
@@ -91,6 +115,7 @@ export type SettingsEnv = {
 export function settingsEnvFrom(env: NodeJS.ProcessEnv): SettingsEnv {
   return {
     speech: env.NEF_SPEECH,
+    bridges: env.NEF_BRIDGES,
     chatProvider: env.NEF_CHAT_PROVIDER,
     chatModel: env.NEF_CHAT_MODEL,
     chatDeepModel: env.NEF_CHAT_DEEP_MODEL,
@@ -136,11 +161,23 @@ function resolveChat(owner: string | undefined, env: SettingsEnv): Resolved<Chat
 // Qwen3-TTS is the default voice set (config.ts speechSlot), falling back to Kokoro in the same server.
 const DEFAULTS = { speech: "qwen", appearance: "system" } as const;
 
+function pickBoolean(owner: string | undefined, fallback: boolean): Resolved<boolean> {
+  if (owner === "true" || owner === "false") return { value: owner === "true", source: "owner" };
+  return { value: fallback, source: "default" };
+}
+
 function pick<T extends string>(allowed: readonly T[], owner: string | undefined, env: string | undefined, fallback: T): Resolved<T> {
   if (owner && (allowed as readonly string[]).includes(owner)) return { value: owner as T, source: "owner" };
   const fromEnv = env?.trim().toLowerCase();
   if (fromEnv && (allowed as readonly string[]).includes(fromEnv)) return { value: fromEnv as T, source: "env" };
   return { value: fallback, source: "default" };
+}
+
+/** The hub's NEF_BRIDGES=0 wins over any app's switch: whoever runs the hub can keep it off. */
+function resolveBridges(owner: string | undefined, env: string | undefined): Resolved<(typeof BRIDGE_STATES)[number]> {
+  const fromEnv = env?.trim().toLowerCase();
+  if (fromEnv && ["0", "off", "false", "no"].includes(fromEnv)) return { value: "off", source: "env" };
+  return pick(BRIDGE_STATES, owner, fromEnv && ["1", "on", "true", "yes"].includes(fromEnv) ? "on" : undefined, "on");
 }
 
 export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
@@ -162,6 +199,9 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       speech: pick(SPEECH_ENGINES, set.speech, env.speech, DEFAULTS.speech),
       appearance: pick(APPEARANCES, set.appearance, undefined, DEFAULTS.appearance),
       chat: resolveChat(set.chat, env),
+      speakReplies: pickBoolean(set.speakReplies, true),
+      replyLanguage: pick(REPLY_LANGUAGES, set.replyLanguage, undefined, "auto"),
+      bridges: resolveBridges(set.bridges, env.bridges),
     };
   }
 
@@ -170,7 +210,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     /** Applies a validated patch: a value sets it, null goes back to env/default. Returns what changed. */
     apply(patch: SettingsPatch, now = new Date()): SettingKey[] {
       const before = resolve();
-      for (const [key, value] of Object.entries(patch) as [SettingKey, string | ChatChoice | null | undefined][]) {
+      for (const [key, value] of Object.entries(patch) as [SettingKey, string | boolean | ChatChoice | null | undefined][]) {
         if (value === undefined) continue;
         if (value === null) remove.run(key);
         else upsert.run(key, typeof value === "string" ? value : JSON.stringify(value), now.toISOString());

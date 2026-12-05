@@ -48,6 +48,7 @@ import {
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
+import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type HubSettings, type VoiceOverride } from "./settings.ts";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
 import { Notice, ReminderChipLine, Script } from "./Script.tsx";
@@ -59,7 +60,7 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { appToOpen, windowToChange, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { macMessage, clientHeaders, levelThrottle, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
 
@@ -109,7 +110,7 @@ function failureFor(status: number, reason: string | undefined): SubmitFailure {
   if (status === 409) return "busy";
   if (status === 404) return "gone";
   if (status === 400 || status === 413 || status === 415) return "bad-audio";
-  if (reason === "loading" || reason === "down") return reason;
+  if (reason === "loading" || reason === "down" || reason === "off") return reason;
   return "failed";
 }
 
@@ -220,6 +221,52 @@ export default function App() {
     }
   });
   voiceOnRef.current = voiceOn;
+  /** The Voice switch was used this visit: a house change pushed meanwhile doesn't override it. */
+  const voiceTouched = useRef(false);
+  /** The house's "speak replies" as last heard (null: nobody chose); the switch's override records it. */
+  const houseSpeakRef = useRef<boolean | null>(null);
+  function setVoice(on: boolean) {
+    voiceOnRef.current = on;
+    setVoiceOn(on);
+  }
+  function readStored(key: string): string | null {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  // How the page opens: this device's switch, else "Speak replies" from setup or Settings (any device).
+  useEffect(() => {
+    let live = true;
+    fetch("/api/settings", { cache: "no-store" })
+      .then((res) => (res.ok ? (res.json() as Promise<HubSettings>) : null))
+      .then((settings) => {
+        if (!live || !settings) return;
+        houseSpeakRef.current = houseSpeak(settings.speakReplies);
+        if (voiceTouched.current) return;
+        setVoice(voiceOnAtLoad(readStored("nef.voice"), parseVoiceOverride(readStored("nef.voiceOverride")), settings.speakReplies));
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  /** "Speak replies" changed on some surface (or in this page's Settings tab). */
+  function applyHouseSpeak(on: boolean, fromHere: boolean) {
+    houseSpeakRef.current = on;
+    if (!fromHere && voiceTouched.current) return;
+    voiceTouched.current = false;
+    try {
+      localStorage.removeItem("nef.voiceOverride");
+    } catch {
+      // Remembering is a convenience only.
+    }
+    setVoice(on);
+    if (!on) stopAllSpeech();
+  }
+  const applyHouseSpeakRef = useRef(applyHouseSpeak);
+  applyHouseSpeakRef.current = applyHouseSpeak;
   const [presence, setPresence] = useState<PresenceState>({
     state: "idle",
     emotion: "default",
@@ -666,10 +713,8 @@ export default function App() {
           const action = payload as unknown as { type?: string; view?: unknown };
           if (action.type === "open") openView(action.view);
           // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
-          const app = appToOpen(action);
-          if (app) postNative({ type: "openApp", name: app });
-          const change = windowToChange(action);
-          if (change) postNative(change);
+          const mac = macMessage(action);
+          if (mac) postNative(mac);
         } else if (eventName === "agent") {
           const arriving = payload as {
             id?: string;
@@ -1077,10 +1122,13 @@ export default function App() {
 
   function toggleVoice() {
     const next = !voiceOn;
-    voiceOnRef.current = next;
-    setVoiceOn(next);
+    voiceTouched.current = true;
+    setVoice(next);
     try {
       localStorage.setItem("nef.voice", next ? "on" : "off");
+      // This device's choice, kept until the house choice changes after it.
+      const override: VoiceOverride = { on: next, house: houseSpeakRef.current };
+      localStorage.setItem("nef.voiceOverride", JSON.stringify(override));
     } catch {
       // Remembering is a convenience only.
     }
@@ -1288,6 +1336,13 @@ export default function App() {
       url: "/api/events",
       open: (url) => new EventSource(url) as unknown as EventSourceLike,
       onReminder: (event) => onReminderRef.current(event),
+      onSettings: (data) => {
+        const event = parseSettingsEvent(data);
+        if (event?.speakReplies && event.changed.includes("speakReplies")) {
+          applyHouseSpeakRef.current(event.speakReplies.value, false);
+          houseSpeakRef.current = houseSpeak(event.speakReplies);
+        }
+      },
     });
     const back = () => {
       if (document.visibilityState === "visible") channel.retryNow();
@@ -1728,7 +1783,10 @@ export default function App() {
               }}
             />
           ) : railTab === "settings" ? (
-            <SettingsPanel refreshKey={settingsTick} />
+            <SettingsPanel
+              refreshKey={settingsTick}
+              onSpeakReplies={(on) => applyHouseSpeak(on, true)}
+            />
           ) : (
             <LogsPanel refreshKey={logsTick} />
           )}

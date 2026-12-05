@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "vitest";
-import { createSettingsStore, settingsPatch } from "./settings.ts";
+import { createSettingsStore, newThreadLocale, settingsPatch } from "./settings.ts";
 
 describe("shared settings", () => {
   it("resolve as owner > environment > default", () => {
@@ -57,5 +57,39 @@ describe("shared settings", () => {
     assert.equal(settingsPatch.safeParse({ chat: { provider: "custom", model: "m" } }).success, false);
     assert.equal(settingsPatch.safeParse({ chat: { provider: "custom", model: "m", baseUrl: "file:///etc/passwd" } }).success, false);
     assert.equal(settingsPatch.safeParse({ chat: { provider: "custom", model: "m", baseUrl: "https://u:p@llm.example/v1" } }).success, false);
+  });
+
+  it("keep speaking replies and the reply language as owner choices, defaulting to on and follow-my-message", () => {
+    const store = createSettingsStore(new DatabaseSync(":memory:"), {});
+    assert.deepEqual(store.resolve().speakReplies, { value: true, source: "default" });
+    assert.deepEqual(store.resolve().replyLanguage, { value: "auto", source: "default" });
+    assert.deepEqual(store.apply({ speakReplies: false, replyLanguage: "jp" }), ["speakReplies", "replyLanguage"]);
+    assert.deepEqual(store.resolve().speakReplies, { value: false, source: "owner" });
+    assert.deepEqual(store.resolve().replyLanguage, { value: "jp", source: "owner" });
+    assert.deepEqual(store.apply({ speakReplies: false }), []);
+    assert.deepEqual(store.apply({ speakReplies: null, replyLanguage: null }), ["speakReplies", "replyLanguage"]);
+    assert.deepEqual(store.resolve().speakReplies, { value: true, source: "default" });
+    assert.equal(settingsPatch.safeParse({ speakReplies: "yes" }).success, false);
+    assert.equal(settingsPatch.safeParse({ replyLanguage: "fr" }).success, false);
+  });
+
+  it("start new chats in Japanese only when the house language is Japanese", () => {
+    assert.equal(newThreadLocale("jp"), "jp");
+    assert.equal(newThreadLocale("en"), "en");
+    assert.equal(newThreadLocale("auto"), "en");
+  });
+});
+
+// Owner's plan r9: one switch turns her control of apps and windows off; the hub's NEF_BRIDGES=0 wins.
+describe("app and window control", () => {
+  it("is on by default, set by any app, and kept off by NEF_BRIDGES=0", () => {
+    const store = createSettingsStore(new DatabaseSync(":memory:"), {});
+    assert.deepEqual(store.resolve().bridges, { value: "on", source: "default" });
+    assert.deepEqual(store.apply({ bridges: "off" }), ["bridges"]);
+    assert.deepEqual(store.resolve().bridges, { value: "off", source: "owner" });
+    assert.equal(settingsPatch.safeParse({ bridges: "maybe" }).success, false);
+    const killed = createSettingsStore(new DatabaseSync(":memory:"), { bridges: "0" });
+    killed.apply({ bridges: "on" });
+    assert.deepEqual(killed.resolve().bridges, { value: "off", source: "env" });
   });
 });

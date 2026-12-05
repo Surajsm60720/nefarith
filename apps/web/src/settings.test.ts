@@ -1,7 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { VOICE_SETS, chatLabel, packFor, referencesLine, sourceNote, voiceFileLine, type VoiceFile } from "./settings.ts";
+import { REPLY_LANGUAGES, VOICE_SETS, chatLabel, packFor, referencesLine, sourceNote, voiceFileLine, voiceOnAtLoad, parseVoiceOverride, parseSettingsEvent, type VoiceFile } from "./settings.ts";
 
 describe("shared settings on the page", () => {
+  it("opens with voice as this device's switch left it, until the house choice changes after it", () => {
+    const owner = (value: boolean) => ({ value, source: "owner" as const });
+    // No house choice: what this browser had.
+    expect(voiceOnAtLoad(null, null, undefined)).toBe(true);
+    expect(voiceOnAtLoad("off", null, { value: true, source: "default" })).toBe(false);
+    // A house choice beats an old browser setting.
+    expect(voiceOnAtLoad("on", null, owner(false))).toBe(false);
+    // The switch flipped here survives a reload while the house choice is the one it overrode…
+    expect(voiceOnAtLoad("off", { on: false, house: true }, owner(true))).toBe(false);
+    expect(voiceOnAtLoad("on", { on: true, house: null }, undefined)).toBe(true);
+    // …and yields once the house choice changes.
+    expect(voiceOnAtLoad("off", { on: false, house: true }, owner(false))).toBe(false);
+    expect(voiceOnAtLoad("on", { on: true, house: false }, owner(true))).toBe(true);
+    expect(voiceOnAtLoad("off", { on: false, house: null }, owner(true))).toBe(true);
+  });
+
+  it("reads a stored override and a settings event, and refuses anything else", () => {
+    expect(parseVoiceOverride('{"on":false,"house":true}')).toEqual({ on: false, house: true });
+    expect(parseVoiceOverride('{"on":"no","house":true}')).toBeNull();
+    expect(parseVoiceOverride("off")).toBeNull();
+    expect(parseVoiceOverride(null)).toBeNull();
+    expect(parseSettingsEvent('{"changed":["speakReplies"],"speakReplies":{"value":false,"source":"owner"}}')).toEqual({
+      changed: ["speakReplies"],
+      speakReplies: { value: false, source: "owner" },
+    });
+    expect(parseSettingsEvent('{"changed":["replyLanguage"]}')).toEqual({ changed: ["replyLanguage"] });
+    expect(parseSettingsEvent("nope")).toBeNull();
+    expect(parseSettingsEvent('{"changed":"speakReplies"}')).toBeNull();
+  });
+
+  it("offers the reply languages the hub accepts", () => {
+    expect(REPLY_LANGUAGES.map((language) => language.id)).toEqual(["auto", "en", "jp"]);
+  });
+
   it("names the voice sets the way the Mac app does, with the hub's engine ids", () => {
     expect(VOICE_SETS.map((set) => [set.id, set.title])).toEqual([
       ["qwen", "Expressive"],

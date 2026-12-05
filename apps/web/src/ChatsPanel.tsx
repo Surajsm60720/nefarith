@@ -322,7 +322,7 @@ export function ChatsPanel({
         <div className="chats-tools">
           <button
             type="button"
-            className="memory-action chats-tool"
+            className="btn chats-tool"
             aria-pressed={selecting}
             onClick={() => {
               setSelecting((on) => !on);
@@ -337,7 +337,7 @@ export function ChatsPanel({
           {selecting ? null : (
             <button
               type="button"
-              className="memory-action chats-tool"
+              className="btn chats-tool"
               aria-expanded={pruneOpen}
               aria-controls="chats-prune"
               onClick={() => {
@@ -375,7 +375,7 @@ export function ChatsPanel({
               label={`Delete ${pruneCount || ""}`.trim()}
               confirmLabel={`Delete ${chatsWord(pruneCount)}?`}
               hint={`Press again to delete them. ${MEMORIES_STAY}`}
-              className="chats-danger"
+              baseClass="btn btn-danger"
               disabled={!pruneCount || pruneBlocked}
               busy={pending}
               // Exactly the chats marked in the list go, nothing the hub sees differently.
@@ -431,10 +431,10 @@ export function ChatsPanel({
                     onKeyDown={(event) => renameKey(event, chat.id)}
                     disabled={pending}
                   />
-                  <button type="submit" className="memory-action primary" disabled={pending}>
+                  <button type="submit" className="btn btn-primary" disabled={pending}>
                     Save
                   </button>
-                  <button type="button" className="memory-action" onClick={() => stopRename(chat.id)}>
+                  <button type="button" className="btn btn-quiet" onClick={() => stopRename(chat.id)}>
                     Cancel
                   </button>
                 </form>
@@ -462,7 +462,7 @@ export function ChatsPanel({
               <span className="thread-actions">
                 <button
                   type="button"
-                  className="thread-icon"
+                  className="btn btn-quiet btn-icon thread-icon"
                   aria-label={`Rename “${chat.title}”`}
                   title="Rename"
                   onClick={() => startRename(chat)}
@@ -470,7 +470,7 @@ export function ChatsPanel({
                   <PencilGlyph />
                 </button>
                 <ConfirmButton
-                  baseClass="thread-icon"
+                  baseClass="btn btn-quiet btn-icon thread-icon"
                   className="thread-delete"
                   label={<BinGlyph />}
                   ariaLabel={locked ? `Delete “${chat.title}” (still answering)` : `Delete “${chat.title}”`}
@@ -494,7 +494,7 @@ export function ChatsPanel({
           </p>
           <button
             type="button"
-            className="memory-action"
+            className="btn btn-quiet"
             disabled={!selectable.length}
             onClick={() => setSelected(allPicked ? new Set() : new Set(selectable.map((chat) => chat.id)))}
           >
@@ -504,7 +504,7 @@ export function ChatsPanel({
             label={selected.size ? `Delete ${selected.size}` : "Delete"}
             confirmLabel={`Delete ${chatsWord(selected.size)}?`}
             hint={`Press again to delete them. ${MEMORIES_STAY}`}
-            className="chats-danger"
+            baseClass="btn btn-danger"
             disabled={!selected.size}
             busy={pending}
             onConfirm={() => void remove({ ids: [...selected] }, [...selected])}
@@ -515,7 +515,7 @@ export function ChatsPanel({
       {undos.length ? (
         <div ref={undoBar} className="chats-undo" role="group" aria-label="Deleted">
           <p className="chats-undo-text">{undoText(undos)}</p>
-          <button type="button" className="memory-action primary" onClick={() => void bringBack()} aria-disabled={pending || undefined}>
+          <button type="button" className="btn btn-primary" onClick={() => void bringBack()} aria-disabled={pending || undefined}>
             Undo
           </button>
           <span

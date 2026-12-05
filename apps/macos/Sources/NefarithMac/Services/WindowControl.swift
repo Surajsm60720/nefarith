@@ -252,7 +252,7 @@ enum WindowControl {
     }
 
     @MainActor
-    private static func frontApp(own: pid_t, apps: [NSRunningApplication]) -> NSRunningApplication? {
+    static func frontApp(own: pid_t, apps: [NSRunningApplication]) -> NSRunningApplication? {
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != own, front.activationPolicy == .regular { return front }
         // Nefarith is in front: the topmost normal window of anyone else.
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -265,20 +265,20 @@ enum WindowControl {
 
     // MARK: Accessibility helpers
 
-    private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
+    static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success, let value else { return nil }
         return value as? T
     }
 
-    private static func set(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
+    static func set(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
         AXUIElementSetAttributeValue(element, name as CFString, value) == .success
     }
 
     /// The app's window to act on: its focused or main window if that's an ordinary window, else its
     /// first ordinary window on screen, else its first minimised one ("maximise that window" after
     /// "minimise my window": Finder's focused "window" was then its desktop, and nothing changed).
-    private static func frontWindow(of app: AXUIElement) -> AXUIElement? {
+    static func frontWindow(of app: AXUIElement) -> AXUIElement? {
         let ordinary = { (window: AXUIElement) -> Bool in
             let subrole: String? = attribute(window, kAXSubroleAttribute)
             // Finder's desktop is a "window" with no subrole; its own windows report as standard or dialog.
@@ -293,14 +293,14 @@ enum WindowControl {
         return windows.first { !minimized($0) } ?? windows.first
     }
 
-    private static func frame(of window: AXUIElement) -> CGRect? {
+    static func frame(of window: AXUIElement) -> CGRect? {
         guard let position: AXValue = attribute(window, kAXPositionAttribute), let size: AXValue = attribute(window, kAXSizeAttribute) else { return nil }
         var point = CGPoint.zero, extent = CGSize.zero
         guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
         return CGRect(origin: point, size: extent)
     }
 
-    private static func setFrame(_ window: AXUIElement, _ rect: CGRect) -> Bool {
+    static func setFrame(_ window: AXUIElement, _ rect: CGRect) -> Bool {
         var point = rect.origin, extent = rect.size
         guard let position = AXValueCreate(.cgPoint, &point), let size = AXValueCreate(.cgSize, &extent) else { return false }
         // Size, position, then size again: some apps clamp a size that doesn't fit where the window was.

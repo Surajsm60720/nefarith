@@ -1,5 +1,7 @@
 import { describeAction, installedApps, RAIL_VIEWS, type AppActionEvent, type ClientKind, type MacAction } from "./app-actions.ts";
 import { appOf, commandAction, parseMacCommands, type RecentTarget } from "./mac-commands.ts";
+import { macResults, type MacResult } from "./mac-results.ts";
+import type { MacCommandDone } from "./speaker-turn.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
@@ -32,6 +34,8 @@ export type TurnInput = {
   windowControl?: boolean;
   /** The apps installed on the Mac, for reading a command (tests pass their own). */
   apps?: () => string[];
+  /** The client reports each Mac action's result (`x-nef-results: 1`, mac-results.ts): the turn waits for them. */
+  reportsResults?: boolean;
   /**
    * Receives the turn's events in order: user, then per speaker agent,
    * delta/sentence…, done (or error). Not called until the owner's message is
@@ -49,6 +53,8 @@ export const RECENT_APP_MS = 10 * 60_000;
  */
 const recentApps = new Map<string, { target: RecentTarget; at: number }>();
 const lastActions = new Map<string, { actions: MacAction[]; at: number }>();
+/** Per chat: the apps of the last turn that acted on two or more ("open A, B and C", then "arrange them"). */
+const recentGroups = new Map<string, { apps: string[]; at: number }>();
 const fresh = <T extends { at: number }>(entry: T | undefined): T | undefined => (entry && Date.now() - entry.at < RECENT_APP_MS ? entry : undefined);
 
 /** The thread's active companion, or Nef when it names someone unknown. */
@@ -214,17 +220,26 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // once, before anyone answers; she's told what was done (mac-commands.ts).
     const apps = input.apps ?? installedApps;
     const recent = fresh(recentApps.get(thread.id));
-    let commands = parseMacCommands(content, apps(), { recent: recent?.target });
+    // "Let her control apps and windows" off (Settings › Permissions, or NEF_BRIDGES=0): nothing is read as a command.
+    const bridges = db.settings.resolve().bridges.value === "on";
+    const recentGroup = fresh(recentGroups.get(thread.id))?.apps;
+    // 5 Dec: "the latter option" answered her offer of two layouts.
+    const offer = existing.filter((message) => message.role === "assistant").at(-1)?.content;
+    let commands = bridges ? parseMacCommands(content, apps(), { recent: recent?.target, recentGroup, offer }) : [];
     // 4 Dec: "Can you do it again then?" ran nothing, and she said "Safari's open again".
     const repeated = commands.some((command) => command.kind === "repeat") ? (fresh(lastActions.get(thread.id))?.actions ?? []) : [];
     if (commands.some((command) => command.kind === "repeat") && !repeated.length) commands = [];
     const actions = repeated.length ? repeated : commands.flatMap((command) => commandAction(command) ?? []);
     const missing = commands.flatMap((command) => (command.kind === "missing_app" ? [command.name] : []));
-    const macCommand = commands.length ? { actions, missing, carriedOut: client === "macos", windowControl } : undefined;
+    const macCommand: MacCommandDone | undefined = commands.length ? { actions, missing, carriedOut: client === "macos", windowControl } : undefined;
+    /** The Mac app reports what came of each action; the turn waits for it, so she says what really happened. */
+    const results = client === "macos" && input.reportsResults ? (deps.macResults ?? macResults) : undefined;
     /** The first of the page's drawer panels opened this turn: the others are tabs beside it, so they don't switch it. */
     let railOpened: string | null = null;
     /** This turn's app and window actions, the hub's and hers. */
     const turnActions: MacAction[] = [];
+    /** The Mac's id for each of them, when it reports back. */
+    const turnIds = new Map<number, string>();
     const emitTurn: TurnEmit = (event, data) => {
       if (event === "action") {
         const action = data as AppActionEvent;
@@ -234,7 +249,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           railOpened = action.view;
         }
         if (action.type !== "open") {
-          turnActions.push(action);
+          const { id, ...plain } = action;
+          turnActions.push(plain as MacAction);
+          if (id) turnIds.set(turnActions.length - 1, id);
           const app = appOf(action);
           // A "recent" action keeps meaning the same window it did.
           const target: RecentTarget | undefined = app ? { app } : action.type === "window" && action.target === "front" ? { front: true } : undefined;
@@ -251,6 +268,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         macCommand,
         apps,
         recentMac: Boolean(recent),
+        bridges,
+        macResults: results,
         thread,
         content,
         source,
@@ -267,8 +286,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
     try {
       emit("user", userMessage);
+      const waiting: Promise<MacResult | null>[] = [];
       for (const action of macCommand?.carriedOut ? macCommand.actions : []) {
-        emitTurn("action", action);
+        const tracked = results?.track();
+        if (tracked) waiting.push(tracked.result);
+        emitTurn("action", tracked ? { ...action, id: tracked.id } : action);
         logUsage({
           kind: "info",
           thread_id: thread.id,
@@ -283,6 +305,26 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           chars: null,
           detail: `mac command: ${describeAction(action)}`,
           meta: JSON.stringify({ action, windowControl: windowControl ?? null }),
+        });
+      }
+      if (macCommand && waiting.length) {
+        // Before anyone speaks: what the Mac did with each (5 Dec: "Calculator's on the right half now." when it wasn't).
+        const settled = await Promise.all(waiting);
+        macCommand.outcomes = macCommand.actions.map((action, index) => ({ action, result: settled[index] ?? null }));
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: userMessage.id,
+          agent_id: null,
+          provider: "hub",
+          model: null,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail: `mac results: ${macCommand.outcomes.map((outcome) => outcome.result?.status ?? "no answer").join(", ")}`,
+          meta: JSON.stringify(macCommand.outcomes),
         });
       }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
@@ -303,6 +345,14 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         before = speaker;
       }
       // Only straight after: "do it again" after a joke isn't about apps.
+      // Only what worked: 5 Dec, a failed arrange of apps that weren't open became "them" for the next turn.
+      const worked = turnActions.filter((_action, index) => {
+        const id = turnIds.get(index);
+        const status = id ? results?.resultOf(id)?.status : "done";
+        return status === "done" || status === "partial";
+      });
+      const group = [...new Set(worked.flatMap((action) => (action.type === "arrange" ? action.apps : [appOf(action) ?? []].flat())))];
+      if (group.length >= 2) recentGroups.set(thread.id, { apps: group.slice(0, 6), at: Date.now() });
       if (turnActions.length) {
         if (lastActions.size > 200) for (const [id, seen] of lastActions) if (!fresh(seen)) lastActions.delete(id);
         lastActions.set(thread.id, { actions: [...turnActions], at: Date.now() });

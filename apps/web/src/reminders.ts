@@ -523,6 +523,8 @@ export function createEventChannel(deps: {
   url: string;
   open: (url: string) => EventSourceLike;
   onReminder: (event: ReminderEvent) => void;
+  /** A shared setting changed on some surface (`settings` event, raw JSON). */
+  onSettings?: (data: string) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -557,6 +559,10 @@ export function createEventChannel(deps: {
       if (source !== es) return;
       const event = parseReminderEvent(message.data);
       if (event) deps.onReminder(event);
+    });
+    es.addEventListener("settings", (message) => {
+      if (source !== es) return;
+      deps.onSettings?.(message.data);
     });
   }
 

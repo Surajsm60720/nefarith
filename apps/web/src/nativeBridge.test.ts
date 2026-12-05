@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appToOpen, windowToChange, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
+import { appToOpen, macMessage, windowToChange, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
 
 describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
@@ -18,6 +18,18 @@ describe("native bridge", () => {
     for (const view of ["memory", "reminders", "logs", "chats"]) expect(parseCommand({ type: "open", view })).toEqual({ type: "open", view });
     expect(parseCommand({ type: "open", view: "settings" })).toBeNull();
     expect(parseCommand({ type: "open" })).toBeNull();
+  });
+
+  // 5 Dec: the Mac reports back by the hub's id; several windows arrange in one go.
+  it("passes the hub's action on to the host with its id, checked", () => {
+    const id = "0b6f6a3e-6d8e-4b0a-9a51-3c2d8f2f7a10";
+    expect(macMessage({ type: "open_app", name: "TextEdit", id })).toEqual({ type: "openApp", name: "TextEdit", id });
+    expect(macMessage({ type: "window", op: "maximize", target: "recent", id })).toEqual({ type: "window", op: "maximize", target: "recent", id });
+    expect(macMessage({ type: "arrange", apps: ["TextEdit", "Notes"], layout: "main_left", id })).toEqual({ type: "arrange", apps: ["TextEdit", "Notes"], layout: "main_left", id });
+    expect(macMessage({ type: "arrange", apps: [], layout: "sideways" })).toEqual({ type: "arrange", apps: [] });
+    expect(macMessage({ type: "arrange", apps: ["TextEdit", "/bin/sh"] })).toBeNull();
+    expect(macMessage({ type: "open_app", name: "TextEdit", id: "../../x" })).toEqual({ type: "openApp", name: "TextEdit" });
+    expect(macMessage({ type: "open", view: "memory" })).toBeNull();
   });
 
   it("passes a window change on, checked", () => {
@@ -80,6 +92,9 @@ describe("views a companion opens", () => {
     expect(viewTarget("settings.voice")).toEqual({ kind: "native", view: "settings.voice" });
     expect(viewTarget("guide")).toEqual({ kind: "native", view: "guide" });
     expect(clientHeaders()).toEqual({ "x-nef-client": "macos" });
+    // A host that reports each Mac action's result says so: the hub waits for them.
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1", ax: true, results: true } };
+    expect(clientHeaders()).toEqual({ "x-nef-client": "macos", "x-nef-ax": "1", "x-nef-results": "1" });
     expect(viewTarget("settings.voice; rm")).toBeNull();
     expect(viewTarget(42)).toBeNull();
   });

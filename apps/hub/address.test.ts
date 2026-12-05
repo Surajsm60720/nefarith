@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { addressedAgent, addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
+import {
+  addressedAgent,
+  addressedAgents,
+  addressesEveryone,
+  asksEveryone,
+  useWakePhrases,
+  wakePhraseFromMemory,
+  wakePhrasesFrom,
+  type WakePhrase,
+} from "./address.ts";
 
 describe("addressedAgent", () => {
   const cases: [string, string, string | null][] = [
@@ -218,4 +227,100 @@ describe("asksEveryone", () => {
       assert.equal(asksEveryone(text), expected);
     });
   }
+});
+
+describe("the owner's own wake phrases", () => {
+  const phrases = wakePhrasesFrom([
+    { key: "wake.yuri", content: "Calls Yuri with “Sis”" },
+    { key: "wake.capella", content: "Calls Ellie with “Hey doc”" },
+    { key: "wake.amethyst", content: "Calls Amy with 「お姉ちゃん」" },
+    { key: "wake.nobody", content: "Calls Nobody with “Boss”" },
+    { key: "name", content: "Name: Sam" },
+  ]);
+
+  it("read the phrase out of a wake.<id> memory, as the Mac app does", () => {
+    assert.equal(wakePhraseFromMemory("Calls Nef with “Hey Nef”"), "Hey Nef");
+    assert.equal(wakePhraseFromMemory('Calls Yuri with "Sis!"'), "Sis");
+    assert.equal(wakePhraseFromMemory("Wakes to Sunny with little star."), "little star");
+    assert.equal(wakePhraseFromMemory("Likes the rain"), null);
+    assert.deepEqual(phrases, [
+      { phrase: "Sis", id: "yuri" },
+      { phrase: "Hey doc", id: "capella" },
+      { phrase: "お姉ちゃん", id: "amethyst" },
+    ]);
+  });
+
+  const cases: [string, string | null][] = [
+    ["Sis, got a minute?", "yuri"],
+    ["sis got a minute", "yuri"],
+    ["hey sis, you around?", "yuri"],
+    ["Sis!", "yuri"],
+    ["Hey doc, my knee hurts", "capella"],
+    ["hi doc can you look at this", "capella"],
+    ["お姉ちゃん、ちょっと聞いて", "amethyst"],
+    // Not a call: a mention, a longer word, the phrase later on, a greeting-only phrase without its greeting.
+    ["Sis is coming over tonight", null],
+    ["sister act was on tv", null],
+    ["I told my sis about it", null],
+    ["doc, what's up", null],
+    // Mentions: the phrase is who the sentence is about (review, 5 Dec).
+    ["Sis just texted me", null],
+    ["sis can't come tonight", null],
+    ["Sis.", "yuri"],
+    ["Sis you up?", "yuri"],
+    ["お姉ちゃんが来た", null],
+    ["お姉ちゃんの部屋", null],
+  ];
+  for (const [text, expected] of cases) {
+    it(`${JSON.stringify(text)} → ${expected ?? "none"}`, () => {
+      assert.equal(addressedAgent(text, "nef", phrases), expected);
+    });
+  }
+
+  it("never count a mention, whatever the phrase", () => {
+    const family = wakePhrasesFrom([
+      { key: "wake.yuri", content: "Calls Yuri with “Boss”" },
+      { key: "wake.amethyst", content: "Calls Amy with “Mom”" },
+    ]);
+    assert.deepEqual(addressedAgents("Boss wants the report by 5", family), []);
+    assert.deepEqual(addressedAgents("Mom called earlier", family), []);
+    assert.deepEqual(addressedAgents("Boss, can you check this?", family), ["yuri"]);
+    assert.deepEqual(addressedAgents("mom you there?", family), ["amethyst"]);
+  });
+
+  it("skip phrases that are only a greeting or filler", () => {
+    const greetings = wakePhrasesFrom(["Hey", "Yo", "OK", "Morning", "Good morning", "Oh hey"].map((phrase) => ({ key: "wake.yuri", content: `Calls Yuri with “${phrase}”` })));
+    for (const text of ["Hey, what's for dinner?", "yo you up", "OK can you help", "Morning!", "good morning, everyone", "oh hey there"]) {
+      assert.deepEqual(addressedAgents(text, greetings), [], text);
+    }
+  });
+
+  it("let the owner's phrase win over a cast name inside it, as the Mac does", () => {
+    const named = wakePhrasesFrom([
+      { key: "wake.yuri", content: "Calls Yuri with “Amy”" },
+      { key: "wake.capella", content: "Calls Ellie with “Hey Nef”" },
+    ]);
+    assert.deepEqual(addressedAgents("Amy, got a minute?", named), ["yuri"]);
+    assert.deepEqual(addressedAgents("Hey Nef, you there?", named), ["capella"]);
+    assert.deepEqual(addressedAgents("Amy, and ellie, thoughts?", named), ["yuri", "capella"]);
+  });
+
+  it("keep the order with names said after the phrase, and change nothing without phrases", () => {
+    assert.deepEqual(addressedAgents("Sis, and amy, thoughts?", phrases), ["yuri", "amethyst"]);
+    assert.deepEqual(addressedAgents("Sis, got a minute?", []), []);
+    assert.equal(addressedAgent("Sis, got a minute?", "yuri", phrases), null);
+  });
+
+  it("are read from the hub's memories on every call once it points at them", () => {
+    let saved: WakePhrase[] = [];
+    useWakePhrases(() => saved);
+    assert.deepEqual(addressedAgents("Sis, got a minute?"), []);
+    saved = [{ phrase: "Sis", id: "yuri" }];
+    assert.deepEqual(addressedAgents("Sis, got a minute?"), ["yuri"]);
+    useWakePhrases(() => {
+      throw new Error("database closed");
+    });
+    assert.deepEqual(addressedAgents("Sis, got a minute?"), []);
+    useWakePhrases(() => []);
+  });
 });

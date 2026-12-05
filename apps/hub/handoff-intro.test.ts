@@ -570,3 +570,53 @@ describe("intentional memory", () => {
     assert.deepEqual([badId.statusCode, badId.json().reason], [404, "not-found"]);
   });
 });
+
+describe("the owner's own wake phrase and house language", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-wake-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  const agents = loadAgents(cfg.root);
+  const systems: string[] = [];
+  let db: Db;
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    app = await createApp({
+      cfg,
+      db,
+      anthropic: scripted(["mood happy 0.4\nAlways, for you.", "mood neutral 0.3\nOkay.", "mood neutral 0.3\nHi."], systems),
+      voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
+      speechCache: createSpeechCache(),
+      agents,
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("brings her on stage when a message opens with the phrase saved in Settings", async () => {
+    const saved = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Calls Yuri with “Sis”", key: "wake.yuri" } });
+    assert.equal(saved.statusCode, 201);
+    const threadId = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id as string;
+    const res = await app.inject({ method: "POST", url: `/api/threads/${threadId}/messages`, payload: { content: "Sis, got a minute?" } });
+    const seen = events(res.body).filter((e) => e.name === "agent").map((e) => e.data.id);
+    assert.deepEqual(seen, ["yuri"]);
+  });
+
+  it("starts new chats in Japanese when that's the house language, and keeps English replies under English", async () => {
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { replyLanguage: "jp" } })).statusCode, 200);
+    const jp = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread;
+    assert.equal(jp.voice_locale, "jp");
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { replyLanguage: "en" } });
+    const en = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread;
+    assert.equal(en.voice_locale, "en");
+    await app.inject({ method: "POST", url: `/api/threads/${en.id}/messages`, payload: { content: "元気？" } });
+    assert.match(systems.at(-1) ?? "", /Reply in English this turn/);
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { replyLanguage: null } });
+    await app.inject({ method: "POST", url: `/api/threads/${en.id}/messages`, payload: { content: "元気？" } });
+    assert.match(systems.at(-1) ?? "", /Reply in natural spoken Japanese/);
+  });
+});

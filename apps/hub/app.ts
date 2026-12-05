@@ -1,6 +1,8 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
-import { settingsPatch } from "./settings.ts";
+import { newThreadLocale, settingsPatch } from "./settings.ts";
+import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
+import { macResultBody, macResults, reportsResultsFrom } from "./mac-results.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -31,7 +33,7 @@ import { registerReminderRoutes } from "./reminder-routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
 import { createEventStream, lazySse } from "./sse.ts";
-import { FRIENDSHIP_DAILY_CAP, friendshipLevel } from "./turn-context.ts";
+import { FRIENDSHIP_DAILY_CAP, friendshipLevel, useHouseLanguage } from "./turn-context.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
 import { createTranslator, type Translate } from "./anthropic.ts";
@@ -151,6 +153,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const { cfg, db, anthropic, voice, speechCache, agents } = deps;
   const undoMs = deps.undoMs ?? UNDO_MS;
   const liveSpeech = createLiveSpeech();
+  // Turns read the owner's own wake phrases ("Sis" for Yuri) and the house reply
+  // language from this hub's database, fresh each time, so a change counts from the next message.
+  useWakePhrases(() => wakePhrasesFrom(db.memory.wakePhrases()));
+  useHouseLanguage(() => db.settings.resolve().replyLanguage.value);
   const app = Fastify({ logger: false });
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
   const logUsage = createUsageLog(db);
@@ -221,6 +227,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send(zodError(parsed.error));
     const changed = db.settings.apply(parsed.data);
     const settings = db.settings.resolve();
+    // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language.
+    if (changed.length) events.broadcast("settings", { changed, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage });
     // A new voice set takes effect on the next line she says, without a restart.
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
@@ -233,6 +241,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   registerVoiceModelRoutes(app, {
     models: deps.voiceModels ?? createVoiceModels({ root: cfg.root, designs: voiceDesigns }),
     designs: voiceDesigns,
+  });
+
+  // The Mac app says what came of an app or window action it was sent (mac-results.ts); the turn is waiting.
+  app.post("/api/mac/results", async (request, reply) => {
+    const parsed = macResultBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "id and status required" });
+    return { waiting: macResults.report(parsed.data) };
   });
 
   app.get("/api/health", async () => {
@@ -295,7 +310,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const rawTitle = parsed.success ? parsed.data.title?.trim() : "";
     const title = rawTitle ? rawTitle.slice(0, 80) : "New chat";
     const now = new Date().toISOString();
-    const thread = db.createThread(randomUUID(), title, now, "nef");
+    const thread = db.createThread(randomUUID(), title, now, "nef", newThreadLocale(db.settings.resolve().replyLanguage.value));
     return reply.code(201).send({ thread });
   });
 
@@ -531,6 +546,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         speak: parsed.data.speak === true,
         client: clientKind(request.headers["x-nef-client"]),
         windowControl: windowControlFrom(request.headers["x-nef-ax"]),
+        reportsResults: reportsResultsFrom(request.headers["x-nef-results"]),
         emit: sse.emit,
       });
     } finally {

@@ -9,7 +9,7 @@ struct ShortcutsPanel: View {
         @Bindable var prefs = model.prefs
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             SettingsCard(title: "Talk", footer: refusedText) {
-                CardRow {
+                CardRow(divider: false) {
                     Toggle(isOn: $prefs.talkShortcutEnabled) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Talk to whoever's on stage")
@@ -24,15 +24,6 @@ struct ShortcutsPanel: View {
                         set: { prefs.talkShortcut = $0 ?? .defaultTalk }), allowsClear: false, onCommit: reregister)
                         .disabled(!prefs.talkShortcutEnabled)
                 }
-                CardRow(divider: false) {
-                    Toggle(isOn: $prefs.keepListening) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Keep listening after she answers")
-                            Text("Stops when you go quiet for a few seconds, or press Esc.").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
-                } trailing: { EmptyView() }
             }
 
             WakePhraseCard()

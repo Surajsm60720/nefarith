@@ -19,6 +19,7 @@ final class Preferences {
         animateMenuBar = defaults.object(forKey: Key.animateMenuBar) as? Bool ?? true
         showListeningHUD = defaults.object(forKey: Key.showListeningHUD) as? Bool ?? true
         superviseServices = defaults.object(forKey: Key.superviseServices) as? Bool ?? true
+        controlApps = defaults.object(forKey: Key.controlApps) as? Bool ?? true
         appearance = defaults.string(forKey: Key.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
         talkShortcut = Self.decode(defaults.data(forKey: Key.talkShortcut)) ?? .defaultTalk
         companionShortcuts = Self.decode(defaults.data(forKey: Key.companionShortcuts)) ?? [:]
@@ -28,7 +29,17 @@ final class Preferences {
         wakeOnlyOnPower = defaults.bool(forKey: Key.wakeOnlyOnPower)
         voicePack = defaults.string(forKey: Key.voicePack).flatMap(VoicePack.init(rawValue:)) ?? .recommended
         capabilityToggles = Self.decode(defaults.data(forKey: Key.capabilityToggles)) ?? [:]
-        setupStep = defaults.integer(forKey: Key.setupStep)
+        // Steps were added to the tour: an owner midway through the older one resumes on the same step.
+        setupStep = SetupStep.migrated(
+            defaults.integer(forKey: Key.setupStep),
+            fromLayout: defaults.integer(forKey: Key.setupStepLayout),
+            completed: defaults.bool(forKey: Key.setupCompleted))
+        speechRecognition = defaults.object(forKey: Key.speechRecognition) as? Bool ?? true
+        speakReplies = defaults.object(forKey: Key.speakReplies) as? Bool
+        replyLanguage = defaults.string(forKey: Key.replyLanguage).flatMap(ReplyLanguage.init(rawValue:))
+        unsentSettings = Set(defaults.stringArray(forKey: Key.unsentSettings) ?? [])
+        defaults.set(setupStep, forKey: Key.setupStep)
+        defaults.set(SetupStep.layout, forKey: Key.setupStepLayout)
     }
 
     var setupCompleted: Bool { didSet { defaults.set(setupCompleted, forKey: Key.setupCompleted) } }
@@ -43,6 +54,8 @@ final class Preferences {
     var showListeningHUD: Bool { didSet { defaults.set(showListeningHUD, forKey: Key.showListeningHUD) } }
     /// Start and stop the hub and voice server with the app.
     var superviseServices: Bool { didSet { defaults.set(superviseServices, forKey: Key.superviseServices) } }
+    /// "Let her control apps and windows": open apps, change and arrange windows. Mirrored to the hub (`bridges`).
+    var controlApps: Bool { didSet { defaults.set(controlApps, forKey: Key.controlApps) } }
     var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     var talkShortcut: KeyShortcut { didSet { defaults.set(Self.encode(talkShortcut), forKey: Key.talkShortcut) } }
     var talkShortcutEnabled: Bool { didSet { defaults.set(talkShortcutEnabled, forKey: Key.talkShortcutEnabled) } }
@@ -60,6 +73,17 @@ final class Preferences {
     var capabilityToggles: [String: Bool] {
         didSet { defaults.set(Self.encode(capabilityToggles), forKey: Key.capabilityToggles) }
     }
+    /// Speech recognition in the voice server. Off ("I'll mostly type") starts it with
+    /// `NEF_STT=0`: less memory, but talking (shortcut, mic, wake phrases) can't hear you.
+    var speechRecognition: Bool { didSet { defaults.set(speechRecognition, forKey: Key.speechRecognition) } }
+    /// The hub's `speakReplies`, as chosen on this Mac; nil until the owner chooses (the hub's default is on).
+    var speakReplies: Bool? { didSet { defaults.set(speakReplies, forKey: Key.speakReplies) } }
+    /// The hub's `replyLanguage`, as chosen on this Mac; nil until the owner chooses (the hub's default follows each message).
+    var replyLanguage: ReplyLanguage? { didSet { defaults.set(replyLanguage?.rawValue, forKey: Key.replyLanguage) } }
+    /// Shared settings chosen here that the hub hasn't taken yet (it wasn't running). Sent
+    /// by `SharedSettings.reconcile` before anything is adopted from the hub, so a choice
+    /// made in setup isn't overwritten by an older one.
+    var unsentSettings: Set<String> { didSet { defaults.set(unsentSettings.sorted(), forKey: Key.unsentSettings) } }
 
     func isEnabled(_ capability: Capability) -> Bool { capabilityToggles[capability.rawValue] ?? true }
     func setEnabled(_ capability: Capability, _ on: Bool) { capabilityToggles[capability.rawValue] = on }
@@ -74,6 +98,7 @@ final class Preferences {
         static let animateMenuBar = "animateMenuBar"
         static let showListeningHUD = "showListeningHUD"
         static let superviseServices = "superviseServices"
+        static let controlApps = "controlApps"
         static let appearance = "appearance"
         static let talkShortcut = "talkShortcut"
         static let talkShortcutEnabled = "talkShortcutEnabled"
@@ -83,6 +108,12 @@ final class Preferences {
         static let wakeOnlyOnPower = "wakeOnlyOnPower"
         static let voicePack = "voicePack"
         static let capabilityToggles = "capabilityToggles"
+        /// Which tour `setupStep` counts in (`SetupStep.layout`); missing means the first, nine-step one.
+        static let setupStepLayout = "setupStepLayout"
+        static let speechRecognition = "speechRecognition"
+        static let speakReplies = "speakReplies"
+        static let replyLanguage = "replyLanguage"
+        static let unsentSettings = "unsentSettings"
     }
 
     private static func encode<T: Encodable>(_ value: T) -> Data? { try? JSONEncoder().encode(value) }
@@ -100,6 +131,26 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Sendable {
         case .system: "Automatic"
         case .light: "Light"
         case .dark: "Dark"
+        }
+    }
+}
+
+/// What language the companions reply in (the hub's `replyLanguage`).
+enum ReplyLanguage: String, CaseIterable, Identifiable, Sendable {
+    case auto, en, jp
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: "Follow my message"
+        case .en: "English"
+        case .jp: "Japanese"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .auto: "English, or Japanese when you write in Japanese."
+        case .en: "English, even when you write in Japanese."
+        case .jp: "New chats start in Japanese."
         }
     }
 }

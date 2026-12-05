@@ -82,7 +82,7 @@ describe("cast voices", () => {
     const agents = loadAgents(loadConfig().root);
     for (const agent of agents.values()) {
       const prompt = systemPromptFor(agent, "en", agents);
-      assert.match(prompt, /Your memory, reminder, open_view, open_app and control_window tools are your only tools here \(open_view opens this app's own screens; open_app opens an app installed on their Mac by name, and control_window moves, resizes, minimises, closes or quits an app's window, both only in the Mac app; nothing else on the Mac: no files, websites or commands\); call them, and never write a tool's name or a tool call as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
+      assert.match(prompt, /Your memory, reminder, open_view, open_app, control_window and arrange_windows tools are your only tools here \(open_view opens this app's own screens; open_app opens an app installed on their Mac by name, control_window moves, resizes, minimises, closes or quits an app's window, and arrange_windows tiles several apps' windows on the screen, all three only in the Mac app; nothing else on the Mac: no files, websites or commands\); call them, and never write a tool's name or a tool call as text[^\n]*fake results[^\n]*summon line, if it's someone else's/);
       assert.match(prompt, /end with exactly one line/);
     }
   });

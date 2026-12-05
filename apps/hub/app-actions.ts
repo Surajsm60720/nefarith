@@ -63,13 +63,45 @@ export const WINDOW_ARRANGEMENTS = ["left", "right", "center"] as const;
 export type WindowArrangement = (typeof WINDOW_ARRANGEMENTS)[number];
 
 /**
+ * How several apps' windows share the screen (`arrange`): columns side by side, rows top to bottom,
+ * the first on the left half with the others stacked on the right (or mirrored), or a grid.
+ */
+export const ARRANGE_LAYOUTS = ["columns", "rows", "main_left", "main_right", "grid"] as const;
+export type ArrangeLayout = (typeof ARRANGE_LAYOUTS)[number];
+
+/** What "so I can see them all" means with no layout named: two halves, one big and two stacked, a grid. */
+export function defaultLayout(count: number): ArrangeLayout {
+  return count <= 2 ? "columns" : count === 3 ? "main_left" : "grid";
+}
+
+/** "side by side", "Discord on the left half and the others stacked on the right": for her context line. */
+export function layoutWords(layout: ArrangeLayout, apps: string[]): string {
+  const [first, ...rest] = apps;
+  const others = rest.length ? listWords(rest) : "the others";
+  switch (layout) {
+    case "columns": return "side by side";
+    case "rows": return "one above the other";
+    case "main_left": return `${first ?? "one"} on the left half and ${others} stacked on the right`;
+    case "main_right": return `${first ?? "one"} on the right half and ${others} stacked on the left`;
+    case "grid": return "in a grid";
+  }
+}
+
+/** "A, B and C". */
+export function listWords(items: string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
  * An app or window action on the Mac. `target` is a named app, the frontmost other app's
  * window ("front"), Nefarith's own window ("self"), or the app the Mac last acted on as "the
  * window in front" ("recent": "minimise my window", then "maximise that window"; the hub never
  * learns which app that was, the Mac remembers it).
  */
-export type MacAction =
+export type MacAction = (
   | { type: "open_app"; name: string }
+  /** Several apps' windows tiled on the main screen; no apps: the windows on screen now (the Mac picks). */
+  | { type: "arrange"; apps: string[]; layout?: ArrangeLayout }
   | {
       type: "window";
       op: WindowOp;
@@ -78,15 +110,22 @@ export type MacAction =
       arrangement?: WindowArrangement;
       width?: number;
       height?: number;
-    };
+    }
+) & {
+  /** Set when the action is sent to a Mac that reports results (mac-results.ts). */
+  id?: string;
+};
 
 /** The `action` event a turn sends when a screen or an app should open, or a window change. */
 export type AppActionEvent = { type: "open"; view: AppView } | MacAction;
 
-export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window"] as const;
+export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows"] as const;
+/** The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off. */
+export const MAC_TOOL_NAMES: readonly string[] = ["open_app", "control_window", "arrange_windows"];
 
 /** Window changes that need the Mac's Accessibility permission (quit, hide and focus don't). */
 export function needsAccessibility(action: MacAction): boolean {
+  if (action.type === "arrange") return true;
   return action.type === "window" && action.target !== "self" && !["quit", "force_quit", "hide", "focus"].includes(action.op);
 }
 
@@ -100,6 +139,10 @@ export function quitCaveat(action: MacAction): string {
 /** "opened Google Chrome", "moved TextEdit's window to the left half": what was done, for her context line. */
 export function describeAction(action: MacAction): string {
   if (action.type === "open_app") return `opened ${action.name}`;
+  if (action.type === "arrange") {
+    const layout = action.layout ?? defaultLayout(action.apps.length || 3);
+    return action.apps.length ? `arranged ${listWords(action.apps)} ${layoutWords(layout, action.apps)}` : `arranged the windows on screen ${layoutWords(layout, [])}`;
+  }
   const whose =
     action.target === "self" ? "the Nefarith window" : action.target === "front" ? "the front window" : action.target === "recent" ? "that same window" : `${action.app}'s window`;
   const app = action.target === "app" ? action.app! : action.target === "self" ? "Nefarith" : action.target === "recent" ? "that same app" : "the front app";
@@ -128,11 +171,59 @@ export function asksWindowChange(ownerText: string): boolean {
  * when she names an app or a window (`named`), so "Moving on!" doesn't.
  */
 export function claimsWindowChange(reply: string, named = false): boolean {
-  const text = reply.replace(/[’]/g, "'");
+  // A question offers ("side by side, or stacked on the right?"); it doesn't claim.
+  const text = reply
+    .replace(/[’]/g, "'")
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !sentence.trim().endsWith("?"))
+    .join(" ");
   if (/\b(?:maximi[sz](?:ing|ed)|minimi[sz](?:ing|ed)|(?:left|right) half|full[\s-]?screen|force[\s-]?quit\w*|un-?minimi[sz]\w*)\b/i.test(text)) return true;
+  // 5 Dec: "Left one for Discord, Spotify and Octave stacked on the right. I'll set that up now." with nothing queued.
+  if (/\b(?:arrang(?:ing|ed)|tiling|tiled|re-?tiling)\b|\bsetting (?:that|it|them|this|those) up\b|\bstacked on the (?:left|right)\b|\bside by side\b/i.test(text)) return true;
+  if (promisesWindowChange(reply, named)) return true;
   const plain =
     /\b(?:opening|opened|launching|launched|moving|moved|putting|snapping|snapped|tiling|resizing|resized|closing|closed|quitting|quit|hiding|hidden|centring|centering|centred|centered|restoring|restored|bringing)\b|'s (?:open|closed|quit|back|up|gone|hidden|on the)\b/i;
   return plain.test(text) && (named || /\b(?:the|that|this|your|its|front) (?:window|app)\b|\bit's (?:open|closed|quit|back|gone)\b/i.test(text));
+}
+
+/** What she says when app and window control is off. */
+export const BRIDGES_OFF =
+  "opening apps and changing windows on their Mac is turned off. Say so in a few words: they can turn it back on in Nefarith's Settings › Permissions, \"Let her control apps and windows\". This app's own screens still open.";
+
+/**
+ * The owner wants several windows tiled ("arrange them", "side by side so I can see them all",
+ * "they are not tiled yet"). Words only: mac-commands.ts decides what gets arranged.
+ */
+export function asksArrange(ownerText: string): boolean {
+  return /\b(?:re-?arrange|arrange|tile|lay (?:\w+ )?out|organi[sz]e)\b|\bside[\s-]by[\s-]side\b|\bsee (?:them|these|those|all|both|everything)\b|\bstacked on the (?:right|left)\b|\b(?:in|into) a (?:grid|single (?:workspace|screen|space))\b|\b(?:not|aren't|isn't|weren't) (?:tiled|arranged)\b|\btid(?:y|ied) up (?:my |the )?(?:screen|windows|desktop)\b|\b(?:both|all) (?:visible|on screen)\b/i.test(
+    ownerText,
+  );
+}
+
+/**
+ * The owner asked a question about it, not for it ("What layouts could you do for these three?"). 5 Dec:
+ * her answer listed the options ("TextEdit on the left half, the others stacked on the right"), the claim
+ * check took that for a claim, and the forced pass arranged the wrong apps.
+ */
+export function asksForInfo(ownerText: string): boolean {
+  const text = ownerText.toLowerCase().replace(/[’]/g, "'").replace(/^(?:hey|hi|ok(?:ay)?|so|um+|uh+|hmm+|well|and|oh)\b[\s,.!]*/, "").trim();
+  return /^(?:what|which|how|why|where|when|who|is|are|does|did|should|tell me|any (?:ideas|options))\b/.test(text) && !/^(?:how about|what about)\b/.test(text);
+}
+
+/**
+ * Her reply promises a Mac change ("I'll set that up now", "Spotify and Octave are next, and I'll tile
+ * them", "I'll open it"). Never without it happening in the same turn.
+ */
+export function promisesWindowChange(reply: string, named = false): boolean {
+  const text = reply
+    .replace(/[’]/g, "'")
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !sentence.trim().endsWith("?"))
+    .join(" ");
+  if (/\bsetting (?:that|it|them|this|those) up\b/i.test(text)) return true;
+  if (/\b(?:i'll|i will|let me|i'm going to|i am going to|gonna|next,? i'll|then i'll)\s+(?:\w+\s+){0,2}(?:arrange|tile|stack|set (?:that|it|them|this|those) up|lay (?:them|it|those) out)\b/i.test(text)) return true;
+  const promise = /\b(?:i'll|i will|let me|i'm going to|i am going to|gonna|next,? i'll|then i'll)\s+(?:\w+\s+){0,2}(?:open|launch|put|move|snap|maximi[sz]e|minimi[sz]e|quit|close|hide|resize|cent(?:re|er)|restore|bring)\b|\b(?:are|is) next\b|\bnext up\b/i;
+  return promise.test(text) && (named || /\b(?:the|that|this|your|its|front) (?:window|app)\b|\b(?:it|them)\b/i.test(text));
 }
 
 /** The owner's words ask for something done to a window or app ("minimise", "put it on the left", "quit"). */
@@ -187,6 +278,20 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
         height: { type: "integer", description: "For resize, in points." },
       },
       required: ["op"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "arrange_windows",
+    description:
+      "Tile several apps' windows on their Mac's screen when they ask (\"put Notes and Safari side by side\", \"arrange them so I can see them all\", \"one on the left, the others stacked on the right\"). Opens nothing: open_app first for any that aren't open. Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says what happened to each.",
+    input_schema: {
+      type: "object",
+      properties: {
+        apps: { type: "array", items: { type: "string" }, description: "The apps, in order (the first gets the big space). Leave out for the windows on screen now." },
+        layout: { type: "string", enum: [...ARRANGE_LAYOUTS], description: "columns (side by side), rows (one above the other), main_left (first on the left half, the rest stacked on the right), main_right, grid. Leave out to pick by count." },
+      },
+      required: [],
       additionalProperties: false,
     },
   },
@@ -388,6 +493,8 @@ export function createAppToolbox(args: {
   done?: MacAction[];
   /** The Mac app said Nefarith may not control other apps' windows (Accessibility): false. Unknown: undefined. */
   windowControl?: boolean;
+  /** "Let her control apps and windows" is off (Settings › Permissions, or NEF_BRIDGES=0): false. */
+  bridges?: boolean;
   /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
   previousReply?: string;
 }) {
@@ -424,6 +531,8 @@ export function createAppToolbox(args: {
 
   const launched: string[] = [];
   function openApp(name: unknown): ToolOutcome {
+    const off = bridgesOff();
+    if (off) return off;
     const wanted = cleanAppName(name);
     if (!wanted) return { content: `Not opened: "${String(name).slice(0, 80)}" isn't an app's name. Only apps open, by name.`, is_error: true, status: "refused" };
     if (!asked) return { content: "Not opened: they didn't ask to open anything in their latest message.", is_error: true, status: "refused" };
@@ -446,8 +555,48 @@ export function createAppToolbox(args: {
     return { content: `Opened ${found} on their Mac.`, status: "opened" };
   }
 
+  /** The owner turned app and window control off: she says where to turn it back on. */
+  function bridgesOff(): ToolOutcome | null {
+    if (args.bridges !== false) return null;
+    return { content: `Not done: ${BRIDGES_OFF}`, status: "unavailable" };
+  }
+
+  function arrange(input: Record<string, unknown>): ToolOutcome {
+    const off = bridgesOff();
+    if (off) return off;
+    if (!asksWindowControl(args.ownerText) && !asksArrange(args.ownerText) && !asked && !args.previousReply) {
+      return { content: "Not done: they didn't ask for windows to be arranged in their latest message.", is_error: true, status: "refused" };
+    }
+    if (args.client !== "macos") {
+      return { content: "Can't do that from here: arranging windows on their Mac works only in the Nefarith Mac app, and they're in a browser. Tell them in a few words.", status: "unavailable" };
+    }
+    const layout = typeof input.layout === "string" && (ARRANGE_LAYOUTS as readonly string[]).includes(input.layout) ? (input.layout as ArrangeLayout) : undefined;
+    const wanted = Array.isArray(input.apps) ? input.apps.slice(0, 6) : [];
+    const installed = (args.apps ?? installedApps)();
+    const apps: string[] = [];
+    for (const name of wanted) {
+      const clean = cleanAppName(name);
+      if (!clean) return { content: `Not done: "${String(name).slice(0, 80)}" isn't an app's name.`, is_error: true, status: "refused" };
+      const found = installed.length ? matchApp(clean, installed) : clean;
+      if (!found) return { content: `No app called "${clean}" is installed on their Mac. Tell them in a few words.`, status: "unavailable" };
+      if (!apps.includes(found)) apps.push(found);
+    }
+    if (apps.length === 1) return { content: "Not done: arranging needs two apps or more (or none, for the windows on screen). For one app, use control_window.", is_error: true, status: "refused" };
+    const action: MacAction = { type: "arrange", apps, ...(layout ? { layout } : {}) };
+    const key = JSON.stringify(action);
+    if (changed.some((done) => JSON.stringify(done) === key) || args.done?.some((done) => JSON.stringify(done) === key)) return { content: "Already done.", status: "duplicate" };
+    changed.push(action);
+    args.onOpen(action);
+    if (args.windowControl === false) {
+      return { content: "Not done: their Mac hasn't allowed Nefarith to control other apps' windows yet. Tell them in a few words to allow Accessibility for Nefarith (a notice with a button is showing).", status: "unavailable" };
+    }
+    return { content: `Done: ${describeAction(action)}.`, status: "opened" };
+  }
+
   const changed: MacAction[] = [];
   function controlWindow(input: Record<string, unknown>): ToolOutcome {
+    const off = bridgesOff();
+    if (off) return off;
     const op = input.op;
     if (typeof op !== "string" || !(WINDOW_OPS as readonly string[]).includes(op)) {
       return { content: `Not done: "${String(op).slice(0, 40)}" isn't something a window can do.`, is_error: true, status: "refused" };
@@ -502,6 +651,7 @@ export function createAppToolbox(args: {
       if (call.name === "open_view") return open(input.view);
       if (call.name === "open_app") return openApp(input.name);
       if (call.name === "control_window") return controlWindow(input);
+      if (call.name === "arrange_windows") return arrange(input);
       return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
     },
     calls: () => calls,

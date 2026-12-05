@@ -90,4 +90,57 @@ import Testing
         #expect(NativeTalk.notice(for: .needsAccessibility, quit) == .accessibilityDenied)
         #expect(TalkNotice.windowTrouble("x").showsOverTheatre)
     }
+
+    /// 5 Dec: three apps opened, none arranged. The layouts, on a 1440×805 visible frame above a 70 pt Dock.
+    @Test func arrangesWindowsWithoutGapsOrOverlaps() {
+        let screen = CGRect(x: 0, y: 70, width: 1440, height: 805)
+        #expect(WindowControl.frames(.columns, count: 2, in: screen) == [CGRect(x: 0, y: 70, width: 720, height: 805), CGRect(x: 720, y: 70, width: 720, height: 805)])
+        // One on the left half, two stacked on the right: the first on top.
+        #expect(WindowControl.frames(.mainLeft, count: 3, in: screen) == [
+            CGRect(x: 0, y: 70, width: 720, height: 805),
+            CGRect(x: 720, y: 473, width: 720, height: 402),
+            CGRect(x: 720, y: 70, width: 720, height: 403),
+        ])
+        #expect(WindowControl.frames(.mainRight, count: 2, in: screen).first == CGRect(x: 720, y: 70, width: 720, height: 805))
+        #expect(WindowControl.frames(.rows, count: 2, in: screen) == [CGRect(x: 0, y: 473, width: 1440, height: 402), CGRect(x: 0, y: 70, width: 1440, height: 403)])
+        let grid = WindowControl.frames(.grid, count: 4, in: screen)
+        #expect(grid == [
+            CGRect(x: 0, y: 473, width: 720, height: 402), CGRect(x: 720, y: 473, width: 720, height: 402),
+            CGRect(x: 0, y: 70, width: 720, height: 403), CGRect(x: 720, y: 70, width: 720, height: 403),
+        ])
+        // Odd sizes: every layout covers the screen exactly, whatever the count.
+        let odd = CGRect(x: 0, y: 25, width: 1441, height: 877)
+        for layout in ArrangeLayout.allCases {
+            for count in 2...6 {
+                let frames = WindowControl.frames(layout, count: count, in: odd)
+                #expect(frames.count == count)
+                #expect(frames.allSatisfy { odd.contains($0) })
+                if layout != .grid || count == 4 || count == 2 { #expect(frames.reduce(0) { $0 + $1.width * $1.height } == odd.width * odd.height) }
+                for (a, first) in frames.enumerated() { for second in frames[(a + 1)...] { #expect(first.intersection(second).isEmpty || first.intersection(second).width * first.intersection(second).height == 0) } }
+            }
+        }
+        #expect(ArrangeLayout.byCount(2) == .columns && ArrangeLayout.byCount(3) == .mainLeft && ArrangeLayout.byCount(4) == .grid)
+    }
+
+    @Test func readsAnArrangeAction() {
+        #expect(ArrangeCommand(["type": "arrange", "apps": ["TextEdit", "Notes"], "layout": "main_left"]) == ArrangeCommand(apps: ["TextEdit", "Notes"], layout: .mainLeft))
+        #expect(ArrangeCommand(["type": "arrange", "apps": [String]()]) == ArrangeCommand(apps: []))
+        #expect(ArrangeCommand(["type": "arrange", "apps": ["TextEdit"]]) == nil)
+        #expect(ArrangeCommand(["type": "arrange", "apps": ["/bin/sh", "Notes"]]) == nil)
+    }
+
+    /// What goes back to the hub, so she says what really happened.
+    @Test func reportsWhatHappened() {
+        let move = WindowCommand(op: .move, target: .app("Calculator"), arrangement: .right)
+        #expect(NativeTalk.report(for: .done, move) == NativeTalk.MacReport(status: "done"))
+        #expect(NativeTalk.report(for: .notFound, move) == NativeTalk.MacReport(status: "not_found", detail: "no Calculator window, or it isn't running"))
+        #expect(NativeTalk.report(for: .stillRunning("TextEdit"), WindowCommand(op: .quit, target: .app("TextEdit"))).status == "still_running")
+        var arranged = WindowControl.Arranged()
+        arranged.placed = ["TextEdit"]
+        arranged.missed = [("Notes", "no window")]
+        #expect(NativeTalk.report(for: arranged) == NativeTalk.MacReport(status: "partial", detail: "Notes: no window"))
+        arranged.placed = []
+        #expect(NativeTalk.report(for: arranged).status == "not_found")
+        #expect(NativeTalk.report(for: WindowControl.Arranged(placed: ["A", "B"])) == NativeTalk.MacReport(status: "done"))
+    }
 }

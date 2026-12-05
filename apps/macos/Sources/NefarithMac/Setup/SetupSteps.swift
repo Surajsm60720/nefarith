@@ -267,6 +267,32 @@ struct BrainStep: View {
     }
 }
 
+// MARK: - Speaking
+
+struct SpeechStep: View {
+    var body: some View {
+        StepPage(
+            title: "Talking and listening",
+            subtitle: "Whether they read replies out loud, and whether you'll talk to them or mostly type."
+        ) {
+            SpeechPanel()
+        }
+    }
+}
+
+// MARK: - Language
+
+struct LanguageStep: View {
+    var body: some View {
+        StepPage(
+            title: "Language",
+            subtitle: "They speak English and Japanese. Pick what they reply in."
+        ) {
+            LanguagePanel()
+        }
+    }
+}
+
 // MARK: - Permissions
 
 struct PermissionsStep: View {
@@ -356,6 +382,47 @@ struct PrivacyStep: View {
     }
 }
 
+// MARK: - Connectors
+
+/// A look at what's coming. Nothing here can be turned on yet.
+struct ConnectorsStep: View {
+    private static let upcoming: [(symbol: String, title: String, text: String)] = [
+        ("calendar", "Calendar", "Your events, so they know what your day looks like."),
+        ("note.text", "Notes", "Notes you choose to share with them."),
+        ("folder", "Files", "Folders you pick, read on this Mac."),
+        ("server.rack", "Homelab", "Your own servers and what's running on them."),
+        ("play.tv", "AniList and MyAnimeList", "What you're watching and reading."),
+        ("puzzlepiece.extension", "MCP servers", "Tools from MCP servers you add."),
+        ("square.stack.3d.up", "LifeOS", "What you keep in LifeOS."),
+    ]
+
+    var body: some View {
+        StepPage(
+            title: "Connectors are on the way",
+            subtitle: "Later you'll be able to connect apps and services they can read from. None of these work yet, and nothing is connected."
+        ) {
+            SettingsCard {
+                ForEach(Array(Self.upcoming.enumerated()), id: \.offset) { i, item in
+                    CardRow(divider: i < Self.upcoming.count - 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                            Image(systemName: item.symbol)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                Text(item.text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } trailing: {
+                        StatusLabel(text: "Coming later", tone: .neutral)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Ready
 
 struct ReadyStep: View {
@@ -389,7 +456,7 @@ struct ReadyStep: View {
                         HStack {
                             Button("Show Logs") { NSWorkspace.shared.open(ManagedProcess.logsDirectory) }
                             Button("Try Again") { Task { await model.services.startAll(repo: model.repo) } }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.glassProminent)
                         }
                     }
                 }

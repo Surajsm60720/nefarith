@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
+import { asksArrange, claimsWindowChange, createAppToolbox as makeToolbox, defaultLayout, describeAction } from "./app-actions.ts";
 import { APP_TOOLS, APP_VIEWS, appFolders, asksToOpen, claimsToOpen, cleanAppName, deniesOpening, clientKind, createAppToolbox, installedApps, matchApp, viewNamed, type AppActionEvent } from "./app-actions.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ function box(ownerText: string, client: "macos" | "web" = "macos") {
 
 describe("open_view", () => {
   it("is one closed tool listing every view", () => {
-    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app", "control_window"]);
+    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app", "control_window", "arrange_windows"]);
     assert.equal(APP_TOOLS[0]!.input_schema.additionalProperties, false);
     assert.deepEqual((APP_TOOLS[0]!.input_schema.properties.view as { enum: string[] }).enum, [...APP_VIEWS]);
     assert.ok(Object.isFrozen(APP_TOOLS));
@@ -258,5 +259,48 @@ describe("control_window", () => {
     assert.equal(events.length, 1);
     // Quitting needs no permission.
     assert.equal(winBox("quit Safari", "macos", { windowControl: false }).tools.apply(win({ op: "quit", app: "Safari" })).status, "opened");
+  });
+});
+
+// 5 Dec: "Left one for Discord, Spotify and Octave stacked on the right. I'll set that up now." and nothing ran.
+describe("claims and promises about the Mac", () => {
+  it("catches what she says is done or about to be", () => {
+    for (const said of [
+      "Left one for Discord, Spotify and Octave stacked on the right. I'll set that up now.",
+      "Spotify and Octave are next, and I'll tile them.",
+      "Arranging them now.",
+      "Safari's open again. I'll put it on the right half.",
+      "I'll open it for you.",
+    ]) assert.ok(claimsWindowChange(said, true), said);
+    assert.ok(claimsWindowChange("Next I'll move it over.", false));
+  });
+  it("lets an offer or plain talk through", () => {
+    for (const said of ["Want them side by side, or one on the left and two stacked on the right?", "Moving on! My day was lovely.", "I'll tell you tomorrow."]) {
+      assert.ok(!claimsWindowChange(said, false), said);
+    }
+  });
+});
+
+describe("arranging windows", () => {
+  it("picks a layout by count and says it plainly", () => {
+    assert.deepEqual([2, 3, 4, 5].map(defaultLayout), ["columns", "main_left", "grid", "grid"]);
+    assert.equal(describeAction({ type: "arrange", apps: ["Discord", "Spotify", "Octave"] }), "arranged Discord, Spotify and Octave Discord on the left half and Spotify and Octave stacked on the right");
+    assert.equal(describeAction({ type: "arrange", apps: [], layout: "grid" }), "arranged the windows on screen in a grid");
+  });
+  it("hears an ask to tile", () => {
+    for (const text of ["they are not tiled yet", "arrange them so I can see them all", "put them side by side", "in a single workspace"]) assert.ok(asksArrange(text), text);
+    assert.ok(!asksArrange("I'm so tired today"));
+  });
+  it("the tool sends one arrange action, checks names, and says off when it's off", () => {
+    const events: AppActionEvent[] = [];
+    const apps = () => ["TextEdit", "Notes", "Calculator"];
+    const tools = makeToolbox({ ownerText: "put TextEdit and Notes side by side", client: "macos", onOpen: (event) => events.push(event), apps });
+    assert.equal(tools.apply({ id: "1", name: "arrange_windows", input: { apps: ["textedit", "notes"], layout: "columns" } }).status, "opened");
+    assert.deepEqual(events, [{ type: "arrange", apps: ["TextEdit", "Notes"], layout: "columns" }]);
+    assert.equal(tools.apply({ id: "2", name: "arrange_windows", input: { apps: ["Photoshop", "Notes"] } }).status, "unavailable");
+    const off = makeToolbox({ ownerText: "open Notes", client: "macos", onOpen: (event) => events.push(event), apps, bridges: false });
+    const outcome = off.apply({ id: "3", name: "open_app", input: { name: "Notes" } });
+    assert.match(outcome.content, /turned off[^]*Settings › Permissions/);
+    assert.equal(events.length, 1);
   });
 });

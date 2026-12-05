@@ -225,7 +225,7 @@ private struct PillBody: View {
     /// Red when something needs fixing; amber when trying again is enough.
     private static func tone(_ notice: TalkNotice) -> Color {
         switch notice {
-        case .unheard, .busy, .voicesStarting, .accessibilityDenied, .windowTrouble: Color(hex: 0xF5A524)
+        case .unheard, .busy, .voicesStarting, .listeningOff, .accessibilityDenied, .windowTrouble: Color(hex: 0xF5A524)
         case .micDenied, .hubDown, .failed: Color(hex: 0xF0524F)
         }
     }
