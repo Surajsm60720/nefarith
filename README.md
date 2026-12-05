@@ -1,8 +1,45 @@
-# Nefarith
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="apps/macos/Support/AppIcon-Light-1024.png">
+    <img src="apps/macos/Support/AppIcon-1024.png" alt="Nefarith app icon: a speech bubble with five voice bars" width="112">
+  </picture>
+</p>
 
-Private companion hub: five agents on one stage, chat in the browser, speak on request.
+<h1 align="center">Nefarith</h1>
 
-You talk to whoever is **on stage**. Agents can hand off (`summon` / `hand_back`). Text comes first; **Say that** plays the voice. An **EN | JP** toggle switches reply language and Kokoro voice presets.
+<p align="center">Five companions on your Mac who talk out loud and remember you.</p>
+
+<p align="center">
+  <img alt="macOS 26" src="https://img.shields.io/badge/macOS-26-1f1f24?logo=apple&logoColor=white">
+  <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-required-1f1f24?logo=apple&logoColor=white">
+  <img alt="Node 24" src="https://img.shields.io/badge/Node-24-5FA04E?logo=nodedotjs&logoColor=white">
+  <img alt="Voices run on your Mac with MLX" src="https://img.shields.io/badge/voices-on%20device-3E8C8A">
+</p>
+
+<p align="center">
+  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Amy in the centre with the others beside her, Talk to Amy (⌥Space), and a box to add a reminder or note" width="360">
+</p>
+
+Nef runs the house. Yuri is the calm older sister who finds the weak spot in a plan before you do. Ellie complains, then finishes the job faster than anyone. Amy takes the hard, careful work and worries about getting it right. Sunny gets a rough version in front of you before you've finished asking.
+
+One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nef hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
+
+## What it does
+
+- Replies are spoken as they're written. Press ⌥Space in any app and keep talking until you go quiet, or turn on "Hey Nef" and call one of them the way you'd call Siri.
+- "Remember that I hate early meetings" is saved for all five. When one of them wants to remember something on her own, it waits for your OK, and you can edit or forget anything in the Memory tab.
+- Reminders are said out loud by whoever set them, in her own words, with Done and Snooze under the line. With the window closed you hear her through a small pill at the top of the screen.
+- "Open Discord, Spotify and Octave and let me see them all" opens the three and tiles them. They can also minimise, maximise, snap windows to halves and quit apps; if something didn't work they say so. One switch in Settings turns all of that off.
+- Voices (Qwen3-TTS, Kokoro) and speech recognition (Qwen3-ASR) run on your Mac with MLX. Chat goes to Claude. Chats, memories, notes and reminders sit in one SQLite file.
+
+The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/settings-voice.jpg" alt="Voice settings: the Expressive and Light voice sets, and each local model installed and checked"><br><sub>Voice models download and check themselves from Settings.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/settings-shortcuts.jpg" alt="Shortcuts settings: ⌥Space to talk, wake phrases, and ⌥1 to ⌥5 to call each companion"><br><sub>⌥Space talks to whoever's on stage. ⌥1–⌥5 calls one in.</sub></td>
+  </tr>
+</table>
 
 ## Stack
 
@@ -166,11 +203,11 @@ npm run dev                                                                    #
 
 ## Usage
 
-1. Open the page and talk to Nef, or tap a companion on the cast strip. Each one greets you in her own way.
+1. Open the Mac app (or the page) and talk to Nef, or tap a companion on the cast strip. Each one greets you in her own way.
 2. Ask for a job ("rename my screenshots by date"). Nef hands it to whoever fits, and that companion walks on and answers.
-3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Capella's friendship level.
+3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Ellie's friendship level.
 4. Drop markdown files into `notes/`. The companions search them when your message matches.
-5. **Say that** plays the last reply in the speaker's voice, with each sentence's mood.
+5. Replies are spoken as they arrive; the Script view replays any line in the speaker's voice.
 6. **EN | JP** switches reply language and voices. **Logs** shows timing, tokens, and cost.
 
 ## Checks
