@@ -12,6 +12,7 @@ Questions that need the owner before the work goes further. Newest first. When o
 
 ## Settled
 
+- **5 Dec 2026**: M1 (notes, the memory dot on the menu bar icon, reminders with the window closed) tested by the owner along with everything before it. The next milestone is M2, connectors, read-only first: a Connectors screen with each one off until turned on, then Calendar, AniList / MyAnimeList, Prometheus and music suggestions.
 - **5 Dec 2026**: today's work, in the owner's order: she only says an action is done once the Mac reports it done, and never promises one she hasn't taken; one switch (Settings, or `NEF_BRIDGES=0`) turns off every Mac action; arranging several windows at once; custom wake phrases bring her on stage; "Hey Siri" never wakes Yuri; setup gains speech, language and a connectors preview (nothing on by default). Notes, the M1 badge, connectors and distribution wait.
 - **5 Dec 2026**: Ollama is gone from this Mac (program, models, the saved choice); the "Ollama, on this Mac" chat option stays for others. Voice models are downloaded and checked from the app or `npm run voices:download` / `voices:verify`, pinned to exact revisions (`services/voice/models.lock.json`); the voice server never downloads on its own.
 - **4 Dec 2026**: hands-free talk and wake phrases ship with the wake listener paused while the screen is locked or asleep, and optionally on battery. Companions act on the Mac (open apps, control windows) without a confirmation per action; Accessibility permission is asked for once.
