@@ -56,6 +56,9 @@ final class Preferences {
     var superviseServices: Bool { didSet { defaults.set(superviseServices, forKey: Key.superviseServices) } }
     /// "Let her control apps and windows": open apps, change and arrange windows. Mirrored to the hub (`bridges`).
     var controlApps: Bool { didSet { defaults.set(controlApps, forKey: Key.controlApps) } }
+    /// The hub was started with NEF_BRIDGES=0: app and window control is off there whatever is chosen here.
+    /// Not kept; learned on each reconcile.
+    var controlAppsHubOff = false
     var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     var talkShortcut: KeyShortcut { didSet { defaults.set(Self.encode(talkShortcut), forKey: Key.talkShortcut) } }
     var talkShortcutEnabled: Bool { didSet { defaults.set(talkShortcutEnabled, forKey: Key.talkShortcutEnabled) } }

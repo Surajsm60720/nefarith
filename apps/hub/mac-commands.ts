@@ -122,6 +122,9 @@ function appAliases(app: string): string[] {
   if (!words.length) return [];
   const out = new Set([words.join(" ")]);
   if (words.length > 1) out.add(words.join(""));
+  // "TextEdit" heard as "text edit" (5 Dec: "Put text edit, calculator, and notes side by side" left TextEdit out).
+  const humps = app.replace(/\.app$/, "").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  if (humps.split(" ").length > words.length && humps.split(" ").every((word) => word.length > 1)) out.add(humps);
   if (words.length > 1 && VENDORS.has(words[0]!)) {
     const rest = words.slice(1).join(" ");
     if (!ORDINARY.has(rest)) out.add(rest);
@@ -356,8 +359,10 @@ function sameVerb(previous: MacCommand, core: string, apps: string[], original: 
   const name = matchApp(core.replace(/^(?:the|my)\s+/, "").replace(/\s+(?:app|application|browser)$/, ""), apps, { strict: true });
   if (previous.kind === "window") return name ? { ...previous, target: { kind: "app", name } } : null;
   if (name) return { kind: "open_app", name };
+  // Only a name on its own ("…, Octave"): "open Notes, I like Music" names nothing missing.
+  if (core.split(/\s+/).length > 2) return null;
   const missing = missingName(core, original);
-  return missing ? { kind: "missing_app", name: missing } : null;
+  return missing && missing.split(/\s+/).every((word) => /^\p{Lu}/u.test(word)) ? { kind: "missing_app", name: missing } : null;
 }
 
 /*
@@ -385,14 +390,26 @@ export function layoutsIn(text: string): ArrangeLayout[] {
 /** A clause that asks for windows to be arranged, not just mentions a layout. */
 const ARRANGE_VERB = /^(?:re-?arrange|arrange|tile|lay (?:\w+ )?out|organi[sz]e|split (?:the |my )?screen|set (?:them|these|those) up)\b/;
 const PLURAL = /\b(?:them|these|those|they|all|both|everything|the (?:windows|apps)|all (?:two|three|four|of them))\b/;
+/** Words that put it on the screen ("arrange my windows"), not in a diary. */
+const ON_SCREEN = /\b(?:windows?|apps|screen|desktop)\b/;
+/** "set them up later": not now, so not a command. */
+const DEFERRED = /\b(?:later|tomorrow|tonight|another time|some other time|next (?:time|week)|in a (?:bit|while|minute)|when i'?m (?:back|done|ready))\b/;
+/** "arrange a meeting", "organise my week": an arrange verb with something other than windows. */
+const OTHER_OBJECT = /^(?:re-?arrange|arrange|tile|organi[sz]e|lay out|set up)\s+(?:(?:a|an)\s|(?:the|my|our|some|your)\s+(?!(?:\w+\s+)?(?:windows?|apps?|screen|desktop)\b))/;
 function arrangeClause(core: string, rest: string, apps: string[]): boolean {
   const about = commandCore(rest);
+  if (DEFERRED.test(about)) return false;
   // "organise my week" isn't about windows: it names them, two apps, or a layout.
-  const windowsMeant = PLURAL.test(about) || /\b(?:windows?|apps|screen)\b/.test(about) || layoutsIn(about).length > 0 || appsNamed(about, apps).length >= 2;
-  if (ARRANGE_VERB.test(core)) return windowsMeant;
+  const windowsMeant = PLURAL.test(about) || ON_SCREEN.test(about) || layoutsIn(about).length > 0 || appsNamed(about, apps).length >= 2;
+  if (ARRANGE_VERB.test(core)) return windowsMeant && !OTHER_OBJECT.test(core);
   if (/^(?:put|place|set|get|have|make|show|lay|move)\b/.test(core) && layoutsIn(about).length && (PLURAL.test(about) || appsNamed(about, apps).length >= 2)) return true;
-  if (/\bso (?:that )?i can see (?:them|these|those|all|both|everything)\b/.test(core)) return true;
-  return /^(?:they(?:'re| are)|those are|these are)\s+(?:still\s+)?not (?:tiled|arranged|side by side)/.test(core);
+  // "put them so I can see them all": only after a verb that places them ("put the kids to bed so I can see them all" isn't).
+  if (/^(?:put|place|lay|set|get|have|move|position|show|arrange|tile)\s+(?:them|these|those|all of them|all|both|everything|the (?:windows|apps))\b.*\bso (?:that )?i can see (?:them|these|those|all|both|everything)\b/.test(core)) return true;
+  // "they're not tiled yet", "they aren't side by side": ends there, or says how or "yet".
+  const not = core.match(/^(?:they(?:'re| are)|those are|these are|they aren't|those aren't|these aren't)\s+(?:still\s+)?(?:not\s+)?(?:tiled|arranged|side by side)\b(.*)$/);
+  if (!not || !/(?:'re| are)\s+(?:still\s+)?not\b|aren't/.test(core)) return false;
+  const after = not[1]!.trim();
+  return !after || /^(?:yet|still|properly)\b/.test(after) || layoutsIn(after).length > 0;
 }
 
 /** The arrangement a clause asks for: the apps it names (two or more), else this message's, else the last turn's. */
@@ -400,7 +417,8 @@ function readArrange(rest: string, apps: string[], touched: string[], recentGrou
   const named = appsNamed(rest, apps);
   const layout = layoutsIn(rest)[0];
   const chosen = named.length >= 2 ? named : touched.length >= 2 ? touched : recentGroup.length >= 2 ? recentGroup : named.length === 1 ? null : [];
-  if (!chosen) return null;
+  // With none known, everything on screen: only when they say windows or the screen ("they're not arranged by date" isn't).
+  if (!chosen || (!chosen.length && !ON_SCREEN.test(rest.toLowerCase()))) return null;
   return { kind: "arrange", apps: chosen.slice(0, 6), ...(layout ? { layout } : {}) };
 }
 
@@ -411,12 +429,17 @@ function layoutChoice(text: string, offer?: string): ArrangeLayout | null {
   const offers = offer.includes("?") || /\b(?:option|options|one:|two:|either)\b/i.test(offer);
   const offered = offers && /\b(?:windows?|tile|tiled|tiling|arrange|stack(?:ed)?|screen|half|halves|layout)\b/i.test(offer) ? layoutsIn(offer) : [];
   if (!offered.length) return null;
-  const said = commandCore(text);
-  if (said.length > 80) return null;
+  // A question ("what was the first thing you said?") or a no ("not the latter") picks nothing.
+  if (/[?？]\s*$/.test(text.trim())) return null;
+  const said = commandCore(text).replace(/[,.!]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!said || said.split(" ").length > 6 || /\b(?:no|not|nah|nope|don't|never|neither|nor|hate|ugly|worse|instead of)\b/.test(said)) return null;
   const named = layoutsIn(said);
-  if (named.length === 1 && said.split(/\s+/).length <= 8) return named[0]!;
-  if (/\b(?:the )?(?:latter|last|second|2nd)\b|\boption (?:two|2|b)\b/.test(said)) return offered.length >= 2 ? offered.at(-1)! : null;
-  if (/\b(?:the )?(?:former|first|1st)\b|\boption (?:one|1|a)\b/.test(said)) return offered[0]!;
+  if (named.length === 1) return named[0]!;
+  // The whole message is the pick: "the latter", "first one please", "the second option", "option b".
+  const LEAD = String.raw`^(?:(?:yes|yeah|ok(?:ay)?|sure|hmm+|um+)\s+)?(?:(?:let's (?:do|go with)|go with|i'll (?:take|go with)|i'd like|i want|do|take|try)\s+)?(?:the\s+)?`;
+  const TAIL = String.raw`(?:\s+(?:one|option|layout|choice|way))?(?:\s+(?:sounds good|works|is good|is fine|it is|then))?$`;
+  if (new RegExp(`${LEAD}(?:latter|second|2nd)${TAIL}`).test(said) || new RegExp(`${LEAD}option (?:two|2|b)${TAIL}`).test(said)) return offered.length >= 2 ? offered.at(-1)! : null;
+  if (new RegExp(`${LEAD}(?:former|first|1st)${TAIL}`).test(said) || new RegExp(`${LEAD}option (?:one|1|a)${TAIL}`).test(said)) return offered[0]!;
   // One layout offered ("Want them side by side?"): a plain yes takes it.
   if (offered.length === 1 && /^(?:yes|yeah|yep|sure|ok(?:ay)?|please|do it|do that|go ahead|sounds good|that works|perfect)\b/.test(said)) return offered[0]!;
   return null;

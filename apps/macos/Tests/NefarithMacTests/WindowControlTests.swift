@@ -144,3 +144,72 @@ import Testing
         #expect(NativeTalk.report(for: WindowControl.Arranged(placed: ["A", "B"])) == NativeTalk.MacReport(status: "done"))
     }
 }
+
+/// Review, 5 Dec: oversized windows, slivers, a launch that never answers, and the switch flipping back on.
+@Suite struct ArrangeEdges {
+    let visible = CGRect(x: 0, y: 0, width: 1710, height: 1074)
+
+    @Test func keepsAWindowThatsTooBigOnScreenTopFirst() {
+        // Notes in the last column, wider than its 570: pulled back left.
+        #expect(WindowControl.keptOnScreen(CGRect(x: 1140, y: 0, width: 701, height: 1074), in: visible) == CGRect(x: 1009, y: 0, width: 701, height: 1074))
+        // Taller than its row and pushed up under the menu bar: its top comes down to the visible top.
+        #expect(WindowControl.keptOnScreen(CGRect(x: 0, y: 537, width: 855, height: 700), in: visible) == CGRect(x: 0, y: 374, width: 855, height: 700))
+        // Taller than the whole screen: the top (title bar) stays reachable.
+        #expect(WindowControl.keptOnScreen(CGRect(x: 0, y: 0, width: 800, height: 1200), in: visible).maxY == visible.maxY)
+        // Already fits: untouched.
+        #expect(WindowControl.keptOnScreen(CGRect(x: 10, y: 10, width: 300, height: 300), in: visible) == CGRect(x: 10, y: 10, width: 300, height: 300))
+        #expect(WindowControl.overflows(CGSize(width: 701, height: 1074), CGSize(width: 570, height: 1074)))
+        #expect(!WindowControl.overflows(CGSize(width: 571, height: 1074), CGSize(width: 570, height: 1074)))
+    }
+
+    @Test func skipsSliversAndInvisibleWindows() {
+        func window(_ w: Double, _ h: Double, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowAlpha as String: alpha, kCGWindowBounds as String: CGRect(x: 0, y: 0, width: w, height: h).dictionaryRepresentation]
+        }
+        #expect(WindowControl.counts(window(800, 600)))
+        #expect(!WindowControl.counts(window(40, 600)))
+        #expect(!WindowControl.counts(window(800, 600, alpha: 0)))
+        #expect(!WindowControl.counts([:]))
+    }
+
+    @MainActor
+    @Test func aLaunchThatNeverAnswersDoesntStallTheQueue() async {
+        let value = await AppLauncher.firstOf(timeout: .milliseconds(50), fallback: { AppLauncher.Opened.failed("late") }) { _ in }
+        #expect(value == .failed("late"))
+        let quick = await AppLauncher.firstOf(timeout: .seconds(5), fallback: { AppLauncher.Opened.failed("late") }) { finish in finish(.done) }
+        #expect(quick == .done)
+    }
+}
+
+@Suite struct ControlAppsSwitch {
+    typealias Plan = SharedSettings.ControlAppsPlan
+
+    @Test func aChoiceTheHubHasntTakenIsSentAgainNotOverwritten() {
+        // Turned off here, the PATCH failed, and the hub still says the owner's "on": send "off" again.
+        #expect(SharedSettings.controlAppsPlan(hubValue: "on", source: "owner", local: false, unsent: true) == Plan(adopt: nil, push: "off", hubOff: false))
+        // Sent and taken: nothing to do.
+        #expect(SharedSettings.controlAppsPlan(hubValue: "off", source: "owner", local: false, unsent: true) == Plan(adopt: nil, push: nil, hubOff: false))
+    }
+
+    @Test func otherwiseTheHubsOwnerValueWins() {
+        #expect(SharedSettings.controlAppsPlan(hubValue: "off", source: "owner", local: true, unsent: false) == Plan(adopt: false, push: nil, hubOff: false))
+        #expect(SharedSettings.controlAppsPlan(hubValue: "on", source: "default", local: false, unsent: false) == Plan(adopt: nil, push: "off", hubOff: false))
+        #expect(SharedSettings.controlAppsPlan(hubValue: "on", source: "default", local: true, unsent: false) == Plan(adopt: nil, push: nil, hubOff: false))
+    }
+
+    @Test func theHubsEnvironmentHoldsItOff() {
+        #expect(SharedSettings.controlAppsPlan(hubValue: "off", source: "env", local: true, unsent: true) == Plan(adopt: nil, push: nil, hubOff: true))
+    }
+
+    @MainActor
+    @Test func aSentChoiceIsClearedOnlyIfStillCurrent() throws {
+        let name = "nefarith.tests.bridges.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = Preferences(defaults: defaults)
+        prefs.controlApps = false
+        #expect(SharedSettings.sentAndCurrent(["bridges": "off"], prefs) == ["bridges"])
+        prefs.controlApps = true
+        #expect(SharedSettings.sentAndCurrent(["bridges": "off"], prefs).isEmpty)
+    }
+}

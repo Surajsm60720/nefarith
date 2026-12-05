@@ -33,21 +33,25 @@ struct PermissionsPanel: View {
 /// The kill switch for opening apps and changing windows on this Mac (owner's plan r9).
 private struct ControlAppsCard: View {
     @Environment(AppModel.self) private var model
+    /// The hub was started with NEF_BRIDGES=0.
+    private var hubOff: Bool { model.prefs.controlAppsHubOff }
 
     var body: some View {
         SettingsCard(title: "Apps and windows", footer: "When off, the companions can't open, arrange or quit apps on this Mac. Nefarith's own screens still open.") {
             CardRow(divider: false) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Let her control apps and windows")
-                    Text("Opening apps, moving and arranging windows when you ask.").font(.caption).foregroundStyle(.secondary)
+                    Text(hubOff ? "Turned off for this hub." : "Opening apps, moving and arranging windows when you ask.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } trailing: {
                 Toggle(
                     "Let her control apps and windows",
-                    isOn: Binding(get: { model.prefs.controlApps }, set: { SharedSettings.setControlApps($0, model: model) })
+                    isOn: Binding(get: { model.prefs.controlApps && !hubOff }, set: { SharedSettings.setControlApps($0, model: model) })
                 )
                 .labelsHidden()
                 .toggleStyle(.flow)
+                .disabled(hubOff)
             }
         }
     }

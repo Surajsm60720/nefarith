@@ -97,17 +97,38 @@ export type MacCommandDone = { actions: MacAction[]; missing?: string[]; carried
 const HUB_TOOLS_NO_MAC = Object.freeze(HUB_TOOLS.filter((tool) => !MAC_TOOL_NAMES.includes(tool.name)));
 
 /** Her context's account of the hub's own commands: done, didn't happen (and why), or not confirmed. */
-export function macReport(command: MacCommandDone): { done?: string; failed?: string; unconfirmed?: string } {
+export function macReport(command: MacCommandDone): { done?: string; failed?: string; partial?: string; unconfirmed?: string } {
   const join = (items: string[]) => (items.length ? items.join(", then ") : undefined);
   if (!command.outcomes) return { done: join(command.actions.map(describeAction)) };
   const done = command.outcomes.filter((outcome) => outcome.result?.status === "done");
-  const failed = command.outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done");
+  const failed = command.outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done" && outcome.result.status !== "partial");
+  // 5 Dec: three windows tiled side by side, two overlapping a little, and she said "That didn't work".
+  const partial = command.outcomes.filter((outcome) => outcome.result?.status === "partial");
   const unconfirmed = command.outcomes.filter((outcome) => !outcome.result);
   return {
     done: join(done.map((outcome) => describeAction(outcome.action))),
     failed: failed.length ? failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result)}`).join("; ") : undefined,
+    partial: partial.length ? partial.map((outcome) => `${describeAction(outcome.action)} (${outcome.result?.detail ?? "some of it didn't work"})`).join("; ") : undefined,
     unconfirmed: unconfirmed.length ? unconfirmed.map((outcome) => describeAction(outcome.action)).join("; ") : undefined,
   };
+}
+
+/**
+ * Her tool's result once the Mac has answered: null when all of it was done. Not done says so; partly
+ * done says what didn't; no answer yet (an arrange may land seconds later) is asked for, not confirmed.
+ */
+export function toolResultReport(outcomes: MacOutcome[]): { content: string; status: "unavailable" | "opened" } | null {
+  const failed = outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done" && outcome.result.status !== "partial");
+  const partial = outcomes.filter((outcome) => outcome.result?.status === "partial");
+  const waiting = outcomes.filter((outcome) => !outcome.result);
+  if (!failed.length && !partial.length && !waiting.length) return null;
+  const lines: string[] = [];
+  const done = outcomes.filter((outcome) => outcome.result?.status === "done");
+  if (done.length) lines.push(`Done on their Mac: ${done.map((outcome) => describeAction(outcome.action)).join("; ")}.`);
+  if (failed.length) lines.push(`Not done on their Mac: ${failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result)}`).join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`);
+  if (partial.length) lines.push(`Partly done on their Mac: ${partial.map((outcome) => `${describeAction(outcome.action)}: ${outcome.result?.detail ?? "some of it didn't work"}`).join("; ")}. Say plainly what worked and what didn't.`);
+  if (waiting.length) lines.push(`Asked their Mac for it, but it hasn't confirmed yet: ${waiting.map((outcome) => describeAction(outcome.action)).join("; ")}. Say you've asked for it; don't say it's done, and don't say it didn't work.`);
+  return { content: lines.join(" "), status: failed.length || partial.length ? "unavailable" : "opened" };
 }
 
 /** Why an action didn't happen, in her context's words. */
@@ -662,7 +683,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** Off in Settings, and they asked for something on their Mac: she says where to turn it on. */
     const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
     /** Each app or window action her tools send, with the Mac's answer to come (mac-results.ts). */
-    const sentToMac: { action: MacAction; result: Promise<MacResult | null> }[] = [];
+    const sentToMac: { action: MacAction; result: Promise<MacResult | null>; settled: boolean }[] = [];
     /** Naming an app, she answers by doing it first: no words before the call (thinking-off models). */
     const forceToolFirst = windowAsked && appNamed;
     const appBox = createAppToolbox({
@@ -671,8 +692,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       previousReply,
       onOpen: (action) => {
         if (action.type === "open" || !input.macResults || !onMac) return emit("action", action);
-        const tracked = input.macResults.track();
-        sentToMac.push({ action, result: tracked.result });
+        // Opens she sent earlier this turn that the Mac may still be working through.
+        const tracked = input.macResults.track(sentToMac.filter((item) => item.action.type === "open_app" && !item.settled).length);
+        const item: (typeof sentToMac)[number] = { action, result: tracked.result, settled: false };
+        void tracked.result.then(() => (item.settled = true));
+        sentToMac.push(item);
         emit("action", { ...action, id: tracked.id });
       },
       done: macCommand?.carriedOut ? macCommand.actions : undefined,
@@ -777,12 +801,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             const sent = sentToMac.slice(sentBefore[index], sentBefore[index + 1] ?? sentToMac.length);
             if (!sent.length) return;
             const settled = await Promise.all(sent.map((item) => item.result));
-            const failed = sent.flatMap((item, at) => (settled[at]?.status === "done" ? [] : [`${describeAction(item.action)}: ${resultWords(settled[at] ?? null)}`]));
-            if (!failed.length) return;
-            results[index] = {
-              content: `Not done on their Mac: ${failed.join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`,
-              status: "unavailable",
-            };
+            const report = toolResultReport(sent.map((item, at) => ({ action: item.action, result: settled[at] ?? null })));
+            if (report) results[index] = report;
           }),
         );
         calls.forEach((call, index) => {
@@ -833,9 +853,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           appBox.calls() === 0 &&
           (windowTalk || appNamed || input.recentMac || asksWindowControl(content) || asksArrange(content)) &&
           // A question gets options described ("TextEdit on the left half…"): only a promise counts then.
+          // Arranging words count only about apps or windows: she names one, or they were just talking about them.
           (asksForInfo(content)
-            ? promisesWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0)
-            : claimsWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0))
+            ? promisesWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0 || windowTalk || Boolean(input.recentMac))
+            : claimsWindowChange(saidSoFar, appsNamed(saidSoFar, installed).length > 0 || windowTalk || asksArrange(content)))
         ) {
           emitStep(reader.flush());
           return { note: OPEN_NOTE, requireTool: true as const };

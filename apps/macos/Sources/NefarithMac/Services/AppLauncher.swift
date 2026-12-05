@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// Opens an app installed on the Mac by name, for a companion's `open_app` (apps/hub/app-actions.ts).
 ///
@@ -105,20 +106,52 @@ enum AppLauncher {
 
     /// Opens the app a companion asked for, and says once it has launched (or why not).
     @MainActor
-    static func open(named name: String) async -> Opened {
+    static func open(named name: String, timeout: Duration = .seconds(10)) async -> Opened {
         guard let url = bundle(named: name) else { return .notInstalled }
         NativeTalk.log("open app \(url.lastPathComponent)")
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        return await withCheckedContinuation { continuation in
+        // The Mac runs its actions one at a time: an open whose completion never comes mustn't stall the rest.
+        return await firstOf(timeout: timeout, fallback: {
+            await MainActor.run {
+                NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }
+                    ? .done
+                    : .failed("macOS didn't say it had opened within \(timeout.components.seconds) seconds")
+            }
+        }) { finish in
             NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
                 if let error {
                     NativeTalk.log("open app failed: \(error.localizedDescription)")
-                    continuation.resume(returning: .failed(error.localizedDescription))
+                    finish(.failed(error.localizedDescription))
                 } else {
                     NativeTalk.log("opened \(app?.localizedName ?? url.lastPathComponent) (pid \(app?.processIdentifier ?? 0))")
-                    continuation.resume(returning: .done)
+                    finish(.done)
                 }
+            }
+        }
+    }
+
+    /// Whichever comes first: the answer `start` gives, or `fallback`'s after `timeout`.
+    @MainActor
+    static func firstOf<T: Sendable>(
+        timeout: Duration,
+        fallback: @escaping @Sendable () async -> T,
+        _ start: (@escaping @Sendable (T) -> Void) -> Void
+    ) async -> T {
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        return await withCheckedContinuation { continuation in
+            let finish: @Sendable (T) -> Void = { value in
+                let first = answered.withLock { done in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(returning: value) }
+            }
+            start(finish)
+            Task {
+                try? await Task.sleep(for: timeout)
+                guard !answered.withLock({ $0 }) else { return }
+                finish(await fallback())
             }
         }
     }

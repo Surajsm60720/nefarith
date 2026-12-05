@@ -634,6 +634,14 @@ describe("a companion who comes in partway (4 Dec)", () => {
       assert.match(context, /Done just now, as they asked: the house opened TextEdit on their Mac/);
       assert.match(context, /It did NOT work on their Mac: moved TextEdit's window to the right half of the screen: nothing to act on[^\n]*TextEdit has no window/);
     });
+    it("a partly done arrange is said as partly done, not as a failure", async () => {
+      db.createThread("m1b", "New chat", new Date().toISOString(), "nef");
+      macAnswer = () => ({ status: "partial", detail: "Notes: placed, but it can't shrink to fit its space, so it overlaps a neighbour" });
+      const { context } = await say("m1b", "Arrange TextEdit and Notes side by side", "mood neutral 0.3\nThere.", "macos", { reportsResults: true });
+      macAnswer = null;
+      assert.match(context, /Partly done on their Mac: arranged TextEdit and Notes side by side \(Notes: placed, but/);
+      assert.doesNotMatch(context, /did NOT work/);
+    });
     it("says so when the Mac doesn't answer in time", async () => {
       db.createThread("m2", "New chat", new Date().toISOString(), "nef");
       const { context } = await say("m2", "quit Safari", "mood neutral 0.3\nAsked.", "macos", { reportsResults: true });
@@ -648,7 +656,17 @@ describe("a companion who comes in partway (4 Dec)", () => {
       await say("m3", "Can you tidy up my screen so TextEdit and Notes are both visible?", "mood neutral 0.3\nOnly TextEdit moved.", "macos", { reportsResults: true });
       replyCalls = [];
       macAnswer = null;
-      assert.match(toolResults[before]!, /^Not done on their Mac: arranged TextEdit and Notes side by side: only partly done \(Notes: no window\)/);
+      assert.match(toolResults[before]!, /^Partly done on their Mac: arranged TextEdit and Notes side by side: Notes: no window\. Say plainly what worked/);
+    });
+    it("her call with no answer yet is asked for, not called a failure (an arrange may land seconds later)", async () => {
+      db.createThread("m3b", "New chat", new Date().toISOString(), "nef");
+      macAnswer = null;
+      replyCalls = [{ name: "arrange_windows", input: { apps: ["TextEdit", "Notes"], layout: "columns" } }];
+      const before = toolResults.length;
+      await say("m3b", "Can you tidy up my screen so TextEdit and Notes are both visible?", "mood neutral 0.3\nAsked.", "macos", { reportsResults: true });
+      replyCalls = [];
+      assert.match(toolResults[before]!, /^Asked their Mac for it, but it hasn't confirmed yet: arranged TextEdit and Notes side by side\. Say you've asked for it/);
+      assert.doesNotMatch(toolResults[before]!, /Not done/);
     });
     it("opens three, arranges them, and takes a layout from her own offer", async () => {
       db.createThread("m4", "New chat", new Date().toISOString(), "nef");

@@ -10,23 +10,50 @@ extension SharedSettings {
         let bridges: Value?
     }
 
-    /// Chosen on this Mac: kept, then sent to the hub.
+    /// What a reconcile does with the switch.
+    struct ControlAppsPlan: Equatable {
+        /// The hub's value to take on here, if any.
+        var adopt: Bool?
+        /// This Mac's value to send, if any.
+        var push: String?
+        /// The hub's environment holds it off (NEF_BRIDGES=0).
+        var hubOff: Bool
+    }
+
+    /// A choice made here and not yet sent goes first; then a value set on any surface is taken;
+    /// otherwise this Mac's "off" is sent (the hub's default is on). The environment beats them all.
+    nonisolated static func controlAppsPlan(hubValue: String, source: String, local: Bool, unsent: Bool) -> ControlAppsPlan {
+        if source == "env" { return ControlAppsPlan(adopt: nil, push: nil, hubOff: hubValue != "on") }
+        let mine = local ? "on" : "off"
+        if unsent { return ControlAppsPlan(adopt: nil, push: mine == hubValue && source == "owner" ? nil : mine, hubOff: false) }
+        if source == "owner" { return ControlAppsPlan(adopt: hubValue == "on", push: nil, hubOff: false) }
+        return ControlAppsPlan(adopt: nil, push: local ? nil : "off", hubOff: false)
+    }
+
+    /// Chosen on this Mac: kept, then sent; if the hub doesn't take it, the next reconcile sends it again.
     @MainActor
     static func setControlApps(_ on: Bool, model: AppModel) {
         model.prefs.controlApps = on
-        Task { try? await update(["bridges": on ? "on" : "off"]) }
+        queue("bridges", on ? "on" : "off", model: model)
     }
 
-    /// The hub's value wins when someone set it (or its environment did); otherwise this Mac's choice is sent.
     @MainActor
     static func reconcileControlApps(_ model: AppModel) async {
         let request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let shared = (try? JSONDecoder().decode(Bridges.self, from: data))?.bridges else { return }
-        if shared.source == "owner" || shared.source == "env" {
-            model.prefs.controlApps = shared.value == "on"
-        } else if !model.prefs.controlApps {
-            try? await update(["bridges": "off"])
+        let prefs = model.prefs
+        let plan = controlAppsPlan(
+            hubValue: shared.value, source: shared.source,
+            local: prefs.controlApps, unsent: prefs.unsentSettings.contains("bridges")
+        )
+        prefs.controlAppsHubOff = plan.hubOff
+        if let adopt = plan.adopt, adopt != prefs.controlApps { prefs.controlApps = adopt }
+        if let push = plan.push {
+            guard (try? await update(["bridges": push])) != nil else { return }
+            prefs.unsentSettings.subtract(sentAndCurrent(["bridges": push], prefs))
+        } else if !plan.hubOff {
+            prefs.unsentSettings.remove("bridges")
         }
     }
 }

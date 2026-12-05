@@ -315,7 +315,7 @@ enum WindowControl {
 
     /// The screen a window (in Accessibility coordinates) is mostly on.
     @MainActor
-    private static func screen(containingAX rect: CGRect) -> NSScreen? {
+    static func screen(containingAX rect: CGRect) -> NSScreen? {
         let primary = NSScreen.screens.first?.frame.height ?? 0
         let cocoa = flipped(rect, primaryHeight: primary)
         let center = CGPoint(x: cocoa.midX, y: cocoa.midY)

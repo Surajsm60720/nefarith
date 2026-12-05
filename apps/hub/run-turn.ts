@@ -287,8 +287,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     try {
       emit("user", userMessage);
       const waiting: Promise<MacResult | null>[] = [];
+      let opensAhead = 0;
       for (const action of macCommand?.carriedOut ? macCommand.actions : []) {
-        const tracked = results?.track();
+        // The Mac runs them in order: an arrange after three opens starts only once they've launched.
+        const tracked = results?.track(opensAhead);
+        if (action.type === "open_app") opensAhead += 1;
         if (tracked) waiting.push(tracked.result);
         emitTurn("action", tracked ? { ...action, id: tracked.id } : action);
         logUsage({
@@ -352,7 +355,10 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         return status === "done" || status === "partial";
       });
       const group = [...new Set(worked.flatMap((action) => (action.type === "arrange" ? action.apps : [appOf(action) ?? []].flat())))];
-      if (group.length >= 2) recentGroups.set(thread.id, { apps: group.slice(0, 6), at: Date.now() });
+      if (group.length >= 2) {
+        if (recentGroups.size > 200) for (const [id, seen] of recentGroups) if (!fresh(seen)) recentGroups.delete(id);
+        recentGroups.set(thread.id, { apps: group.slice(0, 6), at: Date.now() });
+      }
       if (turnActions.length) {
         if (lastActions.size > 200) for (const [id, seen] of lastActions) if (!fresh(seen)) lastActions.delete(id);
         lastActions.set(thread.id, { actions: [...turnActions], at: Date.now() });

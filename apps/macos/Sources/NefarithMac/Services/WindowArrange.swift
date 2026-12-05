@@ -113,7 +113,9 @@ extension WindowControl {
             result.missed = [("windows", "fewer than two windows on screen to arrange")]
             return result
         }
-        let screen = NSScreen.screens.first ?? NSScreen.main
+        // The screen the first one's window is on (the owner's working screen), else the main one.
+        let firstWindow = targets.lazy.compactMap { $0.1 }.compactMap { frontWindow(of: AXUIElementCreateApplication($0.processIdentifier)) }.first
+        let screen = firstWindow.flatMap { frame(of: $0) }.flatMap { screen(containingAX: $0) } ?? NSScreen.main ?? NSScreen.screens.first
         guard let screen else { return result }
         let primary = screen.frame.height
         let spots = frames(command.layout ?? .byCount(targets.count), count: targets.count, in: screen.visibleFrame)
@@ -128,15 +130,16 @@ extension WindowControl {
             }
             _ = set(window, kAXMinimizedAttribute, kCFBooleanFalse)
             if setFrame(window, flipped(spot, primaryHeight: primary)) {
-                // A window with a minimum size wider or taller than its spot (Notes, TextEdit's Open panel) still stays on screen.
+                // A window with a minimum size bigger than its spot (Notes, TextEdit's Open panel) still stays on
+                // screen, its top below the menu bar; it overlaps a neighbour, and the report says so.
                 if let placed = frame(of: window) {
                     let cocoa = flipped(placed, primaryHeight: primary)
-                    let visible = screen.visibleFrame
-                    let x = min(cocoa.minX, visible.maxX - cocoa.width), y = max(cocoa.minY, visible.minY)
-                    if x != cocoa.minX || y != cocoa.minY {
-                        var point = flipped(CGRect(x: max(x, visible.minX), y: y, width: cocoa.width, height: cocoa.height), primaryHeight: primary).origin
+                    let kept = keptOnScreen(cocoa, in: screen.visibleFrame)
+                    if kept.origin != cocoa.origin {
+                        var point = flipped(kept, primaryHeight: primary).origin
                         if let value = AXValueCreate(.cgPoint, &point) { _ = set(window, kAXPositionAttribute, value) }
                     }
+                    if overflows(cocoa.size, spot.size) { result.missed.append((app.localizedName ?? name, "placed, but it can't shrink to fit its space, so it overlaps a neighbour")) }
                 }
                 AXUIElementPerformAction(window, kAXRaiseAction as CFString)
                 result.placed.append(app.localizedName ?? name)
@@ -150,18 +153,41 @@ extension WindowControl {
         return result
     }
 
+    /// `window` (AppKit coordinates) moved, not resized, so it's on `visible`: its top edge first (never
+    /// under the menu bar), then its left edge.
+    static func keptOnScreen(_ window: CGRect, in visible: CGRect) -> CGRect {
+        var x = min(window.minX, visible.maxX - window.width)
+        x = max(x, visible.minX)
+        var y = max(window.minY, visible.minY)
+        y = min(y, visible.maxY - window.height)
+        return CGRect(x: x, y: y, width: window.width, height: window.height)
+    }
+
+    /// Bigger than its space by more than rounding.
+    static func overflows(_ size: CGSize, _ space: CGSize) -> Bool {
+        size.width > space.width + 2 || size.height > space.height + 2
+    }
+
     /// The apps with a normal window on screen, front to back (not Nefarith), at most four.
     @MainActor
     private static func visibleApps(own: pid_t) -> [NSRunningApplication] {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
         let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var seen: [NSRunningApplication] = []
-        for window in info where (window[kCGWindowLayer as String] as? Int) == 0 {
+        for window in info where (window[kCGWindowLayer as String] as? Int) == 0 && counts(window) {
             guard let pid = window[kCGWindowOwnerPID as String] as? pid_t, pid != own, !seen.contains(where: { $0.processIdentifier == pid }),
                   let app = running.first(where: { $0.processIdentifier == pid }) else { continue }
             seen.append(app)
             if seen.count == 4 { break }
         }
         return seen
+    }
+
+    /// A real window: not a sliver (under 100×100) or fully transparent.
+    nonisolated static func counts(_ window: [String: Any]) -> Bool {
+        if let alpha = window[kCGWindowAlpha as String] as? Double, alpha <= 0 { return false }
+        guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return false }
+        return rect.width >= 100 && rect.height >= 100
     }
 }

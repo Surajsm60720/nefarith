@@ -202,7 +202,7 @@ export function turnContext(args: {
    * An app or window command the hub read from their message and carried out itself ("opened Google Chrome"),
    * or couldn't (a browser). `needsAccessibility`: it needs the Mac's Accessibility permission, which isn't given.
    */
-  macCommand?: { done?: string; failed?: string; unconfirmed?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string };
+  macCommand?: { done?: string; failed?: string; partial?: string; unconfirmed?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string };
   /** "Let her control apps and windows" is off and they asked for something on their Mac: what to tell them. */
   bridgesOff?: string;
   /** In the Mac app, they asked for something done to an app or window the hub couldn't read as a plain command. */
@@ -270,11 +270,14 @@ export function turnContext(args: {
     } else if (args.macCommand.needsAccessibility) {
       lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
     } else if (done) {
-      lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app or control_window for it again.${args.macCommand.caveat ?? ""}`);
+      lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app, control_window or arrange_windows for it again.${args.macCommand.caveat ?? ""}`);
     }
     // 5 Dec: she said "Calculator's on the right half now." when the Mac had found no Calculator.
     if (carriedOut && args.macCommand.failed) {
       lines.push(`[context] It did NOT work on their Mac: ${args.macCommand.failed}. Say that first, plainly, in a few words. Don't say it's done or being done, and don't say you'll do it: nothing more will happen unless they ask again.`);
+    }
+    if (carriedOut && args.macCommand.partial) {
+      lines.push(`[context] Partly done on their Mac: ${args.macCommand.partial}. Say plainly what happened and what didn't, in a few words: it did happen, so don't call it a failure, and don't describe it as anything else.`);
     }
     if (carriedOut && args.macCommand.unconfirmed) {
       lines.push(`[context] The Mac hasn't confirmed these yet: ${args.macCommand.unconfirmed}. Say you've asked for it; don't say it's done.`);

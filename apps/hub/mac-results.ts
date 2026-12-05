@@ -46,15 +46,25 @@ export type MacOutcome = { action: MacAction; result: MacResult | null };
 /** Long enough for an app to launch and a window to appear (the Mac waits up to 5 s for one), short enough to talk. */
 export const MAC_RESULT_TIMEOUT_MS = 8_000;
 
-export function createMacResults(defaultTimeoutMs = MAC_RESULT_TIMEOUT_MS) {
+/**
+ * The Mac carries out actions one at a time, and an app's launch can take seconds: an arrange queued
+ * behind three opens may start ~15 s after it was sent. Each open queued ahead adds this much.
+ */
+export const MAC_RESULT_PER_OPEN_MS = 5_000;
+
+export function createMacResults(defaultTimeoutMs = MAC_RESULT_TIMEOUT_MS, perOpenMs = Math.round((defaultTimeoutMs * MAC_RESULT_PER_OPEN_MS) / MAC_RESULT_TIMEOUT_MS)) {
   const waiting = new Map<string, (result: MacResult | null) => void>();
   /** Recent reports by id, so a turn can look back at what worked. */
   const seen = new Map<string, MacResult>();
 
   return {
-    /** A new action id, and the promise of its result (null after `timeoutMs`). */
-    track(timeoutMs = defaultTimeoutMs): { id: string; result: Promise<MacResult | null> } {
+    /**
+     * A new action id, and the promise of its result: null when the Mac hasn't answered by the
+     * deadline (the usual wait, plus a launch's worth for each open still queued ahead of it).
+     */
+    track(opensAhead = 0): { id: string; result: Promise<MacResult | null> } {
       const id = randomUUID();
+      const timeoutMs = defaultTimeoutMs + perOpenMs * Math.max(0, Math.min(opensAhead, 6));
       const result = new Promise<MacResult | null>((resolve) => {
         const timer = setTimeout(() => {
           waiting.delete(id);

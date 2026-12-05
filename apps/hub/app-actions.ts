@@ -179,12 +179,17 @@ export function claimsWindowChange(reply: string, named = false): boolean {
     .join(" ");
   if (/\b(?:maximi[sz](?:ing|ed)|minimi[sz](?:ing|ed)|(?:left|right) half|full[\s-]?screen|force[\s-]?quit\w*|un-?minimi[sz]\w*)\b/i.test(text)) return true;
   // 5 Dec: "Left one for Discord, Spotify and Octave stacked on the right. I'll set that up now." with nothing queued.
-  if (/\b(?:arrang(?:ing|ed)|tiling|tiled|re-?tiling)\b|\bsetting (?:that|it|them|this|those) up\b|\bstacked on the (?:left|right)\b|\bside by side\b/i.test(text)) return true;
+  // Only about apps or windows: "We arranged the meeting for Tuesday." claims nothing.
+  if (ARRANGE_CLAIM.test(text) && (named || WINDOW_WORDS.test(text))) return true;
   if (promisesWindowChange(reply, named)) return true;
   const plain =
     /\b(?:opening|opened|launching|launched|moving|moved|putting|snapping|snapped|tiling|resizing|resized|closing|closed|quitting|quit|hiding|hidden|centring|centering|centred|centered|restoring|restored|bringing)\b|'s (?:open|closed|quit|back|up|gone|hidden|on the)\b/i;
   return plain.test(text) && (named || /\b(?:the|that|this|your|its|front) (?:window|app)\b|\bit's (?:open|closed|quit|back|gone)\b/i.test(text));
 }
+
+const ARRANGE_CLAIM = /\b(?:arrang(?:ing|ed)|tiling|tiled|re-?tiling)\b|\bsetting (?:that|it|them|this|those) up\b|\bstacked on the (?:left|right)\b|\bside by side\b/i;
+/** Words that put a claim about arranging on the screen. */
+const WINDOW_WORDS = /\b(?:windows?|apps?|screen|desktop|left half|right half)\b/i;
 
 /** What she says when app and window control is off. */
 export const BRIDGES_OFF =
@@ -198,6 +203,22 @@ export function asksArrange(ownerText: string): boolean {
   return /\b(?:re-?arrange|arrange|tile|lay (?:\w+ )?out|organi[sz]e)\b|\bside[\s-]by[\s-]side\b|\bsee (?:them|these|those|all|both|everything)\b|\bstacked on the (?:right|left)\b|\b(?:in|into) a (?:grid|single (?:workspace|screen|space))\b|\b(?:not|aren't|isn't|weren't) (?:tiled|arranged)\b|\btid(?:y|ied) up (?:my |the )?(?:screen|windows|desktop)\b|\b(?:both|all) (?:visible|on screen)\b/i.test(
     ownerText,
   );
+}
+
+/** The owner's words are about what's on screen ("arrange my windows", "tile everything on my screen"). */
+export const SCREEN_MEANT = /\b(?:windows|apps|screen|desktop)\b/i;
+
+/**
+ * A short answer ("the latter", "yes please") to her offer of layouts ("Side by side, or one on the left
+ * and the others stacked on the right?"). mac-commands.ts reads which one.
+ */
+export function answersArrangeOffer(ownerText: string, previousReply: string | undefined): boolean {
+  if (!previousReply) return false;
+  const offers = /\?/.test(previousReply) || /\b(?:option|options|either)\b/i.test(previousReply);
+  const layouts = /\bside[\s-]by[\s-]side\b|\bstacked\b|\bgrid\b|\bcolumns?\b|\brows?\b|\b(?:left|right) half\b|\btop and bottom\b|\bin a row\b/i;
+  if (!offers || !layouts.test(previousReply)) return false;
+  const text = ownerText.trim();
+  return !text.endsWith("?") && text.split(/\s+/).length <= 8 && !/\b(?:no|not|don't|nah|never)\b/i.test(text);
 }
 
 /**
@@ -220,15 +241,20 @@ export function promisesWindowChange(reply: string, named = false): boolean {
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => !sentence.trim().endsWith("?"))
     .join(" ");
-  if (/\bsetting (?:that|it|them|this|those) up\b/i.test(text)) return true;
-  if (/\b(?:i'll|i will|let me|i'm going to|i am going to|gonna|next,? i'll|then i'll)\s+(?:\w+\s+){0,2}(?:arrange|tile|stack|set (?:that|it|them|this|those) up|lay (?:them|it|those) out)\b/i.test(text)) return true;
+  const onScreen = named || WINDOW_WORDS.test(text);
+  if (onScreen && /\bsetting (?:that|it|them|this|those) up\b/i.test(text)) return true;
+  if (onScreen && /\b(?:i'll|i will|let me|i'm going to|i am going to|gonna|next,? i'll|then i'll)\s+(?:\w+\s+){0,2}(?:arrange|tile|stack|set (?:that|it|them|this|those) up|lay (?:them|it|those) out)\b/i.test(text)) return true;
   const promise = /\b(?:i'll|i will|let me|i'm going to|i am going to|gonna|next,? i'll|then i'll)\s+(?:\w+\s+){0,2}(?:open|launch|put|move|snap|maximi[sz]e|minimi[sz]e|quit|close|hide|resize|cent(?:re|er)|restore|bring)\b|\b(?:are|is) next\b|\bnext up\b/i;
   return promise.test(text) && (named || /\b(?:the|that|this|your|its|front) (?:window|app)\b|\b(?:it|them)\b/i.test(text));
 }
 
 /** The owner's words ask for something done to a window or app ("minimise", "put it on the left", "quit"). */
 export function asksWindowControl(ownerText: string): boolean {
-  return /\b(?:close|quit|exit|minimi[sz]e|maximi[sz]e|zoom|full[\s-]?screen|hide|move|put|snap|resize|centre|center|left|right|focus|switch|bring|shrink|expand|dock)\b/i.test(ownerText);
+  // "left"/"right" only as a place on the screen: "you're right" asks for nothing.
+  return (
+    /\b(?:close|quit|exit|minimi[sz]e|maximi[sz]e|zoom|full[\s-]?screen|hide|move|put|snap|resize|centre|center|focus|switch|bring|shrink|expand|dock)\b/i.test(ownerText) ||
+    /\b(?:left|right)(?:[\s-]hand)?\s+(?:half|side|window|screen)\b|\b(?:to|on|onto|at) the (?:left|right)\b(?!\s+(?:track|time|way|place|person|answer|thing|one|idea|direction))/i.test(ownerText)
+  );
 }
 
 /** Sent after the reminder tools on every reply, in this fixed order: part of the cached prefix. */
@@ -358,7 +384,7 @@ export function deniesOpening(reply: string, selfNames: string[]): boolean {
 
 /** The quiet follow-up when she said she'd open a screen but made no call. */
 export const OPEN_NOTE =
-  "[context] You told them you'd open or change something, but you made no call, so nothing happened. If they asked to see one of this app's screens, call open_view now with it; for another app on their Mac, call open_app with its name; for a change to a window or an app (move, minimise, close, quit…), call control_window. Write no words: nothing you write now is shown. If there's nothing to do, reply with nothing.";
+  "[context] You told them you'd open or change something, but you made no call, so nothing happened. If they asked to see one of this app's screens, call open_view now with it; for another app on their Mac, call open_app with its name; for a change to a window or an app (move, minimise, close, quit…), call control_window; to tile several apps' windows, call arrange_windows. Write no words: nothing you write now is shown. If there's nothing to do, reply with nothing.";
 
 /** The app screen the owner's words name ("the reminder page", "my chats"), if any. */
 export function viewNamed(ownerText: string): AppView | null {
@@ -564,7 +590,7 @@ export function createAppToolbox(args: {
   function arrange(input: Record<string, unknown>): ToolOutcome {
     const off = bridgesOff();
     if (off) return off;
-    if (!asksWindowControl(args.ownerText) && !asksArrange(args.ownerText) && !asked && !args.previousReply) {
+    if (!asksWindowControl(args.ownerText) && !asksArrange(args.ownerText) && !answersArrangeOffer(args.ownerText, args.previousReply)) {
       return { content: "Not done: they didn't ask for windows to be arranged in their latest message.", is_error: true, status: "refused" };
     }
     if (args.client !== "macos") {
@@ -581,10 +607,15 @@ export function createAppToolbox(args: {
       if (!found) return { content: `No app called "${clean}" is installed on their Mac. Tell them in a few words.`, status: "unavailable" };
       if (!apps.includes(found)) apps.push(found);
     }
+    // With no apps, everything on screen gets tiled: only when they said so ("arrange my windows").
+    if (!apps.length && !SCREEN_MEANT.test(args.ownerText)) {
+      return { content: "Not done: name the apps to arrange (they didn't say to tile everything on screen).", is_error: true, status: "refused" };
+    }
     if (apps.length === 1) return { content: "Not done: arranging needs two apps or more (or none, for the windows on screen). For one app, use control_window.", is_error: true, status: "refused" };
     const action: MacAction = { type: "arrange", apps, ...(layout ? { layout } : {}) };
-    const key = JSON.stringify(action);
-    if (changed.some((done) => JSON.stringify(done) === key) || args.done?.some((done) => JSON.stringify(done) === key)) return { content: "Already done.", status: "duplicate" };
+    // The same apps arranged this turn already, whatever the layout: one arrange per turn for them.
+    const same = (done: MacAction) => done.type === "arrange" && [...done.apps].sort().join("\n") === [...apps].sort().join("\n");
+    if (changed.some(same) || args.done?.some(same)) return { content: "Already done: those windows were just arranged.", status: "duplicate" };
     changed.push(action);
     args.onOpen(action);
     if (args.windowControl === false) {

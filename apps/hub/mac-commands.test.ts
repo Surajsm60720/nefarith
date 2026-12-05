@@ -209,7 +209,61 @@ describe("reading app and window commands from the owner's words", () => {
     it("'them' is the last group of apps acted on", () => {
       assert.deepEqual(parseMacCommands("They are not tiled yet", withOctave, { recentGroup: group }), [arrange(group)]);
       assert.deepEqual(parseMacCommands("Can you put them side by side?", withOctave, { recentGroup: group }), [arrange(group, "columns")]);
-      assert.deepEqual(parseMacCommands("arrange them so I can see them all", withOctave), [arrange([])]);
+      // With no group known, only words about the screen tile everything on it.
+      assert.deepEqual(parseMacCommands("arrange them so I can see them all", withOctave), []);
+      assert.deepEqual(parseMacCommands("arrange my windows so I can see them all", withOctave), [arrange([])]);
+      assert.deepEqual(parseMacCommands("They're not tiled side by side", withOctave, { recentGroup: group }), [arrange(group, "columns")]);
+    });
+    // Review, 5 Dec: these all tiled whatever was on screen.
+    it("everyday 'them' and 'arrange' with no windows meant do nothing", () => {
+      for (const text of [
+        "they are not arranged by date",
+        "they're not arranged alphabetically",
+        "organise them",
+        "put the kids to bed so I can see them all",
+        "can you arrange a meeting with Mail and Calendar people",
+        "set them up later, I'm busy",
+        "arrange them tomorrow",
+      ]) {
+        assert.deepEqual(parseMacCommands(text, [...withOctave, "Mail", "Calendar"]), [], text);
+      }
+      // A group known still doesn't make a deferral or a meeting a command.
+      assert.deepEqual(parseMacCommands("set them up later, I'm busy", withOctave, { recentGroup: group }), []);
+      assert.deepEqual(parseMacCommands("they are not arranged by date", withOctave, { recentGroup: group }), []);
+    });
+    it("a pick is a short whole message, never a question or a no", () => {
+      const offer = "Want them side by side, or one on the left and two stacked on the right?";
+      for (const text of [
+        "what was the first thing you said?",
+        "the first one was better",
+        "no, not the latter",
+        "no, the latter is ugly",
+        "the last time I did that it crashed",
+        "the last one",
+        "Not side by side.",
+        "the latter?",
+      ]) {
+        assert.deepEqual(parseMacCommands(text, withOctave, { recentGroup: group, offer }), [], text);
+      }
+      for (const [text, layout] of [
+        ["the latter", "main_left"],
+        ["First one please", "columns"],
+        ["the second option", "main_left"],
+        ["Let's go with the former.", "columns"],
+        ["option b", "main_left"],
+        ["Side by side, please.", "columns"],
+      ] as const) {
+        assert.deepEqual(parseMacCommands(text, withOctave, { recentGroup: group, offer }), [arrange(group, layout)], text);
+      }
+    });
+    it("hears a joined-up name said as two words", () => {
+      assert.deepEqual(parseMacCommands("Put text edit, calculator, and notes side by side.", [...apps, "Calculator"]), [arrange(["TextEdit", "Calculator", "Notes"], "columns")]);
+    });
+    it("a bare app name takes the verb before it; a sentence doesn't name a missing app", () => {
+      assert.deepEqual(parseMacCommands("open Notes, I like Music", apps), [{ kind: "open_app", name: "Notes" }]);
+      assert.deepEqual(parseMacCommands("open Notes and Photoshop", apps), [{ kind: "open_app", name: "Notes" }, { kind: "missing_app", name: "Photoshop" }]);
+      assert.deepEqual(parseMacCommands("open Notes and Final Cut", apps), [{ kind: "open_app", name: "Notes" }, { kind: "missing_app", name: "Final Cut" }]);
+      assert.deepEqual(parseMacCommands("open Notes and then my homework", apps), [{ kind: "open_app", name: "Notes" }]);
     });
     it("picks a layout from her offer", () => {
       const offer = "Want them side by side, or one on the left and two stacked on the right?";

@@ -57,7 +57,7 @@ enum SharedSettings {
     }
 
     @MainActor
-    private static func queue(_ key: String, _ value: Any, model: AppModel) {
+    static func queue(_ key: String, _ value: Any, model: AppModel) {
         model.prefs.unsentSettings.insert(key)
         Task { @MainActor in
             guard (try? await send(try JSONSerialization.data(withJSONObject: [key: value]))) != nil else { return }
@@ -150,6 +150,7 @@ extension SharedSettings {
             switch key {
             case "speakReplies": (sent[key] as? Bool) == prefs.speakReplies
             case "replyLanguage": (sent[key] as? String) == prefs.replyLanguage?.rawValue
+            case "bridges": (sent[key] as? String) == (prefs.controlApps ? "on" : "off")
             default: false
             }
         })

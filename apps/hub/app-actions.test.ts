@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { asksArrange, claimsWindowChange, createAppToolbox as makeToolbox, defaultLayout, describeAction } from "./app-actions.ts";
+import { answersArrangeOffer, asksArrange, asksWindowControl, claimsWindowChange, createAppToolbox as makeToolbox, defaultLayout, describeAction, OPEN_NOTE, promisesWindowChange } from "./app-actions.ts";
 import { APP_TOOLS, APP_VIEWS, appFolders, asksToOpen, claimsToOpen, cleanAppName, deniesOpening, clientKind, createAppToolbox, installedApps, matchApp, viewNamed, type AppActionEvent } from "./app-actions.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -274,6 +274,22 @@ describe("claims and promises about the Mac", () => {
     ]) assert.ok(claimsWindowChange(said, true), said);
     assert.ok(claimsWindowChange("Next I'll move it over.", false));
   });
+  it("arranging words count only about apps or windows", () => {
+    for (const said of ["We arranged the meeting for Tuesday.", "I can see them all side by side in my head.", "The chairs are tiled in blue.", "I'm setting it up for the party."]) {
+      assert.ok(!claimsWindowChange(said, false), said);
+    }
+    assert.ok(claimsWindowChange("Your windows are side by side now.", false));
+    assert.ok(claimsWindowChange("Arranged them side by side.", true));
+    assert.ok(!promisesWindowChange("I'll arrange a table for us.", false));
+    assert.ok(promisesWindowChange("I'll arrange the windows now.", false));
+  });
+  it("'right' asks for a window change only as a place on screen", () => {
+    for (const text of ["You're right", "That's right, I forgot", "you're on the right track"]) assert.ok(!asksWindowControl(text), text);
+    for (const text of ["Safari on the right half", "move it to the right", "the left side please"]) assert.ok(asksWindowControl(text), text);
+  });
+  it("her quiet note names every Mac tool", () => {
+    assert.match(OPEN_NOTE, /arrange_windows/);
+  });
   it("lets an offer or plain talk through", () => {
     for (const said of ["Want them side by side, or one on the left and two stacked on the right?", "Moving on! My day was lovely.", "I'll tell you tomorrow."]) {
       assert.ok(!claimsWindowChange(said, false), said);
@@ -302,5 +318,29 @@ describe("arranging windows", () => {
     const outcome = off.apply({ id: "3", name: "open_app", input: { name: "Notes" } });
     assert.match(outcome.content, /turned off[^]*Settings › Permissions/);
     assert.equal(events.length, 1);
+  });
+  it("arranges only when asked, needs apps named unless the screen is meant, and once per turn", () => {
+    const events: AppActionEvent[] = [];
+    const apps = () => ["TextEdit", "Notes", "Calculator"];
+    const make = (ownerText: string, previousReply?: string) => makeToolbox({ ownerText, client: "macos", onOpen: (event) => events.push(event), apps, previousReply });
+    const both = { apps: ["TextEdit", "Notes"] };
+    // Not asked: any old previous reply doesn't count.
+    assert.equal(make("I'm tired today", "How was your day?").apply({ id: "1", name: "arrange_windows", input: both }).status, "refused");
+    assert.equal(make("You're right", "Fair point.").apply({ id: "2", name: "arrange_windows", input: both }).status, "refused");
+    // An answer to her offer of layouts does.
+    const offer = "Side by side, or TextEdit on the left half and Notes stacked on the right?";
+    assert.ok(answersArrangeOffer("the latter", offer));
+    assert.ok(!answersArrangeOffer("no, neither", offer));
+    assert.ok(!answersArrangeOffer("the latter", "Tea or coffee?"));
+    assert.equal(make("the latter", offer).apply({ id: "3", name: "arrange_windows", input: { ...both, layout: "main_left" } }).status, "opened");
+    // No apps: only when they said windows or the screen.
+    assert.equal(make("tidy them up side by side").apply({ id: "4", name: "arrange_windows", input: {} }).status, "refused");
+    assert.equal(make("tile my windows side by side").apply({ id: "5", name: "arrange_windows", input: {} }).status, "opened");
+    // The same apps twice in a turn, layout or not: once.
+    const tools = make("put TextEdit and Notes side by side");
+    assert.equal(tools.apply({ id: "6", name: "arrange_windows", input: { ...both, layout: "columns" } }).status, "opened");
+    assert.equal(tools.apply({ id: "7", name: "arrange_windows", input: { apps: ["Notes", "TextEdit"], layout: "rows" } }).status, "duplicate");
+    const done = makeToolbox({ ownerText: "arrange TextEdit and Notes", client: "macos", onOpen: (event) => events.push(event), apps, done: [{ type: "arrange", apps: ["TextEdit", "Notes"] }] });
+    assert.equal(done.apply({ id: "8", name: "arrange_windows", input: { ...both, layout: "grid" } }).status, "duplicate");
   });
 });
