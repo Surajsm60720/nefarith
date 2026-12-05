@@ -748,16 +748,26 @@ describe("a turn with memory tools", () => {
     assert.ok(db.notes.list().some((note) => note.text === "Boiler code 4417"));
   });
 
-  it("\"Noted!\" for a note with nothing written gets one quiet pass for add_note", async () => {
-    const { requests, done } = await turn("note that the bins go out on Thursday", [
-      { text: ["mood happy 0.4\n", "Noted! Thursday bins."] },
+  it("\"It's in your notes\" with nothing written gets one forced quiet pass for add_note", async () => {
+    const { requests, done } = await turn("make a note: the bins go out on Thursday", [
+      { text: ["mood happy 0.4\n", "Done, it's in your notes."] },
       { text: [""], tools: [{ name: "add_note", input: { text: "Bins go out on Thursday" } }] },
       { text: [""] },
     ]);
     assert.ok(requests.length >= 2);
     assert.match(JSON.stringify((requests[1]!.messages as unknown[]).at(-1)), /didn't call add_note/);
+    assert.ok(requests[1]!.tool_choice, "forced: she plainly said it's saved and they plainly asked");
     assert.equal((done.notes as { added: unknown[] }).added.length, 1);
     assert.deepEqual(done.missed, []);
+  });
+
+  it("a bare \"Noted.\" never forces a note (review, 5 Dec)", async () => {
+    const loose = await turn("note that I'm tired today", [{ text: ["mood sad 0.3\n", "Noted. And honestly, rest."] }, { text: [""] }]);
+    assert.ok(!loose.requests.some((request) => request.tool_choice), "no forced tool call");
+    assert.deepEqual((loose.done.notes as { added: unknown[] }).added, []);
+    const plain = await turn("make a note: gate code 4417", [{ text: ["mood happy 0.3\n", "Noted!"] }, { text: [""] }]);
+    assert.ok(plain.requests.length >= 2, "a plain ask gets the quiet pass");
+    assert.ok(!plain.requests.some((request) => request.tool_choice), "but unforced");
   });
 
   it("says plainly when she claimed a note and none was written, even after the pass", async () => {
@@ -769,7 +779,7 @@ describe("a turn with memory tools", () => {
   it("changes a note in front of her when asked, and lists their notes with ids", async () => {
     const note = db.notes.add({ text: "Shopping: oat milk", now: new Date().toISOString() });
     const { done, requests } = await turn("add eggs to my shopping note", [
-      { text: ["mood happy 0.4\n", "Eggs, added."], tools: [{ name: "edit_note", input: { id: note.id, text: "Shopping: oat milk, eggs" } }] },
+      { text: ["mood happy 0.4\n", "Eggs, added."], tools: [{ name: "edit_note", input: { id: note.id, mode: "replace", find: "oat milk", text: "oat milk, eggs" } }] },
       { text: [""] },
     ]);
     assert.match(JSON.stringify(requests[0]), new RegExp(`\\[note #${note.id}\\] Shopping: oat milk`));

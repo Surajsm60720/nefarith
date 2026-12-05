@@ -25,15 +25,23 @@ export const NOTE_MAX = 4000;
 
 const COLUMNS = "n.id, n.text, n.agent_id, n.thread_id, n.created_at, n.updated_at";
 
-/** Spaces tidied, but line breaks kept: a note can be a list. */
+/**
+ * Spaces tidied inside each line, but line breaks and each line's own
+ * indentation kept: a note can be an indented list.
+ */
 export function cleanNoteText(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .map((line) => line.replace(/[ \t\f\v]+/g, " ").trimEnd())
+    .map((line) => {
+      const lead = line.match(/^[ \t]*/)![0];
+      return `${lead}${line.slice(lead.length).replace(/[ \t\f\v]+/g, " ")}`.trimEnd();
+    })
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim();
+    .replace(/^(?:[ \t]*\n)+/, "")
+    .trimEnd()
+    .replace(/^[ \t]+(?=\S[^\n]*$)/, "");
 }
 
 export function createNoteStore(db: DatabaseSync) {

@@ -83,9 +83,9 @@ export function noteWhen(iso: string, now = Date.now()): string {
   return at.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
-/** Who wrote it: "You" or the companion's name. */
+/** Who wrote it: "By you" or "By Yuri". */
 export function noteBy(note: Pick<Note, "agentId">, nameFor: (agentId: string) => string): string {
-  return note.agentId ? `Written by ${nameFor(note.agentId)}` : "You";
+  return note.agentId ? `By ${nameFor(note.agentId)}` : "By you";
 }
 
 /** "3 notes", "1 of 12 notes" for a search. */
@@ -105,4 +105,18 @@ export function parseNotesEvent(data: string): { change: "added" | "edited" | "d
     // Not one of ours.
   }
   return null;
+}
+
+/**
+ * Whether a `notes` event means the note open for editing changed somewhere else: only a change
+ * to that note, newer than when the edit began, and not this panel's own save in flight.
+ */
+export function editClash(
+  last: { id: number; change: "added" | "edited" | "deleted"; seq: number } | null,
+  editingId: number | null,
+  sinceSeq: number,
+  saving: boolean,
+): "edited" | "deleted" | null {
+  if (!last || last.id !== editingId || last.seq <= sinceSeq || saving) return null;
+  return last.change === "edited" || last.change === "deleted" ? last.change : null;
 }

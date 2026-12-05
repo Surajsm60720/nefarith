@@ -87,7 +87,7 @@ export function Notice({
               .
             </span>
           ) : null}
-          {notice.kind === "updated" && !notice.undone && onUndo ? (
+          {(notice.kind === "updated" || notice.kind === "note-edited") && !notice.undone && onUndo ? (
             <>
               {" "}
               <button type="button" className="note-open" onClick={() => onUndo(notice)}>

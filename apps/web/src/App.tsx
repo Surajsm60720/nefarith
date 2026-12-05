@@ -20,6 +20,7 @@ import {
   noticeMemoryId,
   settleProposals,
   undoNotice,
+  undoNoteNotice,
   type MemoryFilter,
   type MemoryNotice,
 } from "./memory.ts";
@@ -48,6 +49,7 @@ import {
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
+import { parseNotesEvent } from "./notes.ts";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type HubSettings, type VoiceOverride } from "./settings.ts";
 import { emotionAt, type PacedSentence } from "./pace.ts";
@@ -182,6 +184,8 @@ export default function App() {
   const [remindersTick, setRemindersTick] = useState(0);
   /** Bumped when notes change anywhere (a `notes` event), so an open Notes tab reloads. */
   const [notesTick, setNotesTick] = useState(0);
+  /** The latest `notes` event, so the Notes tab can warn about a change to the note being edited there. */
+  const [notesChange, setNotesChange] = useState<{ id: number; change: "added" | "edited" | "deleted"; seq: number } | null>(null);
   /** Done and Snooze under each line a reminder went off as, until handled. Kept across chats: each sits under its own line. */
   const [firedChips, setFiredChips] = useState<ReminderChip[]>([]);
   const firedChipsRef = useRef(firedChips);
@@ -1348,7 +1352,11 @@ export default function App() {
       url: "/api/events",
       open: (url) => new EventSource(url) as unknown as EventSourceLike,
       onReminder: (event) => onReminderRef.current(event),
-      onNotes: () => setNotesTick((tick) => tick + 1),
+      onNotes: (data) => {
+        setNotesTick((tick) => tick + 1);
+        const change = parseNotesEvent(data);
+        if (change) setNotesChange((last) => ({ ...change, seq: (last?.seq ?? 0) + 1 }));
+      },
       onSettings: (data) => {
         const event = parseSettingsEvent(data);
         if (event?.speakReplies && event.changed.includes("speakReplies")) {
@@ -1618,6 +1626,7 @@ export default function App() {
   const lineFired = sheetCoversStage ? [] : scriptOpen ? stageFired.filter((chip) => !anchored.has(chip.afterId)) : stageFired;
   /** Put back what a companion's correction replaced, from the chat's "Updated" note. */
   async function undoCorrection(notice: MemoryNotice) {
+    if (notice.noteEdit) return undoNoteEdit(notice, notice.noteEdit);
     const id = noticeMemoryId(notice);
     if (id == null) return;
     try {
@@ -1628,6 +1637,24 @@ export default function App() {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setStatusText(/nothing to undo/i.test(message) ? "That memory was edited since. Change it in Memory." : message, true);
+    }
+  }
+
+  /** Put a note a companion changed back as it was, unless it has changed again since. */
+  async function undoNoteEdit(notice: MemoryNotice, edit: NonNullable<MemoryNotice["noteEdit"]>) {
+    try {
+      const current = (await api(`/api/notes/${edit.id}`)) as { note?: { text?: string } } | null;
+      if (current?.note?.text !== edit.after) {
+        setStatusText("That note was changed since. Change it in Notes.", true);
+        return;
+      }
+      await api(`/api/notes/${edit.id}`, { method: "PATCH", body: JSON.stringify({ text: edit.before }) });
+      setNotices((list) => undoNoteNotice(list, notice.id));
+      setNotesTick((tick) => tick + 1);
+      setStatusText("Note changed back.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setStatusText(/gone|not found|404/i.test(message) ? "That note was deleted." : message, true);
     }
   }
 
@@ -1802,7 +1829,7 @@ export default function App() {
               onUndone={(id) => setNotices((current) => undoNotice(current, id))}
             />
           ) : railTab === "notes" ? (
-            <NotesPanel refreshKey={notesTick} nameFor={nameFor} threadId={activeId} />
+            <NotesPanel refreshKey={notesTick} nameFor={nameFor} threadId={activeId} lastChange={notesChange} />
           ) : railTab === "reminders" ? (
             <RemindersPanel
               refreshKey={remindersTick}

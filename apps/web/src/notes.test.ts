@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { announceNotices, noticeAsk, noticesFrom, noticeText } from "./memory.ts";
+import { announceNotices, mergeNotices, noticeAsk, noticesFrom, noticeText, undoNoteNotice } from "./memory.ts";
 import { parseCommand, viewTarget } from "./nativeBridge.ts";
-import { countWords, NoteError, noteBy, noteErrorText, noteProblem, noteWhen, parseNotesEvent, readNoteList, readOneNote } from "./notes.ts";
+import { countWords, editClash, NoteError, noteBy, noteErrorText, noteProblem, noteWhen, parseNotesEvent, readNoteList, readOneNote } from "./notes.ts";
 import { createEventChannel, type EventSourceLike } from "./reminders.ts";
 
 describe("notes from the hub", () => {
@@ -39,8 +39,8 @@ describe("notes from the hub", () => {
     expect(noteWhen(new Date(2026, 10, 20).toISOString(), now)).not.toMatch(/2026/);
     expect(noteWhen(new Date(2025, 10, 20).toISOString(), now)).toMatch(/2025/);
     expect(noteWhen("nope", now)).toBe("");
-    expect(noteBy({ agentId: null }, () => "Nef")).toBe("You");
-    expect(noteBy({ agentId: "yuri" }, () => "Yuri")).toBe("Written by Yuri");
+    expect(noteBy({ agentId: null }, () => "Nef")).toBe("By you");
+    expect(noteBy({ agentId: "yuri" }, () => "Yuri")).toBe("By Yuri");
     expect(countWords(1, 1, false)).toBe("1 note");
     expect(countWords(2, 12, true)).toBe("2 of 12 notes");
   });
@@ -60,6 +60,28 @@ describe("notes in the chat", () => {
     expect(noticeAsk(notices[0]!, notices)).toEqual({ before: "See it in", link: "Notes" });
     expect(notices.every((notice) => notice.note)).toBe(true);
     expect(announceNotices(notices, () => "Nef")).toMatch(/Note changed: Shopping: eggs\. See it in Notes\./);
+  });
+
+  it("a changed note can be put back, and each turn's change keeps its own line (review, 5 Dec)", () => {
+    const first = noticesFrom({ notes: { edited: [{ id: 6, text: "Shopping:\n- eggs\n- bread", before: "Shopping:\n- eggs" }] } }, { afterId: "m1", agentId: "nef" });
+    expect(first[0]!.noteEdit).toEqual({ id: 6, before: "Shopping:\n- eggs", after: "Shopping:\n- eggs\n- bread" });
+    const second = noticesFrom({ notes: { edited: [{ id: 6, text: "Shopping:\n- eggs\n- bread\n- jam", before: "Shopping:\n- eggs\n- bread" }] } }, { afterId: "m2", agentId: "nef" });
+    const merged = mergeNotices(first, second);
+    expect(merged).toHaveLength(2);
+    const undone = undoNoteNotice(merged, merged[0]!.id);
+    expect(noticeText(undone[0]!, () => "Nef")).toBe("Note changed back: Shopping: - eggs.");
+    expect(noticeAsk(undone[0]!, undone)).toBeNull();
+    expect(undone[1]!.undone).toBeUndefined();
+  });
+
+  it("warns about a change made elsewhere to the note being edited, not its own save or old news", () => {
+    const change = (id: number, kind: "added" | "edited" | "deleted", seq: number) => ({ id, change: kind, seq });
+    expect(editClash(change(3, "edited", 5), 3, 4, false)).toBe("edited");
+    expect(editClash(change(3, "deleted", 5), 3, 4, false)).toBe("deleted");
+    expect(editClash(change(3, "edited", 4), 3, 4, false)).toBeNull();
+    expect(editClash(change(3, "edited", 5), 3, 4, true)).toBeNull();
+    expect(editClash(change(2, "edited", 5), 3, 4, false)).toBeNull();
+    expect(editClash(null, 3, 0, false)).toBeNull();
   });
 
   it("says so when she claimed a note and none was written", () => {

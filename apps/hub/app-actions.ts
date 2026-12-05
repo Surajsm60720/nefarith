@@ -390,9 +390,10 @@ export const OPEN_NOTE =
 /** The app screen the owner's words name ("the reminder page", "my chats"), if any. */
 export function viewNamed(ownerText: string): AppView | null {
   const text = ownerText.toLowerCase();
-  if (/\breminders?\b|リマインダー/.test(text)) return "reminders";
-  // Their own notes here ("my notes", "the notes tab"); a bare "Notes" is Apple's app (open_app).
+  // Their own notes here ("my notes", "the notes tab"); a bare "Notes" is Apple's app (open_app). Before
+  // reminders: "open my notes about reminders" is Notes.
   if (/\b(?:my|your|our|nefarith's)\s+notes\b|\bnotes?\s+(?:tab|panel|page|list|section)\b|メモ一覧/.test(text) && !/\b(?:notes app|apple notes)\b/.test(text)) return "notes";
+  if (/\breminders?\b|リマインダー/.test(text)) return "reminders";
   if (/\bmemor(?:y|ies)\b|記憶|メモリー/.test(text)) return "memory";
   if (/\bchats?\b|\bconversations?\b|会話|チャット/.test(text)) return "chats";
   if (/\blogs?\b|ログ/.test(text)) return "logs";

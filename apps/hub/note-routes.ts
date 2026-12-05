@@ -16,7 +16,8 @@ const noteBody = z.object({
 });
 const notePatch = z.object({ text: noteText });
 const noteQuery = z.object({
-  q: z.string().max(200).optional(),
+  // A longer search is cut, not refused: only the first 200 characters count.
+  q: z.string().transform((value) => value.slice(0, 200)).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 

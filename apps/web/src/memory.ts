@@ -237,6 +237,8 @@ export type MemoryNotice = {
   fix?: boolean;
   /** About a note (Notes), not a memory: a written or changed note, or one she said she wrote and didn't. */
   note?: boolean;
+  /** A changed note: which one, and its whole text before and after, for Undo. */
+  noteEdit?: { id: number; before: string; after: string };
 };
 
 type Item = { id?: unknown; content?: unknown; status?: unknown; fix?: unknown; note?: unknown };
@@ -303,7 +305,20 @@ export function noticesFrom(
     const asItems = (value: unknown) =>
       Array.isArray(value) ? value.map((raw: { id?: unknown; text?: unknown }) => ({ id: raw?.id, content: shortNote(raw?.text) })) : [];
     for (const item of items(asItems(notes.added))) push("noted", { ...item, note: true });
-    for (const item of items(asItems(notes.edited))) push("note-edited", { ...item, note: true });
+    // Each turn's change keeps its own line (and Undo): the id carries the line it follows.
+    for (const raw of Array.isArray(notes.edited) ? (notes.edited as { id?: unknown; text?: unknown; before?: unknown }[]) : []) {
+      if (!raw || typeof raw.id !== "number" || typeof raw.text !== "string" || typeof raw.before !== "string") continue;
+      notices.push({
+        id: `note-edited:${raw.id}@${afterId ?? "end"}`,
+        kind: "note-edited",
+        content: String(shortNote(raw.text)),
+        before: String(shortNote(raw.before)),
+        agentId: null,
+        afterId,
+        note: true,
+        noteEdit: { id: raw.id, before: raw.before, after: raw.text },
+      });
+    }
   }
   if (Array.isArray(body.updated)) {
     for (const raw of body.updated as { id?: unknown; before?: unknown; after?: unknown }[]) {
@@ -384,6 +399,7 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "noted":
       return `Note saved: ${sentence(notice.content)}`;
     case "note-edited":
+      if (notice.undone) return `Note changed back: ${sentence(notice.before ?? notice.content)}`;
       return `Note changed: ${sentence(notice.content)}`;
   }
 }
@@ -394,7 +410,7 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
  * it's waiting. Null means no link on this one.
  */
 export function noticeAsk(notice: MemoryNotice, all: MemoryNotice[]): { before: string; link: string } | null {
-  if (notice.kind === "noted" || notice.kind === "note-edited") return { before: "See it in", link: "Notes" };
+  if (notice.kind === "noted" || (notice.kind === "note-edited" && !notice.undone)) return { before: "See it in", link: "Notes" };
   if (notice.kind === "missed") {
     if (notice.note) return { before: "Ask again, or write it in", link: "Notes" };
     return notice.fix ? { before: "Ask again, or change it in", link: "Memory" } : { before: "Say “remember …” again, or add it in", link: "Memory" };
@@ -429,4 +445,9 @@ export function undoNotice(notices: MemoryNotice[], memoryId: number): MemoryNot
   return notices.map((notice) =>
     notice.kind === "updated" && noticeMemoryId(notice) === memoryId ? { ...notice, undone: true } : notice,
   );
+}
+
+/** A companion's note change was undone: its chat notice says so. */
+export function undoNoteNotice(notices: MemoryNotice[], noticeId: string): MemoryNotice[] {
+  return notices.map((notice) => (notice.id === noticeId ? { ...notice, undone: true } : notice));
 }

@@ -199,7 +199,8 @@ function target(words: string, apps: string[], context: Context = NO_CONTEXT, op
   // "my notes", "the notes tab" are this app's Notes; "Notes", "the Notes app" stay Apple's.
   if (viewNamed(whole) === "notes") return null;
   const bare = said.replace(/\s+(?:window|windows|app|application|browser)$/, "").trim();
-  const name = matchApp(bare, apps, { strict: true });
+  // "Apple Notes", "apple music": Apple's own app under its plain name.
+  const name = matchApp(bare, apps, { strict: true }) ?? (/^apple\s+\S/.test(bare) ? matchApp(bare.replace(/^apple\s+/, ""), apps, { strict: true }) : null);
   return name ? { kind: "app", name } : null;
 }
 

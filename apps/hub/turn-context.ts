@@ -174,7 +174,7 @@ export function turnContext(args: {
    * best matches, plus the newest when they talk about notes (`all`). `asked`:
    * they asked for a new note; `editAsked`: they asked to change one.
    */
-  savedNotes?: { listed: Pick<Note, "id" | "text">[]; all?: boolean; asked?: boolean; editAsked?: boolean; total?: number };
+  savedNotes?: { listed: { note: Pick<Note, "id" | "text">; max?: number }[]; all?: boolean; asked?: boolean; editAsked?: boolean; total?: number };
   friendshipPoints?: number;
   /** The owner said "remember" / 覚えて this turn. */
   rememberAsked?: boolean;
@@ -244,10 +244,10 @@ export function turnContext(args: {
     if (lane) lines.push(`[context] ${lane}`);
   }
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
-  for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
+  for (const note of args.notes) lines.push(`[doc ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.savedNotes) {
     const { listed, all, asked, editAsked, total } = args.savedNotes;
-    for (const note of listed) lines.push(noteLine(note));
+    for (const { note, max } of listed) lines.push(noteLine(note, max));
     if (all && !listed.length) lines.push("[context] They have no notes yet.");
     else if (all && total != null && total > listed.length) {
       lines.push(`[context] Those are their newest notes and the best matches; they have ${total} in all. find_notes looks through the rest.`);
@@ -256,7 +256,7 @@ export function turnContext(args: {
       lines.push("[context] They asked for a note: call add_note with it, in their words (it goes in their Notes tab, not your memory). In your reply just talk to them, a few words; never describe what kind of ask it was.");
     }
     if (editAsked && !asked) {
-      lines.push("[context] They want a note changed: call edit_note with its id and the whole new text, keeping its lines as they are (find_notes first if it isn't in front of you). In your reply just talk to them, a few words; never describe what kind of ask it was.");
+      lines.push("[context] They want a note changed: call edit_note with its id, mode append to add to it or replace with the exact words to change (find_notes first if it isn't in front of you). Deleting a whole note is done in their Notes tab: say so. In your reply just talk to them, a few words; never describe what kind of ask it was.");
     }
   }
   if (args.reminders) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type Keyboard
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import {
   countWords,
+  editClash,
   NOTE_MAX,
   NoteError,
   noteBy,
@@ -20,6 +21,8 @@ type Props = {
   nameFor: (agentId: string) => string;
   /** New notes are tied to this chat. */
   threadId: string | null;
+  /** The latest `notes` event: a change to the note being edited here gets a warning. */
+  lastChange?: { id: number; change: "added" | "edited" | "deleted"; seq: number } | null;
 };
 
 /** A note this long (or with this many lines) starts folded. */
@@ -60,7 +63,7 @@ function PencilGlyph() {
 const isSave = (event: KeyboardEvent) => event.key === "Enter" && (event.metaKey || event.ctrlKey);
 
 /** Notes: what you've written down, searchable, with a way to add, change and delete them. */
-export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
+export function NotesPanel({ refreshKey = 0, nameFor, threadId, lastChange = null }: Props) {
   const [list, setList] = useState<NoteList | null>(null);
   const [loadError, setLoadError] = useState("");
   const [query, setQuery] = useState("");
@@ -72,6 +75,10 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
   const [editError, setEditError] = useState("");
+  /** The note being edited here was changed or deleted somewhere else meanwhile. */
+  const [clash, setEditClash] = useState<"edited" | "deleted" | null>(null);
+  /** The last change seen when the edit began: only later ones are news. */
+  const editSeq = useRef(0);
   const [error, setError] = useState("");
   const [said, setSaid] = useState("");
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
@@ -100,6 +107,12 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
   useEffect(() => {
     void refresh(searched);
   }, [refresh, refreshKey, searched]);
+
+  // Someone else (a companion, another tab) changed the note open for editing here: say so rather than overwrite it quietly.
+  useEffect(() => {
+    const clash = editClash(lastChange, editingId, editSeq.current, lastChange ? pendingRef.current.has(lastChange.id) : false);
+    if (clash) setEditClash(clash);
+  }, [lastChange, editingId]);
 
   useEffect(() => {
     if (query === searched) return;
@@ -162,15 +175,18 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
 
   function startEdit(note: Note) {
     if (pendingRef.current.has(note.id)) return;
+    editSeq.current = lastChange?.seq ?? 0;
     setEditingId(note.id);
     setEditText(note.text);
     setEditError("");
+    setEditClash(null);
     setError("");
   }
 
   function stopEdit(id: number) {
     setEditingId(null);
     setEditError("");
+    setEditClash(null);
     focusLater(`[data-note="${id}"] [data-action="edit"]`);
   }
 
@@ -183,7 +199,7 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
       setEditError(problem);
       return;
     }
-    if (text === note.text) {
+    if (text === note.text && !clash) {
       stopEdit(note.id);
       return;
     }
@@ -191,16 +207,30 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
     setEditError("");
     loadSeq.current++;
     try {
-      const body = await request<unknown>(`/api/notes/${note.id}`, { method: "PATCH", body: JSON.stringify({ text }) });
+      const body =
+        clash === "deleted"
+          ? await request<unknown>("/api/notes", { method: "POST", body: JSON.stringify({ text, ...(threadId ? { threadId } : {}) }) })
+          : await request<unknown>(`/api/notes/${note.id}`, { method: "PATCH", body: JSON.stringify({ text }) });
       const saved = readOneNote(body);
       if (saved) setList((current) => (current ? { ...current, notes: current.notes.map((n) => (n.id === saved.id ? saved : n)) } : current));
-      say("Saved.");
+      say("Note changed.");
       stopEdit(note.id);
     } catch (err) {
       setEditError(noteErrorText(err));
     } finally {
       busy(note.id, false);
       void refresh(searched);
+    }
+  }
+
+  /** Start the edit again from what the note says now. */
+  async function loadLatest(id: number) {
+    try {
+      const fresh = readOneNote(await request<unknown>(`/api/notes/${id}`));
+      if (fresh) setEditText(fresh.text);
+      setEditClash(null);
+    } catch (err) {
+      setEditError(noteErrorText(err));
     }
   }
 
@@ -270,6 +300,18 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
           <p className="sr-only" id={`note-edit-hint-${note.id}`}>
             Command Return saves, Escape cancels.
           </p>
+          {clash ? (
+            <p className="logs-error note-clash" role="alert">
+              {clash === "deleted"
+                ? "This note was deleted somewhere else. Save puts it back as you have it here."
+                : "This note was changed somewhere else. Save replaces that change with yours."}{" "}
+              {clash === "edited" ? (
+                <button type="button" className="btn btn-quiet" onClick={() => void loadLatest(note.id)}>
+                  Use the new version
+                </button>
+              ) : null}
+            </p>
+          ) : null}
           {editError ? (
             <p className="logs-error" id={`note-edit-error-${note.id}`} role="alert">
               {editError}
@@ -359,7 +401,7 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
       <div className="logs-head">
         <div>
           <p className="logs-title">Notes</p>
-          <p className="logs-sub">Kept word for word. You can also say “make a note…” to any of them.</p>
+          <p className="logs-sub">Kept word for word. Or ask a companion: “make a note…”</p>
         </div>
       </div>
 
@@ -385,8 +427,10 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
               event.preventDefault();
               void add();
             } else if (event.key === "Escape" && draft) {
+              // Keep what's written: Escape only leaves the box (the menu closes on the next one).
+              event.preventDefault();
               event.stopPropagation();
-              setDraft("");
+              event.currentTarget.blur();
             }
           }}
         />
@@ -412,6 +456,7 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
           ref={searchRef}
           type="search"
           value={query}
+          maxLength={200}
           placeholder="Search notes"
           autoComplete="off"
           spellCheck={false}
@@ -452,7 +497,7 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
           {loadError ? <p className="logs-error">Couldn't refresh. {loadError}</p> : null}
           {list.total > 0 && notes.length > 0 ? (
             <p className="note-count" aria-live="polite">
-              {countWords(notes.length, list.total, searching)}
+              {!searching && notes.length < list.total ? `Showing ${notes.length} of ${list.total} notes` : countWords(notes.length, list.total, searching)}
             </p>
           ) : null}
           {notes.length ? (
@@ -467,7 +512,7 @@ export function NotesPanel({ refreshKey = 0, nameFor, threadId }: Props) {
               </button>
             </p>
           ) : (
-            <p className="logs-empty">No notes yet. Write one above, or say “make a note: the boiler code is 4417”.</p>
+            <p className="logs-empty">No notes yet. Write one above, or ask a companion: “make a note…”</p>
           )}
         </>
       )}

@@ -76,6 +76,10 @@ describe("notes routes", () => {
     assert.deepEqual((await search("pass")).sort(), ["Packing list: passport, charger, TV remote", "Wifi password is on the router"]);
     assert.deepEqual(await search("nothing like this"), []);
     assert.deepEqual(await search("100%"), []);
+    // A long search is cut to 200 characters, never a raw validation error.
+    const long = await app.inject({ method: "GET", url: `/api/notes?q=${"passport ".repeat(40)}` });
+    assert.equal(long.statusCode, 200);
+    assert.equal((long.json() as { query: string }).query.length <= 200, true);
   });
 
   it("says plainly what's wrong", async () => {

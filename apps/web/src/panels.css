@@ -27,10 +27,49 @@
   letter-spacing: -0.01em;
 }
 
+/* Tap targets of at least 36 px in the drawer. */
+.rail-tabs .rail-tab {
+  min-height: 36px;
+}
+
 @media (max-width: 420px) {
   .rail-tabs.many .rail-tab {
     padding: 0 1px;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
+  }
+}
+
+/* Too narrow for equal tabs (a 320 px phone): a row that scrolls sideways, each tab its own width,
+   the open one lit in place of the gliding thumb. */
+@media (max-width: 360px) {
+  .rail-tabs {
+    display: flex;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+    /* A soft right edge says there's more to scroll to. */
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+
+  .rail-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rail-tabs::before {
+    display: none;
+  }
+
+  .rail-tabs .rail-tab {
+    flex: 0 0 auto;
+    padding: 0 11px;
+    font-size: 0.78rem;
+    overflow: visible;
+  }
+
+  .rail-tabs .rail-tab.active {
+    background: var(--surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.06);
   }
 }
 

@@ -37,7 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { asksNote, createNoteToolbox, mentionsNotes, NOTE_CONTEXT_LIMIT, noteClaim, noteCorrectiveNote, type NoteToolbox } from "./note-tools.ts";
+import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
@@ -480,8 +480,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText) ?? (box.fixClaim(parsed.cleanText) ? "fix" : null);
       const reminders = reminderBox!;
       const notes = noteBox!;
-      // "Noted." for "make a note…" with no note written: missed too, and said as a note.
-      const noteMissed = notes.asked && notes.landed() === 0 && box.landed() === 0 && (noteClaim(parsed.cleanText) || Boolean(claimed));
+      // "It's in your notes" with no note written: missed, and said as a note. A bare "Noted." counts only for a plain ask.
+      const said = noteClaim(parsed.cleanText);
+      const noteMissed =
+        notes.asked && notes.landed() === 0 && box.landed() === 0 && (said === "strong" || (notes.strength === "clear" && (said !== null || claimed === "claim")));
       const missed = noteMissed || (Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0 && notes.landed() === 0);
       // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
       const unconfirmed =
@@ -691,18 +693,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       timeZone: zone,
     });
     const remindersBox = reminderBox;
-    // Notes: the newest, and the best matches, when the owner talks about notes, so "add eggs to my shopping note" has its id.
-    const talksNotes = mentionsNotes(content) || asksNote(prior.previousOwner ?? "");
-    const listedNotes = talksNotes
-      ? [...new Map([...db.notes.search(recallText, 4), ...db.notes.list(NOTE_CONTEXT_LIMIT)].map((note) => [note.id, note])).values()].slice(0, NOTE_CONTEXT_LIMIT + 4)
-      : db.notes.search(recallText, 2);
+    // Notes: the newest and the best matches when the owner talks about notes (the one to change comes whole),
+    // otherwise at most one short note that plainly matches.
+    const noteView = notesForTurn(db, { content, recallText, previousOwner: prior.previousOwner, threadId: thread.id });
     noteBox = createNoteToolbox({
       db,
       ownerText: content,
       previousOwner: prior.previousOwner,
       agentId: speaker.id,
       threadId: thread.id,
-      listedIds: new Set(listedNotes.map((note) => note.id)),
+      listedIds: new Set(noteView.lines.map(({ note }) => note.id)),
+      wholeIds: new Set(noteView.lines.filter(({ note, max }) => shownWhole(note, max)).map(({ note }) => note.id)),
     });
     const notesBox = noteBox;
     // Her reply before the owner's message, for "general settings" answering "which one?".
@@ -757,7 +758,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         : undefined,
       memories: recalled,
       notes: db.memory.notes.search(recallText),
-      savedNotes: { listed: listedNotes, all: talksNotes, asked: notesBox.asked, editAsked: notesBox.editAsked, total: talksNotes ? db.notes.count() : undefined },
+      savedNotes: { listed: noteView.lines, all: noteView.talks, asked: notesBox.asked, editAsked: notesBox.editAsked, total: noteView.total },
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
@@ -917,13 +918,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           // She said she was opening it, or they named one of this app's screens: there's something to call.
           return claimsToOpen(saidSoFar) || (viewNamed(content) && !deniesOpening(saidSoFar, selfNames(speaker.id))) ? { note: OPEN_NOTE, requireTool: true as const } : OPEN_NOTE;
         }
-        // "Noted!" for "make a note…" with nothing written: one quiet pass to make the call.
+        // "It's in your notes" for "make a note…" with nothing written: one quiet pass to make the call. Forced only
+        // when she plainly said it's saved and they plainly asked; a bare "Noted." gets an unforced pass, and only for a plain ask.
         if (!memoryCheck && notesBox.asked && notesBox.landed() === 0 && box.saveAttempts() === 0) {
           const said = parseHandoffDirective(gate.raw()).cleanText;
-          if (noteClaim(said) || memoryClaim(said) === "claim") {
+          const claim = noteClaim(said);
+          const clear = notesBox.strength === "clear";
+          if (claim === "strong" || (clear && (claim === "soft" || memoryClaim(said) === "claim"))) {
             memoryCheck = { claim: "claim", retried: true };
             emitStep(reader.flush());
-            return { note: noteCorrectiveNote(), requireTool: true as const };
+            return claim === "strong" && clear ? { note: noteCorrectiveNote(), requireTool: true as const } : noteCorrectiveNote();
           }
         }
         // A note written or changed: "I've updated it" and "noted" are about the note.
