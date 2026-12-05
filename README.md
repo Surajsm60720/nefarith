@@ -46,11 +46,6 @@ One of them is on stage at a time, as a 2D Live2D character (the models are boug
 
 The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.
 
-<p align="center">
-  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
-  <br><sub>From the menu bar you can talk, or add a reminder or note, without opening the window.</sub>
-</p>
-
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/stage-japanese.jpg" alt="Nef replying in Japanese, with the English underneath in smaller text"><br><sub>In JP mode they answer in Japanese, with the English underneath.</sub></td>
@@ -61,6 +56,11 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
     <td width="50%" valign="top"><img src="docs/images/settings-shortcuts.jpg" alt="Shortcuts settings: ⌥Space to talk, wake phrases, and ⌥1 to ⌥5 to call each companion"><br><sub>⌥Space talks to whoever's on stage. ⌥1–⌥5 calls one in.</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
+  <br><sub>From the menu bar you can talk, or add a reminder or note, without opening the window.</sub>
+</p>
 
 ## Stack
 
