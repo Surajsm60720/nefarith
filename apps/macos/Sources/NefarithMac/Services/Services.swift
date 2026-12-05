@@ -30,6 +30,9 @@ final class Services {
 
     private var hubProcess: ManagedProcess?
     private var voiceProcess: ManagedProcess?
+    /// Each voice start gets a number; a restart supersedes the start in flight, so an
+    /// abandoned start can't leave the state on "Starting…" with nothing running.
+    private var voiceStart = 0
     private var pollTask: Task<Void, Never>?
     private let defaults = UserDefaults.standard
 
@@ -68,8 +71,10 @@ final class Services {
     func restartVoice(repo: URL?) async {
         guard let repo else { return }
         if voice == .attached { return }
+        voiceStart += 1
         voiceProcess?.stop(grace: 2)
         voiceProcess = nil
+        voice = .stopped
         try? await Task.sleep(for: .milliseconds(600))
         await startVoice(repo: repo)
     }
@@ -138,6 +143,8 @@ final class Services {
 
     private func startVoice(repo: URL) async {
         if voiceProcess?.isRunning == true || voice == .attached || voice == .starting { return }
+        voiceStart += 1
+        let attempt = voiceStart
         voice = .starting
         if await Self.reachable(Self.voiceURL.appending(path: "health")) {
             voice = .attached
@@ -171,14 +178,22 @@ final class Services {
         voiceProcess = process
         // Kokoro loads in a few seconds; Qwen and speech recognition keep loading in the background.
         for _ in 0..<90 {
+            // A restart took over: leave the state to the newer start.
+            guard attempt == voiceStart else { return }
             if await Self.reachable(Self.voiceURL.appending(path: "health")) {
+                guard attempt == voiceStart else { return }
                 voice = .running
                 voiceHealth = await VoiceHealth.fetch()
                 return
             }
-            if voiceProcess == nil { return }
+            if voiceProcess !== process {
+                // The process ended (its exit handler set the reason) or was stopped.
+                if voice == .starting { voice = .stopped }
+                return
+            }
             try? await Task.sleep(for: .seconds(1))
         }
+        guard attempt == voiceStart else { return }
         voice = .failed("The voice server didn't answer within 90 seconds. Details are in the voice log.")
     }
 
