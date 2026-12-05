@@ -47,6 +47,16 @@ import Testing
         #expect(who("Hey… Ellie?") == .capella)
     }
 
+    @Test func siriIsNotYuri() {
+        #expect(who("Hey Siri") == nil)
+        #expect(who("Hey Siri what's the weather") == nil)
+        #expect(who("OK Siri") == nil)
+        #expect(who("Siri, hey Yuri") == nil)
+        #expect(who("Hey Yuri") == .yuri)
+        #expect(who("Hey Yuri, ask Siri later") == .yuri)
+        #expect(matcher.contextualStrings.contains("Hey Siri"))
+    }
+
     @Test func nothingWithoutAGreetingOrAName() {
         #expect(who("Yuri") == nil)
         #expect(who("Hey") == nil)

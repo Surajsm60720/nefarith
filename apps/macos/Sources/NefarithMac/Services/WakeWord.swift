@@ -42,6 +42,10 @@ struct WakeMatcher: Sendable {
     /// They count only when they're all that was said, so "that's enough" never wakes anyone.
     static let runTogether: [String: Companion] = ["enough": .nef, "henef": .nef, "heynef": .nef]
 
+    /// Apple's own assistant. "Hey Siri" is for Siri: if what follows the greeting sounds like it,
+    /// nobody here wakes, even when the recognizer bends it toward "Hey Yuri" mid-sentence.
+    static let siri: Set<String> = ["siri", "seri", "siree", "sirri", "sri", "cyri", "seeri"]
+
     /// The greeting may come a word or two in ("oh hey Yuri"), never deeper.
     static let maxLeadingWords = 2
 
@@ -69,6 +73,8 @@ struct WakeMatcher: Sendable {
         for c in Companion.allCases {
             for name in Set([c.shortName, c.fullName]) { out.append("Hey \(name)") }
         }
+        // A hint for Siri too, so the recognizer doesn't bend "Hey Siri" into "Hey Yuri".
+        out.append("Hey Siri")
         return out
     }
 
@@ -77,6 +83,7 @@ struct WakeMatcher: Sendable {
         guard !raw.isEmpty else { return nil }
         let words = raw.map(Self.phonetic)
         if raw.count == 1, let companion = Self.runTogether[raw[0]] { return Match(companion: companion, remainder: "") }
+        if Self.addressesSiri(raw) { return nil }
 
         for (companion, phrase) in custom {
             for start in 0...min(Self.maxLeadingWords, max(0, words.count - phrase.count)) where words.count >= start + phrase.count {
@@ -99,6 +106,14 @@ struct WakeMatcher: Sendable {
             }
         }
         return nil
+    }
+
+    /// "Hey Siri", "OK Siri", or "Siri, …" at the start: the owner is talking to Apple's assistant.
+    static func addressesSiri(_ raw: [String]) -> Bool {
+        for (i, word) in raw.prefix(maxLeadingWords + 2).enumerated() where siri.contains(word) {
+            if i == 0 || greetings.contains(raw[i - 1]) { return true }
+        }
+        return false
     }
 
     /// Lowercase words without punctuation or accents; apostrophes join ("you're" → "youre").
