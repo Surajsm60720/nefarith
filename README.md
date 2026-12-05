@@ -17,12 +17,28 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Amy in the centre with the others beside her, Talk to Amy (⌥Space), and a box to add a reminder or note" width="360">
+  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
 </p>
 
 Nef runs the house. Yuri is the calm older sister who finds the weak spot in a plan before you do. Ellie complains, then finishes the job faster than anyone. Amy takes the hard, careful work and worries about getting it right. Sunny gets a rough version in front of you before you've finished asking.
 
 One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nef hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
+
+<p align="center">
+  <img src="docs/images/stage-nef.jpg" alt="Nef on stage, a dark-haired girl with grey wings, telling you to eat something proper, shower and rewatch something comfortable after a long day">
+  <br><sub>Nef, at the end of a long day.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/stage-yuri.jpg" alt="Yuri on stage asking how many months of living costs you have saved before you quit to freelance"><br><sub>Yuri, told you're thinking of quitting to freelance.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-ellie.jpg" alt="Ellie on stage sorting a tax form, an exam and a messy flat into an order"><br><sub>Ellie, handed a tax form, an exam and a messy flat.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/stage-amy.jpg" alt="Amy on stage asking for the exact symptom of a bug that only happens on Fridays"><br><sub>Amy, on a bug that only shows up on Fridays.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-sunny.jpg" alt="Sunny on stage suggesting Midnight Biscuit, Inkpot and Sir Soot the Unbothered as names for a black cat"><br><sub>Sunny, asked to name a black cat.</sub></td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -35,6 +51,10 @@ One of them is on stage at a time, as a 2D Live2D character (the models are boug
 The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.
 
 <table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/images/stage-japanese.jpg" alt="Nef replying in Japanese, with the English underneath in smaller text"><br><sub>In JP mode they answer in Japanese, with the English underneath.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/memory-tab.jpg" alt="The Memory tab: two saved memories with Edit and Forget, and a card showing Ellie's friendship level as Guarded"><br><sub>Everything they remember, and how far Ellie trusts you so far.</sub></td>
+  </tr>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/settings-voice.jpg" alt="Voice settings: the Expressive and Light voice sets, and each local model installed and checked"><br><sub>Voice models download and check themselves from Settings.</sub></td>
     <td width="50%" valign="top"><img src="docs/images/settings-shortcuts.jpg" alt="Shortcuts settings: ⌥Space to talk, wake phrases, and ⌥1 to ⌥5 to call each companion"><br><sub>⌥Space talks to whoever's on stage. ⌥1–⌥5 calls one in.</sub></td>
