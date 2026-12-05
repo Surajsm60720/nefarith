@@ -186,7 +186,9 @@ describe("reminder tools", () => {
       assert.equal(tool.input_schema.additionalProperties, false);
     }
     assert.ok(Object.isFrozen(REMINDER_TOOLS) && Object.isFrozen(HUB_TOOLS));
-    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name), [...MEMORY_TOOLS, ...REMINDER_TOOLS, ...APP_TOOLS].map((tool) => tool.name));
+    // Notes come between reminders and app screens (note-tools.test.ts checks the whole order).
+    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(0, MEMORY_TOOLS.length + REMINDER_TOOLS.length), [...MEMORY_TOOLS, ...REMINDER_TOOLS].map((tool) => tool.name));
+    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(-APP_TOOLS.length), APP_TOOLS.map((tool) => tool.name));
   });
 
   it("refuses set_reminder when the owner didn't ask", () => {
@@ -555,6 +557,42 @@ describe("reminders over HTTP", () => {
     assert.deepEqual(sent[0].changed, ["speakReplies"]);
     assert.deepEqual(sent[0].speakReplies, { value: false, source: "owner" });
     await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: null } });
+  });
+
+  it("takes a notification's Done or Snooze only for the going-off it showed, still waiting", async () => {
+    const reminder = db.reminders.add({ text: "feed the cat", dueAt: clock.toISOString(), threadId: null, agentId: null, now: clock.toISOString() });
+    const firedAt = clock.toISOString();
+    assert.ok(db.reminders.claimFired(reminder.id, firedAt, false));
+    const stale = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload: { minutes: 10, firedAt: "2026-01-01T00:00:00.000Z" } });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json().reason, "stale");
+    const done = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done`, payload: { firedAt } });
+    assert.equal(done.statusCode, 200);
+    assert.equal(done.json().reminder.status, "done");
+    // Done on the page first, then Snooze from the old notification: it stays done.
+    const late = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload: { minutes: 10, firedAt } });
+    assert.equal(late.statusCode, 409);
+    assert.equal(late.json().error, "That reminder has changed since; open Reminders to see where it is");
+    assert.equal(db.reminders.get(reminder.id)?.status, "done");
+    // The page's own calls carry no firedAt and work as before.
+    assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done` })).statusCode, 200);
+  });
+
+  it("pushes how many memories wait for the owner's OK: on connect, and when a change moves it", async () => {
+    const first = await readEvents(`${base}/api/events`, 150);
+    assert.match(first, /event: memories\ndata: \{"waiting":0\}/);
+    const live = readEvents(`${base}/api/events`, 500);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A companion's proposal lands with a turn; any change the hub takes after it is when it's counted.
+    const proposal = db.memory.save({ content: "The owner likes rainy walks.", status: "proposed", agentId: "yuri", now: clock.toISOString() });
+    assert.equal(db.memory.countProposed(), 1);
+    await app.inject({ method: "POST", url: "/api/memories", payload: { content: "The owner's plant is called Basil." } });
+    // Nothing moved the count: nothing sent.
+    await app.inject({ method: "POST", url: "/api/memories", payload: { content: "The owner's plant is called Basil." } });
+    await app.inject({ method: "POST", url: `/api/memories/${proposal.memory.id}/reject` });
+    const body = await live;
+    const sent = body.split("event: memories\ndata: ").slice(1).map((chunk) => JSON.parse(chunk.split("\n")[0]!));
+    assert.deepEqual(sent, [{ waiting: 0 }, { waiting: 1 }, { waiting: 0 }]);
   });
 
   it("gives one that went off a new time: pending again, nothing left of the firing, and it goes off again then", async () => {

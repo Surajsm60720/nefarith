@@ -28,6 +28,8 @@ type Props = {
   notices?: MemoryNotice[];
   nameFor?: (agentId: string) => string;
   onOpenMemory?: () => void;
+  /** Where a note notice's link goes (Notes). */
+  onOpenNotes?: () => void;
   /** Read out once: everything the latest turn saved or asked. */
   announcement?: string;
   /** English under Japanese lines, by message id. Display only. */
@@ -57,12 +59,14 @@ export function Notice({
   all,
   nameFor,
   onOpenMemory,
+  onOpenNotes,
   onUndo,
 }: {
   notice: MemoryNotice;
   all: MemoryNotice[];
   nameFor: (agentId: string) => string;
   onOpenMemory?: () => void;
+  onOpenNotes?: () => void;
   /** Put back what a correction replaced. */
   onUndo?: (notice: MemoryNotice) => void;
 }) {
@@ -77,7 +81,7 @@ export function Notice({
             <span className="note-ask">
               {" "}
               {ask.before}{" "}
-              <button type="button" className="note-open" onClick={onOpenMemory}>
+              <button type="button" className="note-open" onClick={notice.note ? onOpenNotes : onOpenMemory}>
                 {ask.link}
               </button>
               .
@@ -173,6 +177,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     notices = [],
     nameFor,
     onOpenMemory,
+    onOpenNotes,
     announcement = "",
     glosses = {},
     onUndo,
@@ -187,7 +192,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
       .filter((notice) => (id === null ? !notice.afterId || !anchored.has(notice.afterId) : notice.afterId === id))
-      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onUndo={onUndo} />)
+      .map((notice) => <Notice key={notice.id} notice={notice} all={notices} nameFor={named} onOpenMemory={onOpenMemory} onOpenNotes={onOpenNotes} onUndo={onUndo} />)
       .concat(
         reminderChips
           .filter((chip) => (id === null ? !anchored.has(chip.afterId) : chip.afterId === id))

@@ -7,7 +7,7 @@ import WebKit
 /// `nefarith:native` events; see `apps/web/src/nativeBridge.ts`.
 /// The page's own panels a companion can open (open_view), as the page names them.
 enum PageView: String, CaseIterable {
-    case memory, reminders, logs, chats
+    case memory, notes, reminders, logs, chats
 }
 
 enum TheatreCommand {
@@ -18,6 +18,8 @@ enum TheatreCommand {
     case refresh
     /// A native talk opened one of the page's own panels.
     case open(PageView)
+    /// The menu bar's "memory waiting for your OK": Memory, at Needs OK.
+    case openWaitingMemories
 
     var json: String {
         switch self {
@@ -26,6 +28,7 @@ enum TheatreCommand {
         case .summon(let c): #"{"type":"summon","agent":"\#(c.rawValue)"}"#
         case .refresh: #"{"type":"refresh"}"#
         case .open(let view): #"{"type":"open","view":"\#(view.rawValue)"}"#
+        case .openWaitingMemories: #"{"type":"open","view":"memory.waiting"}"#
         }
     }
 }
@@ -42,6 +45,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private var loadedURL: URL?
     private let placeholder: NSHostingView<AnyView>
     private var placeholderShown: Bool?
+    private let contentController: WKUserContentController
 
     init(model: AppModel, actions: AppDelegate) {
         self.model = model
@@ -51,13 +55,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
         let controller = WKUserContentController()
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        controller.addUserScript(WKUserScript(
-            source: """
-            window.__NEFARITH_NATIVE__ = { platform: "macos", version: "\(version)", ax: \(AXIsProcessTrusted()), results: true };
-            document.documentElement.dataset.native = "macos";
-            """,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        contentController = controller
         config.userContentController = controller
         webView = TheatreWebView(frame: .zero, configuration: config)
         webView.isInspectable = true
@@ -103,6 +101,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         webView.navigationDelegate = bridge
         webView.uiDelegate = bridge
         bridge.owner = self
+        installNativeScript()
         showPlaceholder(true)
         observeServices()
     }
@@ -124,10 +123,62 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     /// Visible and the window you're typing in: the page does the talking.
     var isFrontAndKey: Bool { NSApp.isActive && window?.isVisible == true && window?.isKeyWindow == true }
 
+    /// The stage is on screen (even partly, behind another app) and loaded, so a reminder the page
+    /// says is heard and seen. WebKit treats the page as hidden on the same terms.
+    var stageVisible: Bool {
+        guard model.theatreReady, !model.screenAway, !NSApp.isHidden, let window, window.isVisible, !window.isMiniaturized else { return false }
+        return window.occlusionState.contains(.visible)
+    }
+
+    private var sentOffStage: Bool?
+    private var saidReminders: [String] = []
+
+    /// Tells the page whether the app says reminders itself (the stage is out of sight) and which
+    /// ones it has said, so she never says one twice (`hostSaysReminder` in nativeBridge.ts).
+    func syncReminderFlags(force: Bool = false) {
+        let offStage = !stageVisible
+        guard force || offStage != sentOffStage else { return }
+        sentOffStage = offStage
+        // A page loading or reloading reads them before its first event: no window for a replay
+        // to be said twice.
+        installNativeScript()
+        guard model.theatreReady else { return }
+        let said = (try? JSONSerialization.data(withJSONObject: saidReminders)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let js = "window.__NEFARITH_NATIVE__ && (window.__NEFARITH_NATIVE__.remindersOffStage = \(offStage), window.__NEFARITH_NATIVE__.saidReminders = \(said))"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// The app is saying or showing this reminder (`id@firedAt`) itself.
+    func reminderSaid(_ key: String) {
+        saidReminders.append(key)
+        if saidReminders.count > 20 { saidReminders.removeFirst(saidReminders.count - 20) }
+        syncReminderFlags(force: true)
+    }
+
     func reload() {
         model.theatreReady = false
         loadedURL = nil
         loadIfReady()
+    }
+
+    /// What the page finds on `window.__NEFARITH_NATIVE__` before any of its code runs, rebuilt
+    /// whenever the reminder flags change. Until the page says it's ready the stage counts as out
+    /// of sight, so the app and the page agree that the app says reminders meanwhile.
+    private func installNativeScript() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        contentController.removeAllUserScripts()
+        contentController.addUserScript(WKUserScript(
+            source: Self.nativeScript(version: version, ax: AXIsProcessTrusted(), offStage: !stageVisible, said: saidReminders),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    nonisolated static func nativeScript(version: String, ax: Bool, offStage: Bool, said: [String]) -> String {
+        let saidJSON = (try? JSONSerialization.data(withJSONObject: said)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let versionJSON = (try? JSONSerialization.data(withJSONObject: [version])).map { String(decoding: $0, as: UTF8.self).dropFirst().dropLast() }.map(String.init) ?? "\"dev\""
+        return """
+        window.__NEFARITH_NATIVE__ = { platform: "macos", version: \(versionJSON), ax: \(ax), results: true, remindersOffStage: \(offStage), saidReminders: \(saidJSON) };
+        document.documentElement.dataset.native = "macos";
+        """
     }
 
     private func retry() {
@@ -158,6 +209,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         guard loadedURL != url else { return }
         loadedURL = url
         model.theatreReady = false
+        syncReminderFlags(force: true)
         webView.load(URLRequest(url: url))
     }
 
@@ -191,6 +243,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "ready":
             model.theatreReady = true
             refreshAccessibility()
+            syncReminderFlags(force: true)
             let queued = pending
             pending.removeAll()
             queued.forEach(send)
@@ -237,6 +290,10 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         refreshAccessibility()
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        syncReminderFlags()
+    }
+
     /// Tells the page whether window changes are allowed (sent with each turn as `x-nef-ax`).
     private func refreshAccessibility() {
         guard model.theatreReady else { return }
@@ -248,6 +305,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         // Keep the page alive; closing just hides the window.
         sender.orderOut(nil)
         actions.windowsDidClose()
+        syncReminderFlags()
         return false
     }
 

@@ -22,12 +22,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
     private lazy var wake = WakeListener(model: model)
     private lazy var macPresence = MacPresence(model: model)
+    private lazy var hubEvents = HubEvents(model: model)
+    /// Reminders with the stage out of sight: she says them, and a quiet notification keeps them.
+    private lazy var reminderAlerts: ReminderAlerts = {
+        let alerts = ReminderAlerts(model: model, talk: nativeTalk)
+        alerts.stageVisible = { [weak self] in self?.theatre?.stageVisible == true }
+        alerts.markSaid = { [weak self] key in self?.theatre?.reminderSaid(key) }
+        alerts.openView = { [weak self] view in self?.openView(view) }
+        return alerts
+    }()
+
+    /// Before launch finishes: a tap on a reminder's Done or Snooze may be what launched the app,
+    /// and macOS hands it over only to a delegate that's already set.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        reminderAlerts.start()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyAppearance()
         iconSwitcher.start()
         NotificationCenter.default.addObserver(forName: .nefarithHubDataChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.theatre?.send(.refresh) }
+            MainActor.assumeIsolated {
+                self?.theatre?.send(.refresh)
+                self?.reminderAlerts.sweepNotifications()
+            }
         }
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
@@ -37,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observePreferences()
         macPresence.start()
         startWakePhrases()
+        startHubEvents()
         Task { await model.llm.detectInherited(repo: model.repo) }
 
         if model.prefs.setupCompleted {
@@ -119,6 +138,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         model.permissions.refresh()
         model.refreshSpeechPermission()
+        reminderAlerts.sweepNotifications()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        // Done or Snooze on the page just now: its notification goes too.
+        reminderAlerts.sweepNotifications()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -202,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Opens a screen a companion asked for: "settings", "settings.<section>", "guide" or "setup",
-    /// or one of the page's panels (memory, reminders, logs, chats: from a native talk, the window
+    /// or one of the page's panels (memory, notes, reminders, logs, chats: from a native talk, the window
     /// comes up and the page opens it). Setup opens Settings › Setup & Help, where running it again
     /// is confirmed: a companion never closes the stage mid-conversation.
     func openView(_ view: String) {
@@ -351,6 +376,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.observeWakePhrases()
             }
         }
+    }
+
+    // MARK: Hub events (reminders, memories waiting)
+
+    private func startHubEvents() {
+        hubEvents.onReminder = { [weak self] reminder in self?.reminderAlerts.handle(reminder) }
+        hubEvents.start()
+        observeScreenForStage()
+    }
+
+    /// A locked screen hides the stage: the page leaves reminders to the app until it's back.
+    private func observeScreenForStage() {
+        withObservationTracking {
+            _ = model.screenAway
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.theatre?.syncReminderFlags()
+                self?.observeScreenForStage()
+            }
+        }
+    }
+
+    /// The menu bar's "memory waiting for your OK": the window, at Memory › Needs OK.
+    func showWaitingMemories() {
+        showTheatre()
+        theatre?.send(.openWaitingMemories)
     }
 
     // MARK: Services

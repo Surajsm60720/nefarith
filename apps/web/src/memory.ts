@@ -204,7 +204,19 @@ export function alreadyHandled(status: number, message = ""): boolean {
 // ---------- In-chat notices ----------
 
 /** `missed`: she said she'd keep something but saved nothing, even after the hub asked once more. */
-export type MemoryNoticeKind = "saved" | "proposed" | "done" | "accepted" | "rejected" | "updated" | "missed" | "unconfirmed" | "cutoff";
+export type MemoryNoticeKind =
+  | "saved"
+  | "proposed"
+  | "done"
+  | "accepted"
+  | "rejected"
+  | "updated"
+  | "missed"
+  | "unconfirmed"
+  | "cutoff"
+  /** A companion wrote a note (add_note) or changed one (edit_note): it's in Notes. */
+  | "noted"
+  | "note-edited";
 
 export type MemoryNotice = {
   /** `kind:memory id`, stable for React and for deduping the same item arriving twice. */
@@ -223,11 +235,13 @@ export type MemoryNotice = {
   undone?: boolean;
   /** A missed change ("I'm fixing it" with nothing changed), not a missed save. */
   fix?: boolean;
+  /** About a note (Notes), not a memory: a written or changed note, or one she said she wrote and didn't. */
+  note?: boolean;
 };
 
-type Item = { id?: unknown; content?: unknown; status?: unknown; fix?: unknown };
+type Item = { id?: unknown; content?: unknown; status?: unknown; fix?: unknown; note?: unknown };
 
-function items(value: unknown): { id: number | null; content: string; status: string | null; fix?: boolean }[] {
+function items(value: unknown): { id: number | null; content: string; status: string | null; fix?: boolean; note?: boolean }[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((raw: Item) => {
     if (!raw || typeof raw !== "object" || typeof raw.content !== "string" || !raw.content.trim()) return [];
@@ -237,9 +251,17 @@ function items(value: unknown): { id: number | null; content: string; status: st
         content: raw.content.trim(),
         status: typeof raw.status === "string" ? raw.status : null,
         ...(raw.fix === true ? { fix: true } : {}),
+        ...(raw.note === true ? { note: true } : {}),
       },
     ];
   });
+}
+
+/** A note in one line, cut short for a notice. */
+function shortNote(text: unknown): unknown {
+  if (typeof text !== "string") return text;
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 140 ? `${flat.slice(0, 139).trimEnd()}…` : flat;
 }
 
 /**
@@ -253,7 +275,7 @@ export function noticesFrom(
   if (!payload || typeof payload !== "object") return [];
   const body = payload as Record<string, unknown>;
   const notices: MemoryNotice[] = [];
-  const push = (kind: MemoryNoticeKind, item: { id: number | null; content: string; fix?: boolean }) => {
+  const push = (kind: MemoryNoticeKind, item: { id: number | null; content: string; fix?: boolean; note?: boolean }) => {
     notices.push({
       id: `${kind}:${item.id ?? item.content}`,
       kind,
@@ -261,6 +283,7 @@ export function noticesFrom(
       agentId: kind === "proposed" || kind === "missed" ? agentId : null,
       afterId,
       ...(kind === "missed" && item.fix ? { fix: true } : {}),
+      ...(item.note ? { note: true } : {}),
     });
   };
   for (const item of items(body.remembered)) push(item.status === "proposed" ? "proposed" : "saved", item);
@@ -273,6 +296,14 @@ export function noticesFrom(
     if (body[kind === "cutoff" ? "cutOff" : kind] === true) {
       notices.push({ id: `${kind}:${afterId ?? "end"}`, kind, content: kind, agentId, afterId });
     }
+  }
+  // Notes she wrote or changed this turn (note tools): `notes: {added, edited}` of `{id, text}`.
+  const notes = body.notes && typeof body.notes === "object" ? (body.notes as { added?: unknown; edited?: unknown }) : null;
+  if (notes) {
+    const asItems = (value: unknown) =>
+      Array.isArray(value) ? value.map((raw: { id?: unknown; text?: unknown }) => ({ id: raw?.id, content: shortNote(raw?.text) })) : [];
+    for (const item of items(asItems(notes.added))) push("noted", { ...item, note: true });
+    for (const item of items(asItems(notes.edited))) push("note-edited", { ...item, note: true });
   }
   if (Array.isArray(body.updated)) {
     for (const raw of body.updated as { id?: unknown; before?: unknown; after?: unknown }[]) {
@@ -348,7 +379,12 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
     case "cutoff":
       return `${notice.agentId ? nameFor(notice.agentId) : "Her"} reply was cut off.`.replace(/^(\S+) reply/, (m, name) => (name === "Her" ? m : `${name}'s reply`));
     case "missed":
+      if (notice.note) return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't write that note.`;
       return `${notice.agentId ? nameFor(notice.agentId) : "She"} didn't ${notice.fix ? "change" : "save"} that.`;
+    case "noted":
+      return `Note saved: ${sentence(notice.content)}`;
+    case "note-edited":
+      return `Note changed: ${sentence(notice.content)}`;
   }
 }
 
@@ -358,7 +394,9 @@ export function noticeText(notice: MemoryNotice, nameFor: (agentId: string) => s
  * it's waiting. Null means no link on this one.
  */
 export function noticeAsk(notice: MemoryNotice, all: MemoryNotice[]): { before: string; link: string } | null {
+  if (notice.kind === "noted" || notice.kind === "note-edited") return { before: "See it in", link: "Notes" };
   if (notice.kind === "missed") {
+    if (notice.note) return { before: "Ask again, or write it in", link: "Notes" };
     return notice.fix ? { before: "Ask again, or change it in", link: "Memory" } : { before: "Say “remember …” again, or add it in", link: "Memory" };
   }
   if (notice.kind !== "proposed") return null;

@@ -82,15 +82,21 @@ enum MenuBarIcon {
     private static let idleImage: NSImage = template(width: height) { ctx in
         fillBubble(ctx, in: CGRect(x: 0.5, y: 0.5, width: 17, height: 17))
     }
+    private static let idleBadgedImage: NSImage = template(width: height) { ctx in
+        fillBubble(ctx, in: CGRect(x: 0.5, y: 0.5, width: 17, height: 17))
+        badge(ctx, at: CGPoint(x: 14.6, y: 3.4))
+    }
 
-    static func idle() -> NSImage { idleImage }
+    /// `badged`: a memory waits for the owner's OK (a still dot on the bubble's corner).
+    static func idle(badged: Bool = false) -> NSImage { badged ? idleBadgedImage : idleImage }
 
-    static func active(_ companion: Companion, phase: PresencePhase, level: Double, t: Double) -> NSImage {
+    static func active(_ companion: Companion, phase: PresencePhase, level: Double, t: Double, badged: Bool = false) -> NSImage {
         let energy = ListeningAnimation.energy(phase: phase, level: level, t: t)
         let markRect = CGRect(x: 20.5, y: 1, width: 20, height: 16)
         let shapes = ListeningStyles.shapes(size: markRect.size, t: t, energy: energy, phase: phase)
         return template(width: activeWidth) { ctx in
             fillBubble(ctx, in: CGRect(x: 1.5, y: 1, width: 16, height: 16))
+            if badged { badge(ctx, at: CGPoint(x: 15.2, y: 3.6)) }
             ctx.translateBy(x: markRect.minX, y: markRect.minY)
             for shape in shapes {
                 ctx.setAlpha(shape.opacity)
@@ -106,6 +112,16 @@ enum MenuBarIcon {
                 }
             }
         }
+    }
+
+    /// A dot with a clear ring cut around it, so it reads apart from the bubble at 16 pt.
+    private static func badge(_ ctx: CGContext, at centre: CGPoint) {
+        func circle(_ r: CGFloat) -> CGRect { CGRect(x: centre.x - r, y: centre.y - r, width: 2 * r, height: 2 * r) }
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        ctx.fillEllipse(in: circle(4.4))
+        ctx.restoreGState()
+        ctx.fillEllipse(in: circle(3))
     }
 
     private static func fillBubble(_ ctx: CGContext, in rect: CGRect) {
@@ -124,5 +140,19 @@ enum MenuBarIcon {
         }
         image.isTemplate = true
         return image
+    }
+}
+
+/// The menu bar's word on memories a companion offered to keep, waiting for the owner's OK.
+enum MemoryBadge {
+    /// "1 memory waiting for your OK", or nil when none are.
+    static func text(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1 ? "1 memory waiting for your OK" : "\(count) memories waiting for your OK"
+    }
+
+    /// The item's VoiceOver label: the count goes with it.
+    static func accessibilityLabel(_ count: Int) -> String {
+        text(count).map { "Nefarith, \($0)" } ?? "Nefarith"
     }
 }

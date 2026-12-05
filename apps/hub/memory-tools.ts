@@ -5,6 +5,7 @@ import { answerToProposal, contentWords, correctionConsent, fixFits, overlaps, o
 import { MEMORY_KINDS, normalizeContent, withoutOwnersAside, type Memory, type MemoryKind } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
 import { APP_TOOLS } from "./app-actions.ts";
+import { NOTE_TOOLS } from "./note-tools.ts";
 
 /**
  * Memory writes as real tool calls. The model calls a tool; the hub applies
@@ -102,17 +103,18 @@ export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
 
 /**
  * Every tool a companion's reply is sent, in a fixed order: memory, then
- * reminders (reminders.ts), then app screens (app-actions.ts). One frozen
+ * reminders (reminders.ts), notes (note-tools.ts), then app screens (app-actions.ts). One frozen
  * constant, so the cached prefix holds.
  */
-export const HUB_TOOLS: readonly ToolDefinition[] = Object.freeze([...MEMORY_TOOLS, ...REMINDER_TOOLS, ...APP_TOOLS]);
+export const HUB_TOOLS: readonly ToolDefinition[] = Object.freeze([...MEMORY_TOOLS, ...REMINDER_TOOLS, ...NOTE_TOOLS, ...APP_TOOLS]);
 
 export type ToolCall = { id: string; name: string; input: unknown };
 /** What a call did: the model reads `content`; the hub reads `status` to decide whether the reply is complete. */
 export type ToolOutcome = {
   content: string;
   is_error?: boolean;
-  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused" | "opened" | "unavailable";
+  /** "found": a search came back (find_notes); she still has to say what it found. */
+  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused" | "opened" | "unavailable" | "found";
   /** The result holds something the owner should hear once (the reminder notice): she gets to say it. */
   tellOwner?: boolean;
 };
@@ -498,7 +500,7 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
   return outcomes.every((outcome) =>
-    outcome.tellOwner || outcome.status === "unavailable" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+    outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );
 }
 
@@ -512,8 +514,11 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   const tell = outcomes.some((outcome) => outcome.tellOwner)
     ? " The one thing from this result they should hear (how reminders arrive), say once in a few words of your own."
     : "";
+  const found = outcomes.some((outcome) => outcome.status === "found")
+    ? " Tell them what their notes say that answers them, in your own words; if nothing matched, say so plainly."
+    : "";
   if (!args.spoken.trim()) {
-    return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${tell}`;
+    return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${found}${tell}`;
   }
   if (args.hiddenWords) {
     return "Part of what you meant to say didn't come through: finish your reply now, briefly, without repeating what you already said. Don't mention saving or these notes.";
@@ -531,6 +536,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
       "That didn't go through. Don't report it: no \"it didn't change\", \"it didn't take\" or \"it didn't work\", no apology, no reason, no rule, no promise to do it later. Say nothing more about it, or ask one short, plain question about what they want (like what it should say instead).",
     );
   }
+  if (found) parts.push(found.trim());
   if (outcomes.some((outcome) => outcome.status === "unavailable")) {
     parts.push("That screen isn't in this window: say where it is in a few words of your own, without apologising.");
   }

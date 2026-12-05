@@ -25,6 +25,7 @@ export const APP_VIEWS = [
   "guide",
   "setup",
   "memory",
+  "notes",
   "reminders",
   "logs",
   "chats",
@@ -32,7 +33,7 @@ export const APP_VIEWS = [
 export type AppView = (typeof APP_VIEWS)[number];
 
 /** Views that are tabs of the page's one side drawer: opening a second one in a turn would hide the first. */
-export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "reminders", "logs"]);
+export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "notes", "reminders", "logs"]);
 
 /**
  * Screens only a native app has. In a browser they can't be opened. Settings
@@ -270,7 +271,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
           type: "string",
           enum: [...APP_VIEWS],
           description:
-            "settings (or one section: settings.chat for the chat model and keys, settings.voice, settings.shortcuts, settings.permissions, settings.appearance, settings.services), guide (the quick tour of where things are), setup (the first-run setup), memory (what you remember about them), reminders, logs, chats (past conversations).",
+            "settings (or one section: settings.chat for the chat model and keys, settings.voice, settings.shortcuts, settings.permissions, settings.appearance, settings.services), guide (the quick tour of where things are), setup (the first-run setup), memory (what you remember about them), notes (their Notes tab, not Apple's Notes app), reminders, logs, chats (past conversations).",
         },
       },
       required: ["view"],
@@ -390,6 +391,8 @@ export const OPEN_NOTE =
 export function viewNamed(ownerText: string): AppView | null {
   const text = ownerText.toLowerCase();
   if (/\breminders?\b|リマインダー/.test(text)) return "reminders";
+  // Their own notes here ("my notes", "the notes tab"); a bare "Notes" is Apple's app (open_app).
+  if (/\b(?:my|your|our|nefarith's)\s+notes\b|\bnotes?\s+(?:tab|panel|page|list|section)\b|メモ一覧/.test(text) && !/\b(?:notes app|apple notes)\b/.test(text)) return "notes";
   if (/\bmemor(?:y|ies)\b|記憶|メモリー/.test(text)) return "memory";
   if (/\bchats?\b|\bconversations?\b|会話|チャット/.test(text)) return "chats";
   if (/\blogs?\b|ログ/.test(text)) return "logs";
@@ -503,6 +506,7 @@ const VIEW_WORDS: Record<AppView, string> = {
   guide: "the quick guide",
   setup: "setup",
   memory: "the memory panel",
+  notes: "their notes",
   reminders: "the reminders panel",
   logs: "the logs",
   chats: "the chat list",

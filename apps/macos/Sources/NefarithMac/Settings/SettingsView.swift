@@ -245,6 +245,8 @@ private struct SidebarRow: View {
         .focusable(false)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
+        // The custom button style drops the label the content would give; name it outright.
+        .accessibilityLabel(section.title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

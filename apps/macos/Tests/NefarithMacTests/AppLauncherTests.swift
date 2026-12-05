@@ -49,6 +49,8 @@ import Testing
     @Test func pagePanelsGoToThePage() {
         #expect(TheatreCommand.open(.reminders).json == #"{"type":"open","view":"reminders"}"#)
         #expect(PageView(rawValue: "chats") == .chats)
+        #expect(PageView(rawValue: "notes") == .notes)
+        #expect(TheatreCommand.open(.notes).json == #"{"type":"open","view":"notes"}"#)
         #expect(PageView(rawValue: "settings") == nil)
     }
 }

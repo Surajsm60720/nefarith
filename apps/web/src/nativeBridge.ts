@@ -8,7 +8,8 @@
  *   { type: "summon", agent: id }    bring a companion on stage
  *   { type: "refresh" }              a turn happened outside the page (native talk): reload the open chat
  *   { type: "open", view }           a companion opened one of the page's panels during a native talk:
- *                                    memory | reminders | logs | chats
+ *                                    memory | notes | reminders | logs | chats; or the menu bar's
+ *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -37,7 +38,7 @@ export type NativeCommand =
   | { type: "stop" }
   | { type: "summon"; agent: string }
   | { type: "refresh" }
-  | { type: "open"; view: "memory" | "reminders" | "logs" | "chats" };
+  | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" };
 
 export type NativeMessage =
   | { type: "ready" }
@@ -73,7 +74,16 @@ type Handler = { postMessage(message: unknown): void };
 declare global {
   interface Window {
     /** Set by the host; `ax` is whether it may control other apps' windows (Accessibility), kept fresh by the host. */
-    __NEFARITH_NATIVE__?: { platform: string; version: string; ax?: boolean; results?: boolean };
+    __NEFARITH_NATIVE__?: {
+      platform: string;
+      version: string;
+      ax?: boolean;
+      results?: boolean;
+      /** The stage can't be seen (window closed, hidden, covered, screen locked): the host says reminders itself. */
+      remindersOffStage?: boolean;
+      /** Reminders the host has said or shown itself, as `${id}@${firedAt}`. */
+      saidReminders?: string[];
+    };
     webkit?: { messageHandlers?: { nefarith?: Handler } };
   }
 }
@@ -97,13 +107,32 @@ export function postNative(message: NativeMessage): void {
   }
 }
 
+/**
+ * The Mac app says this reminder itself (its window can't be seen, so the page can't be heard):
+ * the page shows it but stays quiet, so she never says it twice.
+ */
+export function hostSaysReminder(event: { id: number; firedAt: string }): boolean {
+  if (typeof window === "undefined") return false;
+  const native = window.__NEFARITH_NATIVE__;
+  if (!native) return false;
+  return native.remindersOffStage === true || (native.saidReminders ?? []).includes(`${event.id}@${event.firedAt}`);
+}
+
+/**
+ * The page doesn't say this reminder: the Mac app does, or it's an old one re-sent on connect
+ * into a page nobody can see (it's said, if at all, when it's shown).
+ */
+export function pageStaysQuiet(event: { id: number; firedAt: string; replay?: boolean }, hidden: boolean): boolean {
+  return hostSaysReminder(event) || (Boolean(event.replay) && hidden);
+}
+
 /** Parse an event's detail into a command, or null if it isn't one. */
 export function parseCommand(detail: unknown): NativeCommand | null {
   if (!detail || typeof detail !== "object") return null;
   const d = detail as Record<string, unknown>;
   if (d.type === "talk" || d.type === "stop" || d.type === "refresh") return { type: d.type };
   if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
-  if (d.type === "open" && (d.view === "memory" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
+  if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
     return { type: "open", view: d.view };
   }
   return null;
@@ -183,12 +212,12 @@ export function clientHeaders(): Record<string, string> {
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
 export type ViewTarget =
-  | { kind: "rail"; tab: "memory" | "reminders" | "logs" | "settings" }
+  | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "logs" | "settings" }
   | { kind: "script"; view: "chats" }
   | { kind: "native"; view: string };
 
 export function viewTarget(view: unknown): ViewTarget | null {
-  if (view === "memory" || view === "reminders" || view === "logs") return { kind: "rail", tab: view };
+  if (view === "memory" || view === "notes" || view === "reminders" || view === "logs") return { kind: "rail", tab: view };
   if (view === "chats") return { kind: "script", view: "chats" };
   if (typeof view === "string" && (/^settings(?:\.[a-z]+)?$/.test(view) || view === "guide" || view === "setup")) {
     if (nativePlatform()) return { kind: "native", view };

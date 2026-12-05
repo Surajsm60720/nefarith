@@ -28,7 +28,10 @@ const reminderBody = z.object({
 const reminderPatch = z
   .object({ text: reminderText.optional(), at: reminderAt.optional() })
   .refine((value) => value.text !== undefined || value.at !== undefined, { message: "nothing to change" });
-const snoozeBody = z.object({ minutes: z.number().int().min(1).max(7 * 24 * 60) });
+/** `firedAt`: the going-off a notification was about. A snoozed, edited or finished one refuses it. */
+const firedAt = z.string().trim().min(1).max(40).optional();
+const snoozeBody = z.object({ minutes: z.number().int().min(1).max(7 * 24 * 60), firedAt });
+const doneBody = z.object({ firedAt }).optional();
 
 const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
@@ -39,6 +42,7 @@ const REMINDER_ERRORS = {
   "not-cancelled": [409, "That reminder wasn't cancelled"],
   expired: [404, "Too late to bring that one back"],
   cancelled: [409, "That reminder was cancelled"],
+  stale: [409, "That reminder has changed since; open Reminders to see where it is"],
 } as const;
 
 /**
@@ -55,32 +59,40 @@ export function registerReminderRoutes(
     timeZone: () => string;
     /** How long a cancelled reminder can be restored; defaults to REMINDER_UNDO_MS. */
     undoMs?: number;
+    /** Other events a new stream starts with (the memories waiting count). */
+    onConnect?: () => [event: string, data: unknown][];
   },
 ) {
   const { db, events, now, timeZone } = deps;
   const undoMs = deps.undoMs ?? REMINDER_UNDO_MS;
   const view = (reminder: Parameters<typeof reminderView>[0]) => reminderView(reminder, now().getTime(), timeZone());
-  const send = (reply: FastifyReply, result: ReminderUpdateResult) => {
+  const send = (reply: FastifyReply, result: ReminderUpdateResult | { ok: false; error: "stale" }) => {
     if (result.ok) return { reminder: view(result.reminder) };
     const [code, error] = REMINDER_ERRORS[result.error];
     return reply.code(code).send({ error, reason: result.error });
   };
   const timeError = (reply: FastifyReply, time: Extract<ReminderTimeResult, { ok: false }>) =>
     reply.code(400).send({ error: time.reason.charAt(0).toUpperCase() + time.reason.slice(1), reason: time.code });
+  /** A notification's action names the going-off it showed: only that one, still waiting, takes it. */
+  const staleFire = (id: number, fired: string | undefined) => {
+    if (fired === undefined) return false;
+    const current = db.reminders.get(id);
+    return Boolean(current && (current.status !== "fired" || current.fired_at !== fired));
+  };
   const reminderId = (request: { params: unknown }) => {
     const raw = (request.params as { id: string }).id;
     return /^\d+$/.test(raw) ? Number(raw) : null;
   };
 
   /**
-   * Long-lived: every hub event (`reminder` today) as it happens. On connect,
+   * Long-lived: every hub event (`reminder`, `settings`, `memories`) as it happens. On connect,
    * fired reminders the page hasn't marked seen come again, so a nudge missed
    * while the page was shut arrives when it opens.
    */
   app.get("/api/events", async (_request, reply) => {
     const zone = timeZone();
     const missed = db.reminders.unseenFired().map((reminder) => ["reminder", { ...reminderEvent(db, reminder, zone), replay: true }] as [string, unknown]);
-    events.connect(reply, missed);
+    events.connect(reply, [...missed, ...(deps.onConnect?.() ?? [])]);
   });
 
   /**
@@ -137,6 +149,9 @@ export function registerReminderRoutes(
   app.post("/api/reminders/:id/done", async (request, reply) => {
     const id = reminderId(request);
     if (id == null) return send(reply, { ok: false, error: "not-found" });
+    const parsed = doneBody.safeParse(request.body ?? undefined);
+    if (!parsed.success) return reply.code(400).send({ error: "firedAt must be a time", reason: "invalid" });
+    if (staleFire(id, parsed.data?.firedAt)) return send(reply, { ok: false, error: "stale" });
     return send(reply, db.reminders.done(id, now().toISOString()));
   });
 
@@ -151,6 +166,7 @@ export function registerReminderRoutes(
     if (id == null) return send(reply, { ok: false, error: "not-found" });
     const parsed = snoozeBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "minutes must be a whole number from 1 to 10080", reason: "invalid" });
+    if (staleFire(id, parsed.data.firedAt)) return send(reply, { ok: false, error: "stale" });
     const dueAt = new Date(now().getTime() + parsed.data.minutes * 60_000).toISOString();
     return send(reply, db.reminders.snooze(id, dueAt));
   });

@@ -115,9 +115,10 @@ final class ReplyPlayer {
         return schedule(converted)
     }
 
-    /// A whole clip (cloud voices send MP3): decoded through a temporary file.
-    func scheduleFile(_ data: Data) -> Bool {
-        let url = FileManager.default.temporaryDirectory.appending(path: "nef-clip-\(UUID().uuidString).mp3")
+    /// A whole clip (cloud voices send MP3; a reminder's line comes as WAV): decoded through a
+    /// temporary file named for its type.
+    func scheduleFile(_ data: Data, fileExtension: String = "mp3") -> Bool {
+        let url = FileManager.default.temporaryDirectory.appending(path: "nef-clip-\(UUID().uuidString).\(fileExtension)")
         defer { try? FileManager.default.removeItem(at: url) }
         guard (try? data.write(to: url)) != nil,
               let file = try? AVAudioFile(forReading: url),

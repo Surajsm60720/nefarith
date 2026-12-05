@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appToOpen, macMessage, windowToChange, clientHeaders, levelThrottle, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
+import { appToOpen, macMessage, windowToChange, clientHeaders, hostSaysReminder, levelThrottle, pageStaysQuiet, parseCommand, presenceFrom, viewTarget } from "./nativeBridge.ts";
 
 describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
@@ -15,7 +15,7 @@ describe("native bridge", () => {
   });
 
   it("lets a native talk open the page's own panels, and nothing else (4 Dec: reminders)", () => {
-    for (const view of ["memory", "reminders", "logs", "chats"]) expect(parseCommand({ type: "open", view })).toEqual({ type: "open", view });
+    for (const view of ["memory", "memory.waiting", "reminders", "logs", "chats"]) expect(parseCommand({ type: "open", view })).toEqual({ type: "open", view });
     expect(parseCommand({ type: "open", view: "settings" })).toBeNull();
     expect(parseCommand({ type: "open" })).toBeNull();
   });
@@ -97,5 +97,33 @@ describe("views a companion opens", () => {
     expect(clientHeaders()).toEqual({ "x-nef-client": "macos", "x-nef-ax": "1", "x-nef-results": "1" });
     expect(viewTarget("settings.voice; rm")).toBeNull();
     expect(viewTarget(42)).toBeNull();
+  });
+
+  // 5 Dec: with the window out of sight the Mac app says a reminder; the page never says it too.
+  it("leaves a reminder to the Mac app while the stage can't be seen, or once the app has said it", () => {
+    const event = { id: 7, firedAt: "2026-12-05T10:00:00.000Z" };
+    (globalThis as { window?: unknown }).window = {};
+    expect(hostSaysReminder(event)).toBe(false);
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1" } };
+    expect(hostSaysReminder(event)).toBe(false);
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1", remindersOffStage: true } };
+    expect(hostSaysReminder(event)).toBe(true);
+    (globalThis as { window?: unknown }).window = {
+      __NEFARITH_NATIVE__: { platform: "macos", version: "1", remindersOffStage: false, saidReminders: ["7@2026-12-05T10:00:00.000Z"] },
+    };
+    expect(hostSaysReminder(event)).toBe(true);
+    // Snoozed and going off again: a new firing, the page's to say.
+    expect(hostSaysReminder({ id: 7, firedAt: "2026-12-05T10:10:00.000Z" })).toBe(false);
+  });
+
+  it("never says an old re-sent reminder into a page nobody can see", () => {
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1", remindersOffStage: false } };
+    const event = { id: 8, firedAt: "2026-12-05T10:00:00.000Z" };
+    expect(pageStaysQuiet(event, false)).toBe(false);
+    expect(pageStaysQuiet(event, true)).toBe(false);
+    expect(pageStaysQuiet({ ...event, replay: true }, false)).toBe(false);
+    expect(pageStaysQuiet({ ...event, replay: true }, true)).toBe(true);
+    (globalThis as { window?: unknown }).window = { __NEFARITH_NATIVE__: { platform: "macos", version: "1", remindersOffStage: true } };
+    expect(pageStaysQuiet(event, false)).toBe(true);
   });
 });

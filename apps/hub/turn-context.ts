@@ -2,6 +2,8 @@ import { laneReminder } from "./agents.ts";
 import type { CareMoment, CareNote } from "./care.ts";
 import type { Memory, NoteChunk } from "./memory-store.ts";
 import { clockLine, firedContextLine, reminderContextLine, type Reminder } from "./reminders.ts";
+import type { Note } from "./note-store.ts";
+import { noteLine } from "./note-tools.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -167,6 +169,12 @@ export function turnContext(args: {
   arrival?: string;
   memories: Memory[];
   notes: NoteChunk[];
+  /**
+   * The owner's own notes (Notes tab) in front of her as [note #id] lines: the
+   * best matches, plus the newest when they talk about notes (`all`). `asked`:
+   * they asked for a new note; `editAsked`: they asked to change one.
+   */
+  savedNotes?: { listed: Pick<Note, "id" | "text">[]; all?: boolean; asked?: boolean; editAsked?: boolean; total?: number };
   friendshipPoints?: number;
   /** The owner said "remember" / 覚えて this turn. */
   rememberAsked?: boolean;
@@ -237,6 +245,20 @@ export function turnContext(args: {
   }
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[note ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
+  if (args.savedNotes) {
+    const { listed, all, asked, editAsked, total } = args.savedNotes;
+    for (const note of listed) lines.push(noteLine(note));
+    if (all && !listed.length) lines.push("[context] They have no notes yet.");
+    else if (all && total != null && total > listed.length) {
+      lines.push(`[context] Those are their newest notes and the best matches; they have ${total} in all. find_notes looks through the rest.`);
+    }
+    if (asked) {
+      lines.push("[context] They asked for a note: call add_note with it, in their words (it goes in their Notes tab, not your memory). In your reply just talk to them, a few words; never describe what kind of ask it was.");
+    }
+    if (editAsked && !asked) {
+      lines.push("[context] They want a note changed: call edit_note with its id and the whole new text, keeping its lines as they are (find_notes first if it isn't in front of you). In your reply just talk to them, a few words; never describe what kind of ask it was.");
+    }
+  }
   if (args.reminders) {
     const { now, timeZone, clock, pending, recent } = args.reminders;
     if (clock) lines.push(`[context] ${clockLine(now, timeZone)}`);

@@ -13,13 +13,13 @@ final class ListeningHUDController {
     private let panel: NSPanel
     private let state = HUDState()
     private var hideTask: Task<Void, Never>?
-    /// Room for the widest note and its button, and for the glass's shadow.
-    private static let size = NSSize(width: 480, height: 90)
+    /// Room for the widest note and its button, three lines of a reminder, and the glass's shadow.
+    private static let size = NSSize(width: 480, height: 120)
 
     init(model: AppModel, onAction: @escaping () -> Void) {
         self.model = model
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 90),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 120),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: true)
         panel.isFloatingPanel = true
@@ -184,15 +184,28 @@ private struct PillBody: View {
                 Text(companion.shortName)
                     .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
-                MorphText(text: notice?.text ?? note ?? caption)
-                    .font(.subheadline.weight(notice == nil ? .regular : .medium))
-                    .foregroundStyle(notice == nil ? .secondary : .primary)
+                if let words = reminderWords(notice) {
+                    // A reminder going off with the window closed: her own words, as she says them.
+                    Text(words)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
+                        .frame(width: words.count > Self.oneLine ? 330 : nil, alignment: .leading)
+                        .fixedSize(horizontal: words.count <= Self.oneLine, vertical: true)
+                        .transition(.opacity)
+                } else {
+                    MorphText(text: notice?.text ?? note ?? caption)
+                        .font(.subheadline.weight(notice == nil ? .regular : .medium))
+                        .foregroundStyle(notice == nil ? .secondary : .primary)
+                }
             }
             .fixedSize()
         }
         .padding(.leading, 10)
         .padding(.trailing, 20)
-        .frame(height: Self.height(notice))
+        .padding(.vertical, reminderWords(notice) == nil ? 0 : 8)
+        .frame(minHeight: Self.height(notice))
         .frame(minWidth: 168, alignment: .leading)
         .fixedSize()
         .accessibilityElement(children: .combine)
@@ -206,6 +219,14 @@ private struct PillBody: View {
 
     /// A notice stands a little taller, the way an alert pushes the island open.
     private static func height(_ notice: TalkNotice?) -> CGFloat { notice == nil ? 46 : 52 }
+
+    /// Longer than this, a reminder's words wrap at a fixed width.
+    private static let oneLine = 44
+
+    /// Her words while she says a reminder (`model.reminderCaption`).
+    private func reminderWords(_ notice: TalkNotice?) -> String? {
+        notice == nil && model.presence == .speaking ? model.reminderCaption : nil
+    }
 
     /// A calm line after a hands-free talk ends on its own; no cross, no button.
     private var note: String? { model.presence == .idle ? model.talkNote : nil }

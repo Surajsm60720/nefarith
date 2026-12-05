@@ -48,9 +48,9 @@ enum HubClient {
         try await post("api/reminders", body)
     }
 
-    /// Something the companions should remember, saved as the owner's own memory (`POST /api/memories`).
-    static func remember(_ content: String) async throws {
-        try await post("api/memories", ["kind": "fact", "content": content])
+    /// A note from the menu bar, kept word for word in the Notes tab (`POST /api/notes`).
+    static func addNote(_ text: String) async throws {
+        try await post("api/notes", ["text": text])
     }
 
     nonisolated static func isoWithOffset(_ date: Date, timeZone: TimeZone = .current) -> String {

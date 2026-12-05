@@ -47,6 +47,7 @@ import {
 } from "./reminders.ts";
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
+import { NotesPanel } from "./NotesPanel.tsx";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type HubSettings, type VoiceOverride } from "./settings.ts";
 import { emotionAt, type PacedSentence } from "./pace.ts";
@@ -60,9 +61,15 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
-import { macMessage, clientHeaders, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
+
+const RAIL_TAB_NAMES = { memory: "Memory", notes: "Notes", reminders: "Reminders", logs: "Logs", settings: "Settings" } as const;
+type RailTab = keyof typeof RAIL_TAB_NAMES;
+/** Inside the Mac app, its own Settings window holds what the Settings tab does; that tab is for browsers. */
+const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
+const BROWSER_RAIL_TABS: readonly RailTab[] = [...NATIVE_RAIL_TABS, "settings"];
 
 type ChatMessage = {
   id: string;
@@ -150,7 +157,7 @@ export default function App() {
   /** A spoken message is on its way (transcribing or answering). */
   const talkSendingRef = useRef(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [railTab, setRailTab] = useState<"memory" | "reminders" | "logs" | "settings">("memory");
+  const [railTab, setRailTab] = useState<RailTab>("memory");
   /** The Script (full transcript) beside or under the stage. */
   const [scriptOpen, setScriptOpen] = useState(readScriptOpen);
   const [scriptView, setScriptView] = useState<"lines" | "chats">("lines");
@@ -173,6 +180,8 @@ export default function App() {
   const [logsTick, setLogsTick] = useState(0);
   const [settingsTick, setSettingsTick] = useState(0);
   const [remindersTick, setRemindersTick] = useState(0);
+  /** Bumped when notes change anywhere (a `notes` event), so an open Notes tab reloads. */
+  const [notesTick, setNotesTick] = useState(0);
   /** Done and Snooze under each line a reminder went off as, until handled. Kept across chats: each sits under its own line. */
   const [firedChips, setFiredChips] = useState<ReminderChip[]>([]);
   const firedChipsRef = useRef(firedChips);
@@ -1252,8 +1261,10 @@ export default function App() {
       setNudgeSpeaking(true);
       void nudgeSpeech.current
         .add(async () => {
+          // The window went out of sight while it waited: the Mac app says it instead.
+          if (hostSaysReminder(event)) return;
           const ctx = await audioIfAllowed();
-          if (!ctx || !voiceOnRef.current) return;
+          if (!ctx || !voiceOnRef.current || hostSaysReminder(event)) return;
           const token = speechToken.current;
           const res = await fetch(`/api/threads/${event.threadId}/speak`, {
             method: "POST",
@@ -1324,7 +1335,8 @@ export default function App() {
       }
       void refreshChats().catch(() => undefined);
     }
-    if (plan.speak) speakReminder(event);
+    // With the window out of sight the Mac app says it (and it can't be heard from here).
+    if (plan.speak && !pageStaysQuiet(event, document.visibilityState === "hidden")) speakReminder(event);
   }
   const onReminderRef = useRef(onReminder);
   onReminderRef.current = onReminder;
@@ -1336,6 +1348,7 @@ export default function App() {
       url: "/api/events",
       open: (url) => new EventSource(url) as unknown as EventSourceLike,
       onReminder: (event) => onReminderRef.current(event),
+      onNotes: () => setNotesTick((tick) => tick + 1),
       onSettings: (data) => {
         const event = parseSettingsEvent(data);
         if (event?.speakReplies && event.changed.includes("speakReplies")) {
@@ -1480,8 +1493,9 @@ export default function App() {
     } else if (command.type === "summon" && isCastAgentId(command.agent)) {
       void selectAgent(command.agent);
     } else if (command.type === "open") {
-      // A native talk opened one of this page's panels.
-      openView(command.view);
+      // A native talk opened one of this page's panels; the menu bar opens Memory at what's waiting.
+      if (command.view === "memory.waiting") openMemory();
+      else openView(command.view);
     } else if (command.type === "refresh") {
       // The Mac app changed something with the window closed (a talk, a quick reminder or note): reload.
       void reloadThreads().catch(() => undefined);
@@ -1647,9 +1661,18 @@ export default function App() {
       setRailOpen(true);
     } else {
       if (target.tab === "settings") setSettingsTick((tick) => tick + 1);
+      if (target.tab === "notes") setNotesTick((tick) => tick + 1);
       setRailTab(target.tab);
       setRailOpen(true);
     }
+  }
+
+  const railTabs = nativePlatform() ? NATIVE_RAIL_TABS : BROWSER_RAIL_TABS;
+
+  function openNotes() {
+    setRailTab("notes");
+    setNotesTick((tick) => tick + 1);
+    setRailOpen(true);
   }
 
   function openMemory() {
@@ -1740,9 +1763,13 @@ export default function App() {
             Close
           </button>
         </div>
-        <div className="rail-tabs" role="tablist" aria-label="Menu sections">
-          {/* Inside the Mac app, its own Settings window holds all of this; the tab is for browsers. */}
-          {(nativePlatform() ? (["memory", "reminders", "logs"] as const) : (["memory", "reminders", "logs", "settings"] as const)).map((tab) => (
+        <div
+          className={`rail-tabs${railTabs.length > 4 ? " many" : ""}`}
+          role="tablist"
+          aria-label="Menu sections"
+          style={{ ["--n" as string]: railTabs.length, ["--i" as string]: Math.max(0, railTabs.indexOf(railTab)) }}
+        >
+          {railTabs.map((tab) => (
             <button
               key={tab}
               type="button"
@@ -1755,11 +1782,12 @@ export default function App() {
                 setRailTab(tab);
                 if (tab === "memory") setMemoryTick((tick) => tick + 1);
                 if (tab === "reminders") setRemindersTick((tick) => tick + 1);
+                if (tab === "notes") setNotesTick((tick) => tick + 1);
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
                 if (tab === "settings") setSettingsTick((tick) => tick + 1);
               }}
             >
-              {tab === "memory" ? "Memory" : tab === "reminders" ? "Reminders" : tab === "logs" ? "Logs" : "Settings"}
+              {RAIL_TAB_NAMES[tab]}
             </button>
           ))}
         </div>
@@ -1773,6 +1801,8 @@ export default function App() {
               onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
               onUndone={(id) => setNotices((current) => undoNotice(current, id))}
             />
+          ) : railTab === "notes" ? (
+            <NotesPanel refreshKey={notesTick} nameFor={nameFor} threadId={activeId} />
           ) : railTab === "reminders" ? (
             <RemindersPanel
               refreshKey={remindersTick}
@@ -1820,6 +1850,7 @@ export default function App() {
                     all={notices}
                     nameFor={nameFor}
                     onOpenMemory={openMemory}
+                    onOpenNotes={openNotes}
                     onUndo={(target) => void undoCorrection(target)}
                   />
                 ))}
@@ -1913,6 +1944,7 @@ export default function App() {
               announcement={scriptOpen ? noticeSaid : ""}
               nameFor={nameFor}
               onOpenMemory={openMemory}
+              onOpenNotes={openNotes}
               glosses={glosses}
               onUndo={(target) => void undoCorrection(target)}
               reminderChips={[...reminderChips, ...firedChips.filter((chip) => anchored.has(chip.afterId))]}

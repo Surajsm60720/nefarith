@@ -736,9 +736,51 @@ describe("a turn with memory tools", () => {
     assert.equal(db.memory.get(memory.id)?.content, "The owner really loves beef.");
   });
 
+  it("\"make a note…\" writes a note through add_note, and the done event says so", async () => {
+    const { done, shown } = await turn("make a note: the boiler code is 4417", [
+      { text: ["mood happy 0.4\n", "Got it, boiler code written down."], tools: [{ name: "add_note", input: { text: "Boiler code 4417" } }] },
+      { text: ["Saved."] },
+    ]);
+    assert.equal(shown, "Got it, boiler code written down.");
+    assert.deepEqual((done.notes as { added: { text: string }[] }).added.map((note) => note.text), ["Boiler code 4417"]);
+    assert.deepEqual(done.missed, []);
+    assert.deepEqual(done.remembered, []);
+    assert.ok(db.notes.list().some((note) => note.text === "Boiler code 4417"));
+  });
+
+  it("\"Noted!\" for a note with nothing written gets one quiet pass for add_note", async () => {
+    const { requests, done } = await turn("note that the bins go out on Thursday", [
+      { text: ["mood happy 0.4\n", "Noted! Thursday bins."] },
+      { text: [""], tools: [{ name: "add_note", input: { text: "Bins go out on Thursday" } }] },
+      { text: [""] },
+    ]);
+    assert.ok(requests.length >= 2);
+    assert.match(JSON.stringify((requests[1]!.messages as unknown[]).at(-1)), /didn't call add_note/);
+    assert.equal((done.notes as { added: unknown[] }).added.length, 1);
+    assert.deepEqual(done.missed, []);
+  });
+
+  it("says plainly when she claimed a note and none was written, even after the pass", async () => {
+    const { done } = await turn("jot this down: call the bank", [{ text: ["mood happy 0.4\n", "Jotted it down for you."] }, { text: [""] }]);
+    assert.deepEqual(done.missed, [{ content: "jot this down: call the bank", note: true }]);
+    assert.ok(!db.notes.list().some((note) => /bank/.test(note.text)));
+  });
+
+  it("changes a note in front of her when asked, and lists their notes with ids", async () => {
+    const note = db.notes.add({ text: "Shopping: oat milk", now: new Date().toISOString() });
+    const { done, requests } = await turn("add eggs to my shopping note", [
+      { text: ["mood happy 0.4\n", "Eggs, added."], tools: [{ name: "edit_note", input: { id: note.id, text: "Shopping: oat milk, eggs" } }] },
+      { text: [""] },
+    ]);
+    assert.match(JSON.stringify(requests[0]), new RegExp(`\\[note #${note.id}\\] Shopping: oat milk`));
+    assert.equal(db.notes.get(note.id)?.text, "Shopping: oat milk, eggs");
+    assert.deepEqual((done.notes as { edited: { id: number }[] }).edited.map((edit) => edit.id), [note.id]);
+    assert.deepEqual(done.missed, []);
+  });
+
   it("anyone corrects a memory: the prompt never lets her pass it on", () => {
     assert.match(systemPromptFor(agents.get("amethyst")!, "en", agents), /Never hand a memory ask \(or a reminder\) to someone else/);
-    assert.match(laneReminder("amethyst")!, /correcting a memory and reminders are everyone's/);
+    assert.match(laneReminder("amethyst")!, /correcting a memory, reminders and notes are everyone's/);
   });
 
   it("a yes to her question about changing a note lets the correction through (owner, 3 Dec)", async () => {

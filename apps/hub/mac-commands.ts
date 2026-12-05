@@ -145,7 +145,11 @@ function appMentions(text: string, apps: string[]): Mention[] {
     if (viewNamed(app.toLowerCase())) continue;
     for (const alias of appAliases(app)) {
       const re = new RegExp(String.raw`(?<![\p{L}\p{N}])${alias.split(" ").map(escaped).join(String.raw`[^\p{L}\p{N}]+`)}(?![\p{L}\p{N}])`, "gu");
-      for (const m of lower.matchAll(re)) found.push({ app, at: m.index!, end: m.index! + m[0].length });
+      for (const m of lower.matchAll(re)) {
+        // "my notes", "the notes tab": this app's own Notes, not Apple's.
+        if (viewNamed(lower.slice(Math.max(0, m.index! - 12), m.index! + m[0].length + 9)) === "notes" && alias === "notes") continue;
+        found.push({ app, at: m.index!, end: m.index! + m[0].length });
+      }
     }
   }
   // A longer name wins where two overlap ("google chrome" over "chrome").
@@ -192,6 +196,8 @@ function target(words: string, apps: string[], context: Context = NO_CONTEXT, op
   // "the reminders", "my settings" are this app's own screens (open_view), not Apple's apps,
   // unless they say so ("the Reminders app", "System Settings").
   if (viewNamed(said) && !/\b(?:app|application|apple|system|mac)\b/.test(said)) return null;
+  // "my notes", "the notes tab" are this app's Notes; "Notes", "the Notes app" stay Apple's.
+  if (viewNamed(whole) === "notes") return null;
   const bare = said.replace(/\s+(?:window|windows|app|application|browser)$/, "").trim();
   const name = matchApp(bare, apps, { strict: true });
   return name ? { kind: "app", name } : null;

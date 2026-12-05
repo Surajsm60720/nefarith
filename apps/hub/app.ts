@@ -30,6 +30,7 @@ import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
+import { registerNoteRoutes } from "./note-routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
 import { createEventStream, lazySse } from "./sse.ts";
@@ -412,7 +413,41 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       ? createReminderComposer({ call: deps.reminderWords, agents, model: cfg.modelFast, logUsage })
       : undefined,
   });
-  registerReminderRoutes(app, { db, events, now, timeZone, undoMs: deps.reminderUndoMs });
+  // How many memories wait for the owner's OK, pushed as a `memories` event when it changes (the
+  // Mac's menu bar badge). Proposals arrive with turns and leave by accept, reject, edit or delete,
+  // all of them requests that change something: the count is read again after each one ends.
+  const countWaiting = () => db.memory.countProposed();
+  let memoriesWaiting = countWaiting();
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
+    let checked = false;
+    const check = () => {
+      if (checked) return;
+      checked = true;
+      try {
+        const waiting = countWaiting();
+        if (waiting === memoriesWaiting) return;
+        memoriesWaiting = waiting;
+        events.broadcast("memories", { waiting });
+      } catch {
+        // The hub is closing.
+      }
+    };
+    reply.raw.once("finish", check);
+    reply.raw.once("close", check);
+  });
+  registerReminderRoutes(app, {
+    db,
+    events,
+    now,
+    timeZone,
+    undoMs: deps.reminderUndoMs,
+    onConnect: () => {
+      memoriesWaiting = countWaiting();
+      return [["memories", { waiting: memoriesWaiting }]];
+    },
+  });
+  registerNoteRoutes(app, { db, events, now });
   // Open event streams would keep the server from closing.
   app.addHook("preClose", async () => events.close());
 

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
 import { createGlossStore } from "./gloss.ts";
 import { createMemoryStore } from "./memory-store.ts";
+import { createNoteStore } from "./note-store.ts";
 import { createReminderStore } from "./reminders.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
@@ -139,6 +140,8 @@ export function openDb(cfg: Config) {
   const glosses = createGlossStore(db);
   /** "Remind me to…": pending, fired, done and cancelled reminders (reminders.ts). */
   const reminders = createReminderStore(db);
+  /** The owner's notes, word for word: the Notes tab and the note tools (note-store.ts). */
+  const notes = createNoteStore(db);
   const settings = createSettingsStore(db, settingsEnvFrom(process.env));
 
   function inTransaction<T>(work: () => T): T {
@@ -157,6 +160,7 @@ export function openDb(cfg: Config) {
     memory,
     glosses,
     reminders,
+    notes,
     settings,
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,

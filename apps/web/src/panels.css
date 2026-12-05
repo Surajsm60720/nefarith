@@ -14,30 +14,32 @@
   background: var(--paper-2);
 }
 
+/* The drawer's tabs set --n (how many) and --i (the open one) inline: four inside the Mac app,
+   whose own Settings window replaces the fifth. */
 .rail-tabs {
   margin-bottom: 2px;
 }
 
-/* Three tabs inside the Mac app (its own Settings window replaces the fourth). */
-.rail-tabs:not(:has(> :nth-child(4))) {
-  --n: 3;
+/* Five across a phone-width drawer: a touch smaller so "Reminders" still fits. */
+.rail-tabs.many .rail-tab {
+  padding: 0 3px;
+  font-size: 0.77rem;
+  letter-spacing: -0.01em;
+}
+
+@media (max-width: 420px) {
+  .rail-tabs.many .rail-tab {
+    padding: 0 1px;
+    font-size: 0.7rem;
+  }
 }
 
 .script-tabs {
   --n: 2;
 }
 
-.rail-tabs:has(> :nth-child(2).active),
 .script-tabs:has(> :nth-child(2).active) {
   --i: 1;
-}
-
-.rail-tabs:has(> :nth-child(3).active) {
-  --i: 2;
-}
-
-.rail-tabs:has(> :nth-child(4).active) {
-  --i: 3;
 }
 
 .rail-tabs::before,
@@ -1400,4 +1402,107 @@
   margin: 0;
   padding: 2px 4px 0;
   font-size: 0.74rem;
+}
+
+/* ---------- Notes ---------- */
+
+.note-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.note-add textarea {
+  grid-column: 1 / -1;
+}
+
+.note-add .btn {
+  grid-column: 2;
+}
+
+.note-add-error {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+  align-self: center;
+}
+
+.note-add textarea,
+.note-search input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.note-add textarea {
+  resize: vertical;
+  min-height: 44px;
+}
+
+.note-search input {
+  min-height: 40px;
+  padding-left: 2rem;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='7' cy='7' r='4.6' fill='none' stroke='%23888' stroke-width='1.6'/%3E%3Cpath d='M10.4 10.4 14 14' stroke='%23888' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E")
+    no-repeat 0.7rem 50% / 14px 14px;
+}
+
+.note-add textarea:focus-visible,
+.note-search input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-color: var(--teal-text);
+}
+
+.note-add textarea[aria-invalid="true"] {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+}
+
+.note-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The owner's words as they wrote them: line breaks kept. */
+.note-body {
+  white-space: pre-wrap;
+}
+
+.note-body.folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+
+.note-more {
+  margin: 2px 0 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--teal-text);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.note-more:hover {
+  text-decoration: underline;
+}
+
+.note-more:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }

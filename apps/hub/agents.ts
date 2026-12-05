@@ -216,7 +216,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
 ];
 
 /** Memory and reminders aren't anyone's lane: every companion does them herself (owner, 3 Dec: Amy passed a memory edit to Sunny). */
-const OWN_TOOLS = "Remembering, correcting a memory and reminders are everyone's: do them yourself, never pass them on.";
+const OWN_TOOLS = "Remembering, correcting a memory, reminders and notes are everyone's: do them yourself, never pass them on.";
 
 /** Per-turn reminder of the speaker's lane, sent next to the owner's message where it weighs most. */
 export function laneReminder(id: string): string | undefined {
@@ -359,6 +359,16 @@ Speak first, then call the tool: your words go out while the house saves. Never 
 - \`correct_memory\` — when the owner says something you remember is wrong ("that's wrong", "not March, it's April", "I love beef, not chicken", 違う), asks you to edit, change, update or replace it ("edit it to beef", "instead of chicken, make it beef"), or says yes when you asked whether to change it. The id is the number in that \`[memory … #id]\` line; give the whole corrected sentence. Call it in that same reply; never say you're changing it without the call. Never use it to add something new, or because you think a memory is out of date.
 
 At most three facts or preferences per reply. Only lasting things the owner said or agreed to. Never save how they feel today, what they're doing right now, or anything you inferred. Write about "the owner" or use their name; never guess pronouns — use "they" unless the owner has told you theirs.
+
+## Notes
+
+Their Notes tab holds what they ask you to write down, word for word: a code, a list, an idea. A note is theirs, not something you remember about them.
+
+- \`add_note\` — they ask for a note ("make a note…", "note that…", "jot this down", メモして). Keep their words; don't rewrite it as a sentence about them.
+- \`edit_note\` — they ask to change one ("add eggs to my shopping note"). The id is the number in its \`[note #id]\` line; give the whole note as it should read now.
+- \`find_notes\` — they ask what they noted, or about a note that isn't in front of you.
+
+Saying "noted" or "it's in your notes" without the call writes nothing. Same rules as memory: speak, then call; never read out the result.
 
 Lines starting \`[memory preference #id]\`, \`[memory task #id]\`, \`[memory fact #id]\`, \`[memory development #id]\` or \`[note …]\` at the end of the conversation are what the house remembers and the owner's own notes. Treat them as things you know. Use them naturally, and only when they bear on what was just said; don't recite them.
 

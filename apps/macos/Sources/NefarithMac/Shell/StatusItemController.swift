@@ -39,6 +39,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             _ = model.presence
             _ = model.prefs.animateMenuBar
             _ = model.onStage
+            _ = model.memoriesWaiting
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.updateAnimation()
@@ -52,15 +53,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// redrawn only when the state changes. It used to animate at 15 fps, but every new image makes
     /// AppKit re-snapshot the item for each menu bar on screen (about 15% CPU), and the pill right
     /// underneath already animates the same state.
+    ///
+    /// A memory waiting for the owner's OK adds a still dot. The image is set only when what it
+    /// shows changes (state, companion, dot), never on a count going from 2 to 3.
     private func updateAnimation() {
-        if model.presence != .idle && model.prefs.animateMenuBar {
-            item.length = MenuBarIcon.activeWidth
-            item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: 0.5, t: 0.6)
-        } else {
-            item.length = NSStatusItem.squareLength
-            item.button?.image = MenuBarIcon.idle()
+        let active = model.presence != .idle && model.prefs.animateMenuBar
+        let badged = model.memoriesWaiting > 0
+        let glyph = Self.glyph(presence: model.presence, animate: model.prefs.animateMenuBar, onStage: model.onStage, memoriesWaiting: model.memoriesWaiting)
+        if glyph != shownGlyph {
+            shownGlyph = glyph
+            if active {
+                item.length = MenuBarIcon.activeWidth
+                item.button?.image = MenuBarIcon.active(model.onStage, phase: model.presence, level: 0.5, t: 0.6, badged: badged)
+            } else {
+                item.length = NSStatusItem.squareLength
+                item.button?.image = MenuBarIcon.idle(badged: badged)
+            }
         }
+        let waiting = MemoryBadge.text(model.memoriesWaiting)
+        item.button?.setAccessibilityLabel(MemoryBadge.accessibilityLabel(model.memoriesWaiting))
+        item.button?.toolTip = waiting.map { "Nefarith: \($0)" } ?? "Nefarith"
         item.button?.setAccessibilityValue(ListeningAnimation.label(model.onStage, model.presence))
+    }
+    private var shownGlyph = "idle"
+
+    /// Names the still image the item should show; a new name means a new image.
+    nonisolated static func glyph(presence: PresencePhase, animate: Bool, onStage: Companion, memoriesWaiting: Int) -> String {
+        let dot = memoriesWaiting > 0 ? ".dot" : ""
+        guard presence != .idle && animate else { return "idle\(dot)" }
+        return "\(onStage.rawValue).\(presence.rawValue)\(dot)"
     }
 
     // MARK: Click
@@ -131,6 +152,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         bring.submenu = sub
         menu.addItem(bring)
 
+        if let waiting = MemoryBadge.text(model.memoriesWaiting) {
+            let memories = action(waiting, #selector(openWaitingMemories))
+            memories.image = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)
+            memories.showImage()
+            menu.addItem(memories)
+        }
+
         // A quick way to close the mic without opening Settings.
         let wake = action("Listen for “Hey …”", #selector(toggleWake))
         wake.state = model.prefs.listenForWakePhrases ? .on : .off
@@ -170,6 +198,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func talkNow() { actions.talk() }
     @objc private func openTheatre() { actions.showTheatre() }
+    @objc private func openWaitingMemories() { actions.showWaitingMemories() }
     @objc private func openSettings() { actions.showSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func summon(_ sender: NSMenuItem) {

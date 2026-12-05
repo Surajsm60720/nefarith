@@ -37,6 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
+import { asksNote, createNoteToolbox, mentionsNotes, NOTE_CONTEXT_LIMIT, noteClaim, noteCorrectiveNote, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
@@ -338,6 +339,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let toolbox: MemoryToolbox | null = null;
     /** Applies her reminder tool calls; set with the toolbox. */
     let reminderBox: ReminderToolbox | null = null;
+    /** Applies her note tool calls; set with the toolbox. */
+    let noteBox: NoteToolbox | null = null;
     /**
      * The consistency check: what the reply claimed about memory with no save
      * behind it, and whether the one corrective pass fixed it.
@@ -476,7 +479,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Their yes just accepted what she offered: "it's saved" is true.
       const claimed = recallAlso?.length ? null : memoryClaim(parsed.cleanText) ?? (box.fixClaim(parsed.cleanText) ? "fix" : null);
       const reminders = reminderBox!;
-      const missed = Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0;
+      const notes = noteBox!;
+      // "Noted." for "make a note…" with no note written: missed too, and said as a note.
+      const noteMissed = notes.asked && notes.landed() === 0 && box.landed() === 0 && (noteClaim(parsed.cleanText) || Boolean(claimed));
+      const missed = noteMissed || (Boolean(claimed) && box.landed() === 0 && reminders.landed() === 0 && notes.landed() === 0);
       // "Noted." with only a suggestion behind it: true that it's kept, but only once they say yes.
       const unconfirmed =
         claimed === "claim" && remembered.length > 0 && remembered.every((memory) => memory.status === "proposed") && !completed.length && !updated.length;
@@ -523,6 +529,26 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       for (const { memory, before } of updated) doneThisTurn?.push(`changed "${before}" to "${memory.content}"`);
       for (const reminder of reminders.effects.set) doneThisTurn?.push(`set a reminder "${reminder.text}"`);
       for (const reminder of reminders.effects.cancelled) doneThisTurn?.push(`cancelled the reminder "${reminder.text}"`);
+      for (const note of notes.effects.added) doneThisTurn?.push(`wrote the note "${note.text}"`);
+      for (const { note } of notes.effects.edited) doneThisTurn?.push(`changed note #${note.id} to "${note.text}"`);
+      const noteLog = (detail: string, note: { id: number; text: string }) =>
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: assistant.id,
+          agent_id: speaker.id,
+          provider: "hub",
+          model: null,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: note.text.length,
+          detail: `${detail}: ${note.text.slice(0, 200)}`,
+          meta: JSON.stringify({ noteId: note.id }),
+        });
+      for (const note of notes.effects.added) noteLog("note added", note);
+      for (const { note } of notes.effects.edited) noteLog("note changed", note);
       for (const reminder of reminders.effects.set) reminderLog(`reminder set for ${reminder.due_at}`, reminder);
       for (const reminder of reminders.effects.cancelled) reminderLog("reminder cancelled", reminder);
       // The reply that told them reminders need the hub running has been given in full.
@@ -578,7 +604,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         remembered: remembered.map(({ id, content, kind, status }) => ({ id, content, kind, status })),
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
-        missed: missed ? [{ content: content.trim().slice(0, 160), ...(claimed === "fix" ? { fix: true } : {}) }] : [],
+        missed: missed ? [{ content: content.trim().slice(0, 160), ...(noteMissed ? { note: true } : claimed === "fix" ? { fix: true } : {}) }] : [],
+        notes: {
+          added: notes.effects.added.map(({ id, text }) => ({ id, text })),
+          edited: notes.effects.edited.map(({ note, before }) => ({ id: note.id, text: note.text, before })),
+        },
         reminders: {
           set: reminders.effects.set.map((reminder) => reminderView(reminder, Date.now(), zone)),
           cancelled: reminders.effects.cancelled.map((reminder) => reminderView(reminder, Date.now(), zone)),
@@ -661,6 +691,20 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       timeZone: zone,
     });
     const remindersBox = reminderBox;
+    // Notes: the newest, and the best matches, when the owner talks about notes, so "add eggs to my shopping note" has its id.
+    const talksNotes = mentionsNotes(content) || asksNote(prior.previousOwner ?? "");
+    const listedNotes = talksNotes
+      ? [...new Map([...db.notes.search(recallText, 4), ...db.notes.list(NOTE_CONTEXT_LIMIT)].map((note) => [note.id, note])).values()].slice(0, NOTE_CONTEXT_LIMIT + 4)
+      : db.notes.search(recallText, 2);
+    noteBox = createNoteToolbox({
+      db,
+      ownerText: content,
+      previousOwner: prior.previousOwner,
+      agentId: speaker.id,
+      threadId: thread.id,
+      listedIds: new Set(listedNotes.map((note) => note.id)),
+    });
+    const notesBox = noteBox;
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -713,6 +757,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         : undefined,
       memories: recalled,
       notes: db.memory.notes.search(recallText),
+      savedNotes: { listed: listedNotes, all: talksNotes, asked: notesBox.asked, editAsked: notesBox.editAsked, total: talksNotes ? db.notes.count() : undefined },
       friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
       rememberAsked: ownerAskedToRemember(content),
       moodLine: true,
@@ -793,7 +838,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const sentBefore: number[] = [];
         const results = calls.map((call) => {
           sentBefore.push(sentToMac.length);
-          return appBox.handles(call.name) ? appBox.apply(call) : remindersBox.handles(call.name) ? remindersBox.apply(call) : box.apply(call);
+          return appBox.handles(call.name)
+            ? appBox.apply(call)
+            : remindersBox.handles(call.name)
+              ? remindersBox.apply(call)
+              : notesBox.handles(call.name)
+                ? notesBox.apply(call)
+                : box.apply(call);
         });
         // 5 Dec: what the Mac did, before she goes on ("Calculator's on the right half now." when it wasn't).
         await Promise.all(
@@ -866,6 +917,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           // She said she was opening it, or they named one of this app's screens: there's something to call.
           return claimsToOpen(saidSoFar) || (viewNamed(content) && !deniesOpening(saidSoFar, selfNames(speaker.id))) ? { note: OPEN_NOTE, requireTool: true as const } : OPEN_NOTE;
         }
+        // "Noted!" for "make a note…" with nothing written: one quiet pass to make the call.
+        if (!memoryCheck && notesBox.asked && notesBox.landed() === 0 && box.saveAttempts() === 0) {
+          const said = parseHandoffDirective(gate.raw()).cleanText;
+          if (noteClaim(said) || memoryClaim(said) === "claim") {
+            memoryCheck = { claim: "claim", retried: true };
+            emitStep(reader.flush());
+            return { note: noteCorrectiveNote(), requireTool: true as const };
+          }
+        }
+        // A note written or changed: "I've updated it" and "noted" are about the note.
+        if (notesBox.landed() > 0) return null;
         // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.
         if (!memoryCheck && box.fixAttempts() === 0 && !box.effects.updated.length && box.fixClaim(parseHandoffDirective(gate.raw()).cleanText)) {
           memoryCheck = { claim: "fix", retried: true };

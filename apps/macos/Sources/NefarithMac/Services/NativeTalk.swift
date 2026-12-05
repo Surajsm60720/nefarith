@@ -883,3 +883,61 @@ final class NativeTalk {
         }
     }
 }
+
+// MARK: - Reminders with the window closed
+
+extension NativeTalk {
+    /// A reminder going off while the stage can't be seen: her line in her voice (the same audio
+    /// the page plays, `POST /api/threads/:id/speak`), with her words in the pill. Only from idle.
+    /// The talk shortcut cuts in and answers her in the reminder's chat; Escape stops her. True
+    /// once it has played to the end.
+    func sayReminder(line: String, companion: Companion, thread: String, message: String) async -> Bool {
+        guard phase == .idle else { return false }
+        reset()
+        let gen = generation
+        loop = ConversationLoop(handsFree: model.prefs.keepListening)
+        self.thread = thread
+        addressed = nil
+        guard let clip = await Self.reminderAudio(thread: thread, message: message) else { return false }
+        guard gen == generation, phase == .idle else { return false }
+        let player = ReplyPlayer()
+        guard player.scheduleFile(clip.data, fileExtension: clip.fileExtension) else {
+            player.stop()
+            return false
+        }
+        self.player = player
+        Self.log("reminder: saying \(message)")
+        model.onStage = companion
+        model.reminderCaption = line
+        set(.speaking)
+        await player.drain()
+        if model.reminderCaption == line { model.reminderCaption = nil }
+        guard gen == generation else { return false }
+        player.stop()
+        self.player = nil
+        set(.idle)
+        return true
+    }
+
+    /// Her reminder line, rendered by the hub as the page would get it.
+    nonisolated private static func reminderAudio(thread: String, message: String) async -> (data: Data, fileExtension: String)? {
+        var request = URLRequest(url: Services.hubURL.appending(path: "api/threads/\(thread)/speak"), timeoutInterval: 60)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["messageId": message])
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let http = response as? HTTPURLResponse
+            guard http?.statusCode == 200, !data.isEmpty else {
+                log("reminder: no audio (\(http?.statusCode ?? 0))")
+                return nil
+            }
+            let type = http?.value(forHTTPHeaderField: "content-type") ?? ""
+            return (data, ReminderAlerts.fileExtension(forAudioType: type))
+        } catch {
+            log("reminder: no audio (\(error.localizedDescription))")
+            return nil
+        }
+    }
+}

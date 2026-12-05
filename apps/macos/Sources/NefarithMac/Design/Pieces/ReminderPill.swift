@@ -11,14 +11,14 @@ import SwiftUI
 /// A time already past is refused with a short line under it.
 ///
 /// What it saves goes through the hub's existing routes only: a reminder is `POST /api/reminders`,
-/// a note is something she remembers (`POST /api/memories`).
+/// a note goes to the Notes tab, word for word (`POST /api/notes`).
 struct QuickAdd: View {
     enum Kind: String, CaseIterable, Identifiable {
         case reminder, note
         var id: String { rawValue }
         var title: String { self == .reminder ? "Reminder" : "Note" }
         var symbol: String { self == .reminder ? "bell.fill" : "text.badge.star" }
-        var prompt: String { self == .reminder ? "Remind me to…" : "Something she should remember" }
+        var prompt: String { self == .reminder ? "Remind me to…" : "Write a note…" }
     }
 
     let companion: Companion
@@ -287,11 +287,11 @@ struct QuickAdd: View {
             do {
                 switch kind {
                 case .reminder: try await HubClient.addReminder(text: content, at: choice.date, companion: companion)
-                case .note: try await HubClient.remember(content)
+                case .note: try await HubClient.addNote(content)
                 }
                 status = .success
                 NotificationCenter.default.post(name: .nefarithHubDataChanged, object: nil)
-                message = kind == .reminder ? "Reminder set for \(choice.spoken)" : "\(companion.shortName) will remember"
+                message = kind == .reminder ? "Reminder set for \(choice.spoken)" : "Saved to Notes"
                 text = ""
                 try? await Task.sleep(for: .milliseconds(700))
                 open = false

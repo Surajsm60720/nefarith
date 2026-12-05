@@ -43,6 +43,11 @@ final class AppModel {
     var theatreReady = false
     /// The menu bar popover is open; it shows her state itself, so the pill stays away.
     var menuBarPopoverOpen = false
+    /// Memories a companion offered to keep that wait for the owner's OK (the hub's `memories`
+    /// event). The menu bar item wears a dot while it's above zero.
+    var memoriesWaiting = 0
+    /// Her words while she says a reminder with the window closed: the pill shows them.
+    var reminderCaption: String?
 
     /// Shortcuts macOS refused because another app holds them.
     var refusedShortcuts: [KeyShortcut] = []

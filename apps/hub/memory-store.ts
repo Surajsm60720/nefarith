@@ -304,6 +304,7 @@ export function createMemoryStore(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS memories_key_lookup ON memories(key) WHERE key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS memories_kind_status ON memories(kind, status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS memories_message ON memories(message_id) WHERE message_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS memories_proposed ON memories(status) WHERE status = 'proposed';
   `);
 
   const getProfile = (key: string): string | null =>
@@ -469,6 +470,11 @@ export function createMemoryStore(db: DatabaseSync) {
       return db
         .prepare(`SELECT key, content FROM memories WHERE status = 'active' AND key LIKE 'wake.%' ORDER BY id`)
         .all() as { key: string; content: string }[];
+    },
+
+    /** How many proposals wait for the owner's OK (the Mac's menu bar badge). */
+    countProposed(): number {
+      return (db.prepare(`SELECT COUNT(*) AS n FROM memories WHERE status = 'proposed'`).get() as { n: number }).n;
     },
 
     /** Newest first. Without a status, everything except archived. */

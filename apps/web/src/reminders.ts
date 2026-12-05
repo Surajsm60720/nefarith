@@ -525,6 +525,8 @@ export function createEventChannel(deps: {
   onReminder: (event: ReminderEvent) => void;
   /** A shared setting changed on some surface (`settings` event, raw JSON). */
   onSettings?: (data: string) => void;
+  /** A note was added, changed or deleted on some surface (`notes` event, raw JSON). */
+  onNotes?: (data: string) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -563,6 +565,10 @@ export function createEventChannel(deps: {
     es.addEventListener("settings", (message) => {
       if (source !== es) return;
       deps.onSettings?.(message.data);
+    });
+    es.addEventListener("notes", (message) => {
+      if (source !== es) return;
+      deps.onNotes?.(message.data);
     });
   }
 

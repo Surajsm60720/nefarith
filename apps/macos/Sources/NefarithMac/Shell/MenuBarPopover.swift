@@ -200,6 +200,9 @@ private struct PopoverContent: View {
                 shortcut: model.prefs.talkShortcutEnabled ? model.prefs.talkShortcut.displayString : nil,
                 onTalk: { actions.talk() })
             QuickAdd(companion: companion, available: model.services.hub.isUp)
+            if let waiting = MemoryBadge.text(model.memoriesWaiting) {
+                waitingMemories(waiting)
+            }
             footer
         }
         .background {
@@ -310,6 +313,31 @@ private struct PopoverContent: View {
 
     private var statusText: String { ServiceSummary.text(model.services) }
     private var statusTone: ServiceSummary.Tone { ServiceSummary.tone(model.services) }
+
+    // MARK: Memories waiting
+
+    /// A companion offered to remember something and it waits for the owner's OK: one row into
+    /// Memory › Needs OK.
+    private func waitingMemories(_ text: String) -> some View {
+        Button {
+            close()
+            actions.showWaitingMemories()
+        } label: {
+            HStack(spacing: 8) {
+                Circle().fill(.tint).frame(width: 7, height: 7)
+                Text(text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.glass)
+        .controlSize(.large)
+        .help("Open Memory")
+        .accessibilityHint("Opens Memory")
+        .transition(.opacity)
+    }
 
     // MARK: Footer
 
