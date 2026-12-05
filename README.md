@@ -16,10 +16,6 @@
   <img alt="Voices run on your Mac with MLX" src="https://img.shields.io/badge/voices-on%20device-3E8C8A">
 </p>
 
-<p align="center">
-  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
-</p>
-
 Nef runs the house. Yuri is the calm older sister who finds the weak spot in a plan before you do. Ellie complains, then finishes the job faster than anyone. Amy takes the hard, careful work and worries about getting it right. Sunny gets a rough version in front of you before you've finished asking.
 
 One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nef hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
@@ -49,6 +45,11 @@ One of them is on stage at a time, as a 2D Live2D character (the models are boug
 - Voices (Qwen3-TTS, Kokoro) and speech recognition (Qwen3-ASR) run on your Mac with MLX. Chat goes to Claude. Chats, memories, notes and reminders sit in one SQLite file.
 
 The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.
+
+<p align="center">
+  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
+  <br><sub>From the menu bar you can talk, or add a reminder or note, without opening the window.</sub>
+</p>
 
 <table>
   <tr>
