@@ -79,7 +79,11 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
       try {
         const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
         if (!res.ok) return { ok: false, detail: `Kokoro health ${res.status}` };
-        const body = (await res.json().catch(() => ({}))) as { qwen?: string };
+        const body = (await res.json().catch(() => ({}))) as { qwen?: string; ok?: boolean; kokoro?: string };
+        // The server runs without models and says so (serve.py only uses downloaded models).
+        if (body.ok === false) {
+          return { ok: false, detail: body.kokoro === "missing" ? "voices not downloaded" : `voices failed (${body.kokoro ?? "unknown"})` };
+        }
         if (engine === "qwen") {
           return body.qwen === "ready"
             ? { ok: true, detail: "ok (qwen3-tts voice design)" }

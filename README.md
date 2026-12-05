@@ -61,19 +61,35 @@ In `.env`, set `ANTHROPIC_API_KEY`. If your calls go through a gateway, set `NEF
 Weights and the Python venv stay under `tmp/` (gitignored). Do not commit model files.
 
 ```bash
-mkdir -p tmp/kokoro
 python3.11 -m venv tmp/kokoro/venv
 tmp/kokoro/venv/bin/pip install -U pip
-tmp/kokoro/venv/bin/pip install -r services/voice/requirements.txt
-tmp/kokoro/venv/bin/python -m unidic download   # once, for Japanese
+tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock
+npm run voices:download -- --pack expressive   # or --pack light
 NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python services/voice/serve.py
 ```
 
-Keep it running in its own terminal. It listens on `http://127.0.0.1:8792` and keeps its weights and cache in `tmp/kokoro/`.
+Keep the server running in its own terminal. It listens on `http://127.0.0.1:8792`.
 
-The same server loads Qwen3-TTS VoiceDesign (`mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit`, about 1.6 GB, downloaded into `tmp/` on first run) in the background. Until it is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
+#### Voices
 
-It also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`. The model is Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, about 1 GB, downloaded into `tmp/` on first run) and loads in the background; `/health` shows it under `stt`. Pick another mlx-audio STT model with `NEF_STT_MODEL`, or turn transcription off with `NEF_STT=0`.
+`requirements.lock` pins the exact package versions, and `services/voice/models.py` pins each model to a revision, so a fresh install sounds the same as the one it was tuned on (`requirements.txt` is the loose list the lock was made from).
+
+| Command | What it does |
+| --- | --- |
+| `npm run voices` | What's downloaded, partly downloaded or missing, the folder, and disk space |
+| `npm run voices:download -- --pack expressive` | Downloads what the set needs (resumes, and repairs broken files). `--pack light` skips the Qwen models |
+| `npm run voices:verify` | Checks every file's size against the pinned list. Add `-- --load` to load each model once |
+
+| Set | Models |
+| --- | --- |
+| Light | Kokoro (`mlx-community/Kokoro-82M-bf16`, 355 MB), Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, 1.0 GB) |
+| Expressive | Light, plus Qwen3-TTS VoiceDesign (`…-1.7B-VoiceDesign-6bit`, 2.7 GB) and the cloning model (`…-0.6B-Base-4bit`, 1.7 GB) that speaks every reply |
+
+Weights go to `tmp/kokoro/hf-home/hub` (or `$NEF_KOKORO_HOME/hf-home/hub`). Each companion's designed voice is saved in `tmp/voices/`; those aren't models, and nothing above deletes or remakes them. If one is missing, the server designs a new voice the first time she speaks, and she'll sound different; `npm run voices` says so. Overriding a model (`NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_STT_MODEL`, `NEF_KOKORO_MODEL`) drops its pin unless you also set the matching `*_REVISION`.
+
+Until Qwen is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
+
+The server also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`, with Qwen3-ASR loading in the background; `/health` shows it under `stt`. Turn transcription off with `NEF_STT=0`.
 
 Without the voice server, chat still works; **Say that** has nothing to play.
 
@@ -137,6 +153,7 @@ npm run dev                                                                    #
 | When | Run |
 | --- | --- |
 | After pulling changes | Restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. |
+| Voices missing or broken | `npm run voices`, then `npm run voices:download -- --pack expressive` |
 | After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
 | A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |
 | `assets/live2d/vendor/` is missing (fresh clone) | `npm run live2d:fetch` |

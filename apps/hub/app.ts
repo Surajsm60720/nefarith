@@ -40,6 +40,8 @@ import type { ChatChoice } from "./settings.ts";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
+import { designFor } from "./delivery.ts";
+import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 
 const threadBody = z.object({ title: z.string().optional() });
 const TITLE_MAX = 80;
@@ -130,6 +132,8 @@ type Deps = {
    * model, 4 s at most). Without it, reminders go off with the templated line.
    */
   reminderWords?: Translate;
+  /** Which speech models are installed (voice-models.ts); defaults to asking the voice CLI. */
+  voiceModels?: VoiceModels;
 };
 
 const zodError = (error: z.ZodError) =>
@@ -222,6 +226,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
     if (changed.includes("chat")) anthropic.use?.(settings.chat.value);
     return { settings, changed };
+  });
+
+  // Which speech models are on this machine, for the web Settings tab (read-only).
+  const voiceDesigns = () => [...agents.values()].map(designFor);
+  registerVoiceModelRoutes(app, {
+    models: deps.voiceModels ?? createVoiceModels({ root: cfg.root, designs: voiceDesigns }),
+    designs: voiceDesigns,
   });
 
   app.get("/api/health", async () => {

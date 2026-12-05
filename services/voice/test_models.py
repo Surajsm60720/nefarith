@@ -1,0 +1,272 @@
+"""Tests for the voice model list and its install checks. Run with the speech server's venv:
+
+  tmp/kokoro/venv/bin/python -I -m unittest discover -s services/voice -p 'test_*.py'
+
+Everything runs against a temporary cache root; nothing real is read or written.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import models  # noqa: E402
+
+REV = "1" * 40
+OTHER = "2" * 40
+
+
+class FakeCache:
+    """A hub cache laid out the way huggingface_hub 1.x+ writes it: snapshot file ->
+    models--x/blobs/<etag> -> <hub>/blobs/xx/<hash> (a regular file)."""
+
+    def __init__(self, root: Path, repo: str):
+        self.hub = root / "hf-home" / "hub"
+        self.folder = self.hub / ("models--" + repo.replace("/", "--"))
+
+    def add(self, rev: str, path: str, content: bytes, etag: str) -> Path:
+        shared = self.hub / "blobs" / etag[:2] / etag
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shared.write_bytes(content)
+        blob = self.folder / "blobs" / etag
+        blob.parent.mkdir(parents=True, exist_ok=True)
+        if not blob.is_symlink():
+            blob.symlink_to(os.path.relpath(shared, blob.parent))
+        snap = self.folder / "snapshots" / rev / path
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.symlink_to(os.path.relpath(blob, snap.parent))
+        (self.folder / "refs").mkdir(parents=True, exist_ok=True)
+        (self.folder / "refs" / "main").write_text(rev)
+        return shared
+
+
+FILES = {
+    "config.json": (b"{}", "a" * 64),
+    "model.safetensors": (b"w" * 1000, "b" * 64),
+    "voices/af.safetensors": (b"v" * 50, "c" * 64),
+}
+
+
+class CacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "kokoro"
+        env = {
+            "NEF_KOKORO_HOME": str(self.root),
+            "NEF_KOKORO_MODEL": "test/fake-kokoro",
+            "NEF_KOKORO_REVISION": REV,
+        }
+        self.env = mock.patch.dict(os.environ, env)
+        self.env.start()
+        for key in ("HF_HOME", "HF_HUB_CACHE"):
+            os.environ.pop(key, None)
+        models.configure_cache()
+        self.model = models.model("kokoro")
+        self.cache = FakeCache(self.root, self.model.repo)
+        self.manifest = {
+            "models": {
+                self.model.repo: {
+                    "revision": REV,
+                    "files": {p: {"size": len(c), "blob": e} for p, (c, e) in FILES.items()},
+                }
+            },
+            "checks": {},
+        }
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def install(self, rev: str = REV) -> None:
+        for path, (content, etag) in FILES.items():
+            self.cache.add(rev, path, content, etag)
+
+    def inspect(self) -> models.Inspection:
+        return models.inspect_model(self.model, self.manifest)
+
+
+class Paths(CacheTest):
+    def test_root_and_cache_follow_env(self) -> None:
+        self.assertEqual(models.cache_root(), self.root)
+        self.assertEqual(models.hub_cache(), self.root / "hf-home" / "hub")
+        self.assertEqual(models.voices_dir(self.root), self.root.parent / "voices")
+
+    def test_default_root_is_inside_the_repo(self) -> None:
+        with mock.patch.dict(os.environ, {"NEF_KOKORO_HOME": ""}):
+            self.assertEqual(models.cache_root(), models.REPO_ROOT / "tmp" / "kokoro")
+
+
+class States(CacheTest):
+    def test_missing(self) -> None:
+        insp = self.inspect()
+        self.assertEqual(insp.state, "missing")
+        self.assertEqual(insp.bytes_total, 1052)
+        self.assertEqual(models.describe_problem(self.model, insp), "Not downloaded.")
+
+    def test_installed(self) -> None:
+        self.install()
+        insp = self.inspect()
+        self.assertEqual(insp.state, "installed")
+        self.assertEqual((insp.bytes_done, insp.bytes_total), (1052, 1052))
+        self.assertTrue(insp.size_known)
+
+    def test_wrong_size_is_reported(self) -> None:
+        self.install()
+        shared = self.cache.hub / "blobs" / "bb" / ("b" * 64)
+        shared.write_bytes(b"w" * 10)
+        insp = self.inspect()
+        self.assertEqual(insp.state, "partial")
+        self.assertIn("model.safetensors is 10 B but should be 1 KB", models.describe_problem(self.model, insp))
+
+    def test_deleted_file_is_reported(self) -> None:
+        self.install()
+        (self.cache.folder / "snapshots" / REV / "voices" / "af.safetensors").unlink()
+        insp = self.inspect()
+        self.assertEqual(insp.state, "partial")
+        self.assertEqual(models.describe_problem(self.model, insp), "Missing voices/af.safetensors.")
+
+    def test_unfinished_download_counts_its_bytes(self) -> None:
+        self.install()
+        (self.cache.folder / "snapshots" / REV / "model.safetensors").unlink()
+        (self.cache.folder / "blobs" / ("b" * 64 + ".1a2b3c4d.incomplete")).write_bytes(b"x" * 400)
+        insp = self.inspect()
+        self.assertEqual(insp.state, "partial")
+        self.assertEqual(insp.bytes_done, 2 + 50 + 400)
+        self.assertEqual(models.describe_problem(self.model, insp), "A download didn't finish (1 file).")
+
+    def test_leftover_incomplete_beside_a_finished_file_is_ignored(self) -> None:
+        self.install()
+        (self.cache.folder / "blobs" / ("b" * 64 + ".incomplete")).write_bytes(b"x")
+        self.assertEqual(self.inspect().state, "installed")
+
+    def test_other_revision_is_a_different_version(self) -> None:
+        self.install(rev=OTHER)
+        insp = self.inspect()
+        self.assertEqual(insp.state, "different")
+        self.assertIn("different version", models.describe_problem(self.model, insp))
+
+    def test_no_file_list_falls_back_to_essentials(self) -> None:
+        self.install()
+        insp = models.inspect_model(self.model, {"models": {}, "checks": {}})
+        self.assertEqual(insp.state, "installed")
+        self.assertFalse(insp.size_known)
+        (self.cache.folder / "snapshots" / REV / "config.json").unlink()
+        self.assertNotEqual(models.inspect_model(self.model, {"models": {}, "checks": {}}).state, "installed")
+
+
+class Repair(CacheTest):
+    def test_removes_only_broken_files(self) -> None:
+        self.install()
+        voices = models.voices_dir(self.root)
+        voices.mkdir(parents=True)
+        (voices / "nef-0000000000.wav").write_bytes(b"RIFF")
+        broken = self.cache.hub / "blobs" / "bb" / ("b" * 64)
+        broken.write_bytes(b"short")
+        good = self.cache.hub / "blobs" / "aa" / ("a" * 64)
+        removed = models.repair_broken(self.model, self.inspect(), self.manifest["models"][self.model.repo])
+        self.assertEqual(removed, ["model.safetensors"])
+        self.assertFalse(broken.exists())
+        self.assertFalse((self.cache.folder / "snapshots" / REV / "model.safetensors").is_symlink())
+        self.assertTrue(good.exists())
+        self.assertTrue((voices / "nef-0000000000.wav").exists(), "saved voices are never touched")
+
+
+class Pins(unittest.TestCase):
+    def test_defaults_are_pinned(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for key in ("NEF_KOKORO_MODEL", "NEF_KOKORO_REVISION", "NEF_QWEN_CLONE_MODEL", "NEF_QWEN_CLONE_REVISION"):
+                os.environ.pop(key, None)
+            self.assertEqual(models.model("kokoro").revision, "a71e4d38b236d968966a2002c4c895dbd12b1c3c")
+            self.assertEqual(models.model("qwen-clone").repo, "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit")
+            self.assertEqual(models.model("qwen-clone").revision, "0d6bb6fe33f92d47a507e23b9148940e8366ab5b")
+
+    def test_overriding_the_repo_drops_the_pin_unless_a_revision_is_given(self) -> None:
+        with mock.patch.dict(os.environ, {"NEF_STT_MODEL": "someone/other-asr", "NEF_STT_REVISION": ""}):
+            self.assertEqual(models.model("qwen-asr").repo, "someone/other-asr")
+            self.assertIsNone(models.model("qwen-asr").revision)
+        with mock.patch.dict(os.environ, {"NEF_STT_MODEL": "someone/other-asr", "NEF_STT_REVISION": "abc"}):
+            self.assertEqual(models.model("qwen-asr").revision, "abc")
+
+    def test_every_pinned_model_has_a_bundled_file_list(self) -> None:
+        bundled = models.bundled_models()
+        for m in models.MODELS:
+            self.assertEqual(bundled[m.default_repo]["revision"], m.default_revision, m.key)
+            self.assertEqual(sum(f["size"] for f in bundled[m.default_repo]["files"].values()), m.approx_bytes, m.key)
+            self.assertIn("config.json", bundled[m.default_repo]["files"])
+
+    def test_packs(self) -> None:
+        keys = lambda pack: [m.key for m in models.selected(pack, None)]  # noqa: E731
+        self.assertEqual(keys("light"), ["kokoro", "qwen-asr"])
+        self.assertEqual(keys("expressive"), ["kokoro", "qwen-design", "qwen-clone", "qwen-asr"])
+
+    def test_allow_patterns_match_mlx_audio(self) -> None:
+        try:
+            from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS
+        except ImportError:
+            self.skipTest("mlx-audio isn't installed here")
+        self.assertEqual(tuple(DEFAULT_ALLOW_PATTERNS), models.ALLOW_PATTERNS)
+
+
+class References(unittest.TestCase):
+    def test_file_name_formula_is_unchanged(self) -> None:
+        # Nefarith's saved voice; a change here would design every voice again.
+        description = (
+            "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. "
+            "Relaxed, laid-back and dry, unhurried."
+        )
+        self.assertEqual(models.reference_name("nef", description, 195), "nef-2627507b34.wav")
+
+    def test_exact_and_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "kokoro"
+            voices = root.parent / "voices"
+            voices.mkdir(parents=True)
+            designs = [{"key": "nef", "description": "warm", "pitchHz": 195}, {"key": "yuri", "description": "calm", "pitchHz": 230}]
+            (voices / models.reference_name("nef", "warm", 195)).write_bytes(b"RIFF")
+            (voices / "yuri-0000000000.wav").write_bytes(b"RIFF")  # an older description's voice
+            exact = models.references(root, models.designs_from(designs))
+            self.assertEqual((exact["present"], exact["expected"], exact["missing"], exact["exact"]), (1, 2, ["yuri"], True))
+            loose = models.references(root)
+            self.assertEqual((loose["present"], loose["expected"], loose["exact"]), (2, 5, False))
+
+    def test_designs_from_accepts_both_shapes(self) -> None:
+        row = {"key": "nef", "description": "d", "pitchHz": "195"}
+        self.assertEqual(models.designs_from([row]), models.designs_from({"designs": [row]}))
+        self.assertEqual(models.designs_from([{"description": "no key"}]), [])
+
+
+class StatusShape(CacheTest):
+    def test_status_json(self) -> None:
+        self.install()
+        models.save_manifest(self.root, self.manifest)
+        s = models.status("light")
+        json.dumps(s)
+        self.assertEqual(s["root"], str(self.root))
+        kokoro = next(i for i in s["items"] if i["key"] == "kokoro")
+        self.assertEqual(kokoro["state"], "installed")
+        self.assertEqual(kokoro["repo"], "test/fake-kokoro")
+        for field in ("title", "role", "bytesDone", "bytesTotal", "path", "check", "pinned", "kind"):
+            self.assertIn(field, kokoro)
+        self.assertIn("references", s)
+        self.assertIsNotNone(s["diskFree"])
+
+    def test_check_is_kept_only_for_the_same_revision(self) -> None:
+        self.install()
+        self.manifest["checks"][self.model.repo] = {"ok": True, "revision": REV, "at": "x", "loaded": True}
+        models.save_manifest(self.root, self.manifest)
+        kokoro = next(i for i in models.status("light")["items"] if i["key"] == "kokoro")
+        self.assertTrue(kokoro["check"]["ok"])
+        self.manifest["checks"][self.model.repo]["revision"] = OTHER
+        models.save_manifest(self.root, self.manifest)
+        kokoro = next(i for i in models.status("light")["items"] if i["key"] == "kokoro")
+        self.assertIsNone(kokoro["check"])
+
+
+if __name__ == "__main__":
+    unittest.main()

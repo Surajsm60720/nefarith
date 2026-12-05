@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
-import { type HubSettings, VOICE_SETS, chatLabel, sourceNote } from "./settings.ts";
+import {
+  type HubSettings,
+  type VoiceFilesReport,
+  VOICE_SETS,
+  chatLabel,
+  packFor,
+  referencesLine,
+  sourceNote,
+  voiceFileLine,
+} from "./settings.ts";
 
 type Props = {
   refreshKey?: number;
@@ -31,6 +40,28 @@ export function SettingsPanel({ refreshKey }: Props) {
   useEffect(() => {
     void refresh();
   }, [refresh, refreshKey]);
+
+  // Which voice files are on the hub's machine (read-only; downloads happen on that machine).
+  const [files, setFiles] = useState<VoiceFilesReport | null>(null);
+  const [filesError, setFilesError] = useState("");
+  const [checking, setChecking] = useState(false);
+  const loadFiles = useCallback(async (again = false) => {
+    setChecking(again);
+    try {
+      const res = await fetch(`/api/voice/models${again ? "?refresh=1" : ""}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`Voice files didn't load (${res.status}).`);
+      setFiles((await res.json()) as VoiceFilesReport);
+      setFilesError("");
+    } catch (failure) {
+      setFilesError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadFiles();
+  }, [loadFiles, refreshKey]);
 
   async function choose(speech: string) {
     if (!settings || saving || settings.speech.value === speech) return;
@@ -90,6 +121,15 @@ export function SettingsPanel({ refreshKey }: Props) {
         </p>
       ) : null}
 
+      <VoiceFiles
+        report={files}
+        error={filesError}
+        pack={packFor(settings?.speech.value)}
+        native={native}
+        checking={checking}
+        onCheck={() => void loadFiles(true)}
+      />
+
       {settings?.chat ? (
         <div className="settings-group">
           <p className="settings-legend">Chat</p>
@@ -111,5 +151,67 @@ export function SettingsPanel({ refreshKey }: Props) {
         )}
       </div>
     </section>
+  );
+}
+
+/** The voice files the selected set needs, as the voice CLI sees them on the hub's machine. */
+function VoiceFiles({
+  report,
+  error,
+  pack,
+  native,
+  checking,
+  onCheck,
+}: {
+  report: VoiceFilesReport | null;
+  error: string;
+  pack: "expressive" | "light";
+  native: boolean;
+  checking: boolean;
+  onCheck: () => void;
+}) {
+  const command = `npm run voices:download -- --pack ${pack}`;
+  const items = report?.available ? report.items.filter((item) => item.packs.includes(pack)) : [];
+  const lines = items.map((item) => ({ item, ...voiceFileLine(item) }));
+  const allReady = report?.available === true && lines.every((line) => line.ok);
+
+  return (
+    <div className="settings-group">
+      <p className="settings-legend">Voice files</p>
+      {error ? <p className="logs-error">{error}</p> : null}
+      {!report && !error ? <p className="logs-note">Looking…</p> : null}
+      {report && !report.available ? (
+        <>
+          <p className="logs-note">{report.reason} Set it up once, in the Nefarith folder:</p>
+          <code className="settings-command">{report.setup}</code>
+          <p className="logs-note">Then download the voices:</p>
+          <code className="settings-command">{command}</code>
+        </>
+      ) : null}
+      {report?.available ? (
+        <>
+          <ul className="voice-files">
+            {lines.map(({ item, text, ok }) => (
+              <li key={item.key} className="voice-file">
+                <span className="voice-file-title">{item.title}</span>
+                <span className={`voice-file-state${ok ? "" : " warn"}`}>{text}</span>
+              </li>
+            ))}
+          </ul>
+          {pack === "expressive" ? <p className="logs-note">{referencesLine(report.references)}</p> : null}
+          {allReady ? null : native ? (
+            <p className="logs-note">Download or repair them in the Mac app's Settings, under Voice.</p>
+          ) : (
+            <>
+              <p className="logs-note">To download or repair what's missing, run this in the Nefarith folder on the hub's machine:</p>
+              <code className="settings-command">{command}</code>
+            </>
+          )}
+          <button type="button" className="ghost" onClick={onCheck} disabled={checking}>
+            {checking ? "Checking…" : "Check again"}
+          </button>
+        </>
+      ) : null}
+    </div>
   );
 }

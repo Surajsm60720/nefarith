@@ -44,6 +44,8 @@ from render_guard import (  # noqa: E402
     piece_max_tokens,
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
+# One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
+from models import configure_cache, model as voice_model, reference_name  # noqa: E402
 
 
 def watch_parent() -> None:
@@ -65,17 +67,29 @@ def watch_parent() -> None:
                 pass
 
     threading.Thread(target=loop, name="parent-watch", daemon=True).start()
-ROOT = Path(os.environ.get("NEF_KOKORO_HOME", Path(__file__).resolve().parents[2] / "tmp" / "kokoro"))
-ROOT.mkdir(parents=True, exist_ok=True)
-os.environ.setdefault("HF_HOME", str(ROOT / "hf-home"))
-os.environ.setdefault("HF_HUB_CACHE", str(ROOT / "hf-home" / "hub"))
+ROOT = configure_cache()
+# Models come only from an explicit download (Settings › Voice, or npm run voices:download),
+# never silently on start: a missing model is reported as missing instead.
+if os.environ.get("NEF_VOICE_ALLOW_DOWNLOAD") != "1":
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+
+def load_error(exc: BaseException) -> str:
+    """'missing' when the model just isn't downloaded, else the failure."""
+    text = f"{type(exc).__name__}: {exc}"
+    if "LocalEntryNotFound" in text or "offline" in text.lower() or "cannot find the requested files" in text:
+        return "missing"
+    return f"failed: {exc}"
+
 
 from mlx_audio.tts.utils import load_model  # noqa: E402
 from mlx_audio.utils import get_model_path  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))
-MODEL_ID = os.environ.get("NEF_KOKORO_MODEL", "mlx-community/Kokoro-82M-bf16")
+MODEL_ID = voice_model("kokoro").repo
+# Pinned revisions (models.py) keep a reinstall sounding the same.
+MODEL_REV = voice_model("kokoro").revision
 LIMIT = 4096
 DEFAULT_VOICE = "af_heart"
 DEFAULT_LANG = "a"
@@ -136,7 +150,13 @@ CAST = [
 ]
 
 print(f"Loading {MODEL_ID}…", flush=True)
-model = load_model(MODEL_ID)
+try:
+    model = load_model(MODEL_ID, revision=MODEL_REV)
+    kokoro_status = "ready"
+except Exception as exc:  # not downloaded yet: serve health so the app can say so
+    model = None
+    kokoro_status = load_error(exc)
+    print(f"Kokoro not loaded: {kokoro_status}", flush=True)
 SAMPLE_RATE = int(getattr(model, "sample_rate", None) or 24000)
 # One lock for every model: MLX shares the GPU, and one model step at a time
 # keeps memory flat on a 24 GB Air. It is held per rendered chunk, never while
@@ -155,13 +175,16 @@ def locked(gen):
     """Step a model generator one chunk at a time under the model lock
     (released before the chunk is shaped or sent; see render_guard.locked)."""
     return locked_by(gen, lock)
-print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
+if model is not None:
+    print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
 
-QWEN_ID = os.environ.get("NEF_QWEN_MODEL", "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit")
+QWEN_ID = voice_model("qwen-design").repo
+QWEN_REV = voice_model("qwen-design").revision
 # Replies are cloned from one designed reference per character, so a voice
 # never changes mid-reply or between replies.
 # 4-bit: about 25% faster per second of audio than 8-bit, same voice match (measured 29 Nov 2026).
-QWEN_CLONE_ID = os.environ.get("NEF_QWEN_CLONE_MODEL", "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit")
+QWEN_CLONE_ID = voice_model("qwen-clone").repo
+QWEN_CLONE_REV = voice_model("qwen-clone").revision
 VOICES_DIR = ROOT.parent / "voices"
 REF_TEXT = (
     "Okay, I'm here and I'm listening. Tell me what happened today, "
@@ -185,14 +208,14 @@ def load_qwen() -> None:
     the saved references make it unnecessary day to day)."""
     global qwen_clone, qwen_status
     try:
-        get_model_path(QWEN_CLONE_ID)  # download (first run) outside the lock
+        get_model_path(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)  # download (first run) outside the lock
         with lock:
-            clone = load_model(QWEN_CLONE_ID)
+            clone = load_model(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)
         qwen_clone = clone
         qwen_status = "ready"
         print(f"Qwen3-TTS ready (clone {QWEN_CLONE_ID})", flush=True)
     except Exception as exc:  # noqa: BLE001 — keep Kokoro serving if Qwen can't load
-        qwen_status = f"failed: {exc}"
+        qwen_status = load_error(exc)
         print(f"Qwen3-TTS unavailable, using Kokoro: {exc}", flush=True)
 
 
@@ -201,10 +224,10 @@ def designer():
     global qwen
     if qwen is None:
         print(f"Loading {QWEN_ID} to design a voice…", flush=True)
-        get_model_path(QWEN_ID)
+        get_model_path(QWEN_ID, revision=QWEN_REV)
         with lock:
             if qwen is None:  # another request may have loaded it while we waited
-                qwen = load_model(QWEN_ID)
+                qwen = load_model(QWEN_ID, revision=QWEN_REV)
     return qwen
 
 
@@ -229,7 +252,8 @@ if qwen_status == "loading":
 # Speech-to-text for the owner's voice. Loads in the background like Qwen and
 # shares the model lock, so a transcription never runs on the GPU at the same
 # time as a render.
-STT_ID = os.environ.get("NEF_STT_MODEL", "mlx-community/Qwen3-ASR-0.6B-8bit")
+STT_ID = voice_model("qwen-asr").repo
+STT_REV = voice_model("qwen-asr").revision
 STT_RATE = 16000
 STT_MAX_S = 60
 # Peak level below this is silence; skipping it stops the model inventing words.
@@ -244,16 +268,16 @@ def load_stt() -> None:
     try:
         from mlx_audio.stt.utils import load_model as load_stt_model
 
-        get_model_path(STT_ID)  # download (first run) outside the lock
+        get_model_path(STT_ID, revision=STT_REV)  # download (first run) outside the lock
         with lock:
-            stt_model = load_stt_model(STT_ID)
+            stt_model = load_stt_model(STT_ID, revision=STT_REV)
             # Warm up so the first real request isn't slowed by kernel compiles.
             stt_model.generate(np.zeros(STT_RATE, dtype=np.float32), **stt_lang_kwargs("en"))
         stt = stt_model
         stt_status = "ready"
         print(f"Transcription ready ({STT_ID})", flush=True)
     except Exception as exc:  # noqa: BLE001 — speech still works without it
-        stt_status = f"failed: {exc}"
+        stt_status = load_error(exc)
         print(f"Transcription unavailable: {exc}", flush=True)
 
 
@@ -378,13 +402,10 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     target wins, which keeps the cast's voices apart. Without one, the first
     candidate above MIN_REF_F0_HZ wins.
     """
-    import hashlib
-
     import mlx.core as mx
 
-    digest = hashlib.sha1(f"{description}|{target_hz:.0f}".encode()).hexdigest()[:10]
-    safe_key = "".join(ch for ch in key if ch.isalnum() or ch in "-_")[:40] or "voice"
-    path = VOICES_DIR / f"{safe_key}-{digest}.wav"
+    path = VOICES_DIR / reference_name(key, description, target_hz)
+    safe_key = path.stem.rsplit("-", 1)[0]
     if path.is_file():
         return path
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
@@ -739,7 +760,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(
                 200,
                 {
-                    "ok": True,
+                    "ok": model is not None,
+                    "kokoro": kokoro_status,
                     "model": MODEL_ID,
                     "sample_rate": SAMPLE_RATE,
                     "default_voice": DEFAULT_VOICE,
@@ -818,6 +840,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if model is None and path != "/v1/audio/transcribe":
+            self._json(503, {"error": "The voices aren't downloaded. Download them in Settings › Voice, or run npm run voices:download.", "status": kokoro_status})
+            return
         if path == "/v1/audio/transcribe":
             self._transcribe()
             return
@@ -899,7 +924,7 @@ def write_cast_clips() -> None:
 
 
 if __name__ == "__main__":
-    if os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
+    if model is not None and os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
         write_cast_clips()
     watch_parent()
     server = ThreadingHTTPServer((HOST, PORT), Handler)

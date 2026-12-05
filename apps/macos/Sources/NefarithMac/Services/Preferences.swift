@@ -122,7 +122,7 @@ enum VoicePack: String, CaseIterable, Identifiable, Sendable {
     }
     var models: [VoiceModel] {
         switch self {
-        case .recommended: [.kokoro, .qwenTTS, .qwenASR]
+        case .recommended: [.kokoro, .qwenDesign, .qwenClone, .qwenASR]
         case .light: [.kokoro, .qwenASR]
         }
     }
