@@ -230,7 +230,7 @@ type Pending = {
 
 /** Said after the list whenever one can be used. */
 export const CONNECTOR_GUIDE =
-  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't.";
+  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't. For a change they asked for, make the call: the hub reads it back and asks for their yes, so don't ask first.";
 
 export function createConnectors(deps: {
   store: ConnectorStore;
