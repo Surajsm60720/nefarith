@@ -149,7 +149,7 @@ describe("connectors from the hub", () => {
   });
 });
 
-describe("the Connectors tab", () => {
+describe("the Connections section", () => {
   it("says it's loading, then offers a retry when the hub can't be reached", () => {
     expect(render({ list: null })).toContain("Loading…");
     const html = render({ list: null, loadError: "Can't reach Nefarith. Check it's running, then try again." });
@@ -163,6 +163,7 @@ describe("the Connectors tab", () => {
 
   it("shows one row each with a real switch, its status, fields, reads and Check", () => {
     const html = render({ list: readConnectorList(body()) });
+    expect(html).toContain('id="settings-connections-title">Connections</h3>');
     expect(html.match(/role="switch"/g)).toHaveLength(2);
     expect(html).toContain('aria-checked="true" aria-labelledby="connector-name-system"');
     expect(html).toContain("This Mac");
@@ -266,10 +267,10 @@ describe("connectors events and views", () => {
     expect(got).toEqual(['{"changed":"system"}']);
   });
 
-  it("opens the tab from open_view and from the Mac app", () => {
-    expect(viewTarget("connectors")).toEqual({ kind: "rail", tab: "connectors" });
-    // In a browser there's no Mac Settings: its Connectors section is this tab.
-    expect(viewTarget("settings.connectors")).toEqual({ kind: "rail", tab: "connectors" });
-    expect(parseCommand({ type: "open", view: "connectors" })).toEqual({ type: "open", view: "connectors" });
+  it("opens the Connections section of Settings, never a drawer tab", () => {
+    expect(viewTarget("connectors")).toBeNull();
+    // In a browser there's no Mac Settings: its Connections live in the page's Settings tab.
+    expect(viewTarget("settings.connectors")).toEqual({ kind: "rail", tab: "settings", section: "connections" });
+    expect(parseCommand({ type: "open", view: "connectors" })).toBeNull();
   });
 });

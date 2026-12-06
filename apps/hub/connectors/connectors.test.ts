@@ -136,7 +136,7 @@ describe("connector gateway", () => {
     const list = env.connectors.list();
     assert.deepEqual(list.master, { enabled: true, source: "default" });
     assert.deepEqual(list.connectors.map((c) => [c.id, c.enabled, c.status]), [["fakesvc", false, "off"], ["system", false, "off"]]);
-    assert.equal((await env.connectors.invoke({ connector: "system", action: "overview" })).content, "This Mac is off. The owner can turn it on in Connectors.");
+    assert.equal((await env.connectors.invoke({ connector: "system", action: "overview" })).content, "This Mac is off. The owner can turn it on in Settings › Connections.");
 
     const on = env.connectors.patch("system", { enabled: true });
     assert.ok(on.ok && on.connector.status === "ready" && on.connector.statusText === "On.");
@@ -174,13 +174,13 @@ describe("connector gateway", () => {
     let view = env.connectors.view("fakesvc")!;
     assert.equal(view.status, "needs_secret");
     assert.deepEqual(view.secrets, [{ key: "token", label: "API token", help: "From the service's settings.", set: false, source: null, envName: "NEF_CONNECTOR_FAKESVC_TOKEN" }]);
-    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs a token. It's added in the Mac app under Settings › Connectors.");
+    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs a token. It's added in the Mac app under Settings › Connections.");
 
     env.connectors.setSecrets("fakesvc", { token: FAKE_TOKEN });
     view = env.connectors.view("fakesvc")!;
     assert.equal(view.status, "needs_config");
     assert.equal(view.secrets[0]!.source, "mac");
-    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs its address. The owner can add it in the Mac app under Settings › Connectors.");
+    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs its address. The owner can add it in the Mac app under Settings › Connections.");
 
     const bad = env.connectors.patch("fakesvc", { config: { url: "ftp://fake.example" } }, NATIVE);
     assert.deepEqual(bad, { ok: false, error: "Address must start with http:// or https://" });
@@ -441,7 +441,7 @@ describe("connector tools", () => {
     const box = createConnectorToolbox({ connectors: env.connectors, threadId: "t1", agentId: "nef" });
     assert.ok(box.handles("connector_invoke") && box.handles("list_connectors") && !box.handles("add_note"));
     const off = await box.apply({ id: "1", name: "connector_invoke", input: { connector: "system", action: "overview" } });
-    assert.deepEqual(off, { content: "This Mac is off. The owner can turn it on in Connectors.", status: "declined" });
+    assert.deepEqual(off, { content: "This Mac is off. The owner can turn it on in Settings › Connections.", status: "declined" });
     env.connectors.patch("system", { enabled: true });
     const read = await box.apply({ id: "2", name: "connector_invoke", input: { connector: "system", action: "overview" } });
     assert.equal(read.status, "read");

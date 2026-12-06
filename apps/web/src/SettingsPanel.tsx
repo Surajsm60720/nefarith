@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
   type HubSettings,
@@ -17,18 +18,38 @@ type Props = {
   refreshKey?: number;
   /** "Speak replies" changed here: the page's Voice switch follows. */
   onSpeakReplies?: (on: boolean) => void;
+  /** Bumped when a connector changed anywhere (a `connectors` event): Connections reload. */
+  connectorsKey?: number;
+  /** Bumped to scroll Connections into view (open_view settings.connectors). */
+  showConnections?: number;
 };
+
+/** The last open_view settings.connectors already scrolled to, so reopening the tab doesn't jump again. */
+let connectionsShownAt = 0;
 
 /**
  * Settings every surface shares, kept by the hub (/api/settings): the voice set,
- * speaking replies and the reply language. Keys, shortcuts and permissions belong to the machine, so they stay in
- * the Mac app; inside it, a button opens its Settings window.
+ * speaking replies and the reply language, and, in a browser, the connections. Keys, shortcuts and permissions
+ * belong to the machine, so they stay in the Mac app; inside it, a button opens its Settings window.
  */
-export function SettingsPanel({ refreshKey, onSpeakReplies }: Props) {
+export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 0, showConnections = 0 }: Props) {
   const [settings, setSettings] = useState<HubSettings | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const native = nativePlatform() === "macos";
+  const panelRef = useRef<HTMLElement | null>(null);
+
+  // Asked for by name: bring Connections up once the section is there (once per ask, not on every reopen).
+  useEffect(() => {
+    if (showConnections <= connectionsShownAt) return;
+    connectionsShownAt = showConnections;
+    const frame = requestAnimationFrame(() => {
+      const section = panelRef.current?.querySelector<HTMLElement>("#settings-connections");
+      section?.scrollIntoView({ block: "start", behavior: "auto" });
+      section?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [showConnections]);
 
   const refresh = useCallback(async () => {
     try {
@@ -109,7 +130,7 @@ export function SettingsPanel({ refreshKey, onSpeakReplies }: Props) {
   }
 
   return (
-    <section className="settings-panel" aria-label="Settings">
+    <section ref={panelRef} className="settings-panel" aria-label="Settings">
       <div className="logs-head">
         <div>
           <p className="logs-title">Settings</p>
@@ -217,6 +238,9 @@ export function SettingsPanel({ refreshKey, onSpeakReplies }: Props) {
           ) : null}
         </div>
       ) : null}
+
+      {/* The Mac app has these in its own Settings › Connections. */}
+      {native ? null : <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />}
 
       <div className="settings-group">
         <p className="settings-legend">Chat model, keys, shortcuts and permissions</p>

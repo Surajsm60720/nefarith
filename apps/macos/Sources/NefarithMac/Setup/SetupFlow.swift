@@ -19,7 +19,7 @@ enum SetupStep: Int, CaseIterable, Identifiable {
         case .permissions: "Permissions"
         case .shortcuts: "Shortcuts"
         case .privacy: "Privacy"
-        case .connectors: "Connectors"
+        case .connectors: "Connections"
         case .ready: "Ready"
         }
     }

@@ -46,6 +46,13 @@ actor FakeConnectorHub: ConnectorHub {
     func setConfigError(_ error: (any Error)?) { configError = error }
     func setEnabled(_ id: String, _ on: Bool) async throws { enabled[id] = on }
     func setMaster(_ on: Bool) async throws { master = on }
+    private(set) var checked: [String] = []
+    var checkAnswer = ConnectorCheck(ok: true, detail: "Disk 40% used.")
+    func check(_ id: String) async throws -> ConnectorCheck {
+        checked.append(id)
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        return checkAnswer
+    }
     func failPut(_ id: String) { failPuts.insert(id) }
 }
 
@@ -371,8 +378,52 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
 }
 
 @Suite struct ConnectorsSettingsSection {
-    @Test func pageCanOpenIt() {
+    /// 6 Dec: connectors live in Settings › Connections, not a drawer tab.
+    @Test func openViewReachesSettingsNotTheDrawer() {
         #expect(SettingsSection(rawValue: "connectors") == .connectors)
-        #expect(PageView(rawValue: "connectors") == .connectors)
+        #expect(SettingsSection.connectors.title == "Connections")
+        #expect(PageView(rawValue: "connectors") == nil)
+    }
+
+    @Test func decodesReadsLastUseAndLastError() throws {
+        let json = """
+        {"master":{"enabled":true,"source":"default"},"connectors":[{"id":"system","name":"This Mac","blurb":"Disk, memory, battery and uptime.","kind":"builtin","enabled":true,"status":"error","statusText":"Timed out","actions":[{"id":"overview","tier":"read","description":"Disk space, memory, battery and uptime."},{"id":"tidy","tier":"write-local","description":"Not offered yet."}],"secrets":[],"config":[],"lastUsedAt":"2026-12-06T09:00:00.123Z","lastError":"Timed out"}]}
+        """
+        let system = try JSONDecoder().decode(ConnectorList.self, from: Data(json.utf8)).connectors[0]
+        #expect(system.reads.map(\.id) == ["overview"])
+        #expect(system.lastUsed != nil)
+        // The status already says it.
+        #expect(system.lastErrorLine == nil)
+        var other = system
+        other.lastError = "401 from the server"
+        #expect(other.lastErrorLine == "401 from the server")
+    }
+
+    @Test func saysWhenItWasLastUsed() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let now = try #require(ConnectorTime.date("2026-12-06T12:00:00Z"))
+        let today = try #require(ConnectorTime.date("2026-12-06T09:00:00Z"))
+        let yesterday = try #require(ConnectorTime.date("2026-12-05T09:00:00Z"))
+        #expect(ConnectorTime.words(today, now: now, calendar: calendar).hasPrefix("Today, "))
+        #expect(ConnectorTime.words(yesterday, now: now, calendar: calendar).hasPrefix("Yesterday, "))
+        #expect(ConnectorCheck(ok: true, detail: "Disk 40% used.").line == "Works. Disk 40% used.")
+        #expect(ConnectorCheck(ok: true).line == "Works.")
+        #expect(ConnectorCheck(ok: false, error: "Turn it on first.").line == "Turn it on first.")
+    }
+
+    @MainActor
+    @Test func checkKeepsWhatTheHubSaidUntilASwitch() async {
+        let hub = FakeConnectorHub(list([connector("system", enabled: true)]))
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore())
+        await model.refresh()
+        let system = try! #require(model.list?.connectors.first)
+        await model.check(system)
+        #expect(await hub.checked == ["system"])
+        #expect(model.checkResult(system) == ConnectorCheck(ok: true, detail: "Disk 40% used."))
+        #expect(!model.isChecking(system))
+        await model.setEnabled(system, false)
+        #expect(model.checkResult(system) == nil)
+        #expect(await hub.enabled["system"] == false)
     }
 }

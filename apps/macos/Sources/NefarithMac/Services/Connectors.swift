@@ -31,6 +31,14 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         var id: String { key }
     }
 
+    /// Something it can do. Only `read` runs for now.
+    struct Action: Decodable, Sendable, Equatable, Identifiable {
+        let id: String
+        /// read, draft, write-local or outward.
+        let tier: String
+        let description: String
+    }
+
     let id: String
     let name: String
     let blurb: String
@@ -40,13 +48,60 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     let statusText: String
     let secrets: [Secret]
     var config: [Field] = []
+    var actions: [Action] = []
+    /// ISO 8601, when she last read from it.
+    var lastUsedAt: String?
+    /// The last failed call or check, already cleaned of tokens by the hub.
+    var lastError: String?
 
     /// Its config is set here (or by the hub's environment), never from a page.
     var configHere: Bool { !secrets.isEmpty }
+
+    /// What she can look up: the read actions.
+    var reads: [Action] { actions.filter { $0.tier == "read" } }
+
+    /// The last error, unless the status line already says it.
+    var lastErrorLine: String? {
+        guard let lastError, !lastError.isEmpty else { return nil }
+        if status == "error", statusText.trimmingCharacters(in: .whitespaces) == lastError.trimmingCharacters(in: .whitespaces) { return nil }
+        return lastError
+    }
+
+    var lastUsed: Date? { lastUsedAt.flatMap(ConnectorTime.date) }
+}
+
+/// When a connector was last used, the way the window says it: "Today, 14:05", "Yesterday, 09:30", "3 Dec".
+enum ConnectorTime {
+    nonisolated static func date(_ iso: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
+    }
+
+    nonisolated static func words(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday, \(time)" }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        return sameYear ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
+    }
+}
+
+/// What a Check said (`POST /api/connectors/:id/check`).
+struct ConnectorCheck: Decodable, Sendable, Equatable {
+    let ok: Bool
+    var detail: String?
+    var error: String?
+
+    /// "Works." with its detail, or the hub's reason.
+    var line: String {
+        if ok { return detail.map { $0.isEmpty ? "Works." : "Works. \($0)" } ?? "Works." }
+        return error.flatMap { $0.isEmpty ? nil : $0 } ?? "It didn't work."
+    }
 }
 
 extension HubConnector {
-    private enum CodingKeys: String, CodingKey { case id, name, blurb, enabled, status, statusText, secrets, config }
+    private enum CodingKeys: String, CodingKey { case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError }
 
     /// An older hub sends no config; that reads as none.
     init(from decoder: any Decoder) throws {
@@ -59,6 +114,9 @@ extension HubConnector {
         statusText = try c.decode(String.self, forKey: .statusText)
         secrets = try c.decode([Secret].self, forKey: .secrets)
         config = try c.decodeIfPresent([Field].self, forKey: .config) ?? []
+        actions = (try? c.decodeIfPresent([Action].self, forKey: .actions)) ?? []
+        lastUsedAt = try? c.decodeIfPresent(String.self, forKey: .lastUsedAt)
+        lastError = try? c.decodeIfPresent(String.self, forKey: .lastError)
     }
 }
 
@@ -83,6 +141,8 @@ protocol ConnectorHub: Sendable {
     func setConfig(_ id: String, _ values: [String: String]) async throws
     /// The shared `connectors` setting.
     func setMaster(_ on: Bool) async throws
+    /// `POST /api/connectors/:id/check`: reach the service, verify the token.
+    func check(_ id: String) async throws -> ConnectorCheck
 }
 
 /// The hub said no, in its own words (a 400 for a bad address, a 403).
@@ -224,6 +284,8 @@ final class ConnectorsModel {
     private(set) var problem: String?
     /// Accounts with a token in the Keychain. Only whether one is there; never the value.
     private(set) var stored: Set<String> = []
+    /// Each connector's last Check from here: nil while it runs.
+    private(set) var checks: [String: ConnectorCheck?] = [:]
     private var pendingMaster: Bool?
     private var pendingEnabled: [String: Bool] = [:]
     private var generation = 0
@@ -319,7 +381,29 @@ final class ConnectorsModel {
         await refresh()
     }
 
+    func isChecking(_ connector: HubConnector) -> Bool {
+        if case .some(.none) = checks[connector.id] { return true }
+        return false
+    }
+
+    func checkResult(_ connector: HubConnector) -> ConnectorCheck? { checks[connector.id] ?? nil }
+
+    /// Runs the hub's check and keeps what it said until the next one, or a switch.
+    func check(_ connector: HubConnector) async {
+        guard !isChecking(connector) else { return }
+        checks[connector.id] = .some(nil)
+        let result: ConnectorCheck
+        do {
+            result = try await hub.check(connector.id)
+        } catch {
+            result = ConnectorCheck(ok: false, error: "Couldn't reach the hub.")
+        }
+        checks[connector.id] = .some(result)
+        await refresh()
+    }
+
     func setEnabled(_ connector: HubConnector, _ on: Bool) async {
+        checks[connector.id] = nil
         pendingEnabled[connector.id] = on
         defer { pendingEnabled[connector.id] = nil }
         do {
@@ -409,6 +493,16 @@ struct LiveConnectorHub: ConnectorHub {
 
     func setMaster(_ on: Bool) async throws {
         try await send("PATCH", "api/settings", ["connectors": on ? "on" : "off"])
+    }
+
+    func check(_ id: String) async throws -> ConnectorCheck {
+        // A check can wait on the service for up to 10 s.
+        var request = URLRequest(url: Services.hubURL.appending(path: "api/connectors/\(id)/check"), timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't check it.") }
+        return try JSONDecoder().decode(ConnectorCheck.self, from: data)
     }
 
     /// The secrets route, and config on a connector with a token, take only the native client:

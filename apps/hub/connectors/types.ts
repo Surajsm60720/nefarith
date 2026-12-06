@@ -24,7 +24,7 @@ export type ConnectorManifest = {
   /** Stable, lowercase: "system", "anilist", "github". */
   id: string;
   name: string;
-  /** One plain line for the Connectors tab. */
+  /** One plain line for Settings › Connections. */
   blurb: string;
   kind: "builtin" | "mcp" | "plugin";
   version: number;

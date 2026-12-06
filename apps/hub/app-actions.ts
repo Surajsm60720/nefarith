@@ -22,26 +22,29 @@ export const APP_VIEWS = [
   "settings.permissions",
   "settings.appearance",
   "settings.services",
+  "settings.connectors",
   "guide",
   "setup",
   "memory",
   "notes",
   "reminders",
-  "connectors",
   "logs",
   "chats",
 ] as const;
 export type AppView = (typeof APP_VIEWS)[number];
 
 /** Views that are tabs of the page's one side drawer: opening a second one in a turn would hide the first. */
-export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "notes", "reminders", "connectors", "logs"]);
+export const RAIL_VIEWS: ReadonlySet<string> = new Set<AppView>(["memory", "notes", "reminders", "logs"]);
+
+/** Settings sections a browser has too: the page's own Settings tab holds the voices and the connections. */
+const BROWSER_SETTINGS = new Set<AppView>(["settings", "settings.voice", "settings.connectors"]);
 
 /**
- * Screens only a native app has. In a browser they can't be opened. Settings
- * and its voice section open the page's own shared Settings panel there.
+ * Screens only a native app has. In a browser they can't be opened. Settings,
+ * its voice section and its connections open the page's own Settings tab there.
  */
 const NATIVE_ONLY = new Set<AppView>(
-  APP_VIEWS.filter((view) => (view.startsWith("settings.") && view !== "settings.voice") || view === "guide" || view === "setup"),
+  APP_VIEWS.filter((view) => (view.startsWith("settings.") && !BROWSER_SETTINGS.has(view)) || view === "guide" || view === "setup"),
 );
 
 /** Who is showing the page: the Mac app, or a plain browser (self-hosted, phone). */
@@ -272,7 +275,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
           type: "string",
           enum: [...APP_VIEWS],
           description:
-            "settings (or one section: settings.chat for the chat model and keys, settings.voice, settings.shortcuts, settings.permissions, settings.appearance, settings.services), guide (the quick tour of where things are), setup (the first-run setup), memory (what you remember about them), notes (their Notes tab, not Apple's Notes app), reminders, connectors (the services you can read from and their switches), logs, chats (past conversations).",
+            "settings (or one section: settings.chat for the chat model and keys, settings.voice, settings.shortcuts, settings.permissions, settings.appearance, settings.services, settings.connectors for the connections: the services you can read from, their switches and tokens), guide (the quick tour of where things are), setup (the first-run setup), memory (what you remember about them), notes (their Notes tab, not Apple's Notes app), reminders, logs, chats (past conversations).",
         },
       },
       required: ["view"],
@@ -395,7 +398,7 @@ export function viewNamed(ownerText: string): AppView | null {
   // reminders: "open my notes about reminders" is Notes.
   if (/\b(?:my|your|our|nefarith's)\s+notes\b|\bnotes?\s+(?:tab|panel|page|list|section)\b|メモ一覧/.test(text) && !/\b(?:notes app|apple notes)\b/.test(text)) return "notes";
   if (/\breminders?\b|リマインダー/.test(text)) return "reminders";
-  if (/\bconnectors?\b|コネクタ/.test(text)) return "connectors";
+  if (/\bconnect(?:ors?|ions)\b|コネクタ/.test(text)) return "settings.connectors";
   if (/\bmemor(?:y|ies)\b|記憶|メモリー/.test(text)) return "memory";
   if (/\bchats?\b|\bconversations?\b|会話|チャット/.test(text)) return "chats";
   if (/\blogs?\b|ログ/.test(text)) return "logs";
@@ -506,12 +509,12 @@ const VIEW_WORDS: Record<AppView, string> = {
   "settings.permissions": "the permission settings",
   "settings.appearance": "the appearance settings",
   "settings.services": "the hub and voice settings",
+  "settings.connectors": "the connections settings",
   guide: "the quick guide",
   setup: "setup",
   memory: "the memory panel",
   notes: "their notes",
   reminders: "the reminders panel",
-  connectors: "the connectors panel",
   logs: "the logs",
   chats: "the chat list",
 };
@@ -545,7 +548,7 @@ export function createAppToolbox(args: {
     if (NATIVE_ONLY.has(target) && args.client !== "macos") {
       // Not a refusal to hide: she should tell them where it lives.
       return {
-        content: `Can't open ${VIEW_WORDS[target]} here: it's in the Nefarith Mac app, and they're in a browser (the voice settings open here). Tell them in a few words.`,
+        content: `Can't open ${VIEW_WORDS[target]} here: it's in the Nefarith Mac app, and they're in a browser (Settings, with the voices and connections, opens here). Tell them in a few words.`,
         status: "unavailable",
       };
     }

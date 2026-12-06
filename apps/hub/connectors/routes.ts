@@ -4,7 +4,8 @@ import type { EventStream } from "../sse.ts";
 import type { Connectors } from "./gateway.ts";
 
 /**
- * /api/connectors…: the Connectors tab and the Mac's Settings › Connectors.
+ * /api/connectors…: the Mac's Settings › Connections, and the Connections section of
+ * the page's Settings tab in a browser.
  * No route ever returns a token. Every change goes out as a `connectors`
  * event on /api/events ({ changed: id | "master" }); pages refetch the list.
  */

@@ -1,17 +1,17 @@
 import SwiftUI
 
-// MARK: - Connectors
+// MARK: - Connections
 
-/// Settings › Connectors: the master switch and, for each connector with a token, its address
-/// and a token field per secret. Tokens stay in the Keychain and go to the hub over a write-only
-/// route; a saved token is never shown again. The address is set here, not in the window, so a
-/// page can't send the token elsewhere. Each connector's switch lives in the Connectors tab.
+/// Settings › Connections: everything about connectors in one place. The master switch, then a
+/// card per connector the hub lists: its switch, what she can look up, its address and tokens
+/// when it has them, and its status with a Check. Tokens stay in the Keychain and go to the hub
+/// over a write-only route; a saved token is never shown again. Addresses for connectors with a
+/// token are set here, not in a page, so a page can't send the token elsewhere.
 struct ConnectorsPane: View {
     @Environment(AppModel.self) private var model
-    let actions: AppDelegate
 
     var body: some View {
-        ConnectorsSettings(connectors: model.connectors) { actions.openView(PageView.connectors.rawValue) }
+        ConnectorsSettings(connectors: model.connectors)
             .task(id: model.services.hub.isUp) { await model.connectors.refresh() }
     }
 }
@@ -19,7 +19,6 @@ struct ConnectorsPane: View {
 /// The pane's content, apart from the app so it can be drawn with a stand-in hub.
 struct ConnectorsSettings: View {
     let connectors: ConnectorsModel
-    var openTab: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
@@ -49,7 +48,7 @@ struct ConnectorsSettings: View {
     private var masterCard: some View {
         let state = connectors.master
         return SettingsCard(footer: "Tokens are kept in your Keychain. Nefarith never shows them again.") {
-            CardRow {
+            CardRow(divider: false) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Let them use connectors")
                     Text(state?.note ?? "Needs the hub.")
@@ -64,56 +63,98 @@ struct ConnectorsSettings: View {
                 .toggleStyle(.flow)
                 .disabled(state == nil || state?.locked == true)
             }
-            CardRow(divider: false) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Switches")
-                    Text("Turn each one on or off in the window's Connectors tab.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } trailing: {
-                Button("Open Connectors", action: openTab)
-            }
         }
     }
 
     @ViewBuilder
     private func cards(_ all: [HubConnector]) -> some View {
-        let withTokens = all.filter { !$0.secrets.isEmpty }
-        let without = all.filter { $0.secrets.isEmpty }
-        ForEach(withTokens) { connector in
-            SettingsCard(title: connector.name) {
-                CardRow {
-                    Text(connector.blurb)
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } trailing: {
-                    ConnectorStatus(connector: connector)
-                }
-                ForEach(connector.config) { field in
-                    ConfigRow(connectors: connectors, connector: connector, field: field)
-                }
-                ForEach(Array(connector.secrets.enumerated()), id: \.element.id) { i, secret in
-                    TokenRow(connectors: connectors, connector: connector, secret: secret, last: i == connector.secrets.count - 1)
-                }
-            }
-        }
-        if !without.isEmpty {
-            SettingsCard(title: "No token needed") {
-                ForEach(Array(without.enumerated()), id: \.element.id) { i, connector in
-                    CardRow(divider: i < without.count - 1) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(connector.name)
-                            Text(connector.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                    } trailing: {
-                        ConnectorStatus(connector: connector)
-                    }
-                }
-            }
+        let masterOn = connectors.master?.on ?? false
+        ForEach(all) { connector in
+            ConnectorCard(connectors: connectors, connector: connector, masterOn: masterOn)
         }
         if all.isEmpty {
             Text("The hub has no connectors yet.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
         }
+    }
+}
+
+/// One connector: its switch, what she can look up, its address and tokens if it has them, and
+/// its status, last use and a Check.
+private struct ConnectorCard: View {
+    let connectors: ConnectorsModel
+    let connector: HubConnector
+    let masterOn: Bool
+
+    private var on: Bool { connectors.isEnabled(connector) }
+
+    var body: some View {
+        SettingsCard {
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(connector.name)
+                    if !connector.blurb.isEmpty {
+                        Text(connector.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } trailing: {
+                Toggle(
+                    connector.name,
+                    isOn: Binding(get: { on }, set: { value in Task { await connectors.setEnabled(connector, value) } })
+                )
+                .labelsHidden()
+                .toggleStyle(.flow)
+                .disabled(!masterOn)
+                .accessibilityLabel("Use \(connector.name)")
+            }
+            if !connector.reads.isEmpty {
+                CardRow {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("What she can look up")
+                        ForEach(connector.reads) { action in
+                            Text(action.description.isEmpty ? action.id : action.description)
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } trailing: { EmptyView() }
+            }
+            ForEach(connector.config) { field in
+                ConfigRow(connectors: connectors, connector: connector, field: field)
+            }
+            ForEach(connector.secrets) { secret in
+                TokenRow(connectors: connectors, connector: connector, secret: secret)
+            }
+            statusRow
+        }
+    }
+
+    private var statusRow: some View {
+        let checking = connectors.isChecking(connector)
+        let result = connectors.checkResult(connector)
+        return CardRow(divider: false) {
+            VStack(alignment: .leading, spacing: 2) {
+                ConnectorStatus(connector: connector)
+                Text(usedLine).font(.caption).foregroundStyle(.secondary)
+                if let error = connector.lastErrorLine, result?.ok != false {
+                    Text("Last error: \(error)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let result {
+                    Label(result.line, systemImage: result.ok ? "checkmark" : "xmark")
+                        .font(.caption)
+                        .foregroundStyle(result.ok ? Color.green : Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } trailing: {
+            Button(checking ? "Checking…" : "Check") { Task { await connectors.check(connector) } }
+                .disabled(checking || !on || !masterOn)
+                .help(on ? "Reach it now and see if it answers." : "Turn it on first.")
+                .accessibilityLabel("Check \(connector.name)")
+        }
+    }
+
+    private var usedLine: String {
+        guard let when = connector.lastUsed else { return "Not used yet" }
+        return "Last used \(ConnectorTime.words(when))"
     }
 }
 
@@ -201,7 +242,6 @@ private struct TokenRow: View {
     let connectors: ConnectorsModel
     let connector: HubConnector
     let secret: HubConnector.Secret
-    let last: Bool
 
     @State private var draft = ""
     @State private var replacing = false
@@ -210,7 +250,7 @@ private struct TokenRow: View {
     private var stored: Bool { connectors.isStored(connector, secret) }
 
     var body: some View {
-        CardRow(divider: !last) {
+        CardRow {
             VStack(alignment: .leading, spacing: 1) {
                 Text(secret.label)
                 if let detail {

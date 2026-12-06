@@ -73,61 +73,6 @@
   }
 }
 
-/* Six across (a browser: Connectors and Settings too): equal widths would cut "Connectors" short,
-   so each tab is as wide as its name, sharing what's left, and the thumb is sized to the open one
-   (App measures it into --thumb-x and --thumb-w). */
-.rail-tabs.crowded {
-  display: flex;
-}
-
-.rail-tabs.crowded .rail-tab {
-  flex: 1 0 auto;
-  padding: 0 4px;
-  font-size: 0.76rem;
-  overflow: visible;
-}
-
-.rail-tabs.crowded::before {
-  width: var(--thumb-w, 0);
-  transform: translateX(var(--thumb-x, 0));
-  transition:
-    transform 340ms var(--ease-out),
-    width 340ms var(--ease-out);
-}
-
-/* A phone-width drawer: five or six tabs share the row's width, and six get a touch smaller so all still show. */
-@media (max-width: 360px) {
-  /* They fit here, so no fade over the last one; it comes back where they'd scroll. */
-  .rail-tabs.many {
-    mask-image: none;
-  }
-
-  .rail-tabs.many .rail-tab {
-    flex-grow: 1;
-  }
-
-  .rail-tabs.crowded {
-    gap: 0;
-  }
-
-  .rail-tabs.crowded .rail-tab {
-    padding: 0 1px;
-    font-size: 0.7rem;
-  }
-}
-
-@media (max-width: 340px) {
-  .rail-tabs.many {
-    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rail-tabs.crowded::before {
-    transition: none;
-  }
-}
-
 .script-tabs {
   --n: 2;
 }
@@ -1935,4 +1880,14 @@
   .switch[aria-checked="true"] {
     background: Highlight;
   }
+}
+
+/* Settings' Connections: the rows run the panel's full width. */
+.connections-section {
+  align-items: stretch;
+  scroll-margin-top: 4px;
+}
+
+.connections-section:focus {
+  outline: none;
 }

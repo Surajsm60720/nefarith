@@ -36,7 +36,7 @@ type ConnectorTier = "read" | "draft" | "write-local" | "outward";
 type ConnectorManifest = {
   id: string;                 // stable, lowercase: "system", "anilist", "github"
   name: string;               // "This Mac"
-  blurb: string;              // one plain line for the Connectors tab
+  blurb: string;              // one plain line for Settings › Connections
   kind: "builtin" | "mcp" | "plugin";
   version: number;
   actions: {
@@ -121,7 +121,7 @@ connector_invoke: { connector: string; action: string; params?: object }
 
 Invisible format characters (Unicode `Cf`: zero-width, bidi marks) are stripped from the body before closing-tag lookalikes are escaped, so none can hide a tag. `connector_invoke` never rejects: the audit row and status writes each run in their own try/catch, so a failed write can't turn a good read into a failure.
 
-It can also return a refusal she can say plainly, e.g. `This Mac is off. The owner can turn it on in Connectors.` / `AniList needs a token. It's added in the Mac app under Settings › Connectors.` / `Connectors are turned off.` / `Only reading is allowed for now.` Calls time out after 10 s. Each call writes a `connector_calls` row: id, connector, action, params JSON, ok, error, ms, thread id, agent, created_at.
+It can also return a refusal she can say plainly, e.g. `This Mac is off. The owner can turn it on in Settings › Connections.` / `AniList needs a token. It's added in the Mac app under Settings › Connections.` / `Connectors are turned off.` / `Only reading is allowed for now.` Calls time out after 10 s. Each call writes a `connector_calls` row: id, connector, action, params JSON, ok, error, ms, thread id, agent, created_at.
 
 ## Turn context
 
@@ -135,8 +135,11 @@ A connector whose last call or check failed shows as `(on, last try failed): ove
 
 ## Surfaces
 
-- **Web (`apps/web`)**: a Connectors tab in the drawer (Memory, Notes, Reminders, Connectors, Logs). One row per connector: name, blurb, status, an on/off switch, config fields, a Check button, and token state. In the Mac app, a missing token shows "Add token" which opens the Mac Settings › Connectors section. In a browser it shows the env name to set. For a connector with a token, the address is read-only: in the Mac app with "Change it in the Mac app" (opens Settings › Connectors), in a browser with the env name to set. `open_view` id `connectors` opens it.
-- **Mac (`apps/macos`)**: Settings › Connectors lists the hub's connectors with, for each one that has a token, its config fields (editable, saved with `PATCH` from the app) above a token field per secret (Keychain, service `com.nefarith.connectors`, account `<id>.<key>`), plus the master switch. Config set here is kept on this Mac (UserDefaults, `connectors.config.<id>`; addresses, never tokens). On every hub start the app sends the kept config first, then the stored tokens with `PUT /api/connectors/:id/secrets`; on every save it sends that one value. Before each token is sent the Keychain is checked again, so a token removed meanwhile isn't re-sent. The setup step "Connectors" shows the real list with switches instead of the preview rows.
+Connectors are not a drawer tab. The drawer keeps its fixed tabs (Memory, Notes, Reminders, Logs, and Settings in a browser).
+
+- **Mac (`apps/macos`)**: Settings › Connections (enum case and view id stay `connectors` / `settings.connectors`) is the one complete place. The master switch, then one card per connector the hub lists, in its order: name and blurb with a real on/off switch (`PATCH /api/connectors/:id {enabled}`, disabled while the master switch is off), "What she can look up" (its read actions), for a connector with a token its config fields (editable, saved with `PATCH` from the app) and a token field per secret (Keychain, service `com.nefarith.connectors`, account `<id>.<key>`), then its status, Last used, Last error and a Check button with its result (kept until the next check or a switch). This Mac (`system`) appears here like any other. Config set here is kept on this Mac (UserDefaults, `connectors.config.<id>`; addresses, never tokens). On every hub start the app sends the kept config first, then the stored tokens with `PUT /api/connectors/:id/secrets`; on every save it sends that one value. Before each token is sent the Keychain is checked again, so a token removed meanwhile isn't re-sent. The pane refetches on the `connectors` SSE event. The setup step "Connections" shows the real list with switches.
+- **Web (`apps/web`)**: in a plain browser only, the Settings tab has a Connections section (`ConnectorsPanel`/`ConnectorsView`): one row per connector with name, blurb, status, an on/off switch, config fields for connectors without a token, a Check button, last use and last error, and token state. A missing token or a token connector's address shows the env name to set where the hub runs. Inside the Mac app the page shows none of this; its Settings window has it.
+- **`open_view`**: `settings.connectors` ("open my connections", "show the connectors"). In the Mac app it opens Settings › Connections; in a browser it opens the page's Settings tab scrolled to Connections. There is no `connectors` view.
 
 ## Adding a built-in connector
 
@@ -144,4 +147,4 @@ A connector whose last call or check failed shows as `(on, last try failed): ove
 2. Register it in `registry.ts`.
 3. Tests beside it: manifest shape, each action with a stubbed `fetch`, refusal when off.
 
-Nothing else changes: the tab, the Mac token fields, the turn context and the tools pick it up from the manifest.
+Nothing else changes: Settings › Connections (Mac and browser), the turn context and the tools pick it up from the manifest.

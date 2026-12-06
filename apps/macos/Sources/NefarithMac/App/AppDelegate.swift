@@ -227,7 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Opens a screen a companion asked for: "settings", "settings.<section>", "guide" or "setup",
-    /// or one of the page's panels (memory, notes, reminders, connectors, logs, chats: from a native talk, the window
+    /// or one of the page's panels (memory, notes, reminders, logs, chats: from a native talk, the window
     /// comes up and the page opens it). Setup opens Settings › Setup & Help, where running it again
     /// is confirmed: a companion never closes the stage mid-conversation.
     func openView(_ view: String) {

@@ -50,6 +50,19 @@ describe("open_view", () => {
     assert.deepEqual(events, [{ type: "open", view: "reminders" }, { type: "open", view: "settings" }]);
   });
 
+  it("opens the connections in Settings, not a drawer tab (6 Dec)", () => {
+    assert.equal((APP_VIEWS as readonly string[]).includes("connectors"), false);
+    const mac = box("open my connections");
+    assert.equal(mac.tools.apply(call("settings.connectors")).status, "opened");
+    assert.equal(mac.tools.apply(call("connectors")).status, "refused");
+    assert.deepEqual(mac.events, [{ type: "open", view: "settings.connectors" }]);
+    // A browser has them in its own Settings tab.
+    const web = box("show me the connectors", "web");
+    assert.equal(web.tools.apply(call("settings.connectors")).status, "opened");
+    assert.equal(viewNamed("open my connections"), "settings.connectors");
+    assert.equal(viewNamed("can you show me the connectors?"), "settings.connectors");
+  });
+
   it("an unavailable screen goes back to her to say so", () => {
     const outcome = { content: "Can't open…", status: "unavailable" as const };
     assert.equal(roundSettled([outcome], "Sure."), false);

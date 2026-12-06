@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   agentById,
   isCastAgentId,
@@ -49,7 +49,6 @@ import {
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
-import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
 import { parseNotesEvent } from "./notes.ts";
 import { SettingsPanel } from "./SettingsPanel.tsx";
 import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type HubSettings, type VoiceOverride } from "./settings.ts";
@@ -68,10 +67,10 @@ import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrot
 
 type Role = "user" | "assistant";
 
-const RAIL_TAB_NAMES = { memory: "Memory", notes: "Notes", reminders: "Reminders", connectors: "Connectors", logs: "Logs", settings: "Settings" } as const;
+const RAIL_TAB_NAMES = { memory: "Memory", notes: "Notes", reminders: "Reminders", logs: "Logs", settings: "Settings" } as const;
 type RailTab = keyof typeof RAIL_TAB_NAMES;
 /** Inside the Mac app, its own Settings window holds what the Settings tab does; that tab is for browsers. */
-const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "connectors", "logs"];
+const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
 const BROWSER_RAIL_TABS: readonly RailTab[] = [...NATIVE_RAIL_TABS, "settings"];
 
 type ChatMessage = {
@@ -181,8 +180,10 @@ export default function App() {
   const [notices, setNotices] = useState<MemoryNotice[]>([]);
   const [noticeSaid, setNoticeSaid] = useState("");
   const [logsTick, setLogsTick] = useState(0);
-  /** Bumped when a connector or the master switch changes anywhere (a `connectors` event), so an open Connectors tab reloads. */
+  /** Bumped when a connector or the master switch changes anywhere (a `connectors` event), so Settings' Connections reload. */
   const [connectorsTick, setConnectorsTick] = useState(0);
+  /** Bumped to bring Settings' Connections into view (open_view settings.connectors in a browser). */
+  const [connectionsShown, setConnectionsShown] = useState(0);
   const [settingsTick, setSettingsTick] = useState(0);
   const [remindersTick, setRemindersTick] = useState(0);
   /** Bumped when notes change anywhere (a `notes` event), so an open Notes tab reloads. */
@@ -1733,33 +1734,17 @@ export default function App() {
       setMemoryTick((tick) => tick + 1);
       setRailOpen(true);
     } else {
-      if (target.tab === "settings") setSettingsTick((tick) => tick + 1);
+      if (target.tab === "settings") {
+        setSettingsTick((tick) => tick + 1);
+        if (target.section === "connections") setConnectionsShown((tick) => tick + 1);
+      }
       if (target.tab === "notes") setNotesTick((tick) => tick + 1);
-      if (target.tab === "connectors") setConnectorsTick((tick) => tick + 1);
       setRailTab(target.tab);
       setRailOpen(true);
     }
   }
 
   const railTabs = nativePlatform() ? NATIVE_RAIL_TABS : BROWSER_RAIL_TABS;
-  /** Six tabs (a browser's Connectors and Settings) don't fit equal widths: each is as wide as its name, and the thumb follows the open one. */
-  const crowdedTabs = railTabs.length > 5;
-  const railTabsRef = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const bar = railTabsRef.current;
-    if (!bar || !crowdedTabs) return;
-    const place = () => {
-      const active = bar.querySelector<HTMLElement>(".rail-tab.active");
-      if (!active) return;
-      bar.style.setProperty("--thumb-x", `${active.offsetLeft - 3}px`);
-      bar.style.setProperty("--thumb-w", `${active.offsetWidth}px`);
-    };
-    place();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(place);
-    observer.observe(bar);
-    return () => observer.disconnect();
-  }, [railTab, crowdedTabs]);
 
   function openNotes() {
     setRailTab("notes");
@@ -1801,18 +1786,18 @@ export default function App() {
             if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
           }}
         />
-      ) : railTab === "connectors" ? (
-        <ConnectorsPanel refreshKey={connectorsTick} native={Boolean(nativePlatform())} />
       ) : railTab === "settings" ? (
         <SettingsPanel
           refreshKey={settingsTick}
+          connectorsKey={connectorsTick}
+          showConnections={connectionsShown}
           onSpeakReplies={(on) => applyHouseSpeakRef.current(on, true)}
         />
       ) : (
         <LogsPanel refreshKey={logsTick} />
       ),
     // The callbacks use only state setters and refs, so they never go stale.
-    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, settingsTick, logsTick],
+    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick],
   );
 
   return (
@@ -1897,8 +1882,7 @@ export default function App() {
           </button>
         </div>
         <div
-          ref={railTabsRef}
-          className={`rail-tabs${railTabs.length > 4 ? " many" : ""}${crowdedTabs ? " crowded" : ""}`}
+          className={`rail-tabs${railTabs.length > 4 ? " many" : ""}`}
           role="tablist"
           aria-label="Menu sections"
           style={{ ["--n" as string]: railTabs.length, ["--i" as string]: Math.max(0, railTabs.indexOf(railTab)) }}
@@ -1917,7 +1901,6 @@ export default function App() {
                 if (tab === "memory") setMemoryTick((tick) => tick + 1);
                 if (tab === "reminders") setRemindersTick((tick) => tick + 1);
                 if (tab === "notes") setNotesTick((tick) => tick + 1);
-                if (tab === "connectors") setConnectorsTick((tick) => tick + 1);
                 if (tab === "logs") setLogsTick((tick) => tick + 1);
                 if (tab === "settings") setSettingsTick((tick) => tick + 1);
               }}

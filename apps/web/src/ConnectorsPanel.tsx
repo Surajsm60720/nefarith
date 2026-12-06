@@ -21,9 +21,9 @@ import { postNative } from "./nativeBridge.ts";
 import { noteWhen } from "./notes.ts";
 
 type Props = {
-  /** Bumped when connectors changed anywhere (a `connectors` event) or the tab opened. */
+  /** Bumped when connectors changed anywhere (a `connectors` event) or Settings opened. */
   refreshKey?: number;
-  /** Inside the Mac app: tokens, and the addresses they're sent to, are set in its Settings › Connectors. */
+  /** Inside the Mac app: tokens, and the addresses they're sent to, are set in its Settings › Connections. */
   native: boolean;
 };
 
@@ -62,7 +62,10 @@ const noop = () => undefined;
 const EMPTY: Readonly<Record<string, never>> = {};
 const NONE: ReadonlySet<string> = new Set();
 
-/** Connectors: what the companions can read from, one row each. State lives in ConnectorsPanel. */
+/**
+ * Connections: what the companions can read from, one row each, as a section of the
+ * page's Settings tab (browsers only; the Mac app has Settings › Connections). State lives in ConnectorsPanel.
+ */
 export function ConnectorsView({
   list,
   loadError,
@@ -285,12 +288,12 @@ export function ConnectorsView({
 
   const master = list?.master;
   return (
-    <section className="memory-panel connectors-panel" aria-label="Connectors">
-      <div className="logs-head">
-        <div>
-          <p className="logs-title">Connectors</p>
-          <p className="logs-sub">Services the companions can read from. Each stays off until you turn it on.</p>
-        </div>
+    <section className="settings-group connections-section" id="settings-connections" aria-labelledby="settings-connections-title" tabIndex={-1}>
+      <div>
+        <h3 className="settings-legend" id="settings-connections-title">
+          Connections
+        </h3>
+        <p className="logs-note">Services the companions can read from. Each stays off until you turn it on.</p>
       </div>
 
       {master && !master.enabled ? (
@@ -335,7 +338,7 @@ export function ConnectorsView({
         <>
           {loadError ? <p className="logs-error">Couldn't refresh. {loadError}</p> : null}
           {list.connectors.length ? (
-            <ul className="memory-list connector-list" aria-label="Connectors">
+            <ul className="memory-list connector-list" aria-labelledby="settings-connections-title">
               {list.connectors.map(row)}
             </ul>
           ) : (
@@ -347,7 +350,7 @@ export function ConnectorsView({
   );
 }
 
-/** The Connectors tab: loads the list, keeps it live, and carries out what the rows ask. */
+/** Settings' Connections: loads the list, keeps it live, and carries out what the rows ask. */
 export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
   const [list, setList] = useState<ConnectorList | null>(null);
   const [loadError, setLoadError] = useState("");

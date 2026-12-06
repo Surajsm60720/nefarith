@@ -385,14 +385,14 @@ struct PrivacyStep: View {
 // MARK: - Connectors
 
 /// The hub's connectors with a switch each. Everything starts off; tokens are added later in
-/// Settings › Connectors. With the hub not running yet, a calm note instead.
+/// Settings › Connections. With the hub not running yet, a calm note instead.
 struct ConnectorsStep: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         StepPage(
-            title: "Connectors",
-            subtitle: "Services they can read from, like your anime list or GitHub. Everything starts off. Turn on what you want; add tokens later in Settings › Connectors."
+            title: "Connections",
+            subtitle: "Services they can read from, like your anime list or GitHub. Everything starts off. Turn on what you want; add tokens later in Settings › Connections."
         ) {
             ConnectorSwitches(connectors: model.connectors)
         }
@@ -409,7 +409,7 @@ struct ConnectorSwitches: View {
         case .loaded:
             if let list = connectors.list, !list.connectors.isEmpty {
                 let master = connectors.master
-                SettingsCard(footer: master?.on == false ? "Connectors are turned off. Turn them on in Settings › Connectors." : connectors.problem) {
+                SettingsCard(footer: master?.on == false ? "Connectors are turned off. Turn them on in Settings › Connections." : connectors.problem) {
                     ForEach(Array(list.connectors.enumerated()), id: \.element.id) { i, connector in
                         CardRow(divider: i < list.connectors.count - 1) {
                             VStack(alignment: .leading, spacing: 1) {
@@ -431,10 +431,10 @@ struct ConnectorSwitches: View {
                     }
                 }
             } else {
-                placeholder("Nothing to connect yet", "Connectors the hub adds show up in the window's Connectors tab.")
+                placeholder("Nothing to connect yet", "Connectors the hub adds show up in Settings › Connections.")
             }
         case .unreachable:
-            placeholder("They'll be here once Nefarith is running", "Turn them on later in the window's Connectors tab.")
+            placeholder("They'll be here once Nefarith is running", "Turn them on later in Settings › Connections.")
         case .idle, .loading:
             ProgressView().controlSize(.small).frame(maxWidth: .infinity)
         }

@@ -13,7 +13,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "Voice"
         case .shortcuts: "Shortcuts"
         case .permissions: "Permissions"
-        case .connectors: "Connectors"
+        case .connectors: "Connections"
         case .appearance: "Appearance"
         case .services: "Hub & Voices"
         case .setup: "Setup & Help"
@@ -42,7 +42,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "How they sound, and how they hear you."
         case .shortcuts: "Keys that work from any app."
         case .permissions: "What Nefarith may use on this Mac."
-        case .connectors: "Tokens for the services they can read from."
+        case .connectors: "Services they can read from, with their switches and tokens."
         case .appearance: "Light or dark, and how they show what they're doing."
         case .services: "The hub and voices running on this Mac."
         case .setup: "The guide, the setup tour, and a check of your Mac."
@@ -129,7 +129,7 @@ struct SettingsView: View {
         case .voice: VoicePane(actions: actions)
         case .shortcuts: ShortcutsPanel()
         case .permissions: PermissionsPanel(showSwitches: true)
-        case .connectors: ConnectorsPane(actions: actions)
+        case .connectors: ConnectorsPane()
         case .appearance: AppearancePane()
         case .services: ServicesPane(actions: actions)
         case .setup: SetupHelpPane(actions: actions)

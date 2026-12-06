@@ -29,10 +29,10 @@ export type Caller = { threadId?: string | null; agent?: string | null };
 
 export const REFUSALS = {
   masterOff: "Connectors are turned off.",
-  off: (name: string) => `${name} is off. The owner can turn it on in Connectors.`,
-  needsSecret: (name: string) => `${name} needs a token. It's added in the Mac app under Settings › Connectors.`,
+  off: (name: string) => `${name} is off. The owner can turn it on in Settings › Connections.`,
+  needsSecret: (name: string) => `${name} needs a token. It's added in the Mac app under Settings › Connections.`,
   needsConfig: (name: string, inMacApp = false) =>
-    `${name} needs its address. The owner can add it in ${inMacApp ? "the Mac app under Settings › Connectors" : "Connectors"}.`,
+    `${name} needs its address. The owner can add it in ${inMacApp ? "the Mac app under " : ""}Settings › Connections.`,
   notRead: "Only reading is allowed for now.",
   unknown: (id: string, known: string[]) =>
     `There's no connector called "${id}".${known.length ? ` The ones there are: ${known.join(", ")}.` : ""}`,

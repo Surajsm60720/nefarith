@@ -8,7 +8,7 @@
  *   { type: "summon", agent: id }    bring a companion on stage
  *   { type: "refresh" }              a turn happened outside the page (native talk): reload the open chat
  *   { type: "open", view }           a companion opened one of the page's panels during a native talk:
- *                                    memory | notes | reminders | connectors | logs | chats; or the menu bar's
+ *                                    memory | notes | reminders | logs | chats; or the menu bar's
  *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
@@ -19,8 +19,7 @@
  *   { type: "thread", id }               the chat open on the page (native talk uses it too)
  *   { type: "drag" }                     mouse down on empty top bar: move the window
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
- *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup;
- *                                        the Connectors tab's "Add token" sends settings.connectors
+ *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
@@ -39,7 +38,7 @@ export type NativeCommand =
   | { type: "stop" }
   | { type: "summon"; agent: string }
   | { type: "refresh" }
-  | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "connectors" | "logs" | "chats" };
+  | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" };
 
 export type NativeMessage =
   | { type: "ready" }
@@ -133,7 +132,7 @@ export function parseCommand(detail: unknown): NativeCommand | null {
   const d = detail as Record<string, unknown>;
   if (d.type === "talk" || d.type === "stop" || d.type === "refresh") return { type: d.type };
   if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
-  if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "connectors" || d.view === "logs" || d.view === "chats")) {
+  if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
     return { type: "open", view: d.view };
   }
   return null;
@@ -213,17 +212,17 @@ export function clientHeaders(): Record<string, string> {
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
 export type ViewTarget =
-  | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "connectors" | "logs" | "settings" }
+  | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "logs" | "settings"; section?: "connections" }
   | { kind: "script"; view: "chats" }
   | { kind: "native"; view: string };
 
 export function viewTarget(view: unknown): ViewTarget | null {
-  if (view === "memory" || view === "notes" || view === "reminders" || view === "connectors" || view === "logs") return { kind: "rail", tab: view };
+  if (view === "memory" || view === "notes" || view === "reminders" || view === "logs") return { kind: "rail", tab: view };
   if (view === "chats") return { kind: "script", view: "chats" };
   if (typeof view === "string" && (/^settings(?:\.[a-z]+)?$/.test(view) || view === "guide" || view === "setup")) {
     if (nativePlatform()) return { kind: "native", view };
-    // In a browser, the page's own Settings holds what every surface shares (the voices).
-    if (view === "settings.connectors") return { kind: "rail", tab: "connectors" };
+    // In a browser, the page's own Settings holds what every surface shares (the voices, the connections).
+    if (view === "settings.connectors") return { kind: "rail", tab: "settings", section: "connections" };
     return view === "settings" || view === "settings.voice" ? { kind: "rail", tab: "settings" } : null;
   }
   return null;

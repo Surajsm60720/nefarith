@@ -1,6 +1,6 @@
 # Connectors: what comes next
 
-The framework (`connectors.md`) is the base: a manifest, a fixed set of read actions, one gateway, tokens kept out of the page. Each connector below is one file in `apps/hub/connectors/builtin/` plus tests. The Connectors tab, the Mac token fields and the turn context pick it up from the manifest.
+The framework (`connectors.md`) is the base: a manifest, a fixed set of read actions, one gateway, tokens kept out of the page. Each connector below is one file in `apps/hub/connectors/builtin/` plus tests. Settings › Connections and the turn context pick it up from the manifest.
 
 The bar for each one: she can answer a spoken question in one or two sentences from one call, the call is fast (under 2 s on a normal connection), and the result is small enough to keep in context (cap about 4,000 characters, so pick fields rather than passing raw API responses).
 
@@ -47,7 +47,7 @@ The bar for each one: she can answer a spoken question in one or two sentences f
   - `pr` `{repo, number}`: title, state, checks, review state, changed-file count.
   - `releases` `{repo}`: the latest release and its date.
 - **Things she can say:** "CI on main failed twenty minutes ago, the test job." "Two PRs want your review; one's been waiting since Tuesday."
-- **Edge cases:** rate limit headers (5,000 an hour with a token; tell her when it's low); token expiry date (warn a week ahead in the Connectors tab).
+- **Edge cases:** rate limit headers (5,000 an hour with a token; tell her when it's low); token expiry date (warn a week ahead in Settings › Connections).
 - **Later, with the confirm spine:** draft a review comment to the clipboard (draft tier), never post.
 
 ## Homelab: Prometheus and Grafana

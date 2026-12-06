@@ -30,7 +30,7 @@ import Testing
     @Test func orderPutsSpeakingAndLanguageAfterVoicesAndConnectorsLast() {
         #expect(SetupStep.allCases.map(\.title) == [
             "Welcome", "About You", "Your Mac", "Chat Model", "Voices", "Speaking", "Language",
-            "Permissions", "Shortcuts", "Privacy", "Connectors", "Ready",
+            "Permissions", "Shortcuts", "Privacy", "Connections", "Ready",
         ])
     }
 
