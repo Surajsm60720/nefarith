@@ -15,6 +15,22 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         var id: String { key }
     }
 
+    /// One config value (an address). For a connector with a token it's set only from this app
+    /// or the hub's environment: a page can't change where the token goes.
+    struct Field: Decodable, Sendable, Equatable, Identifiable {
+        let key: String
+        let label: String
+        /// "url" or "text".
+        let type: String
+        let placeholder: String?
+        let required: Bool
+        let value: String
+        /// "saved", "env" or nil.
+        let source: String?
+        let envName: String?
+        var id: String { key }
+    }
+
     let id: String
     let name: String
     let blurb: String
@@ -23,6 +39,27 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     let status: String
     let statusText: String
     let secrets: [Secret]
+    var config: [Field] = []
+
+    /// Its config is set here (or by the hub's environment), never from a page.
+    var configHere: Bool { !secrets.isEmpty }
+}
+
+extension HubConnector {
+    private enum CodingKeys: String, CodingKey { case id, name, blurb, enabled, status, statusText, secrets, config }
+
+    /// An older hub sends no config; that reads as none.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        blurb = try c.decode(String.self, forKey: .blurb)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        status = try c.decode(String.self, forKey: .status)
+        statusText = try c.decode(String.self, forKey: .statusText)
+        secrets = try c.decode([Secret].self, forKey: .secrets)
+        config = try c.decodeIfPresent([Field].self, forKey: .config) ?? []
+    }
 }
 
 struct ConnectorList: Decodable, Sendable, Equatable {
@@ -42,19 +79,48 @@ protocol ConnectorHub: Sendable {
     /// `PUT /api/connectors/:id/secrets`: a value sets a token, nil clears it.
     func putSecrets(_ id: String, _ values: [String: String?]) async throws
     func setEnabled(_ id: String, _ on: Bool) async throws
+    /// `PATCH /api/connectors/:id { config }` as the native client; "" clears a value.
+    func setConfig(_ id: String, _ values: [String: String]) async throws
     /// The shared `connectors` setting.
     func setMaster(_ on: Bool) async throws
+}
+
+/// The hub said no, in its own words (a 400 for a bad address, a 403).
+struct ConnectorHubRefusal: Error, Equatable {
+    let status: Int
+    let message: String
 }
 
 /// Where tokens are kept on this Mac. A protocol so tests never touch the real Keychain.
 protocol ConnectorTokenStore: Sendable {
     func token(_ account: String) -> String?
+    /// Whether one is there, without reading it.
+    func has(_ account: String) -> Bool
     @discardableResult func save(_ value: String, _ account: String) -> Bool
     @discardableResult func delete(_ account: String) -> Bool
 }
 
+/// Config set in this app for connectors with a token (addresses, never tokens), kept so the
+/// hub gets it again with the tokens when it starts.
+protocol ConnectorConfigStore: Sendable {
+    func config(_ id: String) -> [String: String]
+    func setConfig(_ values: [String: String], _ id: String)
+}
+
+/// UserDefaults, `connectors.config.<id>`.
+struct DefaultsConnectorConfig: ConnectorConfigStore {
+    static func key(_ id: String) -> String { "connectors.config.\(id)" }
+    func config(_ id: String) -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: Self.key(id))?.compactMapValues { $0 as? String } ?? [:]
+    }
+    func setConfig(_ values: [String: String], _ id: String) {
+        if values.isEmpty { UserDefaults.standard.removeObject(forKey: Self.key(id)) } else { UserDefaults.standard.set(values, forKey: Self.key(id)) }
+    }
+}
+
 struct KeychainConnectorTokens: ConnectorTokenStore {
     func token(_ account: String) -> String? { Keychain.read(account, service: ConnectorTokens.service) }
+    func has(_ account: String) -> Bool { Keychain.exists(account, service: ConnectorTokens.service) }
     func save(_ value: String, _ account: String) -> Bool { Keychain.write(value, for: account, service: ConnectorTokens.service) }
     func delete(_ account: String) -> Bool { Keychain.delete(account, service: ConnectorTokens.service) }
 }
@@ -83,15 +149,42 @@ enum ConnectorTokens {
         }
     }
 
-    /// Sends every stored token the hub asks for. The hub keeps them in memory only, so this
-    /// runs each time it starts. Returns the connectors whose tokens it took.
+    /// Config kept here that the hub doesn't hold yet: for connectors with a token, keys it
+    /// lists, values it doesn't already have as saved.
+    nonisolated static func configPlan(_ list: ConnectorList, configs: some ConnectorConfigStore) -> [ConnectorPush] {
+        list.connectors.compactMap { connector in
+            guard connector.configHere else { return nil }
+            let kept = configs.config(connector.id)
+            var values: [String: String] = [:]
+            for field in connector.config {
+                guard let value = kept[field.key], !value.isEmpty else { continue }
+                if field.value == value && field.source == "saved" { continue }
+                values[field.key] = value
+            }
+            return values.isEmpty ? nil : ConnectorPush(id: connector.id, values: values)
+        }
+    }
+
+    /// Sends the config kept here, then every stored token the hub asks for. The hub keeps
+    /// tokens in memory only, so this runs each time it starts. Each token is looked up again
+    /// right before it's sent, so one removed meanwhile isn't. Returns the connectors whose
+    /// tokens it took.
     @discardableResult
-    nonisolated static func pushStored(hub: some ConnectorHub, store: some ConnectorTokenStore, list: ConnectorList? = nil) async -> [String] {
+    nonisolated static func pushStored(
+        hub: some ConnectorHub, store: some ConnectorTokenStore, configs: (any ConnectorConfigStore)? = nil, list: ConnectorList? = nil
+    ) async -> [String] {
         let known: ConnectorList
         if let list { known = list } else if let fetched = try? await hub.list() { known = fetched } else { return [] }
+        if let configs {
+            for push in configPlan(known, configs: configs) { try? await hub.setConfig(push.id, push.values) }
+        }
         var sent: [String] = []
         for push in pushPlan(known, store: store) {
-            guard (try? await hub.putSecrets(push.id, push.values.mapValues { Optional($0) })) != nil else { continue }
+            var values: [String: String?] = [:]
+            for key in push.values.keys {
+                if let token = store.token(account(push.id, key)) { values[key] = token }
+            }
+            guard !values.isEmpty, (try? await hub.putSecrets(push.id, values)) != nil else { continue }
             sent.append(push.id)
         }
         return sent
@@ -134,13 +227,21 @@ final class ConnectorsModel {
     private var pendingMaster: Bool?
     private var pendingEnabled: [String: Bool] = [:]
     private var generation = 0
+    /// Bumped on every token removal, so a push already under way can take it back.
+    private var removals = 0
 
     @ObservationIgnored let hub: any ConnectorHub
     @ObservationIgnored let store: any ConnectorTokenStore
+    @ObservationIgnored let configs: any ConnectorConfigStore
 
-    init(hub: any ConnectorHub = LiveConnectorHub(), store: any ConnectorTokenStore = KeychainConnectorTokens()) {
+    init(
+        hub: any ConnectorHub = LiveConnectorHub(),
+        store: any ConnectorTokenStore = KeychainConnectorTokens(),
+        configs: any ConnectorConfigStore = DefaultsConnectorConfig()
+    ) {
         self.hub = hub
         self.store = store
+        self.configs = configs
     }
 
     var master: ConnectorMasterState? {
@@ -169,11 +270,41 @@ final class ConnectorsModel {
         }
     }
 
-    /// The hub just came up (or came back): it has no tokens yet, so send the stored ones, then show it.
+    /// The hub just came up (or came back): it has no tokens yet, so send the kept config and the
+    /// stored tokens, then show it. A token removed while that was under way is cleared again.
     func hubConnected() async {
         let fresh = try? await hub.list()
-        await ConnectorTokens.pushStored(hub: hub, store: store, list: fresh)
+        let before = removals
+        let sent = await ConnectorTokens.pushStored(hub: hub, store: store, configs: configs, list: fresh)
+        if removals != before, let fresh {
+            for connector in fresh.connectors where sent.contains(connector.id) {
+                let gone = connector.secrets.filter { !store.has(ConnectorTokens.account(connector.id, $0.key)) }
+                guard !gone.isEmpty else { continue }
+                try? await hub.putSecrets(connector.id, Dictionary(uniqueKeysWithValues: gone.map { ($0.key, String?.none) }))
+            }
+        }
         await refresh()
+    }
+
+    /// An address for a connector with a token: sent as the app, kept here so the hub gets it
+    /// again when it starts. "" clears it. A value the hub refuses isn't kept.
+    @discardableResult
+    func saveConfig(_ connector: HubConnector, _ field: HubConnector.Field, _ value: String) async -> Bool {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        var kept = configs.config(connector.id)
+        do {
+            try await hub.setConfig(connector.id, [field.key: clean])
+            problem = nil
+        } catch let refusal as ConnectorHubRefusal where refusal.status == 400 || refusal.status == 403 {
+            problem = refusal.message
+            return false
+        } catch {
+            problem = "Saved here. The hub gets it when it's running."
+        }
+        if clean.isEmpty { kept[field.key] = nil } else { kept[field.key] = clean }
+        configs.setConfig(kept, connector.id)
+        await refresh()
+        return true
     }
 
     func setMaster(_ on: Bool) async {
@@ -224,7 +355,11 @@ final class ConnectorsModel {
     /// Removed from the Keychain and cleared on the hub.
     func clearToken(_ connector: HubConnector, _ secret: HubConnector.Secret) async {
         let account = ConnectorTokens.account(connector.id, secret.key)
-        store.delete(account)
+        guard store.delete(account) else {
+            problem = "Couldn't remove it from the Keychain. Try again."
+            return
+        }
+        removals += 1
         stored.remove(account)
         do {
             try await hub.putSecrets(connector.id, [secret.key: nil])
@@ -243,7 +378,7 @@ final class ConnectorsModel {
         for connector in fresh.connectors {
             for secret in connector.secrets {
                 let account = ConnectorTokens.account(connector.id, secret.key)
-                if store.token(account) != nil { accounts.insert(account) }
+                if store.has(account) { accounts.insert(account) }
             }
         }
         if accounts != stored { stored = accounts }
@@ -268,20 +403,30 @@ struct LiveConnectorHub: ConnectorHub {
         try await send("PATCH", "api/connectors/\(id)", ["enabled": on])
     }
 
+    func setConfig(_ id: String, _ values: [String: String]) async throws {
+        try await send("PATCH", "api/connectors/\(id)", ["config": values])
+    }
+
     func setMaster(_ on: Bool) async throws {
         try await send("PATCH", "api/settings", ["connectors": on ? "on" : "off"])
     }
 
-    /// The secrets route takes only the native client: `x-nef-client: macos` and no Origin
-    /// (URLSession adds none).
+    /// The secrets route, and config on a connector with a token, take only the native client:
+    /// `x-nef-client: macos` and no Origin (URLSession adds none).
     private func send(_ method: String, _ path: String, _ body: [String: Any]) async throws {
         var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 5)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that (\(status)).") }
+        guard (200..<300).contains(status) else {
+            let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            if let said, !said.isEmpty, status == 400 || status == 403 {
+                throw ConnectorHubRefusal(status: status, message: said.hasSuffix(".") ? said : "\(said).")
+            }
+            throw HubClient.Failure(message: "The hub didn't take that (\(status)).")
+        }
     }
 }

@@ -34,6 +34,25 @@ const SECRET_NAME = /token|secret|password|passwd|api[_-]?key|auth|cookie|bearer
 /** Values that look like a token whatever their name. */
 const SECRET_VALUE = /^(?:sk-|ghp_|gho_|github_pat_|xox[abp]-|Bearer\s)|^[A-Za-z0-9_\-]{32,}$/;
 const PARAMS_MAX = 2000;
+/** The same shapes as SECRET_VALUE, found anywhere in a line of text. */
+const SECRET_IN_TEXT = /\b(?:sk-|ghp_|gho_|github_pat_|xox[abp]-)[A-Za-z0-9_\-]*|\bBearer\s+[^\s"',;]+|[A-Za-z0-9_\-]{32,}/gi;
+/** `name=value` pairs (query strings, form bodies) whose name says secret. */
+const NAMED_VALUE = /([A-Za-z0-9_.\-]+)=([^&\s#"',;]+)/g;
+
+/**
+ * Error text as it may be kept, shown or said: the connector's own token values
+ * are cut out first (as given and URL-encoded), then anything shaped like a
+ * token, and the value of any `token=…`-style pair.
+ */
+export function redactText(text: string, secretValues: readonly (string | undefined)[] = []): string {
+  let out = text;
+  for (const value of secretValues) {
+    if (!value || value.length < 4) continue;
+    for (const form of new Set([value, encodeURIComponent(value)])) out = out.split(form).join("[hidden]");
+  }
+  out = out.replace(NAMED_VALUE, (match, name: string) => (SECRET_NAME.test(name) ? `${name}=[hidden]` : match));
+  return out.replace(SECRET_IN_TEXT, "[hidden]");
+}
 
 /** Params as stored: anything that looks like a secret is hidden, and the whole is capped. */
 export function redactParams(params: unknown): string {
@@ -139,7 +158,7 @@ export function createConnectorStore(db: DatabaseSync) {
         call.action.slice(0, 64),
         redactParams(call.params),
         call.ok ? 1 : 0,
-        call.error,
+        call.error === null ? null : redactText(call.error),
         call.ms,
         call.threadId,
         call.agent,

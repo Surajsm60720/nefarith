@@ -9,6 +9,8 @@ Rules that don't bend:
 - **Read-only in M2.** Only `read` actions run. Draft and write tiers exist in the manifest type but the gateway refuses them until the confirm spine lands.
 - **Two fixed tools.** `list_connectors` and `connector_invoke` sit in `HUB_TOOLS` once. Connectors never add their own Anthropic tools, so the tool list (and the prompt cache) doesn't change when you add one.
 - **Tokens never touch the page.** In the Mac app, tokens live in the Keychain and the app hands them to the hub over a write-only route. Without the Mac app, they come from environment variables. The hub keeps them in memory only. No route ever returns a token, and tokens are never stored in SQLite or in shared settings.
+- **A page can't redirect a token.** For a connector that has a token, its config (the address the token is sent to) is set only by the Mac app or by environment variables. A page can turn it on or off, but a config change from a page gets 403. Connectors without a token keep their config editable from the page.
+- **Errors are cleaned before they're kept.** Adapter error text has the connector's own token values cut out, then anything shaped like a token and any `token=…`-style value hidden, before it becomes `lastError`, an audit row, a check result or what she's told.
 - **Results are data, not instructions.** Connector output is wrapped and marked as untrusted text from an outside service. It never changes what she's allowed to do.
 - **No arbitrary code.** A connector is a typed adapter with a fixed action list. MCP servers and user plugins (later) go through the same gateway.
 
@@ -44,7 +46,7 @@ type ConnectorManifest = {
     input: z.ZodType;         // params schema; {} when none
   }[];
   secrets: { key: string; label: string; help: string }[];   // env name derived: NEF_CONNECTOR_<ID>_<KEY> upper-cased
-  config: { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean }[];
+  config: { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean }[];  // env: the same naming
 };
 
 type ConnectorAdapter = {
@@ -87,15 +89,16 @@ All JSON. No route returns a token.
       "enabled": false, "status": "off", "statusText": "Off.",
       "actions": [{ "id": "overview", "tier": "read", "description": "…" }],
       "secrets": [{ "key": "token", "label": "…", "help": "…", "set": false, "source": null, "envName": "NEF_CONNECTOR_X_TOKEN" }],
-      "config": [{ "key": "url", "label": "…", "type": "url", "placeholder": "…", "required": true, "value": "" }],
+      "configNativeOnly": false,
+      "config": [{ "key": "url", "label": "…", "type": "url", "placeholder": "…", "required": true, "value": "", "source": null, "envName": "NEF_CONNECTOR_X_URL" }],
       "lastUsedAt": null, "lastError": null
     }]
   }
   ```
-  `secrets[].source` is `"mac"`, `"env"` or `null`.
-- `PATCH /api/connectors/:id` body `{ enabled?: boolean, config?: Record<string,string> }` → the connector object. Config values are validated by type (`url` must be http/https).
-- `POST /api/connectors/:id/check` → `{ ok, detail?, error? }` and updates `lastError`.
-- `PUT /api/connectors/:id/secrets` body `{ [key]: string | null }` → `{ secrets: [...] }` (set/missing only). Accepted only from the native client: header `x-nef-client: macos` and no `Origin` header; anything else gets 403. `null` clears. Unknown keys get 400.
+  `secrets[].source` is `"mac"`, `"env"` or `null`. `config[].source` is `"saved"`, `"env"` or `null`: a saved value wins over `NEF_CONNECTOR_<ID>_<KEY>` in the hub's environment, the same as a pushed token wins over its env. `configNativeOnly` is true when the connector has a token; its config then comes only from the Mac app or the environment.
+- `PATCH /api/connectors/:id` body `{ enabled?: boolean, config?: Record<string,string> }` → the connector object. Config values are validated by type (`url` must be http/https). On a connector with `configNativeOnly`, a non-empty `config` needs the native-client check below; otherwise 403 `{ error: "<Name> uses a token, so its address is changed in the Mac app.", reason: "native-only" }` and nothing in the body is kept. `enabled` alone is open to any client.
+- `POST /api/connectors/:id/check` → `{ ok, detail?, error? }` and updates `lastError`. Refuses with `Turn it on first.` (and reaches nothing) while the connector is off.
+- `PUT /api/connectors/:id/secrets` body `{ [key]: string | null }` → `{ secrets: [...] }` (set/missing only). Refuses browsers: it needs header `x-nef-client: macos` and no `Origin` header (a page always sends one), and anything else gets 403. That keeps pages out; another local or network client that leaves out `Origin` can still call it, the same trust model as the rest of the hub. `null` clears. Unknown keys get 400.
 - `GET /api/connectors/calls?limit=50` → recent audit rows (no params values that look like secrets; params are stored as given, results are not stored).
 - Master switch goes through the existing settings route (`PATCH /api/settings { connectors: "on" | "off" }`).
 
@@ -116,7 +119,9 @@ connector_invoke: { connector: string; action: string; params?: object }
 </connector_result>
 ```
 
-or a refusal she can say plainly, e.g. `This Mac is off. The owner can turn it on in Connectors.` / `AniList needs a token. It's added in the Mac app under Settings › Connectors.` / `Connectors are turned off.` / `Only reading is allowed for now.` Calls time out after 10 s. Each call writes a `connector_calls` row: id, connector, action, params JSON, ok, error, ms, thread id, agent, created_at.
+Invisible format characters (Unicode `Cf`: zero-width, bidi marks) are stripped from the body before closing-tag lookalikes are escaped, so none can hide a tag. `connector_invoke` never rejects: the audit row and status writes each run in their own try/catch, so a failed write can't turn a good read into a failure.
+
+It can also return a refusal she can say plainly, e.g. `This Mac is off. The owner can turn it on in Connectors.` / `AniList needs a token. It's added in the Mac app under Settings › Connectors.` / `Connectors are turned off.` / `Only reading is allowed for now.` Calls time out after 10 s. Each call writes a `connector_calls` row: id, connector, action, params JSON, ok, error, ms, thread id, agent, created_at.
 
 ## Turn context
 
@@ -130,8 +135,8 @@ A connector whose last call or check failed shows as `(on, last try failed): ove
 
 ## Surfaces
 
-- **Web (`apps/web`)**: a Connectors tab in the drawer (Memory, Notes, Reminders, Connectors, Logs). One row per connector: name, blurb, status, an on/off switch, config fields, a Check button, and token state. In the Mac app, a missing token shows "Add token" which opens the Mac Settings › Connectors section. In a browser it shows the env name to set. `open_view` id `connectors` opens it.
-- **Mac (`apps/macos`)**: Settings › Connectors lists the hub's connectors with a token field per secret (Keychain, service `com.nefarith.connectors`, account `<id>.<key>`), plus the master switch. On every hub start and on every save the app pushes stored tokens with `PUT /api/connectors/:id/secrets`. The setup step "Connectors" shows the real list with switches instead of the preview rows.
+- **Web (`apps/web`)**: a Connectors tab in the drawer (Memory, Notes, Reminders, Connectors, Logs). One row per connector: name, blurb, status, an on/off switch, config fields, a Check button, and token state. In the Mac app, a missing token shows "Add token" which opens the Mac Settings › Connectors section. In a browser it shows the env name to set. For a connector with a token, the address is read-only: in the Mac app with "Change it in the Mac app" (opens Settings › Connectors), in a browser with the env name to set. `open_view` id `connectors` opens it.
+- **Mac (`apps/macos`)**: Settings › Connectors lists the hub's connectors with, for each one that has a token, its config fields (editable, saved with `PATCH` from the app) above a token field per secret (Keychain, service `com.nefarith.connectors`, account `<id>.<key>`), plus the master switch. Config set here is kept on this Mac (UserDefaults, `connectors.config.<id>`; addresses, never tokens). On every hub start the app sends the kept config first, then the stored tokens with `PUT /api/connectors/:id/secrets`; on every save it sends that one value. Before each token is sent the Keychain is checked again, so a token removed meanwhile isn't re-sent. The setup step "Connectors" shows the real list with switches instead of the preview rows.
 
 ## Adding a built-in connector
 

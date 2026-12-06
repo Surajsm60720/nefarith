@@ -25,6 +25,9 @@ export type ConnectorConfigField = {
   placeholder: string;
   required: boolean;
   value: string;
+  /** "saved" (set in the tab or the Mac app), "env" (the hub's environment) or null. */
+  source: "saved" | "env" | null;
+  envName: string;
 };
 
 export type Connector = {
@@ -36,6 +39,8 @@ export type Connector = {
   statusText: string;
   actions: ConnectorAction[];
   secrets: ConnectorSecret[];
+  /** It has a token, so its address is set only in the Mac app or the hub's environment. */
+  configNativeOnly: boolean;
   config: ConnectorConfigField[];
   lastUsedAt: string | null;
   lastError: string | null;
@@ -91,6 +96,8 @@ function readField(raw: unknown): ConnectorConfigField | null {
     placeholder: str(r.placeholder),
     required: r.required === true,
     value: str(r.value),
+    source: r.source === "saved" || r.source === "env" ? r.source : null,
+    envName: str(r.envName),
   };
 }
 
@@ -110,6 +117,8 @@ export function readConnector(raw: unknown): Connector | null {
     statusText: str(r.statusText),
     actions: list(r.actions).flatMap((a) => readAction(a) ?? []),
     secrets: list(r.secrets).flatMap((s) => readSecret(s) ?? []),
+    // An older hub doesn't say; a connector with a token is treated as locked either way.
+    configNativeOnly: r.configNativeOnly === true || list(r.secrets).length > 0,
     config: list(r.config).flatMap((f) => readField(f) ?? []),
     lastUsedAt: str(r.lastUsedAt) || null,
     lastError: str(r.lastError) || null,
@@ -228,6 +237,24 @@ export function tokenState(
   }
   if (native) return { text: "Not added yet.", action: "add", env: null };
   return { text: "Not added yet.", action: null, env: secret.envName || null };
+}
+
+/**
+ * A locked config field (a connector with a token): what it reads, and where it's changed.
+ * In the Mac app that's its Settings; in a browser, the hub's environment.
+ */
+export function lockedField(
+  field: ConnectorConfigField,
+  native: boolean,
+): { text: string; action: "mac" | null; note: string | null; env: string | null } {
+  const text = field.value || "Not set yet.";
+  if (native) {
+    const note = field.source === "env" && field.envName ? `From ${field.envName} on the hub.` : null;
+    return { text, action: "mac", note, env: null };
+  }
+  if (field.source === "saved") return { text, action: null, note: "Set in the Mac app.", env: null };
+  if (field.source === "env") return { text, action: null, note: field.envName ? `From ${field.envName}.` : null, env: null };
+  return { text, action: null, note: null, env: field.envName || null };
 }
 
 /** The last error worth showing on its own line: not when the status line already says it. */

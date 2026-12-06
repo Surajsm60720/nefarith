@@ -54,6 +54,7 @@ export const CONNECTOR_STATUSES = ["master_off", "off", "needs_secret", "needs_c
 export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
 
 export type SecretSource = "mac" | "env";
+export type ConfigSource = "saved" | "env";
 export type MasterSource = "default" | "setting" | "env";
 
 /** One connector as GET /api/connectors shows it. Never a token. */
@@ -67,7 +68,19 @@ export type ConnectorView = {
   statusText: string;
   actions: { id: string; tier: ConnectorTier; description: string }[];
   secrets: { key: string; label: string; help: string; set: boolean; source: SecretSource | null; envName: string }[];
-  config: { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean; value: string }[];
+  /** It holds a token, so only the Mac app (or the hub's environment) sets its config. */
+  configNativeOnly: boolean;
+  config: {
+    key: string;
+    label: string;
+    type: "url" | "text";
+    placeholder?: string;
+    required: boolean;
+    value: string;
+    /** "saved" (set in the tab or the Mac app), "env" (NEF_CONNECTOR_<ID>_<KEY>) or null. */
+    source: ConfigSource | null;
+    envName: string;
+  }[];
   lastUsedAt: string | null;
   lastError: string | null;
 };

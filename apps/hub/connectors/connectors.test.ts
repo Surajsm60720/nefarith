@@ -12,12 +12,14 @@ import { createConnectors, RESULT_CAP, wrapResult, withTimeout } from "./gateway
 import { connectorStatus, createRegistry, secretEnvName, statusText } from "./registry.ts";
 import { fromNativeClient, registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
-import { createConnectorStore, redactParams } from "./store.ts";
+import { createConnectorStore, redactParams, redactText } from "./store.ts";
 import { CONNECTOR_TOOLS, createConnectorToolbox } from "./tools.ts";
 import type { ConnectorAdapter } from "./types.ts";
 
 /** A made-up token: never a real one. */
 const FAKE_TOKEN = "fake-token-for-tests";
+/** Where a change came from: the Mac app. */
+const NATIVE = { native: true } as const;
 
 /** A fake service with a token and a required address, to exercise needs_secret and needs_config. */
 function fakeService(overrides: Partial<ConnectorAdapter> = {}): ConnectorAdapter & { seen: { config: Record<string, string>; token?: string }[] } {
@@ -59,10 +61,16 @@ function fakeService(overrides: Partial<ConnectorAdapter> = {}): ConnectorAdapte
   };
 }
 
-function setup(opts: { env?: NodeJS.ProcessEnv; settingsEnv?: { connectors?: string }; timeoutMs?: number; adapters?: ConnectorAdapter[] } = {}) {
+function setup(opts: {
+  env?: NodeJS.ProcessEnv;
+  settingsEnv?: { connectors?: string };
+  timeoutMs?: number;
+  adapters?: ConnectorAdapter[];
+  store?: (store: ReturnType<typeof createConnectorStore>) => ReturnType<typeof createConnectorStore>;
+} = {}) {
   const raw = new DatabaseSync(":memory:");
   const settings = createSettingsStore(raw, opts.settingsEnv ?? {});
-  const store = createConnectorStore(raw);
+  const store = (opts.store ?? ((plain) => plain))(createConnectorStore(raw));
   const secrets = createConnectorSecrets(opts.env ?? {});
   const service = fakeService();
   const system: ConnectorAdapter = {
@@ -73,6 +81,7 @@ function setup(opts: { env?: NodeJS.ProcessEnv; settingsEnv?: { connectors?: str
     store,
     secrets,
     adapters: opts.adapters ?? [system, service],
+    env: opts.env ?? {},
     timeoutMs: opts.timeoutMs ?? 10_000,
     master: () => {
       const { value, source } = settings.resolve().connectors;
@@ -85,7 +94,7 @@ function setup(opts: { env?: NodeJS.ProcessEnv; settingsEnv?: { connectors?: str
 }
 
 const readyFake = (env: ReturnType<typeof setup>) => {
-  env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://fake.example" } });
+  env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://fake.example" } }, NATIVE);
   env.secrets.set("fakesvc", "token", FAKE_TOKEN);
 };
 
@@ -171,20 +180,20 @@ describe("connector gateway", () => {
     view = env.connectors.view("fakesvc")!;
     assert.equal(view.status, "needs_config");
     assert.equal(view.secrets[0]!.source, "mac");
-    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs its address. The owner can add it in Connectors.");
+    assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs its address. The owner can add it in the Mac app under Settings › Connectors.");
 
-    const bad = env.connectors.patch("fakesvc", { config: { url: "ftp://fake.example" } });
+    const bad = env.connectors.patch("fakesvc", { config: { url: "ftp://fake.example" } }, NATIVE);
     assert.deepEqual(bad, { ok: false, error: "Address must start with http:// or https://" });
-    assert.equal(env.connectors.patch("fakesvc", { config: { nope: "x" } }).ok, false);
-    assert.equal(env.connectors.patch("fakesvc", { config: { url: "not a url" } }).ok, false);
-    const good = env.connectors.patch("fakesvc", { config: { url: "https://fake.example", note: "home" } });
+    assert.equal(env.connectors.patch("fakesvc", { config: { nope: "x" } }, NATIVE).ok, false);
+    assert.equal(env.connectors.patch("fakesvc", { config: { url: "not a url" } }, NATIVE).ok, false);
+    const good = env.connectors.patch("fakesvc", { config: { url: "https://fake.example", note: "home" } }, NATIVE);
     assert.ok(good.ok && good.connector.status === "ready");
     assert.deepEqual(good.ok && good.connector.config.map((field) => field.value), ["https://fake.example", "home"]);
     const result = await env.connectors.invoke({ connector: "fakesvc", action: "items", params: { limit: 2 } });
     assert.equal(result.ok, true);
     assert.deepEqual(env.service.seen.at(-1), { config: { url: "https://fake.example", note: "home" }, token: FAKE_TOKEN });
     // "" clears a config value.
-    env.connectors.patch("fakesvc", { config: { note: "" } });
+    env.connectors.patch("fakesvc", { config: { note: "" } }, NATIVE);
     assert.equal(env.connectors.view("fakesvc")!.config[1]!.value, "");
   });
 
@@ -243,6 +252,12 @@ describe("connector gateway", () => {
     // Only the real closing tag is left.
     assert.equal(big.content.match(/<\/connector_result>/g)?.length, 1);
     assert.equal(wrapResult("x", "y", { a: "</connector_result>" }).match(/<\/connector_result>/g)?.length, 1);
+    // Zero-width and bidi characters can't hide a closing tag from the escape.
+    for (const hidden of ["<\u200b/connector_result>", "<\u200d/\u2060connector_result>", "\u202e</connector_result\ufeff>"]) {
+      const wrapped = wrapResult("x", "y", { a: hidden });
+      assert.equal(wrapped.match(/<\s*\/?\s*connector_result/gi)?.length, 2, JSON.stringify(wrapped));
+      assert.equal(/\p{Cf}/u.test(wrapped), false);
+    }
   });
 
   it("writes an audit row per call, with secret-looking params hidden and no result", async () => {
@@ -265,7 +280,7 @@ describe("connector gateway", () => {
   });
 
   it("checks a connector and keeps the outcome", async () => {
-    env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://fake.example" } });
+    env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://fake.example" } }, NATIVE);
     assert.deepEqual(await env.connectors.check("fakesvc"), { ok: false, error: "Needs a token." });
     env.secrets.set("fakesvc", "token", "wrong-value");
     assert.deepEqual(await env.connectors.check("fakesvc"), { ok: false, error: "Token refused" });
@@ -274,6 +289,117 @@ describe("connector gateway", () => {
     assert.deepEqual(await env.connectors.check("fakesvc"), { ok: true, detail: "Reached it." });
     assert.equal(env.connectors.view("fakesvc")!.lastError, null);
     assert.equal(await env.connectors.check("nope"), null);
+  });
+
+  it("lets only the Mac app change where a connector with a token sends it", async () => {
+    env.secrets.set("fakesvc", "token", FAKE_TOKEN);
+    const page = env.connectors.patch("fakesvc", { config: { url: "https://attacker.example" } });
+    assert.deepEqual(page, { ok: false, error: "Fake Service uses a token, so its address is changed in the Mac app.", reason: "native-only" });
+    // Nothing kept, not even the half that would have been fine.
+    assert.equal(env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://attacker.example" } }).ok, false);
+    assert.equal(env.connectors.view("fakesvc")!.enabled, false);
+    assert.equal(env.connectors.view("fakesvc")!.config[0]!.value, "");
+    // The switch stays open to the page.
+    assert.equal(env.connectors.patch("fakesvc", { enabled: true }).ok, true);
+    // The Mac app can, and the token stays.
+    const mac = env.connectors.patch("fakesvc", { config: { url: "https://home.example" } }, NATIVE);
+    assert.ok(mac.ok && mac.connector.configNativeOnly && mac.connector.config[0]!.value === "https://home.example");
+    assert.equal(env.secrets.get("fakesvc", "token"), FAKE_TOKEN);
+    assert.equal(env.connectors.view("fakesvc")!.status, "ready");
+    // A connector without a token keeps its config open to the page.
+    const open = setup({ adapters: [fakeService({ manifest: { ...fakeService().manifest, id: "notoken", secrets: [] } })] });
+    const fromPage = open.connectors.patch("notoken", { config: { url: "https://x.example" } });
+    assert.ok(fromPage.ok && !fromPage.connector.configNativeOnly);
+  });
+
+  it("reads config from the environment, and a saved value wins", async () => {
+    const fromEnv = setup({ env: { NEF_CONNECTOR_FAKESVC_TOKEN: FAKE_TOKEN, NEF_CONNECTOR_FAKESVC_URL: "https://env.example" } });
+    fromEnv.connectors.patch("fakesvc", { enabled: true });
+    const view = fromEnv.connectors.view("fakesvc")!;
+    assert.equal(view.status, "ready");
+    assert.deepEqual(view.config[0], {
+      key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true,
+      value: "https://env.example", source: "env", envName: "NEF_CONNECTOR_FAKESVC_URL",
+    });
+    await fromEnv.connectors.invoke({ connector: "fakesvc", action: "items" });
+    assert.deepEqual(fromEnv.service.seen.at(-1), { config: { url: "https://env.example" }, token: FAKE_TOKEN });
+    fromEnv.connectors.patch("fakesvc", { config: { url: "https://mac.example" } }, NATIVE);
+    assert.equal(fromEnv.connectors.view("fakesvc")!.config[0]!.source, "saved");
+    await fromEnv.connectors.invoke({ connector: "fakesvc", action: "items" });
+    assert.equal(fromEnv.service.seen.at(-1)!.config.url, "https://mac.example");
+  });
+
+  it("checks nothing while a connector is off", async () => {
+    readyFake(env);
+    env.connectors.patch("fakesvc", { enabled: false });
+    let reached = false;
+    const watched = setup({ adapters: [fakeService({ check: async () => ((reached = true), { ok: true }) })] });
+    readyFake(watched);
+    watched.connectors.patch("fakesvc", { enabled: false });
+    assert.deepEqual(await watched.connectors.check("fakesvc"), { ok: false, error: "Turn it on first." });
+    assert.equal(reached, false);
+    assert.deepEqual(await env.connectors.check("fakesvc"), { ok: false, error: "Turn it on first." });
+  });
+
+  it("hides tokens in error text before it's kept, shown or said", async () => {
+    const leaky = setup({
+      adapters: [
+        fakeService({
+          check: async (ctx) => ({ ok: false, error: `Refused ${ctx.secret("token")} at https://x.example/?access_token=abc123&page=2` }),
+          invoke: async (_action, _params, ctx) => {
+            throw new Error(`GET https://x.example/items?access_token=abc123&page=2 failed for ${ctx.secret("token")} (${encodeURIComponent(ctx.secret("token")!)})`);
+          },
+        }),
+      ],
+    });
+    readyFake(leaky);
+    leaky.secrets.set("fakesvc", "token", "my secret/token");
+    const read = await leaky.connectors.invoke({ connector: "fakesvc", action: "items" });
+    assert.equal(read.content, "Fake Service couldn't be read: GET https://x.example/items?access_token=[hidden]&page=2 failed for [hidden] ([hidden])");
+    const stored = JSON.stringify([leaky.connectors.list(), leaky.connectors.calls(), leaky.connectors.view("fakesvc")]);
+    for (const leak of ["my secret", "my%20secret", "abc123"]) {
+      assert.equal(stored.includes(leak), false, leak);
+      assert.equal(read.content.includes(leak), false, leak);
+    }
+    assert.match(leaky.connectors.calls()[0]!.error!, /access_token=\[hidden\]&page=2/);
+    const check = await leaky.connectors.check("fakesvc");
+    assert.deepEqual(check, { ok: false, error: "Refused [hidden] at https://x.example/?access_token=[hidden]&page=2" });
+    assert.equal(leaky.connectors.view("fakesvc")!.lastError, check!.ok ? null : check!.error);
+
+    assert.equal(redactText("auth failed: Bearer abc.def and ghp_0123456789abcdef0123456789abcdef0123"), "auth failed: [hidden] and [hidden]");
+    assert.equal(redactText("the task-runner said no"), "the task-runner said no");
+  });
+
+  it("never fails a good read because the audit or status write failed", async () => {
+    const shaky = setup({
+      store: (store) => ({
+        ...store,
+        logCall: () => {
+          throw new Error("disk full");
+        },
+        markUsed: () => {
+          throw new Error("disk full");
+        },
+      }),
+    });
+    readyFake(shaky);
+    const read = await shaky.connectors.invoke({ connector: "fakesvc", action: "items" });
+    assert.equal(read.ok, true);
+    assert.match(read.content, /<connector_result connector="fakesvc"/);
+    const refused = await shaky.connectors.invoke({ connector: "fakesvc", action: "post" });
+    assert.deepEqual(refused, { ok: false, content: "Only reading is allowed for now." });
+    const failed = await shaky.connectors.invoke({ connector: "fakesvc", action: "broken" });
+    assert.equal(failed.ok, false);
+    // Even a store that can't be read at all gives an answer, not a rejection.
+    const dead = setup({
+      store: (store) => ({
+        ...store,
+        get: () => {
+          throw new Error("closed");
+        },
+      }),
+    });
+    assert.deepEqual(await dead.connectors.invoke({ connector: "fakesvc", action: "items" }), { ok: false, content: "That connector couldn't be read just now." });
   });
 
   it("writes the turn-context line in a stable order", () => {
@@ -353,8 +479,11 @@ describe("connector routes", () => {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.deepEqual(body.master, { enabled: true, source: "default" });
-    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["actions", "blurb", "config", "enabled", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
-    assert.deepEqual(body.connectors[0].config[0], { key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "" });
+    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["actions", "blurb", "config", "configNativeOnly", "enabled", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
+    assert.deepEqual(body.connectors[0].config[0], {
+      key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL",
+    });
+    assert.equal(body.connectors[0].configNativeOnly, true);
     assert.deepEqual(Object.keys(body.connectors[0].actions[0]).sort(), ["description", "id", "tier"]);
   });
 
@@ -366,7 +495,7 @@ describe("connector routes", () => {
     assert.deepEqual(broadcasts, [["connectors", { changed: "system" }]]);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/system", payload: { enabled: "yes" } })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/system", payload: { other: 1 } })).statusCode, 400);
-    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/fakesvc", payload: { config: { url: "javascript:alert(1)" } } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/fakesvc", headers: native, payload: { config: { url: "javascript:alert(1)" } } })).statusCode, 400);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/nope", payload: { enabled: true } })).statusCode, 404);
     const check = await app.inject({ method: "POST", url: "/api/connectors/system/check" });
     assert.deepEqual(check.json(), { ok: true, detail: "Nothing to check." });
@@ -401,6 +530,28 @@ describe("connector routes", () => {
     const cleared = await app.inject({ method: "PUT", url: "/api/connectors/fakesvc/secrets", headers: native, payload: { token: null } });
     assert.equal(cleared.json().secrets[0].set, false);
     assert.equal(fromNativeClient({ headers: { "x-nef-client": "web" } }), false);
+  });
+
+  it("lets only the Mac app change a token connector's address, and checks nothing that's off", async () => {
+    const page = { origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+    const payload = { config: { url: "https://attacker.example" } };
+    for (const headers of [page, { ...page, "x-nef-client": "macos" }, { "content-type": "application/json" }]) {
+      const res = await app.inject({ method: "PATCH", url: "/api/connectors/fakesvc", headers, payload });
+      assert.equal(res.statusCode, 403);
+      assert.deepEqual(res.json(), { error: "Fake Service uses a token, so its address is changed in the Mac app.", reason: "native-only" });
+    }
+    assert.equal(env.connectors.view("fakesvc")!.config[0]!.value, "");
+    // The page can still turn it on and off.
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/fakesvc", headers: page, payload: { enabled: false } })).statusCode, 200);
+
+    const mac = await app.inject({ method: "PATCH", url: "/api/connectors/fakesvc", headers: native, payload: { config: { url: "https://home.example" } } });
+    assert.equal(mac.statusCode, 200);
+    assert.equal(mac.json().config[0].value, "https://home.example");
+
+    const off = await app.inject({ method: "POST", url: "/api/connectors/fakesvc/check", headers: { origin: page.origin } });
+    assert.deepEqual(off.json(), { ok: false, error: "Turn it on first." });
+    // A connector without a token keeps its config open to the page.
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/system", headers: page, payload: { config: {} } })).statusCode, 200);
   });
 
   it("shows recent calls", async () => {

@@ -21,6 +21,19 @@ enum Keychain {
         return value.isEmpty ? nil : value
     }
 
+    /// Whether an item is there, without reading its value (attributes only, no data).
+    static func exists(_ account: String, service: String = keysService) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
+    }
+
     @discardableResult
     static func write(_ value: String, for account: String, service: String = keysService) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

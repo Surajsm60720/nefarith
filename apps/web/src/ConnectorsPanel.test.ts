@@ -8,6 +8,7 @@ import {
   connectorErrorText,
   lastErrorLine,
   loadConnectors,
+  lockedField,
   parseConnectorsEvent,
   readConnectorList,
   saveConnectorConfig,
@@ -49,9 +50,20 @@ const homelab = {
   statusText: "Needs a token.",
   actions: [{ id: "health", tier: "read", description: "Services up or down." }],
   secrets: [{ key: "token", label: "API token", help: "Make one under Settings › Tokens.", set: false, source: null, envName: "NEF_CONNECTOR_HOMELAB_TOKEN" }],
-  config: [{ key: "url", label: "Address", type: "url", placeholder: "https://lab.local", required: true, value: "" }],
+  configNativeOnly: true,
+  config: [{ key: "url", label: "Address", type: "url", placeholder: "https://lab.local", required: true, value: "", source: null, envName: "NEF_CONNECTOR_HOMELAB_URL" }],
   lastUsedAt: null,
   lastError: "Timed out after 10 s",
+};
+
+/** A connector without a token: its address stays editable here. */
+const feed = {
+  ...system,
+  id: "feed",
+  name: "Feed",
+  blurb: "A public feed.",
+  configNativeOnly: false,
+  config: [{ key: "url", label: "Feed address", type: "url", placeholder: "https://feed.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FEED_URL" }],
 };
 
 const body = (master = { enabled: true, source: "default" }) => ({ master, connectors: [system, homelab] });
@@ -157,8 +169,9 @@ describe("the Connectors tab", () => {
     expect(html).toContain("Disk space, memory, battery and uptime.");
     expect(html).not.toContain("Not offered yet.");
     expect(html).toContain("Needs a token.");
-    expect(html).toContain('<label for="connector-homelab-url" class="connector-label">Address');
-    expect(html).toContain('placeholder="https://lab.local"');
+    // Homelab has a token: its address is shown, not edited here.
+    expect(html).not.toContain('id="connector-homelab-url"');
+    expect(html).toContain("Not set yet.");
     expect(html).toContain("Last used");
     expect(html).toContain("Not used yet");
     expect(html).toContain("Last error: Timed out after 10 s");
@@ -178,6 +191,29 @@ describe("the Connectors tab", () => {
     expect(MAC_CONNECTORS_VIEW).toBe("settings.connectors");
   });
 
+  it("edits the address of a connector without a token, and only shows one with a token", () => {
+    const list = readConnectorList({ ...body(), connectors: [feed, homelab] });
+    const browser = render({ list });
+    expect(browser).toContain('<label for="connector-feed-url" class="connector-label">Feed address');
+    expect(browser).toContain('placeholder="https://feed.example"');
+    expect(browser).not.toContain('id="connector-homelab-url"');
+    expect(browser).toContain("NEF_CONNECTOR_HOMELAB_URL");
+    expect(browser).not.toContain("Change it in the Mac app");
+    const mac = render({ list, native: true });
+    expect(mac).toContain("Change it in the Mac app");
+    expect(mac).toContain('aria-label="Change Homelab Address in Settings"');
+    expect(mac).not.toContain("NEF_CONNECTOR_HOMELAB_URL");
+
+    const set = { ...readConnectorList({ connectors: [homelab] }).connectors[0]!.config[0]!, value: "https://lab.local:8443", source: "saved" as const };
+    expect(lockedField(set, false)).toEqual({ text: "https://lab.local:8443", action: null, note: "Set in the Mac app.", env: null });
+    expect(lockedField({ ...set, source: "env" }, false).note).toBe("From NEF_CONNECTOR_HOMELAB_URL.");
+    expect(lockedField({ ...set, source: "env" }, true)).toEqual({ text: "https://lab.local:8443", action: "mac", note: "From NEF_CONNECTOR_HOMELAB_URL on the hub.", env: null });
+    expect(lockedField({ ...set, value: "", source: null }, false).env).toBe("NEF_CONNECTOR_HOMELAB_URL");
+    // An older hub that doesn't say still locks a connector with a token.
+    const { configNativeOnly: _, ...older } = homelab;
+    expect(readConnectorList({ ...body(), connectors: [older] }).connectors[0]!.configNativeOnly).toBe(true);
+  });
+
   it("shows the master switch only when it's off, with the way back on", () => {
     const off = render({ list: readConnectorList(body({ enabled: false, source: "setting" })) });
     expect(off).toContain("Connectors are turned off.");
@@ -189,11 +225,11 @@ describe("the Connectors tab", () => {
   });
 
   it("shows a field's 400, a busy Check, and a check's result", () => {
-    const list = readConnectorList(body());
+    const list = readConnectorList({ ...body(), connectors: [system, feed, homelab] });
     const html = render({
       list,
-      drafts: { "homelab.url": "lab" },
-      fieldErrors: { "homelab.url": "Address must start with http:// or https://." },
+      drafts: { "feed.url": "lab" },
+      fieldErrors: { "feed.url": "Address must start with http:// or https://." },
       checks: { system: { busy: true, result: null }, homelab: { busy: false, result: { ok: false, error: "401 from the server" } } },
     });
     expect(html).toContain('value="lab"');

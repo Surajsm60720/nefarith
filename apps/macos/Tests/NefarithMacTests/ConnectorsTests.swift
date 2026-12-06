@@ -6,7 +6,14 @@ import Testing
 actor FakeConnectorHub: ConnectorHub {
     var listed: ConnectorList?
     var failPuts: Set<String> = []
+    /// Runs inside a token PUT before it lands, as if the request were still in flight.
+    var onPut: (@Sendable () async -> Void)?
+    /// Thrown by setConfig, when set.
+    var configError: (any Error)?
     private(set) var puts: [String: [String: String?]] = [:]
+    private(set) var configs: [String: [String: String]] = [:]
+    /// Every write, in order: "config:<id>" or "secrets:<id>".
+    private(set) var order: [String] = []
     private(set) var listCalls = 0
     private(set) var enabled: [String: Bool] = [:]
     private(set) var master: Bool?
@@ -21,9 +28,22 @@ actor FakeConnectorHub: ConnectorHub {
 
     func putSecrets(_ id: String, _ values: [String: String?]) async throws {
         if failPuts.contains(id) { throw HubClient.Failure(message: "403") }
+        if let hook = onPut {
+            onPut = nil
+            await hook()
+        }
+        order.append("secrets:\(id)")
         puts[id, default: [:]].merge(values) { _, new in new }
     }
 
+    func setConfig(_ id: String, _ values: [String: String]) async throws {
+        if let configError { throw configError }
+        order.append("config:\(id)")
+        configs[id, default: [:]].merge(values) { _, new in new }
+    }
+
+    func setOnPut(_ hook: @escaping @Sendable () async -> Void) { onPut = hook }
+    func setConfigError(_ error: (any Error)?) { configError = error }
     func setEnabled(_ id: String, _ on: Bool) async throws { enabled[id] = on }
     func setMaster(_ on: Bool) async throws { master = on }
     func failPut(_ id: String) { failPuts.insert(id) }
@@ -33,20 +53,46 @@ actor FakeConnectorHub: ConnectorHub {
 final class FakeTokenStore: ConnectorTokenStore, @unchecked Sendable {
     private let lock = NSLock()
     private var tokens: [String: String]
+    private var valueReads = 0
+    var failDeletes = false
 
     init(_ tokens: [String: String] = [:]) { self.tokens = tokens }
 
-    func token(_ account: String) -> String? { lock.withLock { tokens[account] } }
+    /// How many times a token's value was read.
+    var reads: Int { lock.withLock { valueReads } }
+    func token(_ account: String) -> String? { lock.withLock { valueReads += 1; return tokens[account] } }
+    func has(_ account: String) -> Bool { lock.withLock { tokens[account] != nil } }
     func save(_ value: String, _ account: String) -> Bool { lock.withLock { tokens[account] = value }; return true }
-    func delete(_ account: String) -> Bool { lock.withLock { tokens[account] = nil }; return true }
+    func delete(_ account: String) -> Bool {
+        lock.withLock {
+            if failDeletes { return false }
+            tokens[account] = nil
+            return true
+        }
+    }
+}
+
+/// In-memory UserDefaults for connector config.
+final class FakeConfigStore: ConnectorConfigStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: [String: String]]
+
+    init(_ values: [String: [String: String]] = [:]) { self.values = values }
+
+    func config(_ id: String) -> [String: String] { lock.withLock { values[id] ?? [:] } }
+    func setConfig(_ config: [String: String], _ id: String) { lock.withLock { values[id] = config } }
 }
 
 private func secret(_ key: String, set: Bool = false, source: String? = nil) -> HubConnector.Secret {
     .init(key: key, label: key.capitalized, help: nil, set: set, source: source, envName: "NEF_CONNECTOR_X_\(key.uppercased())")
 }
 
-private func connector(_ id: String, secrets: [HubConnector.Secret] = [], enabled: Bool = false) -> HubConnector {
-    .init(id: id, name: id.capitalized, blurb: "", enabled: enabled, status: "off", statusText: "Off.", secrets: secrets)
+private func connector(_ id: String, secrets: [HubConnector.Secret] = [], enabled: Bool = false, config: [HubConnector.Field] = []) -> HubConnector {
+    .init(id: id, name: id.capitalized, blurb: "", enabled: enabled, status: "off", statusText: "Off.", secrets: secrets, config: config)
+}
+
+private func field(_ key: String, value: String = "", source: String? = nil) -> HubConnector.Field {
+    .init(key: key, label: key.capitalized, type: "url", placeholder: nil, required: true, value: value, source: source, envName: "NEF_CONNECTOR_X_\(key.uppercased())")
 }
 
 private func list(_ connectors: [HubConnector], master: Bool = true, source: String = "default") -> ConnectorList {
@@ -150,6 +196,58 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
     }
 
     @MainActor
+    @Test func aTokenRemovedDuringAPushIsClearedAgain() async {
+        let anilist = connector("anilist", secrets: [secret("token", set: true, source: "mac")])
+        let hub = FakeConnectorHub(list([anilist]))
+        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
+        await model.refresh()
+        // The owner removes it while the start-up push is still on its way.
+        await hub.setOnPut { await model.clearToken(anilist, anilist.secrets[0]) }
+        await model.hubConnected()
+        #expect(store.token("anilist.token") == nil)
+        let sent = await hub.puts["anilist"]
+        #expect(sent?["token"] == .some(nil))
+    }
+
+    @Test func aTokenGoneBeforeItsTurnIsNotSent() async {
+        let hub = FakeConnectorHub(list([
+            connector("anilist", secrets: [secret("token")]),
+            connector("github", secrets: [secret("token")]),
+        ]))
+        let store = FakeTokenStore(["anilist.token": "a", "github.token": "g"])
+        // Removed while anilist's PUT was in flight: github's is looked up again and isn't sent.
+        await hub.setOnPut { _ = store.delete("github.token") }
+        let sent = await ConnectorTokens.pushStored(hub: hub, store: store)
+        #expect(sent == ["anilist"])
+        #expect(await hub.puts["github"] == nil)
+    }
+
+    @MainActor
+    @Test func aFailedKeychainRemovalSaysSo() async {
+        let anilist = connector("anilist", secrets: [secret("token", set: true, source: "mac")])
+        let hub = FakeConnectorHub(list([anilist]))
+        let store = FakeTokenStore(["anilist.token": "a-1"])
+        store.failDeletes = true
+        let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
+        await model.refresh()
+        await model.clearToken(anilist, anilist.secrets[0])
+        #expect(model.problem == "Couldn't remove it from the Keychain. Try again.")
+        #expect(model.stored == ["anilist.token"])
+        #expect(await hub.puts.isEmpty)
+    }
+
+    @MainActor
+    @Test func refreshingChecksPresenceWithoutReadingTokens() async {
+        let hub = FakeConnectorHub(list([connector("anilist", secrets: [secret("token")])]))
+        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
+        await model.refresh()
+        #expect(model.stored == ["anilist.token"])
+        #expect(store.reads == 0)
+    }
+
+    @MainActor
     @Test func savingKeepsItHereEvenWithTheHubDown() async {
         let anilist = connector("anilist", secrets: [secret("token")])
         let hub = FakeConnectorHub(nil)
@@ -159,6 +257,63 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         #expect(saved)
         #expect(store.token("anilist.token") == "a-1")
         #expect(model.load == .unreachable)
+    }
+}
+
+@Suite struct ConnectorConfigFromTheApp {
+    @Test func startSendsKeptConfigFirstThenTokens() async {
+        let hub = FakeConnectorHub(list([
+            connector("homelab", secrets: [secret("token")], config: [field("url")]),
+            connector("feed", config: [field("url")]),                   // no token: config stays the page's
+            connector("anilist", secrets: [secret("token")], config: [field("url", value: "https://a.example", source: "saved")]),
+        ]))
+        let configs = FakeConfigStore([
+            "homelab": ["url": "https://lab.example", "stale": "x"],
+            "feed": ["url": "https://feed.example"],
+            "anilist": ["url": "https://a.example"],                     // the hub has it already
+        ])
+        let store = FakeTokenStore(["homelab.token": "h-1"])
+        _ = await ConnectorTokens.pushStored(hub: hub, store: store, configs: configs)
+        #expect(await hub.order == ["config:homelab", "secrets:homelab"])
+        #expect(await hub.configs["homelab"] == ["url": "https://lab.example"])
+    }
+
+    @MainActor
+    @Test func savingSendsItAndKeepsIt() async {
+        let homelab = connector("homelab", secrets: [secret("token")], config: [field("url")])
+        let hub = FakeConnectorHub(list([homelab]))
+        let configs = FakeConfigStore()
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: configs)
+        #expect(await model.saveConfig(homelab, homelab.config[0], "  https://lab.example \n"))
+        #expect(await hub.configs["homelab"] == ["url": "https://lab.example"])
+        #expect(configs.config("homelab") == ["url": "https://lab.example"])
+        // "" clears it in both places.
+        #expect(await model.saveConfig(homelab, homelab.config[0], ""))
+        #expect(configs.config("homelab").isEmpty)
+    }
+
+    @MainActor
+    @Test func aRefusedAddressIsNotKept() async {
+        let homelab = connector("homelab", secrets: [secret("token")], config: [field("url")])
+        let hub = FakeConnectorHub(list([homelab]))
+        await hub.setConfigError(ConnectorHubRefusal(status: 400, message: "Address must start with http:// or https://."))
+        let configs = FakeConfigStore()
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: configs)
+        #expect(await model.saveConfig(homelab, homelab.config[0], "ftp://lab") == false)
+        #expect(model.problem == "Address must start with http:// or https://.")
+        #expect(configs.config("homelab").isEmpty)
+    }
+
+    @MainActor
+    @Test func withTheHubDownItIsKeptForLater() async {
+        let homelab = connector("homelab", secrets: [secret("token")], config: [field("url")])
+        let hub = FakeConnectorHub(nil)
+        await hub.setConfigError(HubClient.Failure(message: "down"))
+        let configs = FakeConfigStore()
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: configs)
+        #expect(await model.saveConfig(homelab, homelab.config[0], "https://lab.example"))
+        #expect(configs.config("homelab") == ["url": "https://lab.example"])
+        #expect(model.problem == "Saved here. The hub gets it when it's running.")
     }
 }
 
@@ -200,6 +355,18 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         #expect(decoded.connectors.map(\.id) == ["system", "anilist"])
         #expect(decoded.connectors[1].secrets[0].source == nil)
         #expect(decoded.connectors[1].secrets[0].envName == "NEF_CONNECTOR_ANILIST_TOKEN")
+        #expect(decoded.connectors[1].configHere)
+        #expect(!decoded.connectors[0].configHere)
+    }
+
+    @Test func decodesConfigAndAnOlderHubWithout() throws {
+        let json = """
+        {"master":{"enabled":true,"source":"default"},"connectors":[{"id":"homelab","name":"Homelab","blurb":"","enabled":true,"status":"ready","statusText":"On.","secrets":[{"key":"token","label":"Token","help":"","set":true,"source":"mac","envName":"NEF_CONNECTOR_HOMELAB_TOKEN"}],"configNativeOnly":true,"config":[{"key":"url","label":"Address","type":"url","placeholder":"https://lab.local","required":true,"value":"https://lab.example","source":"saved","envName":"NEF_CONNECTOR_HOMELAB_URL"}]},
+        {"id":"old","name":"Old","blurb":"","enabled":false,"status":"off","statusText":"Off.","secrets":[]}]}
+        """
+        let decoded = try JSONDecoder().decode(ConnectorList.self, from: Data(json.utf8))
+        #expect(decoded.connectors[0].config == [HubConnector.Field(key: "url", label: "Address", type: "url", placeholder: "https://lab.local", required: true, value: "https://lab.example", source: "saved", envName: "NEF_CONNECTOR_HOMELAB_URL")])
+        #expect(decoded.connectors[1].config.isEmpty)
     }
 }
 

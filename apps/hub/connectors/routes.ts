@@ -22,7 +22,11 @@ const callsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).opt
 const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
 
-/** Only the Mac app may push tokens: it says so, and sends no Origin (a page always does). */
+/**
+ * The Mac app: it says so, and sends no Origin (a browser page always does). This refuses
+ * pages; another local or network client that leaves out Origin can still pass, the same
+ * trust model as the rest of the hub. Gates tokens, and config on connectors that hold one.
+ */
 export function fromNativeClient(request: Pick<FastifyRequest, "headers">): boolean {
   const client = request.headers["x-nef-client"];
   const native = typeof client === "string" && client.trim().toLowerCase() === "macos";
@@ -50,8 +54,11 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!connectors.has(id)) return notFound(reply);
     const parsed = patchBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
-    const result = connectors.patch(id, parsed.data);
-    if (!result.ok) return reply.code(400).send({ error: result.error, reason: "invalid" });
+    const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request) });
+    if (!result.ok) {
+      if (result.reason === "native-only") return reply.code(403).send({ error: result.error, reason: "native-only" });
+      return reply.code(400).send({ error: result.error, reason: "invalid" });
+    }
     return result.connector;
   });
 

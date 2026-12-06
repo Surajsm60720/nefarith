@@ -2,10 +2,10 @@ import SwiftUI
 
 // MARK: - Connectors
 
-/// Settings › Connectors: the master switch and a token field for each secret the hub's
-/// connectors ask for. Tokens stay in the Keychain and go to the hub over a write-only route;
-/// a saved token is never shown again. Each connector's switch and address live in the
-/// window's Connectors tab.
+/// Settings › Connectors: the master switch and, for each connector with a token, its address
+/// and a token field per secret. Tokens stay in the Keychain and go to the hub over a write-only
+/// route; a saved token is never shown again. The address is set here, not in the window, so a
+/// page can't send the token elsewhere. Each connector's switch lives in the Connectors tab.
 struct ConnectorsPane: View {
     @Environment(AppModel.self) private var model
     let actions: AppDelegate
@@ -66,7 +66,7 @@ struct ConnectorsSettings: View {
             }
             CardRow(divider: false) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Switches and addresses")
+                    Text("Switches")
                     Text("Turn each one on or off in the window's Connectors tab.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -88,6 +88,9 @@ struct ConnectorsSettings: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } trailing: {
                     ConnectorStatus(connector: connector)
+                }
+                ForEach(connector.config) { field in
+                    ConfigRow(connectors: connectors, connector: connector, field: field)
                 }
                 ForEach(Array(connector.secrets.enumerated()), id: \.element.id) { i, secret in
                     TokenRow(connectors: connectors, connector: connector, secret: secret, last: i == connector.secrets.count - 1)
@@ -134,6 +137,65 @@ struct ConnectorStatus: View {
     }
 }
 
+/// One address for a connector with a token: edited here and sent as the app, since a page
+/// can't change where a token goes.
+private struct ConfigRow: View {
+    let connectors: ConnectorsModel
+    let connector: HubConnector
+    let field: HubConnector.Field
+
+    @State private var draft: String?
+    @State private var saving = false
+
+    private var text: Binding<String> {
+        Binding(get: { draft ?? field.value }, set: { draft = $0 })
+    }
+
+    private var changed: Bool {
+        guard let draft else { return false }
+        return draft.trimmingCharacters(in: .whitespacesAndNewlines) != field.value
+    }
+
+    var body: some View {
+        CardRow {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(field.label)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } trailing: {
+            HStack(spacing: 6) {
+                TextField(field.label, text: text, prompt: Text(field.placeholder ?? ""))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .frame(width: 230)
+                    .onSubmit(save)
+                    .accessibilityLabel("\(connector.name) \(field.label)")
+                if changed {
+                    Button("Save", action: save).disabled(saving)
+                }
+            }
+        }
+    }
+
+    private var detail: String? {
+        if field.source == "env", draft == nil, let env = field.envName { return "From \(env) on the hub." }
+        if field.required && field.value.isEmpty { return "Needed." }
+        return nil
+    }
+
+    private func save() {
+        guard changed, !saving, let value = draft else { return }
+        saving = true
+        Task {
+            if await connectors.saveConfig(connector, field, value) { draft = nil }
+            saving = false
+        }
+    }
+}
+
 /// One token: saved (Replace, Remove), set on the hub by its environment, or a field to paste it.
 private struct TokenRow: View {
     let connectors: ConnectorsModel
@@ -158,7 +220,7 @@ private struct TokenRow: View {
         } trailing: {
             if stored && !replacing {
                 HStack(spacing: Theme.Space.s) {
-                    Label(secret.set ? "Saved" : "Saved, not sent yet", systemImage: "lock.fill")
+                    Label(storedLabel, systemImage: "lock.fill")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Button("Replace…") { replacing = true }
@@ -192,8 +254,18 @@ private struct TokenRow: View {
 
     private var fromEnvironment: Bool { secret.set && secret.source == "env" }
 
+    /// "Saved" only when the hub is using the one from this Mac.
+    private var storedLabel: String {
+        if secret.set && secret.source == "mac" { return "Saved" }
+        if fromEnvironment { return "Saved, not in use" }
+        return "Saved, not sent yet"
+    }
+
     private var detail: String? {
         if fromEnvironment && !stored, let env = secret.envName { return "From \(env) on the hub." }
+        if fromEnvironment && stored, let env = secret.envName {
+            return "The hub is using \(env) instead. Restart the hub to send this one."
+        }
         if let help = secret.help, !help.isEmpty { return help }
         return nil
     }

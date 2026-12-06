@@ -4,6 +4,7 @@ import {
   connectorErrorText,
   lastErrorLine,
   loadConnectors,
+  lockedField,
   readActions,
   saveConnectorConfig,
   setConnectorEnabled,
@@ -22,7 +23,7 @@ import { noteWhen } from "./notes.ts";
 type Props = {
   /** Bumped when connectors changed anywhere (a `connectors` event) or the tab opened. */
   refreshKey?: number;
-  /** Inside the Mac app: tokens are added in its Settings › Connectors. */
+  /** Inside the Mac app: tokens, and the addresses they're sent to, are set in its Settings › Connectors. */
   native: boolean;
 };
 
@@ -136,6 +137,33 @@ export function ConnectorsView({
     );
   }
 
+  /** An address that only the Mac app (or the hub's environment) sets: a page could send the token elsewhere. */
+  function locked(connector: Connector, f: ConnectorConfigField) {
+    const state = lockedField(f, native);
+    return (
+      <div key={f.key} className="connector-field connector-field-locked">
+        <div className="connector-secret-line">
+          <span className="connector-label">
+            {f.label}
+            {f.required && !f.value ? <span className="connector-needed"> · needed</span> : null}
+          </span>
+          <span className="connector-token connector-value">{state.text}</span>
+          {state.action === "mac" ? (
+            <button type="button" className="btn connector-add-token" aria-label={`Change ${connector.name} ${f.label} in Settings`} onClick={onAddToken}>
+              Change it in the Mac app
+            </button>
+          ) : null}
+        </div>
+        {state.note ? <p className="logs-note">{state.note}</p> : null}
+        {state.env ? (
+          <p className="logs-note">
+            Set <code className="connector-env">{state.env}</code> where the hub runs, then restart the hub.
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   function row(connector: Connector) {
     const nameId = `connector-name-${connector.id}`;
     const statusId = `connector-status-${connector.id}`;
@@ -179,7 +207,7 @@ export function ConnectorsView({
           </p>
         ) : null}
 
-        {connector.config.length ? <div className="connector-fields">{connector.config.map((f) => field(connector, f))}</div> : null}
+        {connector.config.length ? <div className="connector-fields">{connector.config.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}
 
         {connector.secrets.length ? (
           <ul className="connector-secrets" aria-label={`${connector.name} tokens`}>

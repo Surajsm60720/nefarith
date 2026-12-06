@@ -1764,6 +1764,11 @@
   color: var(--ink);
 }
 
+.connector-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .connector-secret.set .connector-token {
   color: var(--teal-text);
 }
