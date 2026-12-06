@@ -47,11 +47,11 @@ Inputs: `from`, `to` (up to 31 days apart). `busy` blocks and `free` gaps with t
 
 ## What it changes
 
-The same rules as Google Calendar: only while **Allow changes** is on, only when you've asked for that kind of change (the ask stands across your follow-ups, as there), read back first in the hub's own words, and run only on your clear yes, right after the read-back, by the companion who read it back. Deletes always ask. An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is ("Delete “Team sync” on Wed 10 Dec 10:00–10:30."); one that isn't found is refused. If the Mac doesn't answer a change in time, she says it may or may not have gone through and to check first; she never sends it again by herself.
+The same rules as Google Calendar: only while **Allow changes** is on, only when you've asked for that kind of change (the ask stands across your follow-ups, as there), read back first in the hub's own words, and run only on your clear yes, right after the read-back, by the companion who read it back. Deletes always ask. An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is ("Delete “Team sync” on Wed 10 Dec 10:00–10:30."); one that isn't found is refused. No id is needed: given the title and day, the hub asks the Mac for that day's agenda and finds it the same way as Google Calendar (any case, whole title then whole words of it, at least 3 letters; a time she gives is strict; `calendar` narrows it to one calendar); none or several get the day's events or the candidates back, so she can ask which. The same invite in two of your calendars (Home and Work) is said plainly, and she asks which calendar to change. The Mac cuts titles at 200 characters, so for a title that long the hub checks the event by its id alone. Your yes is carried out by the hub as soon as it arrives, before she answers. If the Mac doesn't answer a change in time, she says it may or may not have gone through and to check first; she never sends it again by herself.
 
 - **`add`**: `title`, `start` (`2026-12-09T10:00`, or `2026-12-09` for all day), `end` (default an hour; for all day, the last day), `allDay`, `calendar` (by name; default the Calendar app's default calendar), `location`, `notes`. Two calendars with the same name in different accounts get a question back: say "Work (iCloud)" or "Work (Exchange)".
-- **`edit`**: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series ("Change every repeat of “Standup” (the whole series): …"); a new time goes on that occurrence and the ones after it ("Change “Standup” on Sun 6 Dec 10:00–10:15 and every repeat after it: move it to …, and the later ones the same way.").
-- **`delete`**: `eventId`, `name`, `series` (every repeat, only when you say so: the whole series, read back as "…and every repeat of it (the whole series, past and future).").
+- **`edit`**: the event by `name` (what it's called now) and its day (`date`, `time`), or by `eventId`; then any of `title` (a new name), `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series ("Change every repeat of “Standup” (the whole series): …"); a new time goes on that occurrence and the ones after it ("Change “Standup” on Sun 6 Dec 10:00–10:15 and every repeat after it: move it to …, and the later ones the same way.").
+- **`delete`**: the event's `title` and day (`date`: "2026-12-07" or "2026-12-07T11:00", or with `time`: "11:00"), or its `eventId`; `series` (every repeat, only when you say so: the whole series, read back as "…and every repeat of it (the whole series, past and future).").
 
 If the event is called something other than `name` when the change runs, nothing changes and she says so.
 
@@ -101,9 +101,13 @@ This connector works through the Mac app. In a plain browser, without the Mac ap
 | "…needs the Nefarith Mac app running, and it isn't connected." | The hub couldn't reach the Mac app. | Open the Mac app, then ask again. |
 | "The Mac app didn't answer in time." | The Mac app was busy or asleep. | Ask again. |
 | "More than one calendar is called “Work”…" | Same name in two accounts. | Say "Work (iCloud)" or "Work (Exchange)". |
+| "Nothing called “Gym” is on Mon 7 Dec…" | No event by that title that day. | Check the day or the title; she lists what's on. |
+| "More than one event on Mon 7 Dec matches…" | Two events share the title. | Say which, by time or calendar. |
 | "Changes are off for Apple Calendar." | **Allow changes** is off. | Turn it on. |
 
 ## Changes
 
 - **6 Dec 2026:** First version (was the planned "Calendar"): agenda, search, free time, and add, edit and delete with a yes first.
 - **6 Dec 2026:** `agenda` reads any day or stretch (`date`, `from`/`to`, up to 31 days; the Mac takes up to 400 days per range, so nothing changed there); a request stands across your follow-ups.
+- **6 Dec 2026:** `edit` and `delete` find the event by its title and day through the Mac's `agenda` (no id needed, no Mac app change); the hub runs your yes itself.
+- **6 Dec 2026 (review):** stricter title and time matching, `calendar` to pick one calendar, the same invite in two calendars said plainly, titles at the Mac's 200-character cap checked by id.

@@ -10,7 +10,7 @@ import type { EventStream } from "../sse.ts";
 import { turnContext } from "../turn-context.ts";
 import { CONNECTOR_GUIDE, createConnectors, RESULT_CAP, wrapResult, withTimeout } from "./gateway.ts";
 import { connectorStatus, createRegistry, secretEnvName, statusText } from "./registry.ts";
-import { deniesConnectorAbility, promisesLookup } from "./tools.ts";
+import { claimsChange, deniesConnectorAbility, dropChangeWords, promisesLookup, sentencePieces, writesReadBack } from "./tools.ts";
 import { fromNativeClient, registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
 import { createConnectorStore, redactParams, redactText } from "./store.ts";
@@ -602,5 +602,76 @@ describe("deniesConnectorAbility", () => {
     for (const said of ["I can't see you from here, but I bet you're smiling.", "I can't wait for the weekend.", "The root disk is 66 percent full."]) {
       assert.equal(deniesConnectorAbility(said), false, said);
     }
+  });
+});
+
+describe("a change she says happened, or writes out herself (6 Dec)", () => {
+  it("catches a claim that a change happened", () => {
+    for (const said of [
+      "Meetup with Rohan is off Google Calendar and Apple Calendar.",
+      "Done, both of them.",
+      "All done!",
+      "I've removed it from both calendars.",
+      "Deleted.",
+      "Okay, it's gone.",
+      "It's in.",
+      "Moved it to twelve.",
+      "Coffee with Nish is now on your calendar.",
+      "That's no longer on your calendar.",
+      // Review: a hedge later in the sentence doesn't undo the claim; "now" after the calendar counts.
+      "Deleted both, so you can relax.",
+      "It's on both calendars now.",
+      "Lunch is in your Google Calendar now.",
+      "I just added it to Apple Calendar.",
+    ]) assert.equal(claimsChange(said), true, said);
+  });
+  it("leaves offers, questions, refusals, plans and titles alone", () => {
+    for (const said of [
+      "Want me to remove it from both?",
+      "Should I delete it?",
+      "I haven't deleted anything yet.",
+      "Nothing was changed.",
+      "I'll remove it once you say yes.",
+      "You added that one yesterday.",
+      "Delete “Wisdom tooth removed” on Mon 7 Dec 11:00–12:00, in Google Calendar.",
+      "You have Meetup with Rohan at eleven tomorrow.",
+      "The pending change had expired.",
+      // Review: someone else's change, a passive one, a title, something else done, an idiom.
+      "Looks like it was already moved to Friday.",
+      "Rohan updated the invite.",
+      "It was added by Rohan last week.",
+      "Wisdom tooth removed at 10.",
+      "You're all set for tomorrow!",
+      "Added bonus: it's sunny.",
+      "I removed it from your list.",
+      "Done — ticked off.",
+      "Okay, I cancelled that change.",
+      // Already there isn't something she did.
+      "Lunch is already in your Google Calendar.",
+    ]) assert.equal(claimsChange(said), false, said);
+  });
+  it("knows a read-back written in her own words", () => {
+    assert.equal(writesReadBack("Sure. Delete “Meetup with Rohan” on Mon 7 Dec 11:00–12:00, in Google Calendar. Go ahead?"), true);
+    assert.equal(writesReadBack('Add "Coffee", Mon 7 Dec 11:00–12:00.'), true);
+    assert.equal(writesReadBack("Change every repeat of “Yoga” (the whole series): rename it “Morning yoga”."), true);
+    assert.equal(writesReadBack("I can delete the meetup if you want."), false);
+  });
+  it("drops only those sentences, keeping the rest as she wrote it", () => {
+    assert.deepEqual(sentencePieces("Hi. Delete “Dr. Sato” on Mon 7 Dec. Go ahead?"), ["Hi. ", "Delete “Dr. Sato” on Mon 7 Dec. ", "Go ahead?"]);
+    assert.equal(dropChangeWords("Sure. Delete “Dr. Sato” on Mon 7 Dec. Go ahead?", { claims: false, readBacks: true }), "Sure.");
+    assert.equal(dropChangeWords("Deleted! You're free at eleven.", { claims: true, readBacks: false }), "You're free at eleven.");
+    assert.equal(dropChangeWords("Go ahead? Deleted.", { claims: true, readBacks: false }), "Go ahead?");
+    assert.equal(dropChangeWords("Line one.\nIt's gone.\nLine three.", { claims: true, readBacks: false }), "Line one.\nLine three.");
+  });
+  it("splits on sentences, not inside names or a quote left open (review)", () => {
+    // Dr./Mr./Mrs./Ms./St. don't end a sentence.
+    assert.deepEqual(sentencePieces("Lunch with Dr. Sato at St. Mary's. Deleted."), ["Lunch with Dr. Sato at St. Mary's. ", "Deleted."]);
+    assert.deepEqual(sentencePieces("Mrs. Lee and Ms. Kim. Ok."), ["Mrs. Lee and Ms. Kim. ", "Ok."]);
+    // A stray quote is forgotten at the line's end: the next line is its own sentence.
+    assert.deepEqual(sentencePieces('He said "hi.\nDeleted it.'), ['He said "hi.\n', "Deleted it."]);
+    assert.equal(claimsChange('He said "hi.\nDeleted it.'), true);
+    // And after a long stretch with no closing mark.
+    const long = `“${"word ".repeat(60)}. Deleted.`;
+    assert.equal(sentencePieces(long).at(-1), "Deleted.");
   });
 });

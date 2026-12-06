@@ -24,8 +24,11 @@ import {
   dayOf,
   deleteInput,
   deleteReadBack,
+  dayRange,
   deleteSummary,
   editInput,
+  eventQuery,
+  foundParams,
   editReadBack,
   editSummary,
   freeInput,
@@ -33,15 +36,19 @@ import {
   localStamp,
   rangeWords,
   MAX_FREE_DAYS,
+  pickEvent,
   readRange,
   readTime,
   resolveSpan,
   sameName,
   searchInput,
+  DELETE_HELP,
+  EDIT_HELP,
+  LOOK_UP_FIRST,
   searchRange,
   spanWords,
-  withName,
   type CalendarEvent,
+  type DeleteInput,
   type EditInput,
   type RepeatScope,
   type Span,
@@ -161,7 +168,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
     const several = accounts.length > 1;
     const events = per
       .flatMap(({ value }) => value)
-      .map(({ event, calendar, who }) => ({ ...toEvent(event, calendar, several ? who.label : undefined, deps.timeZone()), raw: event }))
+      .map(({ event, calendar, who }) => ({ ...toEvent(event, calendar, several ? who.label : undefined, deps.timeZone()), raw: event, writable: canWrite(calendar) }))
       .sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
     return { events, cutAt };
   }
@@ -219,11 +226,29 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
 
   type Located = Awaited<ReturnType<typeof locate>>;
   /** What an edit will send, and to which event: worked out the same way for the read-back and the change. */
-  type EditPlan = { found: Located; target: string; body: Record<string, unknown>; scope: RepeatScope; move: string | null };
+  type EditPlan = { found: Located; key: string; lookedUp: boolean; target: string; body: Record<string, unknown>; scope: RepeatScope; move: string | null };
+
+  /**
+   * The event an edit or delete means: by its id (its name checked), or, with no id, by its title on the
+   * day she gave, looked up across every shown calendar of every account (6 Dec: "remove the event from
+   * tomorrow on both calendars" was refused for want of an id). `byStart`: an edit with no day looks on
+   * the day of its new start.
+   */
+  async function findEvent(ctx: AdapterContext, input: { eventId?: string; name?: string; date?: string; time?: string; start?: string; calendar?: string }, byStart = false): Promise<{ found: Located; key: string; lookedUp: boolean }> {
+    if (input.eventId) {
+      const found = await locate(ctx, input.eventId);
+      checkName(input.name, found.event.summary ?? "");
+      return { found, key: input.eventId, lookedUp: false };
+    }
+    const timeZone = deps.timeZone();
+    const query = eventQuery(input, timeZone, byStart);
+    const { events } = await gatherAll(ctx, dayRange(query.day, timeZone));
+    const picked = pickEvent(events, query, (event) => event.writable);
+    return { found: await locate(ctx, picked.id), key: picked.id, lookedUp: true };
+  }
 
   async function planEdit(ctx: AdapterContext, input: EditInput, timeZone: string): Promise<EditPlan> {
-    const found = await locate(ctx, input.eventId);
-    checkName(input.name, found.event.summary ?? "");
+    const { found, key, lookedUp } = await findEvent(ctx, input, true);
     const series = Boolean(input.series && found.event.recurringEventId);
     const target = series ? found.event.recurringEventId! : found.event.id;
     const body: Record<string, unknown> = {};
@@ -244,7 +269,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         move = input.start !== undefined ? spanWords(span, timeZone) : null;
       }
     }
-    return { found, target, body, scope: series ? "all" : "one", move };
+    return { found, key, lookedUp, target, body, scope: series ? "all" : "one", move };
   }
   return {
     manifest: {
@@ -288,8 +313,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         {
           id: "edit",
           tier: "write",
-          description:
-            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true: the whole series; a new time keeps each repeat on its own day).',
+          description: EDIT_HELP("the whole series; a new time keeps each repeat on its own day"),
           input: editInput,
           change: "edit",
           summary: (params) => editSummary(params, deps.timeZone()),
@@ -298,23 +322,24 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
             const timeZone = deps.timeZone();
             const plan = await planEdit(ctx, input, timeZone);
             const now = toEvent(plan.found.event, plan.found.calendar, undefined, timeZone);
-            return { summary: editReadBack({ title: plan.found.event.summary ?? "", when: now.when }, input, plan.scope, plan.move, timeZone), params: withName(input, plan.found.event.summary ?? "") };
+            const title = plan.found.event.summary ?? "";
+            return { summary: editReadBack({ title, when: now.when }, input, plan.scope, plan.move, timeZone), params: foundParams(input, plan.key, title, plan.lookedUp) };
           },
         },
         {
           id: "delete",
           tier: "write",
-          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat (the whole series)}.',
+          description: DELETE_HELP,
           input: deleteInput,
           change: "delete",
           summary: deleteSummary,
           async prepare(params, ctx) {
-            const input = deleteInput.parse(params);
-            const found = await locate(ctx, input.eventId);
-            checkName(input.name, found.event.summary ?? "");
+            const input: DeleteInput = deleteInput.parse(params);
+            const { found, key, lookedUp } = await findEvent(ctx, input);
             const now = toEvent(found.event, found.calendar, undefined, deps.timeZone());
             const scope: RepeatScope = input.series && found.event.recurringEventId ? "all" : "one";
-            return { summary: deleteReadBack({ title: found.event.summary ?? "", when: now.when }, scope), params: withName(input, found.event.summary ?? "") };
+            const title = found.event.summary ?? "";
+            return { summary: deleteReadBack({ title, when: now.when }, scope), params: foundParams(input, key, title, lookedUp) };
           },
         },
       ],
@@ -374,6 +399,8 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         }
         case "edit": {
           const input = editInput.parse(params ?? {});
+          // A change runs only on the event its read-back named: by id, never looked up again here.
+          if (!input.eventId) throw new Error(LOOK_UP_FIRST);
           const { found, target, body } = await planEdit(ctx, input, timeZone);
           const changed = await googleCall<GoogleEvent>(deps, ctx, found.who, eventUrl(found.calendar, target), { method: "PATCH", body });
           return {
@@ -383,8 +410,8 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         }
         case "delete": {
           const input = deleteInput.parse(params ?? {});
-          const found = await locate(ctx, input.eventId);
-          checkName(input.name, found.event.summary ?? "");
+          if (!input.eventId) throw new Error(LOOK_UP_FIRST);
+          const { found } = await findEvent(ctx, input);
           const target = input.series && found.event.recurringEventId ? found.event.recurringEventId : found.event.id;
           await googleCall(deps, ctx, found.who, eventUrl(found.calendar, target), { method: "DELETE" });
           const event = toEvent(found.event, found.calendar, undefined, timeZone);

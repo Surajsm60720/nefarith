@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
 import { confirmAnswer, STANDING_MS } from "./consent.ts";
+import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
 import { redactText, TIMED_OUT_ERROR, type ConnectorStore } from "./store.ts";
 import {
@@ -33,7 +34,8 @@ import {
  * first call. It waits as the chat's one pending change (in memory, 5 minutes),
  * read back in the hub's own words, until connector_confirm from the companion
  * who read it back, which runs it only when the owner's very next message,
- * right after that read-back, is a clear yes.
+ * right after that read-back, is a clear yes. On that yes the hub runs it
+ * itself before her reply (`runYes`), through the same checks.
  */
 
 /** How long a call or a check may take. */
@@ -42,6 +44,8 @@ export const CONNECTOR_TIMEOUT_MS = 10_000;
 export const RESULT_CAP = 4000;
 /** The most changes one reply can queue for a single yes (6 Dec: the same coffee on two calendars). */
 export const MAX_GROUP = 3;
+/** How much of a look-up's refusal she gets: room for the day's events or the candidates to choose from. */
+export const LOOKUP_ERROR_MAX = 900;
 /** How long a write waits for the owner's yes. */
 export const PENDING_TTL_MS = 5 * 60_000;
 /** An account still waiting for fresh tokens after this long is told to sign in again. */
@@ -62,7 +66,11 @@ export type InvokeOutcome = {
   kind?: "read" | "pending" | "refused" | "declined";
   /** A draft's text for the clipboard (the Mac copies it; the page does in a browser). */
   clipboard?: string;
+  /** A change that was sent and not answered in time: it may or may not have gone through (never retried). */
+  maybe?: boolean;
 };
+/** One change a yes carried out (or didn't): its read-back, where it went, and what came of it. */
+export type RanChange = { summary: string; connector: string; action: string; outcome: InvokeOutcome };
 export type Caller = {
   threadId?: string | null;
   agent?: string | null;
@@ -302,8 +310,9 @@ export function createConnectors(deps: {
     secrets.values(adapter.manifest.id, [...adapter.manifest.secrets.map((secret) => secret.key), ACCESS_TOKEN]);
 
   /** The connector's own token values, cut out of any error text before it's kept or shown. */
-  function cleanError(adapter: ConnectorAdapter, text: string): string {
-    return oneLine(redactText(text, secretValues(adapter)));
+  function cleanError(adapter: ConnectorAdapter, text: string, max?: number): string {
+    // Outside words (a service's error, an event's title in a look-up) can't hide or fake a tag.
+    return oneLine(readBackText(redactText(text, secretValues(adapter))), max);
   }
 
   /** Accounts as kept, with "needs a refresh" from memory too (account `default` has no row). */
@@ -551,15 +560,16 @@ export function createConnectors(deps: {
     return { ok: true, call: { adapter, action, data: parsed.data, account: picked.account } };
   }
 
-  type Reached<T> = { ok: true; value: T; ms: number } | { ok: false; content: string; error: string; ms: number | null; failed: boolean; timedOut?: boolean };
+  type Reached<T> = { ok: true; value: T; ms: number } | { ok: false; content: string; error: string; ms: number | null; failed: boolean; timedOut?: boolean; maybe?: boolean };
 
   /**
    * Reaches the service for a checked call: tokens still good (or asks the Mac for fresh ones), then
    * `work` under the timeout. A NeedsRefresh marks the account; a failure comes back in her words
    * (`content`) and as kept (`error`, token values cut out). `failed`: the service itself failed.
-   * `changes`: the work changes something, so a timeout may still have gone through.
+   * `changes`: the work changes something, so a timeout may still have gone through. `errorMax`: how much of
+   * a failure she gets (a look-up that found none or several lists that day's events or the candidates).
    */
-  async function reach<T>(call: Checked, work: (ctx: AdapterContext) => Promise<T>, changes = call.action.tier !== "read"): Promise<Reached<T>> {
+  async function reach<T>(call: Checked, work: (ctx: AdapterContext) => Promise<T>, changes = call.action.tier !== "read", errorMax = 200): Promise<Reached<T>> {
     const { adapter, account } = call;
     const { name, id } = adapter.manifest;
     const started = now();
@@ -591,9 +601,9 @@ export function createConnectors(deps: {
         return { ok: false, content: refreshRefusal(adapter, stale), error: "The sign-in needs renewing.", ms: now() - started, failed: false };
       }
       const timedOut = error instanceof TimedOut;
-      const why = timedOut ? TIMED_OUT_ERROR : cleanError(adapter, rawErrorText(error)) || "it failed";
+      const why = timedOut ? TIMED_OUT_ERROR : cleanError(adapter, rawErrorText(error), errorMax) || "it failed";
       const content = timedOut ? (changes ? REFUSALS.timeoutChange(name) : REFUSALS.timeout(name)) : REFUSALS.failed(name, why);
-      return { ok: false, content, error: why, ms: now() - started, failed: true, timedOut };
+      return { ok: false, content, error: why, ms: now() - started, failed: true, timedOut, maybe: error instanceof MaybeChanged || (timedOut && changes) };
     }
   }
 
@@ -618,14 +628,14 @@ export function createConnectors(deps: {
       }
       // A change the service turned down isn't a read that failed (6 Dec: she took "couldn't be read" to mean read-only).
       // One that may have gone through (the Mac didn't answer in time) says so, as it is.
-      const maybe = /may or may not have gone through/i.test(reached.error);
+      const maybe = Boolean(reached.maybe) && action.tier !== "read";
       const content =
         reached.failed && !reached.timedOut && action.tier !== "read"
           ? maybe
             ? `${adapter.manifest.name}: ${reached.error}`
             : REFUSALS.failedChange(adapter.manifest.name, reached.error.replace(/[.\s]+$/, ""))
           : reached.content;
-      return { ok: false, content, kind: "declined" };
+      return { ok: false, content, kind: "declined", ...(maybe ? { maybe: true } : {}) };
     }
     const result = reached.value;
     audit(true, null, reached.ms);
@@ -693,7 +703,7 @@ export function createConnectors(deps: {
           account: wantedAccount ?? null,
         }),
       );
-      return { ok: false, content, kind };
+      return { ok: false, content: readBackText(content), kind };
     };
 
     const checked = checkCall(connectorId, actionId, params, wantedAccount);
@@ -712,7 +722,7 @@ export function createConnectors(deps: {
     let call = checked.call;
     let prepared: Prepared | null = null;
     if (action.prepare) {
-      const reached = await reach(call, (ctx) => action.prepare!(data, ctx), false);
+      const reached = await reach(call, (ctx) => action.prepare!(data, ctx), false, LOOKUP_ERROR_MAX);
       if (!reached.ok) return refuse(reached.failed && !reached.timedOut ? REFUSALS.lookupFailed(reached.error) : reached.content);
       prepared = reached.value;
       if (prepared.params !== undefined) {
@@ -795,18 +805,24 @@ export function createConnectors(deps: {
   }
 
   async function confirmChecked(input: unknown, caller: Caller): Promise<InvokeOutcome> {
+    return (await confirmDetailed(input, caller)).outcome;
+  }
+
+  /** connector_confirm's work, with each change it ran (or didn't) and the read-backs dropped before the yes. */
+  async function confirmDetailed(input: unknown, caller: Caller): Promise<{ outcome: InvokeOutcome; ran: RanChange[]; dropped: string[] }> {
+    const only = (outcome: InvokeOutcome) => ({ outcome, ran: [], dropped: [] });
     const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
     const pendingId = typeof args.pending === "string" ? args.pending.trim() : "";
     dropPending(expired);
     const entry = pending.get(pendingId);
     const done = ranIds.get(pendingId);
-    if (!entry && done && done.threadId === (caller.threadId ?? null)) return { ok: true, content: REFUSALS.alreadyDone, kind: "read" };
-    if (!entry || entry.threadId !== (caller.threadId ?? null)) return { ok: false, content: REFUSALS.noPending, kind: "declined" };
+    if (!entry && done && done.threadId === (caller.threadId ?? null)) return only({ ok: true, content: REFUSALS.alreadyDone, kind: "read" });
+    if (!entry || entry.threadId !== (caller.threadId ?? null)) return only({ ok: false, content: REFUSALS.noPending, kind: "declined" });
     // Only the companion who read it back carries it out; it stays for her.
-    if (entry.agent !== (caller.agent ?? null)) return { ok: false, content: REFUSALS.otherAgent, kind: "refused" };
-    if (!entry.answer) return { ok: false, content: REFUSALS.notAnswered, kind: "refused" };
+    if (entry.agent !== (caller.agent ?? null)) return only({ ok: false, content: REFUSALS.otherAgent, kind: "refused" });
+    if (!entry.answer) return only({ ok: false, content: REFUSALS.notAnswered, kind: "refused" });
     // The answer is the message this turn answers; an older one means they moved on.
-    if (caller.ownerMessage !== entry.answer.message) return { ok: false, content: REFUSALS.noPending, kind: "declined" };
+    if (caller.ownerMessage !== entry.answer.message) return only({ ok: false, content: REFUSALS.noPending, kind: "declined" });
     // Every change read back in the same reply goes with it, in the order she queued them; each runs once.
     const group = [...pending.values()]
       .filter((item) => item === entry || (entry.replyMessage != null && item.threadId === entry.threadId && item.agent === entry.agent && item.replyMessage === entry.replyMessage && item.answer?.message === entry.answer!.message))
@@ -826,11 +842,18 @@ export function createConnectors(deps: {
       if (outcome.ok) ranIds.set(item.id, { threadId: item.threadId, at: now() });
       outcomes.push(outcome);
     }
-    if (outcomes.length === 1 && !droppedNote) return outcomes[0]!;
+    const ran: RanChange[] = group.map((item, index) => ({ summary: readBackText(item.summary), connector: item.connector, action: item.action, outcome: outcomes[index]! }));
+    const droppedSummaries = dropped.map((member) => readBackText(member.summary));
+    if (outcomes.length === 1 && !droppedNote) return { outcome: outcomes[0]!, ran, dropped: droppedSummaries };
     const total = group.length + dropped.length;
     const parts = outcomes.map((outcome, index) => `Change ${index + 1} of ${total} (${readBackText(group[index]!.summary)}): ${outcome.content}`);
     const anyRan = outcomes.some((outcome) => outcome.ok);
-    return { ok: anyRan, content: `${parts.join("\n")}${droppedNote}`, kind: anyRan ? "read" : outcomes[0]!.kind };
+    const maybe = outcomes.some((outcome) => outcome.maybe);
+    return {
+      outcome: { ok: anyRan, content: `${parts.join("\n")}${droppedNote}`, kind: anyRan ? "read" : outcomes[0]!.kind, ...(maybe ? { maybe: true } : {}) },
+      ran,
+      dropped: droppedSummaries,
+    };
   }
 
   /** One answered change, taken out of the queue: runs only on a clear yes right after its read-back, after every check again. */
@@ -1142,6 +1165,36 @@ export function createConnectors(deps: {
         .sort((a, b) => a.createdAt - b.createdAt);
       const entry = waiting[0];
       return entry ? { id: entry.id, summary: readBackText(entry.summary), count: waiting.length } : null;
+    },
+
+    /**
+     * The owner's clear yes, carried out by the hub before her model call (6 Dec: "yes" six times, and she
+     * called nothing, said the change had expired, then said it was off both calendars). Only for the change
+     * group this companion read back that this owner message answers, right after her read-back, with a
+     * clear yes; then exactly connector_confirm's checks run it, every change in the group once. Anything
+     * else (a no, a wait, a yes that didn't come right after, another companion) is null and nothing
+     * happens here: it waits for her connector_confirm, as before.
+     */
+    async runYes(caller: Caller): Promise<{ outcome: InvokeOutcome; count: number; ran: RanChange[]; dropped: string[] } | null> {
+      if (!caller.ownerMessage) return null;
+      let entry: Pending | undefined;
+      let count = 0;
+      try {
+        dropPending(expired);
+        const waiting = [...pending.values()]
+          .filter((item) => item.threadId === (caller.threadId ?? null) && item.agent === (caller.agent ?? null) && item.answer?.message === caller.ownerMessage)
+          .sort((a, b) => a.createdAt - b.createdAt);
+        entry = waiting[0];
+        count = waiting.length;
+      } catch {
+        return null;
+      }
+      if (!entry?.answer?.rightAfter || confirmAnswer(entry.answer.text) !== "yes") return null;
+      try {
+        return { ...(await confirmDetailed({ pending: entry.id }, caller)), count };
+      } catch {
+        return { outcome: { ok: false, content: REFUSALS.broken, kind: "declined" }, count, ran: [], dropped: [] };
+      }
     },
 
     /**

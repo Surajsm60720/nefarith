@@ -37,7 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { createConnectorToolbox, deniesConnectorAbility, promisesLookup } from "./connectors/tools.ts";
+import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -275,6 +275,18 @@ export function modelTierFor(args: {
 const LOOKUP_NOTE =
   "[context] You made no connector call, so nothing was tried: what you said about it isn't from a result. Call connector_invoke now for what they asked; don't say anything before the call.";
 
+/**
+ * The quiet pass after she said a change happened, or wrote one out as a read-back, with no change queued
+ * or run in this reply (6 Dec: two read-backs in her own words, then "it's off both calendars", and nothing
+ * was ever changed).
+ */
+const CHANGE_NOTE =
+  "[context] Nothing was queued or changed: no connector call in this reply did it, so what you said about a change isn't so. Only connector_invoke takes a change; the hub reads it back and asks for their yes itself. Call connector_invoke now for what they asked (an event by its title and day; no id needed); don't say anything before the call.";
+/** Her tool log's name for the hub's own run of a yes. */
+const HUB_CONFIRM = "connector_confirm (hub)";
+/** Said after her words when a change she claimed had nothing behind it. */
+const NOTHING_CHANGED = "Nothing was changed yet.";
+
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
 
@@ -410,6 +422,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       }
     };
 
+    /** A reply was kept this turn (hers, or the hub's own line for a yes it ran). */
+    let replySaved = false;
     const persistAssistant = (
       visibleText: string,
       allSentences: SpokenSentence[],
@@ -417,12 +431,22 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       timing?: ReplyTiming,
       /** Words the hub added after hers (a change's read-back she didn't say word for word). */
       appendix?: string | null,
+      /** Her sentences about a change with nothing behind it, dropped from what's kept (`changeCheck`). */
+      drop?: { claims: boolean; readBacks: boolean } | null,
     ) => {
       // The gate kept the directive out of the visible text; read it from the raw stream.
       const parsed = parseHandoffDirective(gate.raw());
       // Keep the reply's own line breaks for reading; fall back to the spoken text.
-      const ownText =
+      let ownText =
         displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || parseHandoffDirective(visibleText).cleanText;
+      if (drop) {
+        const kept = dropChangeWords(ownText, drop);
+        if (kept !== ownText.trim()) {
+          ownText = kept;
+          // Replayed speech follows what's kept.
+          allSentences = parseReply([kept, appendix].filter(Boolean).join("\n")).sentences;
+        }
+      }
       const cleanText = appendix ? [ownText.trim(), appendix].filter(Boolean).join("\n") : ownText;
       // A companion can't summon herself; treat that as no handoff.
       const action =
@@ -474,6 +498,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         created_at: new Date().toISOString(),
       };
       db.addMessage(assistant);
+      replySaved = true;
       db.touchThread(thread.id, assistant.created_at);
       live?.finish();
       if (live) liveSpeech.alias(assistant.id, speechId);
@@ -744,9 +769,22 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // The draft's text: the Mac app copies it; in a browser the page does.
       onClipboard: (action) => emit("action", action),
     });
+    // Their clear yes, right after her read-back: the hub runs it now, through exactly connector_confirm's
+    // checks, and she's told what came of it (6 Dec: six yeses, nothing called, the event still there).
+    let yesLine: string | undefined;
+    try {
+      yesLine = await connectorsBox.runYes();
+    } catch (error) {
+      log.warn({ err: error }, "running their yes failed");
+    }
+    const hubOutcome = connectorsBox.hubOutcome();
+    if (hubOutcome) {
+      toolLog.push({ name: HUB_CONFIRM, status: hubOutcome.ok ? "read" : "declined", ...(hubOutcome.ok ? {} : { why: hubOutcome.content }) });
+      if (connectorsBox.changes().ran) doneThisTurn?.push("carried out the connector change they said yes to");
+    }
     let connectorsLine: string | undefined;
     try {
-      connectorsLine = [db.connectors.contextLine(), connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
+      connectorsLine = [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }
@@ -872,6 +910,69 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       emitStep(reader.push(line));
       return line;
     };
+    /**
+     * Her words about a change are checked only when a connector change was asked for (or waits on this
+     * message), and this reply isn't about other work she did ("Added it to your notes", "Moved Safari left").
+     */
+    const changeTalk = () =>
+      Boolean(connectorsLine) &&
+      // Memory, task, reminder, note and Mac tools, and memory lines she wrote: other work, said in its own words.
+      !toolLog.some((entry) => !connectorsBox.handles(entry.name) && entry.name !== HUB_CONFIRM) &&
+      !directivesWritten() &&
+      connectorsBox.asksChange() &&
+      !macCommand &&
+      !windowAsked &&
+      !reminderAsk &&
+      !notesBox.asked &&
+      appBox.calls() === 0 &&
+      remindersBox.calls() === 0 &&
+      notesBox.calls() === 0 &&
+      box.saveAttempts() === 0 &&
+      box.fixAttempts() === 0;
+    /**
+     * What she said about a change with nothing behind it: a claim it happened when none ran this reply, a
+     * read-back in her own words when none was queued, or her own read-backs when the hub reads the real ones
+     * back (`appended`). Those sentences are dropped from what's kept; when nothing was queued or run, a plain
+     * correction is said after her words.
+     */
+    const changeCheck = (said: string, appended: boolean): { drop: { claims: boolean; readBacks: boolean }; correction: string | null } | null => {
+      const { queued, ran } = connectorsBox.changes();
+      const checked = changeTalk();
+      const claims = checked && ran === 0 && claimsChange(said);
+      const readBacks = (appended || (checked && queued === 0)) && writesReadBack(said);
+      if (!claims && !readBacks) return null;
+      return { drop: { claims, readBacks }, correction: checked && queued === 0 && ran === 0 ? NOTHING_CHANGED : null };
+    };
+    /** The hub's words after hers at the end of a reply: a read-back she didn't say, or the correction. */
+    const closeReply = (said: string) => {
+      const readBack = addReadBack(said);
+      const check = changeCheck(said, Boolean(readBack));
+      if (check?.correction) {
+        emitStep(reader.flush());
+        emitStep(reader.push(check.correction));
+      }
+      return { appendix: [readBack, check?.correction].filter(Boolean).join("\n") || null, drop: check?.drop ?? null };
+    };
+    /** Memory lines she wrote as text (save, done, fix): other work this reply. */
+    const directivesWritten = () => {
+      const parsed = parseHandoffDirective(gate.raw());
+      return parsed.memories.length > 0 || parsed.done.length > 0 || parsed.fixes.length > 0;
+    };
+    /**
+     * The hub ran their yes and her reply never came (the model failed, or only a mood line twice): the hub
+     * says what its run did, in its own words, and keeps it as the reply, so the owner and the next turn know.
+     */
+    const saveHubLine = (detail: string): boolean => {
+      const line = replySaved ? null : connectorsBox.hubLine();
+      if (!line) return false;
+      reader = createSpeechReader();
+      gate = createDirectiveGate({ moodFor: speaker.id });
+      emitStep(reader.push(line));
+      const final = reader.finish();
+      emitStep(final);
+      persistAssistant(final.text, final.allSentences, replyModel(), { latencyMs: null, ttftMs: null, inputTokens: null, outputTokens: null, ok: false, errorDetail: `hub line for the yes it ran: ${detail}` });
+      return true;
+    };
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;
     const attempt = (retry: boolean) => anthropic.streamReply({
@@ -954,6 +1055,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // asked for a window change and made no call at all, she gets the same quiet pass.
         // 6 Dec: "Let me pull two random ones from your MyAnimeList list." and the reply ended, four times running.
         // A lookup she promised, with connectors to make it and no connector call: one forced pass, and its answer is shown.
+        // 6 Dec: she wrote two read-backs herself with nothing queued, then said the event was "off Google Calendar
+        // and Apple Calendar" with no delete made. A change claimed, or written out as a read-back, with no change
+        // queued or run in this reply: one forced pass to make the call, and its answer is shown.
+        if (!lookupPass && changeTalk() && !connectorsBox.hubRan()) {
+          const { queued, ran } = connectorsBox.changes();
+          if (queued === 0 && ran === 0 && (claimsChange(saidSoFar) || writesReadBack(saidSoFar))) {
+            lookupPass = true;
+            emitStep(reader.flush());
+            return { note: CHANGE_NOTE, requireTool: true as const };
+          }
+        }
         if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && (promisesLookup(saidSoFar) || deniesConnectorAbility(saidSoFar))) {
           lookupPass = true;
           emitStep(reader.flush());
@@ -1038,7 +1150,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             return;
           }
           if (rest) emitStep(reader.push(rest));
-          const readBack = addReadBack(parseHandoffDirective(gate.raw()).cleanText);
+          const closing = closeReply(parseHandoffDirective(gate.raw()).cleanText);
           const final = reader.finish();
           emitStep(final);
           persistAssistant(
@@ -1057,7 +1169,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               toolCalls: extra.toolCalls,
               firstTextRound: extra.firstTextRound,
             },
-            readBack,
+            closing.appendix,
+            closing.drop,
           );
         },
         onError: (error, timing) => {
@@ -1084,7 +1197,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             const rest = gate.finish();
             settleMood();
             if (rest) emitStep(reader.push(rest));
-            const readBack = addReadBack(parseHandoffDirective(gate.raw()).cleanText);
+            const closing = closeReply(parseHandoffDirective(gate.raw()).cleanText);
             const final = reader.finish();
             emitStep(final);
             persistAssistant(
@@ -1099,10 +1212,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
                 ok: false,
                 errorDetail: `cut off: ${error.message}`,
               },
-              readBack,
+              closing.appendix,
+              closing.drop,
             );
             return;
           }
+          if (saveHubLine(`no reply (${error.message})`)) return;
           reportOrphans();
           emit("error", { error: error.message });
           live?.finish();
@@ -1135,6 +1250,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           detail: "reply had only a mood line, twice",
           meta: null,
         });
+        if (saveHubLine("only a mood line, twice")) return turnAction;
         reportOrphans();
         emit("error", { error: `${speaker.displayName} didn't find any words. Try again?` });
         live?.finish();
@@ -1157,10 +1273,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) {
         const readBack = connectorsBox.missingReadBack(fallback.text);
-        const whole = readBack ? parseReply(`${parseHandoffDirective(spoken).cleanText}\n${readBack}`) : fallback;
-        persistAssistant(whole.text, whole.sentences, replyModel(), undefined, readBack);
+        const check = changeCheck(fallback.text, Boolean(readBack));
+        const appendix = [readBack, check?.correction].filter(Boolean).join("\n") || null;
+        const whole = appendix ? parseReply(`${parseHandoffDirective(spoken).cleanText}\n${appendix}`) : fallback;
+        persistAssistant(whole.text, whole.sentences, replyModel(), undefined, appendix, check?.drop);
       }
     }
+    if (!replySaved) saveHubLine("no reply");
     live?.finish();
     return turnAction;
   };
