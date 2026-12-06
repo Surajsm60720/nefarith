@@ -62,17 +62,34 @@ export const agendaInput = z.preprocess(
 );
 export const searchInput = z.object({ query: oneLineText(100), from: timeText.optional(), to: timeText.optional() }).strict();
 export const freeInput = z.object({ from: timeText, to: timeText }).strict();
-export const addInput = z
-  .object({
-    title: oneLineText(200),
-    start: timeText,
-    end: timeText.optional(),
-    allDay: z.boolean().optional(),
-    calendar: oneLineText(100).optional(),
-    location: oneLineText(300).optional(),
-    notes: text(2000).optional(),
-  })
-  .strict();
+/**
+ * A day and clock times sent apart, read as one: {"date": "2026-12-07", "start": "11:00", "end": "12:00"}
+ * (6 Dec, her first try at the Rohan meetup, refused on both calendars). Only a bare HH:MM joins the day;
+ * anything else is left for the schema to judge, and `date` beside a full start is refused there.
+ */
+function joinDayAndTimes(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const { date, ...rest } = value as Record<string, unknown>;
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return value;
+  const clock = (item: unknown) => typeof item === "string" && /^\s*\d{1,2}:\d{2}\s*$/.test(item);
+  if (!clock(rest.start) || (rest.end !== undefined && !clock(rest.end))) return value;
+  const at = (item: unknown) => `${date.trim()}T${String(item).trim().padStart(5, "0")}`;
+  return { ...rest, start: at(rest.start), ...(rest.end !== undefined ? { end: at(rest.end) } : {}) };
+}
+export const addInput = z.preprocess(
+  joinDayAndTimes,
+  z
+    .object({
+      title: oneLineText(200),
+      start: timeText,
+      end: timeText.optional(),
+      allDay: z.boolean().optional(),
+      calendar: oneLineText(100).optional(),
+      location: oneLineText(300).optional(),
+      notes: text(2000).optional(),
+    })
+    .strict(),
+);
 export const editInput = z
   .object({
     eventId: text(400),

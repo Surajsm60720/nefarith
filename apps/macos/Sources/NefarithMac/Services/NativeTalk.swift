@@ -537,7 +537,8 @@ final class NativeTalk {
         let ids = speechIds
         Self.log("barge-in, stopping \(ids.count) repl\(ids.count == 1 ? "y" : "ies")")
         reset()
-        if !ids.isEmpty { Task { await Self.stopSpeech(ids) } }
+        // They're answering: a change she read back still waits for what they say.
+        if !ids.isEmpty { Task { await Self.stopSpeech(ids, reason: "reply") } }
     }
 
     /// A turn is over: listen again, or end the session, as the loop says.
@@ -828,11 +829,15 @@ final class NativeTalk {
         return ListenResponse(failure: notice)
     }
 
-    nonisolated private static func stopSpeech(_ ids: [String]) async {
+    /// `reason` "reply" when the owner is answering; none means they cut her off (Escape), which
+    /// also drops a change she was reading back.
+    nonisolated private static func stopSpeech(_ ids: [String], reason: String? = nil) async {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/speech/stop"), timeoutInterval: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["ids": ids])
+        var body: [String: Any] = ["ids": ids]
+        if let reason { body["reason"] = reason }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         _ = try? await URLSession.shared.data(for: request)
     }
 

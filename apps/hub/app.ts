@@ -103,7 +103,14 @@ const memoryPatch = z
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), { message: "nothing to change" });
 
-const speechStopBody = z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(50) });
+/**
+ * `reason`: "reply" when the owner is answering (sent a message, started talking), "replay" when they
+ * asked to hear it again. Anything else, or none, is a cut-off (Escape, voice off, another chat).
+ */
+const speechStopBody = z.object({
+  ids: z.array(z.string().min(1).max(100)).min(1).max(50),
+  reason: z.enum(["reply", "replay", "cutoff"]).optional(),
+});
 const speakBody = z.object({
   messageId: z.string().optional(),
   voiceLocale: z.enum(["en", "jp"]).optional(),
@@ -630,8 +637,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const parsed = speechStopBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "ids required" });
     // A change read back in a reply they cut off may not have been heard: it doesn't wait for a yes.
+    // Answering stops her voice too (6 Dec: two yeses cancelled the change they answered): the read-back
+    // is on screen, and the yes is judged as usual. Only a cut-off cancels.
+    const answering = parsed.data.reason === "reply" || parsed.data.reason === "replay";
     try {
-      db.connectors.speechStopped(parsed.data.ids);
+      if (!answering) db.connectors.speechStopped(parsed.data.ids);
     } catch {
       // Stopping the voice comes first either way.
     }

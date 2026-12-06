@@ -167,6 +167,11 @@ describe("fastify routes", () => {
     assert.deepEqual(res.json(), { stopped: 0 });
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: [] } })).statusCode, 400);
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: {} })).statusCode, 400);
+    // Why it stopped: answering ("reply") or hearing it again ("replay") keeps a read-back waiting.
+    for (const reason of ["reply", "replay", "cutoff"]) {
+      assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["x"], reason } })).statusCode, 200);
+    }
+    assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["x"], reason: "other" } })).statusCode, 400);
   });
 
   it("serves the built 2D models, and nothing at the old 3D path", async () => {

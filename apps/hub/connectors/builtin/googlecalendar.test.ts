@@ -415,3 +415,13 @@ describe("google calendar connector", () => {
     assert.ok(!sent.some((entry) => entry.method === "DELETE"));
   });
 });
+
+describe("add with the day and times apart (6 Dec)", () => {
+  it("joins a day and HH:MM times into the start and end", async () => {
+    const { addInput } = await import("./calendar-shared.ts");
+    assert.deepEqual(addInput.parse({ title: "Meetup with Rohan", date: "2026-12-07", start: "11:00", end: "12:00" }), { title: "Meetup with Rohan", start: "2026-12-07T11:00", end: "2026-12-07T12:00" });
+    assert.deepEqual(addInput.parse({ title: "Run", date: "2026-12-07", start: "7:30" }), { title: "Run", start: "2026-12-07T07:30" });
+    assert.equal(addInput.safeParse({ title: "x", date: "2026-12-07", start: "2026-12-07T11:00" }).success, false);
+    assert.equal(addInput.safeParse({ title: "x", date: "tomorrow", start: "11:00" }).success, false);
+  });
+});

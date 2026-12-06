@@ -152,7 +152,9 @@ Draft and write actions, while changes are on, come after the reads as `; change
 
 When at least one connector can be used, the line ends with `CONNECTOR_GUIDE` (gateway.ts): call first and answer from the result, and don't trust an earlier failure in the chat over trying again. On 6 Dec she repeated "the agenda can't take a date" after it could, and talked through stale doubts before a call that then worked.
 
-Two end-of-turn checks back this up (speaker-turn.ts). A reply that ends on a promised lookup (`promisesLookup`), or says a connector can't do something (`deniesConnectorAbility`), with no connector call made, gets one quiet pass that must call `connector_invoke`; its answer is shown. When the hub adds read-backs her reply didn't say, it ends them with a question ("Go ahead?", "Go ahead with all 2?").
+Two end-of-turn checks back this up (speaker-turn.ts). A reply that ends on a promised lookup (`promisesLookup`), or says a connector can't do something (`deniesConnectorAbility`), with no connector call made, gets one quiet pass that must call `connector_invoke`; its answer is shown. Stopping her voice cancels a waiting change only when the owner cut her off (Escape, voice off, another chat). The page and the Mac send `reason: "reply"` when the owner answers (sends a message, starts talking) and `"replay"` when they ask to hear it again; those keep it waiting (6 Dec: two yeses cancelled the change they were answering). A calendar add also takes the day and clock times apart (`date` with `start`/`end` as HH:MM).
+
+When the hub adds read-backs her reply didn't say, it ends them with a question ("Go ahead?", "Go ahead with all 2?").
 
 ## Surfaces
 

@@ -870,7 +870,7 @@ export default function App() {
     const content = draft.trim();
     if (!activeId || turnBusy() || !content) return;
     stopSample();
-    stopAllSpeech();
+    stopAllSpeech("reply");
     talk.dismissNotice();
     if (voiceOn) {
       // Unlock sound inside the click/Enter so autoplay is allowed later.
@@ -1056,7 +1056,8 @@ export default function App() {
   }
 
   /** Stop whatever is speaking and drop queued replies. */
-  function stopAllSpeech() {
+  /** `reason`: "reply" when the owner is answering, "replay" to hear it again; otherwise a cut-off. */
+  function stopAllSpeech(reason?: "reply" | "replay") {
     speechToken.current += 1;
     nudgeSpeech.current.clear();
     if (liveIds.current.size) {
@@ -1066,7 +1067,7 @@ export default function App() {
       void fetch("/api/speech/stop", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify(reason ? { ids, reason } : { ids }),
         keepalive: true,
       }).catch(() => undefined);
     }
@@ -1213,7 +1214,7 @@ export default function App() {
     if (!threadId || !messageId || streaming || speaking) return;
     stopSample();
     // Replies spoken live keep their clips; replay those instead of rendering again.
-    stopAllSpeech();
+    stopAllSpeech("replay");
     const token = speechToken.current;
     setStatusText("");
     setSpeaking(true);
@@ -1524,7 +1525,7 @@ export default function App() {
     typing: typingPause,
     beforeListen() {
       stopSample();
-      stopAllSpeech();
+      stopAllSpeech("reply");
       // Inside the tap or key press, so the spoken reply is allowed to play.
       void unlockAudio().catch(() => undefined);
     },
