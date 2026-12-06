@@ -7,7 +7,7 @@ import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import { createConnectorToolbox } from "../tools.ts";
 import { NeedsRefresh, type AdapterContext, type ConnectorAccount } from "../types.ts";
-import { addSummary, deleteReadBack, deleteSummary, editSummary, freeTime, readTime, resolveSpan, spanWords, type EditInput } from "./calendar-shared.ts";
+import { addSummary, agendaInput, agendaRange, deleteReadBack, deleteSummary, editSummary, freeTime, rangeWords, readTime, resolveSpan, spanWords, type EditInput } from "./calendar-shared.ts";
 import { CALENDAR_API, createGoogleCalendarConnector, eventKey, googleCalendarConnector, readEventKey } from "./googlecalendar.ts";
 
 /** Made-up tokens: never real ones. */
@@ -90,6 +90,70 @@ function ctxOf(account?: string, accounts: ConnectorAccount[] = [ME, WORK]): Ada
     signal: new AbortController().signal,
   };
 }
+
+describe("agenda by date (6 Dec: \"January ninth\" was refused twice)", () => {
+  const range = (params: unknown) => agendaRange(agendaInput.parse(params), NOW, ZONE);
+  const at = (local: string) => readTime(local, ZONE).ms;
+
+  it("reads a day, a stretch, or days from today, on the owner's clock", () => {
+    assert.deepEqual(range({}), { fromMs: at("2026-12-06"), toMs: at("2026-12-07") });
+    assert.deepEqual(range({ days: 3 }), { fromMs: at("2026-12-06"), toMs: at("2026-12-09") });
+    assert.deepEqual(range({ date: "2027-01-09" }), { fromMs: at("2027-01-09"), toMs: at("2027-01-10") });
+    assert.deepEqual(range({ date: "2027-01-09", days: 2 }), { fromMs: at("2027-01-09"), toMs: at("2027-01-11") });
+    // A bare "to" day counts whole.
+    assert.deepEqual(range({ from: "2027-01-09", to: "2027-01-10" }), { fromMs: at("2027-01-09"), toMs: at("2027-01-11") });
+    assert.deepEqual(range({ from: "2027-01-09T09:00", to: "2027-01-09T12:00" }), { fromMs: at("2027-01-09T09:00"), toMs: at("2027-01-09T12:00") });
+    assert.deepEqual(range({ from: "2027-01-09" }), { fromMs: at("2027-01-09"), toMs: at("2027-01-10") });
+    assert.deepEqual(range({ to: "2026-12-08" }), { fromMs: at("2026-12-06"), toMs: at("2026-12-09") });
+    // A time as the date: that day.
+    assert.deepEqual(range({ date: "2027-01-09T15:00" }), { fromMs: at("2027-01-09"), toMs: at("2027-01-10") });
+    // In the past too.
+    assert.deepEqual(range({ date: "2026-11-30" }), { fromMs: at("2026-11-30"), toMs: at("2026-12-01") });
+  });
+
+  it("takes the names she guesses, as she tried them", () => {
+    assert.deepEqual(range({ start: "2027-01-09", end: "2027-01-10" }), range({ from: "2027-01-09", to: "2027-01-10" }));
+    assert.deepEqual(range({ day: "2027-01-09" }), range({ date: "2027-01-09" }));
+    assert.deepEqual(range({ startDate: "2027-01-09", endDate: "2027-01-09" }), range({ date: "2027-01-09" }));
+    assert.deepEqual(range({ days: "3" }), range({ days: 3 }));
+  });
+
+  it("refuses what can't be read, in plain words", () => {
+    const why = (params: unknown) => {
+      const parsed = agendaInput.safeParse(params);
+      return parsed.success ? "ok" : parsed.error.issues.map((issue) => issue.message).join("; ");
+    };
+    assert.match(why({ date: "2027-01-09", from: "2027-01-09" }), /not both/);
+    assert.match(why({ to: "2027-01-12", days: 3 }), /not both/);
+    assert.match(why({ days: 32 }), /31|too big|<=/i);
+    assert.match(why({ date: "January 9" }), /2026-12-09/);
+    assert.match(why({ date: "2027-01-09", day: "2027-01-10" }), /day|unrecognized/i);
+    assert.match(why({ query: "x" }), /unrecognized|query/i);
+    assert.throws(() => range({ from: "2027-01-09", to: "2027-03-01" }), /31 days or fewer/);
+    assert.throws(() => range({ from: "2027-01-09", to: "2027-01-08" }), /ends before it starts/);
+  });
+
+  it("says which days it covered, with the year", () => {
+    assert.equal(rangeWords(range({ date: "2027-01-09" }), ZONE), "Sat 9 Jan 2027");
+    assert.equal(rangeWords(range({ from: "2027-01-09", to: "2027-01-11" }), ZONE), "Sat 9 Jan – Mon 11 Jan 2027");
+    assert.equal(rangeWords(range({ from: "2026-12-30", to: "2027-01-02" }), ZONE), "Wed 30 Dec 2026 – Sat 2 Jan 2027");
+    assert.equal(rangeWords(range({ from: "2027-01-09T09:00", to: "2027-01-09T12:00" }), ZONE), "Sat 9 Jan 2027");
+  });
+
+  it("reads January ninth from Google, across every calendar", async () => {
+    const { adapter, sent } = world();
+    const result = (await adapter.invoke("agenda", { date: "2027-01-09" }, ctxOf())) as { days: string; from: string; to: string };
+    assert.equal(result.days, "Sat 9 Jan 2027");
+    assert.equal(result.from, "2027-01-09T00:00+05:30");
+    assert.equal(result.to, "2027-01-10T00:00+05:30");
+    const list = sent.find((entry) => entry.path.endsWith("/calendars/me@gmail.com/events"))!;
+    assert.equal(list.query.get("timeMin"), "2027-01-08T18:30:00.000Z");
+    assert.equal(list.query.get("timeMax"), "2027-01-09T18:30:00.000Z");
+    // Her second try that day, {"start", "end"}, reads the same day.
+    const again = (await adapter.invoke("agenda", { start: "2027-01-09", end: "2027-01-10" }, ctxOf())) as { days: string };
+    assert.equal(again.days, "Sat 9 Jan – Sun 10 Jan 2027");
+  });
+});
 
 describe("calendar times and read-backs", () => {
   it("reads her times on the owner's clock", () => {
@@ -331,7 +395,7 @@ describe("google calendar connector", () => {
       input: { connector: "googlecalendar", action: "add", account: "rin@work.example", params: { title: "Dentist", start: "2026-12-08T10:00", calendar: "Work" } },
     });
     assert.equal(first.status, "pending");
-    assert.match(first.content, /<connector_pending id="[^"]+">Add “Dentist” to Work, Tue 8 Dec 10:00–11:00\. \(rin@work\.example\)<\/connector_pending>/);
+    assert.match(first.content, /<connector_pending id="[^"]+">Add “Dentist” to Work, Tue 8 Dec 10:00–11:00, in Google Calendar \(rin@work\.example\)\.<\/connector_pending>/);
     assert.ok(!sent.some((entry) => entry.method === "POST"), "nothing written before the yes");
     const id = /id="([^"]+)"/.exec(first.content)![1]!;
     const done = await turn("m2", "yes").apply({ id: "c", name: "connector_confirm", input: { pending: id } });
@@ -345,7 +409,7 @@ describe("google calendar connector", () => {
     });
     assert.equal(del.status, "pending");
     // Read back from the event as it is, with its own title and time.
-    assert.match(del.content, />Delete “Dentist” on Sun 6 Dec 17:00–18:00\.</);
+    assert.match(del.content, />Delete “Dentist” on Sun 6 Dec 17:00–18:00, in Google Calendar\.</);
     const no = await turn("m4", "no wait").apply({ id: "c", name: "connector_confirm", input: { pending: /id="([^"]+)"/.exec(del.content)![1]! } });
     assert.match(no.content, /^Cancelled/);
     assert.ok(!sent.some((entry) => entry.method === "DELETE"));

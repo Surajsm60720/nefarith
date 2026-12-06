@@ -1,64 +1,22 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
 import { ago, basicAuth, baseUrl, bodyReason, clip, duration, requestJson, type FetchLike } from "./http.ts";
+import { findMetrics, metricsInput } from "./prometheus-metrics.ts";
+import { MAX_SERIES, NODE_QUERIES, SERVER_SERIES_LIMIT, batteryStateWords, num, queryInput, resultOf, runQuery, type PromGet, type Sample } from "./prometheus-query.ts";
+
+export { MAX_SERIES, NODE_QUERIES, RANGES, RANGE_POINTS, num, queryInput, runQuery, type PromGet, type RangeId } from "./prometheus-query.ts";
 
 /**
  * Prometheus (id `prometheus`): is the homelab OK. Firing alerts, targets that are down, and per
- * machine CPU, memory, disk and uptime from node_exporter metrics, plus any PromQL query. Reads
- * only the HTTP API (https://prometheus.io/docs/prometheus/latest/querying/api/): `/api/v1/query`,
- * `/api/v1/query_range`, `/api/v1/alerts`, `/api/v1/targets`, `/api/v1/status/buildinfo`.
+ * machine CPU, memory, disk, battery, temperature and uptime from node_exporter metrics, any
+ * metric found from plain words (prometheus-metrics.ts), plus any PromQL query. Reads only the HTTP
+ * API (https://prometheus.io/docs/prometheus/latest/querying/api/): `/api/v1/query`,
+ * `/api/v1/query_range`, `/api/v1/alerts`, `/api/v1/targets`, `/api/v1/label/__name__/values`,
+ * `/api/v1/metadata`, `/api/v1/status/buildinfo`.
  *
- * The query helpers take a `PromGet`, so Grafana runs the same queries through its data source
- * proxy.
+ * The query helpers take a `PromGet` (prometheus-query.ts), so Grafana runs the same queries
+ * through its data source proxy.
  */
-
-/** GET a Prometheus API path; resolves to the response's `data` (the API's `{status, data}` envelope unwrapped). */
-export type PromGet = (path: string, params?: Record<string, string>) => Promise<unknown>;
-
-export const RANGES = { "15m": 900, "1h": 3600, "3h": 10_800, "6h": 21_600, "12h": 43_200, "24h": 86_400, "7d": 604_800 } as const;
-export type RangeId = keyof typeof RANGES;
-/** About this many points per series in a range. */
-export const RANGE_POINTS = 30;
-/** At most this many series come back from `query`. */
-export const MAX_SERIES = 20;
-/** Asked of Prometheus (its `limit` parameter, ignored by versions without it) so a huge answer isn't sent at all. */
-const SERVER_SERIES_LIMIT = 500;
-
-export const queryInput = z
-  .object({
-    promql: z.string().trim().min(1).max(2000),
-    range: z.enum(Object.keys(RANGES) as [RangeId, ...RangeId[]]).optional(),
-  })
-  .strict();
-
-/** 4 significant digits; NaN and infinities as Prometheus writes them. */
-export function num(raw: unknown): number | string | null {
-  if (raw === null || raw === undefined) return null;
-  const value = typeof raw === "number" ? raw : Number(raw);
-  if (!Number.isFinite(value)) return typeof raw === "string" ? raw : String(value);
-  if (value === 0) return 0;
-  return Number(value.toPrecision(4));
-}
-
-/** Labels without `__name__`, values clipped, at most 8. */
-function labelsOf(metric: unknown): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!metric || typeof metric !== "object") return out;
-  for (const [key, value] of Object.entries(metric as Record<string, unknown>)) {
-    if (key === "__name__" || typeof value !== "string") continue;
-    if (Object.keys(out).length >= 8) break;
-    out[clip(key, 40)] = clip(value, 80);
-  }
-  return out;
-}
-
-type Sample = { metric?: Record<string, string>; value?: [number, string]; values?: [number, string][] };
-
-/** The `data` of a query answer: `{resultType, result}`. */
-function resultOf(data: unknown): { resultType: string; result: unknown } {
-  const record = (data ?? {}) as { resultType?: unknown; result?: unknown };
-  return { resultType: String(record.resultType ?? ""), result: record.result };
-}
 
 /** One series from an instant vector, by instance: `{instance: value}`. Non-finite values are left out. */
 function byInstance(data: unknown): Map<string, { value: number; metric: Record<string, string> }> {
@@ -74,77 +32,6 @@ function byInstance(data: unknown): Map<string, { value: number; metric: Record<
   return out;
 }
 
-/** Any PromQL: an instant query, or a range reduced to about 30 points per series; at most 20 series. */
-export async function runQuery(get: PromGet, promql: string, range: RangeId | undefined, now: number) {
-  if (!range) {
-    const data = await get("/api/v1/query", { query: promql, limit: String(SERVER_SERIES_LIMIT) });
-    const { resultType, result } = resultOf(data);
-    if (resultType === "scalar" || resultType === "string") {
-      const pair = result as [number, string];
-      return { promql, resultType, value: resultType === "scalar" ? num(pair?.[1]) : clip(pair?.[1], 200) };
-    }
-    const all = Array.isArray(result) ? (result as Sample[]) : [];
-    return {
-      promql,
-      resultType,
-      totalSeries: all.length >= SERVER_SERIES_LIMIT ? `${SERVER_SERIES_LIMIT}+` : all.length,
-      ...(all.length > MAX_SERIES ? { note: `Only the first ${MAX_SERIES} series are shown.` } : {}),
-      series: all.slice(0, MAX_SERIES).map((sample) => ({
-        ...(sample.metric?.__name__ ? { metric: clip(sample.metric.__name__, 80) } : {}),
-        labels: labelsOf(sample.metric),
-        value: num(sample.value?.[1]),
-      })),
-    };
-  }
-  const seconds = RANGES[range];
-  const end = Math.floor(now / 1000);
-  const start = end - seconds;
-  const step = Math.max(1, Math.round(seconds / RANGE_POINTS));
-  const data = await get("/api/v1/query_range", {
-    query: promql,
-    start: String(start),
-    end: String(end),
-    step: String(step),
-    limit: String(SERVER_SERIES_LIMIT),
-  });
-  const { result } = resultOf(data);
-  const all = Array.isArray(result) ? (result as Sample[]) : [];
-  return {
-    promql,
-    resultType: "matrix",
-    range,
-    from: new Date(start * 1000).toISOString(),
-    stepSeconds: step,
-    totalSeries: all.length >= SERVER_SERIES_LIMIT ? `${SERVER_SERIES_LIMIT}+` : all.length,
-    ...(all.length > MAX_SERIES ? { note: `Only the first ${MAX_SERIES} series are shown.` } : {}),
-    series: all.slice(0, MAX_SERIES).map((sample) => {
-      const points = (sample.values ?? []).slice(-(RANGE_POINTS + 1));
-      const numbers = points.map(([, value]) => Number(value)).filter(Number.isFinite);
-      return {
-        ...(sample.metric?.__name__ ? { metric: clip(sample.metric.__name__, 80) } : {}),
-        labels: labelsOf(sample.metric),
-        ...(numbers.length
-          ? { min: num(Math.min(...numbers)), max: num(Math.max(...numbers)), last: num(numbers.at(-1)) }
-          : {}),
-        values: points.map(([, value]) => num(value)),
-      };
-    }),
-  };
-}
-
-/** Linux node_exporter reports MemAvailable; the macOS one reports app memory, wired and compressed instead. */
-export const NODE_QUERIES = {
-  uptime: "node_time_seconds - node_boot_time_seconds",
-  cpu: '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])))',
-  memory:
-    "100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)" +
-    " or 100 * (node_memory_internal_bytes - node_memory_purgeable_bytes + node_memory_wired_bytes + node_memory_compressed_bytes) / node_memory_total_bytes",
-  disk:
-    '100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|autofs|nullfs|nsfs|fuse.*"}' +
-    ' / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|devtmpfs|overlay|squashfs|autofs|nullfs|nsfs|fuse.*"})',
-  name: "node_uname_info",
-} as const;
-
 export const NO_NODE_METRICS =
   "No node_exporter metrics here (node_boot_time_seconds, node_cpu_seconds_total and the rest), so there's no CPU, memory, disk or uptime per machine. Running node_exporter on each machine and scraping it adds them.";
 
@@ -157,6 +44,8 @@ export type NodeStat = {
   cpuPercent?: number;
   memoryPercent?: number;
   disk?: { mount: string; usedPercent: number };
+  battery?: { percent: number; state?: string };
+  hottestCelsius?: number;
 };
 
 const pct = (value: number) => Math.round(value * 10) / 10;
@@ -164,12 +53,15 @@ const pct = (value: number) => Math.round(value * 10) / 10;
 /** Per machine numbers from node_exporter; `null` when none of its metrics are there. */
 export async function nodeStats(get: PromGet, now: number): Promise<NodeStat[] | null> {
   const run = (promql: string) => get("/api/v1/query", { query: promql, limit: String(SERVER_SERIES_LIMIT) }).catch(() => null);
-  const [uptime, cpu, memory, disk, names] = await Promise.all([
+  const [uptime, cpu, memory, disk, names, battery, batteryState, temperature] = await Promise.all([
     run(NODE_QUERIES.uptime),
     run(NODE_QUERIES.cpu),
     run(NODE_QUERIES.memory),
     run(NODE_QUERIES.disk),
     run(NODE_QUERIES.name),
+    run(NODE_QUERIES.battery),
+    run(NODE_QUERIES.batteryState),
+    run(NODE_QUERIES.temperature),
   ]);
   const nodes = new Map<string, NodeStat>();
   const node = (instance: string) => {
@@ -197,6 +89,31 @@ export async function nodeStats(get: PromGet, now: number): Promise<NodeStat[] |
     }
   }
   if (!nodes.size) return null;
+  // Battery and temperature only for machines node_exporter already gave numbers for.
+  const states = new Map<string, string>();
+  const stateRows = resultOf(batteryState).result;
+  if (Array.isArray(stateRows)) {
+    for (const sample of stateRows as Sample[]) {
+      const { instance, power_supply: supply, status } = sample.metric ?? {};
+      if (instance && supply && status) states.set(`${instance}\u0000${supply}`, clip(batteryStateWords(status), 60));
+    }
+  }
+  const batteryRows = resultOf(battery).result;
+  if (Array.isArray(batteryRows)) {
+    for (const sample of batteryRows as Sample[]) {
+      const instance = sample.metric?.instance;
+      const value = Number(sample.value?.[1]);
+      const entry = instance ? nodes.get(instance) : undefined;
+      // The emptiest battery when a machine has more than one.
+      if (!entry || !Number.isFinite(value) || (entry.battery && entry.battery.percent <= value)) continue;
+      const state = states.get(`${instance}\u0000${sample.metric?.power_supply ?? ""}`);
+      entry.battery = { percent: pct(value), ...(state ? { state } : {}) };
+    }
+  }
+  for (const [instance, { value }] of byInstance(temperature)) {
+    const entry = nodes.get(instance);
+    if (entry) entry.hottestCelsius = pct(value);
+  }
   for (const [instance, { metric }] of byInstance(names)) {
     const entry = nodes.get(instance);
     if (entry && metric.nodename) entry.name = clip(metric.nodename, 60);
@@ -332,7 +249,7 @@ export function createPrometheusConnector(deps: PrometheusDeps = realDeps): Conn
     manifest: {
       id: "prometheus",
       name: "Prometheus",
-      blurb: "Is the homelab OK: firing alerts, targets that are down, and CPU, memory, disk and uptime per machine.",
+      blurb: "Is the homelab OK: firing alerts, targets that are down, CPU, memory, disk, battery and uptime per machine, and any metric found from plain words.",
       kind: "builtin",
       version: 1,
       category: "homelab",
@@ -344,17 +261,24 @@ export function createPrometheusConnector(deps: PrometheusDeps = realDeps): Conn
           id: "health",
           tier: "read",
           description:
-            "One call for \"is everything OK?\" or \"how long has it been up, is anything down?\": firing alerts, targets that are down, and per machine uptime, CPU %, memory % and fullest disk (from node_exporter; `machinesNote` says when those metrics aren't there).",
+            "One call for \"is everything OK?\" or \"how long has it been up, is anything down?\": firing alerts, targets that are down, and per machine uptime, CPU %, memory %, fullest disk, battery % and state, and hottest sensor °C when there are any (from node_exporter; `machinesNote` says when those metrics aren't there).",
           input: z.object({}).strict(),
         },
         { id: "alerts", tier: "read", description: "Alerts firing or pending: name, severity, instance, summary, how long.", input: z.object({}).strict() },
         { id: "targets_down", tier: "read", description: "Scrape targets that are down (job, instance, last error), and how many are up.", input: z.object({}).strict() },
         { id: "uptime", tier: "read", description: "How long each machine has been up and when it booted, longest first (node_exporter).", input: z.object({}).strict() },
         {
+          id: "metrics",
+          tier: "read",
+          description:
+            'Call this first for any number in plain words ("battery", "CPU temperature", "how full is the disk", "network traffic", "fan speed"); no metric names needed. params {"query": "battery", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}. Returns worked-out `answers` for common questions, then the best matching metrics with their current values per series (with range: last, min and max over it), each with the promql it ran.',
+          input: metricsInput,
+        },
+        {
           id: "query",
           tier: "read",
           description:
-            'Any PromQL. params {"promql": "...", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}: without range the current value per series; with one about 30 points per series plus min, max and last. At most 20 series.',
+            'PromQL, when you already have a metric name or promql (metrics gives them). params {"promql": "...", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}: without range the current value per series; with one about 30 points per series plus min, max and last. At most 20 series.',
           input: queryInput,
         },
       ],
@@ -384,6 +308,10 @@ export function createPrometheusConnector(deps: PrometheusDeps = realDeps): Conn
           return shapeTargets(await get("/api/v1/targets", { state: "active" }), now);
         case "uptime":
           return uptime(get, now);
+        case "metrics": {
+          const { query, range } = metricsInput.parse(params ?? {});
+          return findMetrics(get, query, range, now);
+        }
         case "query": {
           const { promql, range } = queryInput.parse(params ?? {});
           return runQuery(get, promql, range, now);

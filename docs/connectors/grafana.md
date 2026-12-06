@@ -8,13 +8,15 @@ since: 2026-12-06
 actions:
   - alerts
   - dashboards
+  - panels
+  - metrics
   - recent
   - query
 ---
 
 # Grafana
 
-Grafana's alerts, links to your dashboards, recent events such as deploys and restarts, and metrics through Grafana's Prometheus data source, so Grafana credentials alone are enough.
+Grafana's alerts, links to your dashboards, the number on any panel you look at, recent events such as deploys and restarts, and metrics through Grafana's Prometheus data source, so Grafana credentials alone are enough.
 
 Reference: [service accounts](https://grafana.com/docs/grafana/latest/administration/service-accounts/), [search API](https://grafana.com/docs/grafana/latest/developers/http_api/folder_dashboard_search/), [annotations API](https://grafana.com/docs/grafana/latest/developers/http_api/annotations/), [data source API and proxy](https://grafana.com/docs/grafana/latest/developers/http_api/data_source/), [alerting API spec](https://github.com/grafana/grafana/blob/main/pkg/services/ngalert/api/tooling/post.json), [HTTP API and the move to `/apis`](https://grafana.com/docs/grafana/latest/developers/http_api/).
 
@@ -27,6 +29,8 @@ Reference: [service accounts](https://grafana.com/docs/grafana/latest/administra
 | "Is Grafana alerting on anything?" | "One alert: NAS disk over 90%, firing for an hour." |
 | "Open the NAS dashboard." | She finds its link, then opens it in your browser. |
 | "Did anything restart overnight?" | "Jellyfin restarted 8 hours ago. Nothing else." |
+| "What does the battery graph say?" | She finds the "Battery" panel on Node Exporter Full and reads its number: "76%." |
+| "What's the CPU temperature?" | She looks it up in plain words through Grafana's Prometheus data source. |
 | "What's the load on the homeserver?" | She queries `node_load1` through Grafana's Prometheus data source. |
 
 Opening a dashboard uses Nefarith's existing ability to open links on your Mac. The connector only finds the link.
@@ -39,9 +43,28 @@ Grafana-managed alert instances that are firing (`Alerting`) or `Pending`, firin
 
 ### `dashboards`
 
-Input: optionally `query`, part of a dashboard's name.
+Input: optionally `query`, part of a dashboard's name (`search`, `q`, `name` and `title` are taken as it). To read a number off a dashboard, `panels` does it in one call.
 
 Up to 20 matching dashboards: `title`, `folder` ("General" at the top level), the full `url`, and up to 5 tags.
+
+### `panels`
+
+The graph you're looking at. Inputs: `query`, words from the panel's title ("battery", "CPU temp"; `title`, `search`, `panel` and `name` are taken as `query`), and optionally `range` (as in `query`; "last hour" and the like in the words set it too).
+
+Reads up to 20 dashboards, opens collapsed rows, and matches panel titles (with the same synonyms as [`metrics`](prometheus.md#metrics)), and a little their queries. Up to 3 panels about as good as the best match each come back with:
+
+| Field | What it is |
+| --- | --- |
+| `dashboard`, `panel` | Their titles. |
+| `url` | The panel on its own (`?viewPanel=`). |
+| `unit` | The panel's unit (`percent`, `celsius`, `bytes`…), as Grafana shows it. |
+| `queries` | Up to 3 of its visible queries, each run now: the `promql` with the dashboard's variables filled in, its `legend`, shared `labels`, then `value` or `values` (as in `metrics`). A query on another kind of data source (Loki, InfluxDB) says so in `note` and isn't run. |
+
+Variables are filled the way the dashboard is saved, escaped as Grafana does: a multi-value or include-all variable (`multi`, `includeAll`) is regex-escaped and joined with `|` (`instance=~"10\\.0\\.0\\.1:9100|nas"`); a plain one is used as written. Either way backslashes and quotes are escaped for the PromQL string. All uses the variable's custom all value when it has one, else `=~".+"`, and `!~".+"` when excluded (every value excluded). A variable with no saved value matches anything (`=~".*"`). `$__rate_interval` is `5m`, `$__interval` `1m`, `$__range` the range asked for (`1h` without one). The panel's own data source is used (a data source variable is filled in too); only if that one answers 401, 403 or 404 (gone, or not this account's) is the default Prometheus one tried. A query Prometheus rejects fails as it is, in `note`. `alsoMatched` lists other matching panels; `hint` says when none matched.
+
+### `metrics`
+
+Prometheus's [`metrics`](prometheus.md#metrics) through Grafana's Prometheus data source: any number in plain words, worked-out answers first, plus `dataSource` (counted in the size budget).
 
 ### `recent`
 
@@ -51,7 +74,7 @@ Annotations from that window, newest first, up to 20 of the latest 50: `when`, `
 
 ### `query`
 
-Inputs: `promql`, and optionally `range` (`15m`, `1h`, `3h`, `6h`, `12h`, `24h`, `7d`). The same answer as Prometheus's [`query`](prometheus.md#query): at most 20 series, a range about 30 points each, plus `dataSource` (which one answered).
+Inputs: `promql` (`query` and `expr` are taken as it), and optionally `range` (`15m`, `1h`, `3h`, `6h`, `12h`, `24h`, `7d`). The same answer as Prometheus's [`query`](prometheus.md#query): at most 20 series, a range about 30 points each, plus `dataSource` (which one answered).
 
 The Prometheus data source is found by itself: the default Prometheus data source, else the first. A Viewer may not be allowed to list data sources; then it reads the ones your sign-in can use from Grafana's front-end settings. If neither works, set **Prometheus data source UID** (in Grafana: Connections › Data sources › your Prometheus; the UID is the last part of its address).
 
@@ -84,7 +107,8 @@ To make a service account token (you need to be a Grafana admin):
   - `/api/prometheus/grafana/api/v1/alerts` for alerts (Grafana's Prometheus-compatible alert list, from its alerting API spec)
   - `/api/search?type=dash-db&limit=20&query=…` for dashboards
   - `/api/annotations?from=…&to=…&limit=50` for recent events (times in epoch milliseconds)
-  - `/api/datasources` (or `/api/frontend/settings`) to find the Prometheus data source, then `/api/datasources/proxy/uid/:uid/api/v1/query` or `…/query_range` through Grafana's data source proxy
+  - `/api/datasources` (or `/api/frontend/settings`) to find the Prometheus data source, then `/api/datasources/proxy/uid/:uid/api/v1/query`, `…/query_range`, `…/label/__name__/values` and `…/metadata` through Grafana's data source proxy
+  - `/api/search?type=dash-db&limit=100`, then `/api/dashboards/uid/:uid` for up to 20 dashboards (5 at a time) for `panels`
   - `/api/health` and `/api/search?limit=1` for Check
 - **Sign-in:** `Authorization: Bearer <token>`, or `Authorization: Basic` with the username and password.
 - **`/api` and `/apis`:** from Grafana 13, the `/api` routes are deprecated in favour of `/apis`. Grafana says the old routes stay fully working but won't be updated, and not everything has an `/apis` equivalent yet. The connector uses `/api`; it'll move when the `/apis` versions cover these reads.
@@ -103,7 +127,8 @@ To make a service account token (you need to be a Grafana admin):
 
 - Only Grafana-managed alerts. Alerts in Prometheus's own rules come through the [Prometheus](prometheus.md) connector.
 - The alerts endpoint is in Grafana's alerting API specification rather than its main HTTP API pages. States are Grafana's (`Alerting`, `Pending`, `NoData`, `Error`), not Prometheus's.
-- `query` needs a Prometheus data source in Grafana. Loki, InfluxDB and others aren't queried.
+- `query`, `metrics` and `panels` need a Prometheus data source in Grafana. Loki, InfluxDB and others aren't queried.
+- `panels` reads the first 20 dashboards the search returns and says so when there were more. Panels from a library panel without their own queries are noted, not run. Variables chained from other variables use their saved values, not a fresh lookup.
 - With the Viewer role, `query` works through the proxy; whether your Grafana lets a Viewer list data sources depends on its version and settings, hence the fallbacks above.
 
 ## Troubleshooting
@@ -120,4 +145,5 @@ To make a service account token (you need to be a Grafana admin):
 
 ## Changes
 
+- **6 Dec 2026:** `panels` (the number on the graph you see, by its title) and `metrics` (any number in plain words). `query` takes `query` and `expr` as `promql`.
 - **6 Dec 2026:** First version. `alerts`, `dashboards`, `recent`, and `query` through the Prometheus data source proxy. Sign in with a Viewer service account token or a Grafana username and password.

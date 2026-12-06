@@ -36,7 +36,7 @@ Each event has: `id` (to change it later), `title`, `when` ("Tue 9 Dec 10:00–1
 
 ### `agenda`
 
-Inputs: `days` 1–14 (default 1, today). From midnight today. Up to 40 events, with `more` saying how many were left out.
+Inputs (all optional): nothing for today; `days` 1–31 for that many days from today; `date` (`2027-01-09`, any day, past or future) for that day, with `days` for more from it; or `from` and `to` for a stretch (a bare `to` day counts whole), 31 days at most. `day` is read as `date`, and `start`/`startDate` and `end`/`endDate`/`until` as `from` and `to`. The answer opens with `days` ("Sat 9 Jan 2027"), then `from`/`to` with your offset. Up to 40 events, with `more` saying how many were left out.
 
 ### `search`
 
@@ -48,7 +48,7 @@ Inputs: `from`, `to` (up to 31 days apart). Returns `busy` (merged blocks) and `
 
 ## What it changes
 
-Changes run only while **Allow changes** is on, and only when your latest message asks for that kind of change ("add…", "move…", "delete…"; a question like "what's on today?" asks for nothing). They never run on the first try: she reads the change back in the hub's own words (if she doesn't say them, they're added to her reply) and waits for your clear yes ("yes", "go ahead", 「はい」), your very next message, right after her read-back. Only the companion who read it back can carry it out; one change waits at a time, and a newer one replaces it. Anything else, or a change of plan ("yes, but at 11"), cancels it. With more than one account signed in, the read-back ends with the account. A change that doesn't answer in time may still have gone through: she says so and doesn't try again by herself.
+Changes run only while **Allow changes** is on, and only when you've asked for that kind of change ("add…", "move…", "delete…"; a question like "what's on today?" asks for nothing). The ask stands while you add details, correct them, say "try again" or "go ahead" (not a plain question), with the companion you asked or the one she handed it to: up to 6 of your messages and 15 minutes later, until it's done or you say no ("no", "never mind", "cancel that"). They never run on the first try: she reads the change back in the hub's own words (if she doesn't say them, they're added to her reply) and waits for your clear yes ("yes", "go ahead", 「はい」), your very next message, right after her read-back. Only the companion who read it back can carry it out. Changes she queues in one reply (up to 3, such as the same event on Google and Apple Calendar) are read back together, each naming its calendar ("…, in Google Calendar."), and your one yes runs each once; a change in a later reply replaces them. Anything else, or a change of plan ("yes, but at 11"), cancels it. With more than one account signed in, the read-back ends with the account. A change that doesn't answer in time may still have gone through: she says so and doesn't try again by herself.
 
 ### `add`
 
@@ -140,3 +140,4 @@ In **Testing**, Google ends the sign-in after 7 days; the Mac app asks you to si
 ## Changes
 
 - **6 Dec 2026:** First version: agenda, search, free time, and add, edit and delete with a yes first.
+- **6 Dec 2026:** `agenda` reads any day or stretch (`date`, `from`/`to`, up to 31 days); a request stands across your follow-ups; a change the calendar turns down is said as "didn't make that change", not "couldn't be read".

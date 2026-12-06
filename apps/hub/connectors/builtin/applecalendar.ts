@@ -5,6 +5,7 @@ import { clip } from "./http.ts";
 import {
   addInput,
   addSummary,
+  AGENDA_HELP,
   agendaInput,
   agendaRange,
   checkName,
@@ -17,6 +18,7 @@ import {
   freeInput,
   freeTime,
   localStamp,
+  rangeWords,
   MAX_FREE_DAYS,
   readRange,
   resolveSpan,
@@ -139,7 +141,7 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
         {
           id: "agenda",
           tier: "read",
-          description: 'What\'s on from today, across every calendar in the Mac\'s Calendar app: params {"days": 1–14 (default 1)}. Title, when, calendar, account, place, id; on their clock.',
+          description: AGENDA_HELP("across every calendar in the Mac's Calendar app"),
           input: agendaInput,
         },
         {
@@ -210,10 +212,10 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
       const timeZone = deps.timeZone();
       switch (action) {
         case "agenda": {
-          const { days = 1 } = agendaInput.parse(params ?? {});
-          const range = agendaRange(days, deps.now(), timeZone);
+          const range = agendaRange(agendaInput.parse(params ?? {}), deps.now(), timeZone);
           const { list, cutAt } = await eventsWithCut("agenda", range, ctx.signal);
           return {
+            days: rangeWords(range, timeZone),
             from: localStamp(range.fromMs, timeZone),
             to: localStamp(range.toMs, timeZone),
             count: list.length,

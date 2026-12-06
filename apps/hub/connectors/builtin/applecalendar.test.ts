@@ -56,6 +56,19 @@ describe("apple calendar connector", () => {
     assert.equal(result.events[2]!.start, "2026-12-06T17:00+05:30");
   });
 
+  it("asks the Mac for any day she names (6 Dec: January ninth)", async () => {
+    const { adapter, asked } = fakeMac(() => ({ ok: true, data: { events: [] } }));
+    const result = (await adapter.invoke("agenda", { date: "2027-01-09" }, ctx)) as { days: string; count: number };
+    assert.equal(result.days, "Sat 9 Jan 2027");
+    assert.equal(result.count, 0);
+    await adapter.invoke("agenda", { from: "2027-01-09", to: "2027-01-12" }, ctx);
+    assert.deepEqual(asked, [
+      { op: "agenda", params: { from: "2027-01-08T18:30:00.000Z", to: "2027-01-09T18:30:00.000Z" } },
+      { op: "agenda", params: { from: "2027-01-08T18:30:00.000Z", to: "2027-01-12T18:30:00.000Z" } },
+    ]);
+    await assert.rejects(adapter.invoke("agenda", { from: "2027-01-01", to: "2027-03-01" }, ctx), /31 days or fewer/);
+  });
+
   it("searches with the query, and works out free time here", async () => {
     const { adapter, asked } = fakeMac((entry) => ({ ok: true, data: { events: entry.op === "search" ? [EVENTS[0]] : EVENTS } }));
     const found = (await adapter.invoke("search", { query: "dent", from: "2026-12-01", to: "2026-12-31" }, ctx)) as { events: { title: string }[] };

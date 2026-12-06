@@ -79,7 +79,7 @@ describe("Prometheus connector", () => {
     assert.deepEqual(manifest.auth, { kind: "token" });
     assert.deepEqual(manifest.secrets.map((secret) => [secret.key, secret.optional]), [["token", true], ["username", true], ["password", true]]);
     assert.deepEqual(manifest.config.map((field) => [field.key, field.type, field.required]), [["url", "url", true]]);
-    assert.deepEqual(manifest.actions.map((action) => [action.id, action.tier]), [["health", "read"], ["alerts", "read"], ["targets_down", "read"], ["uptime", "read"], ["query", "read"]]);
+    assert.deepEqual(manifest.actions.map((action) => [action.id, action.tier]), [["health", "read"], ["alerts", "read"], ["targets_down", "read"], ["uptime", "read"], ["metrics", "read"], ["query", "read"]]);
     const query = manifest.actions.find((action) => action.id === "query")!.input;
     assert.equal(query.safeParse({ promql: "up" }).success, true);
     assert.equal(query.safeParse({ promql: "up", range: "6h" }).success, true);
@@ -87,6 +87,15 @@ describe("Prometheus connector", () => {
     assert.equal(query.safeParse({ promql: "up", range: "1y" }).success, false);
     assert.equal(query.safeParse({ promql: "x".repeat(2001) }).success, false);
     assert.equal(query.safeParse({ promql: "up", url: "http://elsewhere" }).success, false);
+    // The names she reaches for first are taken as promql (a live chat, 6 Dec, sent "query" twice).
+    assert.deepEqual(query.safeParse({ query: "node_power_supply_capacity" }).data, { promql: "node_power_supply_capacity" });
+    assert.deepEqual(query.safeParse({ expr: "up", window: "1h" }).data, { promql: "up", range: "1h" });
+    assert.equal(query.safeParse({ promql: "up", query: "up" }).success, false);
+    const metrics = manifest.actions.find((action) => action.id === "metrics")!;
+    assert.match(metrics.description, /Call this first for any number in plain words/);
+    assert.deepEqual(metrics.input.safeParse({ query: "battery", range: "1h" }).data, { query: "battery", range: "1h" });
+    assert.deepEqual(metrics.input.safeParse({ search: "battery" }).data, { query: "battery" });
+    assert.equal(metrics.input.safeParse({}).success, false);
   });
 
   it("answers health: alerts, targets down, and each machine", async () => {

@@ -10,6 +10,8 @@ import type { ChangeKind } from "./types.ts";
  * ("anything new in my inbox?", "did my mom reply?", 「今日の予定は？」) never
  * asks for anything, and neither does a word that only names a change
  * ("the reply", "my schedule").
+ * Standing: a request made a few messages back still counts while they add details, correct them
+ * or say "try again" (`changesStanding`), until it's done, declined or replaced.
  * Yes: their message after she read the change back is a clear yes, and
  * nothing else. "Yes, but at 11" is a change, not a yes; so is anything
  * longer than a short answer.
@@ -228,11 +230,180 @@ export function asksForChange(ownerText: string, previousReply?: string, kind?: 
   return kind ? asked.includes(kind) : asked.length > 0;
 }
 
-/** Text as compared for a read-back: letters and digits only, any case. */
-const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/**
+ * A request stands across the owner's follow-ups (6 Dec: "add a coffee tomorrow at 11" → the
+ * friend's name → a correction → "try again" got "their latest message didn't ask you to add
+ * anything"). Their latest message may add details, correct them, say "try again" or "go ahead",
+ * or go to another companion: the kind they asked for a few messages back still counts until it's
+ * done, declined ("no", "never mind", "cancel that"), or a newer request replaces it. Only the
+ * owner's own messages count, never a tool result or a reply. The read-back and their very next
+ * yes stay exactly as strict.
+ */
+/** How many of the owner's messages before the latest one a request may stand across. */
+export const STANDING_MESSAGES = 6;
+/** How long a request stands, from when they made it to their latest message. */
+export const STANDING_MS = 15 * 60_000;
 
-/** Her reply has the hub's read-back in it, word for word (punctuation and case aside). */
+/** An owner timestamp more than this far ahead of the clock it's compared with is not believed. */
+export const CLOCK_SKEW_MS = 60_000;
+
+/**
+ * One of the owner's earlier messages: its words, when (ms), the reply just before it (a yes may
+ * answer its offer), and the companions who answered it, in order (a summon brings the next one on).
+ */
+export type OwnerLine = { text: string; at: number; replyBefore?: string; answeredBy?: readonly string[] };
+
+/** Ends what they asked for, anywhere in the message. "Cancel that meeting" is a delete, not this. */
+const EN_DECLINE = new RegExp(
+  [
+    String.raw`\bnever\s*mind\b`,
+    String.raw`\bnvm\b`,
+    String.raw`\bforget\s+(?:it|that|about\s+(?:it|that))\b`,
+    String.raw`\bscratch\s+that\b`,
+    String.raw`\bchanged\s+my\s+mind\b`,
+    String.raw`\b(?:don't|dont|do\s+not)\s+worry(?:\s+about\s+(?:it|that))?\b`,
+    String.raw`\bnot\s+needed\b`,
+    String.raw`\bi'?ll\s+(?:do\s+it\s+myself|handle\s+it|do\s+it|sort\s+it(?:\s+out)?)\b`,
+    String.raw`\b(?:cancel|drop|skip|leave)\s+(?:it|that|this)(?:\s+(?:then|please|for\s+now))?\s*(?:[.!,]|$)`,
+    String.raw`\b(?:don't|dont|do\s+not)\s+(?:bother|do\s+(?:it|that)|add|schedule|book|change|move|edit|delete|remove|cancel|draft|send|make)\b`,
+    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:want|need)\s+(?:it|that|to)\b`,
+    String.raw`\bno\s+need\b`,
+    String.raw`\bnot\s+any\s*more\b`,
+    String.raw`\blet's\s+not\b`,
+    String.raw`\bhold\s+off\b`,
+    // The whole message: "I'm good", "no, I'm good thanks", "cancel", "skip".
+    String.raw`^(?:(?:no|nah|nope|oh|actually)[\s,]+)?i'?m\s+good(?:[\s,]+thanks?(?:\s+you)?)?$`,
+    String.raw`^(?:just\s+)?(?:cancel|skip)(?:\s+(?:it|that|please))?$`,
+  ].join("|"),
+  "i",
+);
+/** A refusal that is the whole message: "no", "nope, thanks", "not now", "stop", "nah". */
+const EN_DECLINE_WORDS = new Set(["no", "nope", "nah", "not", "now", "thanks", "thank", "you", "stop", "please", "it", "that", "ok", "okay", "oh", "um", "actually", "dont", "don't"]);
+const EN_DECLINE_CORE = new Set(["no", "nope", "nah", "stop"]);
+const JP_DECLINE = /やっぱり(?:いい|いらない|やめ)|やっぱなし|やめて|やめとく|やめよう|やめた|いらない|しなくていい|しないで|なしで|キャンセルで|取り消しで|もういい|^いいえ|^いや(?:$|[、,]|だ|です)|結構|大丈夫|^なし$/;
+
+/** Trailing punctuation off, so "Cancel." and 「なし。」 meet the anchored forms. */
+const bare = (text: string) => text.trim().replace(/[\s。．.!！?？…~〜ー]+$/u, "").trim();
+
+/** The message ends what they asked for: a no, "never mind", "cancel that", 「やっぱりいい」. */
+export function declines(text: string): boolean {
+  const trimmed = bare(text.replace(/[’‘]/g, "'"));
+  if (!trimmed) return false;
+  if (hasJapanese(trimmed)) return JP_DECLINE.test(trimmed.replace(/\s+/g, ""));
+  if (EN_DECLINE.test(trimmed)) return true;
+  const tokens = words(trimmed);
+  return tokens.length > 0 && tokens.length <= 5 && tokens.some((word) => EN_DECLINE_CORE.has(word)) && tokens.every((word) => EN_DECLINE_WORDS.has(word));
+}
+
+/** Opens a plain question without its question mark (spoken): "what's on Friday", "anything else". Not "do it". */
+const EN_ASK = /^(?:what|what's|whats|when|where|who|whom|whose|why|how|which|any|anything|anyone|is\s+there|are\s+there)\b/i;
+/** Leading words before a polite "can you…": "now", "okay", "so"… */
+const LEAD_FILLER = /^(?:(?:ok(?:ay)?|hey|hi|so|now|then|well|and|also|please|pls|oh|um+|uh+|actually|alright|right|but)[\s,]+)+/i;
+const POLITE_ASK = /^(?:can|could|would|will)\s+(?:you|u)\b/i;
+
+/**
+ * The message is a plain question ("anything else in my inbox?", 「明日の予定は？」): its last sentence
+ * asks something and none of it is a polite request ("can you try again?", "could you add it now?").
+ */
+export function isPlainQuestion(text: string): boolean {
+  const parts = sentences(text);
+  if (!parts.length) return false;
+  for (const part of parts) {
+    if (hasJapanese(part)) {
+      if (JP_POLITE.test(part.replace(/\s+/g, ""))) return false;
+    } else if (POLITE_ASK.test(part.replace(LEAD_FILLER, "").replace(/^[A-Z][\p{L}'-]{1,20},\s+/u, ""))) return false;
+  }
+  const last = parts.at(-1)!;
+  if (hasJapanese(last)) {
+    const compact = last.replace(/\s+/g, "");
+    return /[?？]$/.test(compact) || /(?:か|かな|の)[。]?$/.test(compact) || JP_QUESTION_WORD.test(compact);
+  }
+  const body = last.replace(LEAD_FILLER, "");
+  // "How about 12?" and "what about Friday?" change the details; they don't ask about anything.
+  if (/^(?:how|what)\s+about\b/i.test(body)) return false;
+  return /\?\s*$/.test(body) || EN_ASK.test(body);
+}
+
+/** Drafts run with no read-back, so only the latest message can ask for one: never a standing request. */
+const STANDS: readonly ChangeKind[] = ["add", "edit", "delete"];
+
+/**
+ * Who a request was made to, and who it was handed to: the companions who answered it, then any who
+ * came on right after one of those in a later round (a summon). `speaker` must be one of them, or
+ * have been brought on this round by one (`arrivedFrom`).
+ */
+function handledBy(lines: readonly OwnerLine[], speaker: string, arrivedFrom: string | null): boolean {
+  const allowed = new Set(lines[0]?.answeredBy ?? []);
+  for (const line of lines.slice(1)) {
+    const order = line.answeredBy ?? [];
+    for (let index = 1; index < order.length; index += 1) if (allowed.has(order[index - 1]!)) allowed.add(order[index]!);
+  }
+  return allowed.has(speaker) || (arrivedFrom !== null && allowed.has(arrivedFrom));
+}
+
+/**
+ * The kinds of change still standing from the owner's earlier messages (oldest first, the latest
+ * left out): the newest request among the last few, made at most 15 minutes before `nowMs`, with no
+ * no or "never mind" after it, and not made before a change last ran in this chat (`settledAt`).
+ * With `speaker`, only for the companion it was made or handed to. Never a draft.
+ */
+export function standingKinds(
+  earlier: readonly OwnerLine[],
+  nowMs: number,
+  settledAt: number | null = null,
+  who?: { speaker: string; arrivedFrom?: string | null },
+): ChangeKind[] {
+  if (!Number.isFinite(nowMs)) return [];
+  const recent = earlier.slice(-STANDING_MESSAGES);
+  for (let index = recent.length - 1; index >= 0; index -= 1) {
+    const line = recent[index]!;
+    if (!Number.isFinite(line.at) || line.at > nowMs + CLOCK_SKEW_MS || nowMs - line.at > STANDING_MS) return [];
+    if (settledAt !== null && line.at <= settledAt) return [];
+    const all = changesAsked(line.text, line.replyBefore);
+    const asked = all.filter((kind) => STANDS.includes(kind));
+    if (asked.length) return !who || handledBy(recent.slice(index), who.speaker, who.arrivedFrom ?? null) ? asked : [];
+    // A draft asked for then is a newer request: what came before it doesn't stand past it.
+    if (all.length || declines(line.text)) return [];
+  }
+  return [];
+}
+
+/**
+ * What the owner has asked her to change, as of their latest message: what it asks for itself, or,
+ * when it asks for nothing, doesn't decline and isn't a plain question, a request still standing from
+ * just before it (never a draft; only for the companion it was made or handed to).
+ */
+export function changesStanding(args: {
+  ownerText: string;
+  previousReply?: string;
+  earlier?: readonly OwnerLine[];
+  nowMs?: number;
+  settledAt?: number | null;
+  speaker?: string;
+  arrivedFrom?: string | null;
+}): ChangeKind[] {
+  const own = changesAsked(args.ownerText, args.previousReply);
+  if (own.length || declines(args.ownerText) || isPlainQuestion(args.ownerText) || !args.earlier?.length) return own;
+  const who = args.speaker ? { speaker: args.speaker, arrivedFrom: args.arrivedFrom ?? null } : undefined;
+  return standingKinds(args.earlier, args.nowMs ?? Date.now(), args.settledAt ?? null, who);
+}
+
+/** A read-back as a pattern: its words in order, anything but letters and digits between, and nothing more of the sentence after it. */
+function readBackPattern(summary: string): RegExp | null {
+  const runs = summary.match(/[\p{L}\p{N}]+/gu);
+  if (!runs?.length) return null;
+  const escaped = runs.map((run) => run.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  // Before: not inside a word. After: only closing marks, then a sentence end or the end of the reply.
+  return new RegExp(String.raw`(?<![\p{L}\p{N}])${escaped.join(String.raw`[^\p{L}\p{N}]*`)}(?=[\s"'”’」)\]]*(?:[.!?。！？…]|$))`, "giu");
+}
+
+/** How many times her reply says this read-back whole (punctuation and case aside; a longer sentence it starts doesn't count). */
+export function readBackCount(reply: string, summary: string): number {
+  const pattern = readBackPattern(summary);
+  return pattern ? [...reply.matchAll(pattern)].length : 0;
+}
+
+/** Her reply has the hub's read-back in it, word for word and whole. */
 export function saysReadBack(reply: string, summary: string): boolean {
-  const want = plain(summary);
-  return want.length > 0 && plain(reply).includes(want);
+  return readBackCount(reply, summary) > 0;
 }

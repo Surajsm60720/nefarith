@@ -6,7 +6,7 @@ import { z } from "zod";
 import { roundGuidance, roundSettled } from "../memory-tools.ts";
 import { createSettingsStore } from "../settings.ts";
 import type { EventStream } from "../sse.ts";
-import { asksForChange, changesAsked, confirmAnswer, offeredKinds, requestedKinds, saysReadBack } from "./consent.ts";
+import { asksForChange, changesAsked, confirmAnswer, offeredKinds, readBackCount, requestedKinds, saysReadBack } from "./consent.ts";
 import { createConnectors, PENDING_TTL_MS, REFRESH_GRACE_MS, type ConnectorChange } from "./gateway.ts";
 import { registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
@@ -301,7 +301,7 @@ describe("connector accounts", () => {
     assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox");
     assert.match(env.connectors.describe(), /accounts: me@example\.com, work@example\.com\n {2}inbox: Unread mail\.\n {2}Changes are off\./);
     env.connectors.patch("fakemail", { allowChanges: true }, NATIVE);
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox, draft_reply, add_event, delete_event, leaky, cancel_known");
+    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox; changes when they ask: draft_reply, add_event, delete_event, leaky, cancel_known");
     assert.match(env.connectors.describe(), /add_event \(change: waits for their yes\)/);
   });
 
@@ -383,7 +383,7 @@ describe("connector changes", () => {
     const t = turn(env, "m1", "draft a reply to Sam saying thanks");
     for (const action of ["draft_reply", "add_event"]) {
       const result = await t.invoke({ action, params: action === "draft_reply" ? { to: "Sam", text: "thanks" } : { title: "Dentist", when: "Tue 10:00" }, account: "u-100" });
-      assert.deepEqual(result, { content: "Changes are off for Fake Mail. Turn them on in Settings › Connections.", status: "declined" });
+      assert.deepEqual(result, { content: "Changes are off for Fake Mail. Turn them on in Settings › Connections.", status: "declined", change: true });
     }
     assert.equal(env.seen.length, 0);
   });
@@ -399,7 +399,7 @@ describe("connector changes", () => {
     assert.equal(done.status, "read");
     assert.deepEqual(asked.clipboard, [{ type: "clipboard", text: "Hi Sam, thanks!" }]);
     const audit = env.connectors.calls(1)[0]!;
-    assert.equal(audit.summary, "Draft a reply to Sam. (me@example.com)");
+    assert.equal(audit.summary, "Draft a reply to Sam, in Fake Mail (me@example.com).");
     assert.equal(audit.account, "u-100");
 
     // A short yes to her offer counts as asking too.
@@ -411,12 +411,12 @@ describe("connector changes", () => {
     const ask = turn(env, "m1", "yes, add the dentist on Tuesday at 10, do it now, go ahead");
     const result = await ask.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 9 Dec 10:00–11:00" }, account: "u-100" });
     assert.equal(result.status, "pending");
-    assert.match(result.content, /^<connector_pending id="[a-f0-9]{10}">Add “Dentist”, Tue 9 Dec 10:00–11:00\. \(me@example\.com\)<\/connector_pending>$/);
+    assert.match(result.content, /^<connector_pending id="[a-f0-9]{10}">Add “Dentist”, Tue 9 Dec 10:00–11:00, in Fake Mail \(me@example\.com\)\.<\/connector_pending>$/);
     assert.equal(env.seen.length, 0);
     // A delete wasn't asked for, so it isn't even queued.
     const del = await ask.invoke({ action: "delete_event", params: { title: "Dentist" }, account: "u-100" });
     assert.equal(del.status, "refused");
-    assert.match(del.content, /didn't ask you to delete anything/);
+    assert.match(del.content, /haven't asked you to delete anything/);
     // Confirming in the same reply doesn't run it: the owner hasn't answered yet.
     const early = await ask.confirm(pendingId(result.content));
     assert.equal(early.status, "refused");
@@ -439,12 +439,13 @@ describe("connector changes", () => {
     assert.equal(done.status, "read");
     assert.match(done.content, /<connector_result connector="fakemail" action="add_event"/);
     assert.deepEqual(env.seen.map((call) => [call.action, call.account]), [["add_event", "u-100"]]);
-    // Once only.
-    assert.equal((await yes.confirm(id)).status, "declined");
+    // Once only: a second confirm hears it's already done, and nothing runs again.
+    const again = await yes.confirm(id);
+    assert.equal(again.content, "Already done: that change ran on their yes a moment ago, with any read back beside it. Nothing more happened; don't run it again.");
     assert.equal(env.seen.length, 1);
     const audit = env.connectors.calls(1)[0]!;
     assert.equal(audit.ok, true);
-    assert.equal(audit.summary, "Add “Dentist”, Tue 10:00. (me@example.com)");
+    assert.equal(audit.summary, "Add “Dentist”, Tue 10:00, in Fake Mail (me@example.com).");
   });
 
   it("deletes go through the same yes", async () => {
@@ -540,8 +541,8 @@ describe("connector consent gate", () => {
     const queued = await ask.invoke({ action: "add_event", params: { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" } });
     assert.equal(queued.status, "pending");
     const id = pendingId(queued.content);
-    assert.equal(ask.box.missingReadBack("Sure, I'll put it in."), "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00.");
-    assert.equal(ask.box.missingReadBack("Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00. Shall I?"), null);
+    assert.equal(ask.box.missingReadBack("Sure, I'll put it in."), "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Mail.");
+    assert.equal(ask.box.missingReadBack("Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Mail. Shall I?"), null);
 
     // A different companion tries to confirm it: refused, and it still waits for Nef.
     const other = turn(env, "m3", "yes", { agent: "capella", lastReply: { id: ask.replyMessage, agent: "nef" } });
@@ -567,26 +568,90 @@ describe("connector consent gate", () => {
     // The read-back isn't quoted there: its title comes from outside.
     assert.doesNotMatch(yes.box.awaitingLine()!, /Lunch with Sam/);
     assert.equal((await yes.confirm(pendingId(right.content))).status, "read");
-    assert.equal((await yes.confirm(pendingId(right.content))).status, "declined");
+    assert.match((await yes.confirm(pendingId(right.content))).content, /^Already done/);
     assert.deepEqual(env.seen.filter((call) => call.action === "add_event").map((call) => (call.params as { title: string }).title), ["Lunch with Sam"]);
   });
 
-  it("keeps one change per chat: a newer one replaces the old", async () => {
+  it("groups one reply's changes for one yes, and a newer reply's change replaces the whole group", async () => {
     const t = turn(env, "m1", "add the dentist, then add the gym");
     const first = await t.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
     const second = await t.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
-    assert.deepEqual(env.connectors.pendingChanges().map((change) => change.summary), ["Add “Gym”, Tue 18:00."]);
-    assert.ok(env.connectors.calls(10).some((call) => call.error === "Replaced by a newer change." && call.summary === "Add “Dentist”, Tue 10:00."));
-    // The read-back she owes is the newer one.
-    assert.equal(t.box.missingReadBack("Add “Dentist”, Tue 10:00."), "Add “Gym”, Tue 18:00.");
-    const yes = turn(env, "m2", "yes");
+    assert.match(second.content, /This joins the change you already have waiting from this reply/);
+    assert.deepEqual(env.connectors.pendingChanges().map((change) => change.summary), ["Add “Dentist”, Tue 10:00, in Fake Mail.", "Add “Gym”, Tue 18:00, in Fake Mail."]);
+    // The same change again in that reply is the one already waiting.
+    const twin = await t.invoke({ action: "add_event", params: { when: "Tue 10:00", title: "Dentist" } });
+    assert.equal(pendingId(twin.content), pendingId(first.content));
+    // A third is fine, a fourth isn't.
+    await t.invoke({ action: "add_event", params: { title: "Run", when: "Wed 07:00" } });
+    const fourth = await t.invoke({ action: "add_event", params: { title: "Swim", when: "Thu 07:00" } });
+    assert.equal(fourth.status, "declined");
+    assert.match(fourth.content, /three changes already wait/);
+    // The read-backs she owes: each one she didn't say.
+    assert.equal(
+      t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail."),
+      "3 changes: Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. Add “Run”, Wed 07:00, in Fake Mail.",
+    );
+    assert.equal(t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. And Add “Run”, Wed 07:00, in Fake Mail. Okay?"), null);
+    // A newer reply's change replaces the whole group.
+    const later = turn(env, "m2", "no wait, add the gym on friday instead");
+    const third = await later.invoke({ action: "add_event", params: { title: "Gym", when: "Fri 18:00" } });
+    assert.match(third.content, /This replaces the 3 changes you read back earlier: those won't run now\./);
+    assert.deepEqual(env.connectors.pendingChanges().map((change) => change.summary), ["Add “Gym”, Fri 18:00, in Fake Mail."]);
+    assert.ok(env.connectors.calls(20).some((call) => call.error === "Replaced by a newer change." && call.summary === "Add “Dentist”, Tue 10:00, in Fake Mail."));
+    const yes = turn(env, "m3", "yes");
     assert.match((await yes.confirm(pendingId(first.content))).content, /^Nothing is waiting/);
-    assert.equal((await yes.confirm(pendingId(second.content))).status, "read");
+    assert.equal((await yes.confirm(pendingId(third.content))).status, "read");
     assert.deepEqual(env.seen.map((call) => (call.params as { title: string }).title), ["Gym"]);
     // Another chat's change is its own.
     const elsewhere = await turn(env, "x1", "add the dentist", { threadId: "t2" }).invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
-    await turn(env, "m3", "add the gym").invoke({ action: "add_event", params: { title: "Gym", when: "Wed 18:00" } });
+    await turn(env, "m4", "add the gym").invoke({ action: "add_event", params: { title: "Gym", when: "Wed 18:00" } });
     assert.equal((await turn(env, "x2", "yes", { threadId: "t2" }).confirm(pendingId(elsewhere.content))).status, "read");
+  });
+
+  it("expires a group as one, refuses a twin read-back, and queues nothing from a stopped reply", async () => {
+    const t = turn(env, "m1", "add the dentist and the gym on Tuesday");
+    await t.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    env.tick(4 * 60_000);
+    await t.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.equal(env.connectors.pendingChanges().length, 2);
+    // Five minutes from the first: both go, not just the first.
+    env.tick(60_000 + 1);
+    assert.equal(env.connectors.pendingChanges().length, 0);
+
+    // Two changes that read back the same can't share one yes.
+    const u = turn(env, "m2", "add the dentist on Tuesday");
+    assert.equal((await u.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } })).status, "pending");
+    const same = await u.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00!" } });
+    assert.equal(same.status, "declined");
+    assert.match(same.content, /reads back exactly like a change already waiting/);
+
+    // The owner stops a reply: what it queued is cancelled, and nothing more is taken from it.
+    const v = turn(env, "m3", "add the gym on Tuesday");
+    await v.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.equal(env.connectors.speechStopped([v.replyMessage]), 1);
+    const late = await v.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.equal(late.status, "declined");
+    assert.match(late.content, /they stopped this reply/);
+    assert.equal(env.connectors.pendingChanges().length, 0);
+  });
+
+  it("runs a group once each on one yes, and only for the companion and reply that read it back", async () => {
+    const t = turn(env, "m1", "add the dentist and the gym on Tuesday");
+    const a = await t.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    await t.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    // Another companion can't run it.
+    const other = turn(env, "m2", "yes", { agent: "capella", lastReply: { id: t.replyMessage, agent: "nef" } });
+    assert.equal((await other.confirm(pendingId(a.content))).status, "refused");
+    const yes = turn(env, "m2", "yes", { lastReply: { id: t.replyMessage, agent: "nef" } });
+    assert.match(yes.box.awaitingLine()!, /The 2 changes you read back/);
+    const done = await yes.confirm(pendingId(a.content));
+    assert.equal(done.status, "read");
+    assert.match(done.content, /^Change 1 of 2 \(Add “Dentist”, Tue 10:00, in Fake Mail\.\): <connector_result/);
+    assert.match(done.content, /\nChange 2 of 2 \(Add “Gym”, Tue 18:00, in Fake Mail\.\): <connector_result/);
+    assert.deepEqual(env.seen.map((call) => (call.params as { title: string }).title), ["Dentist", "Gym"]);
+    // Once each: a second yes finds nothing.
+    assert.match((await yes.confirm(pendingId(a.content))).content, /^Already done/);
+    assert.equal(env.seen.length, 2);
   });
 
   it("tells the owner when another companion's change is replaced", async () => {
@@ -644,7 +709,7 @@ describe("connector consent gate", () => {
     const t = turn(env, "m1", "cancel the team sync");
     const found = await t.invoke({ action: "cancel_known", params: { id: "e1" } });
     assert.equal(found.status, "pending");
-    assert.match(found.content, />Delete “Team sync” on Wed 10 Dec 10:00–10:30\.</);
+    assert.match(found.content, />Delete “Team sync” on Wed 10 Dec 10:00–10:30, in Fake Mail\.</);
     assert.deepEqual(env.looked, [{ id: "e1", account: "u-100" }]);
     // Not found, or a name that doesn't match: refused, nothing queued.
     const missing = await turn(env, "m2", "delete event e9").invoke({ action: "cancel_known", params: { id: "e9" } });
@@ -910,5 +975,10 @@ describe("connector consent words", () => {
   it("checks a read-back word for word, punctuation and case aside", () => {
     assert.equal(saysReadBack("Okay! Add \"Lunch with Sam\", Mon 7 Dec 13:00-14:00. Shall I?", "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00."), true);
     assert.equal(saysReadBack("Add lunch with Sam at 1 tomorrow?", "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00."), false);
+    // Whole read-backs only: a longer sentence it starts doesn't say it.
+    assert.equal(saysReadBack("Delete “Standup” and every repeat of it.", "Delete “Standup”."), false);
+    assert.equal(saysReadBack("Delete “Standup”. Okay?", "Delete “Standup”."), true);
+    assert.equal(saysReadBack("I'll Delete “Standup”", "Delete “Standup”."), true);
+    assert.equal(readBackCount("Add “Tea”, in A. Add “Tea”, in A. Go?", "Add “Tea”, in A."), 2);
   });
 });

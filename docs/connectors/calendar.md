@@ -35,7 +35,7 @@ Each event has: `id`, `title`, `when` ("Tue 9 Dec 10:00–11:00", "Wed 10 Dec (a
 
 ### `agenda`
 
-Inputs: `days` 1–14 (default 1, today). From midnight today. Up to 40 events, with `more` for the rest.
+Inputs: the same as Google Calendar's: nothing for today, `days` 1–31, `date` (`2027-01-09`) with optional `days`, or `from`/`to` (31 days at most), with the same aliases. The answer opens with `days` ("Sat 9 Jan 2027"). Up to 40 events, with `more` for the rest.
 
 ### `search`
 
@@ -47,7 +47,7 @@ Inputs: `from`, `to` (up to 31 days apart). `busy` blocks and `free` gaps with t
 
 ## What it changes
 
-The same rules as Google Calendar: only while **Allow changes** is on, only when your latest message asks for that kind of change, read back first in the hub's own words, and run only on your clear yes, right after the read-back, by the companion who read it back. Deletes always ask. An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is ("Delete “Team sync” on Wed 10 Dec 10:00–10:30."); one that isn't found is refused. If the Mac doesn't answer a change in time, she says it may or may not have gone through and to check first; she never sends it again by herself.
+The same rules as Google Calendar: only while **Allow changes** is on, only when you've asked for that kind of change (the ask stands across your follow-ups, as there), read back first in the hub's own words, and run only on your clear yes, right after the read-back, by the companion who read it back. Deletes always ask. An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is ("Delete “Team sync” on Wed 10 Dec 10:00–10:30."); one that isn't found is refused. If the Mac doesn't answer a change in time, she says it may or may not have gone through and to check first; she never sends it again by herself.
 
 - **`add`**: `title`, `start` (`2026-12-09T10:00`, or `2026-12-09` for all day), `end` (default an hour; for all day, the last day), `allDay`, `calendar` (by name; default the Calendar app's default calendar), `location`, `notes`. Two calendars with the same name in different accounts get a question back: say "Work (iCloud)" or "Work (Exchange)".
 - **`edit`**: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series ("Change every repeat of “Standup” (the whole series): …"); a new time goes on that occurrence and the ones after it ("Change “Standup” on Sun 6 Dec 10:00–10:15 and every repeat after it: move it to …, and the later ones the same way.").
@@ -106,3 +106,4 @@ This connector works through the Mac app. In a plain browser, without the Mac ap
 ## Changes
 
 - **6 Dec 2026:** First version (was the planned "Calendar"): agenda, search, free time, and add, edit and delete with a yes first.
+- **6 Dec 2026:** `agenda` reads any day or stretch (`date`, `from`/`to`, up to 31 days; the Mac takes up to 400 days per range, so nothing changed there); a request stands across your follow-ups.

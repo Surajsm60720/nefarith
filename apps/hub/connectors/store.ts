@@ -82,6 +82,9 @@ export function redactParams(params: unknown): string {
   return text.length > PARAMS_MAX ? JSON.stringify({ cut: text.slice(0, PARAMS_MAX) }) : text;
 }
 
+/** What a call that didn't answer in time is audited with (gateway.ts `reach`). */
+export const TIMED_OUT_ERROR = "It didn't answer in time.";
+
 export function createConnectorStore(db: DatabaseSync) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS connectors (
@@ -107,6 +110,7 @@ export function createConnectorStore(db: DatabaseSync) {
     );
 
     CREATE INDEX IF NOT EXISTS connector_calls_created ON connector_calls(created_at DESC);
+    CREATE INDEX IF NOT EXISTS connector_calls_thread ON connector_calls(thread_id, id DESC);
 
     CREATE TABLE IF NOT EXISTS connector_accounts (
       connector TEXT NOT NULL,
@@ -139,6 +143,13 @@ export function createConnectorStore(db: DatabaseSync) {
   );
   const selectCalls = db.prepare(
     `SELECT id, connector, action, params, ok, error, ms, thread_id, agent, account, summary, created_at FROM connector_calls ORDER BY id DESC LIMIT ?`,
+  );
+  // Drafts and changes that ran in a chat (a summary, ok, no error), or may have (a change that timed out).
+  const selectChangesRun = db.prepare(
+    `SELECT connector, action, created_at FROM connector_calls
+     WHERE thread_id = ? AND created_at >= ? AND summary IS NOT NULL
+       AND ((ok = 1 AND error IS NULL) OR (ok = 0 AND (error = ? OR error LIKE '%may or may not have gone through%')))
+     ORDER BY id DESC`,
   );
   const selectAccounts = db.prepare(
     `SELECT account, name, handle, email, avatar_url, connected_at, status FROM connector_accounts WHERE connector = ? ORDER BY connected_at, account`,
@@ -244,6 +255,11 @@ export function createConnectorStore(db: DatabaseSync) {
         call.summary == null ? null : redactText(call.summary).slice(0, 500),
         call.createdAt ?? stamp(),
       );
+    },
+    /** Drafts and changes that ran (or may have) in a chat since `since` (ISO), newest first; the gateway drops reads. */
+    changesRun(threadId: string, since: string): { connector: string; action: string; createdAt: string }[] {
+      const rows = selectChangesRun.all(threadId, since, TIMED_OUT_ERROR) as { connector: string; action: string; created_at: string }[];
+      return rows.map((row) => ({ connector: row.connector, action: row.action, createdAt: row.created_at }));
     },
     calls(limit = 50): ConnectorCall[] {
       const rows = selectCalls.all(Math.max(1, Math.min(500, limit))) as {

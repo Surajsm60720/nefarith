@@ -82,7 +82,7 @@ describe("Grafana connector", () => {
     assert.deepEqual(manifest.secrets.map((secret) => [secret.key, secret.optional]), [["token", true], ["username", true], ["password", true]]);
     assert.deepEqual(manifest.secretsOneOf, [["token"], ["username", "password"]]);
     assert.deepEqual(manifest.config.map((field) => [field.key, field.required]), [["url", true], ["prometheus_uid", false]]);
-    assert.deepEqual(manifest.actions.map((action) => [action.id, action.tier]), [["alerts", "read"], ["dashboards", "read"], ["recent", "read"], ["query", "read"]]);
+    assert.deepEqual(manifest.actions.map((action) => [action.id, action.tier]), [["alerts", "read"], ["dashboards", "read"], ["panels", "read"], ["metrics", "read"], ["recent", "read"], ["query", "read"]]);
     const recent = manifest.actions.find((action) => action.id === "recent")!.input;
     assert.equal(recent.safeParse({ hours: 6 }).success, true);
     assert.equal(recent.safeParse({ hours: 0 }).success, false);

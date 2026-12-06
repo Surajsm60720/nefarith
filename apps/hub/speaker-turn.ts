@@ -728,6 +728,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ownerText: content,
       ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null,
       previousReply: prior.lastReply ?? undefined,
+      // Their earlier messages (only theirs): "add a coffee at 11", then the friend's name, then "try again" (6 Dec).
+      // Each with the companions who answered it, in order: a request stands only for them, and for one summoned after them.
+      earlierOwner: before.flatMap((message, index) => {
+        if (message.role !== "user") return [];
+        const next = before.findIndex((later, at) => at > index && later.role === "user");
+        const answeredBy = before.slice(index + 1, next < 0 ? before.length : next).flatMap((reply) => (reply.role === "assistant" && reply.agent_id ? [reply.agent_id] : []));
+        return [{ text: message.content, at: Date.parse(message.created_at), replyBefore: before[index - 1]?.role === "assistant" ? before[index - 1]!.content : undefined, answeredBy }];
+      }),
+      ownerAt: ownerAt >= 0 ? Date.parse(history[ownerAt]!.created_at) || Date.now() : Date.now(),
+      arrivedFrom: arrival && !arrival.calledByOwner ? arrival.from.id : null,
       lastReply: lastBefore?.role === "assistant" ? { id: lastBefore.id, agent: lastBefore.agent_id ?? null } : null,
       replyMessage: assistantId,
       replySpeech: speechId,

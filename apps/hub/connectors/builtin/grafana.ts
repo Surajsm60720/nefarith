@@ -1,6 +1,9 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
 import { ago, basicAuth, baseUrl, bodyReason, clip, requestJson, type FetchLike } from "./http.ts";
+import { withAliases } from "../params.ts";
+import { findPanels, panelsInput } from "./grafana-panels.ts";
+import { findMetrics, metricsInput } from "./prometheus-metrics.ts";
 import { queryInput, runQuery, shapeAlerts, unwrapProm, type PromGet } from "./prometheus.ts";
 
 /**
@@ -18,7 +21,12 @@ import { queryInput, runQuery, shapeAlerts, unwrapProm, type PromGet } from "./p
  * From Grafana 13 the `/api` routes are deprecated in favour of `/apis`; they keep working.
  */
 
-export const dashboardsInput = z.object({ query: z.string().trim().max(100).optional() }).strict();
+export const dashboardsInput = withAliases(z.object({ query: z.string().trim().max(100).optional() }).strict(), {
+  q: "query",
+  search: "query",
+  name: "query",
+  title: "query",
+});
 export const recentInput = z.object({ hours: z.number().int().min(1).max(168).optional() }).strict();
 
 export type GrafanaDeps = { fetch: FetchLike; now: () => number };
@@ -156,7 +164,7 @@ export function createGrafanaConnector(deps: GrafanaDeps = realDeps): ConnectorA
     manifest: {
       id: "grafana",
       name: "Grafana",
-      blurb: "Grafana's alerts, links to your dashboards, recent events, and metrics through its Prometheus data source.",
+      blurb: "Grafana's alerts, links to your dashboards, recent events, the number on any panel, and metrics through its Prometheus data source.",
       kind: "builtin",
       version: 1,
       category: "homelab",
@@ -171,12 +179,26 @@ export function createGrafanaConnector(deps: GrafanaDeps = realDeps): ConnectorA
           description: 'Dashboards (title, folder, link). params {"query"?: part of a name}. Open a link with the usual open-URL action if they ask.',
           input: dashboardsInput,
         },
+        {
+          id: "panels",
+          tier: "read",
+          description:
+            'The graph the owner sees: panels whose title matches plain words ("battery", "CPU temp", "disk"), across all dashboards, each with its queries run now (dashboard variables as saved) so you read the same number. params {"query": "battery", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}. When they mention a graph or dashboard, call this first.',
+          input: panelsInput,
+        },
+        {
+          id: "metrics",
+          tier: "read",
+          description:
+            'Any number in plain words ("battery", "CPU temperature", "how full is the disk", "network traffic") through Grafana\'s Prometheus data source; no metric names needed. params {"query": "battery", "range"?: "1h"…}. Worked-out answers for common questions, then the best matching metrics with current values per series.',
+          input: metricsInput,
+        },
         { id: "recent", tier: "read", description: 'Annotations (deploys, restarts, alert changes) newest first. params {"hours"?: 1–168, default 24}.', input: recentInput },
         {
           id: "query",
           tier: "read",
           description:
-            'PromQL through Grafana\'s Prometheus data source. params {"promql": "...", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}; at most 20 series, a range about 30 points each.',
+            'PromQL through Grafana\'s Prometheus data source, when you already have a metric name (metrics or panels give them). params {"promql": "...", "range"?: "15m"|"1h"|"3h"|"6h"|"12h"|"24h"|"7d"}; at most 20 series, a range about 30 points each.',
           input: queryInput,
         },
       ],
@@ -216,6 +238,30 @@ export function createGrafanaConnector(deps: GrafanaDeps = realDeps): ConnectorA
           const { hours = 24 } = recentInput.parse(params ?? {});
           const body = await ok(get, "/api/annotations", { from: String(now - hours * 3_600_000), to: String(now), limit: "50" });
           return shapeAnnotations(body, hours, now);
+        }
+        case "panels": {
+          const { query, range } = panelsInput.parse(params ?? {});
+          let fallback: Promise<PromGet> | undefined;
+          return findPanels(
+            {
+              base,
+              now,
+              getJson: (path, query) => ok(get, path, query),
+              prom: async (uid) => {
+                if (uid) return proxiedProm(get, uid);
+                fallback ??= findPrometheus(get, ctx.config.prometheus_uid).then((source) => proxiedProm(get, source.uid));
+                return fallback;
+              },
+            },
+            query,
+            range,
+          );
+        }
+        case "metrics": {
+          const { query, range } = metricsInput.parse(params ?? {});
+          const source = await findPrometheus(get, ctx.config.prometheus_uid);
+          // dataSource goes in before the budget is applied, so the whole answer fits.
+          return findMetrics(proxiedProm(get, source.uid), query, range, now, { dataSource: source.name });
         }
         case "query": {
           const { promql, range } = queryInput.parse(params ?? {});

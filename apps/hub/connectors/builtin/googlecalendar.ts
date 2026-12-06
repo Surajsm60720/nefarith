@@ -16,6 +16,7 @@ import {
 import {
   addInput,
   addSummary,
+  AGENDA_HELP,
   agendaInput,
   agendaRange,
   checkName,
@@ -30,6 +31,7 @@ import {
   freeInput,
   freeTime,
   localStamp,
+  rangeWords,
   MAX_FREE_DAYS,
   readRange,
   readTime,
@@ -259,7 +261,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         {
           id: "agenda",
           tier: "read",
-          description: 'What\'s on from today, across every calendar and account: params {"days": 1–14 (default 1)}. Title, when, calendar, place, id; on their clock.',
+          description: AGENDA_HELP("across every calendar and account"),
           input: agendaInput,
         },
         {
@@ -331,10 +333,10 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
       const timeZone = deps.timeZone();
       switch (action) {
         case "agenda": {
-          const { days = 1 } = agendaInput.parse(params ?? {});
-          const range = agendaRange(days, deps.now(), timeZone);
+          const range = agendaRange(agendaInput.parse(params ?? {}), deps.now(), timeZone);
           const { events, cutAt } = await gatherAll(ctx, range);
           return {
+            days: rangeWords(range, timeZone),
             from: localStamp(range.fromMs, timeZone),
             to: localStamp(range.toMs, timeZone),
             count: events.length,

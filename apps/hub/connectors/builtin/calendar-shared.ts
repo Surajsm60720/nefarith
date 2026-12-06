@@ -11,6 +11,8 @@ import { localToUtc, ownerTimeZone } from "../../reminders.ts";
 const DAY_MS = 86_400_000;
 export const MAX_SEARCH_DAYS = 366;
 export const MAX_FREE_DAYS = 31;
+/** The longest stretch one agenda reads. */
+export const MAX_AGENDA_DAYS = 31;
 
 /** "2026-12-09" (a day), "2026-12-09T10:00" (the owner's clock), or with an offset / Z. */
 const TIME_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
@@ -22,7 +24,42 @@ export const timeText = z
 const text = (max: number) => z.string().trim().min(1).max(max);
 const oneLineText = (max: number) => text(max).regex(/^[^\r\n]*$/, "must be one line");
 
-export const agendaInput = z.object({ days: z.number().int().min(1).max(14).optional() }).strict();
+/**
+ * The names she guesses for the agenda's fields (6 Dec: {"start", "end"} after {"date"}), read as
+ * the real ones. Only names that can't mean anything else; one given twice is refused.
+ */
+const AGENDA_ALIASES: Record<string, "date" | "from" | "to"> = { day: "date", on: "date", start: "from", startDate: "from", start_date: "from", end: "to", endDate: "to", end_date: "to", until: "to" };
+
+function agendaAliases(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const real = AGENDA_ALIASES[key];
+    if (real && !(real in value) && !(real in out)) out[real] = item;
+    else out[key] = item;
+  }
+  // "days": "3" is three days.
+  if (typeof out.days === "string" && /^\s*\d{1,3}\s*$/.test(out.days)) out.days = Number(out.days);
+  return out;
+}
+
+/**
+ * What's on: today by default; `date` for one day (or `days` from it); `from`/`to` for a stretch
+ * (a bare `to` day counts whole). 31 days at most.
+ */
+export const agendaInput = z.preprocess(
+  agendaAliases,
+  z
+    .object({
+      date: timeText.optional(),
+      from: timeText.optional(),
+      to: timeText.optional(),
+      days: z.number().int().min(1).max(MAX_AGENDA_DAYS).optional(),
+    })
+    .strict()
+    .refine((value) => !(value.date && (value.from || value.to)), { message: 'give "date" or "from"/"to", not both' })
+    .refine((value) => !(value.to && value.days), { message: 'give "to" or "days", not both' }),
+);
 export const searchInput = z.object({ query: oneLineText(100), from: timeText.optional(), to: timeText.optional() }).strict();
 export const freeInput = z.object({ from: timeText, to: timeText }).strict();
 export const addInput = z
@@ -61,6 +98,10 @@ export const deleteInput = z
     series: z.boolean().optional(),
   })
   .strict();
+
+/** The agenda's description, the same for both calendars. */
+export const AGENDA_HELP = (where: string) =>
+  `What's on, ${where}: params {} for today; {"days": 3} for today and the next 2 (1–${MAX_AGENDA_DAYS}); {"date": "2027-01-09"} for one day, any date, past or future (add "days" for more from it); or {"from": "2027-01-09", "to": "2027-01-12"} (a bare "to" day counts whole; ${MAX_AGENDA_DAYS} days at most). Dates are YYYY-MM-DD; times "2027-01-09T10:00" are their clock. Answers with the days it covered ("days"), then title, when, calendar, place and id of each event.`;
 
 export type AgendaInput = z.infer<typeof agendaInput>;
 export type SearchInput = z.infer<typeof searchInput>;
@@ -354,10 +395,32 @@ export function readRange(from: string, to: string, maxDays: number, timeZone = 
   return { fromMs, toMs };
 }
 
-/** Today's midnight to `days` later, on the owner's clock. */
-export function agendaRange(days: number, nowMs: number, timeZone = ownerTimeZone()): { fromMs: number; toMs: number } {
-  const today = dayOf(nowMs, timeZone);
-  return { fromMs: startOfDay(today, timeZone), toMs: startOfDay(addDays(today, days), timeZone) };
+/**
+ * The stretch an agenda reads, on the owner's clock: today's midnight to `days` later by default;
+ * from a `date`'s midnight; from `from` to `to` (a bare day through its end) or `days` on. Throws plain words.
+ */
+export function agendaRange(input: AgendaInput, nowMs: number, timeZone = ownerTimeZone()): { fromMs: number; toMs: number } {
+  const days = input.days ?? 1;
+  const dayFrom = (value: string) => (isDay(value) ? value.trim() : dayOf(readTime(value, timeZone).ms, timeZone));
+  if (input.date) {
+    const day = dayFrom(input.date);
+    return { fromMs: startOfDay(day, timeZone), toMs: startOfDay(addDays(day, days), timeZone) };
+  }
+  const from = input.from ?? dayOf(nowMs, timeZone);
+  if (input.to) return readRange(from, input.to, MAX_AGENDA_DAYS, timeZone);
+  const fromMs = readTime(from, timeZone).ms;
+  return { fromMs, toMs: startOfDay(addDays(dayFrom(from), days), timeZone) };
+}
+
+/** The days a read covers, with the year: "Sat 9 Jan 2027", "Sat 9 Jan – Mon 11 Jan 2027". */
+export function rangeWords(range: { fromMs: number; toMs: number }, timeZone = ownerTimeZone()): string {
+  const first = dayOf(range.fromMs, timeZone);
+  // The end is exclusive: a stretch ending at midnight covers through the day before.
+  const endDay = dayOf(range.toMs, timeZone);
+  const last = range.toMs > range.fromMs && startOfDay(endDay, timeZone) === range.toMs ? addDays(endDay, -1) : endDay;
+  const year = (day: string) => day.slice(0, 4);
+  if (last <= first) return `${dayWords(first)} ${year(first)}`;
+  return year(first) === year(last) ? `${dayWords(first)} – ${dayWords(last)} ${year(last)}` : `${dayWords(first)} ${year(first)} – ${dayWords(last)} ${year(last)}`;
 }
 
 /** The default search window: a month back to six months ahead. */
