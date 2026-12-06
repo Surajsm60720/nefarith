@@ -357,6 +357,7 @@ export class Live2DModel {
       user.createRenderer();
       const renderer = user.getRenderer();
       renderer.startUp(gl);
+      skipStateRestore(renderer);
       renderer.setIsPremultipliedAlpha(true);
       textures.forEach((texture, i) => renderer.bindTexture(i, texture));
 
@@ -507,6 +508,21 @@ export class Live2DModel {
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;
   }
+}
+
+/**
+ * The framework saves the GL state before each draw and puts it back after,
+ * for pages that share the context with other drawing. The stage's context is
+ * its own, and the framework sets everything it draws with (`preDraw`) while
+ * `draw` sets the viewport and clear. The save read about twenty values back
+ * with `getParameter` every frame: a quarter of the stage's script time in
+ * Chrome, and a synchronous trip to the GPU process for each in WebKit.
+ */
+function skipStateRestore(renderer: CubismRenderer) {
+  const profiled = renderer as unknown as { saveProfile?: () => void; restoreProfile?: () => void };
+  if (typeof profiled.saveProfile !== "function" || typeof profiled.restoreProfile !== "function") return;
+  profiled.saveProfile = () => undefined;
+  profiled.restoreProfile = () => undefined;
 }
 
 /**

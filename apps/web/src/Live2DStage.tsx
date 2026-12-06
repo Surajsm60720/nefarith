@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { CastAgent } from "./cast.ts";
 import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
@@ -10,7 +10,7 @@ import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
 import { approach, blinkWeight, nextBlinkIn, profileFor } from "./motion.ts";
-import type { StageStatus } from "./Stage.tsx";
+import type { StageStatus, VoiceFrame } from "./Stage.tsx";
 import { StageSigil } from "./StageSigil.tsx";
 import { stageMoodAge, stageMoodFor } from "./stageMood.ts";
 import type { Visemes } from "./visemes.ts";
@@ -27,8 +27,8 @@ type Mouth = { open: number; shape: Visemes };
 type Props = {
   agent: CastAgent;
   emotion: string;
-  amp: number;
-  mouth?: Mouth;
+  /** The live voice level and mouth, read every frame. */
+  voice: RefObject<VoiceFrame>;
   activity: "idle" | "thinking" | "speaking" | "sample";
   onStatus?: (status: StageStatus, detail: string) => void;
 };
@@ -61,9 +61,11 @@ function fakeMouth(t: number): Mouth {
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
  */
-export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: Props) {
+export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const live = useRef({ emotion, amp, mouth, activity });
+  const live = useRef({ emotion, activity });
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
   const agentRef = useRef(agent);
   agentRef.current = agent;
   const onStatusRef = useRef(onStatus);
@@ -76,7 +78,7 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
   const devTalkRef = useRef(false);
   devTalkRef.current = devTalking;
 
-  live.current = { emotion, amp, mouth, activity };
+  live.current = { emotion, activity };
   onStatusRef.current = onStatus;
 
   useEffect(() => {
@@ -266,8 +268,9 @@ export function Live2DStage({ agent, emotion, amp, mouth, activity, onStatus }: 
       if (gl && wanted.id !== shownId && wanted.id !== loadingId && wanted.id !== failedId && !gl.isContextLost()) swapTo(wanted);
       if (!haru || !mvp || !gl) return;
 
-      const { emotion: emotionNow, amp: level, activity: state } = live.current;
-      const shape = devTalkRef.current ? fakeMouth(t) : live.current.mouth;
+      const { emotion: emotionNow, activity: state } = live.current;
+      const { amp: level, mouth: liveMouth } = voiceRef.current.current;
+      const shape = devTalkRef.current ? fakeMouth(t) : liveMouth;
       const speaking = devTalkRef.current || state === "speaking";
       const still = reducedRef.current;
       syncMood(t, emotionNow);

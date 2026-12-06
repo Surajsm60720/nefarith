@@ -56,7 +56,7 @@ import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
 import { Notice, ReminderChipLine, Script } from "./Script.tsx";
-import { Stage, type PresenceState, type StageStatus } from "./Stage.tsx";
+import { Stage, type PresenceState, type StageStatus, type VoiceFrame } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
@@ -319,8 +319,21 @@ export default function App() {
   const stageAgent: CastAgent | null =
     manifest && speakingAgentId ? agentById(manifest, speakingAgentId) : activeAgent;
 
+  /**
+   * The voice level and mouth change every frame while she speaks. They go to the
+   * stage through this ref (and the stage's --amp), so the page re-renders only when
+   * her state, mood or line changes, not 60 times a second.
+   */
+  const voiceFrame = useRef<VoiceFrame>({ amp: 0 });
+  const stageRef = useRef<HTMLElement>(null);
+  const shownPresence = useRef(presence);
   function showPresence(next: PresenceState) {
     presenceMode.current = next.state;
+    voiceFrame.current = { amp: next.amp, mouth: next.mouth };
+    stageRef.current?.style.setProperty("--amp", next.amp.toFixed(3));
+    const last = shownPresence.current;
+    if (last.state === next.state && last.emotion === next.emotion && last.line === next.line) return;
+    shownPresence.current = next;
     setPresence(next);
   }
 
@@ -375,6 +388,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Closed, the Script isn't laid out for anyone: reading its height would force a layout per token.
+    // Opening it runs this again (scriptOpen), so it still opens at the bottom.
+    if (!scriptOpen) return;
     const box = messagesBox.current;
     if (box) box.scrollTop = box.scrollHeight;
   }, [messages, streaming, notices, scriptOpen, scriptView, glosses]);
@@ -684,129 +700,155 @@ export default function App() {
       setNoticeSaid(announceNotices(turnNotices, (id) => shortNameFor(manifest, id)));
       setMemoryTick((tick) => tick + 1);
     };
+    /**
+     * The streamed reply on screen, at most once a frame: tokens can arrive faster
+     * than the screen draws, and each update re-renders the page. Any other event
+     * shows what's pending first, so the order on screen never changes.
+     */
+    let liveFrame = 0;
+    let liveShown = "";
+    const showLive = () => {
+      if (liveFrame) cancelAnimationFrame(liveFrame);
+      liveFrame = 0;
+      if (raw === liveShown) return;
+      const shown = raw;
+      const agentId = liveAgentId;
+      liveShown = shown;
+      setMessages((current) => {
+        const without = current.filter((message) => message.id !== "live");
+        return [
+          ...without,
+          {
+            id: "live",
+            role: "assistant",
+            content: shown,
+            emotion: "default",
+            model: null,
+            sentences: null,
+            agent_id: agentId,
+          },
+        ];
+      });
+    };
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split("\n\n");
-      buffer = chunks.pop() || "";
-      for (const chunk of chunks) {
-        // The owner opened another chat: this stream no longer belongs on screen.
-        if (activeIdRef.current !== threadId) {
-          void reader.cancel().catch(() => undefined);
-          return outcome;
-        }
-        let eventName = "message";
-        let dataLine = "";
-        for (const line of chunk.split("\n")) {
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
-        if (eventName === "heard") {
-          // Nothing said: "unheard" follows and no turn runs.
-          if (payload.text) onHeard?.();
-        } else if (eventName === "unheard") {
-          outcome = "silence";
-        } else if (eventName === "user") {
-          setMessages((current) => [...current.filter((message) => !message.sample), payload]);
-          lastLineId = payload.id ?? lastLineId;
-          requestGloss(payload);
-          // You spoke again: earlier asks can't be answered with a "yes" now.
-          setNotices(settleProposals);
-          // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
-          noteMemory(payload, null);
-        } else if (eventName === "mood") {
-          setStageMood(payload as StageMoodInput); // stage mood: her face reacts before she speaks
-        } else if (eventName === "memory") {
-          noteMemory(payload, liveAgentId);
-        } else if (eventName === "action") {
-          // A companion opened a screen: one of this page's panels, or a native window.
-          const action = payload as unknown as { type?: string; view?: unknown };
-          if (action.type === "open") openView(action.view);
-          // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
-          const mac = macMessage(action);
-          if (mac) postNative(mac);
-        } else if (eventName === "agent") {
-          const arriving = payload as {
-            id?: string;
-            shortName?: string;
-            arriving?: boolean;
-            speechId?: string | null;
-          };
-          if (arriving.id) liveAgentId = arriving.id;
-          if (arriving.speechId) queueLive(arriving.speechId, arriving.id ?? null, speakAlways);
-          raw = "";
-          liveSentences = [];
-          if (arriving.arriving && arriving.id) {
-            applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
-            showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split("\n\n");
+        buffer = chunks.pop() || "";
+        for (const chunk of chunks) {
+          // The owner opened another chat: this stream no longer belongs on screen.
+          if (activeIdRef.current !== threadId) {
+            void reader.cancel().catch(() => undefined);
+            return outcome;
           }
-        } else if (eventName === "delta") {
-          raw += payload.text || "";
-          const shown = raw;
-          setMessages((current) => {
-            const without = current.filter((message) => message.id !== "live");
-            return [
-              ...without,
-              {
-                id: "live",
-                role: "assistant",
-                content: shown,
-                emotion: "default",
-                model: null,
-                sentences: null,
-                agent_id: liveAgentId,
-              },
-            ];
-          });
-        } else if (eventName === "sentence") {
-          liveSentences = [...liveSentences, payload];
-          showPresence({
-            state: "thinking",
-            emotion: payload.emotion || "default",
-            line: "Thinking…",
-            amp: 0,
-          });
-        } else if (eventName === "done") {
-          const sentences = readSentences(payload);
-          setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
-          lastAssistantId.current = payload.id;
-          lastSentences.current = sentences.length ? sentences : liveSentences;
-          const donePayload = payload as ChatMessage & { activeAgentId?: string };
-          if (donePayload.activeAgentId) {
-            applyActiveAgent(
-              donePayload.activeAgentId,
-              `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
-            );
+          let eventName = "message";
+          let dataLine = "";
+          for (const line of chunk.split("\n")) {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
           }
-          setLogsTick((tick) => tick + 1);
-          lastLineId = payload.id ?? lastLineId;
-          noteMemory(payload, payload.agent_id ?? liveAgentId);
-          const chips = chipsFrom(payload, payload.id);
-          if (chips.length && activeIdRef.current === threadId) {
-            setReminderChips((current) => mergeChips(current, chips));
-            setRemindersTick((tick) => tick + 1);
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine) as ChatMessage & { text?: string; error?: string; emotion?: string };
+          if (eventName === "delta") {
+            raw += payload.text || "";
+            if (!liveFrame) liveFrame = requestAnimationFrame(showLive);
+            continue;
           }
-          setMessages((current) => [
-            ...current.filter((message) => message.id !== "live"),
-            { ...payload, sentences: lastSentences.current },
-          ]);
-          requestGloss(payload);
-          showPresence({
-            state: "idle",
-            emotion: payload.emotion || clock.current.emotion,
-            line: idleLine(),
-            amp: 0,
-          });
-        } else if (eventName === "error") {
-          throw new Error(payload.error || "Model error");
+          if (liveFrame) showLive();
+          if (eventName === "heard") {
+            // Nothing said: "unheard" follows and no turn runs.
+            if (payload.text) onHeard?.();
+          } else if (eventName === "unheard") {
+            outcome = "silence";
+          } else if (eventName === "user") {
+            setMessages((current) => [...current.filter((message) => !message.sample), payload]);
+            lastLineId = payload.id ?? lastLineId;
+            requestGloss(payload);
+            // You spoke again: earlier asks can't be answered with a "yes" now.
+            setNotices(settleProposals);
+            // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
+            noteMemory(payload, null);
+          } else if (eventName === "mood") {
+            setStageMood(payload as StageMoodInput); // stage mood: her face reacts before she speaks
+          } else if (eventName === "memory") {
+            noteMemory(payload, liveAgentId);
+          } else if (eventName === "action") {
+            // A companion opened a screen: one of this page's panels, or a native window.
+            const action = payload as unknown as { type?: string; view?: unknown };
+            if (action.type === "open") openView(action.view);
+            // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
+            const mac = macMessage(action);
+            if (mac) postNative(mac);
+          } else if (eventName === "agent") {
+            const arriving = payload as {
+              id?: string;
+              shortName?: string;
+              arriving?: boolean;
+              speechId?: string | null;
+            };
+            if (arriving.id) liveAgentId = arriving.id;
+            if (arriving.speechId) queueLive(arriving.speechId, arriving.id ?? null, speakAlways);
+            raw = "";
+            liveShown = "";
+            liveSentences = [];
+            if (arriving.arriving && arriving.id) {
+              applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
+              showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+            }
+          } else if (eventName === "sentence") {
+            liveSentences = [...liveSentences, payload];
+            showPresence({
+              state: "thinking",
+              emotion: payload.emotion || "default",
+              line: "Thinking…",
+              amp: 0,
+            });
+          } else if (eventName === "done") {
+            const sentences = readSentences(payload);
+            setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
+            lastAssistantId.current = payload.id;
+            lastSentences.current = sentences.length ? sentences : liveSentences;
+            const donePayload = payload as ChatMessage & { activeAgentId?: string };
+            if (donePayload.activeAgentId) {
+              applyActiveAgent(
+                donePayload.activeAgentId,
+                `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
+              );
+            }
+            setLogsTick((tick) => tick + 1);
+            lastLineId = payload.id ?? lastLineId;
+            noteMemory(payload, payload.agent_id ?? liveAgentId);
+            const chips = chipsFrom(payload, payload.id);
+            if (chips.length && activeIdRef.current === threadId) {
+              setReminderChips((current) => mergeChips(current, chips));
+              setRemindersTick((tick) => tick + 1);
+            }
+            setMessages((current) => [
+              ...current.filter((message) => message.id !== "live"),
+              { ...payload, sentences: lastSentences.current },
+            ]);
+            requestGloss(payload);
+            showPresence({
+              state: "idle",
+              emotion: payload.emotion || clock.current.emotion,
+              line: idleLine(),
+              amp: 0,
+            });
+          } else if (eventName === "error") {
+            throw new Error(payload.error || "Model error");
+          }
         }
       }
+      // The stream ended: what's pending goes on screen.
+      if (liveFrame) showLive();
+    } finally {
+      // Left the chat, failed or finished: a frame still pending has nothing to show.
+      if (liveFrame) cancelAnimationFrame(liveFrame);
     }
     return outcome;
   }
@@ -1732,6 +1774,47 @@ export default function App() {
     setRailOpen(true);
   }
 
+  /**
+   * The open drawer tab. Memoised on what it shows, so a streamed token or a page
+   * re-render doesn't re-render the panel (Memory, Logs…) behind it.
+   */
+  const drawerPanel = useMemo(
+    () =>
+      railTab === "memory" ? (
+        <MemoryPanel
+          refreshKey={memoryTick}
+          nameFor={nameFor}
+          filter={memoryFilter}
+          onFilter={setMemoryFilter}
+          onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
+          onUndone={(id) => setNotices((current) => undoNotice(current, id))}
+        />
+      ) : railTab === "notes" ? (
+        <NotesPanel refreshKey={notesTick} nameFor={nameFor} threadId={activeId} lastChange={notesChange} />
+      ) : railTab === "reminders" ? (
+        <RemindersPanel
+          refreshKey={remindersTick}
+          nameFor={nameFor}
+          threadId={activeId}
+          onChanged={(reminder) => {
+            // Handled here: its Done and Snooze go too.
+            if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
+          }}
+        />
+      ) : railTab === "connectors" ? (
+        <ConnectorsPanel refreshKey={connectorsTick} native={Boolean(nativePlatform())} />
+      ) : railTab === "settings" ? (
+        <SettingsPanel
+          refreshKey={settingsTick}
+          onSpeakReplies={(on) => applyHouseSpeakRef.current(on, true)}
+        />
+      ) : (
+        <LogsPanel refreshKey={logsTick} />
+      ),
+    // The callbacks use only state setters and refs, so they never go stale.
+    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, settingsTick, logsTick],
+  );
+
   return (
     <div
       className={`house${railOpen ? " menu-open" : ""}`}
@@ -1844,37 +1927,7 @@ export default function App() {
           ))}
         </div>
         <div className="menu-panel" id="menu-panel" role="tabpanel" aria-labelledby={`menu-tab-${railTab}`}>
-          {railTab === "memory" ? (
-            <MemoryPanel
-              refreshKey={memoryTick}
-              nameFor={nameFor}
-              filter={memoryFilter}
-              onFilter={setMemoryFilter}
-              onDecided={(id, verdict) => setNotices((current) => decideNotice(current, id, verdict))}
-              onUndone={(id) => setNotices((current) => undoNotice(current, id))}
-            />
-          ) : railTab === "notes" ? (
-            <NotesPanel refreshKey={notesTick} nameFor={nameFor} threadId={activeId} lastChange={notesChange} />
-          ) : railTab === "reminders" ? (
-            <RemindersPanel
-              refreshKey={remindersTick}
-              nameFor={nameFor}
-              threadId={activeId}
-              onChanged={(reminder) => {
-                // Handled here: its Done and Snooze go too.
-                if (reminder.status !== "fired") setFiredChips((current) => withoutFired(current, reminder.id));
-              }}
-            />
-          ) : railTab === "connectors" ? (
-            <ConnectorsPanel refreshKey={connectorsTick} native={Boolean(nativePlatform())} />
-          ) : railTab === "settings" ? (
-            <SettingsPanel
-              refreshKey={settingsTick}
-              onSpeakReplies={(on) => applyHouseSpeak(on, true)}
-            />
-          ) : (
-            <LogsPanel refreshKey={logsTick} />
-          )}
+          {drawerPanel}
         </div>
         <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
           {health}
@@ -1888,6 +1941,8 @@ export default function App() {
           activeId={activeAgentId}
           speakingId={speakingAgentId}
           presence={presence}
+          voice={voiceFrame}
+          stageRef={stageRef}
           phase={nativePhase}
           level={() => Number(micRef.current?.style.getPropertyValue("--mic-level")) || 0}
           caption={shownLine}

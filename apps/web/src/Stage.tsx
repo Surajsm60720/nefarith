@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from "react";
+import { lazy, Suspense, type ReactNode, type RefObject } from "react";
 import type { CastAgent } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
 import { PresenceMark } from "./PresenceMark.tsx";
@@ -13,6 +13,9 @@ const Live2DStage = lazy(async () => {
   const mod = await import("./Live2DStage.tsx");
   return { default: mod.Live2DStage };
 });
+
+/** What changes every frame while she speaks: read by the stage's own loop, never through a re-render. */
+export type VoiceFrame = { amp: number; mouth?: { open: number; shape: Visemes } };
 
 /** Where her figure is: nothing yet, on its way, drawn, not built, or failed. */
 export type StageStatus = "empty" | "loading" | "ready" | "missing" | "error";
@@ -33,6 +36,10 @@ type Props = {
   activeId: string;
   speakingId: string | null;
   presence: PresenceState;
+  /** The live voice level and mouth (the page writes it each frame, and the stage's --amp with it). */
+  voice: RefObject<VoiceFrame>;
+  /** The stage element, so the page can set --amp without re-rendering. */
+  stageRef?: RefObject<HTMLElement | null>;
   /** What she's doing, as the presence mark shows it (listening, thinking, speaking, resting). */
   phase: PresencePhase;
   /** The live mic level (0..1), so her mark rises with your voice while she listens. */
@@ -60,6 +67,8 @@ export function Stage({
   activeId,
   speakingId,
   presence,
+  voice,
+  stageRef,
   phase,
   level,
   caption,
@@ -77,11 +86,11 @@ export function Stage({
 
   return (
     <section
+      ref={stageRef}
       className="stage"
       data-state={state}
       data-emotion={presence.emotion}
       data-phase={phase}
-      style={{ ["--amp" as string]: presence.amp.toFixed(3) }}
       aria-label="Stage"
     >
       <div className="spotlight" aria-hidden="true" />
@@ -92,8 +101,7 @@ export function Stage({
               <Live2DStage
                 agent={agent}
                 emotion={presence.emotion}
-                amp={presence.amp}
-                mouth={presence.mouth}
+                voice={voice}
                 activity={presence.state}
                 onStatus={onStageStatus}
               />
