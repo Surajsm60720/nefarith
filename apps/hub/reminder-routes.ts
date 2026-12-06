@@ -60,8 +60,8 @@ export function registerReminderRoutes(
     timeZone: () => string;
     /** How long a cancelled reminder can be restored; defaults to REMINDER_UNDO_MS. */
     undoMs?: number;
-    /** Other events a new stream starts with (the memories waiting count). */
-    onConnect?: () => [event: string, data: unknown][];
+    /** Other events a new stream starts with (the memories waiting count); `native` when it's the Mac app's. */
+    onConnect?: (stream: { native: boolean }) => [event: string, data: unknown][];
   },
 ) {
   const { db, events, now, timeZone } = deps;
@@ -94,7 +94,8 @@ export function registerReminderRoutes(
     const zone = timeZone();
     const missed = db.reminders.unseenFired().map((reminder) => ["reminder", { ...reminderEvent(db, reminder, zone), replay: true }] as [string, unknown]);
     // The Mac app's stream also carries hub → Mac requests (mac-requests.ts); a page's never does.
-    events.connect(reply, [...missed, ...(deps.onConnect?.() ?? [])], { native: fromNativeClient(request) });
+    const native = fromNativeClient(request);
+    events.connect(reply, [...missed, ...(deps.onConnect?.({ native }) ?? [])], { native });
   });
 
   /**

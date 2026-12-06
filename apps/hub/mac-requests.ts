@@ -63,6 +63,7 @@ export type MacSend = (event: string, data: unknown) => boolean;
 export function createMacRequests(timeoutMs = MAC_REQUEST_TIMEOUT_MS) {
   let send: MacSend | null = null;
   const waiting = new Map<string, (reply: MacReply) => void>();
+  const connectListeners = new Set<() => void>();
 
   return {
     /** Where requests go: the hub's event stream, to the Mac app's connections only. */
@@ -110,6 +111,24 @@ export function createMacRequests(timeoutMs = MAC_REQUEST_TIMEOUT_MS) {
       if (!resolve) return false;
       resolve(reply);
       return true;
+    },
+    /**
+     * A Mac app stream just opened (the app started or reconnected): what it can do may have
+     * changed (its location access, say), so anything that remembered a failure can forget it.
+     */
+    connected(): void {
+      for (const listener of connectListeners) {
+        try {
+          listener();
+        } catch {
+          // A listener's trouble isn't the stream's.
+        }
+      }
+    },
+    /** Called on every Mac app connect; returns a function that stops it. */
+    onConnect(listener: () => void): () => void {
+      connectListeners.add(listener);
+      return () => connectListeners.delete(listener);
     },
     /** How many requests wait (tests). */
     pending: () => waiting.size,

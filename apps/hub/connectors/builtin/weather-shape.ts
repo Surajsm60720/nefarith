@@ -395,7 +395,7 @@ export function shapeNow(place: Place, forecast: Forecast, fields: readonly Fiel
   const day = days.find((entry) => entry.date === today);
   const ahead = umbrella(next, today);
   const feelsSaid = feels !== null && temp !== null && Math.abs(feels - temp) >= 2 ? `, feels like ${deg(feels)}` : "";
-  const windSaid = wind < 6 ? "calm" : `${windWords(wind)} from the ${COMPASS_WORDS[compassIndex(direction ?? 0)]}`;
+  const windSaid = wind < 6 ? "calm" : direction === null ? windWords(wind) : `${windWords(wind)} from the ${COMPASS_WORDS[compassIndex(direction)]}`;
   const rainSaid = raining ? "raining" : ahead.umbrella === "yes" ? `dry now, rain likely by ${ahead.firstLikely}` : "not raining";
   return {
     place: place.name,
@@ -414,28 +414,33 @@ export function shapeNow(place: Place, forecast: Forecast, fields: readonly Fiel
   };
 }
 
-const CAP = 3_400;
+/**
+ * What an answer may take, measured the way the gateway writes it (JSON indented by 2, wrapped
+ * and capped at 4,000 characters), with room for the wrapper.
+ */
+export const CAP = 3_700;
+const ROWS_NOTE = "Some rows were left out to keep this short; the summary covers every hour or day.";
+export const sizeOf = (answer: unknown) => JSON.stringify(answer, null, 2).length;
 
 /** Rows past the cap are thinned (every other one), never cut off the end silently. */
 function fit<T extends Record<string, unknown>>(answer: T, rowsKey: string): T {
   let rows = answer[rowsKey] as Record<string, string> | undefined;
-  if (!rows) return answer;
-  let out = answer;
-  let thinned = false;
-  while (JSON.stringify(out).length > CAP && Object.keys(rows).length > 4) {
+  if (!rows || sizeOf(answer) <= CAP) return answer;
+  let out: T = { ...answer, rowsNote: ROWS_NOTE };
+  while (sizeOf(out) > CAP && Object.keys(rows).length > 2) {
     const entries: [string, string][] = Object.entries(rows).filter((_, index) => index % 2 === 0);
     rows = Object.fromEntries(entries);
     out = { ...out, [rowsKey]: rows };
-    thinned = true;
   }
-  return thinned ? { ...out, rowsNote: "Some rows were left out to keep this short; the summary covers every hour or day." } : out;
+  return out;
 }
 
 /** The answer for a window: summary and `say` first, then the rows. */
-export function shapeForecast(place: Place, forecast: Forecast, window: Window, asked: readonly Field[] | undefined) {
+export function shapeForecast(place: Place, forecast: Forecast, window: Window, asked: readonly Field[] | undefined, placeNote?: string) {
   const now = localNow(forecast);
   const today = now.slice(0, 10);
-  if (window.kind === "now") return shapeNow(place, forecast, asked ?? []);
+  const noted = placeNote ? { placeNote } : {};
+  if (window.kind === "now") return { ...shapeNow(place, forecast, asked ?? []), ...noted };
   const allHours = hoursOf(forecast);
   const allDays = daysOf(forecast, allHours);
   if (window.kind === "days") {
@@ -451,6 +456,7 @@ export function shapeForecast(place: Place, forecast: Forecast, window: Window, 
         say: sayDays(place, window.label, days, summary, today),
         summary,
         ...(short ? { note: short } : {}),
+        ...noted,
         days: Object.fromEntries(days.map((day) => [dayLabel(day.date), dayLine(day, fields)])),
       },
       "days",
@@ -472,6 +478,7 @@ export function shapeForecast(place: Place, forecast: Forecast, window: Window, 
       ...(fields.includes("humidity") || hour.humidity === null ? {} : { humidityPercent: Math.round(hour.humidity) }),
       around: Object.fromEntries([before, after].filter((entry): entry is Hour => Boolean(entry)).map((entry) => [when(entry.time, today), hourLine(entry, fields)])),
       sun: allDays.filter((day) => day.date === hour.time.slice(0, 10)).map((day) => ({ sunrise: day.sunrise, sunset: day.sunset }))[0] ?? null,
+      ...noted,
     };
   }
   const summary = summarizeHours(hours, allDays, fields, today);
@@ -484,6 +491,7 @@ export function shapeForecast(place: Place, forecast: Forecast, window: Window, 
       say: sayHours(place, window.label, summary),
       summary,
       ...(step > 1 ? { rowsEvery: `${step} hours` } : {}),
+      ...noted,
       hours: Object.fromEntries(shown.map((hour) => [when(hour.time, today), hourLine(hour, fields)])),
     },
     "hours",
@@ -516,7 +524,13 @@ function sayDays(place: Place, label: string, days: Day[], summary: Record<strin
   }
   const t = summary.temperature;
   const rain = summary.rain;
-  const rainSaid = rain.wetDays ? `rain on ${rain.wetDays} day${rain.wetDays === 1 ? "" : "s"}, wettest ${rain.wettest[0]}, ${rain.totalMm} mm in all` : "dry all through";
+  // "Dry all through" only when every day is dry; a day with a small chance is said by name.
+  const showery = days.filter((day) => !((day.chance ?? 0) < 30 && day.mm < 1)).map((day) => relativeDay(day.date, today));
+  const rainSaid = rain.wetDays
+    ? `rain on ${rain.wetDays} day${rain.wetDays === 1 ? "" : "s"}, wettest ${rain.wettest[0]}, ${rain.totalMm} mm in all`
+    : showery.length
+      ? `mostly dry, a chance of showers on ${showery.slice(0, 3).join(", ")}${showery.length > 3 ? " and more" : ""}`
+      : "dry all through";
   return `${capital(label)} ${place.phrase}: ${t.lowC}° to ${t.highC}°, ${rainSaid}.`;
 }
 

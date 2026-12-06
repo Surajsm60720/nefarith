@@ -78,7 +78,7 @@ In a browser, the address and slug are typed on the page. The API key can't be: 
 ## Under the hood
 
 - **Endpoints (GET only):** `/api/status-page/<slug>` and `/api/status-page/heartbeat/<slug>` with a slug; `/metrics` with a key (`Authorization: Basic` of `:<key>`). Uptime Kuma itself caches the page 5 minutes and the heartbeats 1 minute, so the connector keeps no cache of its own.
-- **Reading them:** heartbeat status 0 is down, 1 up, 2 pending, 3 maintenance; a monitor's state is its latest beat, and "since" is the first beat of the run it's in. Times are UTC. Uptime Kuma 1.x sends one pinned `incident`, 2.x an `incidents` list; both are read. From `/metrics`: `monitor_status`, `monitor_uptime_ratio` (window `1d`, 2.x), `monitor_response_time` and `monitor_cert_days_remaining`, matched by `monitor_name`.
+- **Reading them:** heartbeat status 0 is down, 1 up, 2 pending, 3 maintenance; a monitor's state is its latest beat, and "since" is the first beat of the run it's in. Times are UTC. Uptime Kuma 1.x sends one pinned `incident`, 2.x an `incidents` list; both are read. From `/metrics`: `monitor_status`, `monitor_uptime_ratio` (window `1d`, 2.x), `monitor_response_time` and `monitor_cert_days_remaining`, matched to the page's monitors by `monitor_id` (2.x), or by `monitor_name` when there's no id (1.x), so two monitors with the same name stay apart.
 - **Timeout:** 10 seconds per call, set by the gateway.
 - **Size:** about 4,000 characters per result; lists are capped as above.
 - **Shaping:** names and incident text cut to one line; a slug pasted as a whole address is cut to its last part, and must be letters, digits and dashes.

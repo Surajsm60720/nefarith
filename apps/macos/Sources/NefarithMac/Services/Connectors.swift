@@ -231,6 +231,16 @@ final class ConnectorsModel {
         self.configs = configs
         self.accounts = accounts ?? ConnectorAccounts(hub: hub, store: store)
         self.accounts.changed = { [weak self] in await self?.refresh() }
+        location.onAccessChange = { [weak self] in
+            Task { await self?.recheckWeather() }
+        }
+    }
+
+    /// Location access changed: Weather's Check makes the hub look again now, rather than keep a
+    /// remembered "no answer" for ten minutes.
+    private func recheckWeather() async {
+        guard let weather = list?.connectors.first(where: { $0.usesMacLocation }), isEnabled(weather) else { return }
+        await check(weather)
     }
 
     func connector(_ id: String) -> HubConnector? { list?.connectors.first { $0.id == id } }

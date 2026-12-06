@@ -74,11 +74,16 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
     const hours = Math.max(1, Math.min(MAX_HOURS, count));
     return { kind: "hours", from: thisHour, to: addHours(thisHour, hours), label: label ?? `the next ${hours} hour${hours === 1 ? "" : "s"}` };
   };
-  const daysFrom = (start: string, count: number, label: string): Window => ({
-    kind: "days",
-    dates: Array.from({ length: Math.max(1, Math.min(MAX_DAYS, count)) }, (_, index) => addDays(start, index)),
-    label,
-  });
+  // The forecast covers today and the next 15 days: a span is cut there, so "next 16 days" isn't always "only 15".
+  const lastDay = addDays(today, MAX_DAYS - 1);
+  const daysFrom = (start: string, count: number, label: string): Window => {
+    const room = start > lastDay ? 1 : Math.round((utc(lastDay) - utc(start)) / 86_400_000) + 1;
+    return { kind: "days", dates: Array.from({ length: Math.max(1, Math.min(MAX_DAYS, count, room)) }, (_, index) => addDays(start, index)), label };
+  };
+  const nextDays = (count: number) => {
+    const shown = Math.max(1, Math.min(MAX_DAYS - 1, count));
+    return daysFrom(addDays(today, 1), shown, `the next ${shown} day${shown === 1 ? "" : "s"}`);
+  };
   const restOfToday = (): Window => (24 - hourNow < 3 ? nextHours(12) : { kind: "hours", from: thisHour, to: hourKey(addDays(today, 1), 0), label: "today" });
 
   let text = (raw ?? "")
@@ -88,7 +93,7 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
     .trim();
   if (!text) {
     if (opts.hours) return nextHours(opts.hours);
-    if (opts.days) return daysFrom(addDays(today, 1), opts.days, `the next ${Math.min(MAX_DAYS, opts.days)} days`);
+    if (opts.days) return nextDays(opts.days);
     return restOfToday();
   }
   text = text.replace(/^(?:for|on|in|over|during|this coming|the)\s+/, "").replace(/^(?:for|on|in|over|during|the)\s+/, "");
@@ -101,7 +106,7 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
   if (/^(?:the )?rest of (?:the|to)day$|^later(?: today)?$/.test(text)) return restOfToday();
 
   match = /^(?:the )?(?:next|coming)?\s*(\d{1,2})\s*days?$/.exec(text);
-  if (match) return daysFrom(addDays(today, 1), Number(match[1]), `the next ${Math.min(MAX_DAYS, Number(match[1]))} days`);
+  if (match) return nextDays(Number(match[1]));
   match = /^(?:the )?(?:next|coming)?\s*(\d)\s*weeks?$|^(?:the )?(?:next|coming) (two|couple of) weeks$|^fortnight$/.exec(text);
   if (match) {
     const weeks = match[1] ? Number(match[1]) : 2;
@@ -136,7 +141,9 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
   };
   let day: string | null = null;
   let part: (typeof PARTS)[string] | null = null;
-  let hour: number | null = null;
+  /** The asked time: 24-hour clock, minutes, and whether am/pm was said. */
+  let clockTime: { hour: number; minutes: number; meridiem: boolean } | null = null;
+  let saidTonight = false;
 
   const iso = take(/\s(\d{4}-\d{2}-\d{2})\s/);
   if (iso) day = iso[1]!;
@@ -144,6 +151,7 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
   if (!day && take(/\s(?:tomorrow|tmrw|tmr)\s/)) day = addDays(today, 1);
   if (!day && take(/\stoday\s/)) day = today;
   if (take(/\s(?:tonight|this evening and night)\s/)) {
+    saidTonight = !day;
     day ??= today;
     part = PARTS.night!;
   }
@@ -181,30 +189,42 @@ export function parseWhen(raw: string | undefined, nowLocal: string, opts: { hou
     let value = Number(clock[1]);
     const minutes = clock[2] ? Number(clock[2]) : 0;
     const meridiem = clock[3]?.replace(" ", "");
+    if (value > 23 || minutes > 59 || (meridiem && (value < 1 || value > 12))) throw new Error(`"${clock[0].trim()}" isn't a time`);
     if (meridiem === "pm" && value < 12) value += 12;
     if (meridiem === "am" && value === 12) value = 0;
-    if (value > 23 || minutes > 59) throw new Error(`"${clock[0].trim()}" isn't a time`);
-    hour = minutes >= 30 ? (value + 1) % 24 : value;
-  } else if (take(/\s(?:at )?(?:noon|midday)\s/)) hour = 12;
-  else if (take(/\s(?:at )?midnight\s/)) hour = 0;
+    clockTime = { hour: value, minutes, meridiem: Boolean(meridiem) };
+  } else if (take(/\s(?:at )?(?:noon|midday)\s/)) clockTime = { hour: 12, minutes: 0, meridiem: true };
+  else if (take(/\s(?:at )?midnight\s/)) clockTime = { hour: 24, minutes: 0, meridiem: true };
 
   const leftover = rest.replace(/\b(?:at|on|in|the|this|around|about|by|from|of|for|during|weather|forecast|time)\b/g, " ").trim();
-  if ((!day && !part && hour === null) || leftover) throw new Error(`couldn't read when "${(raw ?? "").trim().slice(0, 60)}". Send ${WHEN_HELP}`);
+  if ((!day && !part && clockTime === null) || leftover) throw new Error(`couldn't read when "${(raw ?? "").trim().slice(0, 60)}". Send ${WHEN_HELP}`);
 
-  if (hour !== null) {
+  // "tonight" in the small hours is the night already under way, which began yesterday evening.
+  const nightUnderWay = part === PARTS.night && saidTonight && hourNow < 5;
+  if (clockTime !== null) {
     let date = day ?? today;
-    if (!day && hour < hourNow) date = addDays(today, 1);
-    if (part === PARTS.night && hour < 12) date = addDays(date, 1);
-    const from = hourKey(date, hour);
-    return { kind: "hours", from, to: addHours(from, 1), label: `${relativeDay(date, today)} at ${pad(hour)}:00`, single: true };
+    if (nightUnderWay) date = addDays(today, -1);
+    // Hours from the date's midnight; a bare "9" in the afternoon, evening or night is 21:00.
+    let hours = clockTime.hour;
+    const late = part && part !== PARTS.morning;
+    if (late && !clockTime.meridiem && hours < 12) {
+      if (part === PARTS.night || part === PARTS.overnight) hours = hours < 6 ? hours + 24 : hours + 12;
+      else if (part !== PARTS.lunchtime || hours < 6) hours += 12;
+    } else if ((part === PARTS.night || part === PARTS.overnight) && hours < 6) hours += 24;
+    // To the nearest hour, but never over midnight into another day: "tomorrow 11:45pm" is tomorrow's 23:00.
+    const rounded = hours + (clockTime.minutes >= 30 ? 1 : 0);
+    const from = addHours(hourKey(date, 0), Math.floor(rounded / 24) === Math.floor(hours / 24) ? rounded : hours);
+    const shifted = !day && !part && from < thisHour ? addHours(from, 24) : from;
+    const atDate = shifted.slice(0, 10);
+    return { kind: "hours", from: shifted, to: addHours(shifted, 1), label: `${relativeDay(atDate, today)} at ${shifted.slice(11, 16)}`, single: true };
   }
-  const date = day ?? today;
+  const date = nightUnderWay ? addDays(today, -1) : (day ?? today);
   if (part) {
     let from = addHours(hourKey(date, 0), part.from);
     const to = addHours(hourKey(date, 0), part.to);
     // Today's part that's under way starts now; one that's over is still shown (what it was).
     if (from < thisHour && to > thisHour) from = thisHour;
-    const label = part === PARTS.night ? (date === today ? "tonight" : `${relativeDay(date, today)} night`) : `${relativeDay(date, today) === "today" ? "this" : relativeDay(date, today)} ${part.name}`;
+    const label = part === PARTS.night ? (date === today || nightUnderWay ? "tonight" : `${relativeDay(date, today)} night`) : `${relativeDay(date, today) === "today" ? "this" : relativeDay(date, today)} ${part.name}`;
     return { kind: "hours", from, to, label };
   }
   if (date === today) return restOfToday();

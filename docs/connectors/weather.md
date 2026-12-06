@@ -41,7 +41,7 @@ Anything about the weather. She picks the place, the time and the details from w
 
 ## What it reads
 
-Every answer starts with `say`, one sentence she can speak in one breath, and the place it's for (`place`). Where there's more, a worked `summary` comes next, then short rows. Answers stay under about 3,400 characters: past 12 hours the rows are every 2 or 3 hours (`rowsEvery`), and a long list of days is thinned (`rowsNote`), but the summary always covers every hour or day.
+Every answer starts with `say`, one sentence she can speak in one breath, and the place it's for (`place`). Where there's more, a worked `summary` comes next, then short rows. Answers stay under about 3,700 characters as the gateway sends them: past 12 hours the rows are every 2 or 3 hours (`rowsEvery`), and a long list of days is thinned (`rowsNote`), but the summary always covers every hour or day.
 
 **Where** (every action takes `place`):
 
@@ -59,13 +59,13 @@ Inputs: `place`, `when`, `hours`, `days`, and `fields`: any of `temperature`, `f
 - **Now** (`when: "now"`): `temperatureC`, `feelsLikeC`, `conditions`, `humidityPercent`, `wind` (`kmh`, `gustsKmh`, `from`, `words`), `rainNow` (`raining`, `mm`), `nextHours` (umbrella for the next 3 hours) and `today` (low, high, sunrise, sunset, UV).
 - **One hour** ("at 6pm"): `hour` (a line with temperature, feels like, rain chance and mm, wind, conditions), the hours either side (`around`) and that day's `sun`.
 - **Hours** (up to 48): `summary` with `temperature` (`lowC`, `highC`, `warmest`, `coldest`), `rain` (`umbrella`: yes, maybe or no; `firstLikely` or `firstPossible`; `chanceMax`, `totalMm`), `snowCm` when there is any, `wind` (`maxKmh`, `gustsKmh`, `words`, `cycling`, `windiest`), `uvMax` (when asked, or when it's 6 or more), `humidity`, `cloudAveragePercent`, `visibilityLowestKm` and `pressure` (`trend`: rising, falling, steady) when asked, `bestTimeOutside` (the best two daylight hours for a walk or run: dry, near 18° feels-like, light wind), and `sun` per day. Then `hours`, one line each.
-- **Days** (up to 16): `summary` with `temperature` (`warmestDay`, `coldestNight`), `rain` (`totalMm`, `wetDays`, `wettest` up to 3, `dryDays`), `snowCm`, `windiest`, `bestDayOutside`, `bestDayForLaundry` (dry, sunny, a breeze, not humid; or "none" when every day may rain) and `uvMax`. Then `days`, one line each.
+- **Days** (up to 16, today and the next 15; "next N days" counts from tomorrow, so at most 15): `summary` with `temperature` (`warmestDay`, `coldestNight`), `rain` (`totalMm`, `wetDays`, `wettest` up to 3, `dryDays`; `say` is "dry all through" only when every day is dry, else "mostly dry, a chance of showers on …" or the rainy days), `snowCm`, `windiest`, `bestDayOutside`, `bestDayForLaundry` (dry, sunny, a breeze, not humid; or "none" when every day may rain) and `uvMax`. Then `days`, one line each.
 
 Words used: wind is calm (under 6 km/h), light, breezy (20+), windy (30+), very windy (50+), gale-force (75+). Cycling is fine under 15 km/h with gusts under 30, OK under 25/40, hard going under 35/55, else too windy. UV follows the WHO: low, moderate (3+), high (6+), very high (8+), extreme (11+). Umbrella is yes when an hour is 50% or more or brings 0.5 mm, maybe at 25% or 0.1 mm.
 
 ### `air`
 
-Inputs: `place`, `when` (`now` by default; up to 5 days ahead). Returns `now` with `usAqi` and `europeanAqi` (each a value and its band in words), `pm2_5`, `pm10`, `ozone`, `nitrogenDioxide` and `dust` in µg/m³; for a window, the `worst` hour (US AQI); and `pollen` per kind (alder, birch, grass, mugwort, olive, ragweed: the peak in grains/m³ and a rough level) where Open-Meteo has it, which is Europe only. Elsewhere `pollen` says it isn't forecast there.
+Inputs: `place`, `when` (`now` by default; up to 5 days ahead). Returns `now` with `usAqi` and `europeanAqi` (each a value and its band in words), `pm2_5`, `pm10`, `ozone`, `nitrogenDioxide` and `dust` in µg/m³; for a window, the `worst` hour from now on (US AQI; hours already past are left out); and `pollen` per kind (alder, birch, grass, mugwort, olive, ragweed: the peak in grains/m³ and a rough level) where Open-Meteo has it, which is Europe only. Elsewhere `pollen` says it isn't forecast there.
 
 ### `compare`
 
@@ -95,16 +95,16 @@ In a browser, the places are one field: `Home = Pune, India; Office = Mumbai`, s
 
 ## Under the hood
 
-- **Endpoints:** `GET https://api.open-meteo.com/v1/forecast` (current, 15 hourly and 17 daily variables, `forecast_days=16`, `timezone=auto`), `GET https://geocoding-api.open-meteo.com/v1/search` (`count=1`, `language=en`; for "Town, Country" with no exact match, `count=20` and the first whose country or region fits), `GET https://air-quality-api.open-meteo.com/v1/air-quality` (`forecast_days=5`).
-- **Location:** the hub asks the Mac app over its own event stream (`mac_request`, family `location`, op `current`); the app answers from CoreLocation (a fix up to 10 minutes old and within 5 km is reused, else one new fix, waited on up to 5 seconds) with latitude and longitude rounded to 2 decimals. Without access it answers `needs_access` and never prompts.
-- **Pacing and caching:** one forecast per place for 5 minutes, answering every question about it; air quality for 10 minutes; each town looked up once while the hub runs; the Mac's location for 10 minutes (a "no" for 1 minute). A busy day is a few dozen requests, far under Open-Meteo's free limits (under 10,000 a day, 5,000 an hour, 600 a minute).
-- **Timeout:** 10 seconds per call, set by the gateway (the Mac gets 7 of them).
-- **Size:** about 4,000 characters per result; the connector keeps itself under 3,400.
+- **Endpoints:** `GET https://api.open-meteo.com/v1/forecast` (current, 15 hourly and 17 daily variables, `forecast_days=16`, `timezone=auto`), `GET https://geocoding-api.open-meteo.com/v1/search` (`count=10`, `language=en`; it prefers the country of your first saved place, or with none the match nearest the Mac, else the first; for "Town, Country" with no exact match, `count=20` and the first whose country or region fits). A bare "Kochi" for an owner in India is Kochi, Kerala. Places abroad are said with their country ("in Paris, France")., `GET https://air-quality-api.open-meteo.com/v1/air-quality` (`forecast_days=5`).
+- **Location:** the hub asks the Mac app over its own event stream (`mac_request`, family `location`, op `current`); the app answers from CoreLocation (a fix up to 10 minutes old and within 5 km is reused, else one new fix waited on up to 2 seconds, then the last fix macOS has, with its age) with latitude and longitude rounded to 2 decimals. Without access it answers `needs_access` and never prompts. The hub gives it 2.8 seconds; questions asked together (a `compare` of two days) share one ask. The answer never puts the position in the place name: she says "where you are", or the name of a saved place within 10 km.
+- **Pacing and caching:** one forecast per place for 5 minutes, answering every question about it; air quality for 10 minutes; each town looked up once while the hub runs; the Mac's location for 10 minutes; a "no" or no Mac app for 1 minute; no answer in time for 10 minutes, forgotten when the Mac app reconnects, when its location access changes (it runs Check), or at Check. A busy day is a few dozen requests, far under Open-Meteo's free limits (under 10,000 a day, 5,000 an hour, 600 a minute).
+- **Timeout:** 10 seconds per call, set by the gateway (the Mac's location gets 2.8 of them).
+- **Size:** about 4,000 characters per result, measured pretty-printed as the gateway sends it; the connector keeps itself under 3,700 that way, notes included, leaving out rows (and saying so) before it would be cut.
 - **Shaping:** hours and days are pulled out of Open-Meteo's arrays, summarised (warmest, coldest, umbrella, wettest, windiest, best times) and turned into short lines; names from the geocoder are cut to one line.
 
 ## Privacy and safety
 
-- **What leaves the Mac:** the coordinates of the place asked about, rounded to about a kilometre, and town names you save or ask about, sent to Open-Meteo. Open-Meteo says its server logs (which may hold coordinates and your IP address) are deleted after 90 days.
+- **What leaves the Mac:** the coordinates of the place asked about, rounded to about a kilometre, and town names you save or ask about, sent to Open-Meteo. The chat model gets the forecast and a place name ("where you are", a saved place, or a town), never your position. Open-Meteo says its server logs (which may hold coordinates and your IP address) are deleted after 90 days.
 - **Where the token lives:** there's none.
 - **What's logged:** the call's line in the hub's log (action, inputs such as the town and `when`). Not the coordinates of your location, and not the forecast.
 - **What it can never do:** change anything, or ask for your location by itself.
@@ -112,10 +112,10 @@ In a browser, the places are one field: `Home = Pune, India; Office = Mumbai`, s
 
 ## Limits and known issues
 
-- Forecasts reach 16 days; air quality 5 days. Past that she says so.
+- Forecasts reach 16 days (today and 15 more); air quality 5 days. Past that she says so.
 - No official weather warnings: Open-Meteo doesn't publish them, and no other service is used. Thunderstorms, gales and heavy rain show up in the forecast itself.
 - Pollen is Europe only.
-- A town's name can match several places. The first match is used unless you add the country or region; Check shows which one was found.
+- A town's name can match several places. One in your home country (your first saved place's) is used first, else the nearest to the Mac, else the first match; add the country or region to pick another. Check shows which one was found.
 - The places list is one field of up to 500 characters on the hub, so about 10 places.
 
 ## Troubleshooting
@@ -125,10 +125,11 @@ In a browser, the places are one field: `Home = Pune, India; Office = Mumbai`, s
 | **Off.** | It's switched off. | Turn it on in Settings › Connections. |
 | "…no places are saved" | Your Mac's location isn't available and there's no saved place. | Press Use My Location, or add a place. |
 | `placeNote`: "Location isn't allowed for Nefarith on this Mac, so this is for Home." | Location wasn't allowed, so she used your first place. | Press Use My Location, or allow Nefarith in System Settings › Privacy & Security › Location Services. |
+| `placeNote`: "The Mac didn't say where it is in time, so this is for Home." | The Mac app didn't answer within 2.8 seconds. She uses your first place for 10 minutes. | Press Check, or reopen the Mac app. |
 | "Open-Meteo doesn't know a place called …" | The town wasn't found. | Add the country ("Kochi, India"), use a postcode, or coordinates. |
 | Check shows the wrong country | The first match was another town of the same name. | Add the country or region to the place. |
 | "Open-Meteo says too many requests for now" | Open-Meteo's free limit was hit, perhaps by something else on your network. | Wait a while. |
 
 ## Changes
 
-- **6 Dec 2026:** First version: `forecast`, `air`, `compare`, `places`; current location from the Mac, saved places.
+- **6 Dec 2026:** First version: `forecast`, `air`, `compare`, `places`; current location from the Mac, saved places. Same day, after review: bare clock times read within the part of the day said ("tonight at 2" is 02:00 next morning; "tonight" before 05:00 is the night under way); home-country geocoding; no coordinates in the place name; a 2.8 s location timeout remembered 10 minutes; size measured as the gateway sends it.

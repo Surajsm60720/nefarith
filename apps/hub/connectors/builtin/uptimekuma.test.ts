@@ -186,6 +186,25 @@ describe("Uptime Kuma connector", () => {
     assert.match(refused.note, /\/metrics failed: it answered 401: the API key was refused/);
   });
 
+  it("matches page and metrics monitors by id, so two monitors with one name stay apart", async () => {
+    const twins = {
+      ...PAGE,
+      publicGroupList: [{ id: 1, name: "Services", weight: 1, monitorList: [{ id: 1, name: "Web", type: "http" }, { id: 2, name: "Web", type: "http" }] }],
+      maintenanceList: [],
+    };
+    const beats = { heartbeatList: { "1": [beat(1, "2026-12-06 11:59:00")], "2": [beat(0, "2026-12-06 11:50:00"), beat(0, "2026-12-06 11:59:00")] }, uptimeList: { "1_24": 1, "2_24": 0.5 } };
+    const metrics = ['monitor_status{monitor_id="1",monitor_name="Web"} 1', 'monitor_status{monitor_id="2",monitor_name="Web"} 0', 'monitor_status{monitor_id="3",monitor_name="Web"} 1'].join("\n");
+    const { adapter } = stub((url) => {
+      if (url.pathname === "/api/status-page/homelab") return { body: twins };
+      if (url.pathname === "/api/status-page/heartbeat/homelab") return { body: beats };
+      if (url.pathname === "/metrics") return { body: metrics };
+      return undefined;
+    });
+    const result = (await adapter.invoke("status", {}, ctxOf(undefined, { api_key: KEY }))) as Answer;
+    assert.deepEqual(result.counts, { up: 2, down: 1, pending: 0, maintenance: 0, unknown: 0 });
+    assert.deepEqual(result.down, [{ name: "Web", since: "10 minutes ago", for: "10 minutes", uptime24hPercent: 50 }]);
+  });
+
   it("says what to set up when there's no way in, and plainly when the slug or key is wrong", async () => {
     const { adapter, seen } = stub(kuma());
     await assert.rejects(adapter.invoke("status", {}, ctxOf({ url: "http://100.75.221.109:3001" })), new RegExp(NEEDS_A_WAY_IN.slice(0, 40)));

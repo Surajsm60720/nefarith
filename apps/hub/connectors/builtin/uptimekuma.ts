@@ -54,6 +54,8 @@ export function parseMetrics(text: string, names: readonly string[]): { name: st
 
 /** One monitor as both ways in see it. */
 export type Monitor = {
+  /** Uptime Kuma's monitor id, where it's known (a status page always; /metrics from 2.x). */
+  id?: string;
   name: string;
   state: MonitorState | null;
   /** When it went into its current state (status page only). */
@@ -94,6 +96,7 @@ export function pageMonitors(page: Page, beats: Heartbeats): Monitor[] {
       for (let index = list.length - 1; index >= 0 && stateOf(list[index]!.status) === state; index -= 1) since = kumaTime(list[index]!.time);
       const uptime = beats.uptimeList?.[`${id}_24`];
       out.push({
+        id,
         name: clip(monitor.name, 80) || `monitor ${id}`,
         state,
         ...(since !== null && state ? { sinceMs: since } : {}),
@@ -107,32 +110,34 @@ export function pageMonitors(page: Page, beats: Heartbeats): Monitor[] {
 
 const METRIC_NAMES = ["monitor_status", "monitor_uptime_ratio", "monitor_response_time", "monitor_cert_days_remaining"] as const;
 
-/** Every monitor from `/metrics`, by name. */
+/** Every monitor from `/metrics`, by id (2.x labels it) or else by name (1.x). */
 export function metricMonitors(text: string): Monitor[] {
-  const byName = new Map<string, Monitor>();
+  const byKey = new Map<string, Monitor>();
   const rows = parseMetrics(text, METRIC_NAMES);
+  const keyOf = (labels: Record<string, string>) => (labels.monitor_id ? `id:${labels.monitor_id}` : `name:${clip(labels.monitor_name, 80)}`);
   for (const row of rows) {
     const name = clip(row.labels.monitor_name, 80);
-    if (!name) continue;
-    if (row.name === "monitor_status") byName.set(name, { name, state: stateOf(row.value) });
+    if (!name && !row.labels.monitor_id) continue;
+    if (row.name === "monitor_status") byKey.set(keyOf(row.labels), { ...(row.labels.monitor_id ? { id: clip(row.labels.monitor_id, 20) } : {}), name: name || `monitor ${row.labels.monitor_id}`, state: stateOf(row.value) });
   }
   for (const row of rows) {
-    const monitor = byName.get(clip(row.labels.monitor_name, 80));
+    const monitor = byKey.get(keyOf(row.labels));
     if (!monitor) continue;
     if (row.name === "monitor_uptime_ratio" && (row.labels.window === "1d" || row.labels.window === "24h")) monitor.uptime24hPercent = pct(row.value);
     if (row.name === "monitor_response_time" && row.value >= 0) monitor.responseMs = Math.round(row.value);
     if (row.name === "monitor_cert_days_remaining") monitor.certDaysLeft = Math.round(row.value);
   }
-  return [...byName.values()];
+  return [...byKey.values()];
 }
 
-/** Both lists as one: the full list from metrics, since when from the page. */
+/** Both lists as one: the full list from metrics, since when from the page; matched by id, else by name (1.x metrics have no id). */
 export function mergeMonitors(fromMetrics: Monitor[] | null, fromPage: Monitor[] | null): Monitor[] {
   if (!fromMetrics) return fromPage ?? [];
   if (!fromPage) return fromMetrics;
-  const page = new Map(fromPage.map((monitor) => [monitor.name, monitor]));
+  const pageById = new Map(fromPage.filter((monitor) => monitor.id).map((monitor) => [monitor.id!, monitor]));
+  const pageByName = new Map(fromPage.map((monitor) => [monitor.name, monitor]));
   return fromMetrics.map((monitor) => {
-    const seen = page.get(monitor.name);
+    const seen = (monitor.id ? pageById.get(monitor.id) : undefined) ?? (monitor.id ? undefined : pageByName.get(monitor.name));
     if (!seen) return monitor;
     return {
       ...seen,

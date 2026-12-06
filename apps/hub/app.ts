@@ -479,7 +479,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now,
     timeZone,
     undoMs: deps.reminderUndoMs,
-    onConnect: () => {
+    onConnect: ({ native }) => {
+      // The Mac app (re)connected: connectors forget what it couldn't do before (Weather's location).
+      if (native) macRequests.connected();
       memoriesWaiting = countWaiting();
       return [["memories", { waiting: memoriesWaiting }]];
     },

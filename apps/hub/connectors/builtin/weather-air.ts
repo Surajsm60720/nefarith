@@ -17,8 +17,12 @@ export function shapeAir(place: Place, air: Forecast, window: Window) {
   const times = series?.time ?? [];
   const nowLocal = typeof current.time === "string" ? current.time : (times[0] ?? "");
   const today = nowLocal.slice(0, 10);
+  // Only hours from now on: the morning's air is gone by the afternoon.
+  const fromHour = `${nowLocal.slice(0, 13)}:00`;
   const keys = window.kind === "hours" ? new Set(hoursIn(window)) : window.kind === "days" ? null : new Set(hoursIn({ from: `${nowLocal.slice(0, 13)}:00`, to: `${addDays(today, 1)}T00:00` }));
-  const indexes = times.flatMap((time, index) => (keys ? (keys.has(time) ? [index] : []) : window.kind === "days" && window.dates.includes(time.slice(0, 10)) ? [index] : []));
+  const indexes = times.flatMap((time, index) =>
+    time < fromHour ? [] : keys ? (keys.has(time) ? [index] : []) : window.kind === "days" && window.dates.includes(time.slice(0, 10)) ? [index] : [],
+  );
   if (window.kind !== "now" && !indexes.length) throw new Error(`Open-Meteo's air forecast goes ${Math.round(times.length / 24)} days ahead; ${window.label} is past that`);
   const worst = indexes.reduce<number | null>((best, index) => ((num(series, "us_aqi", index) ?? -1) > (best === null ? -1 : (num(series, "us_aqi", best) ?? -1)) ? index : best), null);
   const pollen = Object.fromEntries(

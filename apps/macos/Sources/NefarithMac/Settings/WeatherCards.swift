@@ -11,8 +11,8 @@ struct WeatherLocationCard: View {
         SettingsCard(
             title: "Location",
             footer: access.granted
-                ? "Only a rough position, about a kilometre, goes to the forecast. Change it in System Settings › Privacy & Security › Location Services."
-                : "macOS asks you once. Only a rough position, about a kilometre, goes to the forecast."
+                ? "\(MacLocation.whatHappens) Change it in System Settings › Privacy & Security › Location Services."
+                : "macOS asks you once. \(MacLocation.whatHappens)"
         ) {
             CardRow(divider: false) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -104,7 +104,7 @@ struct WeatherPlacesCard: View {
     }
 
     private func add() {
-        guard !saving, !full else { return }
+        guard !saving, !full, field != nil, field?.source != "env" else { return }
         guard let place = WeatherPlace.make(label: label, town: town) else {
             problem = "Use a town, and leave out = and ;."
             return
