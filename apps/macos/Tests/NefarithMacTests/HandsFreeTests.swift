@@ -85,6 +85,68 @@ import Testing
         #expect(custom.match("got a minute") == nil)
     }
 
+    @Test func ownersShortNames() {
+        // Defaults hold with nothing set.
+        #expect(matcher.match("Hey Bea") == nil)
+        let named = WakeMatcher(shortNames: [.amethyst: "Bea", .yuri: "Big Sis", .sonora: "Amy"])
+        #expect(named.match("Hey Bea, what's up") == .init(companion: .amethyst, remainder: "whats up"))
+        #expect(named.match("Hey big sis can you help") == .init(companion: .yuri, remainder: "can you help"))
+        // Another companion's built-in name is never taken over.
+        #expect(named.match("Hey Amy")?.companion == .amethyst)
+        #expect(named.match("Hey Amethyst")?.companion == .amethyst)
+        // The old default keeps working.
+        #expect(named.match("Hey Yuri")?.companion == .yuri)
+        // No greeting, no wake: a name alone is talk about her.
+        #expect(named.match("Bea is out today") == nil)
+        // A name that's only a greeting or filler is ignored.
+        let filler = WakeMatcher(shortNames: [.nef: "Hey", .yuri: "ok"])
+        #expect(filler.match("Hey there") == nil)
+        #expect(filler.match("Hey Yuri")?.companion == .yuri)
+        #expect(named.contextualStrings.contains("Hey Big Sis"))
+        #expect(named.contextualStrings.contains("Hey Capella"))
+    }
+
+    @Test func shortNameFromANameMemory() {
+        #expect(WakeMatcher.shortName(fromMemory: "Calls Capella “Elle”") == "Elle")
+        #expect(WakeMatcher.shortName(fromMemory: "The owner calls Amethyst “Big Sis” now.") == "Big Sis")
+        // Only a quoted name counts.
+        #expect(WakeMatcher.shortName(fromMemory: "The owner calls Capella by her full name.") == nil)
+        #expect(WakeMatcher.shortName(fromMemory: "Doesn't call Capella Ellie anymore") == nil)
+        #expect(WakeMatcher.shortName(fromMemory: "Calls Capella “E”") == nil)
+        #expect(WakeMatcher.shortName(fromMemory: "Calls Capella “a very long name that is really a sentence”") == nil)
+        let list: [(key: String, content: String)] = [
+            ("name", "Name: Sam"), ("name.capella", "Calls Capella “Elle”"), ("name.yuri", "Calls Yuri “Yuri”"), ("name.nobody", "Calls Bob “Bo”"),
+            ("wake.yuri", "Calls Yuri with “Sis”"),
+        ]
+        #expect(OwnerProfile.shortNames(in: list) == [.capella: "Elle", .yuri: "Yuri"])
+    }
+
+    @Test func whatTheOwnerCallsThem() {
+        // Every companion has a name: the typed one when it can be hers, else her default.
+        let names = OwnerProfile.callNames([.capella: " Elle ", .amethyst: "Amy", .sonora: "  ", .nef: "Ellie"])
+        #expect(names == [.nef: "Nef", .yuri: "Yuri", .capella: "Elle", .amethyst: "Amy", .sonora: "Sunny"])
+        // Only names that differ from the default, in any case, reach the wake matcher.
+        #expect(OwnerProfile.custom([.capella: "Elle", .amethyst: "amy", .sonora: "Sonora"]) == [.capella: "Elle", .sonora: "Sonora"])
+    }
+
+    @Test func namesThatCantBeHers() {
+        let none: [Companion: String] = [:]
+        #expect(OwnerProfile.problem(for: .capella, "Elle", names: none) == nil)
+        #expect(OwnerProfile.problem(for: .capella, "", names: none) == nil)
+        #expect(OwnerProfile.problem(for: .capella, "ellie", names: none) == nil)
+        #expect(OwnerProfile.problem(for: .capella, "Amy", names: none) == "Amethyst already goes by Amy.")
+        #expect(OwnerProfile.problem(for: .capella, "sonóra", names: none) == "Sonora already goes by Sonora.")
+        #expect(OwnerProfile.problem(for: .capella, "Bea", names: [.amethyst: "Bea"]) == "Amethyst already goes by Bea.")
+        #expect(OwnerProfile.problem(for: .capella, "Sonny", names: none) == "Sonora already goes by Sonny.")
+        #expect(OwnerProfile.problem(for: .yuri, "Will", names: none) == "“Will” would be heard as part of a sentence. Pick another.")
+        #expect(OwnerProfile.problem(for: .yuri, "Oh hey", names: none) == "“Oh hey” would be heard as part of a sentence. Pick another.")
+        let shape = "Use a short name: up to three words, letters first."
+        #expect(OwnerProfile.problem(for: .yuri, "E", names: none) == shape)
+        #expect(OwnerProfile.problem(for: .yuri, "Elle!", names: none) == shape)
+        #expect(OwnerProfile.problem(for: .yuri, "one two three four", names: none) == shape)
+        #expect(OwnerProfile.problem(for: .yuri, "Big Sis", names: none) == nil)
+    }
+
     @Test func phraseFromAWakeMemory() {
         #expect(WakeMatcher.phrase(fromMemory: "Calls Nef with “Hey Nef”") == "Hey Nef")
         #expect(WakeMatcher.phrase(fromMemory: "Calls Yuri with \"Sis, got a minute?\"") == "Sis, got a minute")

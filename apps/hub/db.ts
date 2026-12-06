@@ -9,6 +9,7 @@ import { createConnectors } from "./connectors/gateway.ts";
 import { BUILTIN_CONNECTORS } from "./connectors/registry.ts";
 import { createConnectorSecrets } from "./connectors/secrets.ts";
 import { createConnectorStore } from "./connectors/store.ts";
+import type { ConnectorAdapter } from "./connectors/types.ts";
 import { createReminderStore } from "./reminders.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
@@ -73,7 +74,8 @@ const THREAD_COLUMNS =
 
 const unique = (ids: string[]) => [...new Set(ids)];
 
-export function openDb(cfg: Config) {
+/** `connectorAdapters`: the connectors this hub has (tests and throwaway hubs add made-up ones); the built-in ones by default. */
+export function openDb(cfg: Config, opts: { connectorAdapters?: readonly ConnectorAdapter[] } = {}) {
   mkdirSync(cfg.dataDir, { recursive: true });
   const db = new DatabaseSync(cfg.dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
@@ -151,7 +153,7 @@ export function openDb(cfg: Config) {
   const connectors = createConnectors({
     store: createConnectorStore(db),
     secrets: createConnectorSecrets(process.env),
-    adapters: BUILTIN_CONNECTORS,
+    adapters: opts.connectorAdapters ?? BUILTIN_CONNECTORS,
     master: () => {
       const { value, source } = settings.resolve().connectors;
       return { enabled: value === "on", source: source === "owner" ? "setting" : source };

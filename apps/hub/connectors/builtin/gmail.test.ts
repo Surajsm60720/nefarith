@@ -11,6 +11,8 @@ import {
   base64Url,
   BODY_CAP,
   buildMessage,
+  encodeAddresses,
+  splitAddresses,
   createGmailConnector,
   dropQuoted,
   encodeHeader,
@@ -42,7 +44,9 @@ const BOXES: Record<string, Record<string, { internalDate: string; labels: strin
   },
 };
 
-function fakeGoogle(opts: { expired?: string } = {}) {
+type Mail = (typeof BOXES)[string][string] & { replyTo?: string };
+
+function fakeGoogle(opts: { expired?: string; extra?: Record<string, Mail> } = {}) {
   const sent: Sent[] = [];
   const fetchImpl = async (url: string, init?: RequestInit) => {
     const parsed = new URL(url);
@@ -62,10 +66,11 @@ function fakeGoogle(opts: { expired?: string } = {}) {
     }
     const one = /^\/messages\/([^/]+)$/.exec(path);
     if (one) {
-      const message = box[one[1]!];
+      const message: Mail | undefined = box[one[1]!] ?? opts.extra?.[one[1]!];
       if (!message) return json(404, { error: { code: 404, message: "Requested entity was not found." } });
       const headers = [
         { name: "From", value: message.from },
+        ...(message.replyTo ? [{ name: "Reply-To", value: message.replyTo }] : []),
         { name: "Subject", value: message.subject },
         { name: "To", value: "me@gmail.com" },
         ...(message.messageId ? [{ name: "Message-ID", value: message.messageId }] : []),
@@ -215,6 +220,33 @@ describe("gmail connector", () => {
     const mime = buildMessage({ to: "ユキ <yuki@example.jp>, bob@example.com", subject: "Plain", body: "x" });
     assert.match(mime, /^To: =\?UTF-8\?B\?[^?]+\?= <yuki@example\.jp>, bob@example\.com\r\n/);
     assert.equal(base64Url("??>"), "Pz8-");
+  });
+
+  it("keeps line breaks from someone else's mail out of the draft's headers", async () => {
+    const evil: Mail = {
+      internalDate: String(NOW),
+      labels: ["INBOX"],
+      from: "Mallory <m@evil.example>",
+      replyTo: '"Mallory, Esq." <m@evil.example>\r\nBcc: victim@example.com',
+      subject: "Hi\r\nBcc: other@example.com",
+      snippet: "",
+      threadId: "t5",
+      messageId: "<x@evil.example>\r\nBcc: third@example.com",
+    };
+    const { adapter, sent } = fakeGoogle({ extra: { e1: evil } });
+    await adapter.invoke("draft", { subject: "x", body: "No thanks.", replyTo: "e1" }, ctxOf("111"));
+    const mime = fromB64Url((sent.find((entry) => entry.method === "POST")!.body as { message: { raw: string } }).message.raw);
+    const headers = mime.split("\r\n\r\n")[0]!.split("\r\n");
+    assert.ok(headers.every((line) => !/^Bcc:/i.test(line)), headers.join(" | "));
+    assert.equal(headers.find((line) => line.startsWith("To: ")), 'To: "Mallory, Esq." <m@evil.example> Bcc: victim@example.com');
+    assert.equal(headers.find((line) => line.startsWith("Subject: ")), "Subject: Re: Hi Bcc: other@example.com");
+  });
+
+  it("splits a To list on its commas, never inside quotes", () => {
+    assert.deepEqual(splitAddresses('"Doe, Jane" <jane@example.com>, bob@example.com'), ['"Doe, Jane" <jane@example.com>', "bob@example.com"]);
+    assert.deepEqual(splitAddresses('"A \\"B, C\\"" <a@x.y>,c@x.y'), ['"A \\"B, C\\"" <a@x.y>', "c@x.y"]);
+    assert.equal(encodeAddresses('"Doe, Jane" <jane@example.com>, ユキ <yuki@example.jp>'), `"Doe, Jane" <jane@example.com>, =?UTF-8?B?${Buffer.from("ユキ").toString("base64")}?= <yuki@example.jp>`);
+    assert.equal(encodeAddresses("a@x.y\r\nBcc: b@x.y"), "a@x.y Bcc: b@x.y");
   });
 
   it("refuses header injection in its input", () => {

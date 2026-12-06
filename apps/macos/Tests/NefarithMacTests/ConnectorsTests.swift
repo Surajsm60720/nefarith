@@ -88,7 +88,19 @@ final class FakeTokenStore: ConnectorTokenStore, @unchecked Sendable {
     var reads: Int { lock.withLock { valueReads } }
     func token(_ account: String) -> String? { lock.withLock { valueReads += 1; return tokens[account] } }
     func has(_ account: String) -> Bool { lock.withLock { tokens[account] != nil } }
-    func save(_ value: String, _ account: String) -> Bool { lock.withLock { tokens[account] = value }; return true }
+    /// Saves to account names ending with one of these fail.
+    var failSaves: Set<String> {
+        get { lock.withLock { failing } }
+        set { lock.withLock { failing = newValue } }
+    }
+    private var failing: Set<String> = []
+    func save(_ value: String, _ account: String) -> Bool {
+        lock.withLock {
+            if failing.contains(where: { account.hasSuffix($0) }) { return false }
+            tokens[account] = value
+            return true
+        }
+    }
     func delete(_ account: String) -> Bool {
         lock.withLock {
             if failDeletes { return false }

@@ -78,8 +78,8 @@ describe("voice files on the hub's machine", () => {
   it("warns plainly when a saved voice is missing", () => {
     expect(referencesLine({ present: 5, expected: 5, missing: [] })).toMatch(/5 of 5/);
     expect(referencesLine({ present: 4, expected: 5, missing: ["capella"] })).toBe(
-      "No saved voice for Ellie. The first time she speaks, a new voice is designed, and she'll sound different.",
+      "No saved voice for Capella. The first time she speaks, a new voice is designed, and she'll sound different.",
     );
-    expect(referencesLine({ present: 3, expected: 5, missing: ["yuri", "sonora"] })).toMatch(/Yuri and Sunny.*they'll sound different/);
+    expect(referencesLine({ present: 3, expected: 5, missing: ["yuri", "sonora"] })).toMatch(/Yuri and Sonora.*they'll sound different/);
   });
 });

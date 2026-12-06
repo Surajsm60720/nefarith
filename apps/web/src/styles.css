@@ -1694,6 +1694,14 @@ html[data-native="macos"] .topbar {
   transform: none;
 }
 
+/* A two-finger swipe in the Mac app moves the drawer or the Script with the fingers (swipe.ts):
+   no easing of its own until it lets go. */
+[data-swiping] .menu,
+[data-swiping] .scrim,
+[data-swiping] .script-panel {
+  transition: none;
+}
+
 .menu-open .scrim {
   opacity: 1;
   pointer-events: auto;

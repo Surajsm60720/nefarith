@@ -5,11 +5,24 @@ import {
   addressedAgents,
   addressesEveryone,
   asksEveryone,
+  checkShortName,
+  nameMemoryFor,
+  spokenNames,
+  SPOKEN_NAMES,
   useWakePhrases,
   wakePhraseFromMemory,
   wakePhrasesFrom,
   type WakePhrase,
 } from "./address.ts";
+import {
+  renamedLine,
+  shortNameFromMemory,
+  shortNameMemory,
+  shortNameOf,
+  shortNamesFrom,
+  useShortNames,
+  type ShortName,
+} from "./cast-names.ts";
 
 describe("addressedAgent", () => {
   const cases: [string, string, string | null][] = [
@@ -322,5 +335,146 @@ describe("the owner's own wake phrases", () => {
     });
     assert.deepEqual(addressedAgents("Sis, got a minute?"), []);
     useWakePhrases(() => []);
+  });
+});
+
+describe("the owner's own short names", () => {
+  const elle = shortNamesFrom([{ key: "name.capella", content: shortNameMemory("capella", "Elle") }]);
+
+  it("read the name out of a name.<id> memory, as the Mac app does", () => {
+    assert.equal(shortNameMemory("capella", "Elle"), "Calls Capella “Elle”");
+    assert.deepEqual(elle, [{ name: "Elle", id: "capella" }]);
+    assert.equal(shortNameFromMemory("Calls Sonora 「ソラ」"), "ソラ");
+    assert.equal(shortNameFromMemory("The owner calls Amethyst “Big Sis” now."), "Big Sis");
+    // Without quotes nothing counts: "by her full name" and "Ellie anymore" aren't names.
+    assert.equal(shortNameFromMemory("The owner calls Capella by her full name."), null);
+    assert.equal(shortNameFromMemory("Doesn't call Capella Ellie anymore"), null);
+    assert.equal(shortNameFromMemory("Calls Capella “E”"), null);
+    assert.equal(shortNameFromMemory("Calls Capella “a very long name that is really a sentence”"), null);
+    assert.equal(shortNameFromMemory("Likes the rain"), null);
+    assert.deepEqual(
+      shortNamesFrom([
+        { key: "name", content: "Name: Sam" },
+        { key: "name.nobody", content: "Calls Nobody “Bob”" },
+        { key: "wake.yuri", content: "Calls Yuri with “Sis”" },
+      ]),
+      [],
+    );
+  });
+
+  it("default to the names the cast already goes by", () => {
+    assert.equal(shortNameOf("capella", []), "Ellie");
+    assert.equal(shortNameOf("nef", []), "Nef");
+    assert.deepEqual(addressedAgents("Ellie, you there?", [], []), ["capella"]);
+    assert.deepEqual(addressedAgents("Elle, you there?", [], []), []);
+    assert.equal(renamedLine([]), "");
+  });
+
+  it("call her like her built-in names once changed, and the old ones still work", () => {
+    assert.equal(shortNameOf("capella", elle), "Elle");
+    assert.deepEqual(addressedAgents("Elle, you there?", [], elle), ["capella"]);
+    assert.deepEqual(addressedAgents("hey elle what's up", [], elle), ["capella"]);
+    assert.deepEqual(addressedAgents("can I talk to Elle", [], elle), ["capella"]);
+    assert.deepEqual(addressedAgents("Elle and amy, thoughts?", [], elle), ["capella", "amethyst"]);
+    assert.equal(addressedAgent("what do you think, elle?", "nef", [], elle), "capella");
+    assert.deepEqual(addressedAgents("Ellie, you there?", [], elle), ["capella"]);
+    assert.deepEqual(addressedAgents("Capella, you there?", [], elle), ["capella"]);
+    // A mention is still a mention.
+    assert.deepEqual(addressedAgents("Elle is sick today", [], elle), []);
+    assert.deepEqual(addressedAgents("I read Elle magazine", [], elle), []);
+  });
+
+  it("take two words, and never another companion's built-in name", () => {
+    const sis = [{ name: "Big Sis", id: "yuri" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("Big sis, you up?", [], sis), ["yuri"]);
+    const swapped = [{ name: "Amy", id: "yuri" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("Amy, you up?", [], swapped), ["amethyst"]);
+    assert.deepEqual(addressedAgents("Amethyst, you up?", [], swapped), ["amethyst"]);
+  });
+
+  it("ignore accents, as the Mac does", () => {
+    const zoe = [{ name: "Zoë", id: "sonora" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("Zoe, you there?", [], zoe), ["sonora"]);
+    assert.deepEqual(addressedAgents("zoë, you there?", [], zoe), ["sonora"]);
+    assert.deepEqual(addressedAgents("Capélla, you there?", [], []), ["capella"]);
+  });
+
+  it("treat family words like everyday ones", () => {
+    const mom = [{ name: "Mom", id: "yuri" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("Mom, can you help?", [], mom), ["yuri"]);
+    assert.deepEqual(addressedAgents("my mom, she called", [], mom), []);
+    assert.deepEqual(addressedAgents("I told her about my mom.", [], mom), []);
+  });
+
+  it("are checked like the editors check them", () => {
+    assert.deepEqual(checkShortName("capella", " Elle "), { ok: true, name: "Elle" });
+    assert.deepEqual(checkShortName("capella", "Amy", []), { ok: false, why: "Amethyst already goes by Amy." });
+    assert.deepEqual(checkShortName("capella", "sonora", []), { ok: false, why: "Sonora already goes by Sonora." });
+    assert.deepEqual(checkShortName("capella", "Bea", [{ name: "Bea", id: "amethyst" }]), { ok: false, why: "Amethyst already goes by Bea." });
+    assert.deepEqual(checkShortName("capella", "Sonny", []), { ok: false, why: "Sonora already goes by Sonny." });
+    assert.deepEqual(checkShortName("capella", "Ellie", []), { ok: true, name: "Ellie" });
+    assert.deepEqual(checkShortName("yuri", "Will", []), { ok: false, why: "“Will” would be heard as part of a sentence. Pick another." });
+    assert.deepEqual(checkShortName("yuri", "hey", []), { ok: false, why: "“hey” would be heard as part of a sentence. Pick another." });
+    assert.deepEqual(checkShortName("yuri", "E", []), { ok: false, why: "Use a short name: up to three words, letters first." });
+    assert.deepEqual(checkShortName("yuri", "one two three four", []).ok, false);
+  });
+
+  it("are kept as one shape in memory, or not at all", () => {
+    assert.deepEqual(nameMemoryFor("name.capella", "The owner calls Capella “elle” from now on.", []), { ok: true, content: "Calls Capella “elle”" });
+    assert.deepEqual(nameMemoryFor("name.capella", "The owner calls Capella by her full name.", []), {
+      ok: false,
+      why: "Put the name in quotes: Calls Capella “Ellie”.",
+    });
+    assert.deepEqual(nameMemoryFor("name.capella", "Calls Capella “Amy”", []), { ok: false, why: "Amethyst already goes by Amy." });
+    assert.equal(nameMemoryFor("name", "Name: Sam"), null);
+    assert.equal(nameMemoryFor("wake.yuri", "Calls Yuri with “Sis”"), null);
+  });
+
+  it("stop counting once the memory is gone", () => {
+    assert.deepEqual(addressedAgents("Elle, you there?", [], elle), ["capella"]);
+    assert.deepEqual(addressedAgents("Elle, you there?", [], []), []);
+    assert.equal(shortNameOf("capella", []), "Ellie");
+  });
+
+  it("treat an everyday word like Sunny: the word, unless it's clearly her", () => {
+    const honey = [{ name: "Honey", id: "amethyst" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("Honey, can you help?", [], honey), ["amethyst"]);
+    assert.deepEqual(addressedAgents("hey honey.", [], honey), ["amethyst"]);
+    assert.deepEqual(addressedAgents("it's so sweet, like honey.", [], honey), []);
+    assert.deepEqual(addressedAgents("I put a little honey, you know, in the tea", [], honey), []);
+    assert.deepEqual(addressedAgents("What goes on toast? Honey.", [], honey), []);
+  });
+
+  it("skip names that are only a greeting, filler or a word after a name", () => {
+    for (const name of ["Hey", "ok", "you", "please", "x"]) {
+      assert.deepEqual(addressedAgents(`${name}, are you there?`, [], [{ name, id: "sonora" }]), [], name);
+    }
+  });
+
+  it("take Japanese names too", () => {
+    const sora = [{ name: "ソラ", id: "sonora" }] satisfies ShortName[];
+    assert.deepEqual(addressedAgents("ソラ、ちょっと見て", [], sora), ["sonora"]);
+    assert.deepEqual(addressedAgents("ソラを呼んで", [], sora), ["sonora"]);
+  });
+
+  it("are transcriber hotwords and go into the companions' prompts", () => {
+    assert.deepEqual(spokenNames([]), [...SPOKEN_NAMES]);
+    assert.ok(spokenNames(elle).includes("Elle"));
+    assert.match(renamedLine(elle), /Capella “Elle” \(the notes above say Ellie\)/);
+  });
+
+  it("are read from the hub's memories on every call once it points at them", () => {
+    let saved: ShortName[] = [];
+    useShortNames(() => saved);
+    assert.deepEqual(addressedAgents("Elle, you there?", []), []);
+    saved = [{ name: "Elle", id: "capella" }];
+    assert.deepEqual(addressedAgents("Elle, you there?", []), ["capella"]);
+    assert.equal(shortNameOf("capella"), "Elle");
+    useShortNames(() => {
+      throw new Error("database closed");
+    });
+    assert.deepEqual(addressedAgents("Elle, you there?", []), []);
+    assert.equal(shortNameOf("capella"), "Ellie");
+    useShortNames(() => []);
   });
 });

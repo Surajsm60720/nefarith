@@ -46,10 +46,10 @@ struct ListeningAnimation: View {
 
     static func label(_ companion: Companion, _ phase: PresencePhase) -> String {
         switch phase {
-        case .idle: "\(companion.shortName) is resting"
-        case .listening: "\(companion.shortName) is listening"
-        case .thinking: "\(companion.shortName) is thinking"
-        case .speaking: "\(companion.shortName) is speaking"
+        case .idle: "\(companion.fullName) is resting"
+        case .listening: "\(companion.fullName) is listening"
+        case .thinking: "\(companion.fullName) is thinking"
+        case .speaking: "\(companion.fullName) is speaking"
         }
     }
 }

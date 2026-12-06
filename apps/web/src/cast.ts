@@ -8,8 +8,12 @@ export type CastVoiceProfile = {
 
 export type CastAgent = {
   id: CastAgentId;
+  /** Her full name, what the page shows: "Capella". */
   displayName: string;
+  /** What the owner calls her for short: their own name for her, or the default. */
   shortName: string;
+  /** The short name she has until the owner picks one ("Ellie"). */
+  defaultShortName?: string;
   accent: string;
   voiceId?: string;
   voiceLang?: string;
@@ -29,11 +33,11 @@ export type CastManifest = {
 const FALLBACK: CastManifest = {
   version: 1,
   agents: [
-    { id: "nef", displayName: "Nefarith", shortName: "Nef", accent: "#0a5c5c" },
-    { id: "yuri", displayName: "Yuri", shortName: "Yuri", accent: "#5a4a7a" },
-    { id: "capella", displayName: "Capella", shortName: "Ellie", accent: "#8a3a4a" },
-    { id: "amethyst", displayName: "Amethyst", shortName: "Amy", accent: "#4a3a8a" },
-    { id: "sonora", displayName: "Sonora", shortName: "Sunny", accent: "#c47820" },
+    { id: "nef", displayName: "Nefarith", shortName: "Nef", defaultShortName: "Nef", accent: "#0a5c5c" },
+    { id: "yuri", displayName: "Yuri", shortName: "Yuri", defaultShortName: "Yuri", accent: "#5a4a7a" },
+    { id: "capella", displayName: "Capella", shortName: "Ellie", defaultShortName: "Ellie", accent: "#8a3a4a" },
+    { id: "amethyst", displayName: "Amethyst", shortName: "Amy", defaultShortName: "Amy", accent: "#4a3a8a" },
+    { id: "sonora", displayName: "Sonora", shortName: "Sunny", defaultShortName: "Sunny", accent: "#c47820" },
   ],
 };
 
@@ -63,4 +67,10 @@ export function agentById(manifest: CastManifest, id: CastAgentId): CastAgent {
 export function shortNameFor(manifest: CastManifest | null, id: string | null | undefined): string {
   if (!id || !isCastAgentId(id) || !manifest) return "Nef";
   return agentById(manifest, id).shortName;
+}
+
+/** Her full name for labels: "Capella". */
+export function displayNameFor(manifest: CastManifest | null, id: string | null | undefined): string {
+  if (!id || !isCastAgentId(id) || !manifest) return "Nefarith";
+  return agentById(manifest, id).displayName;
 }

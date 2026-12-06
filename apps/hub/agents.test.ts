@@ -7,7 +7,9 @@ import {
   systemPromptFor,
   voiceFor,
 } from "./agents.ts";
+import { useShortNames } from "./cast-names.ts";
 import { loadConfig } from "./config.ts";
+import { normalizeMemoryKey } from "./memory-store.ts";
 
 describe("cast voices", () => {
   it("assigns distinct EN and JP Kokoro profiles with speeds", () => {
@@ -98,7 +100,7 @@ describe("cast voices", () => {
     const agents = loadAgents(loadConfig().root);
     const prompt = systemPromptFor(agents.get("sonora")!, "en", agents);
     const remembering = prompt.slice(prompt.indexOf("## Remembering"), prompt.indexOf("## Time"));
-    for (const key of ["name", "pronouns", "music.likes", "music.avoid", "food.likes", "food.avoid", "schedule.sleep", "wake.<id>", "language"]) {
+    for (const key of ["name", "pronouns", "music.likes", "music.avoid", "food.likes", "food.avoid", "schedule.sleep", "wake.<id>", "name.<id>", "language"]) {
       assert.ok(remembering.includes(key), key);
     }
     assert.match(remembering, /`propose_memory`[^\n]*question out loud in this same reply[^\n]*never silently/);
@@ -219,5 +221,44 @@ describe("parseHandoffDirective", () => {
     const parsed = parseHandoffDirective("Hello there.");
     assert.equal(parsed.cleanText, "Hello there.");
     assert.equal(parsed.action, null);
+  });
+});
+
+describe("the owner's short names for the cast", () => {
+  it("default to the built-in ones, and follow a name.<id> memory once there is one", () => {
+    const agents = loadAgents(loadConfig().root);
+    const capella = agents.get("capella")!;
+    assert.equal(capella.displayName, "Capella");
+    assert.equal(capella.shortName, "Ellie");
+    const before = systemPromptFor(capella, "en", agents);
+    assert.doesNotMatch(before, /own short names/);
+    useShortNames(() => [
+      { name: "Elle", id: "capella" },
+      { name: "Big Sis", id: "yuri" },
+    ]);
+    try {
+      assert.equal(capella.shortName, "Elle");
+      assert.match(systemPromptFor(capella, "en", agents), /^You are Elle \(Capella is your full name/m);
+      const nef = systemPromptFor(agents.get("nef")!, "en", agents);
+      assert.match(nef, /`capella` — Capella \(Elle\)/);
+      assert.match(nef, /The owner's own short names for the cast: Yuri “Big Sis” \(the notes above say Yuri\), Capella “Elle” \(the notes above say Ellie\)/);
+      assert.deepEqual(parseHandoffDirective("Elle's on it.\nsummon elle tidy the list").action, {
+        type: "summon",
+        agentId: "capella",
+        reason: "tidy the list",
+      });
+      assert.deepEqual(parseHandoffDirective("summon big sis check the plan").action, { type: "summon", agentId: "yuri", reason: "check the plan" });
+      assert.deepEqual(parseHandoffDirective("summon amy check the plan").action, { type: "summon", agentId: "amethyst", reason: "check the plan" });
+    } finally {
+      useShortNames(() => []);
+    }
+    assert.equal(capella.shortName, "Ellie");
+    assert.equal(parseHandoffDirective("summon bob do it").action, null);
+  });
+
+  it("are kept under name.<id>, with a nickname in the key read as her id", () => {
+    assert.equal(normalizeMemoryKey("name.capella"), "name.capella");
+    assert.equal(normalizeMemoryKey("Name.Ellie"), "name.capella");
+    assert.equal(normalizeMemoryKey("name"), "name");
   });
 });

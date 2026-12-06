@@ -311,6 +311,9 @@ private struct AccountCard: View {
                     if let detail = account.detail, detail != account.title {
                         Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
+                    if again, let problem = auth.problem(connector, account) {
+                        Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)

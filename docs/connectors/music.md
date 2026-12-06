@@ -22,10 +22,10 @@ Unlike the other connectors, this one reaches no outside service. It reads what 
 
 | You say | She says something like |
 | --- | --- |
-| "Put something on for working." | Sunny suggests a few artists close to the ones you've said you like, and skips the genres you've said you don't. |
+| "Put something on for working." | Sonora suggests a few artists close to the ones you've said you like, and skips the genres you've said you don't. |
 | "What was that band I said I liked?" | She finds it in your music memories. |
 
-Sunny is the planned default for music. Anyone can answer.
+Sonora is the planned default for music. Anyone can answer.
 
 ## What it reads
 

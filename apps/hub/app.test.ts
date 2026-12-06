@@ -101,6 +101,42 @@ describe("fastify routes", () => {
     assert.ok(body.agents.some((agent) => agent.id === "capella" && agent.shortName === "Ellie"));
   });
 
+  it("gives the owner's own short name from a name.<id> memory, and the default back once it's archived", async () => {
+    const saved = await app.inject({
+      method: "POST",
+      url: "/api/memories",
+      payload: { kind: "preference", key: "name.capella", content: "Calls Capella “Elle”" },
+    });
+    assert.ok(saved.statusCode < 300, saved.body);
+    const capella = async () =>
+      ((await app.inject({ method: "GET", url: "/api/agents" })).json() as { agents: Array<{ id: string; shortName: string; displayName: string; defaultShortName: string }> }).agents.find(
+        (agent) => agent.id === "capella",
+      )!;
+    assert.deepEqual(
+      { ...(await capella()) },
+      { ...(await capella()), displayName: "Capella", shortName: "Elle", defaultShortName: "Ellie" },
+    );
+    const id = (saved.json() as { memory: { id: number } }).memory.id;
+    await app.inject({ method: "PATCH", url: `/api/memories/${id}`, payload: { status: "archived" } });
+    assert.equal((await capella()).shortName, "Ellie");
+  });
+
+  it("refuses a short name another companion goes by, and says why", async () => {
+    const taken = await app.inject({
+      method: "POST",
+      url: "/api/memories",
+      payload: { kind: "preference", key: "name.capella", content: "Calls Capella “Amy”" },
+    });
+    assert.equal(taken.statusCode, 400);
+    assert.deepEqual(taken.json(), { error: "Amethyst already goes by Amy.", reason: "bad-name" });
+    const unquoted = await app.inject({
+      method: "POST",
+      url: "/api/memories",
+      payload: { kind: "preference", key: "name.capella", content: "The owner calls Capella by her full name." },
+    });
+    assert.equal(unquoted.statusCode, 400);
+  });
+
   it("records handoffs in usage events and daily summary", async () => {
     const created = await app.inject({
       method: "POST",

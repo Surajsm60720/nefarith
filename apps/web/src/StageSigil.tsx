@@ -15,7 +15,7 @@ export function StageSigil({ agent, note }: { agent: CastAgent; note?: SigilNote
       <span className="sigil-letter" aria-hidden="true">
         {agent.displayName.charAt(0)}
       </span>
-      {note === "loading" ? <p className="sigil-note">{agent.shortName} is getting ready…</p> : null}
+      {note === "loading" ? <p className="sigil-note">{agent.displayName} is getting ready…</p> : null}
       {note === "missing" ? (
         <p className="sigil-note" role="status">
           Her 2D model isn't built yet. Run <code>npm run live2d:rigs</code>.

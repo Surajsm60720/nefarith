@@ -7,7 +7,9 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var id: String { rawValue }
 
-    /// What the owner calls her day to day.
+    /// Her default short name, for talking to her. The owner may pick their own
+    /// (`OwnerProfile.callName`, Settings › Shortcuts › What you call them); the app shows
+    /// `fullName`.
     var shortName: String {
         switch self {
         case .nef: "Nef"
@@ -18,6 +20,7 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    /// Her proper name, what the app shows.
     var fullName: String {
         switch self {
         case .nef: "Nefarith"
@@ -69,7 +72,7 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var initial: String { String(shortName.prefix(1)) }
+    var initial: String { String(fullName.prefix(1)) }
 }
 
 extension Color {

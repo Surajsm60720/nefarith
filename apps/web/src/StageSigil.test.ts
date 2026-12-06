@@ -16,7 +16,7 @@ describe("the stage without a 2D model", () => {
   });
 
   it("names her while loading and stays quiet with no note", () => {
-    expect(renderToStaticMarkup(createElement(StageSigil, { agent: ellie, note: "loading" }))).toContain("Ellie is getting ready…");
+    expect(renderToStaticMarkup(createElement(StageSigil, { agent: ellie, note: "loading" }))).toContain("Capella is getting ready…");
     expect(renderToStaticMarkup(createElement(StageSigil, { agent: ellie }))).not.toContain("sigil-note");
   });
 });

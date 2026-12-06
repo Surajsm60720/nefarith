@@ -18,58 +18,92 @@ struct ConnectorsPane: View {
 
     var body: some View {
         @Bindable var nav = nav
-        ConnectionsSettings(connectors: model.connectors, path: $nav.connections)
+        // Back and forward go through the navigation, which ignores them mid-swipe.
+        ConnectionsSettings(connectors: model.connectors, history: $nav.history, go: { nav.go($0) })
             .task(id: model.services.hub.isUp) { await model.connectors.refresh() }
     }
 }
 
-/// The pane's content, apart from the app so it can be drawn with a stand-in hub.
+/// The pane's content, apart from the app so it can be drawn with a stand-in hub. Back with the
+/// back button, ⌘[, a two-finger swipe right or a mouse's back button; forward again with ⌘],
+/// a swipe left or the forward button (see `SettingsSwipe`).
 struct ConnectionsSettings: View {
     let connectors: ConnectorsModel
-    @Binding var path: [ConnectionsRoute]
+    @Binding var history: PageHistory<ConnectionsRoute>
+    /// Back or forward; the app's navigation ignores it while a swipe is moving the page.
+    var go: (PageMove) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(connectors: ConnectorsModel, history: Binding<PageHistory<ConnectionsRoute>>, go: ((PageMove) -> Void)? = nil) {
+        self.connectors = connectors
+        _history = history
+        self.go = go ?? { move in history.wrappedValue.go(move) }
+    }
+
+    var body: some View {
+        ConnectionsPage(route: history.path.last, connectors: connectors, open: { history.push($0) }, back: { go(.back) })
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.08), value: history.path)
+            .background {
+                // ⌘] goes forward again after going back, as in Safari and System Settings.
+                if history.canGoForward {
+                    Button("Forward") { go(.forward) }
+                        .keyboardShortcut("]", modifiers: .command)
+                        .focusable(false)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityAction(named: "Forward") { if history.canGoForward { go(.forward) } }
+    }
+}
+
+/// One page inside Connections: the first page (nil), the Connectors list, or one connector.
+struct ConnectionsPage: View {
+    let route: ConnectionsRoute?
+    let connectors: ConnectorsModel
+    let open: (ConnectionsRoute) -> Void
+    let back: () -> Void
+    /// A still copy drawn under a swipe: its back button takes no ⌘[.
+    var preview = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            switch path.last {
-            case nil:
-                ConnectionsRoot(connectors: connectors, open: { push(.list) })
-                    .transition(transition)
-            case .list:
-                VStack(alignment: .leading, spacing: Theme.Space.l) {
-                    BackBar(title: "Connections", back: pop)
-                    ConnectorsListPage(connectors: connectors, open: { push(.connector($0)) })
-                }
+        switch route {
+        case nil:
+            ConnectionsRoot(connectors: connectors, open: { open(.list) })
                 .transition(transition)
-            case .connector(let id):
-                VStack(alignment: .leading, spacing: Theme.Space.l) {
-                    BackBar(title: "Connectors", back: pop)
-                    if let connector = connectors.connector(id) {
-                        ConnectorPage(connectors: connectors, connector: connector)
-                    } else if connectors.load == .loaded {
-                        Text("The hub no longer lists this connector.").font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                    }
-                }
-                .transition(transition)
+        case .list:
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                BackBar(title: "Connections", back: back, shortcut: !preview)
+                ConnectorsListPage(connectors: connectors, open: { open(.connector($0)) })
             }
+            .transition(transition)
+        case .connector(let id):
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                BackBar(title: "Connectors", back: back, shortcut: !preview)
+                if let connector = connectors.connector(id) {
+                    ConnectorPage(connectors: connectors, connector: connector)
+                } else if connectors.load == .loaded {
+                    Text("The hub no longer lists this connector.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                }
+            }
+            .transition(transition)
         }
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.08), value: path)
     }
 
     private var transition: AnyTransition {
         reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(x: 24)), removal: .opacity)
     }
-
-    private func push(_ route: ConnectionsRoute) { path.append(route) }
-    private func pop() { if !path.isEmpty { path.removeLast() } }
 }
 
-/// Back to the page before, like System Settings' back button. ⌘[ works too.
+/// Back to the page before, like System Settings' back button. ⌘[ and a swipe right work too.
 private struct BackBar: View {
     let title: String
     let back: () -> Void
+    var shortcut = true
 
     var body: some View {
         Button(action: back) {
@@ -77,7 +111,7 @@ private struct BackBar: View {
                 .font(.callout.weight(.medium))
         }
         .buttonStyle(.glass)
-        .keyboardShortcut("[", modifiers: .command)
+        .keyboardShortcut(shortcut ? KeyboardShortcut("[", modifiers: .command) : nil)
         .accessibilityLabel("Back to \(title)")
         .help("Back to \(title) (⌘[)")
     }

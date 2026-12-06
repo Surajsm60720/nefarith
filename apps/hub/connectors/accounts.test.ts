@@ -6,7 +6,7 @@ import { z } from "zod";
 import { roundGuidance, roundSettled } from "../memory-tools.ts";
 import { createSettingsStore } from "../settings.ts";
 import type { EventStream } from "../sse.ts";
-import { asksForChange, confirmAnswer } from "./consent.ts";
+import { asksForChange, changesAsked, confirmAnswer, offeredKinds, requestedKinds, saysReadBack } from "./consent.ts";
 import { createConnectors, PENDING_TTL_MS, REFRESH_GRACE_MS, type ConnectorChange } from "./gateway.ts";
 import { registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
@@ -37,8 +37,12 @@ const PEOPLE: Record<string, { account: string; name: string; handle?: string; e
 
 const eventInput = z.object({ title: z.string().min(1).max(100), when: z.string().min(1).max(60) }).strict();
 
+/** What the fake can look up before a change: event id → title. */
+const KNOWN_EVENTS: Record<string, string> = { e1: "Team sync" };
+
 function fakeMail() {
   const seen: Seen[] = [];
+  const looked: { id: string; account: string | undefined }[] = [];
   const identified: (string | undefined)[] = [];
   const adapter: ConnectorAdapter = {
     manifest: {
@@ -75,6 +79,22 @@ function fakeMail() {
           summary: (params) => `Delete “${(params as { title: string }).title}”.`,
         },
         { id: "leaky", tier: "write", description: "Its summary leaks.", input: z.object({}).strict(), summary: () => `Send ${TOKEN_ME} somewhere.` },
+        {
+          id: "cancel_known",
+          tier: "write",
+          change: "delete",
+          description: "Cancels an event it can look up.",
+          input: z.object({ id: z.string().min(1).max(20), name: z.string().min(1).max(100).optional() }).strict(),
+          summary: () => "Cancel that event.",
+          async prepare(params, ctx) {
+            const { id, name } = params as { id: string; name?: string };
+            looked.push({ id, account: ctx.account });
+            const title = KNOWN_EVENTS[id];
+            if (!title) throw new Error("That event wasn't found. Look it up again.");
+            if (name && name !== title) throw new Error(`That event is called “${title}”, not “${name}”.`);
+            return { summary: `Delete “${title}” on Wed 10 Dec 10:00–10:30.`, params: { id, name: title } };
+          },
+        },
       ],
       secrets: [{ key: "client_secret", label: "Client secret", help: "From the provider's console.", optional: true }],
       config: [{ key: "client_id", label: "Client ID", type: "text", required: true }],
@@ -104,7 +124,7 @@ function fakeMail() {
       return { ok: true };
     },
   };
-  return { adapter, seen, identified };
+  return { adapter, seen, identified, looked };
 }
 
 function setup() {
@@ -147,21 +167,43 @@ async function ready(env: ReturnType<typeof setup>, opts: { allowChanges?: boole
   }
 }
 
-/** One turn's toolbox: the owner's message (id and words) and her calls in that reply. */
-function turn(env: ReturnType<typeof setup>, message: string, text: string, opts: { threadId?: string; previousReply?: string } = {}) {
+/** The reply saved last in each chat (id and who), as the chat's history would have it. */
+const lastReplies = new WeakMap<object, Map<string, { id: string; agent: string }>>();
+
+/**
+ * One turn's toolbox: the owner's message (id and words) and her calls in that reply. Each turn's
+ * reply counts as saved, so the next turn in that chat sees it as the message before the owner's.
+ * `lastReply: null` is an owner message straight after another one.
+ */
+function turn(
+  env: ReturnType<typeof setup>,
+  message: string,
+  text: string,
+  opts: { threadId?: string; previousReply?: string; agent?: string; lastReply?: { id: string; agent: string } | null } = {},
+) {
+  const threadId = opts.threadId ?? "t1";
+  const agent = opts.agent ?? "nef";
+  const chats = lastReplies.get(env) ?? new Map<string, { id: string; agent: string }>();
+  lastReplies.set(env, chats);
+  const lastReply = opts.lastReply === undefined ? (chats.get(threadId) ?? null) : opts.lastReply;
+  const replyMessage = `reply-${message}-${agent}`;
+  chats.set(threadId, { id: replyMessage, agent });
   const clipboard: ClipboardAction[] = [];
   const box = createConnectorToolbox({
     connectors: env.connectors,
-    threadId: opts.threadId ?? "t1",
-    agentId: "nef",
+    threadId,
+    agentId: agent,
     ownerText: text,
     ownerMessage: message,
     previousReply: opts.previousReply,
+    lastReply,
+    replyMessage,
     onClipboard: (action) => clipboard.push(action),
   });
   return {
     box,
     clipboard,
+    replyMessage,
     invoke: (input: Record<string, unknown>) => box.apply({ id: "c", name: "connector_invoke", input: { connector: "fakemail", ...input } }),
     confirm: (pending: string) => box.apply({ id: "c", name: "connector_confirm", input: { pending } }),
   };
@@ -256,10 +298,10 @@ describe("connector accounts", () => {
 
   it("lists accounts in the context line and in list_connectors", async () => {
     await ready(env, { allowChanges: false });
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail (on: me@example.com, work@example.com): inbox");
+    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox");
     assert.match(env.connectors.describe(), /accounts: me@example\.com, work@example\.com\n {2}inbox: Unread mail\.\n {2}Changes are off\./);
     env.connectors.patch("fakemail", { allowChanges: true }, NATIVE);
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail (on: me@example.com, work@example.com): inbox, draft_reply, add_event, delete_event, leaky");
+    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox, draft_reply, add_event, delete_event, leaky, cancel_known");
     assert.match(env.connectors.describe(), /add_event \(change: waits for their yes\)/);
   });
 
@@ -371,18 +413,18 @@ describe("connector changes", () => {
     assert.equal(result.status, "pending");
     assert.match(result.content, /^<connector_pending id="[a-f0-9]{10}">Add “Dentist”, Tue 9 Dec 10:00–11:00\. \(me@example\.com\)<\/connector_pending>$/);
     assert.equal(env.seen.length, 0);
-    // Deletes too.
+    // A delete wasn't asked for, so it isn't even queued.
     const del = await ask.invoke({ action: "delete_event", params: { title: "Dentist" }, account: "u-100" });
-    assert.equal(del.status, "pending");
-    assert.equal(env.seen.length, 0);
+    assert.equal(del.status, "refused");
+    assert.match(del.content, /didn't ask you to delete anything/);
     // Confirming in the same reply doesn't run it: the owner hasn't answered yet.
     const early = await ask.confirm(pendingId(result.content));
     assert.equal(early.status, "refused");
     assert.equal(env.seen.length, 0);
-    assert.equal(env.connectors.pendingChanges().length, 2);
-    // She's told to read it back and ask; she always says something after it.
+    assert.equal(env.connectors.pendingChanges().length, 1);
+    // She's told to say the hub's read-back word for word and ask; she always says something after it.
     assert.equal(roundSettled([result], "Sure."), false);
-    assert.match(roundGuidance([result], { spoken: "Sure.", hiddenWords: false, next: "speak" }), /read the change .* back .* ask/);
+    assert.match(roundGuidance([result], { spoken: "Sure.", hiddenWords: false, next: "speak" }), /read the change back .* word for word, then ask/);
     // Audited with its summary, as waiting.
     const audit = env.connectors.calls(5).find((call) => call.action === "add_event")!;
     assert.equal(audit.error, "Waiting for their yes.");
@@ -467,13 +509,191 @@ describe("connector changes", () => {
   });
 
   it("never puts a token in a summary, an audit row or a tool result", async () => {
-    const leak = await turn(env, "m1", "do the leaky thing").invoke({ action: "leaky", account: "u-100" });
+    const leak = await turn(env, "m1", "change the leaky thing").invoke({ action: "leaky", account: "u-100" });
     assert.equal(leak.content.includes(TOKEN_ME), false);
     const done = await turn(env, "m2", "yes").confirm(pendingId(leak.content));
     assert.equal(done.content.includes(TOKEN_ME), false);
     assert.equal(JSON.stringify(env.connectors.calls(50)).includes(TOKEN_ME), false);
     assert.equal(JSON.stringify(env.connectors.list()).includes(TOKEN_ME), false);
     assert.equal(JSON.stringify(env.changes).includes(TOKEN_ME), false);
+  });
+});
+
+describe("connector consent gate", () => {
+  let env: ReturnType<typeof setup>;
+  beforeEach(async () => {
+    env = setup();
+    await ready(env, { accounts: [TOKEN_ME] });
+  });
+
+  it("holds against the reviewer's attack, start to end", async () => {
+    // A question about the calendar asks for no change: an add and a delete (injected) are both refused.
+    const look = turn(env, "m1", "what's on my calendar today?", { agent: "nef" });
+    assert.equal((await look.invoke({ action: "inbox" })).status, "read");
+    const add = await look.invoke({ action: "add_event", params: { title: "Wire money", when: "now" } });
+    const del = await look.invoke({ action: "delete_event", params: { title: "Team sync" } });
+    assert.deepEqual([add.status, del.status], ["refused", "refused"]);
+    assert.equal(env.connectors.pendingChanges().length, 0);
+
+    // They ask for one; Nef queues it and reads it back.
+    const ask = turn(env, "m2", "add lunch with Sam tomorrow at 1", { agent: "nef" });
+    const queued = await ask.invoke({ action: "add_event", params: { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" } });
+    assert.equal(queued.status, "pending");
+    const id = pendingId(queued.content);
+    assert.equal(ask.box.missingReadBack("Sure, I'll put it in."), "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00.");
+    assert.equal(ask.box.missingReadBack("Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00. Shall I?"), null);
+
+    // A different companion tries to confirm it: refused, and it still waits for Nef.
+    const other = turn(env, "m3", "yes", { agent: "capella", lastReply: { id: ask.replyMessage, agent: "nef" } });
+    // Only Nef's turn is told about it.
+    assert.equal(other.box.awaitingLine(), undefined);
+    const stolen = await other.confirm(id);
+    assert.equal(stolen.status, "refused");
+    assert.match(stolen.content, /read back by someone else/);
+    assert.equal(env.seen.filter((call) => call.action === "add_event").length, 0);
+
+    // Owner says something else, then yes: refused (they moved on).
+    const again = await turn(env, "m4", "add lunch with Sam tomorrow at 1", { agent: "nef" }).invoke({ action: "add_event", params: { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" } });
+    turn(env, "m5", "how's the weather?", { agent: "nef" });
+    const late = await turn(env, "m6", "yes", { agent: "nef" }).confirm(pendingId(again.content));
+    assert.match(late.content, /^Nothing is waiting/);
+    assert.equal(env.seen.filter((call) => call.action === "add_event").length, 0);
+
+    // The right flow: asked, read back by Nef, her yes straight after, confirmed by Nef. Runs once.
+    const right = await turn(env, "m7", "add lunch with Sam tomorrow at 1", { agent: "nef" }).invoke({ action: "add_event", params: { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" } });
+    const yes = turn(env, "m8", "yes", { agent: "nef" });
+    // Her turn is told the id: her earlier tool results aren't in the chat she sees.
+    assert.match(yes.box.awaitingLine()!, new RegExp(`connector_confirm \\{"pending": "${pendingId(right.content)}"\\}`));
+    // The read-back isn't quoted there: its title comes from outside.
+    assert.doesNotMatch(yes.box.awaitingLine()!, /Lunch with Sam/);
+    assert.equal((await yes.confirm(pendingId(right.content))).status, "read");
+    assert.equal((await yes.confirm(pendingId(right.content))).status, "declined");
+    assert.deepEqual(env.seen.filter((call) => call.action === "add_event").map((call) => (call.params as { title: string }).title), ["Lunch with Sam"]);
+  });
+
+  it("keeps one change per chat: a newer one replaces the old", async () => {
+    const t = turn(env, "m1", "add the dentist, then add the gym");
+    const first = await t.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    const second = await t.invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.deepEqual(env.connectors.pendingChanges().map((change) => change.summary), ["Add “Gym”, Tue 18:00."]);
+    assert.ok(env.connectors.calls(10).some((call) => call.error === "Replaced by a newer change." && call.summary === "Add “Dentist”, Tue 10:00."));
+    // The read-back she owes is the newer one.
+    assert.equal(t.box.missingReadBack("Add “Dentist”, Tue 10:00."), "Add “Gym”, Tue 18:00.");
+    const yes = turn(env, "m2", "yes");
+    assert.match((await yes.confirm(pendingId(first.content))).content, /^Nothing is waiting/);
+    assert.equal((await yes.confirm(pendingId(second.content))).status, "read");
+    assert.deepEqual(env.seen.map((call) => (call.params as { title: string }).title), ["Gym"]);
+    // Another chat's change is its own.
+    const elsewhere = await turn(env, "x1", "add the dentist", { threadId: "t2" }).invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    await turn(env, "m3", "add the gym").invoke({ action: "add_event", params: { title: "Gym", when: "Wed 18:00" } });
+    assert.equal((await turn(env, "x2", "yes", { threadId: "t2" }).confirm(pendingId(elsewhere.content))).status, "read");
+  });
+
+  it("tells the owner when another companion's change is replaced", async () => {
+    const first = await turn(env, "m1", "add the dentist at 10", { agent: "nef" }).invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    assert.doesNotMatch(first.content, /replaces/);
+    const second = await turn(env, "m1", "add the dentist at 10", { agent: "capella" }).invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.match(second.content, /<\/connector_pending>\nThis replaces the change nef read back earlier in this chat: that one won't run now\./);
+    const mine = await turn(env, "m2", "add the gym at 6pm instead", { agent: "capella" }).invoke({ action: "add_event", params: { title: "Gym", when: "Tue 18:00" } });
+    assert.match(mine.content, /This replaces the change you read back earlier/);
+  });
+
+  it("cancels a change whose read-back was cut off by stopping the speech", async () => {
+    const t = turn(env, "m1", "add the dentist at 10");
+    await t.invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    assert.equal(env.connectors.speechStopped(["some-other-speech"]), 0);
+    assert.equal(env.connectors.pendingChanges().length, 1);
+    assert.equal(env.connectors.speechStopped([t.replyMessage]), 1);
+    assert.equal(env.connectors.pendingChanges().length, 0);
+    assert.ok(env.connectors.calls(5).some((call) => call.error === "Stopped before the read-back was heard."));
+    // By its live speech id too; and an answered change isn't touched (the yes was heard after all).
+    const spoken = createConnectorToolbox({ connectors: env.connectors, threadId: "t1", agentId: "nef", ownerText: "add the dentist at 10", ownerMessage: "m2", replyMessage: "r2", replySpeech: "speech-2" });
+    await spoken.apply({ id: "c", name: "connector_invoke", input: { connector: "fakemail", action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } } });
+    assert.equal(env.connectors.speechStopped(["speech-2"]), 1);
+    const kept = await turn(env, "m3", "add the dentist at 10").invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    const yes = turn(env, "m4", "yes");
+    assert.equal(env.connectors.speechStopped([`reply-m3-nef`]), 0);
+    assert.equal((await yes.confirm(pendingId(kept.content))).status, "read");
+  });
+
+  it("takes a yes only right after her read-back", async () => {
+    // Someone else spoke after the read-back: the yes may be to them.
+    const first = await turn(env, "m1", "add the dentist", { agent: "nef" }).invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    turn(env, "m1", "add the dentist", { agent: "capella" });
+    const after = await turn(env, "m2", "yes", { agent: "nef" }).confirm(pendingId(first.content));
+    assert.equal(after.status, "declined");
+    assert.match(after.content, /didn't come right after your read-back/);
+    assert.ok(env.connectors.calls(5).some((call) => call.error === "Cancelled: the yes didn't come right after the read-back."));
+    // Two owner messages in a row: the second isn't right after her.
+    const two = await turn(env, "m3", "add the dentist", { agent: "nef" }).invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    const doubled = await turn(env, "m4", "yes", { agent: "nef", lastReply: null }).confirm(pendingId(two.content));
+    assert.match(doubled.content, /didn't come right after your read-back/);
+    assert.equal(env.seen.length, 0);
+  });
+
+  it("refuses a confirm meant for another reply's owner message", async () => {
+    const first = await turn(env, "m1", "add the dentist").invoke({ action: "add_event", params: { title: "Dentist", when: "Tue 10:00" } });
+    const answered = turn(env, "m2", "yes");
+    // A stale toolbox from the read-back turn can't confirm with the old message.
+    const stale = createConnectorToolbox({ connectors: env.connectors, threadId: "t1", agentId: "nef", ownerMessage: "m1", replyMessage: "x" });
+    assert.match((await stale.apply({ id: "c", name: "connector_confirm", input: { pending: pendingId(first.content) } })).content, /^Nothing is waiting/);
+    assert.equal((await answered.confirm(pendingId(first.content))).status, "read");
+  });
+
+  it("looks a change up first and reads back what it found", async () => {
+    const t = turn(env, "m1", "cancel the team sync");
+    const found = await t.invoke({ action: "cancel_known", params: { id: "e1" } });
+    assert.equal(found.status, "pending");
+    assert.match(found.content, />Delete “Team sync” on Wed 10 Dec 10:00–10:30\.</);
+    assert.deepEqual(env.looked, [{ id: "e1", account: "u-100" }]);
+    // Not found, or a name that doesn't match: refused, nothing queued.
+    const missing = await turn(env, "m2", "delete event e9").invoke({ action: "cancel_known", params: { id: "e9" } });
+    assert.equal(missing.status, "declined");
+    assert.equal(missing.content, "Nothing was read back or changed: That event wasn't found. Look it up again.");
+    const wrong = await turn(env, "m3", "delete the standup").invoke({ action: "cancel_known", params: { id: "e1", name: "Standup" } });
+    assert.match(wrong.content, /called “Team sync”, not “Standup”/);
+    assert.equal(env.connectors.pendingChanges().length, 0);
+    assert.equal(env.seen.length, 0);
+    // The name it found goes with the change, so it's checked again when it runs.
+    const again = await turn(env, "m4", "delete the team sync").invoke({ action: "cancel_known", params: { id: "e1" } });
+    assert.equal((await turn(env, "m5", "yes").confirm(pendingId(again.content))).status, "read");
+    assert.deepEqual(env.seen.at(-1)!.params, { id: "e1", name: "Team sync" });
+  });
+
+  it("says a change that timed out may have gone through, and never retries it", async () => {
+    const raw = new DatabaseSync(":memory:");
+    let calls = 0;
+    const slow: ConnectorAdapter = {
+      manifest: {
+        id: "slow",
+        name: "Slow",
+        blurb: "Never answers.",
+        kind: "builtin",
+        version: 1,
+        category: "calendar",
+        icon: "calendar",
+        docs: "slow.md",
+        auth: { kind: "none" },
+        actions: [
+          { id: "look", tier: "read", description: "Reads.", input: z.object({}).strict() },
+          { id: "add", tier: "write", description: "Adds.", input: z.object({}).strict(), summary: () => "Add it." },
+        ],
+        secrets: [],
+        config: [],
+      },
+      invoke: () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+    };
+    const connectors = createConnectors({ store: createConnectorStore(raw), secrets: createConnectorSecrets({}), adapters: [slow], env: {}, timeoutMs: 20, master: () => ({ enabled: true, source: "default" }) });
+    connectors.patch("slow", { enabled: true, allowChanges: true }, NATIVE);
+    assert.equal((await connectors.invoke({ connector: "slow", action: "look" })).content, "Slow didn't answer in time.");
+    const queued = await connectors.invoke({ connector: "slow", action: "add" }, { threadId: "t", agent: "nef", ownerAsks: ["add"], ownerMessage: "m1", replyMessage: "r1" });
+    connectors.ownerSaid("t", "m2", "yes", { id: "r1", agent: "nef" });
+    const done = await connectors.confirm({ pending: pendingId(queued.content) }, { threadId: "t", agent: "nef", ownerMessage: "m2" });
+    assert.equal(done.content, "Slow didn't answer in time, so this may or may not have gone through. Check before trying again; don't try it again yourself.");
+    assert.equal(calls, 2);
   });
 });
 
@@ -556,6 +776,12 @@ describe("connector account and change routes", () => {
     assert.deepEqual(out.json().accounts.map((account: { account: string }) => account.account), ["u-200"]);
     assert.equal((await app.inject({ method: "DELETE", url: "/api/connectors/fakemail/accounts/u-100", headers: { "x-nef-client": "macos" } })).statusCode, 404);
     assert.equal((await app.inject({ method: "DELETE", url: "/api/connectors/nope/accounts/u-1", headers: { "x-nef-client": "macos" } })).statusCode, 404);
+    // A refresh landing after the sign-out doesn't bring the account back: only `new` signs in.
+    const late = await app.inject({ method: "PUT", url: "/api/connectors/fakemail/accounts/u-100/secrets", headers: native, payload: { token: TOKEN_ME } });
+    assert.equal(late.statusCode, 404);
+    assert.equal(late.json().reason, "not-found");
+    assert.deepEqual(env.connectors.view("fakemail")!.accounts.map((account) => account.account), ["u-200"]);
+    assert.equal((await app.inject({ method: "PUT", url: "/api/connectors/fakemail/accounts/u-999/secrets", headers: native, payload: { token: TOKEN_ME } })).statusCode, 404);
   });
 
   it("keeps the old secrets route as account default", async () => {
@@ -589,16 +815,100 @@ describe("connector consent words", () => {
   });
 
   it("never reads a change, a no, a question or a new topic as a yes", () => {
-    for (const text of ["no", "nope, cancel it", "yes but at 11", "actually make it Wednesday", "wait", "yes?", "はい？", "いや", "やめて", "ちょっと待って", "違う、水曜日", "what's the weather?", "yeah right", "はいはい", "", "maybe"]) {
+    for (const text of ["no", "nope, cancel it", "yes but at 11", "actually make it Wednesday", "wait", "yes?", "はい？", "いや", "やめて", "ちょっと待って", "違う、水曜日", "what's the weather?", "yeah right", "はいはい", "", "maybe", "you sure", "are you sure", "いいです", "all good", "that's fine", "ok thanks", "sure, thanks"]) {
       assert.notEqual(confirmAnswer(text), "yes", text);
     }
+    // いいですよ is still a yes.
+    assert.equal(confirmAnswer("いいですよ"), "yes");
   });
 
-  it("knows when the owner asks for a draft", () => {
-    assert.equal(asksForChange("draft a reply to Sam"), true);
-    assert.equal(asksForChange("メールの返信を書いて"), true);
-    assert.equal(asksForChange("how are you?"), false);
+  it("never reads a question as asking for a change", () => {
+    const questions = [
+      "anything new in my inbox?",
+      "what did Alex send?",
+      "did my mom reply?",
+      "any update on the PR?",
+      "今日の予定は？",
+      "what's on my calendar today?",
+      "did I add the dentist already?",
+      "is the meeting cancelled?",
+      "should I reply to Alex?",
+      "when is my next meeting",
+      "明日の予定ある？",
+      "返信来た？",
+      "The reply from Sam was nice.",
+      "My schedule is packed.",
+      "I need to reply to Alex later.",
+      "don't delete anything",
+      "消さないで",
+      // Her answering them, not a draft.
+      "reply to me with a summary",
+      "answer me with a summary",
+      "respond to me",
+      "write back to me",
+      // No event or time: not about the calendar.
+      "Book recommendations please",
+      "Change the subject",
+      "Update me on the news",
+      "Clear your head",
+      "No, cancel that",
+      "Remove the onion from the recipe",
+      "電気消して",
+      "お風呂入れて",
+      "話題変えて",
+      "don't add anything",
+      "add nothing for now",
+      "",
+    ];
+    for (const text of questions) assert.deepEqual(changesAsked(text), [], text);
+  });
+
+  it("reads each kind of request, in English and Japanese", () => {
+    const asks: [string, string[]][] = [
+      ["draft a reply to Sam", ["draft"]],
+      ["Write a reply to Alex saying I'm in.", ["draft"]],
+      ["reply to Alex saying thanks", ["draft"]],
+      ["can you draft a reply to Sam saying thanks?", ["draft"]],
+      ["Nef, write an email to my landlord about the heater.", ["draft"]],
+      ["下書きして", ["draft"]],
+      ["メールの返信を書いて", ["draft"]],
+      ["add lunch with Sam tomorrow at 1", ["add"]],
+      ["Put the dentist on my calendar for Tuesday at 10.", ["add"]],
+      ["schedule a call with Mia on Friday", ["add"]],
+      ["could you create an event for the party?", ["add"]],
+      ["Thanks! Also add lunch with Sam at 1.", ["add"]],
+      ["What's on today? Add lunch with Sam at 1.", ["add"]],
+      ["明日の13時に予定を入れて", ["add"]],
+      ["歯医者を追加して", ["add"]],
+      ["明日のランチ、追加してくれる？", ["add"]],
+      ["write back to Sam saying yes", ["draft"]],
+      ["move the standup to 10", ["edit"]],
+      ["reschedule the dentist to Wednesday", ["edit"]],
+      ["rename the 3pm to Design review", ["edit"]],
+      ["会議を金曜に変更して", ["edit"]],
+      ["delete the team sync", ["delete"]],
+      ["cancel my 3pm", ["delete"]],
+      ["remove the gym from my calendar", ["delete"]],
+      ["予定を消して", ["delete"]],
+      ["歯医者を削除して", ["delete"]],
+      ["delete the 3pm and add lunch at 1", ["delete", "add"]],
+    ];
+    for (const [text, kinds] of asks) assert.deepEqual(requestedKinds(text).sort(), [...kinds].sort(), text);
+  });
+
+  it("takes a yes to her offer as asking for what she offered, and only that", () => {
+    assert.deepEqual(offeredKinds("Want me to draft a reply?"), ["draft"]);
+    assert.deepEqual(offeredKinds("You're free at one. Shall I add it to your calendar?"), ["add"]);
+    assert.deepEqual(offeredKinds("追加しようか？"), ["add"]);
+    assert.deepEqual(offeredKinds("Add “Lunch”, Mon 7 Dec 13:00–14:00. Shall I go ahead?"), []);
     assert.equal(asksForChange("yes please", "Want me to draft a reply?"), true);
+    assert.equal(asksForChange("yes please", "Want me to draft a reply?", "delete"), false);
     assert.equal(asksForChange("yes please", "It was sunny today."), false);
+    assert.equal(asksForChange("what?", "Want me to draft a reply?"), false);
+  });
+
+  it("checks a read-back word for word, punctuation and case aside", () => {
+    assert.equal(saysReadBack("Okay! Add \"Lunch with Sam\", Mon 7 Dec 13:00-14:00. Shall I?", "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00."), true);
+    assert.equal(saysReadBack("Add lunch with Sam at 1 tomorrow?", "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00."), false);
   });
 });

@@ -123,4 +123,4 @@ No plugin runs code inside the hub process. Downloaded plugins are manifests or 
 
 ### Giving them to the right companion
 
-Each connector can name a companion who answers by default: Amy for GitHub and the homelab (careful, thorough), Sunny for anime and music suggestions, Yuri for the calendar, Ellie for tasks. Nef already hands questions to whoever fits, so this is one manifest field (`prefers: "amy"`) and a line in the turn context. Anyone can still use any connector.
+Each connector can name a companion who answers by default: Amethyst for GitHub and the homelab (careful, thorough), Sonora for anime and music suggestions, Yuri for the calendar, Capella for tasks. Nefarith already hands questions to whoever fits, so this is one manifest field (`prefers: "amy"`) and a line in the turn context. Anyone can still use any connector.

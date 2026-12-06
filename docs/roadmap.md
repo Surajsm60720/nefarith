@@ -35,7 +35,7 @@ Memory proposals landed early (1 Dec 2026), ahead of the action spine: typed mem
 
 ## Real app icon
 
-The icon today is an interim mark (3 Dec 2026): Nef's cast sigil, an "N" in a teal ring on the night colour. When the real icon exists, it goes everywhere below.
+The icon today is an interim mark (3 Dec 2026): Nefarith's cast sigil, an "N" in a teal ring on the night colour. When the real icon exists, it goes everywhere below.
 
 Swap: replace `apps/web/public/icons/icon.svg` (and `icon-small.svg`, the simplified drawing for 16–48 px tabs, or delete it to use `icon.svg` there too), then run `npm run icons`. That regenerates every web file in the first row; the macOS and iOS rows are made when those shells exist, from the same SVG.
 

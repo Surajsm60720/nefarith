@@ -1,6 +1,7 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
 import { newThreadLocale, settingsPatch } from "./settings.ts";
 import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
+import { shortNameOf, shortNamesFrom, useShortNames } from "./cast-names.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
 import { macResultBody, macResults, reportsResultsFrom } from "./mac-results.ts";
 import { macReplyBody, macRequests } from "./mac-requests.ts";
@@ -12,6 +13,7 @@ import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { z } from "zod";
 import {
+  AGENT_IDS,
   isAgentId,
   isVoiceLocale,
   listAgents,
@@ -27,7 +29,7 @@ import { presenceFor } from "./clock.ts";
 import type { Db, Message } from "./db.ts";
 import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
-import { MEMORY_KINDS, MEMORY_STATUSES, normalizeMemoryKey, type MemoryUpdateResult } from "./memory-store.ts";
+import { MEMORY_KINDS, MEMORY_STATUSES, MemoryRejected, normalizeMemoryKey, type MemoryUpdateResult, type SaveResult } from "./memory-store.ts";
 import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
@@ -160,6 +162,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // Turns read the owner's own wake phrases ("Sis" for Yuri) and the house reply
   // language from this hub's database, fresh each time, so a change counts from the next message.
   useWakePhrases(() => wakePhrasesFrom(db.memory.wakePhrases()));
+  // …and their own short names ("Elle" for Capella), for addressing and the companions' prompts.
+  useShortNames(() => shortNamesFrom(db.memory.shortNames()));
   useHouseLanguage(() => db.settings.resolve().replyLanguage.value);
   const app = Fastify({ logger: false });
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
@@ -434,6 +438,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // all of them requests that change something: the count is read again after each one ends.
   const countWaiting = () => db.memory.countProposed();
   let memoriesWaiting = countWaiting();
+  // What the owner calls the cast (`name.<id>` memories), pushed as a `names` event when it
+  // changes, so the page's cast strip and the Mac's wake words follow a name set anywhere.
+  const castNames = () => Object.fromEntries(AGENT_IDS.map((id) => [id, shortNameOf(id)]));
+  let namesSeen = JSON.stringify(castNames());
   app.addHook("onRequest", async (request, reply) => {
     if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return;
     let checked = false;
@@ -442,9 +450,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       checked = true;
       try {
         const waiting = countWaiting();
-        if (waiting === memoriesWaiting) return;
-        memoriesWaiting = waiting;
-        events.broadcast("memories", { waiting });
+        if (waiting !== memoriesWaiting) {
+          memoriesWaiting = waiting;
+          events.broadcast("memories", { waiting });
+        }
+        const names = castNames();
+        if (JSON.stringify(names) !== namesSeen) {
+          namesSeen = JSON.stringify(names);
+          events.broadcast("names", { names });
+        }
       } catch {
         // The hub is closing.
       }
@@ -615,6 +629,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/speech/stop", async (request, reply) => {
     const parsed = speechStopBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "ids required" });
+    // A change read back in a reply they cut off may not have been heard: it doesn't wait for a yes.
+    try {
+      db.connectors.speechStopped(parsed.data.ids);
+    } catch {
+      // Stopping the voice comes first either way.
+    }
     return { stopped: liveSpeech.stop(parsed.data.ids) };
   });
 
@@ -665,9 +685,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     "not-proposed": [409, "Memory is not waiting for approval"],
     "not-task": [400, "Only a task can be completed"],
     "not-open": [409, "Only an open task can be completed"],
+    "bad-name": [400, "That isn't a name she can go by"],
   } as const;
   const sendMemoryResult = (reply: FastifyReply, result: MemoryUpdateResult) => {
     if (result.ok) return { memory: result.memory };
+    if (result.error === "bad-name") return reply.code(400).send({ error: result.why, reason: result.error });
     const [code, error] = MEMORY_ERRORS[result.error];
     return reply.code(code).send({ error, reason: result.error });
   };
@@ -690,15 +712,22 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
     const key = keyFor(parsed.data.kind, parsed.data.key);
     if (!key.ok) return reply.code(400).send({ error: key.error });
-    const saved = db.memory.save({
-      content: parsed.data.content,
-      kind: key.key ? "preference" : (parsed.data.kind ?? "fact"),
-      key: key.key,
-      status: "active",
-      agentId: null,
-      origin: "owner",
-      now: new Date().toISOString(),
-    });
+    let saved: SaveResult;
+    try {
+      saved = db.memory.save({
+        content: parsed.data.content,
+        kind: key.key ? "preference" : (parsed.data.kind ?? "fact"),
+        key: key.key,
+        status: "active",
+        agentId: null,
+        origin: "owner",
+        now: new Date().toISOString(),
+      });
+    } catch (error) {
+      // A short name that can't be one ("Amy" for Capella): say why.
+      if (error instanceof MemoryRejected) return reply.code(400).send({ error: error.message, reason: "bad-name" });
+      throw error;
+    }
     return reply.code(saved.existing ? 200 : 201).send(saved);
   });
 

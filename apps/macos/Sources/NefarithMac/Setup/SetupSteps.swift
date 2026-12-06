@@ -31,13 +31,13 @@ private struct CastRow: View {
                 ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
                     VStack(spacing: 6) {
                         CompanionEmblem(companion: c, phase: .listening, level: 0.25 + 0.25 * sin(t * 0.9 + Double(i) * 1.3), size: 64)
-                        Text(c.shortName)
+                        Text(c.fullName)
                             .font(.system(.caption, design: .rounded).weight(.medium))
                             .foregroundStyle(.secondary)
                     }
                     .help(c.tagline)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(c.shortName). \(c.tagline)")
+                    .accessibilityLabel("\(c.fullName). \(c.tagline)")
                 }
             }
         }
@@ -127,7 +127,7 @@ struct CompanionPicker: View {
                 } label: {
                     VStack(spacing: 6) {
                         CompanionEmblem(companion: c, phase: hovered == c || greeting == c ? .listening : .idle, level: 0.35, size: 40)
-                        Text(c.shortName).font(.callout.weight(selection == c ? .semibold : .regular))
+                        Text(c.fullName).font(.callout.weight(selection == c ? .semibold : .regular))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Theme.Space.s)
@@ -144,7 +144,7 @@ struct CompanionPicker: View {
                 .buttonStyle(.plain)
                 .onHover { hovered = $0 ? c : (hovered == c ? nil : hovered) }
                 .help(c.tagline)
-                .accessibilityLabel(c.shortName)
+                .accessibilityLabel(c.fullName)
                 .accessibilityHint(c.tagline)
                 .accessibilityAddTraits(selection == c ? .isSelected : [])
             }
@@ -515,7 +515,7 @@ struct ReadyStep: View {
 
     private var title: String {
         switch outcome {
-        case .success: "\(model.prefs.activeCompanion.shortName) is ready"
+        case .success: "\(model.prefs.activeCompanion.fullName) is ready"
         case .failure: "The hub didn't start"
         case .waiting: "Starting up"
         }

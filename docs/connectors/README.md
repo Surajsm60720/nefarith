@@ -4,7 +4,7 @@ title: Connections
 
 # Connections
 
-A connection lets the companions read from something outside the chat: your Mac, your anime list, your GitHub, the servers you run at home. With one turned on, you can ask "how much disk space do I have left?" and Nef reads the answer instead of guessing.
+A connection lets the companions read from something outside the chat: your Mac, your anime list, your GitHub, the servers you run at home. With one turned on, you can ask "how much disk space do I have left?" and Nefarith reads the answer instead of guessing.
 
 Each connection is called a connector in the code and in some messages. They mean the same thing.
 
@@ -78,7 +78,7 @@ You can also just ask. "Which connections do you have?" gets you the list and wh
 
 ## Who answers
 
-Any companion can read any connector that's on. Nef hands questions to whoever fits, the same as any other request. Giving each connector a companion who answers by default (Amy for GitHub and the homelab, Sunny for anime and music, Yuri for the calendar, Ellie for tasks) is planned.
+Any companion can read any connector that's on. Nefarith hands questions to whoever fits, the same as any other request. Giving each connector a companion who answers by default (Amethyst for GitHub and the homelab, Sonora for anime and music, Yuri for the calendar, Ellie for tasks) is planned.
 
 ## Plugins, later
 

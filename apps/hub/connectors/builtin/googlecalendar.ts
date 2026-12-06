@@ -19,21 +19,29 @@ import {
   agendaInput,
   agendaRange,
   checkName,
+  clockWords,
+  dayOf,
   deleteInput,
+  deleteReadBack,
   deleteSummary,
   editInput,
+  editReadBack,
   editSummary,
   freeInput,
   freeTime,
   localStamp,
   MAX_FREE_DAYS,
   readRange,
+  readTime,
   resolveSpan,
   sameName,
   searchInput,
   searchRange,
   spanWords,
+  withName,
   type CalendarEvent,
+  type EditInput,
+  type RepeatScope,
   type Span,
 } from "./calendar-shared.ts";
 
@@ -43,8 +51,11 @@ import {
  * API v3 (https://developers.google.com/workspace/calendar/api/v3/reference). Scopes:
  * `calendar.events` (events on all calendars) and `calendar.calendarlist.readonly` (which
  * calendars there are). Changes are write-tier: the gateway reads them back and waits for the
- * owner's yes. Repeating events are listed one occurrence at a time (`singleEvents`), so a change
- * touches only that occurrence unless the owner asks for every repeat (`series`).
+ * owner's yes; an edit or delete looks the event up first, so the read-back names it as it is.
+ * Repeating events are listed one occurrence at a time (`singleEvents`), so a change touches only
+ * that occurrence unless the owner asks for every repeat (`series`): that changes the whole series
+ * (its first event), and a new time keeps each repeat on its own day (moving every repeat to
+ * another day, or to or from all day, is refused).
  */
 
 export const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
@@ -74,6 +85,8 @@ type GoogleEvent = {
   start?: EventTime;
   end?: EventTime;
   recurringEventId?: string;
+  /** Set on a repeating series' own event (its master): changing or deleting it touches every repeat. */
+  recurrence?: string[];
   transparency?: string;
   attendees?: { self?: boolean; responseStatus?: string }[];
 };
@@ -106,8 +119,9 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
   /** The calendars an agenda reads: the ones shown in Google Calendar (not hidden). */
   const shown = (list: CalendarEntry[]) => list.filter((calendar) => !calendar.hidden && calendar.selected !== false).slice(0, MAX_CALENDARS);
 
-  async function eventsIn(ctx: AdapterContext, who: GoogleAccount, calendar: CalendarEntry, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}): Promise<GoogleEvent[]> {
-    const answer = await googleCall<{ items?: GoogleEvent[] }>(deps, ctx, who, `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events`, {
+  /** One calendar's events in a range (at most `maxResults`); `cut` when Google had more. */
+  async function eventsIn(ctx: AdapterContext, who: GoogleAccount, calendar: CalendarEntry, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}): Promise<{ items: GoogleEvent[]; cut: boolean }> {
+    const answer = await googleCall<{ items?: GoogleEvent[]; nextPageToken?: string }>(deps, ctx, who, `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events`, {
       query: {
         timeMin: new Date(range.fromMs).toISOString(),
         timeMax: new Date(range.toMs).toISOString(),
@@ -118,23 +132,38 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         ...extra,
       },
     });
-    return (answer?.items ?? []).filter((event) => event.status !== "cancelled");
+    return { items: (answer?.items ?? []).filter((event) => event.status !== "cancelled"), cut: Boolean(answer?.nextPageToken) };
   }
 
-  /** Events across the accounts and calendars asked about, merged and in time order. */
-  async function gather(ctx: AdapterContext, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}) {
+  /**
+   * Events across the accounts and calendars asked about, merged and in time order. `cutAt`: a
+   * calendar had more than one answer holds, so nothing after this moment is known for sure.
+   */
+  async function gatherAll(ctx: AdapterContext, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}) {
     const accounts = accountsFor(ctx);
+    let cutAt: number | undefined;
     const per = await eachAccount(accounts, async (who) => {
       const list = shown(await calendars(ctx, who));
-      const lists = await Promise.all(list.map(async (calendar) => (await eventsIn(ctx, who, calendar, range, extra)).map((event) => ({ event, calendar, who }))));
+      const lists = await Promise.all(
+        list.map(async (calendar) => {
+          const { items, cut } = await eventsIn(ctx, who, calendar, range, extra);
+          if (cut) {
+            const last = items.map((event) => spanOf(event, deps.timeZone()).startMs).filter(Number.isFinite).at(-1) ?? range.fromMs;
+            cutAt = Math.min(cutAt ?? Infinity, last);
+          }
+          return items.map((event) => ({ event, calendar, who }));
+        }),
+      );
       return lists.flat();
     });
     const several = accounts.length > 1;
-    return per
+    const events = per
       .flatMap(({ value }) => value)
       .map(({ event, calendar, who }) => ({ ...toEvent(event, calendar, several ? who.label : undefined, deps.timeZone()), raw: event }))
       .sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
+    return { events, cutAt };
   }
+  const gather = async (ctx: AdapterContext, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}) => (await gatherAll(ctx, range, extra)).events;
 
   /** Which account and calendar a new event goes to: the one named, else the account's primary. */
   async function targetCalendar(ctx: AdapterContext, wanted: string | undefined): Promise<{ who: GoogleAccount; calendar: CalendarEntry }> {
@@ -175,12 +204,46 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
     if (!hits.length) throw new Error("That event wasn't found. Look it up again with agenda or search.");
     if (hits.length > 1) throw new Error(`That event is in more than one place (${hits.map(({ who, calendar }) => `${calendarName(calendar)}, ${who.label}`).join("; ")}). Ask which one.`);
     const hit = hits[0]!;
+    // The series itself, not one day of it: a delete or change here would touch every repeat while the
+    // read-back named one date.
+    if (hit.event.recurrence?.length && !hit.event.recurringEventId) {
+      throw new Error("That id is the whole repeating series, not one day of it. Use the id of one occurrence from agenda or search (with series: true for every repeat).");
+    }
     if (!canWrite(hit.calendar)) throw new Error(`“${calendarName(hit.calendar)}” is read-only for them, so it can't be changed from here.`);
     return hit;
   }
 
   const eventUrl = (calendar: CalendarEntry, id: string) => `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(id)}`;
 
+  type Located = Awaited<ReturnType<typeof locate>>;
+  /** What an edit will send, and to which event: worked out the same way for the read-back and the change. */
+  type EditPlan = { found: Located; target: string; body: Record<string, unknown>; scope: RepeatScope; move: string | null };
+
+  async function planEdit(ctx: AdapterContext, input: EditInput, timeZone: string): Promise<EditPlan> {
+    const found = await locate(ctx, input.eventId);
+    checkName(input.name, found.event.summary ?? "");
+    const series = Boolean(input.series && found.event.recurringEventId);
+    const target = series ? found.event.recurringEventId! : found.event.id;
+    const body: Record<string, unknown> = {};
+    if (input.title !== undefined) body.summary = input.title;
+    if (input.location !== undefined) body.location = input.location;
+    if (input.notes !== undefined) body.description = input.notes;
+    let move: string | null = null;
+    if (input.start !== undefined || input.end !== undefined || input.allDay !== undefined) {
+      const span = newSpan(found.event, input, timeZone);
+      if (series) {
+        const master = await googleCall<GoogleEvent>(deps, ctx, found.who, eventUrl(found.calendar, target), { query: { timeZone } }, true);
+        if (!master) throw new Error("The series that event belongs to wasn't found. Look it up again.");
+        const moved = seriesSpan(master, found.event, span, input, timeZone);
+        Object.assign(body, times(moved, timeZone));
+        move = `${clockWords(moved.startMs, timeZone)}–${clockWords(moved.endMs, timeZone)}, each on its own day`;
+      } else {
+        Object.assign(body, times(span, timeZone));
+        move = input.start !== undefined ? spanWords(span, timeZone) : null;
+      }
+    }
+    return { found, target, body, scope: series ? "all" : "one", move };
+  }
   return {
     manifest: {
       id: "googlecalendar",
@@ -217,22 +280,40 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
           description:
             'Adds an event (read back, then only after their yes): params {"title", "start": "2026-12-09T10:00" or "2026-12-09" for all day, "end"? (default an hour), "allDay"?, "calendar"? (name; default their main one), "location"?, "notes"?}.',
           input: addInput,
+          change: "add",
           summary: (params) => addSummary(params, deps.timeZone()),
         },
         {
           id: "edit",
           tier: "write",
           description:
-            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true).',
+            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true: the whole series; a new time keeps each repeat on its own day).',
           input: editInput,
+          change: "edit",
           summary: (params) => editSummary(params, deps.timeZone()),
+          async prepare(params, ctx) {
+            const input = editInput.parse(params);
+            const timeZone = deps.timeZone();
+            const plan = await planEdit(ctx, input, timeZone);
+            const now = toEvent(plan.found.event, plan.found.calendar, undefined, timeZone);
+            return { summary: editReadBack({ title: plan.found.event.summary ?? "", when: now.when }, input, plan.scope, plan.move, timeZone), params: withName(input, plan.found.event.summary ?? "") };
+          },
         },
         {
           id: "delete",
           tier: "write",
-          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat}.',
+          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat (the whole series)}.',
           input: deleteInput,
+          change: "delete",
           summary: deleteSummary,
+          async prepare(params, ctx) {
+            const input = deleteInput.parse(params);
+            const found = await locate(ctx, input.eventId);
+            checkName(input.name, found.event.summary ?? "");
+            const now = toEvent(found.event, found.calendar, undefined, deps.timeZone());
+            const scope: RepeatScope = input.series && found.event.recurringEventId ? "all" : "one";
+            return { summary: deleteReadBack({ title: found.event.summary ?? "", when: now.when }, scope), params: withName(input, found.event.summary ?? "") };
+          },
         },
       ],
       secrets: googleClientSecrets,
@@ -252,13 +333,14 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         case "agenda": {
           const { days = 1 } = agendaInput.parse(params ?? {});
           const range = agendaRange(days, deps.now(), timeZone);
-          const events = await gather(ctx, range);
+          const { events, cutAt } = await gatherAll(ctx, range);
           return {
             from: localStamp(range.fromMs, timeZone),
             to: localStamp(range.toMs, timeZone),
             count: events.length,
             events: events.slice(0, AGENDA_SHOWN).map(strip),
             more: events.length > AGENDA_SHOWN ? events.length - AGENDA_SHOWN : undefined,
+            note: cutAt !== undefined ? "The list was cut: a calendar had more events than one answer holds, so there may be more than this." : undefined,
           };
         }
         case "search": {
@@ -270,8 +352,8 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         case "free": {
           const input = freeInput.parse(params ?? {});
           const range = readRange(input.from, input.to, MAX_FREE_DAYS, timeZone);
-          const events = await gather(ctx, range);
-          return freeTime(events.filter((event) => !event.free).map(({ startMs, endMs }) => ({ startMs, endMs })), range.fromMs, range.toMs, timeZone);
+          const { events, cutAt } = await gatherAll(ctx, range);
+          return freeTime(events.filter((event) => !event.free).map(({ startMs, endMs }) => ({ startMs, endMs })), range.fromMs, range.toMs, timeZone, cutAt);
         }
         case "add": {
           const input = addInput.parse(params ?? {});
@@ -290,16 +372,7 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
         }
         case "edit": {
           const input = editInput.parse(params ?? {});
-          const found = await locate(ctx, input.eventId);
-          checkName(input.name, found.event.summary ?? "");
-          const target = input.series && found.event.recurringEventId ? found.event.recurringEventId : found.event.id;
-          const body: Record<string, unknown> = {};
-          if (input.title !== undefined) body.summary = input.title;
-          if (input.location !== undefined) body.location = input.location;
-          if (input.notes !== undefined) body.description = input.notes;
-          if (input.start !== undefined || input.end !== undefined || input.allDay !== undefined) {
-            Object.assign(body, times(newSpan(found.event, input, timeZone), timeZone));
-          }
+          const { found, target, body } = await planEdit(ctx, input, timeZone);
           const changed = await googleCall<GoogleEvent>(deps, ctx, found.who, eventUrl(found.calendar, target), { method: "PATCH", body });
           return {
             changed: strip({ ...toEvent(changed ?? found.event, found.calendar, accountsFor(ctx).length > 1 ? found.who.label : undefined, timeZone), raw: changed }),
@@ -322,7 +395,25 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
   };
 }
 
-/** The new times for an edit: what's given, the rest kept (a moved start keeps the length). */
+/**
+ * The whole series' new times, from the new times of one of its repeats: the series keeps its own
+ * first day and takes the new time of day and length, so every repeat stays on its own day. Moving
+ * every repeat to another day, or to or from all day, is refused in plain words.
+ */
+export function seriesSpan(master: GoogleEvent, occurrence: GoogleEvent, moved: Span, input: { allDay?: boolean }, timeZone: string): Span {
+  const first = spanOf(master, timeZone);
+  const was = spanOf(occurrence, timeZone);
+  if (first.allDay || was.allDay || moved.allDay || input.allDay !== undefined) {
+    throw new Error("Every repeat of an all-day event, or switching a series to or from all day, can't be changed from here. Change one day at a time, or do it in Google Calendar.");
+  }
+  if (dayOf(moved.startMs, timeZone) !== dayOf(was.startMs, timeZone)) {
+    throw new Error("Moving every repeat to another day can't be done from here. The time of the whole series can change on the same days, or just this one can move.");
+  }
+  const startMs = readTime(`${dayOf(first.startMs, timeZone)}T${clockWords(moved.startMs, timeZone)}`, timeZone).ms;
+  return { startMs, endMs: startMs + (moved.endMs - moved.startMs), allDay: false };
+}
+
+/** The new times for an edit: what's given, the rest kept (a new start alone lasts an hour). */
 export function newSpan(event: GoogleEvent, input: { start?: string; end?: string; allDay?: boolean }, timeZone: string): Span {
   const old = spanOf(event, timeZone);
   const allDay = input.allDay ?? (input.start ? undefined : old.allDay);

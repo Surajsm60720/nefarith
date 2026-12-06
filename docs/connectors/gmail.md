@@ -63,7 +63,7 @@ Inputs: `subject`, `body`, `to` (optional), `replyTo` (optional: the id of the m
 
 Makes a draft in Gmail and copies the body to your clipboard. A reply joins the message's thread, goes to its sender (or its Reply-To) unless `to` is given, and gets "Re:" and the threading headers. With several accounts signed in, she has to say which one to draft from.
 
-It runs only when your latest message asks for something to be written ("draft", "reply", "write"…), and only while **Allow changes** is on. There is no send action.
+It runs only when your latest message asks her to write something ("draft a reply to Alex", "reply to Sam saying I'm in", "write an email to…", 「返信を書いて」), or is a yes to her offer of one, and only while **Allow changes** is on. A question ("did Alex reply?", "anything new in my inbox?") never counts. There is no send action.
 
 ## What you need
 
@@ -108,7 +108,7 @@ Her context then shows:
 
 - **Endpoints:** Gmail API v1 ([reference](https://developers.google.com/workspace/gmail/api/reference/rest)): `users.messages.list` with `q` and `maxResults`, `users.messages.get` with `format=metadata` for rows and `format=full` for `read`, `users.drafts.create` with a base64url RFC 2822 message in `message.raw` (and `message.threadId` for replies). Who you are: the OpenID Connect userinfo endpoint. Every call is a direct HTTPS request with your account's access token; no Google library and no MCP server.
 - **Sign-in:** the Mac app runs Google's [installed-app flow](https://developers.google.com/identity/protocols/oauth2/native-app): the system browser, back to a one-time listener on `127.0.0.1` at a random port, with PKCE (S256), `access_type=offline` and `prompt=consent` so a refresh token comes back. The Mac app keeps the refresh token in the Keychain, refreshes 5 minutes before the access token runs out, and hands the hub only the short-lived access token.
-- **Drafts:** plain text, UTF-8, sent as base64 in 76-character lines; non-English subjects and names are encoded the standard way (RFC 2047). New lines in a subject or address are refused, so nothing can add a header.
+- **Drafts:** plain text, UTF-8, sent as base64 in 76-character lines; non-English subjects and names are encoded the standard way (RFC 2047). New lines in a subject or address she writes are refused, and any line breaks in headers taken from the mail being answered (its sender, Reply-To, subject, Message-ID) become spaces, so nothing can add a header. A To list is split on its commas, never inside quotes ("Doe, Jane" <jane@example.com>).
 - **Timeout:** 10 seconds per call, set by the gateway.
 - **Size:** about 4,000 characters per result; message bodies are capped at about 3,000 before that.
 - **Pacing:** a summary of 10 messages is one list call and 10 small gets per account, well inside Gmail's per-user quota.

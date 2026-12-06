@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var theatre: TheatreWindowController?
     private var setupWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    /// Swipes and mouse side buttons going back and forward in Settings.
+    private var settingsSwipe: SettingsSwipe?
     private var hud: ListeningHUDController?
     private let iconSwitcher = AppIconSwitcher()
     private var guide: QuickGuideController?
@@ -193,6 +195,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSettings(_ section: SettingsSection? = nil) {
         if let section { settingsNavigation.show(section) }
+        // A swipe that never settled doesn't leave the page part-way across.
+        settingsNavigation.swipe = nil
         Task { await SharedSettings.reconcile(model) }
         if settingsWindow == nil {
             let view = SettingsView(actions: self)
@@ -210,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.center()
             window.isReleasedWhenClosed = false
             settingsWindow = window
+            settingsSwipe = SettingsSwipe(nav: settingsNavigation, window: window)
         }
         applyDockPolicy(windowOpen: true)
         NSApp.activate()
@@ -375,6 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func observeWakePhrases() {
         withObservationTracking {
             _ = model.profile.wakePhrases
+            _ = model.profile.shortNames
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.wake.reloadPhrases()

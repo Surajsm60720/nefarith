@@ -529,6 +529,8 @@ export function createEventChannel(deps: {
   onNotes?: (data: string) => void;
   /** A connector, or the master switch, changed on some surface (`connectors` event, raw JSON). */
   onConnectors?: (data: string) => void;
+  /** What the owner calls someone changed on some surface, or by asking her (`names` event, raw JSON). */
+  onNames?: (data: string) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -575,6 +577,10 @@ export function createEventChannel(deps: {
     es.addEventListener("connectors", (message) => {
       if (source !== es) return;
       deps.onConnectors?.(message.data);
+    });
+    es.addEventListener("names", (message) => {
+      if (source !== es) return;
+      deps.onNames?.(message.data);
     });
   }
 

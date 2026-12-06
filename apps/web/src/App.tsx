@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   agentById,
   isCastAgentId,
   loadCastManifest,
-  shortNameFor,
+  displayNameFor,
   type CastAgent,
   type CastAgentId,
   type CastManifest,
@@ -64,6 +65,7 @@ import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
 import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
+import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
@@ -368,7 +370,7 @@ export default function App() {
         method: "POST",
         body: JSON.stringify({ agentId: id }),
       });
-      applyActiveAgent(data.thread?.active_agent_id || id, `${data.agent?.shortName || id} on stage`);
+      applyActiveAgent(data.thread?.active_agent_id || id, `${data.agent?.displayName || id} on stage`);
       setLogsTick((tick) => tick + 1);
     } catch (error) {
       setStatusText(error instanceof Error ? error.message : String(error), true);
@@ -379,6 +381,8 @@ export default function App() {
     if (next === "error") setStatusText(detail, true);
   }
 
+  // Reloaded when the owner changes what they call someone (Settings › What you call them).
+  const [castTick, setCastTick] = useState(0);
   useEffect(() => {
     let gone = false;
     void loadCastManifest().then((data) => {
@@ -387,7 +391,7 @@ export default function App() {
     return () => {
       gone = true;
     };
-  }, []);
+  }, [castTick]);
 
   useEffect(() => {
     // Closed, the Script isn't laid out for anyone: reading its height would force a layout per token.
@@ -699,7 +703,7 @@ export default function App() {
       if (!found.length) return;
       setNotices((current) => mergeNotices(current, found));
       turnNotices = mergeNotices(turnNotices, found);
-      setNoticeSaid(announceNotices(turnNotices, (id) => shortNameFor(manifest, id)));
+      setNoticeSaid(announceNotices(turnNotices, (id) => displayNameFor(manifest, id)));
       setMemoryTick((tick) => tick + 1);
     };
     /**
@@ -805,7 +809,7 @@ export default function App() {
             liveShown = "";
             liveSentences = [];
             if (arriving.arriving && arriving.id) {
-              applyActiveAgent(arriving.id, `${arriving.shortName ?? arriving.id} is coming in`);
+              applyActiveAgent(arriving.id, `${displayNameFor(manifest, arriving.id)} is coming in`);
               showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
             }
           } else if (eventName === "sentence") {
@@ -825,7 +829,7 @@ export default function App() {
             if (donePayload.activeAgentId) {
               applyActiveAgent(
                 donePayload.activeAgentId,
-                `Now talking with ${shortNameFor(manifest, donePayload.activeAgentId)}`,
+                `Now talking with ${displayNameFor(manifest, donePayload.activeAgentId)}`,
               );
             }
             setLogsTick((tick) => tick + 1);
@@ -1411,6 +1415,8 @@ export default function App() {
         if (change) setNotesChange((last) => ({ ...change, seq: (last?.seq ?? 0) + 1 }));
       },
       onConnectors: () => setConnectorsTick((tick) => tick + 1),
+      // A short name set in the Mac app or by asking her: the cast strip and editor follow.
+      onNames: () => setCastTick((tick) => tick + 1),
       onSettings: (data) => {
         const event = parseSettingsEvent(data);
         if (event?.speakReplies && event.changed.includes("speakReplies")) {
@@ -1558,6 +1564,8 @@ export default function App() {
       // A native talk opened one of this page's panels; the menu bar opens Memory at what's waiting.
       if (command.view === "memory.waiting") openMemory();
       else openView(command.view);
+    } else if (command.type === "swipe") {
+      swipeDriver(command);
     } else if (command.type === "refresh") {
       // The Mac app changed something with the window closed (a talk, a quick reminder or note): reload.
       void reloadThreads().catch(() => undefined);
@@ -1569,6 +1577,84 @@ export default function App() {
   };
   const topbarRef = useRef<HTMLElement | null>(null);
   useEffect(() => windowDragFor(topbarRef.current), []);
+
+  // Two-finger swipes in the Mac app (swipe.ts): the drawer leaves left, the side Script right.
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const swipeClose = useRef<(target: SwipeTarget) => void>(() => undefined);
+  swipeClose.current = (target) => {
+    if (target === "drawer") setRailOpen(false);
+    else toggleScript(false);
+  };
+  const [reducedMotion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)"));
+  const [swipeDriver] = useState(() =>
+    createSwipeDriver<HTMLElement>({
+      panel: (target) => (target === "drawer" ? menuRef.current : scriptPanelRef.current),
+      scrim: () => scrimRef.current,
+      mark: (target) => {
+        if (target) document.documentElement.dataset.swiping = target;
+        else delete document.documentElement.dataset.swiping;
+      },
+      reduced: () => reducedMotion.matches,
+      // At once, so the closed CSS is in place before the inline offset is dropped.
+      close: (target) => flushSync(() => swipeClose.current(target)),
+      later: (run, ms) => window.setTimeout(run, ms),
+    }),
+  );
+  /** Where the pointer is, for what a swipe may close. */
+  const swipePointer = useRef({ pointerInScript: false, pointerOverScroller: false });
+  /** The pointer's last place, so opening or closing a panel under a resting pointer is seen. */
+  const swipeAt = useRef<{ x: number; y: number } | null>(null);
+  const swipePointerAt = useRef((target: Element | null) => {
+    swipePointer.current = {
+      pointerInScript: Boolean(target?.closest("#script")),
+      pointerOverScroller: overSidewaysScroller(target, (element) => getComputedStyle(element).overflowX),
+    };
+  });
+  const swipesSent = useRef("");
+  const postSwipes = useRef<() => void>(() => undefined);
+  postSwipes.current = () => {
+    if (!nativePlatform()) return;
+    const state = swipeState({ railOpen, scriptOpen, narrow, ...swipePointer.current });
+    const key = JSON.stringify(state);
+    if (key === swipesSent.current) return;
+    swipesSent.current = key;
+    postNative({ type: "swipes", ...state });
+  };
+  useEffect(() => {
+    postSwipes.current();
+    // The panel that just opened or closed may now be under the pointer: look again once it's laid out and has slid in.
+    const recheck = () => {
+      const at = swipeAt.current;
+      if (!at || !nativePlatform()) return;
+      swipePointerAt.current(document.elementFromPoint(at.x, at.y));
+      postSwipes.current();
+    };
+    const frame = requestAnimationFrame(recheck);
+    const settled = window.setTimeout(recheck, 400);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(settled);
+    };
+  }, [railOpen, scriptOpen, narrow]);
+  useEffect(() => {
+    if (!nativePlatform()) return;
+    // Only when the pointer crosses into another element, so it costs nothing while it rests.
+    const over = (event: PointerEvent) => {
+      swipeAt.current = { x: event.clientX, y: event.clientY };
+      swipePointerAt.current(event.target instanceof Element ? event.target : null);
+      postSwipes.current();
+    };
+    // Only the place: cheap, and read again when a panel opens or closes.
+    const move = (event: PointerEvent) => {
+      swipeAt.current = { x: event.clientX, y: event.clientY };
+    };
+    document.addEventListener("pointerover", over);
+    document.addEventListener("pointermove", move, { passive: true });
+    return () => {
+      document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointermove", move);
+    };
+  }, []);
   useEffect(() => {
     const off = onNativeCommand((command) => nativeCommand.current(command));
     postNative({ type: "ready" });
@@ -1602,7 +1688,7 @@ export default function App() {
     speaking;
   const busyNow = streaming || talk.phase === "sending";
   const canSay = !streaming && !speaking;
-  const speakerName = stageAgent?.shortName || activeAgent?.shortName || "Nef";
+  const speakerName = stageAgent?.displayName || activeAgent?.displayName || "Nefarith";
   const cast = manifest?.agents ?? [];
   const lines = messages.filter((message) => !message.sample);
   const liveLine = lines.find((message) => message.id === "live");
@@ -1628,7 +1714,7 @@ export default function App() {
     if (caption) return caption;
     if (visiting && visitingShown) {
       // Not the companion on stage: her name with it, so it isn't read as theirs.
-      return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${shortNameFor(manifest, visiting.agentId)}: ${visiting.line}`;
+      return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${displayNameFor(manifest, visiting.agentId)}: ${visiting.line}`;
     }
     const fromStage =
       lastLine?.role === "assistant" && (!stageAgent || lastLine.agent_id === stageAgent.id) ? lastLine.content : "";
@@ -1657,7 +1743,7 @@ export default function App() {
     lastUser && !sayingReminderId && !visitingShown && (lastLine?.role === "user" || answering)
       ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
       : null;
-  const nameFor = (id: string) => shortNameFor(manifest, id);
+  const nameFor = (id: string) => displayNameFor(manifest, id);
   const anchored = new Set(lines.map((line) => line.id));
   const stageNotices = notices.filter(
     (notice) => !notice.afterId || !anchored.has(notice.afterId) || turnIds.has(notice.afterId),
@@ -1799,6 +1885,8 @@ export default function App() {
           connectorsKey={connectorsTick}
           showConnections={connectionsShown}
           onSpeakReplies={(on) => applyHouseSpeakRef.current(on, true)}
+          cast={manifest?.agents}
+          onCastChanged={() => setCastTick((tick) => tick + 1)}
         />
       ) : (
         <LogsPanel refreshKey={logsTick} />
@@ -1873,7 +1961,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
+      <div ref={scrimRef} className="scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
       <aside
         ref={menuRef}
         className="menu"

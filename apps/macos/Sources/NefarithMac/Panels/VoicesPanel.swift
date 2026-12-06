@@ -237,7 +237,7 @@ private struct ReferencesRow: View {
         if refs.missing.isEmpty {
             return "Each companion's designed voice is saved (\(refs.present) of \(refs.expected)). Downloading or repairing models never changes them."
         }
-        let names = refs.missing.map { Companion(rawValue: $0)?.shortName ?? $0 }
+        let names = refs.missing.map { Companion(rawValue: $0)?.fullName ?? $0 }
         let who = ListFormatter.localizedString(byJoining: names)
         let one = names.count == 1
         return "No saved voice for \(who). The first time \(one ? "she speaks" : "each speaks"), a new voice is designed, and \(one ? "she" : "they") will sound different."

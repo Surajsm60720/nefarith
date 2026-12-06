@@ -273,9 +273,10 @@ export function modelTierFor(args: {
  */
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
-  const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
 
   return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
+    // Read per turn: the owner can rename a companion at any time.
+    const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
     /** Read before she speaks: only what came before her. */
     const doneBefore = [...(doneThisTurn ?? [])];
@@ -408,12 +409,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       allSentences: SpokenSentence[],
       model: string,
       timing?: ReplyTiming,
+      /** Words the hub added after hers (a change's read-back she didn't say word for word). */
+      appendix?: string | null,
     ) => {
       // The gate kept the directive out of the visible text; read it from the raw stream.
       const parsed = parseHandoffDirective(gate.raw());
       // Keep the reply's own line breaks for reading; fall back to the spoken text.
-      const cleanText =
+      const ownText =
         displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || parseHandoffDirective(visibleText).cleanText;
+      const cleanText = appendix ? [ownText.trim(), appendix].filter(Boolean).join("\n") : ownText;
       // A companion can't summon herself; treat that as no handoff.
       const action =
         (parsed.action?.type === "summon" && parsed.action.agentId === speaker.id) ||
@@ -708,7 +712,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     });
     const notesBox = noteBox;
     // Connectors go through the hub's gateway: on/off, tokens and tiers are checked there on every call.
-    // A draft runs only when this message asks for it; a change read back earlier takes this message as its answer.
+    // A draft or change is taken only when this message asks for that kind; a change read back earlier takes
+    // this message as its answer (a yes only when her read-back was the message just before it).
+    const lastBefore = before.at(-1);
     const connectorsBox = createConnectorToolbox({
       connectors: db.connectors,
       threadId: thread.id,
@@ -716,12 +722,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ownerText: content,
       ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null,
       previousReply: prior.lastReply ?? undefined,
+      lastReply: lastBefore?.role === "assistant" ? { id: lastBefore.id, agent: lastBefore.agent_id ?? null } : null,
+      replyMessage: assistantId,
+      replySpeech: speechId,
       // The draft's text: the Mac app copies it; in a browser the page does.
       onClipboard: (action) => emit("action", action),
     });
     let connectorsLine: string | undefined;
     try {
-      connectorsLine = db.connectors.contextLine();
+      connectorsLine = [db.connectors.contextLine(), connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }
@@ -835,6 +844,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         completed: completed.map(({ id, content }) => ({ id, content })),
         updated: updated.map(({ memory, before }) => ({ id: memory.id, before, after: memory.content })),
       });
+    };
+    /**
+     * A change she queued in this reply is read back in the hub's own words: when her words don't
+     * have them, they're said after hers (and kept with her reply), so the yes is to exactly what runs.
+     */
+    const addReadBack = (said: string): string | null => {
+      const line = connectorsBox.missingReadBack(said);
+      if (!line) return null;
+      emitStep(reader.flush());
+      emitStep(reader.push(line));
+      return line;
     };
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;
@@ -994,20 +1014,27 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             return;
           }
           if (rest) emitStep(reader.push(rest));
+          const readBack = addReadBack(parseHandoffDirective(gate.raw()).cleanText);
           const final = reader.finish();
           emitStep(final);
-          persistAssistant(final.text, final.allSentences, model, {
-            latencyMs,
-            ttftMs,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens: extra.cacheReadTokens,
-            cacheWriteTokens: extra.cacheWriteTokens,
-            thinking: extra.thinking,
-            rounds: extra.rounds,
-            toolCalls: extra.toolCalls,
-            firstTextRound: extra.firstTextRound,
-          });
+          persistAssistant(
+            final.text,
+            final.allSentences,
+            model,
+            {
+              latencyMs,
+              ttftMs,
+              inputTokens,
+              outputTokens,
+              cacheReadTokens: extra.cacheReadTokens,
+              cacheWriteTokens: extra.cacheWriteTokens,
+              thinking: extra.thinking,
+              rounds: extra.rounds,
+              toolCalls: extra.toolCalls,
+              firstTextRound: extra.firstTextRound,
+            },
+            readBack,
+          );
         },
         onError: (error, timing) => {
           if (finished) return;
@@ -1033,16 +1060,23 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             const rest = gate.finish();
             settleMood();
             if (rest) emitStep(reader.push(rest));
+            const readBack = addReadBack(parseHandoffDirective(gate.raw()).cleanText);
             const final = reader.finish();
             emitStep(final);
-            persistAssistant(final.text, final.allSentences, replyModel(), {
-              latencyMs: timing?.latencyMs ?? null,
-              ttftMs: timing?.ttftMs ?? null,
-              inputTokens: null,
-              outputTokens: null,
-              ok: false,
-              errorDetail: `cut off: ${error.message}`,
-            });
+            persistAssistant(
+              final.text,
+              final.allSentences,
+              replyModel(),
+              {
+                latencyMs: timing?.latencyMs ?? null,
+                ttftMs: timing?.ttftMs ?? null,
+                inputTokens: null,
+                outputTokens: null,
+                ok: false,
+                errorDetail: `cut off: ${error.message}`,
+              },
+              readBack,
+            );
             return;
           }
           reportOrphans();
@@ -1078,7 +1112,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           meta: null,
         });
         reportOrphans();
-        emit("error", { error: `${speaker.shortName} didn't find any words. Try again?` });
+        emit("error", { error: `${speaker.displayName} didn't find any words. Try again?` });
         live?.finish();
         return null;
       }
@@ -1097,7 +1131,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ).text;
       const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
-      if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, replyModel());
+      if (fallback.text.trim()) {
+        const readBack = connectorsBox.missingReadBack(fallback.text);
+        const whole = readBack ? parseReply(`${parseHandoffDirective(spoken).cleanText}\n${readBack}`) : fallback;
+        persistAssistant(whole.text, whole.sentences, replyModel(), undefined, readBack);
+      }
     }
     live?.finish();
     return turnAction;

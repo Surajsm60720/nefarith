@@ -4,6 +4,7 @@ import { isMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
 import { selfNames } from "./reply-filter.ts";
 import { toModelHistory } from "./sentences.ts";
+import { customShortNames } from "./cast-names.ts";
 
 type TurnMessage = {
   role: "user" | "assistant";
@@ -57,7 +58,8 @@ export function buildModelMessages(
       }
       return { role: message.role, content: message.content };
     }
-    const name = speaker.names[agentId] ?? agentId;
+    // The owner's own short name for her, if they've picked one since the hub started.
+    const name = customShortNames().findLast((entry) => entry.id === agentId)?.name ?? speaker.names[agentId] ?? agentId;
     // A line that names her is marked as about her. Unmarked, on 4 Dec Nef's "Capella handles
     // that, she's the one" read to Ellie (Capella) as someone else, and she passed it to "Capella".
     const said = namesSaid(message.content, selfNames(speaker.id));

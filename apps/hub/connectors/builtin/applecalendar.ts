@@ -7,9 +7,12 @@ import {
   addSummary,
   agendaInput,
   agendaRange,
+  checkName,
   deleteInput,
+  deleteReadBack,
   deleteSummary,
   editInput,
+  editReadBack,
   editSummary,
   freeInput,
   freeTime,
@@ -20,7 +23,10 @@ import {
   searchInput,
   searchRange,
   spanWords,
+  withName,
   type CalendarEvent,
+  type EditInput,
+  type RepeatScope,
   type Span,
 } from "./calendar-shared.ts";
 
@@ -31,6 +37,12 @@ import {
  * (mac-requests.ts, family `calendar`); the Mac answers with plain data. Times go to the Mac as
  * instants (ISO, UTC) and all-day days as "YYYY-MM-DD"; answers come back the same way and are
  * put on the owner's clock here, in the same shape as Google Calendar's.
+ *
+ * An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is.
+ * Repeats, as the Mac does them: `series` with a new time changes this occurrence and every one
+ * after it; `series` without one (a title, place or notes), and a series delete, change the whole
+ * series. A change the Mac doesn't answer in time may still have happened: she says so and never
+ * sends it again by herself.
  */
 
 export type MacChannel = {
@@ -60,6 +72,10 @@ export type MacEvent = {
 export const NEEDS_ACCESS = "Calendar access isn't allowed on this Mac yet. The owner can allow it in the Mac app under Settings › Connections › Apple Calendar.";
 const AGENDA_SHOWN = 40;
 const SEARCH_SHOWN = 20;
+/** The most events the Mac sends for one read (CalendarReply.cap): a full answer may have been cut. */
+export const MAC_EVENT_CAP = 200;
+/** A change the Mac didn't answer in time. */
+export const MAYBE_DONE = "The Mac didn't answer in time, so this may or may not have gone through. Check the calendar (agenda or search) before trying again; don't send it again by yourself.";
 
 type Deps = { channel: MacChannel; now: () => number; timeZone: () => string };
 
@@ -70,6 +86,8 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
     try {
       reply = await deps.channel.ask("calendar", op, params, signal);
     } catch (error) {
+      // Sent, and no answer: a change may have gone through all the same.
+      if (error instanceof MacUnavailable && error.timedOut && (op === "add" || op === "edit" || op === "delete")) throw new Error(MAYBE_DONE);
       if (error instanceof MacUnavailable) throw new Error(`${error.message} Apple Calendar is read through the Mac app.`);
       throw error;
     }
@@ -85,10 +103,26 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
   const spanParams = (span: Span) =>
     span.allDay ? { allDay: true, startDate: span.startDate, endDate: span.endDate, start: iso(span.startMs), end: iso(span.endMs) } : { allDay: false, start: iso(span.startMs), end: iso(span.endMs) };
 
-  async function events(op: "agenda" | "search" | "free", range: { fromMs: number; toMs: number }, signal: AbortSignal, query?: string): Promise<Listed[]> {
+  /** A read's events in time order; `cutAt` when the Mac sent as many as it ever does (nothing after that start is known). */
+  async function eventsWithCut(op: "agenda" | "search" | "free", range: { fromMs: number; toMs: number }, signal: AbortSignal, query?: string): Promise<{ list: Listed[]; cutAt?: number }> {
     const data = await ask<{ events?: MacEvent[] }>(op, { from: iso(range.fromMs), to: iso(range.toMs), ...(query ? { query } : {}) }, signal);
-    return (data.events ?? []).map((event) => toEvent(event, deps.timeZone())).sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
+    const sent = data.events ?? [];
+    const list = sent.map((event) => toEvent(event, deps.timeZone())).sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
+    const cutAt = sent.length >= MAC_EVENT_CAP ? Math.max(...list.map((event) => event.startMs).filter(Number.isFinite)) : undefined;
+    return { list, cutAt: cutAt !== undefined && Number.isFinite(cutAt) ? cutAt : undefined };
   }
+  const CUT_NOTE = `The list was cut: the Mac sends at most ${MAC_EVENT_CAP} events, so there may be more than this.`;
+
+  /** The event an id names, as the Mac has it now (`get`); not found refuses in plain words. */
+  async function lookUp(id: string, name: string | undefined, signal: AbortSignal): Promise<Listed & { recurring: boolean }> {
+    const data = await ask<{ event?: MacEvent }>("get", { id }, signal);
+    if (!data.event) throw new Error("That event wasn't found. Look it up again with agenda or search.");
+    const found = toEvent(data.event, deps.timeZone());
+    checkName(name, data.event.title ?? "");
+    return { ...found, title: data.event.title ?? "", recurring: Boolean(data.event.recurring) };
+  }
+
+  const changesTime = (input: EditInput) => input.start !== undefined || input.end !== undefined || input.allDay !== undefined;
 
   return {
     manifest: {
@@ -126,22 +160,39 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
           description:
             'Adds an event (read back, then only after their yes): params {"title", "start": "2026-12-09T10:00" or "2026-12-09" for all day, "end"? (default an hour), "allDay"?, "calendar"? (name; default the Mac\'s default calendar), "location"?, "notes"?}.',
           input: addInput,
+          change: "add",
           summary: (params) => addSummary(params, deps.timeZone()),
         },
         {
           id: "edit",
           tier: "write",
           description:
-            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true).',
+            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true: a new time changes that day and every repeat after it; anything else changes the whole series).',
           input: editInput,
+          change: "edit",
           summary: (params) => editSummary(params, deps.timeZone()),
+          async prepare(params, ctx) {
+            const input = editInput.parse(params);
+            const timeZone = deps.timeZone();
+            const found = await lookUp(input.eventId, input.name, ctx.signal);
+            const scope: RepeatScope = input.series && found.recurring ? (changesTime(input) ? "following" : "all") : "one";
+            const move = input.start !== undefined ? spanWords(resolveSpan({ start: input.start, end: input.end, allDay: input.allDay }, timeZone), timeZone) : null;
+            return { summary: editReadBack({ title: found.title, when: found.when }, input, scope, move, timeZone), params: withName(input, found.title) };
+          },
         },
         {
           id: "delete",
           tier: "write",
-          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat}.',
+          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat (the whole series)}.',
           input: deleteInput,
+          change: "delete",
           summary: deleteSummary,
+          async prepare(params, ctx) {
+            const input = deleteInput.parse(params);
+            const found = await lookUp(input.eventId, input.name, ctx.signal);
+            const scope: RepeatScope = input.series && found.recurring ? "all" : "one";
+            return { summary: deleteReadBack({ title: found.title, when: found.when }, scope), params: withName(input, found.title) };
+          },
         },
       ],
       secrets: [],
@@ -161,25 +212,26 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
         case "agenda": {
           const { days = 1 } = agendaInput.parse(params ?? {});
           const range = agendaRange(days, deps.now(), timeZone);
-          const list = await events("agenda", range, ctx.signal);
+          const { list, cutAt } = await eventsWithCut("agenda", range, ctx.signal);
           return {
             from: localStamp(range.fromMs, timeZone),
             to: localStamp(range.toMs, timeZone),
             count: list.length,
             events: list.slice(0, AGENDA_SHOWN).map(strip),
             more: list.length > AGENDA_SHOWN ? list.length - AGENDA_SHOWN : undefined,
+            note: cutAt !== undefined ? CUT_NOTE : undefined,
           };
         }
         case "search": {
           const input = searchInput.parse(params ?? {});
-          const list = await events("search", searchRange(input, deps.now(), timeZone), ctx.signal, input.query);
-          return { query: input.query, count: list.length, events: list.slice(0, SEARCH_SHOWN).map(strip) };
+          const { list, cutAt } = await eventsWithCut("search", searchRange(input, deps.now(), timeZone), ctx.signal, input.query);
+          return { query: input.query, count: list.length, events: list.slice(0, SEARCH_SHOWN).map(strip), note: cutAt !== undefined ? CUT_NOTE : undefined };
         }
         case "free": {
           const input = freeInput.parse(params ?? {});
           const range = readRange(input.from, input.to, MAX_FREE_DAYS, timeZone);
-          const list = await events("free", range, ctx.signal);
-          return freeTime(list.filter((event) => !event.free), range.fromMs, range.toMs, timeZone);
+          const { list, cutAt } = await eventsWithCut("free", range, ctx.signal);
+          return freeTime(list.filter((event) => !event.free), range.fromMs, range.toMs, timeZone, cutAt);
         }
         case "add": {
           const input = addInput.parse(params ?? {});

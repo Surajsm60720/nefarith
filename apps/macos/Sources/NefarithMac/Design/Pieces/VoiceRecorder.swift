@@ -159,10 +159,10 @@ struct TalkButton: View {
 
     private var title: String {
         switch phase {
-        case .idle: "Talk to \(companion.shortName)"
+        case .idle: "Talk to \(companion.fullName)"
         case .listening: holding ? "Let go to send" : "Listening"
         case .thinking: "Thinking"
-        case .speaking: "\(companion.shortName) is talking"
+        case .speaking: "\(companion.fullName) is talking"
         }
     }
 

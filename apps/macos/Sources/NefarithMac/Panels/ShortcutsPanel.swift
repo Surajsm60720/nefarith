@@ -33,7 +33,7 @@ struct ShortcutsPanel: View {
                     CardRow(divider: i < Companion.allCases.count - 1) {
                         HStack(spacing: Theme.Space.s) {
                             CompanionEmblem(companion: c, size: 24)
-                            Text(c.shortName)
+                            Text(c.fullName)
                         }
                     } trailing: {
                         ShortcutRecorder(shortcut: Binding(
@@ -43,7 +43,10 @@ struct ShortcutsPanel: View {
                 }
             }
 
-            if showVoiceCommands { VoiceCommandsCard() }
+            if showVoiceCommands {
+                ShortNamesCard()
+                VoiceCommandsCard()
+            }
         }
     }
 
@@ -100,7 +103,8 @@ struct WakePhraseCard: View {
 
     private var footer: String {
         if prefs.listenForWakePhrases, let fix = blocker { return fix.why }
-        return "Say “Hey Nef”, “Hey Yuri”, “Hey Ellie”, “Hey Amy” or “Hey Sunny”, or your own phrase below, and keep talking."
+        let names = Companion.allCases.map { "“Hey \(model.profile.callName($0))”" }
+        return "Say \(names.dropLast().joined(separator: ", ")) or \(names.last!), or your own phrase below, and keep talking."
     }
 
     private var prefs: Preferences { model.prefs }
@@ -151,7 +155,7 @@ struct VoiceCommandsCard: View {
             CardRow {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Built in")
-                    Text("“Hey Amy”  ·  “Can I talk to Yuri?”  ·  “Ellie, look at this”  ·  「ユリ、ちょっと見て」  ·  “Everyone, thoughts?”")
+                    Text("“Hey \(model.profile.callName(.amethyst))”  ·  “Can I talk to Yuri?”  ·  “\(model.profile.callName(.capella)), look at this”  ·  「ユリ、ちょっと見て」  ·  “Everyone, thoughts?”")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -162,10 +166,10 @@ struct VoiceCommandsCard: View {
                 CardRow(divider: i < Companion.allCases.count - 1) {
                     HStack(spacing: Theme.Space.s) {
                         CompanionEmblem(companion: c, size: 24)
-                        Text(c.shortName)
+                        Text(c.fullName)
                     }
                 } trailing: {
-                    TextField("Your phrase for \(c.shortName)", text: Binding(
+                    TextField("Your phrase for \(c.fullName)", text: Binding(
                         get: { model.profile.wakePhrases[c] ?? "" },
                         set: { model.profile.wakePhrases[c] = $0.isEmpty ? nil : $0 }),
                         prompt: Text(example(c)))
@@ -178,12 +182,78 @@ struct VoiceCommandsCard: View {
     }
 
     private func example(_ c: Companion) -> String {
-        switch c {
-        case .nef: "e.g. “Nef, you there?”"
+        let name = model.profile.callName(c)
+        return switch c {
+        case .nef: "e.g. “\(name), you there?”"
         case .yuri: "e.g. “Sis, got a minute?”"
-        case .capella: "e.g. “Ellie, finish this”"
-        case .amethyst: "e.g. “Amy, quick question”"
-        case .sonora: "e.g. “Sunny, draft this”"
+        case .capella: "e.g. “\(name), finish this”"
+        case .amethyst: "e.g. “\(name), quick question”"
+        case .sonora: "e.g. “\(name), draft this”"
         }
+    }
+}
+
+/// What the owner calls each companion for short. The app shows her full name; this name is
+/// for talking: saying or typing it calls her in, and she answers to it. Every companion's name
+/// is a `name.<id>` memory, her default until the owner picks another.
+struct ShortNamesCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsCard(title: "What you call them", footer: "Say or type it to call her in. Her full name still works.") {
+            ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
+                CardRow(divider: i < Companion.allCases.count - 1) {
+                    HStack(spacing: Theme.Space.s) {
+                        CompanionEmblem(companion: c, size: 24)
+                        Text(c.fullName)
+                    }
+                } trailing: {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: Theme.Space.xs) {
+                            TextField("What you call \(c.fullName)", text: Binding(
+                                get: { model.profile.shortNames[c] ?? "" },
+                                set: { model.profile.shortNames[c] = String($0.prefix(OwnerProfile.shortNameLimit)) }),
+                                prompt: Text(c.shortName))
+                                .textFieldStyle(.roundedBorder)
+                                .labelsHidden()
+                                .frame(width: 160)
+                            Button {
+                                model.profile.shortNames[c] = c.shortName
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Back to “\(c.shortName)”")
+                            .accessibilityLabel("Call \(c.fullName) “\(c.shortName)” again")
+                            .opacity(isDefault(c) ? 0 : 1)
+                            .disabled(isDefault(c))
+                        }
+                        if let why = problem(c) {
+                            Text(why)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .frame(width: 186, alignment: .trailing)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityLabel("\(c.fullName): \(why)")
+                        }
+                    }
+                }
+            }
+        }
+        // Names set by asking her, or edited in Memory, show up here.
+        .task {
+            guard let list = await HubClient.activePreferences() else { return }
+            model.profile.adoptHubShortNames(OwnerProfile.shortNames(in: list))
+        }
+    }
+
+    private func isDefault(_ c: Companion) -> Bool {
+        let typed = OwnerProfile.tidy(model.profile.shortNames[c] ?? "")
+        return typed.isEmpty || OwnerProfile.fold(typed) == OwnerProfile.fold(c.shortName)
+    }
+
+    private func problem(_ c: Companion) -> String? {
+        let names = model.profile.shortNames.mapValues(OwnerProfile.tidy).filter { $0.key != c && !$0.value.isEmpty }
+        return OwnerProfile.problem(for: c, model.profile.shortNames[c] ?? "", names: names)
     }
 }

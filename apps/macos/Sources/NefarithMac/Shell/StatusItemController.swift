@@ -130,7 +130,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(header)
         menu.addItem(.separator())
 
-        let talk = action("Talk to \(companion.shortName)", #selector(talkNow))
+        let talk = action("Talk to \(companion.fullName)", #selector(talkNow))
         if model.prefs.talkShortcutEnabled {
             talk.title += "\t\(model.prefs.talkShortcut.displayString)"
         }
@@ -141,7 +141,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let bring = NSMenuItem(title: "Bring In", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for c in Companion.allCases {
-            let i = action(c.shortName, #selector(summon(_:)))
+            let i = action(c.fullName, #selector(summon(_:)))
             i.representedObject = c.rawValue
             i.image = Self.dot(c.glow)
             i.showImage()
@@ -233,10 +233,10 @@ private struct MenuHeader: View {
 
     private var title: String {
         switch phase {
-        case .idle: "\(companion.shortName) is here"
-        case .listening: "\(companion.shortName) is listening"
-        case .thinking: "\(companion.shortName) is thinking"
-        case .speaking: "\(companion.shortName) is talking"
+        case .idle: "\(companion.fullName) is here"
+        case .listening: "\(companion.fullName) is listening"
+        case .thinking: "\(companion.fullName) is thinking"
+        case .speaking: "\(companion.fullName) is talking"
         }
     }
 

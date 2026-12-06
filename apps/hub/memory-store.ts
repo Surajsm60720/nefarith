@@ -1,4 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import { nameMemoryFor } from "./address.ts";
+import type { AgentId } from "./agents.ts";
+import { DEFAULT_SHORT_NAMES, shortNameMemory } from "./cast-names.ts";
 
 export const MEMORY_KINDS = ["preference", "fact", "task", "development"] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -84,7 +87,7 @@ export const SUGGESTED_KEYS = [
 /**
  * Keys that collect several rows: likes and avoids add up ("loves chicken"
  * never retires "loves non-vegetarian food"). Every other key holds one value
- * (name, pronouns, schedule.sleep, wake.<id>, language) and a new one replaces it.
+ * (name, pronouns, schedule.sleep, wake.<id>, name.<id>, language) and a new one replaces it.
  */
 export function isListKey(key: string | null | undefined): boolean {
   if (!key) return false;
@@ -102,7 +105,7 @@ export const LIST_KEY_SEGMENTS = [
 /** The same rule in SQL, for the unique index that only single-valued keys get. */
 const SINGLE_KEY_SQL = `key IS NOT NULL AND ${LIST_KEY_SEGMENTS.map((segment) => `key <> '${segment}' AND key NOT LIKE '%.${segment}'`).join(" AND ")}`;
 
-/** Cast nicknames a model may write in a `wake.<id>` key. */
+/** Cast nicknames a model may write in a `wake.<id>` or `name.<id>` key. */
 const WAKE_ALIASES: Record<string, string> = { nefarith: "nef", ellie: "capella", amy: "amethyst", sunny: "sonora" };
 
 const singular = (segment: string) => segment.replace(/s$/, "");
@@ -129,6 +132,9 @@ export function normalizeMemoryKey(raw: string | null | undefined): string | nul
   if (known) return known;
   if (singular(segments[0]!) === "wake" && segments.length === 2) {
     return `wake.${WAKE_ALIASES[segments[1]!] ?? segments[1]}`;
+  }
+  if (segments[0] === "name" && segments.length === 2) {
+    return `name.${WAKE_ALIASES[segments[1]!] ?? segments[1]}`;
   }
   return key;
 }
@@ -255,7 +261,11 @@ export type MemoryPatch = {
 
 export type MemoryUpdateResult =
   | { ok: true; memory: Memory }
-  | { ok: false; error: "not-found" | "key-taken" | "not-proposed" | "not-task" | "not-open" };
+  | { ok: false; error: "not-found" | "key-taken" | "not-proposed" | "not-task" | "not-open" }
+  | { ok: false; error: "bad-name"; why: string };
+
+/** A write that can't be kept as asked (a short name that isn't one); the message says why. */
+export class MemoryRejected extends Error {}
 
 export const RECALL_CAPS = { preferences: 12, tasks: 8, matches: 5, developments: 2 } as const;
 
@@ -382,7 +392,7 @@ export function createMemoryStore(db: DatabaseSync) {
     });
   }
 
-  return {
+  const store = {
     /**
      * Save a memory. The same words (case, spacing and closing punctuation
      * aside) land on the existing row, promoted to active if this write is
@@ -394,10 +404,13 @@ export function createMemoryStore(db: DatabaseSync) {
      */
     save(args: MemoryInput): SaveResult {
       return tx(() => {
-        const content = args.content.trim().slice(0, 500);
         const status = args.status ?? "active";
         const origin = args.origin ?? "owner";
         const key = normalizeMemoryKey(args.key);
+        // A short name is kept in one shape, "Calls Capella “Elle”", or not at all.
+        const named = nameMemoryFor(key, args.content);
+        if (named && !named.ok) throw new MemoryRejected(named.why);
+        const content = (named?.content ?? args.content).trim().slice(0, 500);
         const kind: MemoryKind = key ? "preference" : (args.kind ?? "fact");
         const existing = db
           .prepare(
@@ -472,6 +485,13 @@ export function createMemoryStore(db: DatabaseSync) {
         .all() as { key: string; content: string }[];
     },
 
+    /** The owner's active `name.<id>` preferences: what they call each companion ("Calls Capella “Elle”"). */
+    shortNames(): { key: string; content: string }[] {
+      return db
+        .prepare(`SELECT key, content FROM memories WHERE status = 'active' AND key LIKE 'name.%' ORDER BY id`)
+        .all() as { key: string; content: string }[];
+    },
+
     /** How many proposals wait for the owner's OK (the Mac's menu bar badge). */
     countProposed(): number {
       return (db.prepare(`SELECT COUNT(*) AS n FROM memories WHERE status = 'proposed'`).get() as { n: number }).n;
@@ -519,11 +539,15 @@ export function createMemoryStore(db: DatabaseSync) {
           const holder = idForKey(key);
           if (holder != null && holder !== id) return { ok: false, error: "key-taken" } as const;
         }
+        let content = patch.content;
+        const named = key ? nameMemoryFor(key, content ?? get(id)!.content) : null;
+        if (named && !named.ok) return { ok: false, error: "bad-name", why: named.why } as const;
+        if (named && (content !== undefined || key !== current.key)) content = named.content;
         // Any edit by the owner settles a companion's correction: nothing left to undo.
         db.prepare(
           `UPDATE memories SET content = COALESCE(?, content), kind = ?, key = ?, pending_key = ?, updated_at = ?,
            previous_content = NULL, corrected_at = NULL WHERE id = ?`,
-        ).run(patch.content?.trim().slice(0, 500) ?? null, kind, proposed ? null : key, proposed ? key : null, now, id);
+        ).run(content?.trim().slice(0, 500) ?? null, kind, proposed ? null : key, proposed ? key : null, now, id);
         if (patch.status === "active" && current.status === "proposed") activate(id, now);
         else if (patch.status) db.prepare(`UPDATE memories SET status = ? WHERE id = ?`).run(patch.status, id);
         return { ok: true, memory: get(id)! } as const;
@@ -564,8 +588,11 @@ export function createMemoryStore(db: DatabaseSync) {
     correct(id: number, content: string, now: string): { memory: Memory; before: string } | null {
       return tx(() => {
         const current = get(id);
-        const next = content.trim().slice(0, 500);
+        let next = content.trim().slice(0, 500);
         if (!current || current.status !== "active" || !next) return null;
+        const named = nameMemoryFor(current.key, next);
+        if (named && !named.ok) return null;
+        if (named) next = named.content;
         if (normalizeContent(current.content) === normalizeContent(next)) return null;
         db.prepare(
           `UPDATE memories SET content = ?, previous_content = ?, corrected_at = ?, updated_at = ? WHERE id = ? AND status = 'active'`,
@@ -614,7 +641,15 @@ export function createMemoryStore(db: DatabaseSync) {
       const put = (rows: Memory[]) => {
         for (const row of rows) if (!out.has(row.id)) out.set(row.id, row);
       };
-      put(active("preference", RECALL_CAPS.preferences));
+      // The cast's names reach the prompts through the roster; they'd only crowd out the owner's own preferences here.
+      put(
+        db
+          .prepare(
+            `SELECT ${COLUMNS} FROM memories WHERE kind = 'preference' AND status = 'active' AND (key IS NULL OR key NOT LIKE 'name.%')
+             ORDER BY updated_at DESC, id DESC LIMIT ?`,
+          )
+          .all(RECALL_CAPS.preferences) as Memory[],
+      );
       put(active("task", RECALL_CAPS.tasks));
       const query = ftsQuery(text);
       if (query) {
@@ -691,6 +726,56 @@ export function createMemoryStore(db: DatabaseSync) {
       },
     },
   };
+
+  /**
+   * Every companion keeps a `name.<id>` memory, so Memory shows what the owner
+   * calls each one: the default ("Calls Capella “Ellie”") until they pick
+   * another. Off until `ensureShortNames` turns it on (the hub at startup);
+   * from then on an archived or deleted one comes back as the default. Never
+   * touches one that's active.
+   */
+  let seeding = false;
+  const seedNames = (now: string) => {
+    if (!seeding) return;
+    for (const id of Object.keys(DEFAULT_SHORT_NAMES) as AgentId[]) {
+      const key = `name.${id}`;
+      const held = db
+        .prepare(`SELECT 1 FROM memories WHERE (key = ? AND status = 'active') OR (pending_key = ? AND status = 'proposed') LIMIT 1`)
+        .get(key, key);
+      if (held) continue;
+      try {
+        store.save({ content: shortNameMemory(id, DEFAULT_SHORT_NAMES[id]), kind: "preference", key, status: "active", origin: "owner", now });
+      } catch (error) {
+        // Another companion already goes by her default (an older name saved before the editors checked): leave it be.
+        if (!(error instanceof MemoryRejected)) throw error;
+      }
+    }
+  };
+  const update = store.update.bind(store);
+  const remove = store.remove.bind(store);
+  const reject = store.reject.bind(store);
+  return Object.assign(store, {
+    update(id: number, patch: MemoryPatch, now: string): MemoryUpdateResult {
+      const result = update(id, patch, now);
+      seedNames(now);
+      return result;
+    },
+    remove(id: number): boolean {
+      const removed = remove(id);
+      seedNames(new Date().toISOString());
+      return removed;
+    },
+    reject(id: number, now: string): MemoryUpdateResult {
+      const result = reject(id, now);
+      seedNames(now);
+      return result;
+    },
+    /** Turn on the `name.<id>` memories (see `seedNames`) and add any missing now. */
+    ensureShortNames(now: string): void {
+      seeding = true;
+      seedNames(now);
+    },
+  });
 }
 
 export type MemoryStore = ReturnType<typeof createMemoryStore>;

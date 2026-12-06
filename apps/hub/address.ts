@@ -1,11 +1,24 @@
 import { isAgentId, type AgentId } from "./agents.ts";
+import {
+  customShortNames,
+  DEFAULT_SHORT_NAMES,
+  foldName,
+  FULL_NAMES,
+  quotedText,
+  shortNameMemory,
+  shortNameOf,
+  shortNameShape,
+  tidyName,
+  type ShortName,
+} from "./cast-names.ts";
 
 /**
  * Every name the owner might use for a companion, including what speech-to-text
  * commonly makes of them. `common` marks names that are also everyday words
  * ("sunny", "sony", "ally"): they need clearer address before they count.
  */
-const ALIASES: Record<string, { id: AgentId; common?: boolean }> = {
+type Alias = { id: AgentId; common?: boolean };
+const BASE_ALIASES: Readonly<Record<string, Alias>> = {
   nef: { id: "nef" },
   neff: { id: "nef" },
   nev: { id: "nef" },
@@ -36,7 +49,7 @@ const ALIASES: Record<string, { id: AgentId; common?: boolean }> = {
 };
 
 /** Japanese forms, katakana and hiragana. */
-const JA_ALIASES: Record<string, AgentId> = {
+const BASE_JA_ALIASES: Readonly<Record<string, AgentId>> = {
   ネファリス: "nef",
   ネフ: "nef",
   ユリ: "yuri",
@@ -59,9 +72,12 @@ export const SPOKEN_NAMES: readonly string[] = [
   "ネフ", "ユリ", "エリー", "エイミー", "サニー",
 ];
 
+/** The hotwords with the owner's own short names added ("Elle" for Capella). */
+export function spokenNames(shortNames: readonly ShortName[] = customShortNames()): string[] {
+  return [...new Set([...SPOKEN_NAMES, ...shortNames.map((entry) => entry.name)])];
+}
+
 const byLength = (a: string, b: string) => b.length - a.length;
-const NAME = `(${Object.keys(ALIASES).sort(byLength).join("|")})`;
-const JA_NAME = `(${Object.keys(JA_ALIASES).sort(byLength).join("|")})`;
 /** Words that usually follow a name when someone is talking *to* her. */
 const ADDRESS_FOLLOW =
   "(?:you|u|ya|can|could|would|will|please|pls|plz|plea\\w*|are|r|come|take|help|what|whats|what's|where|do|did|get|hear|listen|wake|i|i'm|im|we|let's|lets|look|check|tell|got|ready|there|any\\s+(?:thoughts|ideas?|news|updates?|questions|tips|suggestions)|anything|thoughts|both|y'all|guys|too|over|here|quick|real|is\\s+that|have|need|want)\\b";
@@ -82,81 +98,146 @@ const VOCATIVE_START = `(?:^|[,.!?;:\\n]\\s*|\\b(?:${GREET}|${SOFT_LEAD})\\s*,?\
 const MENTION_AFTER =
   /^[\s,:!?.~]*(?:(?:my|our|his|her|their|the|a|an|your)\s+[\w'-]+(?:\s+[\w'-]+)?\s*,|(?:is|was|says|said|has|had|does|did|isn't|wasn't|doesn't|she|she's|he|he's|they|they're|any\s+good|worth)\b)|^[!?.]+\s*(?:on|of|in|at)\s+[a-z]/i;
 
-/** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy", "Amy Yuri." (speech-to-text drops the comma). */
-const NAME_LIST = `${NAME}(?:(?:\\s*(?:,|&|\\+|and|or|n)\\s*|\\s+)${NAME})+`;
-
-/** A list of names being talked to: at a clause start, or followed by a comma or an address word. */
-const LIST_PATTERN = new RegExp(
-  `(?:^|[,.!?;:\\n]\\s*|\\b(?:${GREET}|${SOFT_LEAD})\\s+)(${NAME_LIST})(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
-  "gi",
-);
+const JA_BEFORE = "(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]|ねえ|ねぇ|おい|ほら|やあ)";
+const HONORIFIC = "(?:ちゃん|さん|くん|様)?";
 
 type Pattern = { re: RegExp; kind: "strong" | "soft" | "standalone" | "follow" };
 type Kind = Pattern["kind"] | "list";
-const PATTERNS: Pattern[] = [
-  // "summon yuri", "let me talk to Amy", "switch to nef", "pass this to sunny"
-  {
-    kind: "strong",
-    re: new RegExp(
-      `\\b(?:summon|call\\s+in|bring\\s+in|switch\\s+(?:over\\s+)?to|talk\\s+(?:to|with)|speak\\s+(?:to|with)|chat\\s+with|pass(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|hand(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|over\\s+to)\\s+${NAME}\\b(?!')`,
-      "gi",
-    ),
-  },
-  // "get Ellie", "I want Nef", "where's Yuri", "is Amy there?"
-  {
-    kind: "soft",
-    re: new RegExp(
-      `\\b(?:get(?:\\s+me)?|call|bring(?:\\s+(?:me|back))?|i\\s+want|i\\s+need|i'?d\\s+like|put|let\\s+me\\s+see|where(?:'s|s|\\s+is|\\s+are)|wheres|where'd)\\s+(?:in\\s+)?${NAME}\\b(?!')${AFTER_SOFT}`,
-      "gi",
-    ),
-  },
-  {
-    kind: "soft",
-    re: new RegExp(`\\b(?:is|are)\\s+${NAME}\\s+(?:there|around|here|awake|up|free|in|available|on)\\b`, "gi"),
-  },
-  // "Sonora, you up??", "amy, please", "Yuri: thoughts?"
-  { kind: "follow", re: new RegExp(`${VOCATIVE_START}${NAME}\\s*[,:!?]\\s*${ADDRESS_FOLLOW}`, "gi") },
-  // A greeting then a name, anywhere: "ok cool, hey amy what's up", "Hey Amy."
-  {
-    kind: "standalone",
-    re: new RegExp(`\\b${GREET}\\s*,?\\s+${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`, "gi"),
-  },
-  // A name opening a sentence or clause: "Ellie!", "yo capella you…", "…, amy pleaes hear me out"
-  {
-    kind: "standalone",
-    re: new RegExp(
-      `(?:^|[,.!?;:\\n]\\s*)(?:${SOFT_LEAD}\\s*,?\\s+)?${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
-      "gi",
-    ),
-  },
-  // "…what do you think, ellie?"
-  { kind: "standalone", re: new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*(?:$|[!?.]\\s)`, "gi") },
-  // A message that opens with a name and goes on in Japanese: "Yuri ちょっと見た。"
-  {
-    kind: "strong",
-    re: new RegExp(`^\\s*${NAME}(?:\\s+(?=[\\u3040-\\u309f\\u30a0-\\u30ff\\u4e00-\\u9fff])|(?=[\\u3040-\\u309f\\u30a0-\\u30ff]))(?!の)`, "gi"),
-  },
-];
 
-const JA_BEFORE = "(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]|ねえ|ねぇ|おい|ほら|やあ)";
-const HONORIFIC = "(?:ちゃん|さん|くん|様)?";
-const JA_PATTERNS: RegExp[] = [
-  // 「ユリ、ちょっと見て」「エリー！」「ねえサニー」
-  new RegExp(`(?:^|(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]))(?:ねえ|ねぇ|おい|ほら|やあ)?${JA_NAME}${HONORIFIC}(?=\\s*(?:[,.!?~]|$))`, "g"),
-  // 「エイミーを呼んで」「ユリと話したい」「サニーいる？」「ネフはどこ」
-  new RegExp(
-    `${JA_BEFORE}${JA_NAME}${HONORIFIC}(?:を|に|と|は)?\\s*(?:呼んで|よんで|呼べ|来て|きて|出て|話したい|話させて|はなしたい|代わって|かわって|替わって|変わって|いる[?か]|いますか|どこ)`,
-    "g",
-  ),
-  // A message that opens with a katakana name: 「ユリちょっと見て」 (speech-to-text drops the comma).
-  // Not 「ユリの…」 (her something), and not the start of a longer word: 「ユリカ」「ユリ根を」「ユリ子」「カペラ座の」.
-  // One kanji straight after counts only as a verb (kanji then okurigana): 「ユリ見て」「エイミー来て」;
-  // a longer kanji word is a new word: 「サニー名前が欲しい」.
-  new RegExp(
-    `^\\s*(?:ねえ|ねぇ|おい)?\\s*(ネファリス|ネフ|ユリ|カペラ|エリー|アメジスト|エイミー|アミー|ソノラ|サニー)${HONORIFIC}(?![\\u30a0-\\u30ffの])(?![\\u3400-\\u4dbf\\u4e00-\\u9fff](?:$|[^\\u3041-\\u3096\\u3400-\\u4dbf\\u4e00-\\u9fff]|[のをはがもにへとでさちくや]))`,
-    "g",
-  ),
-];
+/** Every name in play, and the patterns built from them. */
+type Grammar = {
+  aliases: Readonly<Record<string, Alias>>;
+  ja: Readonly<Record<string, AgentId>>;
+  name: string;
+  list: RegExp;
+  patterns: Pattern[];
+  jaPatterns: RegExp[];
+};
+
+/**
+ * Everyday words a short name can also be: like "sunny", they need clearer
+ * address before they count ("it's sunny" is the weather, "Sunny, you up?" is her).
+ */
+const EVERYDAY = new Set([
+  "sunny", "sonny", "sony", "sun", "sunshine", "star", "sky", "moon", "rain", "snow", "storm", "stormy", "rainy", "windy", "cloudy", "misty",
+  "honey", "sugar", "sweetie", "sweet", "dear", "darling", "love", "babe", "baby", "angel", "cutie", "buddy", "pal", "boss", "chief", "doc", "sis", "bro",
+  "rose", "lily", "ivy", "daisy", "violet", "iris", "poppy", "jade", "ruby", "pearl", "amber", "crystal", "peach", "cookie", "bean", "bunny", "kitty", "kit", "bee", "bug",
+  "april", "may", "june", "august", "summer", "autumn", "dawn", "eve", "hope", "joy", "faith", "grace", "glory", "happy", "lucky", "sandy", "rusty", "penny", "candy",
+  "will", "mark", "bill", "frank", "art", "pat", "sue", "ray", "rob", "jack", "max", "gene", "dot", "echo", "nova", "spark", "button", "pumpkin",
+  "mom", "mum", "mommy", "mummy", "mother", "dad", "daddy", "father", "mama", "papa", "nana", "nan", "gran", "granny", "grandma", "auntie", "aunty", "aunt",
+  "sister", "sissy", "brother", "big sis", "little sis", "lil sis", "big bro", "little bro", "kiddo", "kid", "bestie", "friend",
+]);
+
+/** A custom name's regex: words matched case-insensitively, any run of spaces between them. */
+const aliasPattern = (alias: string) => escapeRegExp(alias).replace(/ /g, "\\s+");
+const JA_SCRIPT = /[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff]/;
+const KATAKANA_ONLY = /^[\u30a0-\u30ff]+$/;
+
+/**
+ * The built-in names plus the owner's own. An owner's name never takes a
+ * built-in form that belongs to someone else ("Amy" set for Yuri still means
+ * Amethyst; the editors refuse it anyway); greetings, filler and words that
+ * follow a name can't be names, so they're skipped.
+ */
+function compile(shortNames: readonly ShortName[]): Grammar {
+  const aliases: Record<string, Alias> = { ...BASE_ALIASES };
+  const ja: Record<string, AgentId> = { ...BASE_JA_ALIASES };
+  for (const { name, id } of shortNames) {
+    const clean = normalize(name).trim().replace(/\s+/g, " ");
+    if (JA_SCRIPT.test(clean)) {
+      if (clean.length >= 2 && (BASE_JA_ALIASES[clean] ?? id) === id) ja[clean] = id;
+      continue;
+    }
+    const lower = clean.toLowerCase();
+    if (!usableName(lower) || (BASE_ALIASES[lower]?.id ?? id) !== id) continue;
+    aliases[lower] = { id, ...(EVERYDAY.has(lower) || BASE_ALIASES[lower]?.common ? { common: true } : {}) };
+  }
+  const NAME = `(${Object.keys(aliases).sort(byLength).map(aliasPattern).join("|")})`;
+  const JA_NAME = `(${Object.keys(ja).sort(byLength).map(escapeRegExp).join("|")})`;
+  const KATAKANA_NAME = `(${Object.keys(ja).filter((alias) => KATAKANA_ONLY.test(alias)).sort(byLength).join("|")})`;
+
+  /** Two or more names in a row: "ellie, amy", "yuri and sunny", "nef & amy", "Amy Yuri." (speech-to-text drops the comma). */
+  const nameList = `${NAME}(?:(?:\\s*(?:,|&|\\+|and|or|n)\\s*|\\s+)${NAME})+`;
+
+  /** A list of names being talked to: at a clause start, or followed by a comma or an address word. */
+  const list = new RegExp(
+    `(?:^|[,.!?;:\\n]\\s*|\\b(?:${GREET}|${SOFT_LEAD})\\s+)(${nameList})(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
+    "gi",
+  );
+
+  const patterns: Pattern[] = [
+    // "summon yuri", "let me talk to Amy", "switch to nef", "pass this to sunny"
+    {
+      kind: "strong",
+      re: new RegExp(
+        `\\b(?:summon|call\\s+in|bring\\s+in|switch\\s+(?:over\\s+)?to|talk\\s+(?:to|with)|speak\\s+(?:to|with)|chat\\s+with|pass(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|hand(?:\\s+(?:it|this|that))?\\s+(?:over\\s+)?to|over\\s+to)\\s+${NAME}\\b(?!')`,
+        "gi",
+      ),
+    },
+    // "get Ellie", "I want Nef", "where's Yuri", "is Amy there?"
+    {
+      kind: "soft",
+      re: new RegExp(
+        `\\b(?:get(?:\\s+me)?|call|bring(?:\\s+(?:me|back))?|i\\s+want|i\\s+need|i'?d\\s+like|put|let\\s+me\\s+see|where(?:'s|s|\\s+is|\\s+are)|wheres|where'd)\\s+(?:in\\s+)?${NAME}\\b(?!')${AFTER_SOFT}`,
+        "gi",
+      ),
+    },
+    {
+      kind: "soft",
+      re: new RegExp(`\\b(?:is|are)\\s+${NAME}\\s+(?:there|around|here|awake|up|free|in|available|on)\\b`, "gi"),
+    },
+    // "Sonora, you up??", "amy, please", "Yuri: thoughts?"
+    { kind: "follow", re: new RegExp(`${VOCATIVE_START}${NAME}\\s*[,:!?]\\s*${ADDRESS_FOLLOW}`, "gi") },
+    // A greeting then a name, anywhere: "ok cool, hey amy what's up", "Hey Amy."
+    {
+      kind: "standalone",
+      re: new RegExp(`\\b${GREET}\\s*,?\\s+${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`, "gi"),
+    },
+    // A name opening a sentence or clause: "Ellie!", "yo capella you…", "…, amy pleaes hear me out"
+    {
+      kind: "standalone",
+      re: new RegExp(
+        `(?:^|[,.!?;:\\n]\\s*)(?:${SOFT_LEAD}\\s*,?\\s+)?${NAME}\\b(?!')(?=\\s*(?:${CLOSE}|\\s+${ADDRESS_FOLLOW}))`,
+        "gi",
+      ),
+    },
+    // "…what do you think, ellie?"
+    { kind: "standalone", re: new RegExp(`,\\s*${NAME}\\s*[!?.~]*\\s*(?:$|[!?.]\\s)`, "gi") },
+    // A message that opens with a name and goes on in Japanese: "Yuri ちょっと見た。"
+    {
+      kind: "strong",
+      re: new RegExp(`^\\s*${NAME}(?:\\s+(?=[\\u3040-\\u309f\\u30a0-\\u30ff\\u4e00-\\u9fff])|(?=[\\u3040-\\u309f\\u30a0-\\u30ff]))(?!の)`, "gi"),
+    },
+  ];
+
+  const jaPatterns: RegExp[] = [
+    // 「ユリ、ちょっと見て」「エリー！」「ねえサニー」
+    new RegExp(`(?:^|(?<![\\u30a0-\\u30ff\\u3040-\\u309f\\u4e00-\\u9fff]))(?:ねえ|ねぇ|おい|ほら|やあ)?${JA_NAME}${HONORIFIC}(?=\\s*(?:[,.!?~]|$))`, "g"),
+    // 「エイミーを呼んで」「ユリと話したい」「サニーいる？」「ネフはどこ」
+    new RegExp(
+      `${JA_BEFORE}${JA_NAME}${HONORIFIC}(?:を|に|と|は)?\\s*(?:呼んで|よんで|呼べ|来て|きて|出て|話したい|話させて|はなしたい|代わって|かわって|替わって|変わって|いる[?か]|いますか|どこ)`,
+      "g",
+    ),
+    // A message that opens with a katakana name: 「ユリちょっと見て」 (speech-to-text drops the comma).
+    // Not 「ユリの…」 (her something), and not the start of a longer word: 「ユリカ」「ユリ根を」「ユリ子」「カペラ座の」.
+    // One kanji straight after counts only as a verb (kanji then okurigana): 「ユリ見て」「エイミー来て」;
+    // a longer kanji word is a new word: 「サニー名前が欲しい」.
+    new RegExp(
+      `^\\s*(?:ねえ|ねぇ|おい)?\\s*${KATAKANA_NAME}${HONORIFIC}(?![\\u30a0-\\u30ffの])(?![\\u3400-\\u4dbf\\u4e00-\\u9fff](?:$|[^\\u3041-\\u3096\\u3400-\\u4dbf\\u4e00-\\u9fff]|[のをはがもにへとでさちくや]))`,
+      "g",
+    ),
+  ];
+
+  return { aliases, ja, name: NAME, list, patterns, jaPatterns };
+}
+
+let compiled: { key: string; grammar: Grammar } | null = null;
+/** The grammar for these names, rebuilt only when they change. */
+function grammarFor(shortNames: readonly ShortName[]): Grammar {
+  const key = shortNames.map((entry) => `${entry.id}:${entry.name}`).join("\n");
+  if (compiled?.key !== key) compiled = { key, grammar: compile(shortNames) };
+  return compiled.grammar;
+}
 
 /** Words before an everyday-word name that make it the word, not the name: "it's sunny, can we go out". */
 const COMMON_WORD_BEFORE =
@@ -166,6 +247,10 @@ const COMMON_WORD_BEFORE =
 function normalize(text: string): string {
   return text
     .normalize("NFKC")
+    // Accents go, as in the Mac's WakeMatcher ("Zoë" is "Zoe"); Japanese keeps its marks.
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFC")
     .replace(/[。｡]/g, ". ")
     .replace(/[、､]/g, ", ")
     .replace(/[「」『』]/g, " ")
@@ -174,11 +259,11 @@ function normalize(text: string): string {
 }
 
 /** A proper surname right after the name ("Amy Winehouse") means a different person. */
-function followedBySurname(text: string, end: number): boolean {
+function followedBySurname(text: string, end: number, aliases: Grammar["aliases"]): boolean {
   const next = /^\s+([A-Z][a-z]+)/.exec(text.slice(end));
   if (!next?.[1]) return false;
   const word = next[1].toLowerCase();
-  return !(word in ALIASES) && !new RegExp(`^${ADDRESS_FOLLOW}`, "i").test(word);
+  return !(word in aliases) && !new RegExp(`^${ADDRESS_FOLLOW}`, "i").test(word);
 }
 
 /** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!", 「みんな」. */
@@ -257,14 +342,8 @@ function currentWakePhrases(): readonly WakePhrase[] {
  */
 export function wakePhraseFromMemory(content: string): string | null {
   const trim = (text: string) => text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "");
-  for (const [open, close] of [["“", "”"], ['"', '"'], ["「", "」"]] as const) {
-    const start = content.indexOf(open);
-    if (start < 0) continue;
-    const end = content.indexOf(close, start + 1);
-    if (end < 0) continue;
-    const inner = trim(content.slice(start + 1, end));
-    if (inner) return inner;
-  }
+  const quoted = quotedText(content);
+  if (quoted) return quoted;
   const at = content.search(/ with /i);
   if (at >= 0) {
     const rest = trim(content.slice(at + " with ".length));
@@ -338,9 +417,16 @@ function wakePhraseHit(clean: string, phrases: readonly WakePhrase[]): { index: 
  * order they were named. One of the owner's own wake phrases opening the
  * message counts as her name. Mentions ("Ellie's checklist", "Capella would be good
  * for this", "my friend amy") don't count, and neither does an everyday word
- * that happens to be a name ("a sunny afternoon", "it's sunny").
+ * that happens to be a name ("a sunny afternoon", "it's sunny"). The owner's
+ * own short names (`name.<id>` memories, "Elle" for Capella) count like the
+ * built-in ones.
  */
-export function addressedAgents(text: string, wakePhrases: readonly WakePhrase[] = currentWakePhrases()): AgentId[] {
+export function addressedAgents(
+  text: string,
+  wakePhrases: readonly WakePhrase[] = currentWakePhrases(),
+  shortNames: readonly ShortName[] = customShortNames(),
+): AgentId[] {
+  const { aliases, ja, name: NAME, list: LIST_PATTERN, patterns: PATTERNS, jaPatterns: JA_PATTERNS } = grammarFor(shortNames);
   const clean = normalize(text);
   const hits: { index: number; id: AgentId }[] = [];
   const wake = wakePhrases.length ? wakePhraseHit(clean, wakePhrases) : null;
@@ -348,10 +434,10 @@ export function addressedAgents(text: string, wakePhrases: readonly WakePhrase[]
   const atStart = (index: number) => /^\s*(?:(?:hey|hi|hello|yo|oi|ok|okay)\s*,?\s*)?$/i.test(clean.slice(0, index));
 
   const addLatin = (name: string, index: number, kind: Kind, matchEnd: number) => {
-    const alias = ALIASES[name.toLowerCase()];
+    const alias = aliases[name.toLowerCase().replace(/\s+/g, " ")];
     if (!alias) return;
     const end = index + name.length;
-    if (followedBySurname(clean, end)) return;
+    if (followedBySurname(clean, end, aliases)) return;
     if (kind !== "list" && kind !== "strong" && MENTION_AFTER.test(clean.slice(end))) return;
     // In a list of names ("yuri and sunny, thoughts?") the word before is the list itself.
     if (alias.common && kind !== "list") {
@@ -385,7 +471,7 @@ export function addressedAgents(text: string, wakePhrases: readonly WakePhrase[]
     re.lastIndex = 0;
     for (const match of clean.matchAll(re)) {
       const name = match[1];
-      const id = name ? JA_ALIASES[name] : undefined;
+      const id = name ? ja[name] : undefined;
       if (name && id) hits.push({ index: (match.index ?? 0) + match[0].indexOf(name), id });
     }
   }
@@ -397,8 +483,69 @@ export function addressedAgents(text: string, wakePhrases: readonly WakePhrase[]
 }
 
 /** The single companion to bring on stage, if it is not the one already there (latest address wins). */
-export function addressedAgent(text: string, current: AgentId, wakePhrases?: readonly WakePhrase[]): AgentId | null {
-  const all = addressedAgents(text, wakePhrases);
+export function addressedAgent(
+  text: string,
+  current: AgentId,
+  wakePhrases?: readonly WakePhrase[],
+  shortNames?: readonly ShortName[],
+): AgentId | null {
+  const all = addressedAgents(text, wakePhrases, shortNames);
   const last = all.at(-1) ?? null;
   return last && last !== current ? last : null;
+}
+
+/** Folded, the name is only greetings or filler, or a word that follows a name ("you", "will"): it can't call anyone. */
+function usableName(folded: string): boolean {
+  const words = folded.split(" ");
+  if (words.join("").length < 2 || words.every((word) => FILLER.has(word))) return false;
+  return !new RegExp(`^${ADDRESS_FOLLOW}$`, "i").test(folded);
+}
+
+export const SHORT_NAME_WHY = {
+  shape: "Use a short name: up to three words, letters first.",
+  sentence: (name: string) => `“${name}” would be heard as part of a sentence. Pick another.`,
+  taken: (other: AgentId, name: string) => `${FULL_NAMES[other]} already goes by ${name}.`,
+} as const;
+
+/**
+ * Whether a short name can be hers. The same rules as `checkShortName` in
+ * apps/web/src/shortNames.ts and `OwnerProfile.problem` in the Mac app: a
+ * word or three, letters first, at least two letters; not a greeting, filler
+ * or a word that follows a name; and not a name another companion goes by
+ * (her full name, default or chosen short name, or one of her built-in forms).
+ */
+export function checkShortName(
+  id: AgentId,
+  raw: string,
+  current: readonly ShortName[] = customShortNames(),
+): { ok: true; name: string } | { ok: false; why: string } {
+  const name = tidyName(raw);
+  if (!shortNameShape(name)) return { ok: false, why: SHORT_NAME_WHY.shape };
+  const folded = foldName(name);
+  if (!JA_SCRIPT.test(folded) && !usableName(folded)) return { ok: false, why: SHORT_NAME_WHY.sentence(name) };
+  for (const other of Object.keys(FULL_NAMES) as AgentId[]) {
+    if (other === id) continue;
+    const taken = [FULL_NAMES[other], DEFAULT_SHORT_NAMES[other], shortNameOf(other, current)].find((form) => foldName(form) === folded);
+    if (taken) return { ok: false, why: SHORT_NAME_WHY.taken(other, taken) };
+    if (BASE_ALIASES[folded]?.id === other || BASE_JA_ALIASES[name] === other) return { ok: false, why: SHORT_NAME_WHY.taken(other, name) };
+  }
+  return { ok: true, name };
+}
+
+/**
+ * A `name.<id>` memory as it's kept: "Calls Capella “Elle”". Whatever words a
+ * companion or the owner wrote, the quoted name is what counts, checked like
+ * the editors check it. Null for any other key.
+ */
+export function nameMemoryFor(
+  key: string | null | undefined,
+  content: string,
+  current?: readonly ShortName[],
+): { ok: true; content: string } | { ok: false; why: string } | null {
+  const id = /^name\.([a-z]+)$/.exec(key ?? "")?.[1];
+  if (!id || !isAgentId(id)) return null;
+  const quoted = quotedText(content);
+  if (!quoted) return { ok: false, why: `Put the name in quotes: ${shortNameMemory(id, DEFAULT_SHORT_NAMES[id])}.` };
+  const check = checkShortName(id, quoted, current);
+  return check.ok ? { ok: true, content: shortNameMemory(id, check.name) } : check;
 }

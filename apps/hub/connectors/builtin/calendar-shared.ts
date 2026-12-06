@@ -227,6 +227,63 @@ export function deleteSummary(params: unknown): string {
   return input.series ? `Delete ${which} and every repeat of it.` : `Delete ${which}.`;
 }
 
+/** The event a change touches, as the calendar has it now. */
+export type FoundEvent = { title: string; when: string };
+/**
+ * What a change to a repeating event touches: this one, every repeat (the whole series, past and
+ * future), or this one and every repeat after it.
+ */
+export type RepeatScope = "one" | "all" | "following";
+
+/** The longest title a read-back quotes: the scope and time words after it always fit the 300-character line. */
+const TITLE_SHOWN = 80;
+
+/** “Team sync” (a title she'd say, cut at about 80 characters), or the event with no title. */
+const titleWords = (title: string) => {
+  const clean = title.trim().replace(/\s+/g, " ");
+  if (!clean) return "the event with no title";
+  return quote(clean.length > TITLE_SHOWN ? `${clean.slice(0, TITLE_SHOWN - 1).trimEnd()}…` : clean);
+};
+
+/** The changes an edit makes, in words; `move` is the new time as it will be ("Thu 11 Dec 11:00–12:00"). */
+function changeWords(input: EditInput, move: string | null, timeZone: string): string[] {
+  const changes: string[] = [];
+  if (move) changes.push(`move it to ${move}`);
+  else if (input.end) changes.push(`end it at ${pointWords(input.end, timeZone)}`);
+  else if (input.allDay !== undefined) changes.push(input.allDay ? "make it all day" : "give it a time");
+  if (input.title) changes.push(`rename it ${quote(input.title)}`);
+  if (input.location !== undefined) changes.push(input.location ? `set the place to ${input.location}` : "clear the place");
+  if (input.notes !== undefined) changes.push(input.notes ? "update the notes" : "clear the notes");
+  return changes;
+}
+
+/**
+ * The read-back of an edit, from the event as found: "Change “Team sync” on Wed 10 Dec
+ * 10:00–10:30: move it to Thu 11 Dec 11:00–11:30." With repeats it says which ones change.
+ */
+export function editReadBack(found: FoundEvent, input: EditInput, scope: RepeatScope, move: string | null, timeZone = ownerTimeZone()): string {
+  const changes = changeWords(input, move, timeZone).join(", ");
+  const name = titleWords(found.title);
+  if (scope === "all") return `Change every repeat of ${name} (the whole series): ${changes}.`;
+  if (scope === "following") return `Change ${name} on ${found.when} and every repeat after it: ${changes}, and the later ones the same way.`;
+  return `Change ${name} on ${found.when}: ${changes}.`;
+}
+
+/** The read-back of a delete, from the event as found: "Delete “Team sync” on Wed 10 Dec 10:00–10:30." */
+export function deleteReadBack(found: FoundEvent, scope: RepeatScope): string {
+  const name = titleWords(found.title);
+  if (scope === "all") return `Delete ${name} and every repeat of it (the whole series, past and future).`;
+  if (scope === "following") return `Delete ${name} on ${found.when} and every repeat after it.`;
+  return `Delete ${name} on ${found.when}.`;
+}
+
+/** The params to run an edit or delete with: the event's real title as `name`, so it's checked again then. */
+export function withName<T extends { name?: string }>(input: T, title: string): T {
+  const clean = title.trim();
+  if (input.name || !clean || clean.length > 200 || /[\r\n]/.test(clean)) return input;
+  return { ...input, name: clean };
+}
+
 /** The event shape both calendars answer with. */
 export type CalendarEvent = {
   id: string;
@@ -247,8 +304,14 @@ export type CalendarEvent = {
   free?: boolean;
 };
 
-/** Busy blocks merged, then the gaps between `from` and `to`. */
-export function freeTime(busy: { startMs: number; endMs: number }[], fromMs: number, toMs: number, timeZone = ownerTimeZone()) {
+/**
+ * Busy blocks merged, then the gaps between `from` and `to`. `cutAt`: the calendar sent only so
+ * many events, so nothing after that moment is known: free time is worked out only up to it, and
+ * `note` says so.
+ */
+export function freeTime(busy: { startMs: number; endMs: number }[], fromMs: number, requestedToMs: number, timeZone = ownerTimeZone(), cutAt?: number) {
+  const cut = cutAt !== undefined && cutAt < requestedToMs;
+  const toMs = cut ? Math.max(fromMs, cutAt) : requestedToMs;
   const blocks = busy
     .map((block) => ({ startMs: Math.max(fromMs, block.startMs), endMs: Math.min(toMs, block.endMs) }))
     .filter((block) => block.endMs > block.startMs)
@@ -273,6 +336,11 @@ export function freeTime(busy: { startMs: number; endMs: number }[], fromMs: num
     to: localStamp(toMs, timeZone),
     busy: merged.slice(0, 40).map(words),
     free: free.slice(0, 40).map((block) => ({ when: words(block), minutes: minutes(block) })),
+    ...(cut
+      ? {
+          note: `The list was cut: there were more events than one answer holds, so only time up to ${spanWords({ startMs: toMs, endMs: toMs }, timeZone)} was checked. Ask about a shorter stretch for the rest.`,
+        }
+      : {}),
   };
 }
 

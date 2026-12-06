@@ -27,6 +27,8 @@ final class ConnectorAccounts {
     private(set) var phases: [String: Phase] = [:]
     /// `<id>.<account>` whose refresh failed for good: the owner has to sign in again.
     private(set) var signInAgain: Set<String> = []
+    /// `<id>.<account>` → why it needs signing in again, when there's more to say than that.
+    private(set) var accountProblems: [String: String] = [:]
 
     @ObservationIgnored private let hub: any ConnectorHub
     @ObservationIgnored private let store: any ConnectorTokenStore
@@ -38,6 +40,9 @@ final class ConnectorAccounts {
     @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var refreshing: [String: Task<Bool, Never>] = [:]
     @ObservationIgnored private var failures: [String: Int] = [:]
+    /// Bumped on sign-out: a refresh that started before it sees the change after every await
+    /// and stops, so it never keeps, pushes or schedules tokens for an account that's gone.
+    @ObservationIgnored private var generations: [String: Int] = [:]
     /// Called after an account was added, refreshed for good, or removed, so the list refetches.
     @ObservationIgnored var changed: () async -> Void = {}
 
@@ -69,6 +74,14 @@ final class ConnectorAccounts {
     func needsSignInAgain(_ connector: HubConnector, _ account: HubConnector.Account) -> Bool {
         signInAgain.contains("\(connector.id).\(account.account)") || account.status == "needs_signin"
     }
+
+    /// What went wrong with this account, to show beside "Sign in again" (nil: nothing to add).
+    func problem(_ connector: HubConnector, _ account: HubConnector.Account) -> String? {
+        accountProblems["\(connector.id).\(account.account)"]
+    }
+
+    /// A refresh timer or retry is waiting for this account: for tests.
+    func hasTimer(_ id: String, _ account: String) -> Bool { timers["\(id).\(account)"] != nil }
 
     /// Whether this app can sign in to it: a provider entry exists for it.
     func canSignIn(_ connector: HubConnector) -> Bool {
@@ -204,49 +217,73 @@ final class ConnectorAccounts {
             throw SignInError.hubDown
         }
         guard !account.isEmpty, account != "new", !account.contains("/") else { throw SignInError.unidentified }
-        guard keep(connector.id, account, key: key, tokens) else { throw SignInError.keychain }
-        signInAgain.remove("\(connector.id).\(account)")
-        failures["\(connector.id).\(account)"] = nil
-        schedule(connector.id, account, key: key, expiresAt: tokens.expiresAt)
+        let tag = "\(connector.id).\(account)"
+        let kept = keep(connector.id, account, key: key, tokens)
+        guard kept != .noAccess else { throw SignInError.keychain }
+        failures[tag] = nil
+        if kept == .noRefresh {
+            // Signed in for now, but it can't be renewed: say so on the account.
+            failed(tag, true)
+        } else {
+            signInAgain.remove(tag)
+            accountProblems[tag] = nil
+            schedule(connector.id, account, key: key, expiresAt: tokens.expiresAt)
+        }
         await changed()
     }
 
-    private func keep(_ id: String, _ account: String, key: String, _ tokens: OAuthTokens) -> Bool {
-        guard store.save(tokens.access, ConnectorTokens.account(id, key, account: account)) else { return false }
-        if let refresh = tokens.refresh { store.save(refresh, ConnectorTokens.account(id, Self.refreshKey, account: account)) }
+    enum Kept: Equatable { case kept, noAccess, noRefresh }
+
+    /// Saves the tokens in the Keychain. `.noRefresh`: the access token is saved but the refresh
+    /// token isn't, and the old one is removed (a rotated refresh token works once, so the old
+    /// one is spent).
+    private func keep(_ id: String, _ account: String, key: String, _ tokens: OAuthTokens) -> Kept {
+        guard store.save(tokens.access, ConnectorTokens.account(id, key, account: account)) else { return .noAccess }
         if let expires = tokens.expiresAt {
             store.save(ConnectorTime.iso(expires), ConnectorTokens.account(id, Self.expiresKey, account: account))
         } else {
             store.delete(ConnectorTokens.account(id, Self.expiresKey, account: account))
         }
-        return true
+        if let refresh = tokens.refresh, !store.save(refresh, ConnectorTokens.account(id, Self.refreshKey, account: account)) {
+            store.delete(ConnectorTokens.account(id, Self.refreshKey, account: account))
+            return .noRefresh
+        }
+        return .kept
     }
+
+    static let unsavedSignIn = "Couldn't save the new sign-in. Sign in again."
 
     // MARK: Sign out
 
-    /// Signs out on the hub and forgets the tokens here. With the hub down the tokens still go:
-    /// it starts without them.
+    /// Signs out on the hub and forgets the tokens here. With the hub down the tokens still go
+    /// here, and the hub's record of the account (kept in its database) is removed the next time
+    /// the app connects to it (`hubConnected`).
     @discardableResult
     func signOut(_ connector: HubConnector, _ account: String) async -> String? {
         let tag = "\(connector.id).\(account)"
+        generations[tag, default: 0] += 1
         timers[tag]?.cancel()
         timers[tag] = nil
+        scheduled[tag] = nil
         refreshing[tag]?.cancel()
         for name in store.accounts() {
             guard let parts = ConnectorTokens.parse(name), parts.id == connector.id, parts.account == account else { continue }
             store.delete(name)
         }
         signInAgain.remove(tag)
+        accountProblems[tag] = nil
         failures[tag] = nil
         var problem: String?
         do {
             try await hub.deleteAccount(connector.id, account)
         } catch {
-            problem = "Signed out on this Mac. The hub forgets it when it restarts."
+            problem = Self.signOutHubDown
         }
         await changed()
         return problem
     }
+
+    static let signOutHubDown = "Signed out on this Mac. The hub couldn't be reached, so it still lists the account until this app next connects to it."
 
     // MARK: Refresh and push
 
@@ -261,9 +298,18 @@ final class ConnectorAccounts {
 
     /// The hub just started: send each OAuth account's access token (refreshed first if it's
     /// within 5 minutes of running out) and set its refresh for later.
+    /// An account the hub lists with no access token in the Keychain was signed out while the
+    /// hub was down: it's removed there too.
     func hubConnected(_ list: ConnectorList) async {
         for connector in list.connectors where connector.auth.isOAuth {
             let key = connector.accessTokenKey
+            // A sign-in under way keeps its tokens only once the hub has named the account.
+            if flows[connector.id] == nil {
+                for listed in connector.accounts where listed.account != ConnectorTokens.defaultAccount {
+                    guard !store.has(ConnectorTokens.account(connector.id, key, account: listed.account)) else { continue }
+                    try? await hub.deleteAccount(connector.id, listed.account)
+                }
+            }
             for account in storedAccounts(connector) {
                 let expires = expiry(connector.id, account)
                 if TokenRefresh.due(expires, now: now()) {
@@ -304,6 +350,9 @@ final class ConnectorAccounts {
 
     private func performRefresh(_ connector: HubConnector, _ account: String) async -> Bool {
         let tag = "\(connector.id).\(account)"
+        let generation = generations[tag, default: 0]
+        // Signed out (or cancelled) while this was waiting: leave everything as sign-out left it.
+        func current() -> Bool { !Task.isCancelled && generations[tag, default: 0] == generation }
         let key = connector.accessTokenKey
         guard let provider = connector.auth.provider.flatMap({ providers[$0] }), let tokenURL = provider.tokenURL,
               let clientID = connector.clientID,
@@ -317,34 +366,66 @@ final class ConnectorAccounts {
         do {
             answer = try await transport.postJSON(tokenURL, form: form)
         } catch {
+            guard current() else { return false }
             retryLater(connector, account)
             return false
         }
+        guard current() else { return false }
         guard (200..<300).contains(answer.status), var tokens = OAuthTokens.parse(answer.json, now: now()) else {
             if answer.status >= 500 || answer.status == 429 {
                 retryLater(connector, account)
             } else {
                 // invalid_grant and friends: the sign-in is gone.
-                signInAgain.insert(tag)
-                timers[tag]?.cancel()
-                timers[tag] = nil
+                failed(tag, false)
             }
             return false
         }
-        // Providers that don't rotate refresh tokens leave it out: keep the one we have.
-        if tokens.refresh == nil { tokens.refresh = refreshToken }
-        guard keep(connector.id, account, key: key, tokens) else { return false }
-        failures[tag] = nil
-        signInAgain.remove(tag)
+        // Providers that don't rotate refresh tokens leave it out (or send the same one): the one
+        // kept stays as it is. A rotated one replaces it.
+        let rotated = tokens.refresh != nil && tokens.refresh != refreshToken
+        if !rotated { tokens.refresh = nil }
+        switch keep(connector.id, account, key: key, tokens) {
+        case .kept:
+            failures[tag] = nil
+            signInAgain.remove(tag)
+            accountProblems[tag] = nil
+        case .noAccess:
+            // A rotated refresh token wasn't saved and the old one is spent: sign in again.
+            // Otherwise the old one still works, so try again later.
+            if rotated {
+                store.delete(ConnectorTokens.account(connector.id, Self.refreshKey, account: account))
+                failed(tag, true)
+            } else {
+                retryLater(connector, account)
+            }
+            return false
+        case .noRefresh:
+            // The new access token works until it expires; after that there's nothing to
+            // refresh with, so say so now rather than fail quietly later.
+            failed(tag, true)
+        }
         var values: [String: String?] = [key: tokens.access]
         if let expires = tokens.expiresAt { values[Self.expiresKey] = ConnectorTime.iso(expires) }
         _ = try? await hub.putAccountSecrets(connector.id, account, values)
+        guard current() else { return false }
+        if signInAgain.contains(tag) { return false }
         schedule(connector.id, account, key: key, expiresAt: tokens.expiresAt)
         return true
     }
 
+    /// The tokens couldn't be saved: "Sign in again", with no refresh set.
+    private func failed(_ tag: String, _ unsaved: Bool) {
+        signInAgain.insert(tag)
+        if unsaved { accountProblems[tag] = Self.unsavedSignIn }
+        timers[tag]?.cancel()
+        timers[tag] = nil
+        scheduled[tag] = nil
+    }
+
     private func retryLater(_ connector: HubConnector, _ account: String) {
         let tag = "\(connector.id).\(account)"
+        // Signed out: nothing to retry. (Sign-out also removes the refresh token.)
+        guard store.has(ConnectorTokens.account(connector.id, Self.refreshKey, account: account)) else { return }
         let count = (failures[tag] ?? 0) + 1
         failures[tag] = count
         timers[tag]?.cancel()

@@ -147,7 +147,7 @@ export function voiceFileLine(file: VoiceFile): { text: string; ok: boolean } {
   return { text: `Not downloaded · ${size}`, ok: false };
 }
 
-const COMPANION_NAMES: Record<string, string> = { nef: "Nef", yuri: "Yuri", capella: "Ellie", amethyst: "Amy", sonora: "Sunny" };
+const COMPANION_NAMES: Record<string, string> = { nef: "Nefarith", yuri: "Yuri", capella: "Capella", amethyst: "Amethyst", sonora: "Sonora" };
 
 /** Whether each companion's designed voice is saved; a missing one is made again and sounds different. */
 export function referencesLine(refs: { present: number; expected: number; missing: string[] }): string {

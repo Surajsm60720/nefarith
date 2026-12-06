@@ -22,6 +22,8 @@ const speechCache = createSpeechCache();
 
 // A fired reminder is said in her own words: one short call on the fast model (of whichever backend is active).
 const app = await createApp({ cfg, db, anthropic: chat, voice, speechCache, agents, reminderWords: chat.translate });
+// Every companion's short name lives in Memory ("Calls Capella “Ellie”"), defaults included.
+db.memory.ensureShortNames(new Date().toISOString());
 
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
 console.log(`Nefarith hub on ${server}`);

@@ -528,6 +528,26 @@ describe("planning before a tool call is never said (Prometheus and This Mac, 6 
     }
   });
 
+  it("keeps an answer that only names a connector or the tool (review probes, 6 Dec)", () => {
+    const answers = [
+      "System Analyzer shows 82 GB free on your disk. You're fine.",
+      "Connectors are turned off right now, so I can't look. You can switch them on in Settings.",
+      "Your disk has 82 GB free. The connector says memory is fine too.",
+      "The tool says your battery's at 64%.",
+    ];
+    for (const text of answers) {
+      for (const size of [1, 4, 1000]) {
+        assert.equal(gated(`mood calm 0.4\n${text}`, "nef", size).trim(), text, `${text} @${size}`);
+        // After a tool round too: the round's first line is read the same way.
+        assert.equal(toolTurn("nef", ["mood calm 0.4\nOne sec.", text], size).trim(), `One sec.\n${text}`, `${text} after a round @${size}`);
+      }
+    }
+    // A plan that names the tool still goes.
+    for (const plan of ["Let me check the system connector.", "I'll use the tool for that.", "I'm going to query System Analyzer."]) {
+      assert.equal(toolTurn("nef", [`mood calm 0.4\n${plan}`, "212 GB free."], 1000).trim(), "212 GB free.", plan);
+    }
+  });
+
   it("keeps ordinary speech that opens the same way", () => {
     const keep = [
       "I'll check on you tomorrow, okay?",

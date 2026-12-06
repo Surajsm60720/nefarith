@@ -14,7 +14,7 @@ A personal companion hub on a Mac. Five agents share one web client; the owner t
 | Base | New TypeScript hub. Patterns from other companions; none of their code or licensed assets. |
 | Hub | Fastify on this Mac; SQLite under `data/` (gitignored). |
 | Client | Vite + React; same page for Mac browser and later iPhone Safari. |
-| Cast | Nef, Yuri, Capella, Amethyst, Sonora — registry in `apps/hub/agents.ts`, notes in `character/`. |
+| Cast | Nefarith, Yuri, Capella, Amethyst, Sonora (short names Nef, Yuri, Ellie, Amy, Sunny by default; the owner can pick their own) — registry in `apps/hub/agents.ts`, notes in `character/`. |
 | Voice | Per-agent Kokoro EN + JP profiles + speed. UI `EN \| JP` toggle. Speak on request. |
 | Face | One licensed Live2D model per agent, recoloured to her design; only the on-stage model is on the GPU. 2D only since 3 Dec 2026. |
 | Meter | `usage_events` + Logs panel for LLM / TTS / handoff. |
@@ -77,7 +77,7 @@ nefarith/
 
 ## Next build order (after cast loop)
 
-1. Licensed 2D models on disk for at least Nef + Capella  
+1. Licensed 2D models on disk for at least Nefarith + Capella  
 2. Capella friendship counter  
 3. Optional Ollama slot for offline brain tests  
 4. Notes FTS / explicit remember  

@@ -16,23 +16,25 @@
   <img alt="Voices run on your Mac with MLX" src="https://img.shields.io/badge/voices-on%20device-3E8C8A">
 </p>
 
-Nef runs the house. Yuri is the calm older sister who finds the weak spot in a plan before you do. Ellie complains, then finishes the job faster than anyone. Amy takes the hard, careful work and worries about getting it right. Sunny gets a rough version in front of you before you've finished asking.
+Nefarith runs the house. Yuri is the calm older sister who finds the weak spot in a plan before you do. Capella complains, then finishes the job faster than anyone. Amethyst takes the hard, careful work and worries about getting it right. Sonora gets a rough version in front of you before you've finished asking.
 
-One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nef hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
+Day to day you call them Nef, Yuri, Ellie, Amy and Sunny. Those are only the defaults: pick your own short names in Settings › Shortcuts › What you call them, or ask one of them ("call Capella Elle from now on"). Saying or typing a short name calls her in the same as her full name. Each one is kept in Memory ("Calls Capella “Ellie”"), so every companion knows what you call her.
+
+One of them is on stage at a time, as a 2D Live2D character (the models are bought separately; see below). You talk to whoever is there. Ask for something and Nefarith hands it to the one who fits; call someone by name ("Hey Yuri", or 「ユリ、ちょっと見て」, "Yuri, take a look") and she walks on. Each one has her own voice, generated from a description of her, and her mood changes how she says each sentence.
 
 <p align="center">
-  <img src="docs/images/stage-nef.jpg" alt="Nef on stage, a dark-haired girl with grey wings, telling you to eat something proper, shower and rewatch something comfortable after a long day">
-  <br><sub>Nef, at the end of a long day.</sub>
+  <img src="docs/images/stage-nef.jpg" alt="Nefarith on stage, a dark-haired girl with grey wings, telling you to eat something proper, shower and rewatch something comfortable after a long day">
+  <br><sub>Nefarith, at the end of a long day.</sub>
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/stage-yuri.jpg" alt="Yuri on stage asking how many months of living costs you have saved before you quit to freelance"><br><sub>Yuri, told you're thinking of quitting to freelance.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/stage-ellie.jpg" alt="Ellie on stage sorting a tax form, an exam and a messy flat into an order"><br><sub>Ellie, handed a tax form, an exam and a messy flat.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-ellie.jpg" alt="Capella on stage sorting a tax form, an exam and a messy flat into an order"><br><sub>Capella, handed a tax form, an exam and a messy flat.</sub></td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/stage-amy.jpg" alt="Amy on stage asking for the exact symptom of a bug that only happens on Fridays"><br><sub>Amy, on a bug that only shows up on Fridays.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/stage-sunny.jpg" alt="Sunny on stage suggesting Midnight Biscuit, Inkpot and Sir Soot the Unbothered as names for a black cat"><br><sub>Sunny, asked to name a black cat.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-amy.jpg" alt="Amethyst on stage asking for the exact symptom of a bug that only happens on Fridays"><br><sub>Amethyst, on a bug that only shows up on Fridays.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-sunny.jpg" alt="Sonora on stage suggesting Midnight Biscuit, Inkpot and Sir Soot the Unbothered as names for a black cat"><br><sub>Sonora, asked to name a black cat.</sub></td>
   </tr>
 </table>
 
@@ -48,8 +50,8 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 
 <table>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/stage-japanese.jpg" alt="Nef replying in Japanese, with the English underneath in smaller text"><br><sub>In JP mode they answer in Japanese, with the English underneath.</sub></td>
-    <td width="50%" valign="top"><img src="docs/images/memory-tab.jpg" alt="The Memory tab: two saved memories with Edit and Forget, and a card showing Ellie's friendship level as Guarded"><br><sub>Everything they remember, and how far Ellie trusts you so far.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/stage-japanese.jpg" alt="Nefarith replying in Japanese, with the English underneath in smaller text"><br><sub>In JP mode they answer in Japanese, with the English underneath.</sub></td>
+    <td width="50%" valign="top"><img src="docs/images/memory-tab.jpg" alt="The Memory tab: two saved memories with Edit and Forget, and a card showing Capella's friendship level as Guarded"><br><sub>Everything they remember, and how far Capella trusts you so far.</sub></td>
   </tr>
   <tr>
     <td width="50%" valign="top"><img src="docs/images/settings-voice.jpg" alt="Voice settings: the Expressive and Light voice sets, and each local model installed and checked"><br><sub>Voice models download and check themselves from Settings.</sub></td>
@@ -58,7 +60,7 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 </table>
 
 <p align="center">
-  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nef in the centre with the others beside her, Talk to Nef (⌥Space), and a box to add a reminder or note" width="360">
+  <img src="docs/images/menu-bar.png" alt="The menu bar panel: Nefarith in the centre with the others beside her, Talk to Nefarith (⌥Space), and a box to add a reminder or note" width="360">
   <br><sub>From the menu bar you can talk, or add a reminder or note, without opening the window.</sub>
 </p>
 
@@ -151,7 +153,7 @@ The server also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with 
 
 Without the voice server, chat still works; **Say that** has nothing to play.
 
-With transcription ready you can talk instead of typing: tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type in the box; tap it again, press Escape or leave the tab to stop. Outside that, hold Space while the message box is empty to say one thing (once it has text, Space types). Speech is heard as English or Japanese only, and calling a companion by name ("Hey Amy", "can I talk to Yuri", 「ユリ、ちょっと見て」) brings her on stage. What you say is saved as your message, marked with a small mic; the audio isn't kept.
+With transcription ready you can talk instead of typing: tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type in the box; tap it again, press Escape or leave the tab to stop. Outside that, hold Space while the message box is empty to say one thing (once it has text, Space types). Speech is heard as English or Japanese only, and calling a companion by her full or short name ("Hey Amy", "can I talk to Yuri", "Capella, look", 「ユリ、ちょっと見て」) brings her on stage, and so does a short name you picked. What you say is saved as your message, marked with a small mic; the audio isn't kept.
 
 ### Companions on stage (Live2D)
 
@@ -161,11 +163,11 @@ The models aren't in this repository and are never committed: each one is licens
 
 | Companion | Model | Creator | Listing |
 | --- | --- | --- | --- |
-| Nef | Strawberry Angel | dreamboxworkshop | [booth.pm/items/8015663](https://booth.pm/items/8015663) |
+| Nefarith | Strawberry Angel | dreamboxworkshop | [booth.pm/items/8015663](https://booth.pm/items/8015663) |
 | Yuri | Alexia | Kyoki Studio & DGstudio | [booth.pm/items/5576188](https://booth.pm/items/5576188) |
-| Ellie | Cincau Cincai | AoiKazuma46 | [booth.pm/items/8391687](https://booth.pm/items/8391687) |
-| Amy | IceGirl | TianyeLulu | [booth.pm/items/5973194](https://booth.pm/items/5973194) |
-| Sunny | TUBASA_014 | BTRP (BTraphen) | [booth.pm/en/items/7115784](https://booth.pm/en/items/7115784) |
+| Capella | Cincau Cincai | AoiKazuma46 | [booth.pm/items/8391687](https://booth.pm/items/8391687) |
+| Amethyst | IceGirl | TianyeLulu | [booth.pm/items/5973194](https://booth.pm/items/5973194) |
+| Sonora | TUBASA_014 | BTRP (BTraphen) | [booth.pm/en/items/7115784](https://booth.pm/en/items/7115784) |
 
 Credits: [`apps/web/src/live2d/README.md`](apps/web/src/live2d/README.md).
 
@@ -224,9 +226,9 @@ npm run dev                                                                    #
 
 ## Usage
 
-1. Open the Mac app (or the page) and talk to Nef, or tap a companion on the cast strip. Each one greets you in her own way.
-2. Ask for a job ("rename my screenshots by date"). Nef hands it to whoever fits, and that companion walks on and answers.
-3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Ellie's friendship level.
+1. Open the Mac app (or the page) and talk to Nefarith, or tap a companion on the cast strip. Each one greets you in her own way.
+2. Ask for a job ("rename my screenshots by date"). Nefarith hands it to whoever fits, and that companion walks on and answers.
+3. Tell anyone "remember …" and it's saved for every companion. See, add, or forget entries in the **Memory** tab, which also shows Capella's friendship level.
 4. Drop markdown files into `notes/`. The companions search them when your message matches.
 5. Replies are spoken as they arrive; the Script view replays any line in the speaker's voice.
 6. **EN | JP** switches reply language and voices. **Logs** shows timing, tokens, and cost.

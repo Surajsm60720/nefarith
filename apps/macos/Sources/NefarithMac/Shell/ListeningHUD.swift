@@ -181,7 +181,7 @@ private struct PillBody: View {
             }
             .frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 0) {
-                Text(companion.shortName)
+                Text(companion.fullName)
                     .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
                 if let words = reminderWords(notice) {

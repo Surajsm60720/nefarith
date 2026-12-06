@@ -171,7 +171,7 @@ private struct PermissionRow: View {
             HStack(spacing: Theme.Space.m) {
                 CompanionEmblem(companion: model.prefs.activeCompanion, phase: .listening, level: mic.level, size: 48)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(mic.running ? "Say something. \(model.prefs.activeCompanion.shortName) reacts as she hears you." : "Couldn't open the microphone.")
+                    Text(mic.running ? "Say something. \(model.prefs.activeCompanion.fullName) reacts as she hears you." : "Couldn't open the microphone.")
                         .font(.callout)
                     ProgressView(value: mic.level)
                         .frame(maxWidth: 220)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createMacRequests, macReplyBody, MacUnavailable, type MacReply } from "../../mac-requests.ts";
 import type { AdapterContext } from "../types.ts";
-import { appleCalendarConnector, createAppleCalendarConnector, NEEDS_ACCESS, type MacChannel, type MacEvent } from "./applecalendar.ts";
+import { appleCalendarConnector, createAppleCalendarConnector, MAC_EVENT_CAP, MAYBE_DONE, NEEDS_ACCESS, type MacChannel, type MacEvent } from "./applecalendar.ts";
 
 const ZONE = "Asia/Kolkata";
 const NOW = Date.parse("2026-12-06T10:00:00Z");
@@ -96,6 +96,63 @@ describe("apple calendar connector", () => {
     await assert.rejects(adapter.invoke("agenda", {}, ctx), new RegExp(NEEDS_ACCESS.slice(0, 30)));
     await assert.rejects(adapter.invoke("add", { title: "X", start: "2026-12-09T20:00", calendar: "Work" }, ctx), /Two calendars are called “Work”/);
     await assert.rejects(adapter.invoke("delete", { eventId: "E9|1" }, ctx), /wasn't found/);
+  });
+
+  it("reads an edit or delete back from the event the Mac finds, and refuses one it can't", async () => {
+    const { adapter, asked } = fakeMac((entry) =>
+      entry.op === "get" ? (EVENTS.find((event) => event.id === entry.params.id) ? { ok: true, data: { event: EVENTS.find((event) => event.id === entry.params.id) } } : { ok: false, status: "not_found" }) : { ok: true, data: {} },
+    );
+    const edit = adapter.manifest.actions.find((action) => action.id === "edit")!;
+    const del = adapter.manifest.actions.find((action) => action.id === "delete")!;
+    assert.deepEqual(await del.prepare!({ eventId: "E1|1765004400" }, ctx), { summary: "Delete “Dentist” on Sun 6 Dec 17:00–18:00.", params: { eventId: "E1|1765004400", name: "Dentist" } });
+    assert.deepEqual(asked.at(-1), { op: "get", params: { id: "E1|1765004400" } });
+    assert.equal(
+      (await edit.prepare!({ eventId: "E1|1765004400", start: "2026-12-07T11:00" }, ctx)).summary,
+      "Change “Dentist” on Sun 6 Dec 17:00–18:00: move it to Mon 7 Dec 11:00–12:00.",
+    );
+    // Repeats, as the Mac does them: a new time from this one on; anything else, or a delete, the whole series.
+    assert.equal(
+      (await edit.prepare!({ eventId: "E2|1764979200", start: "2026-12-06T10:30", end: "2026-12-06T10:45", series: true }, ctx)).summary,
+      "Change “Standup” on Sun 6 Dec 10:00–10:15 and every repeat after it: move it to Sun 6 Dec 10:30–10:45, and the later ones the same way.",
+    );
+    assert.equal((await edit.prepare!({ eventId: "E2|1764979200", title: "Daily", series: true }, ctx)).summary, "Change every repeat of “Standup” (the whole series): rename it “Daily”.");
+    assert.equal((await del.prepare!({ eventId: "E2|1764979200", series: true }, ctx)).summary, "Delete “Standup” and every repeat of it (the whole series, past and future).");
+    // Not repeating: series changes nothing about the words.
+    assert.equal((await del.prepare!({ eventId: "E1|1765004400", series: true }, ctx)).summary, "Delete “Dentist” on Sun 6 Dec 17:00–18:00.");
+    await assert.rejects(del.prepare!({ eventId: "E9|1" }, ctx), /wasn't found/);
+    await assert.rejects(del.prepare!({ eventId: "E1|1765004400", name: "Standup" }, ctx), /called “Dentist”, not “Standup”/);
+    assert.ok(asked.every((entry) => entry.op === "get"), "nothing changed while reading back");
+  });
+
+  it("says a change the Mac didn't answer may have gone through, and sends it once", async () => {
+    const requests = createMacRequests(20);
+    let sent = 0;
+    requests.attach((_event, data) => {
+      if ((data as { op: string }).op !== "get") sent += 1;
+      return true;
+    });
+    const adapter = createAppleCalendarConnector({ channel: requests, now: () => NOW, timeZone: () => ZONE });
+    await assert.rejects(adapter.invoke("delete", { eventId: "E1|1765004400", name: "Dentist" }, ctx), (error: unknown) => error instanceof Error && error.message === MAYBE_DONE);
+    await assert.rejects(adapter.invoke("add", { title: "X", start: "2026-12-09T20:00" }, ctx), /may or may not have gone through/);
+    assert.equal(sent, 2);
+    // A read that times out is just late.
+    await assert.rejects(adapter.invoke("agenda", {}, ctx), /didn't answer in time\. Apple Calendar is read through the Mac app/);
+  });
+
+  it("says when the Mac sent as many events as it ever does", async () => {
+    const many: MacEvent[] = Array.from({ length: MAC_EVENT_CAP }, (_, index) => ({
+      id: `M${index}|1`,
+      title: `Slot ${index}`,
+      start: new Date(Date.parse("2026-12-06T03:30:00Z") + index * 60_000).toISOString(),
+      end: new Date(Date.parse("2026-12-06T03:30:00Z") + index * 60_000 + 30_000).toISOString(),
+    }));
+    const { adapter } = fakeMac(() => ({ ok: true, data: { events: many } }));
+    const free = (await adapter.invoke("free", { from: "2026-12-06T09:00", to: "2026-12-06T18:00" }, ctx)) as { to: string; note?: string };
+    assert.match(free.note!, /^The list was cut/);
+    assert.equal(free.to, "2026-12-06T12:19+05:30");
+    assert.match(((await adapter.invoke("agenda", {}, ctx)) as { note?: string }).note!, /at most 200 events/);
+    const few = fakeMac(() => ({ ok: true, data: { events: EVENTS } }));
+    assert.equal(((await few.adapter.invoke("free", { from: "2026-12-06T09:00", to: "2026-12-06T18:00" }, ctx)) as { note?: string }).note, undefined);
   });
 
   it("checks access and counts calendars", async () => {

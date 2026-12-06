@@ -10,6 +10,7 @@
  *   { type: "open", view }           a companion opened one of the page's panels during a native talk:
  *                                    memory | notes | reminders | logs | chats; or the menu bar's
  *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
+ *   { type: "swipe", target, amount, end? }  a two-finger swipe closing the drawer or the Script (swipe.ts)
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -24,6 +25,8 @@
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
  *   { type: "clipboard", text }          a draft she made (the hub's clipboard action): the Mac puts it on the clipboard
+ *   { type: "swipes", drawer, script, hscroll }  what a swipe may close now, and whether the pointer is over
+ *                                        something that scrolls sideways (swipe.ts)
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -32,6 +35,8 @@
  * The contract is documented in docs/apps/ARCHITECTURE.md; keep both in step.
  */
 
+import { parseSwipe, type SwipeCommand, type SwipeState } from "./swipe.ts";
+
 export type PresencePhase = "idle" | "listening" | "thinking" | "speaking";
 
 export type NativeCommand =
@@ -39,7 +44,8 @@ export type NativeCommand =
   | { type: "stop" }
   | { type: "summon"; agent: string }
   | { type: "refresh" }
-  | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" };
+  | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" }
+  | SwipeCommand;
 
 export type NativeMessage =
   | { type: "ready" }
@@ -52,6 +58,7 @@ export type NativeMessage =
   | { type: "open"; view: string }
   | { type: "openApp"; name: string; id?: string }
   | { type: "clipboard"; text: string }
+  | ({ type: "swipes" } & SwipeState)
   | ArrangeMessage
   | WindowMessage;
 
@@ -137,6 +144,7 @@ export function parseCommand(detail: unknown): NativeCommand | null {
   if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
     return { type: "open", view: d.view };
   }
+  if (d.type === "swipe") return parseSwipe(d);
   return null;
 }
 

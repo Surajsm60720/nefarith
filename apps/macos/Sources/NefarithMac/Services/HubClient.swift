@@ -40,6 +40,19 @@ enum HubClient {
         }
     }
 
+    /// The owner's active preference memories that have a key, as (key, content); nil when the
+    /// hub can't be reached.
+    static func activePreferences() async -> [(key: String, content: String)]? {
+        let url = Services.hubURL.appending(path: "api/memories")
+        guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
+              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["memories"] as? [[String: Any]] else { return nil }
+        return list.compactMap { memory in
+            guard let key = memory["key"] as? String, let content = memory["content"] as? String,
+                  (memory["status"] as? String ?? "active") == "active" else { return nil }
+            return (key, content)
+        }
+    }
+
     /// A reminder from the menu bar (`POST /api/reminders`). `at` goes as ISO 8601 with the
     /// Mac's offset, which the hub stores as a fixed instant.
     static func addReminder(text: String, at: Date, companion: Companion?) async throws {
@@ -84,16 +97,150 @@ enum HubClient {
 @MainActor
 @Observable
 final class OwnerProfile {
-    var name: String { didSet { save(); synced = false } }
-    var birthday: Date? { didSet { save(); synced = false } }
+    var name: String { didSet { save(); edited() } }
+    var birthday: Date? { didSet { save(); edited() } }
     var wakePhrases: [Companion: String] {
         didSet {
             clearedWake = clearedWake.union(Self.cleared(from: oldValue, to: wakePhrases))
                 .subtracting(wakePhrases.filter { !Self.isBlank($0.value) }.keys)
             save()
-            synced = false
+            edited()
         }
     }
+    /// What the owner calls each companion, as typed in Settings › Shortcuts. Every companion
+    /// has a `name.<id>` memory on the hub ("Calls Capella “Ellie”"); an edit here replaces it,
+    /// and an empty field means her default.
+    var shortNames: [Companion: String] {
+        didSet {
+            guard !adopting else { return }
+            editedNames.formUnion(Companion.allCases.filter { (oldValue[$0] ?? "") != (shortNames[$0] ?? "") })
+            save()
+            edited()
+        }
+    }
+    /// Names edited here that haven't reached the hub yet.
+    private(set) var editedNames: Set<Companion> {
+        didSet { defaults.set(editedNames.map(\.rawValue).sorted(), forKey: "profile.namesEdited") }
+    }
+    /// Bumped on every edit, so a sync only counts as done if nothing changed while it ran,
+    /// and Settings waits for typing to stop (`.task(id: revision)`).
+    private(set) var revision = 0
+    /// True while taking names from the hub, so they aren't sent straight back.
+    private var adopting = false
+    private var syncing = false
+
+    private func edited() {
+        revision &+= 1
+        synced = false
+    }
+
+    /// Longest short name. Kept in step with `SHORT_NAME_MAX` in apps/hub/cast-names.ts.
+    nonisolated static let shortNameLimit = 24
+
+    /// What the owner calls her now: their name for her if it can be hers, or her default.
+    func callName(_ c: Companion) -> String {
+        Self.callNames(shortNames)[c] ?? c.shortName
+    }
+
+    /// Every companion's name as it would be saved: the typed one when it can be hers, else the default.
+    nonisolated static func callNames(_ typed: [Companion: String]) -> [Companion: String] {
+        let given = typed.mapValues(tidy).filter { !$0.value.isEmpty }
+        var out: [Companion: String] = [:]
+        for c in Companion.allCases {
+            if let name = given[c], problem(for: c, name, names: given.filter { $0.key != c }) == nil {
+                out[c] = name
+            } else {
+                out[c] = c.shortName
+            }
+        }
+        return out
+    }
+
+    /// The owner's names that differ from the defaults (any case), for the wake matcher.
+    var customShortNames: [Companion: String] { Self.custom(shortNames) }
+
+    nonisolated static func custom(_ names: [Companion: String]) -> [Companion: String] {
+        callNames(names).filter { fold($0.value) != fold($0.key.shortName) }
+    }
+
+    /// Why a name can't be hers, or nil. The same rules as `checkShortName` in apps/hub/address.ts
+    /// and apps/web/src/shortNames.ts: one to three words, letters first, at least two letters;
+    /// not a greeting, filler or a word that follows a name; and not a name another companion
+    /// goes by (her full name, default or chosen short name, or one of her built-in forms).
+    /// `names`: what the others go by now.
+    nonisolated static func problem(for c: Companion, _ raw: String, names: [Companion: String]) -> String? {
+        let name = tidy(raw)
+        guard !name.isEmpty else { return nil }
+        let words = name.split(separator: " ")
+        let letters = name.filter(\.isLetter).count
+        guard name.count <= shortNameLimit, words.count <= 3, letters >= 2, name.first?.isLetter == true,
+              name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" || $0 == "-" || $0.unicodeScalars.allSatisfy { $0.properties.generalCategory == .nonspacingMark } })
+        else { return "Use a short name: up to three words, letters first." }
+        let folded = fold(name)
+        let foldedWords = folded.split(separator: " ").map(String.init)
+        if foldedWords.allSatisfy(WakeMatcher.filler.contains) || followWords.contains(folded) || folded.hasPrefix("plea")
+            || folded.wholeMatch(of: /any (thoughts|ideas?|news|updates?|questions|tips|suggestions)|is that/) != nil {
+            return "“\(name)” would be heard as part of a sentence. Pick another."
+        }
+        for other in Companion.allCases where other != c {
+            if let taken = [other.fullName, other.shortName, names[other]].compactMap({ $0 }).first(where: { fold($0) == folded }) {
+                return "\(other.fullName) already goes by \(taken)."
+            }
+            if builtInForms[other]?.contains(folded) == true { return "\(other.fullName) already goes by \(name)." }
+        }
+        return nil
+    }
+
+    /// Spaces collapsed and compatibility forms folded: the name as kept.
+    nonisolated static func tidy(_ raw: String) -> String {
+        raw.precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// For comparing names: lowercase, without accents ("Zoë" is "zoe").
+    nonisolated static func fold(_ name: String) -> String {
+        tidy(name).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US")).lowercased()
+    }
+
+    /// Words that usually follow a name (`ADDRESS_FOLLOW` in apps/hub/address.ts): "Will, you there?" is a sentence.
+    nonisolated static let followWords: Set<String> = [
+        "you", "u", "ya", "can", "could", "would", "will", "please", "pls", "plz", "are", "r", "come", "take", "help", "what", "whats", "what's",
+        "where", "do", "did", "get", "hear", "listen", "wake", "i", "i'm", "im", "we", "let's", "lets", "look", "check", "tell", "got", "ready",
+        "there", "anything", "thoughts", "both", "y'all", "guys", "too", "over", "here", "quick", "real", "have", "need", "want",
+    ]
+
+    /// The forms each companion answers to besides her names (`BASE_ALIASES` in apps/hub/address.ts).
+    nonisolated static let builtInForms: [Companion: Set<String>] = [
+        .nef: ["nef", "neff", "nev", "neph", "nefarith", "nepharith", "ネファリス", "ネフ"],
+        .yuri: ["yuri", "yury", "yuli", "uri", "ユリ", "ゆり"],
+        .capella: ["capella", "capela", "kapella", "ellie", "elly", "elli", "eli", "カペラ", "エリー"],
+        .amethyst: ["amethyst", "amy", "amie", "aimee", "aimie", "ami", "アメジスト", "エイミー", "アミー"],
+        .sonora: ["sonora", "sunny", "sonny", "sony", "ソノラ", "サニー"],
+    ]
+
+    /// The `name.<id>` memories in a list of preferences.
+    nonisolated static func shortNames(in list: [(key: String, content: String)]) -> [Companion: String] {
+        var out: [Companion: String] = [:]
+        for (key, content) in list where key.hasPrefix("name.") {
+            guard let c = Companion(rawValue: String(key.dropFirst("name.".count))),
+                  let name = WakeMatcher.shortName(fromMemory: content) else { continue }
+            out[c] = name
+        }
+        return out
+    }
+
+    /// The hub's names win once everything here has reached it: one set by asking her, or edited
+    /// in Memory, shows up in Settings. Edits still on their way to the hub are kept.
+    func adoptHubShortNames(_ hub: [Companion: String]) {
+        guard synced, editedNames.isEmpty, !hub.isEmpty else { return }
+        var next = shortNames
+        for (c, name) in hub { next[c] = name }
+        guard next != shortNames else { return }
+        adopting = true
+        shortNames = next
+        adopting = false
+        save()
+    }
+
     /// Phrases the owner cleared whose `wake.<id>` memory still has to be archived on the hub.
     private(set) var clearedWake: Set<Companion> {
         didSet { defaults.set(clearedWake.map(\.rawValue).sorted(), forKey: "profile.wakeCleared") }
@@ -113,6 +260,13 @@ final class OwnerProfile {
             wakePhrases = [:]
         }
         clearedWake = Set((defaults.stringArray(forKey: "profile.wakeCleared") ?? []).compactMap(Companion.init(rawValue:)))
+        if let data = defaults.data(forKey: "profile.shortNames"),
+           let decoded = try? JSONDecoder().decode([Companion: String].self, from: data) {
+            shortNames = decoded
+        } else {
+            shortNames = [:]
+        }
+        editedNames = Set((defaults.stringArray(forKey: "profile.namesEdited") ?? []).compactMap(Companion.init(rawValue:)))
         synced = defaults.bool(forKey: "profile.synced")
     }
 
@@ -130,8 +284,20 @@ final class OwnerProfile {
         date.formatted(.dateTime.day().month(.wide))
     }
 
+    /// Sends what changed to the hub. Done only if nothing was edited meanwhile; if something
+    /// was, it goes again with the newer values.
     func sync() async {
-        guard !synced else { return }
+        guard !synced, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        while !synced {
+            let started = revision
+            guard await syncOnce() else { return }
+            if revision == started { synced = true }
+        }
+    }
+
+    private func syncOnce() async -> Bool {
         do {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { try await HubClient.savePreference(key: "name", content: "Name: \(name)") }
@@ -139,17 +305,28 @@ final class OwnerProfile {
             for (companion, phrase) in wakePhrases {
                 let p = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !p.isEmpty else { continue }
-                try await HubClient.savePreference(key: "wake.\(companion.rawValue)", content: "Calls \(companion.shortName) with “\(p)”")
+                try await HubClient.savePreference(key: "wake.\(companion.rawValue)", content: "Calls \(companion.fullName) with “\(p)”")
             }
             // A cleared phrase stops bringing her in: its memory is archived (still in Memory, not active).
             for companion in clearedWake.sorted(by: { $0.rawValue < $1.rawValue }) {
                 try await HubClient.archivePreference(key: "wake.\(companion.rawValue)")
                 clearedWake.remove(companion)
             }
-            synced = true
+            // Each name edited here, defaults included: what's in the field (or her default when
+            // it's empty) replaces her `name.<id>` memory. One that can't be hers waits for a fix.
+            for companion in editedNames.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let typed = shortNames[companion] ?? ""
+                let others = shortNames.mapValues(Self.tidy).filter { $0.key != companion && !$0.value.isEmpty }
+                guard Self.problem(for: companion, typed, names: others) == nil else { continue }
+                let name = Self.tidy(typed).isEmpty ? companion.shortName : Self.tidy(typed)
+                try await HubClient.savePreference(key: "name.\(companion.rawValue)", content: "Calls \(companion.fullName) “\(name)”")
+                if (shortNames[companion] ?? "") == typed { editedNames.remove(companion) }
+            }
             syncError = nil
+            return true
         } catch {
             syncError = error.localizedDescription
+            return false
         }
     }
 
@@ -157,5 +334,6 @@ final class OwnerProfile {
         defaults.set(name, forKey: "profile.name")
         if let birthday { defaults.set(birthday, forKey: "profile.birthday") } else { defaults.removeObject(forKey: "profile.birthday") }
         defaults.set(try? JSONEncoder().encode(wakePhrases), forKey: "profile.wake")
+        defaults.set(try? JSONEncoder().encode(shortNames), forKey: "profile.shortNames")
     }
 }

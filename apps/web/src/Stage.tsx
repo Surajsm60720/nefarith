@@ -130,7 +130,7 @@ export function Stage({
         <div className="dialogue" aria-live={announce ? "polite" : "off"}>
           <p className="nameplate">
             {agent ? <PresenceMark phase={phase} level={level} tint={glowFor(agent.id, agent.accent)} className="nameplate-mark" /> : null}
-            <span>{agent?.shortName ?? "Nef"}</span>
+            <span>{agent?.displayName ?? "Nefarith"}</span>
           </p>
           <p
             className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
@@ -163,7 +163,7 @@ export function Stage({
               aria-pressed={active}
               aria-label={`${member.displayName}${active ? ", on stage" : ""}`}
               data-speaking={speaking || undefined}
-              title={member.shortName}
+              title={member.shortName === member.displayName ? member.displayName : `${member.displayName}, “${member.shortName}” for short`}
               style={{ ["--token" as string]: member.accent, ["--token-glow" as string]: tint }}
               onClick={() => onSelect(member.id)}
             >
@@ -171,10 +171,10 @@ export function Stage({
                 {active || speaking ? (
                   <PresenceMark phase={markPhase} level={active ? level : undefined} tint={tint} />
                 ) : (
-                  member.shortName.charAt(0)
+                  member.displayName.charAt(0)
                 )}
               </span>
-              <span className="token-name">{member.shortName}</span>
+              <span className="token-name">{member.displayName}</span>
             </button>
           );
         })}

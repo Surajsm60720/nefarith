@@ -2,7 +2,7 @@ import { MEMORY_LINE_CAPS, type MemoryDirective, type MemoryFix } from "./agents
 import type { Db } from "./db.ts";
 import { hardMoment } from "./appraisal.ts";
 import { answerToProposal, contentWords, correctionConsent, fixFits, overlaps, ownerAskedToRemember, ownerSaysDone, ownerSuppliesFix, savePlanFor, statedObjects } from "./memory-intent.ts";
-import { MEMORY_KINDS, normalizeContent, withoutOwnersAside, type Memory, type MemoryKind } from "./memory-store.ts";
+import { MEMORY_KINDS, MemoryRejected, normalizeContent, withoutOwnersAside, type Memory, type MemoryKind, type SaveResult } from "./memory-store.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
 import { APP_TOOLS } from "./app-actions.ts";
 import { NOTE_TOOLS } from "./note-tools.ts";
@@ -50,7 +50,7 @@ const CONTENT_PROPERTY = {
 };
 const KEY_PROPERTY = {
   type: "string",
-  description: "Preferences only: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, language.",
+  description: "Preferences only: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, name.<id>, language.",
 };
 
 export const MEMORY_TOOLS: readonly ToolDefinition[] = Object.freeze([
@@ -247,16 +247,23 @@ export function createMemoryToolbox(args: {
     savedThisTurn?.add(normal);
     if (work) counts.work += 1;
     else counts.owner += 1;
-    const saved = db.memory.save({
-      content: line.content,
-      ...plan,
-      agentId,
-      threadId,
-      messageId,
-      // A stated preference never brings back one they turned down; only an explicit ask does.
-      origin: ownerAsked ? "owner" : "companion",
-      now: now(),
-    });
+    let saved: SaveResult;
+    try {
+      saved = db.memory.save({
+        content: line.content,
+        ...plan,
+        agentId,
+        threadId,
+        messageId,
+        // A stated preference never brings back one they turned down; only an explicit ask does.
+        origin: ownerAsked ? "owner" : "companion",
+        now: now(),
+      });
+    } catch (error) {
+      // A short name that can't be one (it's another companion's, or not a name): not applied, and why.
+      if (error instanceof MemoryRejected) return { outcome: { content: `Not saved: ${error.message}`, is_error: true, status: "refused" }, memory: null };
+      throw error;
+    }
     const memory = saved.memory;
     // A companion before her this turn already kept the same thing in other words ("… (I do not like fish much)").
     if (saved.existing && saved.before === memory.status && memory.content !== line.content && savedThisTurn?.has(normalizeContent(memory.content))) {
@@ -529,7 +536,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
     ? " The connector couldn't be read: say why in a few plain words, as the result puts it, and don't guess what it would have said."
     : "";
   const pending = outcomes.some((outcome) => outcome.status === "pending")
-    ? " Nothing has changed yet: read the change in the connector_pending back to them in one plain sentence and ask if you should go ahead. Don't say it's done, and don't confirm it in this reply."
+    ? " Nothing has changed yet: read the change back to them by saying the sentence inside connector_pending word for word, then ask if you should go ahead. Don't say it's done, and don't confirm it in this reply."
     : "";
   if (!args.spoken.trim()) {
     return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${found}${read}${declined}${pending}${tell}`;

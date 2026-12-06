@@ -213,7 +213,7 @@ export function createSystemConnector(deps: SystemDeps = realDeps): ConnectorAda
           id: "top_processes",
           tier: "read",
           description:
-            'The busiest processes right now (name, pid, CPU %, memory in MB), busiest first: by CPU in `processes` and by memory in `byMemory`. params {"by": "cpu" | "memory"} gives just that one; limit 1–15 (default 8).',
+            'The busiest processes right now, with their CPU and memory use. Inputs: by ("cpu" or "memory"), limit (1–15).',
           input: topProcessesInput,
         },
       ],

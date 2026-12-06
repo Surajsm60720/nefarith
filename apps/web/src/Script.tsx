@@ -187,7 +187,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
   },
   ref,
 ) {
-  const named = nameFor ?? ((id: string) => agentFor(id)?.shortName ?? id);
+  const named = nameFor ?? ((id: string) => agentFor(id)?.displayName ?? id);
   const anchored = new Set(lines.map((line) => line.id));
   const notesAfter = (id: string | null): ReactNode[] =>
     notices
@@ -204,7 +204,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
         <div className="script-empty">
           <p className="script-empty-title">Say hi to {onStageName}.</p>
           <p>
-            Everything you and the cast say lands here. Call someone by name to bring her in: “Ellie, can you…”.
+            Everything you and the cast say lands here. Call someone by name to bring her in: “{agentFor("capella")?.shortName ?? "Ellie"}, can you…”.
           </p>
         </div>
       ) : (
@@ -236,14 +236,14 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                 style={{ ["--line-accent" as string]: agent?.accent ?? "#0a5c5c" }}
               >
                 <div className="line-head">
-                  <span className="line-name">{agent?.shortName ?? "Nef"}</span>
+                  <span className="line-name">{agent?.displayName ?? "Nefarith"}</span>
                   {!live && !line.sample ? (
                     <button
                       type="button"
                       className="replay"
                       onClick={() => onReplay(line.id)}
                       disabled={!canReplay}
-                      aria-label={`Play ${agent?.shortName ?? "this"} line again`}
+                      aria-label={`Play ${agent?.displayName ?? "this"} line again`}
                     >
                       {replayingId === line.id ? "Playing…" : "Play"}
                     </button>
@@ -262,10 +262,10 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
             <li
               className="line them thinking"
               style={{ ["--line-accent" as string]: thinkingAgent.accent }}
-              aria-label={`${thinkingAgent.shortName} is thinking`}
+              aria-label={`${thinkingAgent.displayName} is thinking`}
             >
               <div className="line-head">
-                <span className="line-name">{thinkingAgent.shortName}</span>
+                <span className="line-name">{thinkingAgent.displayName}</span>
               </div>
               <p className="line-text">
                 <span className="dots" aria-hidden="true">

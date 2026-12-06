@@ -167,7 +167,8 @@ export function createGmailConnector(deps: GoogleDeps = { fetch: (url, init) => 
           if (input.replyTo) {
             const original = await meta(ctx, who, input.replyTo, true);
             if (!original) throw new Error("The message to reply to wasn't found in that account.");
-            const header = (name: string) => headerOf(original.payload, name);
+            // Taken from someone else's mail: no line breaks get into the draft's headers.
+            const header = (name: string) => oneHeaderLine(headerOf(original.payload, name));
             to ??= header("Reply-To") || header("From");
             if (!/^re:/i.test(subject)) {
               const theirs = header("Subject");
@@ -362,21 +363,47 @@ export function dropQuoted(text: string): string {
 
 /** A header value: plain ASCII as is, anything else as an RFC 2047 encoded word. */
 export function encodeHeader(value: string): string {
-  const clean = value.replace(/[\r\n]+/g, " ").trim();
+  const clean = oneHeaderLine(value);
   if (/^[\x20-\x7e]*$/.test(clean)) return clean;
   return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
 }
 
-/** The address list for To: names with non-ASCII text encoded, addresses kept. */
-function encodeAddresses(value: string): string {
-  return value
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean)
+/** A header value on one line: CR and LF (and any other control character) become spaces. */
+export const oneHeaderLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+
+/** An address list split on its commas, never inside quotes ("Doe, Jane" <jane@example.com>) or angle brackets. */
+export function splitAddresses(value: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quoted = false;
+  let angle = false;
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index]!;
+    if (char === "\\" && quoted && index + 1 < value.length) {
+      current += char + value[++index];
+      continue;
+    }
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && char === "<") angle = true;
+    else if (!quoted && char === ">") angle = false;
+    if (char === "," && !quoted && !angle) {
+      out.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  out.push(current);
+  return out.map((entry) => entry.trim()).filter(Boolean);
+}
+
+/** The address list for To: names with non-ASCII text encoded, addresses kept, all on one line. */
+export function encodeAddresses(value: string): string {
+  return splitAddresses(oneHeaderLine(value))
     .map((entry) => {
       const match = /^(.*?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(entry);
       if (!match) return entry;
-      const name = match[1]!.replace(/^"|"$/g, "").trim();
+      const name = match[1]!.replace(/^"|"$/g, "").replace(/\\(.)/g, "$1").trim();
       return name ? `${/^[\x20-\x7e]*$/.test(name) ? `"${name.replace(/["\\]/g, "")}"` : encodeHeader(name)} <${match[2]}>` : `<${match[2]}>`;
     })
     .join(", ");
@@ -390,8 +417,8 @@ export function buildMessage(input: { to?: string; subject: string; body: string
   const headers = [
     ...(input.to ? [`To: ${encodeAddresses(input.to)}`] : []),
     `Subject: ${encodeHeader(input.subject)}`,
-    ...(input.inReplyTo ? [`In-Reply-To: ${input.inReplyTo.replace(/[\r\n]/g, "")}`] : []),
-    ...(input.references ? [`References: ${input.references.replace(/[\r\n]/g, " ")}`] : []),
+    ...(input.inReplyTo ? [`In-Reply-To: ${oneHeaderLine(input.inReplyTo)}`] : []),
+    ...(input.references ? [`References: ${oneHeaderLine(input.references)}`] : []),
     "MIME-Version: 1.0",
     'Content-Type: text/plain; charset="UTF-8"',
     "Content-Transfer-Encoding: base64",

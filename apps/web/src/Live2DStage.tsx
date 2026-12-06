@@ -172,12 +172,12 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
       loadingId = who.id;
       const requested = performance.now();
       const cold = !seen.has(who.id);
-      if (!haru) report("loading", `Loading ${who.shortName} (Live2D)…`);
+      if (!haru) report("loading", `Loading ${who.displayName} (Live2D)…`);
       castModels()
         .then((models) => {
           const entry = models.get(who.id);
           const rig = rigFor(entry?.rig);
-          if (!entry || !rig) throw new Error(`404: no 2D model for ${who.shortName}`);
+          if (!entry || !rig) throw new Error(`404: no 2D model for ${who.displayName}`);
           return Live2DModel.load(gl, entry.url, rig);
         })
         .then((loaded) => {
@@ -201,7 +201,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
           fallbackEmotion = null;
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
-          report("ready", `${who.shortName} on stage (Live2D)`);
+          report("ready", `${who.displayName} on stage (Live2D)`);
         })
         .catch((error: unknown) => {
           if (disposed || loadingId !== who.id) return;
@@ -212,7 +212,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
           haru?.release();
           haru = null;
           shownId = null;
-          if (/404/.test(message)) report("missing", `No 2D model for ${who.shortName} (npm run live2d:rigs)`);
+          if (/404/.test(message)) report("missing", `No 2D model for ${who.displayName} (npm run live2d:rigs)`);
           else report("error", message || "Live2D model didn't load");
         });
     }
@@ -395,7 +395,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
     <div className="stage-model" data-status={status} data-renderer="live2d">
       <div className="stage-canvas" ref={hostRef} aria-hidden="true" />
       {picker && status === "ready" ? (
-        <MoodPicker agentId={agent.id} name={agent.shortName} talking={devTalking} onTalking={setDevTalking} />
+        <MoodPicker agentId={agent.id} name={agent.displayName} talking={devTalking} onTalking={setDevTalking} />
       ) : null}
       {status !== "ready" ? (
         <StageSigil agent={agent} note={status === "empty" ? undefined : status} />

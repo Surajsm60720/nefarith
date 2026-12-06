@@ -44,11 +44,11 @@ Inputs: `query` (words in the event), `from` and `to` (default a month back to s
 
 ### `free`
 
-Inputs: `from`, `to` (up to 31 days apart). Returns `busy` (merged blocks) and `free` (the gaps, each with `minutes`). Events marked free and ones you declined don't count as busy.
+Inputs: `from`, `to` (up to 31 days apart). Returns `busy` (merged blocks) and `free` (the gaps, each with `minutes`). Events marked free and ones you declined don't count as busy. Each calendar answers at most 100 events per read: when one had more, `free` only covers time up to the last event read and its `note` says so (`agenda` gets a `note` too).
 
 ## What it changes
 
-Changes run only while **Allow changes** is on, and never on the first try: she reads the change back in one sentence and waits for your clear yes ("yes", "go ahead", 「はい」). Anything else, or a change of plan ("yes, but at 11"), cancels it. With more than one account signed in, the read-back ends with the account.
+Changes run only while **Allow changes** is on, and only when your latest message asks for that kind of change ("add…", "move…", "delete…"; a question like "what's on today?" asks for nothing). They never run on the first try: she reads the change back in the hub's own words (if she doesn't say them, they're added to her reply) and waits for your clear yes ("yes", "go ahead", 「はい」), your very next message, right after her read-back. Only the companion who read it back can carry it out; one change waits at a time, and a newer one replaces it. Anything else, or a change of plan ("yes, but at 11"), cancels it. With more than one account signed in, the read-back ends with the account. A change that doesn't answer in time may still have gone through: she says so and doesn't try again by herself.
 
 ### `add`
 
@@ -60,15 +60,15 @@ With several accounts and no calendar named, she asks which account. A calendar 
 
 ### `edit`
 
-Inputs: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. A new start keeps the event's length unless `end` is given. `series: true` changes every repeat; otherwise only that occurrence.
+Inputs: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. A new start alone makes it an hour long unless `end` is given. Only that occurrence changes unless `series: true`, which changes the whole series (its first event): a new time keeps each repeat on its own day and changes only the time of day and length. Moving every repeat to another day, or switching a series to or from all day, is refused; change one day, or do it in Google Calendar.
 
-Read-back: "Change “Dentist”: move it to Wed 10 Dec 11:00–12:00."
+The event is looked up before the read-back, so it names the event as it is: "Change “Dentist” on Sun 6 Dec 17:00–18:00: move it to Mon 7 Dec 11:00–11:30." Every repeat: "Change every repeat of “Yoga” (the whole series): move it to 06:30–07:15, each on its own day."
 
 ### `delete`
 
-Inputs: `eventId`, `name`, `series` (only when you say every repeat). Always asks first.
+Inputs: `eventId`, `name`, `series` (only when you say every repeat). Always asks first. Read-back: "Delete “Team sync” on Wed 10 Dec 10:00–10:30.", or with `series`, "Delete “Yoga” and every repeat of it (the whole series, past and future)."
 
-Before an edit or delete runs, the event is looked up again: if it's called something other than `name` now, nothing changes and she says so. If the same id is in two of your calendars, she asks which.
+An event that can't be found, or whose title isn't `name`, is refused before anything is read back, and so is the id of a whole repeating series (use one occurrence's id, with `series` for every repeat). Before an edit or delete runs, the event is looked up again: if it's called something other than `name` now, nothing changes and she says so. If the same id is in two of your calendars, she asks which.
 
 ## What you need
 

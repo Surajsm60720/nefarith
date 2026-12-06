@@ -51,11 +51,32 @@ struct WakeMatcher: Sendable {
 
     private let builtIn: [(Companion, [String])]
     private let custom: [(Companion, [String])]
+    /// The most words a name may take ("Big Sis" is two), so the matcher looks that far.
+    private let longestName: Int
+    /// The owner's own short names, for the recognizer's hints.
+    private let shortNames: [Companion: String]
 
     /// `custom`: the owner's own phrases for each companion (Settings › Shortcuts, or the
-    /// hub's `wake.<id>` memories).
-    init(custom: [Companion: [String]] = [:]) {
-        builtIn = Companion.allCases.map { c in (c, (Self.names[c] ?? []).map(Self.phonetic)) }
+    /// hub's `wake.<id>` memories). `shortNames`: what the owner calls each one, when it isn't
+    /// the default (Settings › Shortcuts › What you call them, or the hub's `name.<id>`
+    /// memories). "Hey Elle" then works like "Hey Ellie". A name that sounds like one of another
+    /// companion's built-in names never takes it over (the editors refuse it too).
+    init(custom: [Companion: [String]] = [:], shortNames: [Companion: String] = [:]) {
+        var own: [(Companion, [String])] = []
+        var longest = 2
+        for c in Companion.allCases {
+            guard let name = shortNames[c] else { continue }
+            let raw = Self.tokens(name)
+            guard !raw.isEmpty, !Self.isOnlyFiller(raw), raw.joined().count >= 2 else { continue }
+            let key = raw.map(Self.phonetic).joined()
+            let others = Self.names.filter { $0.key != c }.values.joined().map(Self.phonetic)
+            guard !others.contains(key) else { continue }
+            own.append((c, [key]))
+            longest = max(longest, raw.count)
+        }
+        longestName = longest
+        self.shortNames = shortNames
+        builtIn = own + Companion.allCases.map { c in (c, (Self.names[c] ?? []).map(Self.phonetic)) }
         var phrases: [(Companion, [String])] = []
         for c in Companion.allCases {
             for phrase in custom[c] ?? [] {
@@ -85,7 +106,9 @@ struct WakeMatcher: Sendable {
     var contextualStrings: [String] {
         var out: [String] = []
         for c in Companion.allCases {
-            for name in Set([c.shortName, c.fullName]) { out.append("Hey \(name)") }
+            for name in [c.shortName, c.fullName, shortNames[c]].compactMap({ $0 }) where !out.contains("Hey \(name)") {
+                out.append("Hey \(name)")
+            }
         }
         // A hint for Siri too, so the recognizer doesn't bend "Hey Siri" into "Hey Yuri".
         out.append("Hey Siri")
@@ -111,8 +134,9 @@ struct WakeMatcher: Sendable {
         for start in 0...min(Self.maxLeadingWords, words.count - 1) where Self.greetings.contains(raw[start]) {
             let next = start + 1
             guard next < words.count else { continue }
-            // One word, or two run together ("a cappella", "nef arith", "you re").
-            for span in [2, 1] where next + span <= words.count {
+            // One word, or two run together ("a cappella", "nef arith", "you re"), or as many as
+            // the owner's own name has ("big sis").
+            for span in stride(from: longestName, through: 1, by: -1) where next + span <= words.count {
                 let heard = words[next..<(next + span)].joined()
                 for (companion, names) in builtIn where names.contains(where: { Self.similar(heard, $0) }) {
                     return Match(companion: companion, remainder: raw[(next + span)...].joined(separator: " "))
@@ -186,6 +210,31 @@ struct WakeMatcher: Sendable {
             swap(&previous, &current)
         }
         return previous[b.count]
+    }
+
+    /// The short name inside a `name.<id>` memory: "Calls Capella “Elle”" → "Elle". Only a
+    /// quoted name counts (the hub keeps every one in that shape). The same rule as
+    /// `shortNameFromMemory` in apps/hub/cast-names.ts.
+    static func shortName(fromMemory content: String) -> String? {
+        guard let name = quoted(content) else { return nil }
+        let clean = OwnerProfile.tidy(name)
+        guard !clean.isEmpty, clean.count <= OwnerProfile.shortNameLimit, clean.split(separator: " ").count <= 3,
+              clean.first?.isLetter == true, clean.filter(\.isLetter).count >= 2,
+              clean.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " || $0 == "'" || $0 == "-" }) else { return nil }
+        return clean
+    }
+
+    /// The text inside the first pair of quotes (“…”, "…", 「…」), trimmed.
+    static func quoted(_ content: String) -> String? {
+        let pairs: [(Character, Character)] = [("“", "”"), ("\"", "\""), ("「", "」")]
+        for (open, close) in pairs {
+            if let start = content.firstIndex(of: open),
+               let end = content[content.index(after: start)...].firstIndex(of: close) {
+                let inner = content[content.index(after: start)..<end].trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+                if !inner.isEmpty { return inner }
+            }
+        }
+        return nil
     }
 
     /// The phrase inside a `wake.<id>` memory: "Calls Nef with “Hey Nef”" → "Hey Nef".
@@ -676,9 +725,10 @@ final class WakeListener {
     /// The owner's phrases changed, or the hub came up: reload them on the next start.
     func reloadPhrases() {
         Task {
-            let fetched = await Self.fetchHubPhrases()
-            if fetched.isEmpty, !hubPhrases.isEmpty { return }  // the hub is down: keep what we had
-            hubPhrases = fetched
+            guard let list = await HubClient.activePreferences() else { return }  // the hub is down: keep what we had
+            hubPhrases = Self.wakePhrases(in: list)
+            // Names set by asking her ("call Capella Elle from now on") show up in Settings too.
+            model.profile.adoptHubShortNames(OwnerProfile.shortNames(in: list))
             engine?.update(matcher: matcher())
         }
     }
@@ -727,20 +777,14 @@ final class WakeListener {
         for (companion, phrase) in model.profile.wakePhrases where !phrase.trimmingCharacters(in: .whitespaces).isEmpty {
             custom[companion, default: []].append(phrase)
         }
-        return WakeMatcher(custom: custom)
+        return WakeMatcher(custom: custom, shortNames: model.profile.customShortNames)
     }
 
     /// The owner's `wake.<id>` memories, which they may have set by asking her.
-    private static func fetchHubPhrases() async -> [Companion: [String]] {
-        let url = Services.hubURL.appending(path: "api/memories")
-        guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
-              let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["memories"] as? [[String: Any]] else { return [:] }
+    nonisolated static func wakePhrases(in list: [(key: String, content: String)]) -> [Companion: [String]] {
         var out: [Companion: [String]] = [:]
-        for memory in list {
-            guard let key = memory["key"] as? String, key.hasPrefix("wake."),
-                  (memory["status"] as? String ?? "active") == "active",
-                  let companion = Companion(rawValue: String(key.dropFirst("wake.".count))),
-                  let content = memory["content"] as? String,
+        for (key, content) in list where key.hasPrefix("wake.") {
+            guard let companion = Companion(rawValue: String(key.dropFirst("wake.".count))),
                   let phrase = WakeMatcher.phrase(fromMemory: content) else { continue }
             out[companion, default: []].append(phrase)
         }

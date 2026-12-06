@@ -47,11 +47,11 @@ Inputs: `from`, `to` (up to 31 days apart). `busy` blocks and `free` gaps with t
 
 ## What it changes
 
-The same rules as Google Calendar: only while **Allow changes** is on, read back in one sentence first, and run only on your clear yes. Deletes always ask.
+The same rules as Google Calendar: only while **Allow changes** is on, only when your latest message asks for that kind of change, read back first in the hub's own words, and run only on your clear yes, right after the read-back, by the companion who read it back. Deletes always ask. An edit or delete asks the Mac for the event first (`get`), so the read-back names it as it is ("Delete “Team sync” on Wed 10 Dec 10:00–10:30."); one that isn't found is refused. If the Mac doesn't answer a change in time, she says it may or may not have gone through and to check first; she never sends it again by herself.
 
 - **`add`**: `title`, `start` (`2026-12-09T10:00`, or `2026-12-09` for all day), `end` (default an hour; for all day, the last day), `allDay`, `calendar` (by name; default the Calendar app's default calendar), `location`, `notes`. Two calendars with the same name in different accounts get a question back: say "Work (iCloud)" or "Work (Exchange)".
-- **`edit`**: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series; a new time goes on that occurrence and the ones after it.
-- **`delete`**: `eventId`, `name`, `series` (every repeat, only when you say so).
+- **`edit`**: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series ("Change every repeat of “Standup” (the whole series): …"); a new time goes on that occurrence and the ones after it ("Change “Standup” on Sun 6 Dec 10:00–10:15 and every repeat after it: move it to …, and the later ones the same way.").
+- **`delete`**: `eventId`, `name`, `series` (every repeat, only when you say so: the whole series, read back as "…and every repeat of it (the whole series, past and future).").
 
 If the event is called something other than `name` when the change runs, nothing changes and she says so.
 
@@ -77,7 +77,7 @@ This connector works through the Mac app. In a plain browser, without the Mac ap
 - **Ids:** an event's `id` is its EventKit identifier and the occurrence's start, joined with `|`, so one day of a repeating event can be found.
 - **Times:** the hub turns your times into exact instants (and days for all-day events) before they go to the Mac, and puts the answers back on your clock.
 - **Timeout:** 10 seconds per call, set by the gateway.
-- **Size:** about 4,000 characters per result; at most 200 events per read from the Mac.
+- **Size:** about 4,000 characters per result; at most 200 events per read from the Mac. When a read comes back with 200, `agenda` and `search` carry a `note` that the list was cut, and `free` covers time only up to the last event read, saying so.
 
 ## Privacy and safety
 

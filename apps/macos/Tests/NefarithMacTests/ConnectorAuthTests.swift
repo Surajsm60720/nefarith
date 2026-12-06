@@ -50,6 +50,44 @@ final class FakeTransport: OAuthTransport, @unchecked Sendable {
     }
 }
 
+/// Holds every POST until `open()`, then answers with one fixed reply: a token endpoint that
+/// answers after something else has happened.
+final class GatedTransport: OAuthTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var gates: [CheckedContinuation<Void, Never>] = []
+    private var count = 0
+    private let status: Int
+    private let json: [String: Any]
+    private let unreachable: Bool
+
+    init(status: Int = 200, json: [String: Any] = [:], unreachable: Bool = false) {
+        self.status = status
+        self.json = json
+        self.unreachable = unreachable
+    }
+
+    var arrived: Int { lock.withLock { count } }
+
+    func open() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { gates = [] }
+            return gates
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func post(_ url: URL, form: [String: String]) async throws -> (status: Int, body: Data) {
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                count += 1
+                gates.append(continuation)
+            }
+        }
+        if unreachable { throw URLError(.cannotConnectToHost) }
+        return (status, try JSONSerialization.data(withJSONObject: json))
+    }
+}
+
 /// Plays the provider's side of the browser: sends back a redirect built from the request.
 @MainActor
 final class FakeBrowser: SignInBrowser {
@@ -238,12 +276,34 @@ final class TestClock: @unchecked Sendable {
         await #expect(throws: (any Error).self) { _ = try await URLSession.shared.data(from: url) }
     }
 
-    @Test func loopbackRefusesAForeignState() async throws {
+    @Test func loopbackTurnsAwayOtherStatesAndKeepsWaiting() async throws {
         let receiver = try await LoopbackReceiver.start(path: "/callback", state: "mine")
         let params = Task { try await receiver.wait() }
-        let url = try #require(URL(string: "\(receiver.redirectURI)?code=c&state=theirs"))
+        let base = receiver.redirectURI
+        func status(_ suffix: String) async throws -> Int {
+            let (_, response) = try await URLSession.shared.data(from: try #require(URL(string: base + suffix)))
+            return (response as? HTTPURLResponse)?.statusCode ?? 0
+        }
+        #expect(try await status("?code=c&state=theirs") == 400)
+        #expect(try await status("?code=c") == 400, "no state is not ours either")
+        #expect(try await status("?error=access_denied&state=theirs") == 400)
+        let favicon = try #require(URL(string: base.replacingOccurrences(of: "/callback", with: "/favicon.ico")))
+        let (_, other) = try await URLSession.shared.data(from: favicon)
+        #expect((other as? HTTPURLResponse)?.statusCode == 404)
+        // Still listening: the real redirect ends it.
+        #expect(try await status("?code=real&state=mine") == 200)
+        let got = try await params.value
+        #expect(got["code"] == "real")
+        try? await Task.sleep(for: .milliseconds(200))
+        await #expect(throws: (any Error).self) { _ = try await status("?code=again&state=mine") }
+    }
+
+    @Test func loopbackEndsOnTheProvidersErrorWithOurState() async throws {
+        let receiver = try await LoopbackReceiver.start(path: "/callback", state: "mine")
+        let params = Task { try await receiver.wait() }
+        let url = try #require(URL(string: "\(receiver.redirectURI)?error=access_denied&state=mine"))
         _ = try? await URLSession.shared.data(from: url)
-        await #expect(throws: SignInError.stateMismatch) { _ = try await params.value }
+        await #expect(throws: SignInError.denied) { _ = try await params.value }
     }
 }
 
@@ -631,8 +691,113 @@ final class TestClock: @unchecked Sendable {
         let (accounts, hub, _, _, _) = make(.fake(.pkce), connector: connector, store: store)
         await hub.setListed(nil)
         let problem = await accounts.signOut(connector, "u1")
-        #expect(problem != nil)
+        #expect(problem == ConnectorAccounts.signOutHubDown)
+        #expect(problem?.contains("restarts") == false, "the hub keeps accounts in its database, so a restart doesn't forget them")
         #expect(store.token("fake.u1.token") == nil)
+    }
+
+    @Test func theHubForgetsAccountsSignedOutWhileItWasDown() async {
+        // u1 was signed out with the hub down: the hub still lists it, the Keychain has nothing.
+        let store = FakeTokenStore(["fake.u2.token": "b", "fake.u2.expires_at": ConnectorTime.iso(TestClock().now.addingTimeInterval(3600))])
+        let connector = oauthConnector(accounts: [.init(account: "u1"), .init(account: "u2")], multi: true)
+        let (accounts, hub, _, _, _) = make(.fake(.pkce), connector: connector, store: store)
+        await accounts.hubConnected(ConnectorList(master: .init(enabled: true, source: "default"), connectors: [connector]))
+        #expect(await hub.deleted == ["fake.u1"])
+        #expect(await hub.accountPuts.map(\.account) == ["u2"])
+    }
+
+    @Test func aTokenConnectorsAccountsAreLeftAlone() async {
+        var plain = oauthConnector(accounts: [.init(account: "u1")])
+        plain.auth = .init(kind: "token", provider: nil, flow: nil, scopes: [], multiAccount: false)
+        let (accounts, hub, _, _, _) = make(.fake(.pkce), connector: plain)
+        await accounts.hubConnected(ConnectorList(master: .init(enabled: true, source: "default"), connectors: [plain]))
+        #expect(await hub.deleted.isEmpty)
+    }
+
+    private func gated(_ transport: GatedTransport, _ connector: HubConnector, store: FakeTokenStore) -> (ConnectorAccounts, FakeConnectorHub) {
+        let hub = FakeConnectorHub(ConnectorList(master: .init(enabled: true, source: "default"), connectors: [connector]))
+        let accounts = ConnectorAccounts(hub: hub, store: store, providers: ["fake": .fake(.pkce)], transport: transport, browser: FakeBrowser(), now: { TestClock().now })
+        return (accounts, hub)
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        let end = Date().addingTimeInterval(5)
+        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func aRefreshThatAnswersAfterSignOutKeepsNothing() async {
+        let store = FakeTokenStore(["fake.u1.token": "old", "fake.u1.refresh_token": "r-1"])
+        let connector = oauthConnector(accounts: [.init(account: "u1")])
+        let transport = GatedTransport(status: 200, json: ["access_token": "late", "refresh_token": "r-2", "expires_in": 3600])
+        let (accounts, hub) = gated(transport, connector, store: store)
+        let refresh = Task { await accounts.refresh(connector, "u1") }
+        await waitFor { transport.arrived == 1 }
+        #expect(await accounts.signOut(connector, "u1") == nil)
+        transport.open()
+        #expect(await refresh.value == false)
+        #expect(store.accounts().filter { $0.hasPrefix("fake.u1.") }.isEmpty, "nothing kept for a signed-out account")
+        #expect(await hub.accountPuts.isEmpty, "nothing pushed to the hub")
+        #expect(await hub.deleted == ["fake.u1"])
+        #expect(accounts.scheduled["fake.u1"] == nil && !accounts.hasTimer("fake", "u1"))
+    }
+
+    @Test func aRefreshThatFailsAfterSignOutDoesntRetry() async {
+        for transport in [GatedTransport(status: 503), GatedTransport(unreachable: true)] {
+            let store = FakeTokenStore(["fake.u1.token": "old", "fake.u1.refresh_token": "r-1"])
+            let connector = oauthConnector(accounts: [.init(account: "u1")])
+            let (accounts, _) = gated(transport, connector, store: store)
+            let refresh = Task { await accounts.refresh(connector, "u1") }
+            await waitFor { transport.arrived == 1 }
+            await accounts.signOut(connector, "u1")
+            transport.open()
+            #expect(await refresh.value == false)
+            #expect(!accounts.hasTimer("fake", "u1"), "no retry set after sign-out")
+            #expect(!accounts.needsSignInAgain(connector, .init(account: "u1")))
+        }
+    }
+
+    @Test func aRotatedRefreshTokenThatCantBeSavedAsksToSignInAgain() async throws {
+        let store = FakeTokenStore(["fake.u1.token": "old", "fake.u1.refresh_token": "r-1"])
+        store.failSaves = [".refresh_token"]
+        let account = HubConnector.Account(account: "u1")
+        let connector = oauthConnector(accounts: [account])
+        let (accounts, hub, transport, _, _) = make(.fake(.pkce), connector: connector, store: store)
+        transport.answer("/token", 200, ["access_token": "new", "refresh_token": "r-2", "expires_in": 3600])
+        #expect(await !accounts.refresh(connector, "u1"))
+        #expect(accounts.needsSignInAgain(connector, account))
+        #expect(accounts.problem(connector, account) == "Couldn't save the new sign-in. Sign in again.")
+        // The old refresh token was spent by the rotation: it's not kept to fail later.
+        #expect(store.token("fake.u1.refresh_token") == nil)
+        // The new access token still works until it expires.
+        #expect(store.token("fake.u1.token") == "new")
+        #expect(await hub.accountPuts.last?.values["token"] == .some("new"))
+        #expect(accounts.scheduled["fake.u1"] == nil && !accounts.hasTimer("fake", "u1"))
+    }
+
+    @Test func aRefreshTokenThatDoesntRotateIsLeftAlone() async {
+        let store = FakeTokenStore(["fake.u1.token": "old", "fake.u1.refresh_token": "r-1"])
+        store.failSaves = [".refresh_token"]
+        let account = HubConnector.Account(account: "u1")
+        let connector = oauthConnector(accounts: [account])
+        let (accounts, _, transport, _, _) = make(.fake(.pkce), connector: connector, store: store)
+        transport.answer("/token", 200, ["access_token": "new", "refresh_token": "r-1", "expires_in": 3600])
+        #expect(await accounts.refresh(connector, "u1"))
+        #expect(!accounts.needsSignInAgain(connector, account))
+        #expect(store.token("fake.u1.refresh_token") == "r-1")
+    }
+
+    @Test func aSignInWhoseRefreshTokenCantBeSavedSaysSo() async {
+        let connector = oauthConnector()
+        let (accounts, hub, transport, browser, store) = make(.fake(.pkce), connector: connector)
+        store.failSaves = [".refresh_token"]
+        transport.answer("/token", 200, ["access_token": "acc-1", "refresh_token": "ref-1", "expires_in": 3600])
+        browser.respond = { parts in URL(string: "nefarith://oauth/fake?code=c&state=\(query(parts)["state"] ?? "")") }
+        await hub.setIdentify("u-9")
+        accounts.signIn(connector)
+        await settle(accounts, connector)
+        let account = HubConnector.Account(account: "u-9")
+        #expect(accounts.needsSignInAgain(connector, account))
+        #expect(accounts.problem(connector, account) == ConnectorAccounts.unsavedSignIn)
     }
 
     @Test func noProviderEntryMeansNotInThisVersion() {

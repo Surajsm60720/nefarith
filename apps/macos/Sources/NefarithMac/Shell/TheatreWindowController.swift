@@ -46,6 +46,10 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private let placeholder: NSHostingView<AnyView>
     private var placeholderShown: Bool?
     private let contentController: WKUserContentController
+    /// Two-finger swipes that close the page's drawer (left) or Script (right).
+    private let swipes = SwipeTracker()
+    /// What a swipe may close now, as the page last said.
+    private var pageSwipes = SwipeAllowance()
 
     init(model: AppModel, actions: AppDelegate) {
         self.model = model
@@ -104,6 +108,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         installNativeScript()
         showPlaceholder(true)
         observeServices()
+        setUpSwipes()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -157,6 +162,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
 
     func reload() {
         model.theatreReady = false
+        pageSwipes = SwipeAllowance()
         loadedURL = nil
         loadIfReady()
     }
@@ -209,6 +215,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         guard loadedURL != url else { return }
         loadedURL = url
         model.theatreReady = false
+        pageSwipes = SwipeAllowance()
         syncReminderFlags(force: true)
         webView.load(URLRequest(url: url))
     }
@@ -265,6 +272,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             }
         case "zoom":
             window?.performZoom(nil)
+        case "swipes":
+            pageSwipes = Self.swipeAllowance(message)
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
@@ -285,6 +294,44 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         default:
             break
         }
+    }
+
+    // MARK: Swipes
+
+    /// The drawer leaves to the left and the Script to the right, so each closes with a swipe that
+    /// way, following the fingers. The page says what's open and whether the pointer is over
+    /// something that scrolls sideways; with nothing open no swipe is taken, so scrolling and the
+    /// stage behave as before. WebKit's own back/forward swipe stays off: the page is one app.
+    private func setUpSwipes() {
+        swipes.allowance = { [weak self] _ in
+            guard let self, self.window?.attachedSheet == nil else { return SwipeAllowance() }
+            return self.pageSwipes
+        }
+        swipes.changed = { [weak self] direction, progress in self?.sendSwipe(direction, progress: progress, end: nil) }
+        swipes.ended = { [weak self] direction, completed in
+            self?.sendSwipe(direction, progress: completed ? 1 : 0, end: completed ? "closed" : "open")
+        }
+        webView.swipes = swipes
+        webView.discreteSwipe = { [weak self] direction in self?.sendSwipe(direction, progress: 1, end: "closed") }
+    }
+
+    private func sendSwipe(_ direction: SwipeDirection, progress: CGFloat, end: String?) {
+        guard model.theatreReady else { return }
+        let js = "window.dispatchEvent(new CustomEvent('nefarith:native', { detail: \(Self.swipeJSON(direction, progress: progress, end: end)) }))"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// `{type:"swipe", target, amount, end?}`: the drawer for a swipe left, the Script for a swipe right.
+    nonisolated static func swipeJSON(_ direction: SwipeDirection, progress: CGFloat, end: String?) -> String {
+        let target = direction == .left ? "drawer" : "script"
+        let amount = (min(max(progress, 0), 1) * 1000).rounded() / 1000
+        let tail = end.map { #","end":"\#($0)""# } ?? ""
+        return #"{"type":"swipe","target":"\#(target)","amount":\#(amount)\#(tail)}"#
+    }
+
+    /// The page's `{type:"swipes", drawer, script, hscroll}`.
+    nonisolated static func swipeAllowance(_ message: [String: Any]) -> SwipeAllowance {
+        SwipeAllowance(right: message["script"] as? Bool == true, left: message["drawer"] as? Bool == true, blocked: message["hscroll"] as? Bool == true)
     }
 
     // MARK: Window
@@ -412,10 +459,27 @@ private struct TheatrePlaceholder: View {
     }
 }
 
-/// Remembers the last mouse-down, so a drag the page asks for can start from it.
+/// Remembers the last mouse-down, so a drag the page asks for can start from it, and gives
+/// sideways swipes to the theatre's swipe tracker before WebKit scrolls with them.
 final class TheatreWebView: WKWebView {
     private(set) var lastMouseDown: NSEvent?
     private(set) var lastMouseDownAt = Date.distantPast
+    var swipes: SwipeTracker?
+    /// A three-finger swipe ("Swipe between pages" set to three fingers) the tracker allowed.
+    var discreteSwipe: ((SwipeDirection) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        if swipes?.scrollWheel(event) == true { return }
+        super.scrollWheel(with: event)
+    }
+
+    override func swipe(with event: NSEvent) {
+        if let direction = swipes?.swipe(event) {
+            discreteSwipe?(direction)
+            return
+        }
+        super.swipe(with: event)
+    }
 
     override func mouseDown(with event: NSEvent) {
         lastMouseDown = event

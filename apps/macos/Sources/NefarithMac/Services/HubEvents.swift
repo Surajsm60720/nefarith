@@ -128,6 +128,14 @@ final class HubEvents {
                 model.memoriesWaiting = max(0, waiting)
                 NativeTalk.log("events: \(MemoryBadge.text(waiting) ?? "no memories waiting")")
             }
+        case "names":
+            // What the owner calls someone changed (on the page, in Memory, or by asking her):
+            // Settings and the wake words follow, unless edits here haven't reached the hub yet.
+            if let names = event.json["names"] as? [String: String] {
+                var parsed: [Companion: String] = [:]
+                for (id, name) in names { if let c = Companion(rawValue: id) { parsed[c] = name } }
+                model.profile.adoptHubShortNames(parsed)
+            }
         case "reminder":
             if let reminder = FiredReminder(json: event.json) { onReminder(reminder) }
         case "connectors":

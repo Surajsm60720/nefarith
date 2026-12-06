@@ -14,7 +14,7 @@ import { z } from "zod";
 
 /** The op families and their ops. One today: the Mac's calendars. */
 export const MAC_REQUEST_OPS = {
-  calendar: ["status", "agenda", "search", "free", "add", "edit", "delete"],
+  calendar: ["status", "agenda", "search", "free", "get", "add", "edit", "delete"],
 } as const;
 export type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
 export type MacRequestOp<F extends MacRequestFamily> = (typeof MAC_REQUEST_OPS)[F][number];
@@ -47,11 +47,13 @@ export type MacReply = z.infer<typeof macReplyBody>;
 /** A little under the gateway's 10 s, so the connector can say what happened. */
 export const MAC_REQUEST_TIMEOUT_MS = 7_000;
 
-/** The Mac didn't answer, or isn't there. */
+/** The Mac didn't answer, or isn't there. `timedOut`: it was sent and no answer came, so it may have been done. */
 export class MacUnavailable extends Error {
-  constructor(message: string) {
+  readonly timedOut: boolean;
+  constructor(message: string, timedOut = false) {
     super(message);
     this.name = "MacUnavailable";
+    this.timedOut = timedOut;
   }
 }
 
@@ -81,7 +83,7 @@ export function createMacRequests(timeoutMs = MAC_REQUEST_TIMEOUT_MS) {
         };
         const timer = setTimeout(() => {
           finish();
-          reject(new MacUnavailable("The Mac app didn't answer in time."));
+          reject(new MacUnavailable("The Mac app didn't answer in time.", true));
         }, timeoutMs);
         const stop = () => {
           finish();

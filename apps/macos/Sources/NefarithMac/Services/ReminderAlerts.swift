@@ -286,7 +286,7 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
             return
         }
         let content = UNMutableNotificationContent()
-        content.title = reminder.companion.shortName
+        content.title = reminder.companion.fullName
         content.body = reminder.line
         content.categoryIdentifier = Self.category
         content.threadIdentifier = "reminders"

@@ -13,6 +13,16 @@ import type { z } from "zod";
 export type ConnectorTier = "read" | "draft" | "write";
 export const CONNECTOR_TIERS = ["read", "draft", "write"] as const satisfies readonly ConnectorTier[];
 
+/**
+ * What kind of change an action makes, matched against what the owner's latest message asks for
+ * (consent.ts `changesAsked`): a draft needs "draft…", an add "add…", and so on.
+ */
+export type ChangeKind = "draft" | "add" | "edit" | "delete";
+export const CHANGE_KINDS = ["draft", "add", "edit", "delete"] as const satisfies readonly ChangeKind[];
+
+/** What a write's look-up found: the read-back the owner hears, and the params to run with (re-checked). */
+export type Prepared = { summary: string; params?: unknown };
+
 export type ConnectorAction = {
   id: string;
   tier: ConnectorTier;
@@ -20,8 +30,17 @@ export type ConnectorAction = {
   description: string;
   /** Params schema; an empty object when there are none. */
   input: z.ZodType;
+  /** A write's kind of change; left out, it's read from the id (add/create → add, delete/remove → delete, else edit). Drafts are "draft". */
+  change?: Exclude<ChangeKind, "draft">;
   /** One plain sentence saying what a draft or write will do, read back before it runs. Gets the parsed params. */
   summary?(params: unknown): string;
+  /**
+   * A write that touches something already there (an edit, a delete): looks it up before the change
+   * is read back, and says what will really happen from what it found ("Delete “Team sync” on Wed
+   * 10 Dec 10:00–10:30."). Throws plain words to refuse (not found, the name doesn't match). Used
+   * instead of `summary`.
+   */
+  prepare?(params: unknown, ctx: AdapterContext): Promise<Prepared>;
 };
 
 export type ConnectorSecret = {

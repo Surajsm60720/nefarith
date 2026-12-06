@@ -8,19 +8,16 @@ import Observation
 /// connector's page (`requestFullAccessToEvents`, macOS 14+; Info.plist has
 /// `NSCalendarsFullAccessUsageDescription`). The app isn't sandboxed, so no calendars
 /// entitlement is needed.
+///
+/// This class is what the UI watches (access, asking). The event store and every fetch and save
+/// live in `EventKitCalendar`, an actor on its own serial queue, so a long read never holds up
+/// the main thread.
 @MainActor
 @Observable
 final class AppleCalendar {
     private(set) var access: CalendarAccess = AppleCalendar.currentAccess()
     private(set) var asking = false
-    /// Made on first use: tests and the screenshot renders never open the event store.
-    @ObservationIgnored private var opened: EKEventStore?
-    private var store: EKEventStore {
-        if let opened { return opened }
-        let made = EKEventStore()
-        opened = made
-        return made
-    }
+    @ObservationIgnored private let events = EventKitCalendar()
     @ObservationIgnored private var watcher: NSObjectProtocol?
 
     init() {
@@ -52,13 +49,7 @@ final class AppleCalendar {
         guard !asking else { return }
         asking = true
         defer { asking = false }
-        do {
-            _ = try await store.requestFullAccessToEvents()
-        } catch {
-            NativeTalk.log("calendar: access request failed")
-        }
-        // A fresh store sees the new permission.
-        opened = nil
+        await events.requestAccess()
         refreshAccess()
     }
 
@@ -67,8 +58,53 @@ final class AppleCalendar {
 
     // MARK: Requests from the hub
 
-    /// Runs one request and posts the reply. Never throws: a failure is the reply.
+    /// Runs one request off the main thread and posts the reply. Never throws: a failure is the reply.
     func handle(_ request: CalendarRequest) async {
+        let body = await events.reply(to: request)
+        refreshAccess()
+        guard let body else { return }
+        await Self.post(body)
+    }
+
+    /// `POST /api/mac/replies` as the Mac app (no Origin). The hub drops late replies.
+    nonisolated private static func post(_ body: Data) async {
+        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/replies"), timeoutInterval: 4)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        request.httpBody = body
+        _ = try? await URLSession.shared.data(for: request)
+    }
+}
+
+/// The EventKit side: owns the event store and runs every request on its own serial queue.
+actor EventKitCalendar {
+    private let queue = DispatchSerialQueue(label: "nefarith.eventkit", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    /// Made on first use: tests and the screenshot renders never open the event store.
+    private var opened: EKEventStore?
+    private var store: EKEventStore {
+        if let opened { return opened }
+        let made = EKEventStore()
+        opened = made
+        return made
+    }
+
+    func requestAccess() async {
+        let store = self.store
+        let granted: Void? = await withCheckedContinuation { continuation in
+            store.requestFullAccessToEvents { _, error in
+                continuation.resume(returning: error == nil ? () : nil)
+            }
+        }
+        if granted == nil { NativeTalk.log("calendar: access request failed") }
+        // A fresh store sees the new permission.
+        opened = nil
+    }
+
+    /// The reply body for one request (nil only if it couldn't be encoded).
+    func reply(to request: CalendarRequest) -> Data? {
         let reply: [String: Any]
         do {
             reply = CalendarReply.ok(request.id, try run(request.op, request.params))
@@ -77,12 +113,11 @@ final class AppleCalendar {
         } catch {
             reply = CalendarReply.failed(request.id, CalendarFailure(status: .failed, message: "Calendar couldn't do that: \(error.localizedDescription)"))
         }
-        guard let body = try? JSONSerialization.data(withJSONObject: reply) else { return }
-        await Self.post(body)
+        return try? JSONSerialization.data(withJSONObject: reply)
     }
 
     private func run(_ op: CalendarOp, _ params: [String: Any]) throws -> [String: Any] {
-        refreshAccess()
+        let access = AppleCalendar.currentAccess()
         if op == .status {
             return ["access": access.wire, "calendars": access.granted ? store.calendars(for: .event).count : 0]
         }
@@ -92,11 +127,14 @@ final class AppleCalendar {
             return [:]
         case .agenda, .free:
             let range = try CalendarParams.range(params)
-            return CalendarReply.events(items(from: range.from, to: range.to))
+            return CalendarReply.events(CalendarWindows.collect(from: range.from, to: range.to, fetch: items))
         case .search:
             let range = try CalendarParams.range(params)
             guard let query = CalendarParams.text(params["query"], max: 100) else { throw CalendarFailure.invalid("Search for what?") }
-            return CalendarReply.events(items(from: range.from, to: range.to).filter { $0.matches(query) })
+            return CalendarReply.events(CalendarWindows.collect(from: range.from, to: range.to, fetch: items, keep: { $0.matches(query) }))
+        case .get:
+            guard let id = ((params["id"] ?? params["eventId"]) as? String).flatMap(EventID.init(raw:)) else { throw CalendarFailure.invalid("Which event? Its id didn't come through.") }
+            return ["event": Self.item(try find(id)).json()]
         case .add:
             return try add(EventDraft.parse(params))
         case .edit:
@@ -174,14 +212,15 @@ final class AppleCalendar {
     }
 
     /// The occurrence the id names: repeats share an identifier, so the start picks the day.
+    /// No match there is `notFound`, never the series' first occurrence.
     private func find(_ id: EventID) throws -> EKEvent {
-        if let at = id.occurrence {
-            let predicate = store.predicateForEvents(withStart: at.addingTimeInterval(-86_400), end: at.addingTimeInterval(86_400), calendars: nil)
-            let same = store.events(matching: predicate).filter { $0.eventIdentifier == id.identifier }
-            if let exact = same.min(by: { abs($0.startDate.timeIntervalSince(at)) < abs($1.startDate.timeIntervalSince(at)) }) { return exact }
-        }
-        if let event = store.event(withIdentifier: id.identifier) { return event }
-        throw CalendarFailure.notFound("That event wasn't found. Look it up again with agenda or search.")
+        let store = self.store
+        return try EventLookup.resolve(
+            id,
+            near: { store.events(matching: store.predicateForEvents(withStart: $0, end: $1, calendars: nil)) },
+            byIdentifier: { store.event(withIdentifier: id.identifier) },
+            identifier: \.eventIdentifier,
+            start: \.startDate)
     }
 
     /// A repeating event's first occurrence (EventKit's `event(withIdentifier:)` gives that one).
@@ -210,15 +249,5 @@ final class AppleCalendar {
             notes: event.notes,
             recurring: event.hasRecurrenceRules,
             free: event.availability == .free || declined)
-    }
-
-    /// `POST /api/mac/replies` as the Mac app (no Origin). The hub drops late replies.
-    nonisolated private static func post(_ body: Data) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/replies"), timeoutInterval: 4)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
-        request.httpBody = body
-        _ = try? await URLSession.shared.data(for: request)
     }
 }

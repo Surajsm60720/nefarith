@@ -85,7 +85,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     const parsed = secretsBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send each token as a string, or null to clear it.", reason: "invalid" });
     const result = await connectors.setAccountSecrets(id, who.data, parsed.data);
-    if (!result.ok) return reply.code(result.reason === "identify" ? 502 : 400).send({ error: result.error, reason: result.reason });
+    if (!result.ok) return reply.code(result.reason === "identify" ? 502 : result.reason === "not-found" ? 404 : 400).send({ error: result.error, reason: result.reason });
     // The old route answers as it always did.
     if (legacy) return { secrets: result.secrets };
     return { account: result.account, secrets: result.secrets, accounts: result.accounts };

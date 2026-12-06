@@ -7,7 +7,7 @@ import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import { createConnectorToolbox } from "../tools.ts";
 import { NeedsRefresh, type AdapterContext, type ConnectorAccount } from "../types.ts";
-import { addSummary, deleteSummary, editSummary, freeTime, readTime, resolveSpan, spanWords } from "./calendar-shared.ts";
+import { addSummary, deleteReadBack, deleteSummary, editSummary, freeTime, readTime, resolveSpan, spanWords, type EditInput } from "./calendar-shared.ts";
 import { CALENDAR_API, createGoogleCalendarConnector, eventKey, googleCalendarConnector, readEventKey } from "./googlecalendar.ts";
 
 /** Made-up tokens: never real ones. */
@@ -20,7 +20,7 @@ const NOW = Date.parse("2026-12-06T10:00:00Z");
 type Sent = { method: string; path: string; query: URLSearchParams; token: string; body: unknown };
 type Ev = Record<string, unknown> & { id: string };
 
-function world() {
+function world(opts: { cutCalendar?: string } = {}) {
   const calendars: Record<string, { id: string; summary: string; primary?: boolean; accessRole: string; hidden?: boolean; summaryOverride?: string }[]> = {
     [TOKEN_ME]: [
       { id: "me@gmail.com", summary: "me@gmail.com", primary: true, accessRole: "owner" },
@@ -61,9 +61,12 @@ function world() {
     if (!match[2]) {
       if (method === "POST") return json(200, { id: "new1", ...body });
       const q = parsed.searchParams.get("q")?.toLowerCase();
-      return json(200, { items: q ? list.filter((event) => String(event.summary).toLowerCase().includes(q)) : list });
+      const items = q ? list.filter((event) => String(event.summary).toLowerCase().includes(q)) : list;
+      return json(200, { items, ...(opts.cutCalendar === match[1] ? { nextPageToken: "more" } : {}) });
     }
-    const event = list.find((entry) => entry.id === match[2]) ?? (list.some((entry) => entry.recurringEventId === match[2]) ? { id: match[2], summary: "Yoga" } : undefined);
+    // The series: it started on 1 Nov, daily at 07:00 for an hour.
+    const master = { id: match[2], summary: "Yoga", recurrence: ["RRULE:FREQ=DAILY"], start: { dateTime: "2026-11-01T07:00:00+05:30", timeZone: ZONE }, end: { dateTime: "2026-11-01T08:00:00+05:30", timeZone: ZONE } };
+    const event = list.find((entry) => entry.id === match[2]) ?? (list.some((entry) => entry.recurringEventId === match[2]) ? master : undefined);
     if (!event) return json(404, { error: { code: 404, message: "Not Found" } });
     if (method === "PATCH") return json(200, { ...event, ...body });
     if (method === "DELETE") return json(204, null);
@@ -113,6 +116,10 @@ describe("calendar times and read-backs", () => {
     assert.equal(editSummary({ eventId: "x", end: "2026-12-10T12:30" }, ZONE), "Change that event: end it at Thu 10 Dec 12:30.");
     assert.equal(deleteSummary({ eventId: "x", name: "Standup", series: true }), "Delete “Standup” and every repeat of it.");
     assert.equal(addSummary({ title: "Odd", start: "2026-03-08T02:30" }, "America/New_York"), "Add “Odd”, 2026-03-08T02:30.");
+    // A long title is cut, so the scope and time words always survive the 300-character line.
+    const long = deleteReadBack({ title: "Quarterly planning ".repeat(12), when: "Wed 10 Dec 10:00–10:30" }, "following");
+    assert.ok(long.length < 200, String(long.length));
+    assert.match(long, /…” on Wed 10 Dec 10:00–10:30 and every repeat after it\.$/);
   });
 
   it("finds free time between busy blocks", () => {
@@ -231,6 +238,60 @@ describe("google calendar connector", () => {
     assert.deepEqual(readEventKey("a~b@c"), { eventId: "a", calendarId: "b@c" });
   });
 
+  it("reads an edit or delete back from the event as it is, and refuses one it can't find", async () => {
+    const { adapter } = world();
+    const edit = adapter.manifest.actions.find((action) => action.id === "edit")!;
+    const del = adapter.manifest.actions.find((action) => action.id === "delete")!;
+    const dentist = eventKey("dent1", "me@gmail.com");
+    assert.deepEqual(await del.prepare!({ eventId: dentist }, ctxOf()), { summary: "Delete “Dentist” on Sun 6 Dec 17:00–18:00.", params: { eventId: dentist, name: "Dentist" } });
+    const moved = await edit.prepare!({ eventId: dentist, start: "2026-12-07T11:00", end: "2026-12-07T11:30", title: "Checkup" }, ctxOf());
+    assert.equal(moved.summary, "Change “Dentist” on Sun 6 Dec 17:00–18:00: move it to Mon 7 Dec 11:00–11:30, rename it “Checkup”.");
+    assert.equal((moved.params as EditInput).name, "Dentist");
+    await assert.rejects(del.prepare!({ eventId: eventKey("nope", "me@gmail.com") }, ctxOf()), /wasn't found/);
+    // The series' own id (its master) is refused: deleting it would take every repeat while naming one date.
+    await assert.rejects(del.prepare!({ eventId: eventKey("yoga", "me@gmail.com") }, ctxOf()), /whole repeating series/);
+    await assert.rejects(edit.prepare!({ eventId: eventKey("yoga", "me@gmail.com"), start: "2026-12-08T06:00" }, ctxOf()), /whole repeating series/);
+    await assert.rejects(del.prepare!({ eventId: dentist, name: "Standup" }, ctxOf()), /called “Dentist”, not “Standup”/);
+    // Every repeat: said plainly.
+    const yoga = eventKey("yoga_20261206T013000Z", "me@gmail.com");
+    assert.equal((await del.prepare!({ eventId: yoga, series: true }, ctxOf())).summary, "Delete “Yoga” and every repeat of it (the whole series, past and future).");
+    assert.equal((await edit.prepare!({ eventId: yoga, title: "Morning yoga", series: true }, ctxOf())).summary, "Change every repeat of “Yoga” (the whole series): rename it “Morning yoga”.");
+  });
+
+  it("moves every repeat by time only, keeping the series' own first day", async () => {
+    const { adapter, sent } = world();
+    const edit = adapter.manifest.actions.find((action) => action.id === "edit")!;
+    const yoga = eventKey("yoga_20261206T013000Z", "me@gmail.com");
+    const input = { eventId: yoga, start: "2026-12-06T06:30", end: "2026-12-06T07:15", series: true };
+    assert.equal((await edit.prepare!(input, ctxOf())).summary, "Change every repeat of “Yoga” (the whole series): move it to 06:30–07:15, each on its own day.");
+    const result = (await adapter.invoke("edit", input, ctxOf())) as { every?: boolean };
+    assert.equal(result.every, true);
+    const patch = sent.find((entry) => entry.method === "PATCH")!;
+    assert.ok(patch.path.endsWith("/events/yoga"));
+    // The master keeps 1 Nov; only the time of day and the length change.
+    assert.deepEqual(patch.body, { start: { dateTime: "2026-11-01T06:30:00+05:30", timeZone: ZONE }, end: { dateTime: "2026-11-01T07:15:00+05:30", timeZone: ZONE } });
+    // Nor does the master's own id get through the change itself.
+    await assert.rejects(adapter.invoke("delete", { eventId: eventKey("yoga", "me@gmail.com"), name: "Yoga" }, ctxOf()), /whole repeating series/);
+    assert.ok(!sent.some((entry) => entry.method === "DELETE"));
+    // Another day, or all day, for every repeat: refused, nothing sent.
+    await assert.rejects(adapter.invoke("edit", { eventId: yoga, start: "2026-12-07T07:00", series: true }, ctxOf()), /Moving every repeat to another day/);
+    await assert.rejects(edit.prepare!({ eventId: yoga, allDay: true, series: true }, ctxOf()), /all day/);
+    assert.equal(sent.filter((entry) => entry.method === "PATCH").length, 1);
+  });
+
+  it("says when a calendar had more events than one answer holds", async () => {
+    const { adapter } = world({ cutCalendar: "rin@work.example" });
+    const free = (await adapter.invoke("free", { from: "2026-12-06T09:00", to: "2026-12-06T18:00" }, ctxOf())) as { to: string; note?: string; free: { when: string }[] };
+    assert.match(free.note!, /^The list was cut/);
+    // Only up to the last event read (Offsite at 12:00) is known.
+    assert.equal(free.to, "2026-12-06T12:00+05:30");
+    assert.deepEqual(free.free.map((slot) => slot.when), ["Sun 6 Dec 09:00–10:00", "Sun 6 Dec 10:15–12:00"]);
+    const agenda = (await adapter.invoke("agenda", {}, ctxOf())) as { note?: string };
+    assert.match(agenda.note!, /cut/);
+    const whole = (await world().adapter.invoke("free", { from: "2026-12-06T09:00", to: "2026-12-06T18:00" }, ctxOf())) as { note?: string };
+    assert.equal(whole.note, undefined);
+  });
+
   it("asks for a refresh on 401", async () => {
     const { adapter } = world();
     const ctx = ctxOf("111");
@@ -257,8 +318,13 @@ describe("google calendar connector", () => {
     assert.ok((await connectors.setAccountSecrets("googlecalendar", "new", { token: TOKEN_ME })).ok);
     assert.ok((await connectors.setAccountSecrets("googlecalendar", "new", { token: TOKEN_WORK })).ok);
     adapter.identify = identify;
-    const turn = (message: string, text: string) =>
-      createConnectorToolbox({ connectors, threadId: "t", agentId: "nef", ownerText: text, ownerMessage: message });
+    // Each turn's reply counts as saved: the next owner message comes right after it.
+    let last: { id: string; agent: string } | null = null;
+    const turn = (message: string, text: string) => {
+      const box = createConnectorToolbox({ connectors, threadId: "t", agentId: "nef", ownerText: text, ownerMessage: message, lastReply: last, replyMessage: `r-${message}` });
+      last = { id: `r-${message}`, agent: "nef" };
+      return box;
+    };
     const first = await turn("m1", "add dentist to my work calendar tuesday 10").apply({
       id: "c",
       name: "connector_invoke",
@@ -278,6 +344,8 @@ describe("google calendar connector", () => {
       input: { connector: "googlecalendar", action: "delete", params: { eventId: eventKey("dent1", "me@gmail.com"), name: "Dentist" } },
     });
     assert.equal(del.status, "pending");
+    // Read back from the event as it is, with its own title and time.
+    assert.match(del.content, />Delete “Dentist” on Sun 6 Dec 17:00–18:00\.</);
     const no = await turn("m4", "no wait").apply({ id: "c", name: "connector_confirm", input: { pending: /id="([^"]+)"/.exec(del.content)![1]! } });
     assert.match(no.content, /^Cancelled/);
     assert.ok(!sent.some((entry) => entry.method === "DELETE"));

@@ -40,7 +40,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: "Who you are, who greets you, and how Nefarith starts."
         case .chat: "The model the companions think with."
         case .voice: "How they sound, and how they hear you."
-        case .shortcuts: "Keys that work from any app."
+        case .shortcuts: "Keys, phrases, and the names you call them."
         case .permissions: "What Nefarith may use on this Mac."
         case .connectors: "Services they can use, and the accounts you sign in with."
         case .appearance: "Light or dark, and how they show what they're doing."
@@ -81,13 +81,43 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 @Observable
 final class SettingsNavigation {
     var selection: SettingsSection = .general
-    /// Pages opened inside Connections (the Connectors list, a connector); empty at its first page.
-    var connections: [ConnectionsRoute] = []
+    /// Pages opened inside Connections (the Connectors list, a connector), and the ones gone back from.
+    var history = PageHistory<ConnectionsRoute>()
+    /// A two-finger swipe back or forward, while the fingers are on the trackpad and it settles.
+    var swipe: PageSwipe?
+
+    /// The pages open inside Connections; empty at its first page.
+    var connections: [ConnectionsRoute] { history.path }
 
     /// Opens a section at its first page.
     func show(_ section: SettingsSection) {
         selection = section
-        connections = []
+        history = PageHistory()
+        swipe = nil
+    }
+
+    func canGo(_ move: PageMove) -> Bool { connectionsPath(after: move) != nil }
+
+    /// The pages a move would show inside Connections, or nil when there's nowhere to go.
+    func connectionsPath(after move: PageMove) -> [ConnectionsRoute]? {
+        selection == .connectors ? history.path(after: move) : nil
+    }
+
+    /// Back or forward from a button, a key, a mouse button or a three-finger swipe. Ignored while
+    /// a two-finger swipe is moving the page, which settles the move itself.
+    func go(_ move: PageMove) {
+        guard selection == .connectors, swipe == nil else { return }
+        history.go(move)
+    }
+
+    /// A swipe settled. The page is already where the move puts it, so the switch isn't animated again.
+    func finishSwipe(_ move: PageMove, completed: Bool) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            swipe = nil
+            if completed { go(move) }
+        }
     }
 }
 
@@ -105,34 +135,39 @@ struct SettingsView: View {
                 .safeAreaInset(edge: .top, spacing: Theme.Space.m) { SidebarBrand() }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 240)
         } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                    // A page inside Connections brings its own back button and title.
-                    if nav.selection != .connectors || nav.connections.isEmpty {
-                        PaneHeader(section: nav.selection)
+            SwipeStage {
+                ScrollView {
+                    PaneColumn {
+                        // A page inside Connections brings its own back button and title.
+                        if nav.selection != .connectors || nav.connections.isEmpty {
+                            PaneHeader(section: nav.selection)
+                        }
+                        pane(nav.selection)
                     }
-                    pane(nav.selection)
                 }
-                .frame(maxWidth: 560, alignment: .leading)
-                .padding(.horizontal, Theme.Space.xl)
-                .padding(.top, Theme.Space.l)
-                .padding(.bottom, Theme.Space.xxl)
-                .frame(maxWidth: .infinity)
+                // A page opened inside Connections starts at its top.
+                .scrollPosition($scroll)
+                .onChange(of: nav.connections) { scroll.scrollTo(edge: .top) }
+            } page: { route in
+                // The page a swipe uncovers, as it will look at its top.
+                PaneColumn {
+                    if route == nil { PaneHeader(section: .connectors) }
+                    ConnectionsPage(route: route, connectors: model.connectors, open: { _ in }, back: {}, preview: true)
+                }
             }
-            // A page opened inside Connections starts at its top.
-            .scrollPosition($scroll)
-            .onChange(of: nav.connections) { scroll.scrollTo(edge: .top) }
             .navigationTitle(nav.selection.title)
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
         // One sky behind the sidebar and the pane, so the window reads as one piece.
         .background { NightBackdrop(companion: model.onStage).ignoresSafeArea() }
-        .task(id: model.profile.synced) {
-            // Owner edits to name, birthday or phrases reach the hub's memories shortly after typing stops.
+        .task(id: model.profile.revision) {
+            // Owner edits to name, birthday, phrases or names reach the hub's memories 1.5 s after
+            // typing stops: each keystroke restarts the wait. The send itself isn't cut short by a
+            // later keystroke; `sync` goes again if something changed while it ran.
             guard !model.profile.synced, model.services.hub.isUp else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            await model.profile.sync()
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            Task { await model.profile.sync() }
         }
     }
 
@@ -149,6 +184,20 @@ struct SettingsView: View {
         case .services: ServicesPane(actions: actions)
         case .setup: SetupHelpPane(actions: actions)
         }
+    }
+}
+
+/// A pane's column: centred, at most 560 points wide.
+private struct PaneColumn<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xl) { content }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(.horizontal, Theme.Space.xl)
+            .padding(.top, Theme.Space.l)
+            .padding(.bottom, Theme.Space.xxl)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -209,7 +258,7 @@ private struct SettingsSidebar: View {
     private func select(_ section: SettingsSection) {
         // Clicking the section you're in goes back to its first page, as in System Settings.
         guard section != nav.selection else {
-            nav.connections = []
+            nav.show(section)
             return
         }
         withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12)) { nav.show(section) }
@@ -362,7 +411,7 @@ private struct SidebarBrand: View {
                     .tracking(0.2)
                 HStack(spacing: 5) {
                     Circle().fill(her.glow).frame(width: 6, height: 6)
-                    Text("\(her.shortName) is here").font(.caption).foregroundStyle(.secondary)
+                    Text("\(her.fullName) is here").font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -636,7 +685,7 @@ private struct ListeningGallery: View {
                     ForEach(Array(Companion.allCases.enumerated()), id: \.element) { i, c in
                         VStack(spacing: 6) {
                             CompanionEmblem(companion: c, phase: phase, level: 0.3 + 0.3 * abs(sin(t * 1.7 + Double(i))), size: 56)
-                            Text(c.shortName).font(.callout.weight(.medium))
+                            Text(c.fullName).font(.callout.weight(.medium))
                         }
                         .frame(maxWidth: .infinity)
                     }

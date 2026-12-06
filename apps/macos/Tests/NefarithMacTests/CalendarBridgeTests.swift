@@ -157,6 +157,93 @@ private func iso(_ text: String) -> Date { ISO8601DateFormatter().date(from: tex
     }
 }
 
+private func event(_ id: String, _ start: Date, title: String = "Event") -> CalendarItem {
+    CalendarItem(identifier: id, title: title, start: start, end: start.addingTimeInterval(1800), allDay: false, calendar: "Work", source: "iCloud", location: nil, notes: nil, recurring: false, free: false)
+}
+
+@Suite struct CalendarLookupTests {
+    private struct Stub { var identifier: String; var start: Date }
+
+    @Test func anOccurrenceNotFoundIsNotFoundNeverTheSeriesStart() {
+        let at = iso("2026-12-09T04:30:00Z")
+        var askedByIdentifier = false
+        #expect(throws: CalendarFailure.self) {
+            _ = try EventLookup.resolve(
+                EventID(identifier: "SERIES", occurrence: at),
+                near: { _, _ in [Stub(identifier: "OTHER", start: at)] },
+                byIdentifier: { askedByIdentifier = true; return Stub(identifier: "SERIES", start: iso("2026-01-01T04:30:00Z")) },
+                identifier: \.identifier, start: \.start)
+        }
+        #expect(!askedByIdentifier, "the series' first occurrence is never used for an occurrence id")
+        do {
+            _ = try EventLookup.resolve(EventID(identifier: "SERIES", occurrence: at), near: { _, _ in [] }, byIdentifier: { nil as Stub? }, identifier: \.identifier, start: \.start)
+        } catch {
+            #expect(error.status == .notFound)
+        }
+    }
+
+    @Test func picksTheNearestOccurrenceWithinADay() throws {
+        let at = iso("2026-12-09T04:30:00Z")
+        var window: (Date, Date)?
+        let found = try EventLookup.resolve(
+            EventID(identifier: "S", occurrence: at),
+            near: { from, to in
+                window = (from, to)
+                return [Stub(identifier: "S", start: at.addingTimeInterval(-3600)), Stub(identifier: "S", start: at.addingTimeInterval(600)), Stub(identifier: "X", start: at)]
+            },
+            byIdentifier: { nil }, identifier: \.identifier, start: \.start)
+        #expect(found.start == at.addingTimeInterval(600))
+        #expect(window?.0 == at.addingTimeInterval(-86_400) && window?.1 == at.addingTimeInterval(86_400))
+    }
+
+    @Test func withoutAnOccurrenceUsesTheIdentifier() throws {
+        let found = try EventLookup.resolve(EventID(identifier: "ONE", occurrence: nil), near: { _, _ in [] }, byIdentifier: { Stub(identifier: "ONE", start: .distantPast) }, identifier: \.identifier, start: \.start)
+        #expect(found.identifier == "ONE")
+    }
+
+    @Test func getIsARequest() throws {
+        let request = try #require(CalendarRequest(json: ["id": "6f1c2e7a-0b9e-4d5e-9a3b-2f4c1d0e8a77", "family": "calendar", "op": "get", "params": ["id": "E|1"]]))
+        #expect(request.op == .get)
+    }
+}
+
+@Suite struct CalendarWindowTests {
+    @Test func splitsALongRangeIntoMonths() {
+        let from = iso("2026-01-01T00:00:00Z"), to = from.addingTimeInterval(400 * 86_400)
+        let windows = CalendarWindows.split(from: from, to: to)
+        #expect(windows.count == 13)
+        #expect(windows.first?.from == from && windows.last?.to == to)
+        #expect(windows.allSatisfy { $0.to.timeIntervalSince($0.from) <= 31 * 86_400 })
+        #expect(zip(windows, windows.dropFirst()).allSatisfy { $0.to == $1.from }, "back to back, no gaps")
+        #expect(CalendarWindows.split(from: from, to: from.addingTimeInterval(3600)).count == 1)
+    }
+
+    @Test func stopsFetchingOnceItHasEnough() {
+        let from = iso("2026-01-01T00:00:00Z"), to = from.addingTimeInterval(400 * 86_400)
+        var fetches = 0
+        let got = CalendarWindows.collect(from: from, to: to, cap: 200) { start, _ in
+            fetches += 1
+            return (0..<150).map { event("E\(fetches)-\($0)", start.addingTimeInterval(Double($0) * 60)) }
+        }
+        #expect(fetches == 2)
+        #expect(got.count == 300)
+        #expect(CalendarReply.events(got)["events"].map { ($0 as? [Any])?.count } == 200)
+    }
+
+    @Test func searchFiltersEachWindowAndKeepsEachEventOnce() {
+        let from = iso("2026-01-01T00:00:00Z"), to = from.addingTimeInterval(90 * 86_400)
+        // A long event that spans the first boundary comes back in two windows.
+        let spanning = event("LONG", from.addingTimeInterval(30 * 86_400), title: "Dentist trip")
+        var fetches = 0
+        let got = CalendarWindows.collect(from: from, to: to, fetch: { start, _ in
+            fetches += 1
+            return [spanning, event("W\(fetches)", start.addingTimeInterval(3600), title: fetches == 3 ? "Dentist" : "Standup")]
+        }, keep: { $0.matches("dentist") })
+        #expect(fetches == 3)
+        #expect(got.map(\.identifier) == ["LONG", "W3"])
+    }
+}
+
 @Suite struct GoogleProviderTests {
     private func connector(_ id: String, scopes: [String]) -> HubConnector {
         var c = HubConnector(

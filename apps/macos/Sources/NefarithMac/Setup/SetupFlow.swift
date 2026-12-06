@@ -131,7 +131,7 @@ struct SetupFlow: View {
     private var continueLabel: String {
         switch step {
         case .welcome: "Get Started"
-        case .ready: "Meet \(model.prefs.activeCompanion.shortName)"
+        case .ready: "Meet \(model.prefs.activeCompanion.fullName)"
         default: "Continue"
         }
     }
@@ -219,7 +219,7 @@ private struct SetupSidebar: View {
 
     private var footnote: String {
         switch current {
-        case .welcome: "\(model.prefs.activeCompanion.shortName) is waiting."
+        case .welcome: "\(model.prefs.activeCompanion.fullName) is waiting."
         case .connectors: "Everything here starts off."
         case .ready: "Almost there."
         default: "Change any of this later in Settings."

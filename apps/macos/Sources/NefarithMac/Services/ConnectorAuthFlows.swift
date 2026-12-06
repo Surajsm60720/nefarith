@@ -55,8 +55,9 @@ protocol SignInBrowser {
 /// One loopback redirect: its address, then what came to it.
 protocol LoopbackWaiting: Sendable {
     var redirectURI: String { get }
-    /// The redirect's query, once its state matches. Throws `.stateMismatch`, the provider's
-    /// error, or `.cancelled` when cancelled or after 5 minutes.
+    /// The redirect's query, once one arrives with our state. Redirects with another state (or
+    /// none) are turned away and it keeps waiting. Throws the provider's error (with our state),
+    /// or `.cancelled` when cancelled or after 5 minutes.
     func wait() async throws -> [String: String]
     func cancel()
 }
@@ -101,9 +102,11 @@ final class LiveSignInBrowser: NSObject, SignInBrowser, ASWebAuthenticationPrese
     }
 }
 
-/// A one-shot HTTP listener on 127.0.0.1 at a random port, for the installed-app flow. It
-/// answers one request on its path with a plain "You can close this tab" page, then closes.
-/// Other paths (a favicon) get a 404 and don't count. Nothing but this Mac can reach it.
+/// A one-shot HTTP listener on 127.0.0.1 at a random port, for the installed-app flow. Only a
+/// `GET <path>` carrying our `state` ends it: it gets a plain "You can close this tab" page and
+/// the listener closes. The same path with another state, or none, gets a 400 page and the
+/// listener keeps waiting (another page on this Mac can't end the sign-in by guessing the port).
+/// Other paths (a favicon) get a 404. Nothing but this Mac can reach it.
 final class LoopbackReceiver: LoopbackWaiting, @unchecked Sendable {
     private let listener: NWListener
     private let path: String
@@ -202,6 +205,10 @@ final class LoopbackReceiver: LoopbackWaiting, @unchecked Sendable {
         let result: Result<[String: String], SignInError>
         do {
             result = .success(try OAuthCallback.check(params, state: expected))
+        } catch .stateMismatch {
+            // Not ours: turn it away and keep waiting for the real redirect.
+            connection.send(content: Self.response(status: "400 Bad Request", body: "This sign-in link doesn't match the one Nefarith started, so it was ignored."), completion: .contentProcessed { _ in connection.cancel() })
+            return
         } catch {
             result = .failure(error)
         }

@@ -8,7 +8,7 @@ import Foundation
 
 /// What the hub can ask for.
 enum CalendarOp: String, Sendable, CaseIterable {
-    case status, agenda, search, free, add, edit, delete
+    case status, agenda, search, free, get, add, edit, delete
 }
 
 /// Why a request didn't work, with the status the hub knows (`MAC_REPLY_STATUSES`).
@@ -196,6 +196,71 @@ struct EventID: Equatable, Sendable {
     }
 }
 
+/// Finding the event an id names, without EventKit (AppleCalendar passes its lookups in).
+enum EventLookup {
+    /// How far either side of the occurrence's start to look for it.
+    nonisolated static let slack: TimeInterval = 86_400
+
+    /// With an occurrence: the one with this identifier nearest that start, within a day either
+    /// side, or `notFound`. Never the series' first occurrence, which `byIdentifier` would give
+    /// for a repeat (and then an edit or delete would land on the wrong day). Without one: the
+    /// event by its identifier.
+    nonisolated static func resolve<Event>(
+        _ id: EventID,
+        near: (_ from: Date, _ to: Date) -> [Event],
+        byIdentifier: () -> Event?,
+        identifier: (Event) -> String?,
+        start: (Event) -> Date
+    ) throws(CalendarFailure) -> Event {
+        if let at = id.occurrence {
+            let same = near(at.addingTimeInterval(-slack), at.addingTimeInterval(slack)).filter { identifier($0) == id.identifier }
+            if let exact = same.min(by: { abs(start($0).timeIntervalSince(at)) < abs(start($1).timeIntervalSince(at)) }) { return exact }
+        } else if let event = byIdentifier() {
+            return event
+        }
+        throw .notFound("That event wasn't found. Look it up again with agenda or search.")
+    }
+}
+
+/// Reading a long range a month at a time, so one request never asks EventKit for months of
+/// events at once, and stopping once there are as many as the reply sends.
+enum CalendarWindows {
+    nonisolated static let days = 31
+
+    /// `from`…`to` cut into back-to-back windows of at most `days` days.
+    nonisolated static func split(from: Date, to: Date, days: Int = days) -> [(from: Date, to: Date)] {
+        var out: [(from: Date, to: Date)] = []
+        var start = from
+        let step = TimeInterval(max(1, days)) * 86_400
+        while start < to {
+            let end = min(to, start.addingTimeInterval(step))
+            out.append((start, end))
+            start = end
+        }
+        return out
+    }
+
+    /// Fetches window by window in time order, keeps what `keep` takes (each event once: one that
+    /// spans a boundary comes back in both windows), and stops once `cap` are kept. The earliest
+    /// `cap` events are the ones the reply would send anyway.
+    nonisolated static func collect(
+        from: Date, to: Date, days: Int = days, cap: Int = CalendarReply.cap,
+        fetch: (_ from: Date, _ to: Date) throws -> [CalendarItem],
+        keep: (CalendarItem) -> Bool = { _ in true }
+    ) rethrows -> [CalendarItem] {
+        var seen = Set<String>()
+        var out: [CalendarItem] = []
+        for window in split(from: from, to: to, days: days) {
+            for item in try fetch(window.from, window.to).sorted(by: { $0.start < $1.start }) where keep(item) {
+                guard seen.insert(item.id.raw).inserted else { continue }
+                out.append(item)
+            }
+            if out.count >= cap { break }
+        }
+        return out
+    }
+}
+
 /// One event as plain values: what EventKit gave, ready to send.
 struct CalendarItem: Equatable, Sendable {
     var identifier: String
@@ -306,9 +371,12 @@ enum CalendarReply {
         ["id": id, "ok": false, "status": failure.status.rawValue, "error": String(failure.message.prefix(400))]
     }
 
-    /// The events a read sends back: in time order, at most 200.
+    /// The most events a read sends back.
+    nonisolated static let cap = 200
+
+    /// The events a read sends back: in time order, at most `cap`.
     nonisolated static func events(_ items: [CalendarItem], calendar: Calendar = .current) -> [String: Any] {
-        ["events": items.sorted { $0.start < $1.start }.prefix(200).map { $0.json(calendar: calendar) }]
+        ["events": items.sorted { $0.start < $1.start }.prefix(cap).map { $0.json(calendar: calendar) }]
     }
 }
 

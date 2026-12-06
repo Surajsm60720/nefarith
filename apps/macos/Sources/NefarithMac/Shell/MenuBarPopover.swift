@@ -288,19 +288,19 @@ private struct PopoverContent: View {
         }
         .frame(width: size, height: size)
         .shadow(color: c.glow.opacity(centred ? 0.35 : 0), radius: 10)
-        .help(centred ? "\(c.shortName) is here" : "Bring in \(c.shortName)")
+        .help(centred ? "\(c.fullName) is here" : "Bring in \(c.fullName)")
         .accessibilityElement()
-        .accessibilityLabel(centred ? ListeningAnimation.label(c, model.presence) : "Bring in \(c.shortName)")
+        .accessibilityLabel(centred ? ListeningAnimation.label(c, model.presence) : "Bring in \(c.fullName)")
         .accessibilityAddTraits(centred ? [] : .isButton)
         .accessibilityAction { if !centred { actions.summon(c, present: false) } }
     }
 
     private func title(_ c: Companion) -> String {
         switch model.presence {
-        case .idle: "\(c.shortName) is here"
-        case .listening: "\(c.shortName) is listening"
-        case .thinking: "\(c.shortName) is thinking"
-        case .speaking: "\(c.shortName) is talking"
+        case .idle: "\(c.fullName) is here"
+        case .listening: "\(c.fullName) is listening"
+        case .thinking: "\(c.fullName) is thinking"
+        case .speaking: "\(c.fullName) is talking"
         }
     }
 
@@ -308,7 +308,7 @@ private struct PopoverContent: View {
     private func wakeHint(_ c: Companion) -> String? {
         guard model.wakeListening, model.presence == .idle else { return nil }
         let phrase = model.profile.wakePhrases[c]?.trimmingCharacters(in: .whitespaces) ?? ""
-        return "Say “\(phrase.isEmpty ? "Hey \(c.shortName)" : phrase)” to talk"
+        return "Say “\(phrase.isEmpty ? "Hey \(model.profile.callName(c))" : phrase)” to talk"
     }
 
     private var statusText: String { ServiceSummary.text(model.services) }

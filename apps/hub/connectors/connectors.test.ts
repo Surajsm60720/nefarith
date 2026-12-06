@@ -232,7 +232,7 @@ describe("connector gateway", () => {
     assert.ok(Date.now() - started < 1000);
     assert.equal(quick.connectors.view("fakesvc")!.status, "error");
     assert.equal(quick.connectors.view("fakesvc")!.statusText, "It didn't answer in time.");
-    assert.match(quick.connectors.contextLine()!, /Fake Service \(on, last try failed\): items/);
+    assert.match(quick.connectors.contextLine()!, /Fake Service \[fakesvc\] \(on, last try failed\): items/);
     // A good call clears it.
     assert.equal((await quick.connectors.invoke({ connector: "fakesvc", action: "items" })).ok, true);
     assert.equal(quick.connectors.view("fakesvc")!.status, "ready");
@@ -410,9 +410,9 @@ describe("connector gateway", () => {
     assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (off) · This Mac (off)");
     env.connectors.patch("system", { enabled: true });
     env.connectors.patch("fakesvc", { enabled: true });
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs a token) · This Mac (on): overview");
+    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs a token) · This Mac [system] (on): overview");
     env.secrets.set("fakesvc", "token", FAKE_TOKEN);
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs its address) · This Mac (on): overview");
+    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs its address) · This Mac [system] (on): overview");
     assert.equal(setup({ adapters: [] }).connectors.contextLine(), undefined);
     const line = env.connectors.contextLine();
     const context = turnContext({ speakerId: "nef", memories: [], notes: [], connectors: line });

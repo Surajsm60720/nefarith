@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { MemoryKind } from "./memory-store.ts";
 import { moodGuide } from "./mood.ts";
+import { DEFAULT_SHORT_NAMES, customShortNames, renamedLine, shortNameOf } from "./cast-names.ts";
 
 export const AGENT_IDS = ["nef", "yuri", "capella", "amethyst", "sonora"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
@@ -34,7 +35,12 @@ export type IdleLines = Record<"morning" | "afternoon" | "evening" | "night", st
 
 export type AgentRecord = {
   id: AgentId;
+  /** Her full name, what the app shows: "Capella". */
   displayName: string;
+  /**
+   * What the owner calls her: their own short name (a `name.<id>` memory) or
+   * the default ("Ellie"). Read live in records from `loadAgents`.
+   */
   shortName: string;
   accent: string;
   characterPath: string;
@@ -353,7 +359,7 @@ You only remember what you save with your memory tools; the owner never sees the
 
 Before any tool call, everything you write is said out loud: at most a few natural words to them ("Let me look."), never your plan, never what they asked retold, and never "the owner" or "the user" (you're talking to them). Speak first, then call the tool: your words go out while the house saves. Never say out loud what you're doing with memory: no tool names, ids, kinds, or "I'll mark it"; just talk to them, then call the tool. The result tells you what really happened, and it's for you, never to read out. If it was saved, you're done: don't add anything. If it was kept only as a suggestion, ask them out loud, briefly, whether you should keep it. If it wasn't applied, don't say it was saved or that you'll do it later, and don't report that it failed ("it didn't change", "it didn't take"), apologise for it, or explain why: at most one short, plain question about what they want.
 
-- \`save_memory\` — the owner asked you to remember something ("remember I'm allergic to peanuts", "can you remember…", 覚えて), or concrete house work: \`task\` for a job left open, \`development\` for a real outcome (a decision made, a thing finished). For a lasting like, dislike, or setting use kind \`preference\` with a key: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, language. Likes and avoids (music.likes, food.avoid, any \`.likes\` or \`.avoid\` key) add up: each one is kept alongside the others. A new name, pronouns, schedule.sleep, wake.<id> or language replaces the old one. At most two tasks or developments a reply, and never a diary of the chat.
+- \`save_memory\` — the owner asked you to remember something ("remember I'm allergic to peanuts", "can you remember…", 覚えて), or concrete house work: \`task\` for a job left open, \`development\` for a real outcome (a decision made, a thing finished). For a lasting like, dislike, or setting use kind \`preference\` with a key: name, pronouns, music.likes, music.avoid, food.likes, food.avoid, schedule.sleep, wake.<id>, name.<id>, language. \`name.<id>\` is what the owner calls a companion for short, the name in quotes ("call Capella Elle from now on" → key \`name.capella\`, "Calls Capella “Elle”"); \`wake.<id>\` is a phrase of their own that calls her in ("Calls Yuri with “Sis”"). Likes and avoids (music.likes, food.avoid, any \`.likes\` or \`.avoid\` key) add up: each one is kept alongside the others. A new name, pronouns, schedule.sleep, wake.<id>, name.<id> or language replaces the old one. At most two tasks or developments a reply, and never a diary of the chat.
 - \`propose_memory\` — they mentioned something lasting about themselves but didn't ask you to keep it. Only together with a question out loud in this same reply ("Want me to remember that?"); never silently. It's kept once they say yes.
 - \`complete_task\` — the owner says an open task is finished. The id is the number in its \`[memory task #id]\` line.
 - \`correct_memory\` — when the owner says something you remember is wrong ("that's wrong", "not March, it's April", "I love beef, not chicken", 違う), asks you to edit, change, update or replace it ("edit it to beef", "instead of chicken, make it beef"), or says yes when you asked whether to change it. The id is the number in that \`[memory … #id]\` line; give the whole corrected sentence. Call it in that same reply; never say you're changing it without the call. Never use it to add something new, or because you think a memory is out of date.
@@ -416,7 +422,8 @@ export function systemPromptFor(
   locale: VoiceLocale,
   agents: Map<AgentId, AgentRecord>,
 ): string {
-  const base = `${agent.note.trim()}\n\n${stageRules(agent, agents)}`;
+  const renamed = renamedLine();
+  const base = `${agent.note.trim()}\n\n${stageRules(agent, agents)}${renamed ? `\n- ${renamed}` : ""}`;
   if (locale !== "jp") return base;
   return `${base}
 
@@ -434,11 +441,10 @@ export function loadAgents(root: string): Map<AgentId, AgentRecord> {
       throw new Error(`Character note missing: ${characterPath}`);
     }
     const { file: _file, ...rest } = def;
-    agents.set(def.id, {
-      ...rest,
-      characterPath,
-      note: readFileSync(characterPath, "utf8"),
-    });
+    const record: AgentRecord = { ...rest, characterPath, note: readFileSync(characterPath, "utf8") };
+    // The owner may call her something else ("Elle" for Capella): read it fresh each time.
+    Object.defineProperty(record, "shortName", { get: () => shortNameOf(def.id), enumerable: true });
+    agents.set(def.id, record);
   }
   return agents;
 }
@@ -451,6 +457,7 @@ export function listAgents(agents: Map<AgentId, AgentRecord>) {
       id: agent.id,
       displayName: agent.displayName,
       shortName: agent.shortName,
+      defaultShortName: DEFAULT_SHORT_NAMES[agent.id],
       accent: agent.accent,
       modelTier: agent.modelTier,
       voiceId: en.voiceId,
@@ -468,6 +475,26 @@ export function requireAgent(agents: Map<AgentId, AgentRecord>, id: string): Age
   const agent = agents.get(id);
   if (!agent) throw new Error(`Unknown agent: ${id}`);
   return agent;
+}
+
+/**
+ * `summon <id> <reason>`. A model sometimes writes a name instead of the id:
+ * a default short name, or the owner's own ("summon elle …", "summon big sis
+ * …" when they call Capella "Elle" and Yuri "Big Sis"). Ids and the built-in
+ * names come first; the owner's names, longest first, after.
+ */
+function summonLine(line: string): { id: AgentId; reason: string } | null {
+  const single = /^summon\s+([\p{L}'-]+)\s+(.+)$/iu.exec(line);
+  const word = single?.[1]!.toLowerCase();
+  const builtIn = word ? (SUMMON_ALIASES[word] ?? (isAgentId(word) ? word : undefined)) : undefined;
+  if (builtIn) return { id: builtIn, reason: single![2]!.trim() };
+  const own = [...customShortNames()].sort((a, b) => b.name.length - a.name.length);
+  for (const { name, id } of own) {
+    const pattern = name.trim().split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+    const match = new RegExp(`^summon\\s+${pattern}\\s+(.+)$`, "iu").exec(line);
+    if (match) return { id, reason: match[1]!.trim() };
+  }
+  return null;
 }
 
 /** Nicknames a model sometimes writes in a summon line instead of the id. */
@@ -550,15 +577,14 @@ export function parseHandoffDirective(text: string): {
       end -= 1;
       continue;
     }
-    const summon = line.match(/^summon\s+(nef|nefarith|yuri|capella|ellie|amethyst|amy|sonora|sunny)\s+(.+)$/i);
+    const summon = summonLine(line);
     const handBack = line.match(/^hand_back\s+(.+)$/i);
     const memoryMatch = line.match(MEMORY_LINE);
     const memory = memoryMatch && !isSpokenRemember(memoryMatch) ? memoryMatch : null;
     const finished = line.match(DONE_LINE);
     const fix = line.match(FIX_LINE);
     if (summon) {
-      const name = summon[1]!.toLowerCase();
-      action ??= { type: "summon", agentId: SUMMON_ALIASES[name] ?? (name as AgentId), reason: summon[2]!.trim() };
+      action ??= { type: "summon", agentId: summon.id, reason: summon.reason };
     } else if (handBack) {
       action ??= { type: "hand_back", reason: handBack[1]!.trim() };
     } else if (memory) {

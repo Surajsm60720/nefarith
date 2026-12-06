@@ -1,7 +1,7 @@
 import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts";
 import { reportsResultsFrom } from "./mac-results.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { addressedAgents, SPOKEN_NAMES, wakePhrasesFrom } from "./address.ts";
+import { addressedAgents, SPOKEN_NAMES, spokenNames, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
 import type { Db, Thread } from "./db.ts";
 import type { RunTurn } from "./run-turn.ts";
@@ -281,7 +281,12 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
     try {
       // The owner's own wake phrases ("Sis") are hotwords too, so a call by one comes out spelt the way address.ts looks for it.
       const own = wakePhrasesFrom(db.memory.wakePhrases()).map((wake) => wake.phrase.replace(/,/g, " "));
-      const hints = { prefer: thread.voice_locale === "jp" ? ("ja" as const) : ("en" as const), ...(own.length ? { names: [...SPOKEN_NAMES, ...own] } : {}) };
+      // …and so are their own short names for the cast ("Elle").
+      const names = spokenNames();
+      const hints = {
+        prefer: thread.voice_locale === "jp" ? ("ja" as const) : ("en" as const),
+        ...(own.length || names.length > SPOKEN_NAMES.length ? { names: [...names, ...own] } : {}),
+      };
       heard = await transcriber.transcribe(wav, hints, hangUp.signal);
     } catch (error) {
       const failure =

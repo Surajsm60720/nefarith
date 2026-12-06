@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { CastAgent } from "./cast.ts";
 import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
+import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
   type HubSettings,
@@ -22,6 +24,10 @@ type Props = {
   connectorsKey?: number;
   /** Bumped to scroll Connections into view (open_view settings.connectors). */
   showConnections?: number;
+  /** The cast, for "What you call them" (in a browser; the Mac app has it in Settings › Shortcuts). */
+  cast?: readonly CastAgent[];
+  /** A short name changed: the page reloads the cast. */
+  onCastChanged?: () => void;
 };
 
 /** The last open_view settings.connectors already scrolled to, so reopening the tab doesn't jump again. */
@@ -32,7 +38,7 @@ let connectionsShownAt = 0;
  * speaking replies and the reply language, and, in a browser, the connections. Keys, shortcuts and permissions
  * belong to the machine, so they stay in the Mac app; inside it, a button opens its Settings window.
  */
-export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 0, showConnections = 0 }: Props) {
+export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 0, showConnections = 0, cast, onCastChanged }: Props) {
   const [settings, setSettings] = useState<HubSettings | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -238,6 +244,9 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
           ) : null}
         </div>
       ) : null}
+
+      {/* The Mac app has this in its own Settings › Shortcuts. */}
+      {native || !cast?.length ? null : <ShortNamesEditor cast={cast} onChanged={onCastChanged} />}
 
       {/* The Mac app has these in its own Settings › Connections. */}
       {native ? null : <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />}

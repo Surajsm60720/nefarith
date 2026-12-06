@@ -2,6 +2,7 @@ import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import { MOODS } from "./mood.ts";
 import { HELP_SAID } from "./care.ts";
 import { MOMENT_HINTS } from "./turn-context.ts";
+import { customShortNames } from "./cast-names.ts";
 
 /*
  * The final reply filter. The directive gate applies it to the reply's text,
@@ -43,7 +44,11 @@ const SELF_NAMES: Record<string, string[]> = {
 };
 
 export function selfNames(agentId: string): string[] {
-  return SELF_NAMES[agentId] ?? [];
+  const own = SELF_NAMES[agentId] ?? [];
+  // The owner's own short name for her ("Elle") is hers too.
+  const custom = customShortNames().filter((entry) => entry.id === agentId).map((entry) => entry.name.toLowerCase());
+  if (!custom.length) return own;
+  return [...new Set([...own, ...custom])].sort((a, b) => b.length - a.length);
 }
 
 function escapeRe(text: string): string {
@@ -649,8 +654,9 @@ function ownerNarrationHold(text: string): number | null {
  * process list from here, so I'll pull those now." before a System Analyzer
  * call). Read only in a round's lead line: the reply's first line, or the
  * first line after a tool round. A sentence there that plans a lookup ("so
- * I'll pull those", "I need to check the processes", "I'll query it") or
- * names her connectors is dropped; each sentence of that line is held until
+ * I'll pull those", "I need to check the processes", "I'll query it", "let
+ * me check the system connector") is dropped; one that only names a
+ * connector or the tool is an answer and stays; each sentence of that line is held until
  * it ends (speech goes by sentences anyway). A plain "Let me check the disk
  * and battery." is speech and stays, as does "so I'll check in tomorrow".
  */
@@ -663,8 +669,12 @@ const PLAN_SHAPES = [
   new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?i(?: need to| have to| should| must|'m going to| am going to)\s+${PLAN_FILLER}${LOOKUP_VERB}\b`, "i"),
   // "I'll pull the health picture.", "I'll query Prometheus."
   new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?(?:i'll|i will|let me)\s+${PLAN_FILLER}(?:pull|fetch|query)\b`, "i"),
-  // Her tools by name, before she's used them: "Let me check the system connector."
-  /\b(?:connectors?|system analyzer|top_processes|tool calls?|the tool)\b/i,
+  // Her tools by name in a plan: "Let me check the system connector.", "I'll use the tool." Naming one
+  // alone is an answer, not a plan ("System Analyzer shows 82 GB free.", "Connectors are off right now.").
+  new RegExp(
+    String.raw`^(?:(?:okay|ok|alright|right|first|now|so),?\s+)?(?:i'll|i will|let me|i need to|i have to|i'm going to|i am going to)\s+${PLAN_FILLER}(?:${LOOKUP_VERB}|use|call|ask|try|open|read)\b.*\b(?:connectors?|system analyzer|top_processes|tool calls?|the tool)\b`,
+    "i",
+  ),
 ];
 
 export function isPlanSentence(sentence: string): boolean {

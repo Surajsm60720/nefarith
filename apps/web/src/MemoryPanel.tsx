@@ -33,7 +33,7 @@ type Friendship = {
 
 type Props = {
   refreshKey?: number;
-  /** Short display name for an agent id, e.g. "nef" → "Nef". */
+  /** Her full name for an agent id, e.g. "nef" → "Nefarith". */
   nameFor: (agentId: string) => string;
   filter: MemoryFilter;
   onFilter: (filter: MemoryFilter) => void;

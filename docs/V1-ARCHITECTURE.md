@@ -73,9 +73,9 @@ Agents may emit a single machine action the hub parses and strips before display
 - `summon <agent_id> <short reason>`
 - `hand_back <short reason>`
 
-The hub validates the target, switches `active_agent_id`, loads that character + voice + 2D model, and may run one short intro turn. Specialists do not quietly answer in Nef’s voice.
+The hub validates the target, switches `active_agent_id`, loads that character + voice + 2D model, and may run one short intro turn. Specialists do not quietly answer in Nefarith’s voice.
 
-Owner shortcuts: naming an agent (“Capella, take this”, “amy, please…”, “summon yuri”) brings her on stage before she answers (`apps/hub/address.ts`). She stays: a hand-back in that reply is ignored. Other agents' lines reach the speaker as quoted speech on the user side (`[Nef said] …`), never as her own turns.
+Owner shortcuts: naming an agent by her full or short name (“Capella, take this”, “amy, please…”, “summon yuri”) brings her on stage before she answers (`apps/hub/address.ts`). The short names default to Nef, Yuri, Ellie, Amy and Sunny; every companion has a `name.<id>` memory (“Calls Capella “Ellie””, the default until the owner picks another), and the owner's own names count the same; a name another companion already goes by is refused (`apps/hub/cast-names.ts`, `checkShortName` in `address.ts`). She stays: a hand-back in that reply is ignored. Other agents' lines reach the speaker as quoted speech on the user side (`[Nef said] …`), never as her own turns.
 
 ---
 
@@ -101,7 +101,7 @@ Memories are typed and nothing is saved silently (`apps/hub/memory-store.ts`, `m
 | --- | --- |
 | `kind` | `preference` · `fact` · `task` · `development` |
 | `status` | `active` · `proposed` · `completed` · `archived` |
-| `key` | Optional, preferences only, unique (`music.likes`, `wake.nef`, …). Normalised on write; a new value under a key replaces the old one. |
+| `key` | Optional, preferences only, unique (`music.likes`, `wake.nef`, `name.capella`, …). Normalised on write; a new value under a key replaces the old one. |
 
 Write path (2 Dec 2026): companions save with real tool calls (`apps/hub/memory-tools.ts`). The reply streams; when the model calls a tool the hub closes her line (the speech reader hands out her last sentence right away), lifts any trailing summon/hand_back line out of the text so it stays last, and applies the calls through the consent rules below. Results say what happened ("Saved.", "Kept only as a suggestion…", "Not saved: …"; no ids, so she doesn't read them out) plus what to do next. If every call landed and she has already spoken, the reply ends there, unless a handoff is plausible (another companion named, someone asked for, or the message reads like a job, and the arrival note allows a summon): then one quiet request follows whose words are never shown and whose tool calls are never applied; only a summon or hand_back line from it is kept. If she hasn't said anything yet, or her words came back hidden in a thinking block (Sonnet 5.5 / Opus 5.5 progress updates), she is told to answer now; a suggestion she hasn't asked about or a refusal goes back to her so she can say so. On a model that hides words between tool calls, the turn's context asks for tools first, then the reply. If the stream dies after she has spoken, what she said is stored with what it saved; with no words at all, a `memory` event shows what was saved, with no message to point at. Tool calls never reach display, speech, storage or history replay.
 
