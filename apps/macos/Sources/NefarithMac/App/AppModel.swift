@@ -13,6 +13,7 @@ final class AppModel {
     let machine = MachineCheck()
     let voices = VoiceInstaller()
     let profile = OwnerProfile()
+    let connectors = ConnectorsModel()
 
     /// What she's doing, from the theatre (listening) and the hub (thinking, speaking).
     var presence: PresencePhase = .idle

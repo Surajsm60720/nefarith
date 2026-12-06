@@ -384,41 +384,73 @@ struct PrivacyStep: View {
 
 // MARK: - Connectors
 
-/// A look at what's coming. Nothing here can be turned on yet.
+/// The hub's connectors with a switch each. Everything starts off; tokens are added later in
+/// Settings › Connectors. With the hub not running yet, a calm note instead.
 struct ConnectorsStep: View {
-    private static let upcoming: [(symbol: String, title: String, text: String)] = [
-        ("calendar", "Calendar", "Your events, so they know what your day looks like."),
-        ("note.text", "Notes", "Notes you choose to share with them."),
-        ("folder", "Files", "Folders you pick, read on this Mac."),
-        ("server.rack", "Homelab", "Your own servers and what's running on them."),
-        ("play.tv", "AniList and MyAnimeList", "What you're watching and reading."),
-        ("puzzlepiece.extension", "MCP servers", "Tools from MCP servers you add."),
-        ("square.stack.3d.up", "LifeOS", "What you keep in LifeOS."),
-    ]
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         StepPage(
-            title: "Connectors are on the way",
-            subtitle: "Later you'll be able to connect apps and services they can read from. None of these work yet, and nothing is connected."
+            title: "Connectors",
+            subtitle: "Services they can read from, like your anime list or GitHub. Everything starts off. Turn on what you want; add tokens later in Settings › Connectors."
         ) {
-            SettingsCard {
-                ForEach(Array(Self.upcoming.enumerated()), id: \.offset) { i, item in
-                    CardRow(divider: i < Self.upcoming.count - 1) {
-                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-                            Image(systemName: item.symbol)
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22)
+            ConnectorSwitches(connectors: model.connectors)
+        }
+        .task(id: model.services.hub.isUp) { await model.connectors.refresh() }
+    }
+}
+
+/// One row per connector: name, blurb, status and its switch.
+struct ConnectorSwitches: View {
+    let connectors: ConnectorsModel
+
+    var body: some View {
+        switch connectors.load {
+        case .loaded:
+            if let list = connectors.list, !list.connectors.isEmpty {
+                let master = connectors.master
+                SettingsCard(footer: master?.on == false ? "Connectors are turned off. Turn them on in Settings › Connectors." : connectors.problem) {
+                    ForEach(Array(list.connectors.enumerated()), id: \.element.id) { i, connector in
+                        CardRow(divider: i < list.connectors.count - 1) {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title)
-                                Text(item.text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                Text(connector.name)
+                                Text(connector.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                if connectors.isEnabled(connector), connector.status != "ready" {
+                                    ConnectorStatus(connector: connector).font(.caption)
+                                }
                             }
+                        } trailing: {
+                            Toggle(
+                                connector.name,
+                                isOn: Binding(get: { connectors.isEnabled(connector) }, set: { on in Task { await connectors.setEnabled(connector, on) } })
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.flow)
+                            .disabled(master?.on == false)
                         }
-                    } trailing: {
-                        StatusLabel(text: "Coming later", tone: .neutral)
                     }
-                    .accessibilityElement(children: .combine)
                 }
+            } else {
+                placeholder("Nothing to connect yet", "Connectors the hub adds show up in the window's Connectors tab.")
             }
+        case .unreachable:
+            placeholder("They'll be here once Nefarith is running", "Turn them on later in the window's Connectors tab.")
+        case .idle, .loading:
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func placeholder(_ title: String, _ text: String) -> some View {
+        SettingsCard {
+            CardRow(divider: false) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                    Image(systemName: "cable.connector").foregroundStyle(.secondary).frame(width: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title)
+                        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } trailing: { EmptyView() }
         }
     }
 }

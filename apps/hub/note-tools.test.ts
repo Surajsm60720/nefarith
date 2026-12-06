@@ -25,6 +25,7 @@ import {
   replaceInNote,
 } from "./note-tools.ts";
 import { REMINDER_TOOLS } from "./reminders.ts";
+import { CONNECTOR_TOOLS } from "./connectors/tools.ts";
 import { turnContext } from "./turn-context.ts";
 
 const call = (name: string, input: unknown): ToolCall => ({ id: `call-${name}`, name, input });
@@ -187,7 +188,7 @@ describe("note tools", () => {
     }
     assert.deepEqual(
       HUB_TOOLS.map((tool) => tool.name),
-      [...MEMORY_TOOLS, ...REMINDER_TOOLS, ...NOTE_TOOLS, ...APP_TOOLS].map((tool) => tool.name),
+      [...MEMORY_TOOLS, ...REMINDER_TOOLS, ...NOTE_TOOLS, ...APP_TOOLS, ...CONNECTOR_TOOLS].map((tool) => tool.name),
     );
   });
 

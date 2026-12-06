@@ -220,7 +220,7 @@ private struct SetupSidebar: View {
     private var footnote: String {
         switch current {
         case .welcome: "\(model.prefs.activeCompanion.shortName) is waiting."
-        case .connectors: "Nothing here is turned on."
+        case .connectors: "Everything here starts off."
         case .ready: "Almost there."
         default: "Change any of this later in Settings."
         }

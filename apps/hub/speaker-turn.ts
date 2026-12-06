@@ -37,6 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
+import { createConnectorToolbox } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -706,6 +707,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       wholeIds: new Set(noteView.lines.filter(({ note, max }) => shownWhole(note, max)).map(({ note }) => note.id)),
     });
     const notesBox = noteBox;
+    // Connectors go through the hub's gateway: on/off, tokens and tiers are checked there on every call.
+    const connectorsBox = createConnectorToolbox({ connectors: db.connectors, threadId: thread.id, agentId: speaker.id });
+    let connectorsLine: string | undefined;
+    try {
+      connectorsLine = db.connectors.contextLine();
+    } catch (error) {
+      log.warn({ err: error }, "connectors line failed");
+    }
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -794,6 +803,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         listed || recentFired.length || talksTime
           ? { now: Date.now(), timeZone: zone, clock: reminderAsk || talksTime, pending: listed, recent: recentFired }
           : undefined,
+      connectors: connectorsLine,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(replyModel())
@@ -837,16 +847,21 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
         const sentBefore: number[] = [];
-        const results = calls.map((call) => {
-          sentBefore.push(sentToMac.length);
-          return appBox.handles(call.name)
-            ? appBox.apply(call)
-            : remindersBox.handles(call.name)
-              ? remindersBox.apply(call)
-              : notesBox.handles(call.name)
-                ? notesBox.apply(call)
-                : box.apply(call);
-        });
+        // Each call starts in order (the Mac counts its actions as they're sent); a connector read is awaited.
+        const results = await Promise.all(
+          calls.map((call) => {
+            sentBefore.push(sentToMac.length);
+            return appBox.handles(call.name)
+              ? appBox.apply(call)
+              : remindersBox.handles(call.name)
+                ? remindersBox.apply(call)
+                : notesBox.handles(call.name)
+                  ? notesBox.apply(call)
+                  : connectorsBox.handles(call.name)
+                    ? connectorsBox.apply(call)
+                    : box.apply(call);
+          }),
+        );
         // 5 Dec: what the Mac did, before she goes on ("Calculator's on the right half now." when it wasn't).
         await Promise.all(
           calls.map(async (_call, index) => {
@@ -859,7 +874,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         );
         calls.forEach((call, index) => {
           const outcome = results[index]!;
-          toolLog.push({ name: call.name, status: outcome.status, ...(outcome.status === "refused" ? { why: outcome.content } : {}) });
+          toolLog.push({ name: call.name, status: outcome.status, ...(outcome.status === "refused" || outcome.status === "declined" ? { why: outcome.content } : {}) });
         });
         // A summon written before the call stays the last line, whatever she says after it.
         gate.lift();

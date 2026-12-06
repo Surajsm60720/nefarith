@@ -1,0 +1,496 @@
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  checkConnector,
+  connectorErrorText,
+  lastErrorLine,
+  loadConnectors,
+  readActions,
+  saveConnectorConfig,
+  setConnectorEnabled,
+  setConnectorsMaster,
+  statusLine,
+  statusTone,
+  tokenState,
+  type CheckResult,
+  type Connector,
+  type ConnectorConfigField,
+  type ConnectorList,
+} from "./connectors.ts";
+import { postNative } from "./nativeBridge.ts";
+import { noteWhen } from "./notes.ts";
+
+type Props = {
+  /** Bumped when connectors changed anywhere (a `connectors` event) or the tab opened. */
+  refreshKey?: number;
+  /** Inside the Mac app: tokens are added in its Settings › Connectors. */
+  native: boolean;
+};
+
+/** The Mac app's Settings section for connector tokens (`{ type: "open", view }` to the host). */
+export const MAC_CONNECTORS_VIEW = "settings.connectors";
+
+const fieldKey = (id: string, key: string) => `${id}.${key}`;
+
+type CheckState = { busy: boolean; result: CheckResult | null };
+
+export type ConnectorsViewProps = {
+  list: ConnectorList | null;
+  loadError: string;
+  native: boolean;
+  drafts?: Readonly<Record<string, string>>;
+  fieldErrors?: Readonly<Record<string, string>>;
+  fieldBusy?: ReadonlySet<string>;
+  pending?: ReadonlySet<string>;
+  rowErrors?: Readonly<Record<string, string>>;
+  checks?: Readonly<Record<string, CheckState>>;
+  masterBusy?: boolean;
+  masterError?: string;
+  said?: string;
+  now?: number;
+  onRetry?: () => void;
+  onToggle?: (connector: Connector) => void;
+  onDraft?: (connector: Connector, field: ConnectorConfigField, value: string) => void;
+  onSave?: (connector: Connector, field: ConnectorConfigField) => void;
+  onRevert?: (connector: Connector, field: ConnectorConfigField) => void;
+  onCheck?: (connector: Connector) => void;
+  onAddToken?: () => void;
+  onMasterOn?: () => void;
+};
+
+const noop = () => undefined;
+const EMPTY: Readonly<Record<string, never>> = {};
+const NONE: ReadonlySet<string> = new Set();
+
+/** Connectors: what the companions can read from, one row each. State lives in ConnectorsPanel. */
+export function ConnectorsView({
+  list,
+  loadError,
+  native,
+  drafts = EMPTY,
+  fieldErrors = EMPTY,
+  fieldBusy = NONE,
+  pending = NONE,
+  rowErrors = EMPTY,
+  checks = EMPTY,
+  masterBusy = false,
+  masterError = "",
+  said = "",
+  now = Date.now(),
+  onRetry = noop,
+  onToggle = noop,
+  onDraft = noop,
+  onSave = noop,
+  onRevert = noop,
+  onCheck = noop,
+  onAddToken = noop,
+  onMasterOn = noop,
+}: ConnectorsViewProps) {
+  function field(connector: Connector, f: ConnectorConfigField) {
+    const k = fieldKey(connector.id, f.key);
+    const id = `connector-${connector.id}-${f.key}`;
+    const error = fieldErrors[k];
+    const busy = fieldBusy.has(k) || undefined;
+    const value = drafts[k] ?? f.value;
+    return (
+      <div key={f.key} className="connector-field">
+        <label htmlFor={id} className="connector-label">
+          {f.label}
+          {f.required && !f.value ? <span className="connector-needed"> · needed</span> : null}
+        </label>
+        <input
+          id={id}
+          type={f.type === "url" ? "url" : "text"}
+          inputMode={f.type === "url" ? "url" : undefined}
+          value={value}
+          placeholder={f.placeholder || undefined}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          aria-required={f.required || undefined}
+          aria-invalid={Boolean(error) || undefined}
+          aria-busy={busy}
+          aria-describedby={error ? `${id}-error` : `${id}-hint`}
+          onChange={(event) => onDraft(connector, f, event.target.value)}
+          onBlur={() => onSave(connector, f)}
+          onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              onSave(connector, f);
+            } else if (event.key === "Escape" && drafts[k] !== undefined && drafts[k] !== f.value) {
+              // Escape puts back what was saved; the menu closes on the next one.
+              event.preventDefault();
+              event.stopPropagation();
+              onRevert(connector, f);
+            }
+          }}
+        />
+        <p className="sr-only" id={`${id}-hint`}>
+          Saves when you press Return or leave the field.
+        </p>
+        {error ? (
+          <p className="logs-error connector-field-error" id={`${id}-error`} role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
+  function row(connector: Connector) {
+    const nameId = `connector-name-${connector.id}`;
+    const statusId = `connector-status-${connector.id}`;
+    const busy = pending.has(connector.id) || undefined;
+    const check = checks[connector.id];
+    const actions = readActions(connector);
+    const lastError = lastErrorLine(connector);
+    const used = connector.lastUsedAt ? noteWhen(connector.lastUsedAt, now) : "";
+    const tone = statusTone(connector.status);
+    return (
+      <li key={connector.id} className={`memory-item connector-item${connector.enabled ? " on" : ""}`} data-connector={connector.id} aria-labelledby={nameId}>
+        <div className="connector-head">
+          <div className="connector-title">
+            <p className="connector-name" id={nameId}>
+              {connector.name}
+            </p>
+            {connector.blurb ? <p className="connector-blurb">{connector.blurb}</p> : null}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            className="switch"
+            aria-checked={connector.enabled}
+            aria-labelledby={nameId}
+            aria-describedby={statusId}
+            aria-disabled={busy}
+            data-action="toggle"
+            onClick={() => onToggle(connector)}
+          >
+            <span className="switch-thumb" aria-hidden="true" />
+          </button>
+        </div>
+        <p className={`connector-status tone-${tone}`} id={statusId}>
+          <span className="connector-dot" aria-hidden="true" />
+          {statusLine(connector)}
+        </p>
+        {lastError && !(check?.result && !check.result.ok) ? <p className="connector-last-error">Last error: {lastError}</p> : null}
+        {rowErrors[connector.id] ? (
+          <p className="logs-error" role="alert">
+            {rowErrors[connector.id]}
+          </p>
+        ) : null}
+
+        {connector.config.length ? <div className="connector-fields">{connector.config.map((f) => field(connector, f))}</div> : null}
+
+        {connector.secrets.length ? (
+          <ul className="connector-secrets" aria-label={`${connector.name} tokens`}>
+            {connector.secrets.map((secret) => {
+              const state = tokenState(secret, native);
+              return (
+                <li key={secret.key} className={`connector-secret${secret.set ? " set" : ""}`}>
+                  <div className="connector-secret-line">
+                    <span className="connector-label">{secret.label}</span>
+                    <span className="connector-token">{state.text}</span>
+                    {state.action === "add" ? (
+                      <button type="button" className="btn connector-add-token" aria-label={`Add ${secret.label} in Settings`} onClick={onAddToken}>
+                        Add token
+                      </button>
+                    ) : null}
+                  </div>
+                  {state.env ? (
+                    <p className="logs-note">
+                      Set <code className="connector-env">{state.env}</code> where the hub runs, then restart the hub.
+                    </p>
+                  ) : null}
+                  {secret.help && !secret.set ? <p className="logs-note">{secret.help}</p> : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        {actions.length ? (
+          <div className="connector-actions">
+            <p className="connector-label" id={`connector-reads-${connector.id}`}>
+              What she can look up
+            </p>
+            <ul aria-labelledby={`connector-reads-${connector.id}`}>
+              {actions.map((action) => (
+                <li key={action.id}>{action.description || action.id}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        <div className="memory-meta connector-meta">
+          <span className="memory-source">
+            {used ? (
+              <>
+                Last used{" "}
+                <time className="memory-date" dateTime={connector.lastUsedAt ?? undefined}>
+                  {used}
+                </time>
+              </>
+            ) : (
+              "Not used yet"
+            )}
+          </span>
+          <span className="memory-actions">
+            <button
+              type="button"
+              className="btn"
+              data-action="check"
+              aria-busy={check?.busy || undefined}
+              aria-disabled={check?.busy || undefined}
+              aria-label={`Check ${connector.name}`}
+              onClick={() => onCheck(connector)}
+            >
+              {check?.busy ? "Checking…" : "Check"}
+            </button>
+          </span>
+        </div>
+        <p className={check?.result ? `connector-check ${check.result.ok ? "ok" : "bad"}` : "sr-only"} aria-live="polite">
+          {check?.result ? (check.result.ok ? (check.result.detail ? `Works. ${check.result.detail}` : "Works.") : check.result.error) : ""}
+        </p>
+      </li>
+    );
+  }
+
+  const master = list?.master;
+  return (
+    <section className="memory-panel connectors-panel" aria-label="Connectors">
+      <div className="logs-head">
+        <div>
+          <p className="logs-title">Connectors</p>
+          <p className="logs-sub">Services the companions can read from. Each stays off until you turn it on.</p>
+        </div>
+      </div>
+
+      {master && !master.enabled ? (
+        <div className="connector-master" role="status">
+          <p className="connector-master-title">Connectors are turned off.</p>
+          {master.source === "env" ? (
+            <p className="logs-note">
+              <code className="connector-env">NEF_CONNECTORS=0</code> is set for this hub. Remove it and restart the hub to turn them back on.
+            </p>
+          ) : (
+            <>
+              <p className="logs-note">None of them can be used until you turn them back on.</p>
+              <button type="button" className="btn btn-primary" aria-busy={masterBusy || undefined} aria-disabled={masterBusy || undefined} onClick={onMasterOn}>
+                Turn on connectors
+              </button>
+            </>
+          )}
+          {masterError ? (
+            <p className="logs-error" role="alert">
+              {masterError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <p className={said ? "logs-note memory-said" : "sr-only"} aria-live="polite">
+        {said}
+      </p>
+
+      {list === null ? (
+        loadError ? (
+          <p className="logs-empty">
+            <span className="logs-error">Couldn't load connectors. {loadError}</span>{" "}
+            <button type="button" className="btn btn-quiet" onClick={onRetry}>
+              Try again
+            </button>
+          </p>
+        ) : (
+          <p className="logs-empty">Loading…</p>
+        )
+      ) : (
+        <>
+          {loadError ? <p className="logs-error">Couldn't refresh. {loadError}</p> : null}
+          {list.connectors.length ? (
+            <ul className="memory-list connector-list" aria-label="Connectors">
+              {list.connectors.map(row)}
+            </ul>
+          ) : (
+            <p className="logs-empty">No connectors yet.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** The Connectors tab: loads the list, keeps it live, and carries out what the rows ask. */
+export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
+  const [list, setList] = useState<ConnectorList | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [drafts, setDraftState] = useState<Record<string, string>>({});
+  /** What's typed, readable at once: a blur can come before the render that typing caused. */
+  const draftsRef = useRef<Record<string, string>>({});
+  const setDrafts = useCallback((next: (current: Record<string, string>) => Record<string, string>) => {
+    draftsRef.current = next(draftsRef.current);
+    setDraftState(draftsRef.current);
+  }, []);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [fieldBusy, setFieldBusy] = useState<ReadonlySet<string>>(new Set());
+  const fieldBusyRef = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const pendingRef = useRef(new Set<string>());
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [checks, setChecks] = useState<Record<string, CheckState>>({});
+  const [masterBusy, setMasterBusy] = useState(false);
+  const [masterError, setMasterError] = useState("");
+  const [said, setSaid] = useState("");
+  /** Only the newest list request may land, and none started before a change made here. */
+  const loadSeq = useRef(0);
+
+  const refresh = useCallback(async () => {
+    const mine = ++loadSeq.current;
+    try {
+      const fresh = await loadConnectors();
+      if (mine !== loadSeq.current) return;
+      setList(fresh);
+      setLoadError("");
+    } catch (err) {
+      if (mine !== loadSeq.current) return;
+      setLoadError(connectorErrorText(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh, refreshKey]);
+
+  const saidTimer = useRef<number | null>(null);
+  function say(text: string) {
+    setSaid(text);
+    if (saidTimer.current) window.clearTimeout(saidTimer.current);
+    saidTimer.current = window.setTimeout(() => setSaid(""), 6000);
+  }
+  useEffect(
+    () => () => {
+      if (saidTimer.current) window.clearTimeout(saidTimer.current);
+    },
+    [],
+  );
+
+  function mark(ref: { current: Set<string> }, set: (next: ReadonlySet<string>) => void, key: string, on: boolean) {
+    if (on) ref.current.add(key);
+    else ref.current.delete(key);
+    set(new Set(ref.current));
+  }
+
+  function replace(saved: Connector | null) {
+    if (!saved) return;
+    setList((current) => (current ? { ...current, connectors: current.connectors.map((c) => (c.id === saved.id ? saved : c)) } : current));
+  }
+
+  async function toggle(connector: Connector) {
+    if (pendingRef.current.has(connector.id)) return;
+    const enabled = !connector.enabled;
+    mark(pendingRef, setPending, connector.id, true);
+    setRowErrors(({ [connector.id]: _, ...rest }) => rest);
+    loadSeq.current++;
+    // The switch moves at once; back if the hub says no.
+    setList((current) =>
+      current ? { ...current, connectors: current.connectors.map((c) => (c.id === connector.id ? { ...c, enabled } : c)) } : current,
+    );
+    try {
+      replace(await setConnectorEnabled(connector.id, enabled));
+      say(`${connector.name} ${enabled ? "on" : "off"}.`);
+    } catch (err) {
+      setRowErrors((current) => ({ ...current, [connector.id]: connectorErrorText(err) }));
+    } finally {
+      mark(pendingRef, setPending, connector.id, false);
+      void refresh();
+    }
+  }
+
+  function draft(connector: Connector, field: ConnectorConfigField, value: string) {
+    const k = fieldKey(connector.id, field.key);
+    setDrafts((current) => ({ ...current, [k]: value }));
+    setFieldErrors(({ [k]: _, ...rest }) => rest);
+  }
+
+  function revert(connector: Connector, field: ConnectorConfigField) {
+    const k = fieldKey(connector.id, field.key);
+    setDrafts(({ [k]: _, ...rest }) => rest);
+    setFieldErrors(({ [k]: _, ...rest }) => rest);
+  }
+
+  async function save(connector: Connector, field: ConnectorConfigField) {
+    const k = fieldKey(connector.id, field.key);
+    const value = draftsRef.current[k];
+    if (value === undefined || fieldBusyRef.current.has(k)) return;
+    const trimmed = value.trim();
+    if (trimmed === field.value) {
+      revert(connector, field);
+      return;
+    }
+    mark(fieldBusyRef, setFieldBusy, k, true);
+    loadSeq.current++;
+    try {
+      replace(await saveConnectorConfig(connector.id, field.key, trimmed));
+      // Cleared only if nothing new was typed while it saved.
+      setDrafts((current) => {
+        if (current[k] !== value) return current;
+        const { [k]: _, ...rest } = current;
+        return rest;
+      });
+      say(`${field.label} saved.`);
+    } catch (err) {
+      setFieldErrors((current) => ({ ...current, [k]: connectorErrorText(err) }));
+    } finally {
+      mark(fieldBusyRef, setFieldBusy, k, false);
+      void refresh();
+    }
+  }
+
+  async function check(connector: Connector) {
+    if (checks[connector.id]?.busy) return;
+    setChecks((current) => ({ ...current, [connector.id]: { busy: true, result: null } }));
+    const result = await checkConnector(connector.id);
+    setChecks((current) => ({ ...current, [connector.id]: { busy: false, result } }));
+    void refresh();
+  }
+
+  async function masterOn() {
+    if (masterBusy) return;
+    setMasterBusy(true);
+    setMasterError("");
+    loadSeq.current++;
+    try {
+      await setConnectorsMaster(true);
+      say("Connectors are on.");
+    } catch (err) {
+      setMasterError(connectorErrorText(err));
+    } finally {
+      setMasterBusy(false);
+      void refresh();
+    }
+  }
+
+  return (
+    <ConnectorsView
+      list={list}
+      loadError={loadError}
+      native={native}
+      drafts={drafts}
+      fieldErrors={fieldErrors}
+      fieldBusy={fieldBusy}
+      pending={pending}
+      rowErrors={rowErrors}
+      checks={checks}
+      masterBusy={masterBusy}
+      masterError={masterError}
+      said={said}
+      onRetry={() => void refresh()}
+      onToggle={(connector) => void toggle(connector)}
+      onDraft={draft}
+      onSave={(connector, field) => void save(connector, field)}
+      onRevert={revert}
+      onCheck={(connector) => void check(connector)}
+      onAddToken={() => postNative({ type: "open", view: MAC_CONNECTORS_VIEW })}
+      onMasterOn={() => void masterOn()}
+    />
+  );
+}

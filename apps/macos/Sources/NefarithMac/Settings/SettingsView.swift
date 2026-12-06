@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
-    case general, chat, voice, shortcuts, permissions, appearance, services, setup
+    case general, chat, voice, shortcuts, permissions, connectors, appearance, services, setup
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "Voice"
         case .shortcuts: "Shortcuts"
         case .permissions: "Permissions"
+        case .connectors: "Connectors"
         case .appearance: "Appearance"
         case .services: "Hub & Voices"
         case .setup: "Setup & Help"
@@ -26,6 +27,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "waveform"
         case .shortcuts: "command"
         case .permissions: "hand.raised.fill"
+        case .connectors: "cable.connector"
         case .appearance: "paintbrush.fill"
         case .services: "server.rack"
         case .setup: "questionmark.circle.fill"
@@ -40,6 +42,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "How they sound, and how they hear you."
         case .shortcuts: "Keys that work from any app."
         case .permissions: "What Nefarith may use on this Mac."
+        case .connectors: "Tokens for the services they can read from."
         case .appearance: "Light or dark, and how they show what they're doing."
         case .services: "The hub and voices running on this Mac."
         case .setup: "The guide, the setup tour, and a check of your Mac."
@@ -55,6 +58,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: Color(hex: 0xDC5579)
         case .shortcuts: Color(hex: 0x3A80E2)
         case .permissions: Color(hex: 0xE5852C)
+        case .connectors: Color(hex: 0xC99A1E)
         case .appearance: Color(hex: 0x1F9D94)
         case .services: Color(hex: 0x34A562)
         case .setup: Color(hex: 0x9160E0)
@@ -67,7 +71,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .chat: 0.46
         case .services: 0.5
-        case .shortcuts, .permissions: 0.54
+        case .shortcuts, .permissions, .connectors: 0.54
         default: 0.56
         }
     }
@@ -125,6 +129,7 @@ struct SettingsView: View {
         case .voice: VoicePane(actions: actions)
         case .shortcuts: ShortcutsPanel()
         case .permissions: PermissionsPanel(showSwitches: true)
+        case .connectors: ConnectorsPane(actions: actions)
         case .appearance: AppearancePane()
         case .services: ServicesPane(actions: actions)
         case .setup: SetupHelpPane(actions: actions)

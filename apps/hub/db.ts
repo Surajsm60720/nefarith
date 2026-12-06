@@ -5,6 +5,10 @@ import type { Config } from "./config.ts";
 import { createGlossStore } from "./gloss.ts";
 import { createMemoryStore } from "./memory-store.ts";
 import { createNoteStore } from "./note-store.ts";
+import { createConnectors } from "./connectors/gateway.ts";
+import { BUILTIN_CONNECTORS } from "./connectors/registry.ts";
+import { createConnectorSecrets } from "./connectors/secrets.ts";
+import { createConnectorStore } from "./connectors/store.ts";
 import { createReminderStore } from "./reminders.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
@@ -143,6 +147,16 @@ export function openDb(cfg: Config) {
   /** The owner's notes, word for word: the Notes tab and the note tools (note-store.ts). */
   const notes = createNoteStore(db);
   const settings = createSettingsStore(db, settingsEnvFrom(process.env));
+  /** Outside services she can read from, through the hub's gateway (connectors/). Tokens stay in memory. */
+  const connectors = createConnectors({
+    store: createConnectorStore(db),
+    secrets: createConnectorSecrets(process.env),
+    adapters: BUILTIN_CONNECTORS,
+    master: () => {
+      const { value, source } = settings.resolve().connectors;
+      return { enabled: value === "on", source: source === "owner" ? "setting" : source };
+    },
+  });
 
   function inTransaction<T>(work: () => T): T {
     db.exec("BEGIN IMMEDIATE");
@@ -162,6 +176,7 @@ export function openDb(cfg: Config) {
     reminders,
     notes,
     settings,
+    connectors,
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
 

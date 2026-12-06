@@ -4,7 +4,7 @@ A native Mac app (Swift 6, SwiftUI and AppKit) around the same web client the br
 
 - **Menu bar item**: the crescent mark when idle; it widens to show the active companion's listening mark while she listens, thinks or speaks.
 - **Setup tour**: about you (optional name and birthday), a machine check, voice downloads, a chat model and key, permissions with live mic and camera tests, shortcuts. It picks up where you left off.
-- **Settings**: General, Chat, Voice, Shortcuts, Permissions, Appearance, Services, Setup & Help. Each part can be switched off.
+- **Settings**: General, Chat, Voice, Shortcuts, Permissions, Connectors (tokens in the Keychain, sent to the hub each time it starts), Appearance, Services, Setup & Help. Each part can be switched off.
 - **Global shortcuts**: talk (⌥Space by default) and one per companion, plus custom voice phrases. With the window closed or behind another app, the talk shortcut listens on the Mac's mic and she answers out loud, like Siri: press again to send, to cancel while she thinks, or to interrupt her. Escape cancels.
 - **Quick guide** on first launch, and a **listening pill** while you're in another app.
 - **Runs the hub and voice server** for you, with your login-shell environment and keys from the Keychain, and stops them when it quits.

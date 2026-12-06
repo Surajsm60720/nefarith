@@ -7,7 +7,7 @@ import WebKit
 /// `nefarith:native` events; see `apps/web/src/nativeBridge.ts`.
 /// The page's own panels a companion can open (open_view), as the page names them.
 enum PageView: String, CaseIterable {
-    case memory, notes, reminders, logs, chats
+    case memory, notes, reminders, connectors, logs, chats
 }
 
 enum TheatreCommand {

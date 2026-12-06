@@ -2,11 +2,12 @@ import Foundation
 import Security
 
 /// API keys live in the login keychain, never in UserDefaults, logs or the web view.
-/// The hub gets them as environment variables when this app starts it.
+/// The hub gets them as environment variables when this app starts it. Connector tokens
+/// use their own service (`ConnectorTokens.service`) and reach the hub over a write-only route.
 enum Keychain {
-    private static let service = "com.nefarith.mac.keys"
+    static let keysService = "com.nefarith.mac.keys"
 
-    static func read(_ account: String) -> String? {
+    static func read(_ account: String, service: String = keysService) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -21,9 +22,9 @@ enum Keychain {
     }
 
     @discardableResult
-    static func write(_ value: String, for account: String) -> Bool {
+    static func write(_ value: String, for account: String, service: String = keysService) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return delete(account) }
+        guard !trimmed.isEmpty else { return delete(account, service: service) }
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -40,7 +41,7 @@ enum Keychain {
     }
 
     @discardableResult
-    static func delete(_ account: String) -> Bool {
+    static func delete(_ account: String, service: String = keysService) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

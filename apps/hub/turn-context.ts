@@ -235,6 +235,11 @@ export function turnContext(args: {
     /** Reminders that went off in the last few hours, so she knows what already happened. */
     recent?: Pick<Reminder, "id" | "text" | "due_at" | "fired_at" | "status">[];
   };
+  /**
+   * The `[connectors]` line (connectors/gateway.ts `contextLine`): what she can read from and what's off,
+   * so she knows without a tool round. Trailing like the rest, so the cached prefix is untouched.
+   */
+  connectors?: string;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -269,6 +274,7 @@ export function turnContext(args: {
       lines.push("[context] Those went off and were told to them in the chat: they were set and they worked.");
     }
   }
+  if (args.connectors) lines.push(args.connectors);
   if (args.doneThisTurn?.length) {
     // A chime-in re-tried corrections Nef had already made (live check, 3 Dec): both were refused.
     lines.push(`[context] Already done this turn by whoever answered before you: ${args.doneThisTurn.join("; ")}. Don't call a tool for any of it again.`);

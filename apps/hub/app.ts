@@ -31,6 +31,7 @@ import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
 import { registerNoteRoutes } from "./note-routes.ts";
+import { registerConnectorRoutes } from "./connectors/routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
 import { createEventStream, lazySse } from "./sse.ts";
@@ -234,6 +235,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
     if (changed.includes("chat")) anthropic.use?.(settings.chat.value);
+    // The connectors master switch: pages refetch the list.
+    if (changed.includes("connectors")) db.connectors.notify("master");
     return { settings, changed };
   });
 
@@ -448,6 +451,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     },
   });
   registerNoteRoutes(app, { db, events, now });
+  registerConnectorRoutes(app, { connectors: db.connectors, events });
   // Open event streams would keep the server from closing.
   app.addHook("preClose", async () => events.close());
 

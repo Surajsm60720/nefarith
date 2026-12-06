@@ -14,6 +14,8 @@ export const SPEECH_ENGINES = ["qwen", "kokoro", "elevenlabs"] as const;
 export const APPEARANCES = ["system", "light", "dark"] as const;
 /** "Let her control apps and windows" (open_app, control_window, arrange_windows and the hub's own command reading). */
 export const BRIDGE_STATES = ["on", "off"] as const;
+/** Master switch for connectors (outside data she can read). Each connector is still off on its own. */
+export const CONNECTOR_STATES = ["on", "off"] as const;
 /**
  * What language the companions reply in. `auto` follows each message (English,
  * or Japanese when the owner writes in Japanese); `en` stays in English; `jp`
@@ -80,6 +82,7 @@ export const settingsPatch = z
     speakReplies: z.boolean().nullable(),
     replyLanguage: z.enum(REPLY_LANGUAGES).nullable(),
     bridges: z.enum(BRIDGE_STATES).nullable(),
+    connectors: z.enum(CONNECTOR_STATES).nullable(),
   })
   .partial()
   .strict();
@@ -95,6 +98,7 @@ export type Settings = {
   speakReplies: Resolved<boolean>;
   replyLanguage: Resolved<ReplyLanguage>;
   bridges: Resolved<(typeof BRIDGE_STATES)[number]>;
+  connectors: Resolved<(typeof CONNECTOR_STATES)[number]>;
 };
 
 export type SettingsEnv = {
@@ -106,6 +110,8 @@ export type SettingsEnv = {
   chatBaseUrl?: string;
   /** NEF_BRIDGES=0 turns app and window control off for this hub, whatever any app set. */
   bridges?: string;
+  /** NEF_CONNECTORS=0 turns every connector off for this hub, whatever any app set. */
+  connectors?: string;
   /** The Anthropic models the default chat uses (NEF_MODEL_FAST / NEF_MODEL_DEEP). */
   modelFast?: string;
   modelDeep?: string;
@@ -116,6 +122,7 @@ export function settingsEnvFrom(env: NodeJS.ProcessEnv): SettingsEnv {
   return {
     speech: env.NEF_SPEECH,
     bridges: env.NEF_BRIDGES,
+    connectors: env.NEF_CONNECTORS,
     chatProvider: env.NEF_CHAT_PROVIDER,
     chatModel: env.NEF_CHAT_MODEL,
     chatDeepModel: env.NEF_CHAT_DEEP_MODEL,
@@ -173,7 +180,7 @@ function pick<T extends string>(allowed: readonly T[], owner: string | undefined
   return { value: fallback, source: "default" };
 }
 
-/** The hub's NEF_BRIDGES=0 wins over any app's switch: whoever runs the hub can keep it off. */
+/** The hub's NEF_BRIDGES=0 (or NEF_CONNECTORS=0) wins over any app's switch: whoever runs the hub can keep it off. */
 function resolveBridges(owner: string | undefined, env: string | undefined): Resolved<(typeof BRIDGE_STATES)[number]> {
   const fromEnv = env?.trim().toLowerCase();
   if (fromEnv && ["0", "off", "false", "no"].includes(fromEnv)) return { value: "off", source: "env" };
@@ -202,6 +209,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       speakReplies: pickBoolean(set.speakReplies, true),
       replyLanguage: pick(REPLY_LANGUAGES, set.replyLanguage, undefined, "auto"),
       bridges: resolveBridges(set.bridges, env.bridges),
+      connectors: resolveBridges(set.connectors, env.connectors),
     };
   }
 

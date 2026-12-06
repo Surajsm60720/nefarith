@@ -62,6 +62,26 @@ describe("fastify routes", () => {
     await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: null } });
   });
 
+  it("serves connectors, with the master switch in shared settings and tokens only from the Mac app", async () => {
+    const seen: string[] = [];
+    const stop = db.connectors.subscribe((change) => seen.push(change.changed));
+    const list = (await app.inject({ method: "GET", url: "/api/connectors" })).json() as { master: { enabled: boolean; source: string }; connectors: { id: string; status: string }[] };
+    assert.deepEqual(list.master, { enabled: true, source: "default" });
+    assert.deepEqual(list.connectors.find((c) => c.id === "system")?.status, "off");
+    const off = await app.inject({ method: "PATCH", url: "/api/settings", payload: { connectors: "off" } });
+    assert.deepEqual((off.json() as { changed: string[] }).changed, ["connectors"]);
+    assert.deepEqual(seen, ["master"]);
+    const after = (await app.inject({ method: "GET", url: "/api/connectors" })).json() as { master: { source: string }; connectors: { status: string }[] };
+    assert.equal(after.master.source, "setting");
+    assert.ok(after.connectors.every((c) => c.status === "master_off"));
+    await app.inject({ method: "PATCH", url: "/api/settings", payload: { connectors: null } });
+    const page = await app.inject({ method: "PUT", url: "/api/connectors/system/secrets", payload: {}, headers: { "x-nef-client": "macos", origin: "http://127.0.0.1:5173" } });
+    assert.equal(page.statusCode, 403);
+    const mac = await app.inject({ method: "PUT", url: "/api/connectors/system/secrets", payload: {}, headers: { "x-nef-client": "macos" } });
+    assert.deepEqual(mac.json(), { secrets: [] });
+    stop();
+  });
+
   it("lists the cast registry", async () => {
     const res = await app.inject({ method: "GET", url: "/api/agents" });
     assert.equal(res.statusCode, 200);

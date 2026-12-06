@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "vitest";
-import { createSettingsStore, newThreadLocale, settingsPatch } from "./settings.ts";
+import { createSettingsStore, newThreadLocale, settingsEnvFrom, settingsPatch } from "./settings.ts";
 
 describe("shared settings", () => {
   it("resolve as owner > environment > default", () => {
@@ -91,5 +91,19 @@ describe("app and window control", () => {
     const killed = createSettingsStore(new DatabaseSync(":memory:"), { bridges: "0" });
     killed.apply({ bridges: "on" });
     assert.deepEqual(killed.resolve().bridges, { value: "off", source: "env" });
+  });
+});
+
+describe("connectors master switch", () => {
+  it("is on by default, set by any app, kept off by NEF_CONNECTORS=0, and read from the environment", () => {
+    const store = createSettingsStore(new DatabaseSync(":memory:"), {});
+    assert.deepEqual(store.resolve().connectors, { value: "on", source: "default" });
+    assert.deepEqual(store.apply({ connectors: "off" }), ["connectors"]);
+    assert.deepEqual(store.resolve().connectors, { value: "off", source: "owner" });
+    assert.equal(settingsPatch.safeParse({ connectors: "maybe" }).success, false);
+    const killed = createSettingsStore(new DatabaseSync(":memory:"), { connectors: "0" });
+    killed.apply({ connectors: "on" });
+    assert.deepEqual(killed.resolve().connectors, { value: "off", source: "env" });
+    assert.equal(settingsEnvFrom({ NEF_CONNECTORS: "0" }).connectors, "0");
   });
 });

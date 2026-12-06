@@ -1,0 +1,239 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConnectorsView, MAC_CONNECTORS_VIEW, type ConnectorsViewProps } from "./ConnectorsPanel.tsx";
+import {
+  checkConnector,
+  ConnectorError,
+  connectorErrorText,
+  lastErrorLine,
+  loadConnectors,
+  parseConnectorsEvent,
+  readConnectorList,
+  saveConnectorConfig,
+  setConnectorEnabled,
+  setConnectorsMaster,
+  statusLine,
+  statusTone,
+  tokenState,
+  type ConnectorList,
+} from "./connectors.ts";
+import { parseCommand, viewTarget } from "./nativeBridge.ts";
+import { createEventChannel, type EventSourceLike } from "./reminders.ts";
+
+const system = {
+  id: "system",
+  name: "This Mac",
+  blurb: "Disk, memory, battery and uptime.",
+  kind: "builtin",
+  enabled: true,
+  status: "ready",
+  statusText: "On.",
+  actions: [
+    { id: "overview", tier: "read", description: "Disk space, memory, battery and uptime." },
+    { id: "tidy", tier: "write-local", description: "Not offered yet." },
+  ],
+  secrets: [],
+  config: [],
+  lastUsedAt: "2026-12-06T09:00:00Z",
+  lastError: null,
+};
+
+const homelab = {
+  id: "homelab",
+  name: "Homelab",
+  blurb: "Your server's health.",
+  kind: "builtin",
+  enabled: true,
+  status: "needs_secret",
+  statusText: "Needs a token.",
+  actions: [{ id: "health", tier: "read", description: "Services up or down." }],
+  secrets: [{ key: "token", label: "API token", help: "Make one under Settings › Tokens.", set: false, source: null, envName: "NEF_CONNECTOR_HOMELAB_TOKEN" }],
+  config: [{ key: "url", label: "Address", type: "url", placeholder: "https://lab.local", required: true, value: "" }],
+  lastUsedAt: null,
+  lastError: "Timed out after 10 s",
+};
+
+const body = (master = { enabled: true, source: "default" }) => ({ master, connectors: [system, homelab] });
+
+function json(status: number, value: unknown) {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+}
+
+function render(props: Partial<ConnectorsViewProps> & { list: ConnectorList | null }) {
+  return renderToStaticMarkup(createElement(ConnectorsView, { loadError: "", native: false, now: Date.parse("2026-12-06T12:00:00Z"), ...props }));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("connectors from the hub", () => {
+  it("reads the list and drops what isn't a connector", () => {
+    const list = readConnectorList({ ...body(), connectors: [system, { id: 4 }, homelab] });
+    expect(list.connectors.map((c) => c.id)).toEqual(["system", "homelab"]);
+    expect(list.master).toEqual({ enabled: true, source: "default" });
+    expect(list.connectors[1]!.secrets[0]!.envName).toBe("NEF_CONNECTOR_HOMELAB_TOKEN");
+    expect(readConnectorList(null)).toEqual({ master: { enabled: true, source: "default" }, connectors: [] });
+  });
+
+  it("loads, toggles, saves config, checks and turns the master on with the right requests", async () => {
+    const calls: { url: string; method: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
+        if (url === "/api/connectors") return json(200, body());
+        if (url.endsWith("/check")) return json(200, { ok: true, detail: "3 services up." });
+        if (url === "/api/settings") return json(200, { settings: {} });
+        return json(200, { ...homelab, enabled: false, status: "off", statusText: "Off." });
+      }),
+    );
+    expect((await loadConnectors()).connectors).toHaveLength(2);
+    expect((await setConnectorEnabled("homelab", false))?.status).toBe("off");
+    await saveConnectorConfig("homelab", "url", "https://lab.local");
+    expect(await checkConnector("homelab")).toEqual({ ok: true, detail: "3 services up." });
+    await setConnectorsMaster(true);
+    expect(calls.slice(1)).toEqual([
+      { url: "/api/connectors/homelab", method: "PATCH", body: { enabled: false } },
+      { url: "/api/connectors/homelab", method: "PATCH", body: { config: { url: "https://lab.local" } } },
+      { url: "/api/connectors/homelab/check", method: "POST", body: {} },
+      { url: "/api/settings", method: "PATCH", body: { connectors: "on" } },
+    ]);
+  });
+
+  it("carries a 400's words, and says plainly when the hub can't be reached", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(400, { error: "Address must start with http:// or https://" })));
+    await expect(saveConnectorConfig("homelab", "url", "lab")).rejects.toMatchObject({ status: 400 });
+    const err = await saveConnectorConfig("homelab", "url", "lab").catch((e: unknown) => e);
+    expect(connectorErrorText(err)).toBe("Address must start with http:// or https://.");
+
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
+    await expect(loadConnectors()).rejects.toBeInstanceOf(ConnectorError);
+    expect(connectorErrorText(await loadConnectors().catch((e: unknown) => e))).toMatch(/Can't reach Nefarith/);
+    expect(await checkConnector("homelab")).toEqual({ ok: false, error: expect.stringMatching(/Can't reach Nefarith/) });
+
+    expect(connectorErrorText(new ConnectorError(404, ""))).toMatch(/doesn't have connectors yet/);
+    vi.stubGlobal("fetch", vi.fn(async () => json(200, { ok: false, error: "401 from the server" })));
+    expect(await checkConnector("homelab")).toEqual({ ok: false, error: "401 from the server" });
+  });
+
+  it("words the status, token and last error lines", () => {
+    expect(statusTone("ready")).toBe("on");
+    expect(statusTone("needs_config")).toBe("warn");
+    expect(statusTone("error")).toBe("bad");
+    expect(statusTone("master_off")).toBe("off");
+    expect(statusLine({ status: "master_off", statusText: "Connectors are turned off.", enabled: true })).toMatch(/turned back on/);
+    expect(statusLine({ status: "needs_config", statusText: "", enabled: true })).toBe("Needs its address.");
+
+    const secret = readConnectorList(body()).connectors[1]!.secrets[0]!;
+    expect(tokenState(secret, true)).toEqual({ text: "Not added yet.", action: "add", env: null });
+    expect(tokenState(secret, false)).toEqual({ text: "Not added yet.", action: null, env: "NEF_CONNECTOR_HOMELAB_TOKEN" });
+    expect(tokenState({ ...secret, set: true, source: "mac" }, false).text).toBe("Added in the Mac app.");
+    expect(tokenState({ ...secret, set: true, source: "env" }, true).text).toBe("Added from NEF_CONNECTOR_HOMELAB_TOKEN.");
+
+    expect(lastErrorLine({ status: "error", statusText: "Timed out", lastError: "Timed out" })).toBeNull();
+    expect(lastErrorLine({ status: "ready", statusText: "On.", lastError: "Timed out" })).toBe("Timed out");
+  });
+});
+
+describe("the Connectors tab", () => {
+  it("says it's loading, then offers a retry when the hub can't be reached", () => {
+    expect(render({ list: null })).toContain("Loading…");
+    const html = render({ list: null, loadError: "Can't reach Nefarith. Check it's running, then try again." });
+    expect(html).toContain("Couldn&#x27;t load connectors. Can&#x27;t reach Nefarith");
+    expect(html).toContain("Try again");
+  });
+
+  it("says when there are none", () => {
+    expect(render({ list: { master: { enabled: true, source: "default" }, connectors: [] } })).toContain("No connectors yet.");
+  });
+
+  it("shows one row each with a real switch, its status, fields, reads and Check", () => {
+    const html = render({ list: readConnectorList(body()) });
+    expect(html.match(/role="switch"/g)).toHaveLength(2);
+    expect(html).toContain('aria-checked="true" aria-labelledby="connector-name-system"');
+    expect(html).toContain("This Mac");
+    expect(html).toContain("Disk space, memory, battery and uptime.");
+    expect(html).not.toContain("Not offered yet.");
+    expect(html).toContain("Needs a token.");
+    expect(html).toContain('<label for="connector-homelab-url" class="connector-label">Address');
+    expect(html).toContain('placeholder="https://lab.local"');
+    expect(html).toContain("Last used");
+    expect(html).toContain("Not used yet");
+    expect(html).toContain("Last error: Timed out after 10 s");
+    expect(html).toContain('aria-label="Check This Mac"');
+    expect(html).not.toContain("Connectors are turned off.");
+  });
+
+  it("gives the env name in a browser, and Add token in the Mac app", () => {
+    const list = readConnectorList(body());
+    const browser = render({ list });
+    expect(browser).toContain("NEF_CONNECTOR_HOMELAB_TOKEN");
+    expect(browser).toContain("restart the hub");
+    expect(browser).not.toContain("Add token");
+    const mac = render({ list, native: true });
+    expect(mac).toContain("Add token");
+    expect(mac).not.toContain("NEF_CONNECTOR_HOMELAB_TOKEN");
+    expect(MAC_CONNECTORS_VIEW).toBe("settings.connectors");
+  });
+
+  it("shows the master switch only when it's off, with the way back on", () => {
+    const off = render({ list: readConnectorList(body({ enabled: false, source: "setting" })) });
+    expect(off).toContain("Connectors are turned off.");
+    expect(off).toContain("Turn on connectors");
+    const env = render({ list: readConnectorList(body({ enabled: false, source: "env" })) });
+    expect(env).toContain("NEF_CONNECTORS=0");
+    expect(env).toContain("is set for this hub");
+    expect(env).not.toContain("Turn on connectors");
+  });
+
+  it("shows a field's 400, a busy Check, and a check's result", () => {
+    const list = readConnectorList(body());
+    const html = render({
+      list,
+      drafts: { "homelab.url": "lab" },
+      fieldErrors: { "homelab.url": "Address must start with http:// or https://." },
+      checks: { system: { busy: true, result: null }, homelab: { busy: false, result: { ok: false, error: "401 from the server" } } },
+    });
+    expect(html).toContain('value="lab"');
+    expect(html).toContain('aria-invalid="true"');
+    expect(html).toContain("Address must start with http:// or https://.");
+    expect(html).toContain("Checking…");
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain("401 from the server");
+    // The check's own failure replaces the older last error.
+    expect(html).not.toContain("Last error:");
+  });
+});
+
+describe("connectors events and views", () => {
+  it("reads the event and passes it on", () => {
+    expect(parseConnectorsEvent('{"changed":"master"}')).toEqual({ changed: "master" });
+    expect(parseConnectorsEvent("nope")).toBeNull();
+    const listeners = new Map<string, (event: { data: string }) => void>();
+    const got: string[] = [];
+    createEventChannel({
+      url: "/api/events",
+      open: () =>
+        ({
+          readyState: 1,
+          onopen: null,
+          onerror: null,
+          addEventListener: (type: string, listener: (event: { data: string }) => void) => listeners.set(type, listener),
+          close: () => undefined,
+        }) as EventSourceLike,
+      onReminder: () => undefined,
+      onConnectors: (data) => got.push(data),
+    });
+    listeners.get("connectors")?.({ data: '{"changed":"system"}' });
+    expect(got).toEqual(['{"changed":"system"}']);
+  });
+
+  it("opens the tab from open_view and from the Mac app", () => {
+    expect(viewTarget("connectors")).toEqual({ kind: "rail", tab: "connectors" });
+    // In a browser there's no Mac Settings: its Connectors section is this tab.
+    expect(viewTarget("settings.connectors")).toEqual({ kind: "rail", tab: "connectors" });
+    expect(parseCommand({ type: "open", view: "connectors" })).toEqual({ type: "open", view: "connectors" });
+  });
+});

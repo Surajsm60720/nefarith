@@ -49,7 +49,9 @@ struct FiredReminder: Equatable, Sendable {
 }
 
 /// The hub's push channel (`GET /api/events`), the same one the page reads: reminders as they go
-/// off and how many memories wait for the owner's OK. One long-lived connection while the hub is
+/// off, how many memories wait for the owner's OK, and connector changes. Each time it connects
+/// (the hub started, restarted, or came back) the stored connector tokens are sent again, since
+/// the hub keeps them in memory only. One long-lived connection while the hub is
 /// up (the hub pings it every 25 s), reconnecting with a growing wait; nothing polls.
 @MainActor
 final class HubEvents {
@@ -102,6 +104,8 @@ final class HubEvents {
                 if (response as? HTTPURLResponse)?.statusCode == 200 {
                     attempt = 0
                     NativeTalk.log("events: connected")
+                    let connectors = model.connectors
+                    Task { await connectors.hubConnected() }
                     var parser = SSEParser()
                     for try await byte in bytes {
                         guard let event = parser.push(byte) else { continue }
@@ -126,6 +130,9 @@ final class HubEvents {
             }
         case "reminder":
             if let reminder = FiredReminder(json: event.json) { onReminder(reminder) }
+        case "connectors":
+            let connectors = model.connectors
+            Task { await connectors.refresh() }
         default:
             break
         }
