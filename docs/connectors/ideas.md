@@ -8,6 +8,8 @@ Services that would fit as connectors but aren't planned yet. Nothing here is de
 
 A good connector answers a spoken question from one small read, is about you, and gives the companions something to react to. Anything that sends mail, messages or posts waits for the step where you confirm each action. Reading your screen or mail waits for separate rules on handling that kind of text. Services you can only scrape are out.
 
+**Picked for building (6 Dec 2026):** Weather and Uptime Kuma, each moving to its own page once built. **Not wanted for now:** WaniKani, Anki, Todoist and Things, Readwise, RSS and Atom, music history (Last.fm, ListenBrainz), Trakt, Jellyfin and Plex, Steam, Home Assistant and Proxmox. They stay here as notes, not plans.
+
 ## Learning
 
 ### WaniKani
