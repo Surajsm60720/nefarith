@@ -73,7 +73,7 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 | Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
 | Live2D (`assets/live2d/`) | The companions on stage — licensed 2D models you buy or download yourself |
 
-Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md).
+Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md). Connections, one page per connector: [`docs/connectors/`](docs/connectors/README.md).
 
 ## Layout
 

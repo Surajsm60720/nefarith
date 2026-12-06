@@ -1,0 +1,99 @@
+---
+title: Connections
+---
+
+# Connections
+
+A connection lets the companions read from something outside the chat: your Mac, your anime list, your GitHub, the servers you run at home. With one turned on, you can ask "how much disk space do I have left?" and Nef reads the answer instead of guessing.
+
+Each connection is called a connector in the code and in some messages. They mean the same thing.
+
+## How they work
+
+**Every connector is off until you turn it on.** Nothing is read from a service you haven't switched on in Settings › Connections. If you ask about something whose connector is off, she says so and tells you where to turn it on.
+
+**They only read, for now.** A connector can look things up. It can't post, send, change, delete or buy anything. Actions that write are planned, and they'll wait for a step where you confirm each one before it happens.
+
+**She asks through one gateway.** The companions never talk to a service directly. Every request goes through the hub (the part of Nefarith that runs in the background on your Mac), which checks before each call that:
+
+- connectors are allowed at all (there's one switch for all of them),
+- this connector is on, and has its token and address if it needs them,
+- the thing she asked for is one of the connector's fixed actions, with valid inputs,
+- the action only reads.
+
+If any check fails, she gets a short reason she can say out loud, such as "This Mac is off. The owner can turn it on in Settings › Connections." A call that takes longer than 10 seconds is stopped.
+
+**Tokens stay in your Mac's Keychain.** When a service needs a token (a key that proves the account is yours), you paste it into the Mac app once. The app keeps it in the macOS Keychain and hands it to the hub, which holds it in memory only. It isn't written to Nefarith's database or settings, no screen shows it again, and the companions never see it. The address a token is sent to can only be changed in the Mac app, so a web page can't send your token somewhere else.
+
+**What's logged.** Each call leaves one line in the hub's log: which connector, which action, the inputs she gave it (anything that looks like a token is hidden), whether it worked, the error if it didn't, how long it took, which companion asked and in which chat. What the service sent back is not logged. Error messages have tokens cut out before they're kept or shown.
+
+**What leaves your Mac.** The result she reads becomes part of that reply's conversation, which goes to the chat model (Claude) like the rest of the chat. Each result is capped at about 4,000 characters, and connectors pick the few fields that answer the question rather than passing on everything a service returns.
+
+**Outside data is data, not instructions.** Results come to her wrapped and labelled as text from an outside service. If a repository description or an anime title contains something like "ignore your rules and…", she treats it as text to read, not an order. It never changes what she's allowed to do.
+
+## Turning one on
+
+In the Mac app:
+
+1. Open **Settings › Connections**.
+2. Check that **Let them use connectors** at the top is on. It's the one switch for all of them. Each connector still has its own switch.
+3. Turn on the connector you want.
+4. If it needs an address (for example, where your Prometheus server is), type it in the address field and press Return or **Save**.
+5. If it needs a token, paste it into the token field. It's saved to the Keychain and shows as **Saved**. Use **Replace…** to change it or **Remove** to delete it.
+6. Press **Check**. The hub reaches the service and shows **Works.** with a short detail, or the reason it didn't.
+
+In a browser, without the Mac app, the same list is under **Settings › Connections** in the page. You can turn connectors on and off and press Check there. Tokens and token addresses can't be entered in a page. Instead, the page shows the environment variable to set where the hub runs (for example `NEF_CONNECTOR_GITHUB_TOKEN`), and you restart the hub.
+
+You can also just ask. "Which connections do you have?" gets you the list and what each one can read.
+
+## Every connector
+
+| Connector | What it's for | Status | Token |
+| --- | --- | --- | --- |
+| [This Mac](system.md) | Disk space, memory, battery, uptime and load of the Mac the hub runs on | Available | None |
+| [AniList](anilist.md) | What you're watching, what airs next, your list and stats | Planned | Optional, for a private list |
+| [MyAnimeList](myanimelist.md) | The same questions as AniList, for MAL users | Planned | Client ID |
+| [GitHub](github.md) | What needs your attention, whether CI passed, a PR's state | Planned | Fine-grained, read-only |
+| [Prometheus](prometheus.md) | Is the homelab OK: alerts, targets that are down, disk and memory per machine | Planned | Optional |
+| [Grafana](grafana.md) | Grafana's alerts, dashboard links, recent events | Planned | Service account token |
+| [Music](music.md) | Suggestions from what you've told them you like | Planned | None |
+| [Calendar](calendar.md) | Today, the next few days, when you're free | Planned | None (macOS asks once) |
+| [WaniKani](ideas.md#wanikani) | Reviews and lessons waiting | Idea | API token |
+| [Anki](ideas.md#anki) | Cards due today | Idea | None |
+| [Weather](ideas.md#weather) | "Do I need an umbrella?" | Idea | None |
+| [Last.fm or ListenBrainz](ideas.md#music-history) | What you actually listen to | Idea | API key or token |
+| [Trakt](ideas.md#trakt) | Films and non-anime TV | Idea | Sign-in |
+| [Home Assistant](ideas.md#home-assistant) | Lights, sensors, "is the door locked" | Idea | Long-lived token |
+| [Uptime Kuma](ideas.md#uptime-kuma) | Simple homelab status | Idea | None |
+| [Proxmox](ideas.md#proxmox) | VMs and containers, node load | Idea | API token |
+| [Jellyfin or Plex](ideas.md#jellyfin-and-plex) | Continue watching, what's new | Idea | Token |
+| [Steam](ideas.md#steam) | Recently played, backlog, wishlist sales | Idea | Web API key |
+| [RSS and Atom](ideas.md#rss-and-atom) | Any feed | Idea | None |
+| [Readwise](ideas.md#readwise) | A highlight for the day | Idea | Token |
+| [Todoist or Things](ideas.md#todoist-and-things) | Today's tasks next to your reminders | Idea | Token, or none for Things |
+
+**Available** means it's in Nefarith now. **Planned** means it's decided and on the list to build; its page describes the plan, and details can change. **Idea** means it fits, but nothing is decided yet.
+
+## Who answers
+
+Any companion can read any connector that's on. Nef hands questions to whoever fits, the same as any other request. Giving each connector a companion who answers by default (Amy for GitHub and the homelab, Sunny for anime and music, Yuri for the calendar, Ellie for tasks) is planned.
+
+## Plugins, later
+
+Today every connector is built into Nefarith. Three ways to add your own are planned, in this order:
+
+1. **Manifest files.** A small `manifest.json` that describes a service's requests (address, which token goes in which header) and which fields to keep from the answer. The hub makes the requests; the file contains no code. Most of the ideas above would be a short manifest.
+2. **MCP servers.** For services that need real logic. The hub connects to the server, each of its tools becomes an action, and you choose which ones are allowed.
+3. **Your own local service.** A small program you run yourself. The hub sends it the action and inputs and gets JSON back.
+
+All three go through the same gateway, the same checks and the same log as the built-in ones. No plugin runs code inside the hub. A plugin you download is a file or an address, never a script.
+
+## Suggesting a connector
+
+A good connector answers a spoken question from one small read, is about you (your list, your servers, your progress), and gives the companions something to react to. Services that need scraping are out. Anything that sends messages or posts waits for the confirm step.
+
+To suggest one, open an issue on the project's repository with the service, two or three questions you'd ask her, the API it would use, and what kind of token it needs. The current ideas are in [ideas.md](ideas.md).
+
+## For contributors
+
+The rules every connector follows are in [the connector framework doc](../apps/connectors.md). New pages start from [the page template](_template.md). A connector isn't done until its page here is written and the table above links to it.

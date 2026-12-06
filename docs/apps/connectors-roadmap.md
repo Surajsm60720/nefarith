@@ -4,6 +4,11 @@ The framework (`connectors.md`) is the base: a manifest, a fixed set of read act
 
 The bar for each one: she can answer a spoken question in one or two sentences from one call, the call is fast (under 2 s on a normal connection), and the result is small enough to keep in context (cap about 4,000 characters, so pick fields rather than passing raw API responses).
 
+## Framework gaps to close first
+
+- **Optional tokens.** Today any listed secret is required (status "Needs a token."), and any secret makes the connector's addresses Mac-only. AniList's token (private lists only) and Prometheus's token or basic auth (only behind a proxy) need `optional: true` on a secret: the status stays ready without it, and only a set token pins the address to the Mac app.
+- **Field-specific status text.** "Needs its address." is used for every required config field, usernames included. Say the field's label instead.
+
 ## Order
 
 | # | Connector | Why this order | Token | Size |

@@ -1,5 +1,7 @@
 # Connectors
 
+User-facing pages for each connector: [`docs/connectors/`](../connectors/README.md).
+
 Connectors let the companions read from services you use: your anime list, GitHub, your homelab. They are separate from the Mac bridges (`bridges`), which open apps and move windows. Bridges control the Mac; connectors bring in data.
 
 Rules that don't bend:
@@ -146,5 +148,6 @@ Connectors are not a drawer tab. The drawer keeps its fixed tabs (Memory, Notes,
 1. `apps/hub/connectors/builtin/<id>.ts` exporting a `ConnectorAdapter`.
 2. Register it in `registry.ts`.
 3. Tests beside it: manifest shape, each action with a stubbed `fetch`, refusal when off.
+4. Its page in `docs/connectors/<id>.md` from `docs/connectors/_template.md`, with the row in `docs/connectors/README.md` set to Available. A connector isn't done without it.
 
 Nothing else changes: Settings › Connections (Mac and browser), the turn context and the tools pick it up from the manifest.
