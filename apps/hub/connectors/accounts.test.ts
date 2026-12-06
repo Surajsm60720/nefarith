@@ -7,7 +7,7 @@ import { roundGuidance, roundSettled } from "../memory-tools.ts";
 import { createSettingsStore } from "../settings.ts";
 import type { EventStream } from "../sse.ts";
 import { asksForChange, changesAsked, confirmAnswer, offeredKinds, readBackCount, requestedKinds, saysReadBack } from "./consent.ts";
-import { createConnectors, PENDING_TTL_MS, REFRESH_GRACE_MS, type ConnectorChange } from "./gateway.ts";
+import { CONNECTOR_GUIDE, createConnectors, PENDING_TTL_MS, REFRESH_GRACE_MS, type ConnectorChange } from "./gateway.ts";
 import { registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
 import { createConnectorStore } from "./store.ts";
@@ -298,10 +298,10 @@ describe("connector accounts", () => {
 
   it("lists accounts in the context line and in list_connectors", async () => {
     await ready(env, { allowChanges: false });
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox");
+    assert.equal(env.connectors.contextLine(), `[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox. ${CONNECTOR_GUIDE}`);
     assert.match(env.connectors.describe(), /accounts: me@example\.com, work@example\.com\n {2}inbox: Unread mail\.\n {2}Changes are off\./);
     env.connectors.patch("fakemail", { allowChanges: true }, NATIVE);
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox; changes when they ask: draft_reply, add_event, delete_event, leaky, cancel_known");
+    assert.equal(env.connectors.contextLine(), `[connectors] Fake Mail [fakemail] (on: me@example.com, work@example.com): inbox; changes when they ask: draft_reply, add_event, delete_event, leaky, cancel_known. ${CONNECTOR_GUIDE}`);
     assert.match(env.connectors.describe(), /add_event \(change: waits for their yes\)/);
   });
 
@@ -541,7 +541,7 @@ describe("connector consent gate", () => {
     const queued = await ask.invoke({ action: "add_event", params: { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" } });
     assert.equal(queued.status, "pending");
     const id = pendingId(queued.content);
-    assert.equal(ask.box.missingReadBack("Sure, I'll put it in."), "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Mail.");
+    assert.equal(ask.box.missingReadBack("Sure, I'll put it in."), "Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Mail. Go ahead?");
     assert.equal(ask.box.missingReadBack("Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Mail. Shall I?"), null);
 
     // A different companion tries to confirm it: refused, and it still waits for Nef.
@@ -589,7 +589,7 @@ describe("connector consent gate", () => {
     // The read-backs she owes: each one she didn't say.
     assert.equal(
       t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail."),
-      "3 changes: Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. Add “Run”, Wed 07:00, in Fake Mail.",
+      "3 changes: Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. Add “Run”, Wed 07:00, in Fake Mail. Go ahead with all 3?",
     );
     assert.equal(t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. And Add “Run”, Wed 07:00, in Fake Mail. Okay?"), null);
     // A newer reply's change replaces the whole group.

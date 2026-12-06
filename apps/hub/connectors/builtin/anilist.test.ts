@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "vitest";
-import { createConnectors } from "../gateway.ts";
+import { CONNECTOR_GUIDE, createConnectors } from "../gateway.ts";
 import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import { NeedsRefresh, type AdapterContext, type ConnectorAccount } from "../types.ts";
@@ -363,9 +363,9 @@ describe("AniList through the gateway", () => {
     assert.ok(signed.ok, JSON.stringify(signed));
     assert.equal(signed.account, "5001");
     const line = connectors.contextLine()!;
-    assert.equal(line, "[connectors] AniList (on: @Sunny): watching, list, airing, updates, search, stats");
+    assert.equal(line, `[connectors] AniList (on: @Sunny): watching, list, airing, updates, search, stats. ${CONNECTOR_GUIDE}`);
     const page = readFileSync(new URL("../../../../docs/connectors/anilist.md", import.meta.url), "utf8");
-    assert.ok(page.includes(line.replace("@Sunny", "@yourname")), "docs/connectors/anilist.md shows the context line");
+    assert.ok(page.includes(line.replace(`. ${CONNECTOR_GUIDE}`, "").replace("@Sunny", "@yourname")), "docs/connectors/anilist.md shows the context line");
 
     const read = await connectors.invoke({ connector: "anilist", action: "watching" });
     assert.equal(read.ok, true);

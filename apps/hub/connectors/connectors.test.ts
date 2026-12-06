@@ -8,9 +8,9 @@ import { HUB_TOOL_NAMES } from "../reply-filter.ts";
 import { createSettingsStore } from "../settings.ts";
 import type { EventStream } from "../sse.ts";
 import { turnContext } from "../turn-context.ts";
-import { createConnectors, RESULT_CAP, wrapResult, withTimeout } from "./gateway.ts";
+import { CONNECTOR_GUIDE, createConnectors, RESULT_CAP, wrapResult, withTimeout } from "./gateway.ts";
 import { connectorStatus, createRegistry, secretEnvName, statusText } from "./registry.ts";
-import { promisesLookup } from "./tools.ts";
+import { deniesConnectorAbility, promisesLookup } from "./tools.ts";
 import { fromNativeClient, registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
 import { createConnectorStore, redactParams, redactText } from "./store.ts";
@@ -411,9 +411,9 @@ describe("connector gateway", () => {
     assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (off) · This Mac (off)");
     env.connectors.patch("system", { enabled: true });
     env.connectors.patch("fakesvc", { enabled: true });
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs a token) · This Mac [system] (on): overview");
+    assert.equal(env.connectors.contextLine(), `[connectors] Fake Service (needs a token) · This Mac [system] (on): overview. ${CONNECTOR_GUIDE}`);
     env.secrets.set("fakesvc", "token", FAKE_TOKEN);
-    assert.equal(env.connectors.contextLine(), "[connectors] Fake Service (needs its address) · This Mac [system] (on): overview");
+    assert.equal(env.connectors.contextLine(), `[connectors] Fake Service (needs its address) · This Mac [system] (on): overview. ${CONNECTOR_GUIDE}`);
     assert.equal(setup({ adapters: [] }).connectors.contextLine(), undefined);
     const line = env.connectors.contextLine();
     const context = turnContext({ speakerId: "nef", memories: [], notes: [], connectors: line });
@@ -588,5 +588,19 @@ describe("promisesLookup", () => {
       "It's 3:28 in the afternoon on your clock.",
       "",
     ]) assert.equal(promisesLookup(said), false, said);
+  });
+});
+
+describe("deniesConnectorAbility", () => {
+  it("catches a can't from an old failure, with no call this reply (6 Dec)", () => {
+    for (const said of [
+      "Let me check your Google Calendar for the ninth of January. The agenda action can't take a date from me, so I can't read that day from here.",
+      "I'll put that on your calendars, but I can't add events from here, so you'll need to add it yourself.",
+    ]) assert.equal(deniesConnectorAbility(said), true, said);
+  });
+  it("leaves ordinary can'ts alone", () => {
+    for (const said of ["I can't see you from here, but I bet you're smiling.", "I can't wait for the weekend.", "The root disk is 66 percent full."]) {
+      assert.equal(deniesConnectorAbility(said), false, said);
+    }
   });
 });

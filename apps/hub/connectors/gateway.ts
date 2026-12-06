@@ -228,6 +228,10 @@ type Pending = {
   answer?: { message: string; text: string; rightAfter: boolean };
 };
 
+/** Said after the list whenever one can be used. */
+export const CONNECTOR_GUIDE =
+  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't.";
+
 export function createConnectors(deps: {
   store: ConnectorStore;
   secrets: ConnectorSecrets;
@@ -1278,7 +1282,10 @@ export function createConnectors(deps: {
           default: return `${manifest.name} (off)`;
         }
       });
-      return `[connectors] ${items.join(" · ")}`;
+      // 6 Dec: she repeated an earlier "the agenda can't take a date" after it could, and talked through stale
+      // doubts before a call that then worked. What the connectors can do now beats what this chat said before.
+      const usable = adapters.some((adapter) => statusOf(adapter, true).status === "ready" || statusOf(adapter, true).status === "error");
+      return `[connectors] ${items.join(" · ")}${usable ? `. ${CONNECTOR_GUIDE}` : ""}`;
     },
   };
 }

@@ -154,7 +154,8 @@ export function createConnectorToolbox(args: {
       for (const summary of all) needed.set(summary, (needed.get(summary) ?? 0) + 1);
       const missing = [...needed].some(([summary, times]) => readBackCount(said, summary) < times);
       if (!missing) return null;
-      return all.length > 1 ? `${all.length} changes: ${all.join(" ")}` : all[0]!;
+      // Her own words may not have asked (6 Dec: none did), so the hub's read-back ends on the question.
+      return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
     async apply(call: ToolCall): Promise<ToolOutcome> {
       count += 1;
@@ -197,4 +198,17 @@ export function promisesLookup(said: string): boolean {
   );
   const progress = /\b(?:checking|pulling|looking\s+(?:it\s+)?up|fetching|grabbing|searching)\b[^.!?]*\b(?:now|your|for\s+you)\b/i;
   return promise.test(last) || progress.test(last);
+}
+
+/**
+ * She says a connector can't do something without having tried it this reply: "The agenda action can't
+ * take a date from me, so I can't read that day from here." (6 Dec, repeating an old failure after the
+ * fix). Only when she names something a connector covers, so "I can't see you from here" never counts.
+ */
+export function deniesConnectorAbility(said: string): boolean {
+  const topic = /\b(?:calendars?|agenda|events?|gmail|e?-?mails?|inbox|prometheus|grafana|metrics?|dashboards?|homelab|home lab|server|anilist|myanimelist|anime|github|repos?|pull requests?|connectors?|actions?)\b/i;
+  if (!topic.test(said)) return false;
+  const cant = /\b(?:can(?:no|['’])t|cannot|unable to|not able to|won['’]t be able to)\s+(?:\w+\s+){0,3}?(?:read|add|check|see|get|access|look|pull|reach|take|make|put|find)\b[^.!?]*\b(?:from here|that day|a date|the date|that date|right now)\b/i;
+  const tool = /\b(?:action|connector|tool)\s+(?:can(?:no|['’])t|won['’]t|doesn['’]t|does not)\s+(?:take|accept|read|do|let)\b/i;
+  return cant.test(said) || tool.test(said);
 }

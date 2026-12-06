@@ -37,7 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { createConnectorToolbox, promisesLookup } from "./connectors/tools.ts";
+import { createConnectorToolbox, deniesConnectorAbility, promisesLookup } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -273,7 +273,7 @@ export function modelTierFor(args: {
  */
 /** The quiet pass after a lookup she promised and didn't make. */
 const LOOKUP_NOTE =
-  "[context] You said you'd look it up, but made no call, so nothing was read. Call connector_invoke now for what they asked; don't say anything before the call.";
+  "[context] You made no connector call, so nothing was tried: what you said about it isn't from a result. Call connector_invoke now for what they asked; don't say anything before the call.";
 
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
@@ -954,7 +954,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // asked for a window change and made no call at all, she gets the same quiet pass.
         // 6 Dec: "Let me pull two random ones from your MyAnimeList list." and the reply ended, four times running.
         // A lookup she promised, with connectors to make it and no connector call: one forced pass, and its answer is shown.
-        if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && promisesLookup(saidSoFar)) {
+        if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && (promisesLookup(saidSoFar) || deniesConnectorAbility(saidSoFar))) {
           lookupPass = true;
           emitStep(reader.flush());
           return { note: LOOKUP_NOTE, requireTool: true as const };

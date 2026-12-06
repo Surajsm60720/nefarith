@@ -150,6 +150,10 @@ One line in the turn context, stable order (by id), only listing what exists:
 
 Draft and write actions, while changes are on, come after the reads as `; changes when they ask: add, edit, delete` (6 Dec: with `add` mixed into the list she still told the owner she could only read). A connector whose last call or check failed shows as `(on, last try failed): overview`; one missing its address as `(needs its address)`. When the master switch is off: `[connectors] turned off`. She uses this to know what she has without a tool round; reading still goes through `connector_invoke`.
 
+When at least one connector can be used, the line ends with `CONNECTOR_GUIDE` (gateway.ts): call first and answer from the result, and don't trust an earlier failure in the chat over trying again. On 6 Dec she repeated "the agenda can't take a date" after it could, and talked through stale doubts before a call that then worked.
+
+Two end-of-turn checks back this up (speaker-turn.ts). A reply that ends on a promised lookup (`promisesLookup`), or says a connector can't do something (`deniesConnectorAbility`), with no connector call made, gets one quiet pass that must call `connector_invoke`; its answer is shown. When the hub adds read-backs her reply didn't say, it ends them with a question ("Go ahead?", "Go ahead with all 2?").
+
 ## Surfaces
 
 Connectors are not a drawer tab. The drawer keeps its fixed tabs (Memory, Notes, Reminders, Logs, and Settings in a browser).

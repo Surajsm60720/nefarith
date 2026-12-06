@@ -170,7 +170,7 @@ describe("connector changes through a whole turn", () => {
     script.push({ calls: [invoke("add", { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" })], words: "mood happy 0.5\nSure, lunch with Sam it is. Shall I?" });
     const asked = await say("add lunch with Sam tomorrow at 1");
     assert.equal(rounds[1]!.results[0]!.status, "pending");
-    assert.match(asked.saved, /Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Calendar\.$/);
+    assert.match(asked.saved, /Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Calendar\. Go ahead\?$/);
     assert.ok(asked.sentences.some((text) => text.includes("Lunch with Sam”, Mon 7 Dec 13:00–14:00")), asked.sentences.join(" | "));
     assert.equal(added.length, 0);
 
@@ -247,7 +247,7 @@ describe("connector changes through a whole turn", () => {
     const details = await sayHere("Okay, so the coffee is with a friend named Nish, at eleven a.m. in Starbucks.");
     assert.equal(details.agent, "capella");
     assert.equal(results().at(-1)!.status, "pending");
-    assert.match(details.text, /Add “Coffee with a friend”, Mon 7 Dec 11:00–12:00, in Fake Calendar\.$/);
+    assert.match(details.text, /Add “Coffee with a friend”, Mon 7 Dec 11:00–12:00, in Fake Calendar\. Go ahead\?$/);
 
     // A correction: still standing; the new add replaces the old one.
     script.push({ calls: [coffee("Coffee with Nishchay")], words: "mood calm 0.4\nFixed." });
@@ -259,7 +259,7 @@ describe("connector changes through a whole turn", () => {
     const retry = await sayHere("Now, can you try again? I have given you the permissions to change it.");
     const pending = results().at(-1)!;
     assert.equal(pending.status, "pending", pending.content);
-    assert.match(retry.text, /Add “Coffee with Nishchay at Starbucks”, Mon 7 Dec 11:00–12:00, in Fake Calendar\.$/);
+    assert.match(retry.text, /Add “Coffee with Nishchay at Starbucks”, Mon 7 Dec 11:00–12:00, in Fake Calendar\. Go ahead\?$/);
     assert.equal(added.length, 1, "nothing new added before the yes");
 
     // The yes, straight after the read-back, runs it once.
@@ -316,7 +316,7 @@ describe("connector changes through a whole turn", () => {
     assert.match(queued[2]!.content, /haven't asked you to delete anything/);
     assert.deepEqual(db.connectors.pendingChanges().map((change) => [change.connector, change.action]), [["fakecal", "add"], ["fakeapple", "add"]]);
     // The hub reads both back.
-    assert.match(retry, /2 changes: Add “Coffee with Nishchay”, Mon 7 Dec 11:00–12:00, in Fake Calendar\. Add “Coffee with Nishchay”, Mon 7 Dec 11:00–12:00, in Fake Apple Calendar\.$/);
+    assert.match(retry, /2 changes: Add “Coffee with Nishchay”, Mon 7 Dec 11:00–12:00, in Fake Calendar\. Add “Coffee with Nishchay”, Mon 7 Dec 11:00–12:00, in Fake Apple Calendar\. Go ahead with all 2\?$/);
     assert.equal(added.length, googleBefore);
     assert.equal(appleAdded.length, 0);
 
