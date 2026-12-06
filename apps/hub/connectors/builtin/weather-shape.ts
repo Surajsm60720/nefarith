@@ -435,8 +435,45 @@ function fit<T extends Record<string, unknown>>(answer: T, rowsKey: string): T {
   return out;
 }
 
+/** What to pass for more than the default window, said in an answer that has no `when`. */
+export const FOR_MORE =
+  'This covers today, with a 7-day outlook in summary.outlook. For a closer look at other times pass "when": "next 7 days", "this weekend", "tomorrow", "Saturday 6pm", "next 15 days".';
+
+/**
+ * The week after today in a few words, for an answer asked with no `when`, so "any rain this
+ * week?" is answered even when she leaves `when` out: rain days with their chance, and the range
+ * of highs and lows.
+ */
+export function weekOutlook(allDays: Day[], today: string) {
+  const days = allDays.filter((day) => day.date > today).slice(0, 7);
+  if (!days.length) return undefined;
+  const name = (day: Day) => relativeDay(day.date, today);
+  const rainy = days.filter((day) => !((day.chance ?? 0) < 30 && day.mm < 1));
+  const range = (values: number[]) => (values.length ? `${Math.round(min(values)!)}° to ${Math.round(max(values)!)}°` : "unknown");
+  const highs = range(present(days.map((day) => day.high)));
+  const lows = range(present(days.map((day) => day.low)));
+  const rainSaid = rainy.length
+    ? `a chance of rain on ${rainy.slice(0, 4).map((day) => `${name(day)} (${Math.round(day.chance ?? 0)}%)`).join(", ")}${rainy.length > 4 ? ` and ${rainy.length - 4} more` : ""}`
+    : "dry all through";
+  return {
+    days: `${dayLabel(days[0]!.date)} to ${dayLabel(days.at(-1)!.date)}`,
+    say: `The next ${days.length} days: ${rainSaid}; highs ${highs}, lows ${lows}.`,
+    rainDays: rainy.map((day) => `${name(day)}: ${Math.round(day.chance ?? 0)}%${day.mm >= 0.1 ? `, ${tenth(day.mm)} mm` : ""}`),
+    dryDays: days.length - rainy.length,
+    highsC: highs,
+    lowsC: lows,
+  };
+}
+
 /** The answer for a window: summary and `say` first, then the rows. */
-export function shapeForecast(place: Place, forecast: Forecast, window: Window, asked: readonly Field[] | undefined, placeNote?: string) {
+export function shapeForecast(
+  place: Place,
+  forecast: Forecast,
+  window: Window,
+  asked: readonly Field[] | undefined,
+  placeNote?: string,
+  opts: { outlook?: boolean } = {},
+) {
   const now = localNow(forecast);
   const today = now.slice(0, 10);
   const noted = placeNote ? { placeNote } : {};
@@ -482,6 +519,8 @@ export function shapeForecast(place: Place, forecast: Forecast, window: Window, 
     };
   }
   const summary = summarizeHours(hours, allDays, fields, today);
+  const outlook = opts.outlook ? weekOutlook(allDays, today) : undefined;
+  if (outlook) summary.outlook = outlook;
   const step = hours.length <= 12 ? 1 : hours.length <= 24 ? 2 : 3;
   const shown = hours.filter((_, index) => index % step === 0);
   return fit(
@@ -489,6 +528,7 @@ export function shapeForecast(place: Place, forecast: Forecast, window: Window, 
       place: place.name,
       window: window.label,
       say: sayHours(place, window.label, summary),
+      ...(outlook ? { forMore: FOR_MORE } : {}),
       summary,
       ...(step > 1 ? { rowsEvery: `${step} hours` } : {}),
       ...noted,

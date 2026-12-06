@@ -405,7 +405,7 @@ export function createWeatherConnector(deps: WeatherDeps = realDeps): ConnectorA
         {
           id: "forecast",
           tier: "read",
-          description: `Any weather question. params {"place"?: a saved place's label, a town, or "here" (default: where the Mac is, else the first saved place), "when"?: ${WHEN_HELP} (default: the rest of today), "hours"?: 1–48, "days"?: 1–15 from tomorrow, "fields"?: [${FIELDS.map((field) => `"${field}"`).join(", ")}]}. Returns \`say\` (one sentence) and a worked \`summary\` (warmest and coldest, umbrella yes/maybe/no with when rain starts, wettest and dry days, windiest, cycling, best time or day to be outside, best day for laundry, UV, sunrise and sunset), then rows per hour or day with the fields asked for.`,
+          description: `Any weather question. params {"place"?: a saved place's label, a town, or "here" (default: where the Mac is, else the first saved place), "when"?: ${WHEN_HELP} (default: the rest of today plus a short 7-day outlook; pass it for anything past today: "next week", "this weekend", "tomorrow", "Saturday 6pm", "next 15 days"), "hours"?: 1–48, "days"?: 1–15 from tomorrow, "fields"?: [${FIELDS.map((field) => `"${field}"`).join(", ")}]}. Returns \`say\` (one sentence) and a worked \`summary\` (warmest and coldest, umbrella yes/maybe/no with when rain starts, wettest and dry days, windiest, cycling, best time or day to be outside, best day for laundry, UV, sunrise and sunset), then rows per hour or day with the fields asked for.`,
           input: forecastInput,
         },
         {
@@ -451,7 +451,9 @@ export function createWeatherConnector(deps: WeatherDeps = realDeps): ConnectorA
           const { place, note } = await resolve(input.place, ctx);
           const forecast = await forecastFor(place, ctx.signal);
           const window = parseWhen(input.when, localNow(forecast), { hours: input.hours, days: input.days });
-          return shapeForecast(place, forecast, window, input.fields, note);
+          // No when, hours or days: today, plus a 7-day outlook, so a week question still gets an answer.
+          const bare = !input.when?.trim() && !input.hours && !input.days;
+          return shapeForecast(place, forecast, window, input.fields, note, { outlook: bare });
         }
         case "air": {
           const input = airInput.parse(params ?? {});

@@ -518,3 +518,29 @@ describe("Weather: review fixes (6 Dec)", () => {
     assert.equal(now.wind.from, undefined);
   });
 });
+
+describe("Weather: no when", () => {
+  it("answers today plus a 7-day outlook, so a week question gets an answer, and says what to pass for more", async () => {
+    const { adapter } = stub();
+    const result = await ask(adapter, "forecast", {});
+    assert.equal(result.window, "today");
+    assert.match(result.forMore, /This covers today.*"when": "next 7 days"/);
+    const outlook = result.summary.outlook;
+    assert.equal(outlook.days, "Fri 11 Dec to Thu 17 Dec");
+    assert.match(outlook.say, /^The next 7 days: (a chance of rain on .+|dry all through); highs -?\d+° to -?\d+°, lows -?\d+° to -?\d+°\.$/);
+    assert.equal(outlook.rainDays.length + outlook.dryDays, 7);
+    for (const line of outlook.rainDays) assert.match(line, /: \d+%/);
+    // Every field, a place note and the outlook still fit the gateway's cap.
+    const { adapter: noMac } = stub({ mac: { ask: async (): Promise<MacReply> => ({ id: "x", ok: false, status: "needs_access" }) } });
+    const full = await ask(noMac, "forecast", { fields: [...FIELDS] });
+    assert.ok(full.summary.outlook && full.placeNote);
+    assert.equal(wrapResult("weather", "forecast", full).includes("cut here"), false);
+    assert.ok(JSON.stringify(full, null, 2).length <= 3_700);
+    // Any explicit window has no outlook.
+    for (const params of [{ when: "today" }, { hours: 6 }, { days: 3 }, { when: "next week" }]) {
+      const other = await ask(adapter, "forecast", params);
+      assert.equal(other.forMore, undefined, JSON.stringify(params));
+      assert.equal(other.summary?.outlook, undefined, JSON.stringify(params));
+    }
+  });
+});
