@@ -1855,6 +1855,16 @@
 .connector-icon.cat-homelab { --cat: #2a8a51; }
 .connector-icon.cat-mail { --cat: #2f6fc8; }
 .connector-icon.cat-calendar { --cat: #c8452f; }
+.connector-icon.cat-day { --cat: #2f86b8; }
+
+.connector-steps {
+  margin: 0;
+  padding-left: 1.3em;
+}
+
+.connector-steps li + li {
+  margin-top: 2px;
+}
 .connector-icon.cat-other { --cat: #7f52c8; }
 
 /* A service's own logo: full-colour marks on a neutral tile, app-style icons as their own tile. */

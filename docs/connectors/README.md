@@ -59,14 +59,14 @@ You can also just ask. "Which connections do you have?" gets you the list and wh
 | [Gmail](gmail.md) | Unread mail, search, reading a message, drafts (never sends) | Available | Sign-in (your own Google Cloud client) |
 | [Google Calendar](google-calendar.md) | What's on, free time, adding and changing events after your yes | Available | Sign-in (your own Google Cloud client) |
 | [Apple Calendar](calendar.md) | Every calendar on your Mac: what's on, free time, changes after your yes | Available | None (you allow Calendar access once) |
+| [Weather](weather.md) | Any weather question, where you are or anywhere: now, by the hour, 16 days, rain, wind, UV, air quality | Available | None (you allow Location once, or save a place) |
+| [Uptime Kuma](uptimekuma.md) | Which services are up or down, since when, uptime, recent downs and incidents | Available | None with a status page; API key for every monitor |
 | [Music](music.md) | Suggestions from what you've told them you like | Planned | None |
 | [WaniKani](ideas.md#wanikani) | Reviews and lessons waiting | Idea | API token |
 | [Anki](ideas.md#anki) | Cards due today | Idea | None |
-| [Weather](ideas.md#weather) | "Do I need an umbrella?" | Idea | None |
 | [Last.fm or ListenBrainz](ideas.md#music-history) | What you actually listen to | Idea | API key or token |
 | [Trakt](ideas.md#trakt) | Films and non-anime TV | Idea | Sign-in |
 | [Home Assistant](ideas.md#home-assistant) | Lights, sensors, "is the door locked" | Idea | Long-lived token |
-| [Uptime Kuma](ideas.md#uptime-kuma) | Simple homelab status | Idea | None |
 | [Proxmox](ideas.md#proxmox) | VMs and containers, node load | Idea | API token |
 | [Jellyfin or Plex](ideas.md#jellyfin-and-plex) | Continue watching, what's new | Idea | Token |
 | [Steam](ideas.md#steam) | Recently played, backlog, wishlist sales | Idea | Web API key |

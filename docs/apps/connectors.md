@@ -43,6 +43,12 @@ apps/hub/mac-requests.ts   Hub → Mac requests on the Mac app's event stream, a
   builtin/anime.ts    What AniList and MyAnimeList share: statuses, entry shape, 60 s cache, pacing
   builtin/anilist.ts  "AniList": GraphQL, implicit-grant sign-in
   builtin/myanimelist.ts  "MyAnimeList": API v2, PKCE sign-in
+  builtin/weather.ts  "Weather": Open-Meteo forecast, geocoding and air quality; places; the Mac's location
+  builtin/weather-window.ts  `when` in plain words → hours or days on the place's clock
+  builtin/weather-shape.ts   hours and days from Open-Meteo, worked summaries, rows, compare
+  builtin/weather-air.ts     air quality and pollen
+  builtin/weather-words.ts   WMO codes, wind, cycling, UV, AQI and pollen in words
+  builtin/uptimekuma.ts  "Uptime Kuma": status page JSON (no key) and /metrics (API key)
 ```
 
 ### Manifest
@@ -188,7 +194,7 @@ This section extends everything above. Where it conflicts, this section wins.
 ```ts
 type ConnectorManifest = {
   // …as before, plus:
-  category: "system" | "media" | "coding" | "homelab" | "mail" | "calendar";
+  category: "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar";   // "day": Weather
   icon: string;                       // SF Symbol name for the Mac; the web maps it to its own icon set
   docs: string;                       // path under docs/connectors/, e.g. "anilist.md"
   auth:
@@ -286,3 +292,10 @@ What the hub does where the text above leaves a choice. Code: `apps/hub/connecto
 - **Apple Calendar** (`applecalendar`, `auth: none`) asks the Mac over `mac-requests.ts`. The Mac's `needs_access` reply becomes "Calendar access isn't allowed on this Mac yet…" (her words, and `lastError`); an add, edit or delete the Mac doesn't answer in time is said as "may or may not have gone through… check before trying again" (thrown as `MaybeChanged`, so the outcome carries `maybe`), never sent again by itself; titles at the Mac's 200-character cap (`MAC_TITLE_CAP`) aren't name-checked, since the Mac compares the full title with the cut one it sent; the Mac app's own page shows **Needs Calendar access** from EventKit's status and an **Allow Calendar Access** button that calls `requestFullAccessToEvents`.
 - **Mac calendar ops** (`mac_request`, family `calendar`): `status`, `agenda`/`search`/`free {from, to}`, `get {id}` (also takes `eventId`; answers `{event}` in the read shape: `id`, `title`, `start`, `end`, `allDay`/`startDate`/`endDate`, `calendar`, `source`, `recurring`), `add`, `edit`, `delete`. An id with an occurrence matches only an event with that identifier within a day of that start (the nearest); none is `not_found`, never the series' first occurrence. EventKit runs off the main thread (an actor on its own serial queue owns the event store), and reads fetch 31 days at a time, stopping once 200 events are in hand (the most a reply sends).
 
+
+### Weather and Uptime Kuma (6 Dec 2026)
+
+- **Weather** (`weather`, `auth: none`, category `day`, SF Symbol `cloud.sun.fill`, no bundled logo) answers any weather question from four reads: `forecast {place?, when?, hours?, days?, fields?}`, `air {place?, when?}`, `compare {places: [a, b], when?} | {whens: [a, b], place?}` and `places`. `when` is plain words parsed on the place's own clock (`weather-window.ts`); answers lead with `say` and a worked `summary`, then rows, kept under 3,400 characters. One Open-Meteo forecast per place (16 days) is kept 5 minutes, air quality 10, a looked-up town while the hub runs. Config `places` (text, optional): `Label = town; town; …`, up to 10, parsed the same by the hub (`parsePlaces`) and the Mac (`WeatherPlace`). The Mac page edits it in its own Places card (saved with `PATCH … {config}` as the app, then a Check, which looks each place up and shows where it was found); the web page shows it as one text field.
+- **Mac location** (`mac_request`, family `location`, op `current`): the Mac app answers from CoreLocation (`Services/MacLocation.swift`, rules in `LocationBridge.swift`) with `{latitude, longitude, accuracyMeters, ageSeconds}`, rounded to 2 decimals; a fix up to 10 minutes old within 5 km is reused, else one new fix waited on 5 s. Without access it answers `needs_access` and never prompts: only **Use My Location** on Weather's page calls `requestWhenInUseAuthorization` (Info.plist `NSLocationUsageDescription`, `NSLocationWhenInUseUsageDescription`). The hub keeps a fix 10 minutes and a "no" 1 minute, and falls back to the first saved place with a `placeNote`. No IP geolocation or other outside location service.
+- **Uptime Kuma** (`uptimekuma`, `auth: token`, category `homelab`) reads only GETs: a status page (`/api/status-page/<slug>`, `/api/status-page/heartbeat/<slug>`, config `slug`, no key) and/or `/metrics` (secret `api_key`, optional, basic auth with an empty username). Config `url` (required) and `slug` (optional); with neither a slug nor a key every read refuses with what to set up. With both, `/metrics` gives the full list and the page adds since-when and incidents; one failing is a `note` when the other answered. Actions `status` and `incidents`.
+- **Setup steps on the page**: a few numbered steps per connector id, in the Mac's Setup card (`ConnectorPage.setupSteps`) and on the web row (`SETUP_STEPS` in `apps/web/src/connectors.ts`); the full version is the docs page.

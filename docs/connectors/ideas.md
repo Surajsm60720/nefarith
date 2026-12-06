@@ -32,9 +32,7 @@ Flashcards, through the AnkiConnect add-on.
 
 ### Weather
 
-- **Questions:** "Do I need an umbrella?" "Will it be cold tonight?"
-- **API:** Open-Meteo's forecast API.
-- **Token:** none.
+Built: see [Weather](weather.md).
 
 ### Todoist and Things
 
@@ -100,11 +98,7 @@ Lights, sensors, locks. Read first; switching things would wait for the confirm 
 
 ### Uptime Kuma
 
-Simple homelab status for people who don't run [Prometheus](prometheus.md).
-
-- **Questions:** "Is everything up?" "What went down overnight?"
-- **API:** an Uptime Kuma status page's JSON.
-- **Token:** none.
+Built: see [Uptime Kuma](uptimekuma.md).
 
 ### Proxmox
 

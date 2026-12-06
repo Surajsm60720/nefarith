@@ -126,7 +126,7 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var lastUsedAt: String?
     /// The last failed call or check, already cleaned of tokens by the hub.
     var lastError: String?
-    /// system, media, coding, homelab, mail, calendar.
+    /// system, day, media, coding, homelab, mail, calendar.
     var category: String = "system"
     /// An SF Symbol.
     var icon: String = "puzzlepiece.extension"
@@ -174,6 +174,9 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
 
     /// Apple Calendar: read through EventKit on this Mac, so it needs Calendar access here.
     var readsMacCalendar: Bool { id == "applecalendar" }
+
+    /// Weather: uses where this Mac is (CoreLocation here), and keeps a list of places.
+    var usesMacLocation: Bool { id == "weather" }
 
     /// The docs page on GitHub, for "How to get one".
     var docsURL: URL? { docs.flatMap(ConnectorDocs.url) }
@@ -250,7 +253,7 @@ enum ConnectorDocs {
 
 /// The groups the Connectors list shows, in this order.
 enum ConnectorCategory: String, CaseIterable, Sendable {
-    case system, media, coding, homelab, mail, calendar, other
+    case system, media, coding, homelab, mail, calendar, day, other
 
     var title: String {
         switch self {
@@ -260,6 +263,7 @@ enum ConnectorCategory: String, CaseIterable, Sendable {
         case .homelab: "Homelab"
         case .mail: "Mail"
         case .calendar: "Calendar"
+        case .day: "Day"
         case .other: "Other"
         }
     }

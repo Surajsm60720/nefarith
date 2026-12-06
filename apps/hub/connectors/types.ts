@@ -52,8 +52,8 @@ export type ConnectorSecret = {
 };
 export type ConnectorConfigField = { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean };
 
-export type ConnectorCategory = "system" | "media" | "coding" | "homelab" | "mail" | "calendar";
-export const CONNECTOR_CATEGORIES = ["system", "media", "coding", "homelab", "mail", "calendar"] as const satisfies readonly ConnectorCategory[];
+export type ConnectorCategory = "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar";
+export const CONNECTOR_CATEGORIES = ["system", "day", "media", "coding", "homelab", "mail", "calendar"] as const satisfies readonly ConnectorCategory[];
 
 export type ConnectorAuth =
   | { kind: "none" }

@@ -113,6 +113,7 @@ struct ConnectorLogo: View {
         case "grafana": .tile(light: "grafana.svg", dark: nil, inset: 0.17)
         case "gmail": .tile(light: "gmail.svg", dark: nil, inset: 0.15)
         case "googlecalendar", "google-calendar": .tile(light: "google-calendar.svg", dark: nil, inset: 0.15)
+        case "uptimekuma": .tile(light: "uptimekuma.svg", dark: nil, inset: 0.12)
         case "applecalendar", "apple-calendar": .appIcon("com.apple.iCal")
         case "system": .appIcon("com.apple.ActivityMonitor")
         default: nil

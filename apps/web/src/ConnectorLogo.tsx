@@ -16,6 +16,7 @@ export const CONNECTOR_LOGOS: Readonly<Record<string, Logo>> = {
   gmail: { kind: "tile", light: "gmail.svg", inset: 0.15 },
   googlecalendar: { kind: "tile", light: "google-calendar.svg", inset: 0.15 },
   "google-calendar": { kind: "tile", light: "google-calendar.svg", inset: 0.15 },
+  uptimekuma: { kind: "tile", light: "uptimekuma.svg", inset: 0.12 },
 };
 
 /** One glyph per kind of connector, drawn on a 16 px grid like the page's other icons. */
@@ -26,6 +27,7 @@ const CATEGORY_GLYPHS: Record<ConnectorCategory, string> = {
   homelab: "M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01",
   mail: "M2 4h12v8H2zM2.5 4.5 8 9l5.5-4.5",
   calendar: "M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3",
+  day: "M6 2v1.2M2.6 3.6l.9.9M1.5 7h1.2M9.4 3.6l-.9.9M4.2 8.6A2.6 2.6 0 1 1 8.7 6M5 13.5h7a2.5 2.5 0 0 0 .3-5A3.3 3.3 0 0 0 6 9.2 2.2 2.2 0 0 0 5 13.5z",
   other: "M6 2.5v3M10 2.5v3M4 5.5h8v3a4 4 0 0 1-8 0zM8 12.5v1.5",
 };
 

@@ -404,6 +404,7 @@ extension ConnectorCategory {
         case .homelab: Color(hex: 0x34A562)
         case .mail: Color(hex: 0x3A80E2)
         case .calendar: Color(hex: 0xE0533D)
+        case .day: Color(hex: 0x3A93C8)
         case .other: Color(hex: 0x9160E0)
         }
     }

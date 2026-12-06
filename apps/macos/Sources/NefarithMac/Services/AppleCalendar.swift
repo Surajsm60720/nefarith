@@ -63,17 +63,7 @@ final class AppleCalendar {
         let body = await events.reply(to: request)
         refreshAccess()
         guard let body else { return }
-        await Self.post(body)
-    }
-
-    /// `POST /api/mac/replies` as the Mac app (no Origin). The hub drops late replies.
-    nonisolated private static func post(_ body: Data) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/replies"), timeoutInterval: 4)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
-        request.httpBody = body
-        _ = try? await URLSession.shared.data(for: request)
+        await MacReplies.post(body)
     }
 }
 

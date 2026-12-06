@@ -19,6 +19,10 @@ struct ConnectorPage: View {
             }
             if connector.readsMacCalendar { calendarAccessCard }
             if hasSetup { setup }
+            if connector.usesMacLocation {
+                WeatherLocationCard(location: connectors.location)
+                WeatherPlacesCard(connectors: connectors, connector: connector)
+            }
             if !connector.changes.isEmpty { changesCard }
             if !connector.reads.isEmpty {
                 SettingsCard(title: "What she can look up") {
@@ -121,11 +125,27 @@ struct ConnectorPage: View {
     // MARK: Setup
 
     private var hasSetup: Bool {
-        !connector.config.isEmpty || !connector.handTokens.isEmpty || !connector.clientSecrets.isEmpty
+        !setupRows.isEmpty || Self.setupSteps[connector.id] != nil
     }
 
     private var setup: some View {
         SettingsCard(title: "Setup", footer: setupFooter) {
+            if let steps = Self.setupSteps[connector.id] {
+                CardRow(divider: !setupRows.isEmpty || connector.docsURL != nil) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                            Text("\(i + 1). \(step)")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Setting up \(connector.name): \(steps.joined(separator: " "))")
+                } trailing: {
+                    EmptyView()
+                }
+            }
             if connector.auth.isOAuth, let docs = connector.docsURL {
                 CardRow {
                     Text("Register an app with \(connector.name) to get \(connector.clientSecrets.isEmpty ? "a client ID" : "a client ID and secret").")
@@ -156,11 +176,27 @@ struct ConnectorPage: View {
                     TokenRow(connectors: connectors, connector: connector, secret: secret, last: i == rows.count - 1)
                 }
             }
-            if !connector.auth.isOAuth, connector.config.isEmpty, connector.handTokens.isEmpty, let docs = connector.docsURL {
+            if !connector.auth.isOAuth, setupRows.isEmpty, let docs = connector.docsURL {
                 CardRow(divider: false) { Text("How to set it up") } trailing: { Link("Open the Guide", destination: docs).buttonStyle(.glass) }
             }
         }
     }
+
+    /// Setup in a few numbered steps, by connector id; the full version is its docs page (the web
+    /// page has its own, `SETUP_STEPS`).
+    static let setupSteps: [String: [String]] = [
+        "weather": [
+            "Press Use My Location below: she tells you the weather where this Mac is. macOS asks you once.",
+            "Or add a place: a name like Home and a town like Pune, India. She can look up any other town when you ask.",
+            "Press Check to see where each place was found.",
+        ],
+        "uptimekuma": [
+            "Type Uptime Kuma's address with its port, like http://192.168.1.20:3001.",
+            "In Uptime Kuma, open Status Pages › New Status Page, add your monitors and save. Type its slug below: the end of its address, /status/<slug>.",
+            "Or, to read every monitor: in Uptime Kuma, open Settings › API Keys › Add API Key, and paste the key below.",
+            "Press Check.",
+        ],
+    ]
 
     /// What their registration form asks for that isn't obvious, by connector id.
     static let registerHints: [String: String] = [
@@ -182,7 +218,9 @@ struct ConnectorPage: View {
 
     /// The client ID first, then its secret, then the rest.
     private var setupRows: [SetupRow] {
-        let fields = connector.config.sorted { a, b in (a.key == "client_id" ? 0 : 1) < (b.key == "client_id" ? 0 : 1) }
+        // Weather's places have their own card.
+        let config = connector.usesMacLocation ? connector.config.filter { $0.key != "places" } : connector.config
+        let fields = config.sorted { a, b in (a.key == "client_id" ? 0 : 1) < (b.key == "client_id" ? 0 : 1) }
         let secrets = connector.auth.isOAuth ? connector.clientSecrets : connector.handTokens
         if connector.auth.isOAuth {
             let id = fields.filter { $0.key == "client_id" }.map(SetupRow.field)

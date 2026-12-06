@@ -4,6 +4,7 @@ import {
   accountInitials,
   accountTitle,
   CATEGORY_TITLES,
+  SETUP_STEPS,
   changeActions,
   checkConnector,
   groupConnectors,
@@ -262,6 +263,16 @@ export function ConnectorsView({
                 : "Sign in from the Mac app, in Settings › Connections."}
             </p>
           </div>
+        ) : null}
+
+        {SETUP_STEPS[connector.id] ? (
+          <ol className="connector-steps" aria-label={`Setting up ${connector.name}`}>
+            {SETUP_STEPS[connector.id]!.map((step) => (
+              <li key={step} className="logs-note">
+                {step}
+              </li>
+            ))}
+          </ol>
         ) : null}
 
         {connector.config.length && !signIn ? <div className="connector-fields">{connector.config.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}

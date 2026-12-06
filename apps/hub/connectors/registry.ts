@@ -7,6 +7,8 @@ import { grafanaConnector } from "./builtin/grafana.ts";
 import { myAnimeListConnector } from "./builtin/myanimelist.ts";
 import { prometheusConnector } from "./builtin/prometheus.ts";
 import { systemConnector } from "./builtin/system.ts";
+import { uptimeKumaConnector } from "./builtin/uptimekuma.ts";
+import { weatherConnector } from "./builtin/weather.ts";
 import type { ConnectorAdapter, ConnectorAuth, ConnectorManifest, ConnectorStatus } from "./types.ts";
 
 /** Every built-in connector. Add one here and the tab, the Mac token fields, the turn context and the tools pick it up. */
@@ -20,6 +22,8 @@ export const BUILTIN_CONNECTORS: readonly ConnectorAdapter[] = Object.freeze([
   gmailConnector,
   googleCalendarConnector,
   appleCalendarConnector,
+  weatherConnector,
+  uptimeKumaConnector,
 ]);
 
 /** Adapters by id, listed in a stable order (by id). */

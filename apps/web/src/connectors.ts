@@ -20,7 +20,7 @@ export type ConnectorSecret = {
   optional: boolean;
 };
 
-export type ConnectorCategory = "system" | "media" | "coding" | "homelab" | "mail" | "calendar" | "other";
+export type ConnectorCategory = "system" | "media" | "coding" | "homelab" | "mail" | "calendar" | "day" | "other";
 
 /** How it's signed in to: nothing, a token set where the hub runs, or a sign-in the Mac app runs. */
 export type ConnectorAuth =
@@ -118,7 +118,7 @@ function readSecret(raw: unknown): ConnectorSecret | null {
   };
 }
 
-const CATEGORIES: readonly ConnectorCategory[] = ["system", "media", "coding", "homelab", "mail", "calendar", "other"];
+const CATEGORIES: readonly ConnectorCategory[] = ["system", "media", "coding", "homelab", "mail", "calendar", "day", "other"];
 
 function readAuth(raw: unknown): ConnectorAuth {
   const r = record(raw);
@@ -341,6 +341,25 @@ export function changeActions(connector: Pick<Connector, "actions">): ConnectorA
   return connector.actions.filter((action) => action.tier === "draft" || action.tier === "write");
 }
 
+/**
+ * Setup steps shown on a connector's row, by id: short and numbered; the full version is its
+ * docs page. The Mac app shows its own (ConnectorPage.setupSteps); these are for a browser,
+ * where tokens and the current location come from the Mac app or the hub's environment.
+ */
+export const SETUP_STEPS: Readonly<Record<string, readonly string[]>> = {
+  weather: [
+    "Add your places below, separated by semicolons: Home = Pune, India; Office = Mumbai.",
+    "Press Check to see where each one was found.",
+    "Where you are right now comes from the Mac app (Use My Location). Without it, she uses the first place.",
+  ],
+  uptimekuma: [
+    "Type Uptime Kuma's address, with its port: http://192.168.1.20:3001.",
+    "In Uptime Kuma, open Status Pages, make a new page, add your monitors and save. Its slug is the end of its address (/status/homelab). Type it below.",
+    "Or, to read every monitor: make a key under Settings › API Keys and set it where the hub runs.",
+    "Press Check.",
+  ],
+};
+
 export const CATEGORY_TITLES: Record<ConnectorCategory, string> = {
   system: "System",
   media: "Media",
@@ -348,6 +367,7 @@ export const CATEGORY_TITLES: Record<ConnectorCategory, string> = {
   homelab: "Homelab",
   mail: "Mail",
   calendar: "Calendar",
+  day: "Day",
   other: "Other",
 };
 

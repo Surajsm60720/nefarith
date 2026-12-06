@@ -395,3 +395,32 @@ describe("the clipboard action", () => {
     expect(await copyFromAction({ type: "open", view: "notes" }, { native: false, post: () => undefined })).toBeNull();
   });
 });
+
+describe("setup steps and the Day group", () => {
+  const weather = {
+    ...feed,
+    id: "weather",
+    name: "Weather",
+    category: "day",
+    config: [{ key: "places", label: "Saved places", type: "text", placeholder: "Home = Pune, India; Office = Mumbai", required: false, value: "", source: null, envName: "NEF_CONNECTOR_WEATHER_PLACES" }],
+  };
+  const kuma = { ...homelab, id: "uptimekuma", name: "Uptime Kuma", category: "homelab", configNativeOnly: false };
+
+  it("shows each connector's numbered setup steps on its row, and none for the others", () => {
+    const list = readConnectorList({ ...body(), connectors: [system, weather, kuma] });
+    const html = render({ list });
+    expect(html).toContain('<ol class="connector-steps" aria-label="Setting up Weather">');
+    expect(html).toContain("Home = Pune, India; Office = Mumbai.");
+    expect(html).toContain('<ol class="connector-steps" aria-label="Setting up Uptime Kuma">');
+    expect(html).toContain("Its slug is the end of its address (/status/homelab).");
+    expect(html.match(/connector-steps/g)?.length).toBe(2);
+    // The places list is a plain text field here, editable from the page (no token).
+    expect(html).toContain('id="connector-weather-places"');
+  });
+
+  it("groups Weather under Day", () => {
+    const list = readConnectorList({ ...body(), connectors: [system, weather] });
+    expect(list.connectors[1]!.category).toBe("day");
+    expect(groupConnectors(list.connectors).map((group) => group.category)).toEqual(["system", "day"]);
+  });
+});

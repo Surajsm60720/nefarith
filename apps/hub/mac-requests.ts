@@ -3,7 +3,7 @@ import { z } from "zod";
 
 /**
  * Requests the hub sends the Mac app and waits on, for connectors whose data only the Mac can
- * reach (Apple Calendar through EventKit). Like mac-results.ts, each request has an id and a
+ * reach (Apple Calendar through EventKit, the Mac's location through CoreLocation). Like mac-results.ts, each request has an id and a
  * deadline; unlike it, the hub starts the exchange outside a turn, so the request goes out on the
  * Mac app's own `/api/events` stream (event `mac_request`, never to a page) and the Mac POSTs its
  * answer to `/api/mac/replies`.
@@ -12,16 +12,17 @@ import { z } from "zod";
  * deadline, or for an id nobody waits on, is dropped.
  */
 
-/** The op families and their ops. One today: the Mac's calendars. */
+/** The op families and their ops: the Mac's calendars, and where the Mac is (Weather). */
 export const MAC_REQUEST_OPS = {
   calendar: ["status", "agenda", "search", "free", "get", "add", "edit", "delete"],
+  location: ["current"],
 } as const;
 export type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
 export type MacRequestOp<F extends MacRequestFamily> = (typeof MAC_REQUEST_OPS)[F][number];
 
 /** Why a request didn't work, as the Mac says it. */
 export const MAC_REPLY_STATUSES = [
-  /** The owner hasn't allowed access (Calendar, in Privacy & Security). */
+  /** The owner hasn't allowed access (Calendar or Location, in Privacy & Security). */
   "needs_access",
   /** Nothing by that id or name. */
   "not_found",

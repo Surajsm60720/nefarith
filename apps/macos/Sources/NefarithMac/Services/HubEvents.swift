@@ -145,10 +145,13 @@ final class HubEvents {
             let account = event.json["refresh"] as? String
             Task { await connectors.hubEvent(refresh: account, id: id) }
         case "mac_request":
-            // Something only this Mac can do for a connector (Apple Calendar). Answered on /api/mac/replies.
+            // Something only this Mac can do for a connector (Apple Calendar, Weather's location). Answered on /api/mac/replies.
             if let request = CalendarRequest(json: event.json) {
                 let calendar = model.connectors.calendar
                 Task { await calendar.handle(request) }
+            } else if let request = LocationRequest(json: event.json) {
+                let location = model.connectors.location
+                Task { await location.handle(request) }
             }
         default:
             break

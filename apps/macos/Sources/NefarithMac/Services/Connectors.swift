@@ -217,6 +217,8 @@ final class ConnectorsModel {
     let accounts: ConnectorAccounts
     /// Apple Calendar's EventKit side: access, and the hub's `calendar` requests.
     let calendar = AppleCalendar()
+    /// Where this Mac is, for Weather: access, and the hub's `location` requests.
+    let location = MacLocation()
 
     init(
         hub: any ConnectorHub = LiveConnectorHub(),

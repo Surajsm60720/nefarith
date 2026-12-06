@@ -12,5 +12,6 @@ Fetched 2026-12-06. Files are the downloads as served, with editor metadata and 
 | `grafana.svg` | https://raw.githubusercontent.com/grafana/grafana/main/public/img/grafana_icon.svg |
 | `gmail.svg` | https://www.gstatic.com/images/branding/productlogos/gmail_2020q4/v11/192px.svg |
 | `google-calendar.svg` | https://www.gstatic.com/images/branding/productlogos/calendar_2020q4/v13/192px.svg |
+| `uptimekuma.svg` | https://raw.githubusercontent.com/louislam/uptime-kuma/master/public/icon.svg (MIT, Louis Lam; fetched 2026-12-06 at commit d8e08ffb17a8) |
 
-Apple Calendar and System Analyzer use the Mac's own Calendar and Activity Monitor icons at run time; nothing is bundled for them.
+Apple Calendar and System Analyzer use the Mac's own Calendar and Activity Monitor icons at run time; nothing is bundled for them. Weather has no logo (Open-Meteo has no app icon): it uses the SF Symbol `cloud.sun.fill` on the Mac and the Day group's glyph on the web.

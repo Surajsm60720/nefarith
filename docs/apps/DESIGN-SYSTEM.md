@@ -49,6 +49,7 @@ Companion colours (keep in step with `apps/hub/agents.ts` and `apps/web/src/cast
 | `StepPage` | same | Title, one-line why, content; 480 pt column | |
 | `SettingsCard` / `CardRow` | `Design/Components.swift` | Grouped box with hairline rows, like System Settings | iOS `Form` sections; web panels |
 | `DrillRow`, `GlyphTile`, `ConnectorTile`, `AccountAvatar` | `Settings/ConnectorsPane.swift` | A whole-row button with a chevron that opens a page (System Settings drill-down); a symbol on a lit coloured tile (also draws the sidebar tiles); a connector's tile in its category colour; a profile picture with initials until it loads (cached per address) | Web: `.connector-icon`, `.connector-avatar` in `panels.css` |
+| `WeatherLocationCard`, `WeatherPlacesCard` | `Settings/WeatherCards.swift` | Weather's page: Location access with **Use My Location** (the only place the macOS prompt is shown), laid out like Apple Calendar's access card; saved places as rows with **Remove**, and a name + town row with **Add** | Web: the places are one text field; location is Mac only |
 | `StatusLabel` | same | Icon + text for ok, warning, failed, neutral, busy | Web status chips |
 | `ShortcutRecorder` | same | Click, press keys; Escape cancels, Delete clears; refuses plain keys, warns on known conflicts; pauses global shortcuts while recording | iOS: none |
 | `MicTester` | same | Live level from `AVAudioEngine` for the permission test, drives her mark | Web: `mic.ts` meter |

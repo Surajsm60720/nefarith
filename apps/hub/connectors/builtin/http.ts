@@ -43,15 +43,7 @@ async function cappedText(response: Response): Promise<string> {
 
 /** GET (or POST) and parse JSON. Doesn't throw on HTTP errors: callers turn statuses into their own words. */
 export async function requestJson(fetchImpl: FetchLike, url: string, init: RequestInit): Promise<JsonResponse> {
-  let response: Response;
-  try {
-    response = await fetchImpl(url, init);
-  } catch (error) {
-    if (init.signal?.aborted) throw error;
-    const cause = (error as { cause?: { code?: string } })?.cause?.code;
-    throw new Error(cause ? `couldn't reach it (${cause})` : "couldn't reach it");
-  }
-  const text = await cappedText(response);
+  const { status, headers, text } = await requestText(fetchImpl, url, init);
   let body: unknown = null;
   if (text.trim()) {
     try {
@@ -60,7 +52,22 @@ export async function requestJson(fetchImpl: FetchLike, url: string, init: Reque
       body = { text: text.slice(0, 200) };
     }
   }
-  return { status: response.status, headers: response.headers, body };
+  return { status, headers, body };
+}
+
+export type TextResponse = { status: number; headers: Headers; text: string };
+
+/** GET (or POST) and read the body as text (a metrics page, not JSON), under the same cap and error words. */
+export async function requestText(fetchImpl: FetchLike, url: string, init: RequestInit): Promise<TextResponse> {
+  let response: Response;
+  try {
+    response = await fetchImpl(url, init);
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    const cause = (error as { cause?: { code?: string } })?.cause?.code;
+    throw new Error(cause ? `couldn't reach it (${cause})` : "couldn't reach it");
+  }
+  return { status: response.status, headers: response.headers, text: await cappedText(response) };
 }
 
 /** "user:pass" as a Basic header value. */
