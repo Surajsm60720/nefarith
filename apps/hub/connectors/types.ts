@@ -17,11 +17,46 @@ export const CONNECTOR_TIERS = ["read", "draft", "write"] as const satisfies rea
  * What kind of change an action makes, matched against what the owner's latest message asks for
  * (consent.ts `changesAsked`): a draft needs "draft…", an add "add…", and so on.
  */
-export type ChangeKind = "draft" | "add" | "edit" | "delete";
-export const CHANGE_KINDS = ["draft", "add", "edit", "delete"] as const satisfies readonly ChangeKind[];
+export type ChangeKind = "draft" | "add" | "edit" | "delete" | "undo";
+export const CHANGE_KINDS = ["draft", "add", "edit", "delete", "undo"] as const satisfies readonly ChangeKind[];
+/** The kinds a write action makes. "undo" is the hub's own (connector_undo), never a manifest's. */
+export type WriteKind = "add" | "edit" | "delete";
 
-/** What a write's look-up found: the read-back the owner hears, and the params to run with (re-checked). */
-export type Prepared = { summary: string; params?: unknown };
+/**
+ * What a change touches, as the owner would name it: the event's title, its start on their clock
+ * ("16:00") and its day ("2026-12-07"); an edit or delete names the event as it is now, an add the new
+ * one. `today` is the owner's day now, for "today", "tomorrow" and "Friday". `set`: the new values it
+ * writes (an add's place and notes; an edit's new title, place, notes or start; `moves` when the start
+ * or all-day changes, with the new `clock`/`day` when they could be worked out). With "Ask me first" off,
+ * a change runs straight away only when the owner's own words name it and say what it sets
+ * (consent.ts `quickWhy`).
+ */
+export type ChangeTarget = {
+  title?: string;
+  clock?: string;
+  day?: string;
+  today?: string;
+  set?: { title?: string; location?: string; notes?: string; moves?: boolean; clock?: string; day?: string };
+};
+
+/** How much a change touches: one event (or one occurrence), every repeat, or this one and every later one. */
+export type ChangeScope = "one" | "all" | "following";
+
+/**
+ * How to put a change back: the action and params that reverse it (run through every check, like any
+ * change), and the read-back for that. `none` says why it can't be (a whole series, an add with no id).
+ * `note`: what it can't put back exactly (notes it couldn't read, a repeat coming back as a one-off);
+ * with "Ask me first" off, a change whose undo has a note is read back first.
+ */
+export type Undo = { action: string; params: unknown; summary: string; note?: string } | { none: string };
+
+/**
+ * What a write's look-up found: the read-back the owner hears, and the params to run with (re-checked).
+ * `target`: the event as the owner would name it. `before`: the adapter's own copy of the event as it
+ * was, handed back to its `undo` once the change has run. `scope`: how much it touches; anything wider
+ * than one event is read back even with "Ask me first" off.
+ */
+export type Prepared = { summary: string; params?: unknown; target?: ChangeTarget; before?: unknown; scope?: ChangeScope };
 
 export type ConnectorAction = {
   id: string;
@@ -31,7 +66,7 @@ export type ConnectorAction = {
   /** Params schema; an empty object when there are none. */
   input: z.ZodType;
   /** A write's kind of change; left out, it's read from the id (add/create → add, delete/remove → delete, else edit). Drafts are "draft". */
-  change?: Exclude<ChangeKind, "draft">;
+  change?: WriteKind;
   /** One plain sentence saying what a draft or write will do, read back before it runs. Gets the parsed params. */
   summary?(params: unknown): string;
   /**
@@ -41,6 +76,18 @@ export type ConnectorAction = {
    * instead of `summary`.
    */
   prepare?(params: unknown, ctx: AdapterContext): Promise<Prepared>;
+  /** A write with no look-up (an add): what it touches, from its params. */
+  target?(params: unknown): ChangeTarget;
+  /**
+   * A write that ran: how to put it back, from what ran (`params`), what came back (`result`: an add's
+   * new id) and what `prepare` found before (`before`). Left out, or null: it can't be undone.
+   */
+  undo?(run: { params: unknown; result: unknown; before?: unknown }): Undo | null;
+  /**
+   * Before it runs: why it couldn't be undone, or null when it can (an add, whose undo needs the id it
+   * comes back with). Left out, the hub tries `undo` with no result.
+   */
+  undoable?(run: { params: unknown; before?: unknown }): string | null;
 };
 
 export type ConnectorSecret = {
@@ -171,8 +218,13 @@ export type ConnectorView = {
   docs: string;
   auth: ConnectorAuth;
   enabled: boolean;
-  /** Draft and write actions may run (write still only after the owner's yes). */
+  /** Draft and write actions may run (write still only after the owner's yes, unless `askFirst` is off). */
   allowChanges: boolean;
+  /**
+   * "Ask me first" (default on): a write is read back and waits for the owner's yes. Off (set in the Mac
+   * app only), a change their latest message asks for, naming it, runs straight away.
+   */
+  askFirst: boolean;
   status: ConnectorStatus;
   statusText: string;
   actions: { id: string; tier: ConnectorTier; description: string }[];

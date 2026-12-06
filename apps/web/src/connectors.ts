@@ -74,6 +74,8 @@ export type Connector = {
   auth: ConnectorAuth;
   /** Drafts and changes may run. Turned on only in the Mac app. */
   allowChanges: boolean;
+  /** Changes are read back and wait for a yes. On unless turned off in the Mac app; any client may turn it back on. */
+  askFirst: boolean;
   accounts: ConnectorAccount[];
 };
 
@@ -188,6 +190,7 @@ export function readConnector(raw: unknown): Connector | null {
     docs: str(r.docs),
     auth: readAuth(r.auth),
     allowChanges: r.allowChanges === true,
+    askFirst: r.askFirst !== false,
     accounts: list(r.accounts).flatMap((a) => readAccount(a) ?? []),
   };
 }
@@ -244,11 +247,14 @@ export async function loadConnectors(): Promise<ConnectorList> {
   return readConnectorList(await request("/api/connectors"));
 }
 
-async function patch(id: string, body: { enabled?: boolean; config?: Record<string, string> }): Promise<Connector | null> {
+async function patch(id: string, body: { enabled?: boolean; config?: Record<string, string>; askFirst?: true }): Promise<Connector | null> {
   return readConnector(await request(`/api/connectors/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }));
 }
 
 export const setConnectorEnabled = (id: string, enabled: boolean) => patch(id, { enabled });
+
+/** Turns "Ask me first" back on. Turning it off is only in the Mac app; the hub refuses it from here. */
+export const askFirstAgain = (id: string) => patch(id, { askFirst: true });
 
 export const saveConnectorConfig = (id: string, key: string, value: string) => patch(id, { config: { [key]: value } });
 

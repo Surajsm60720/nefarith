@@ -12,6 +12,8 @@ export type ConnectorRow = {
   enabled: boolean;
   /** Draft and write actions may run (off by default). */
   allowChanges: boolean;
+  /** A write is read back and waits for the owner's yes (on by default; off only from the Mac app). */
+  askFirst: boolean;
   config: Record<string, string>;
   lastUsedAt: string | null;
   lastError: string | null;
@@ -34,7 +36,13 @@ export type ConnectorCall = {
   createdAt: string;
 };
 
-export type ConnectorCallInput = Omit<ConnectorCall, "id" | "createdAt" | "account" | "summary"> & { createdAt?: string; account?: string | null; summary?: string | null };
+export type ConnectorCallInput = Omit<ConnectorCall, "id" | "createdAt" | "account" | "summary"> & {
+  createdAt?: string;
+  account?: string | null;
+  summary?: string | null;
+  /** Param names kept out of the audit row (an undo's re-add carries the event's notes: `["notes"]`). */
+  hide?: readonly string[];
+};
 
 /** Param names whose values are never kept as given. */
 const SECRET_NAME = /token|secret|password|passwd|api[_-]?key|auth|cookie|bearer|credential/i;
@@ -62,10 +70,11 @@ export function redactText(text: string, secretValues: readonly (string | undefi
 }
 
 /** Params as stored: anything that looks like a secret is hidden, and the whole is capped. */
-export function redactParams(params: unknown): string {
+export function redactParams(params: unknown, hide: readonly string[] = []): string {
   const seen = new WeakSet<object>();
   const walk = (value: unknown, name: string | null, depth: number): unknown => {
     if (name && SECRET_NAME.test(name)) return "[hidden]";
+    if (name && hide.includes(name) && value !== "" && value != null) return "[hidden]";
     if (typeof value === "string") return SECRET_VALUE.test(value.trim()) ? "[hidden]" : value.slice(0, 500);
     if (value === null || typeof value !== "object") return value;
     if (seen.has(value) || depth > 4) return "[…]";
@@ -84,6 +93,24 @@ export function redactParams(params: unknown): string {
 
 /** What a call that didn't answer in time is audited with (gateway.ts `reach`). */
 export const TIMED_OUT_ERROR = "It didn't answer in time.";
+
+/** How long a change's undo row is kept: past "undo"'s 30 minutes, with room for a slow chat. */
+export const UNDO_KEEP_MS = 2 * 60 * 60_000;
+
+/** One change that ran, with how to put it back (`undo` JSON: the reversing action and params, or why it can't be). */
+export type UndoRow = {
+  id: number;
+  threadId: string;
+  /** The changes that ran together (one reply's, or one yes's): "undo" puts back the whole batch. */
+  batch: string;
+  connector: string;
+  account: string | null;
+  agent: string | null;
+  /** The change's own read-back ("Delete “Gym” on Mon 7 Dec 19:00–20:00, in Google Calendar."). */
+  summary: string;
+  undo: unknown;
+  createdAt: string;
+};
 
 export function createConnectorStore(db: DatabaseSync) {
   db.exec(`
@@ -112,6 +139,28 @@ export function createConnectorStore(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS connector_calls_created ON connector_calls(created_at DESC);
     CREATE INDEX IF NOT EXISTS connector_calls_thread ON connector_calls(thread_id, id DESC);
 
+    CREATE TABLE IF NOT EXISTS connector_pending (
+      id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      data TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS connector_undo (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_id TEXT NOT NULL,
+      batch TEXT NOT NULL,
+      connector TEXT NOT NULL,
+      account TEXT,
+      agent TEXT,
+      summary TEXT NOT NULL,
+      undo TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      undone_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS connector_undo_thread ON connector_undo(thread_id, id DESC);
+
     CREATE TABLE IF NOT EXISTS connector_accounts (
       connector TEXT NOT NULL,
       account TEXT NOT NULL,
@@ -126,15 +175,37 @@ export function createConnectorStore(db: DatabaseSync) {
   `);
   // Columns added after the first version: kept data stays, the new column starts at its default.
   const columns = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((row) => row.name));
-  if (!columns("connectors").has("allow_changes")) db.exec(`ALTER TABLE connectors ADD COLUMN allow_changes INTEGER NOT NULL DEFAULT 0`);
+  const connectorColumns = columns("connectors");
+  if (!connectorColumns.has("allow_changes")) db.exec(`ALTER TABLE connectors ADD COLUMN allow_changes INTEGER NOT NULL DEFAULT 0`);
+  if (!connectorColumns.has("ask_first")) db.exec(`ALTER TABLE connectors ADD COLUMN ask_first INTEGER NOT NULL DEFAULT 1`);
   const callColumns = columns("connector_calls");
   if (!callColumns.has("account")) db.exec(`ALTER TABLE connector_calls ADD COLUMN account TEXT`);
   if (!callColumns.has("summary")) db.exec(`ALTER TABLE connector_calls ADD COLUMN summary TEXT`);
 
-  const selectOne = db.prepare(`SELECT id, enabled, allow_changes, config, last_used_at, last_error FROM connectors WHERE id = ?`);
+  const selectOne = db.prepare(`SELECT id, enabled, allow_changes, ask_first, config, last_used_at, last_error FROM connectors WHERE id = ?`);
   const ensure = db.prepare(`INSERT INTO connectors (id, updated_at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`);
   const setEnabled = db.prepare(`UPDATE connectors SET enabled = ?, updated_at = ? WHERE id = ?`);
   const setAllowChanges = db.prepare(`UPDATE connectors SET allow_changes = ?, updated_at = ? WHERE id = ?`);
+  const setAskFirst = db.prepare(`UPDATE connectors SET ask_first = ?, updated_at = ? WHERE id = ?`);
+  const upsertPending = db.prepare(
+    `INSERT INTO connector_pending (id, thread_id, data, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+  );
+  const deletePending = db.prepare(`DELETE FROM connector_pending WHERE id = ?`);
+  const selectPending = db.prepare(`SELECT id, data FROM connector_pending ORDER BY created_at, id`);
+  const deletePendingBefore = db.prepare(`DELETE FROM connector_pending WHERE created_at < ?`);
+  const insertUndo = db.prepare(
+    `INSERT INTO connector_undo (thread_id, batch, connector, account, agent, summary, undo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  // The newest batch in a chat since a moment (undone or not: "undo" twice doesn't reach further back).
+  const selectLastBatch = db.prepare(`SELECT batch FROM connector_undo WHERE thread_id = ? AND created_at >= ? AND batch != ? ORDER BY id DESC LIMIT 1`);
+  const selectBatch = db.prepare(
+    `SELECT id, thread_id, batch, connector, account, agent, summary, undo, created_at FROM connector_undo WHERE thread_id = ? AND batch = ? AND undone_at IS NULL ORDER BY id`,
+  );
+  const setUndone = db.prepare(`UPDATE connector_undo SET undone_at = ? WHERE id = ?`);
+  // What it takes to put a change back (an event's notes, say) isn't kept past the time "undo" can reach.
+  const pruneUndo = db.prepare(`DELETE FROM connector_undo WHERE created_at < ?`);
+  // At start too: a hub that was off for hours doesn't keep last week's notes.
+  pruneUndo.run(new Date(Date.now() - UNDO_KEEP_MS).toISOString());
   const setConfig = db.prepare(`UPDATE connectors SET config = ?, updated_at = ? WHERE id = ?`);
   const setError = db.prepare(`UPDATE connectors SET last_error = ?, updated_at = ? WHERE id = ?`);
   const setUsed = db.prepare(`UPDATE connectors SET last_used_at = ?, updated_at = ? WHERE id = ?`);
@@ -161,7 +232,7 @@ export function createConnectorStore(db: DatabaseSync) {
   const setAccountStatus = db.prepare(`UPDATE connector_accounts SET status = ? WHERE connector = ? AND account = ?`);
   const deleteAccount = db.prepare(`DELETE FROM connector_accounts WHERE connector = ? AND account = ?`);
 
-  type Raw = { id: string; enabled: number; allow_changes: number; config: string; last_used_at: string | null; last_error: string | null };
+  type Raw = { id: string; enabled: number; allow_changes: number; ask_first: number; config: string; last_used_at: string | null; last_error: string | null };
   type RawAccount = { account: string; name: string; handle: string | null; email: string | null; avatar_url: string | null; connected_at: string; status: string };
   const parseConfig = (text: string): Record<string, string> => {
     try {
@@ -179,11 +250,12 @@ export function createConnectorStore(db: DatabaseSync) {
     /** A connector never touched reads as off, with no config. */
     get(id: string): ConnectorRow {
       const row = selectOne.get(id) as Raw | undefined;
-      if (!row) return { id, enabled: false, allowChanges: false, config: {}, lastUsedAt: null, lastError: null };
+      if (!row) return { id, enabled: false, allowChanges: false, askFirst: true, config: {}, lastUsedAt: null, lastError: null };
       return {
         id,
         enabled: row.enabled === 1,
         allowChanges: row.allow_changes === 1,
+        askFirst: row.ask_first !== 0,
         config: parseConfig(row.config),
         lastUsedAt: row.last_used_at,
         lastError: row.last_error,
@@ -192,6 +264,73 @@ export function createConnectorStore(db: DatabaseSync) {
     setAllowChanges(id: string, allow: boolean): void {
       touch(id);
       setAllowChanges.run(allow ? 1 : 0, stamp(), id);
+    },
+    setAskFirst(id: string, askFirst: boolean): void {
+      touch(id);
+      setAskFirst.run(askFirst ? 1 : 0, stamp(), id);
+    },
+    /**
+     * A change waiting for the owner's yes, kept so a hub restart between the read-back and the yes
+     * doesn't lose it (6 Dec: the hub restarted 65 s after a read-back; "yes go ahead" found nothing).
+     * `data` is the gateway's own record (params as the read-back found them; never a token).
+     */
+    savePending(id: string, threadId: string | null, data: unknown, createdAtMs: number): void {
+      upsertPending.run(id, threadId, JSON.stringify(data), Math.round(createdAtMs));
+    },
+    deletePending(id: string): void {
+      deletePending.run(id);
+    },
+    /** Every kept pending change made at or after `sinceMs` (older ones are cleared here), oldest first. */
+    loadPending(sinceMs: number): { id: string; data: unknown }[] {
+      deletePendingBefore.run(Math.round(sinceMs));
+      return (selectPending.all() as { id: string; data: string }[]).flatMap((row) => {
+        try {
+          return [{ id: row.id, data: JSON.parse(row.data) as unknown }];
+        } catch {
+          deletePending.run(row.id);
+          return [];
+        }
+      });
+    },
+    /** A change that ran, with how to put it back. */
+    logUndo(row: Omit<UndoRow, "id" | "createdAt"> & { createdAt?: string }): void {
+      pruneUndo.run(new Date(Date.now() - UNDO_KEEP_MS).toISOString());
+      insertUndo.run(
+        row.threadId,
+        row.batch.slice(0, 200),
+        row.connector.slice(0, 64),
+        row.account,
+        row.agent,
+        redactText(row.summary).slice(0, 500),
+        JSON.stringify(row.undo ?? null),
+        row.createdAt ?? stamp(),
+      );
+    },
+    /**
+     * The newest batch of changes that ran in a chat since `since` (ISO): what of it isn't undone yet, in
+     * the order they ran. `found` is false when no batch ran then; an empty `rows` with `found` means it's
+     * all undone already. `except`: a batch left out (the reply asking for the undo, which may have run
+     * changes of its own: "undo" reaches the batch before it).
+     */
+    lastUndoBatch(threadId: string, since: string, except = ""): { found: boolean; rows: UndoRow[] } {
+      pruneUndo.run(new Date(Date.now() - UNDO_KEEP_MS).toISOString());
+      const last = selectLastBatch.get(threadId, since, except) as { batch: string } | undefined;
+      if (!last) return { found: false, rows: [] };
+      const rows = selectBatch.all(threadId, last.batch) as {
+        id: number; thread_id: string; batch: string; connector: string; account: string | null; agent: string | null; summary: string; undo: string; created_at: string;
+      }[];
+      return { found: true, rows: rows.map((row) => {
+        let undo: unknown = null;
+        try {
+          undo = JSON.parse(row.undo);
+        } catch {
+          undo = null;
+        }
+        return { id: row.id, threadId: row.thread_id, batch: row.batch, connector: row.connector, account: row.account, agent: row.agent, summary: row.summary, undo, createdAt: row.created_at };
+      }) };
+    },
+    markUndone(id: number, at = stamp()): void {
+      setUndone.run(at, id);
     },
     /** Signed-in accounts, oldest first. Who they are, never a token. */
     accounts(connector: string): ConnectorAccount[] {
@@ -245,7 +384,7 @@ export function createConnectorStore(db: DatabaseSync) {
       insertCall.run(
         call.connector.slice(0, 64),
         call.action.slice(0, 64),
-        redactParams(call.params),
+        redactParams(call.params, call.hide),
         call.ok ? 1 : 0,
         call.error === null ? null : redactText(call.error),
         call.ms,

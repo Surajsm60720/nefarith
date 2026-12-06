@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { localToUtc, ownerTimeZone } from "../../reminders.ts";
+import type { ChangeTarget } from "../types.ts";
 
 /**
  * What Google Calendar and Apple Calendar share: the action inputs, reading the times she writes
@@ -701,4 +702,141 @@ export function checkName(expected: string | undefined, actual: string): void {
   if (expected && !sameName(expected, actual || "")) {
     throw new Error(`That event is called “${plainWords(actual) || "(no title)"}”, not “${plainWords(expected)}”. Nothing changed; look it up again.`);
   }
+}
+
+/**
+ * An event as it was before a change, kept to put it back ("undo"): its title, times as an add or edit
+ * takes them (a timed event as stamps with their offset; an all-day one as its first and last day), place,
+ * notes when the calendar said them (`notesKnown`), the calendar it's in, and whether it repeats.
+ */
+export type EventBefore = {
+  id: string;
+  title: string;
+  when: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location?: string;
+  notes?: string;
+  notesKnown: boolean;
+  /** Where an add puts it back: a calendar id or name the adapter's add takes. */
+  calendar?: string;
+  recurring: boolean;
+  /** What the change touched: one occurrence, every repeat, or this and every later one. */
+  scope: RepeatScope;
+};
+
+/** A span as an add or edit takes it back: stamps for a timed event, first and last day for an all-day one. */
+export function spanInput(span: { startMs: number; endMs: number; allDay?: boolean; startDate?: string; endDate?: string }, timeZone = ownerTimeZone()): { start: string; end: string; allDay: boolean } {
+  if (span.allDay) {
+    const first = span.startDate ?? dayOf(span.startMs, timeZone);
+    const after = span.endDate ?? dayOf(span.endMs, timeZone);
+    return { start: first, end: after > first ? addDays(after, -1) : first, allDay: true };
+  }
+  return { start: localStamp(span.startMs, timeZone), end: localStamp(span.endMs, timeZone), allDay: false };
+}
+
+/**
+ * What an add touches, as the owner would name it: its title, start time and day, the owner's today, and
+ * the place and notes it writes (with "Ask me first" off, those must come from their words).
+ */
+export function addTarget(params: unknown, timeZone = ownerTimeZone(), nowMs = Date.now()): ChangeTarget {
+  const input = params as AddInput;
+  const set = { ...(input.location !== undefined ? { location: input.location } : {}), ...(input.notes !== undefined ? { notes: input.notes } : {}) };
+  const base: ChangeTarget = { title: input.title, today: dayOf(nowMs, timeZone), set };
+  try {
+    const span = resolveSpan(input, timeZone);
+    const day = span.startDate ?? dayOf(span.startMs, timeZone);
+    return span.allDay ? { ...base, day } : { ...base, day, clock: clockWords(span.startMs, timeZone) };
+  } catch {
+    return base;
+  }
+}
+
+/**
+ * What an edit or delete touches, as found: the event's title, its start time and day now, the owner's
+ * today, and for an edit (`input`) what it sets: a new title, place or notes, and where a move goes.
+ */
+export function foundTarget(
+  found: { title: string; startMs: number; allDay?: boolean; startDate?: string },
+  timeZone = ownerTimeZone(),
+  nowMs = Date.now(),
+  input?: EditInput,
+): ChangeTarget {
+  const today = dayOf(nowMs, timeZone);
+  const known = Number.isFinite(found.startMs);
+  const day = found.allDay ? (found.startDate ?? (known ? dayOf(found.startMs, timeZone) : undefined)) : known ? dayOf(found.startMs, timeZone) : undefined;
+  const target: ChangeTarget = { title: found.title, today, ...(day ? { day } : {}), ...(!found.allDay && known ? { clock: clockWords(found.startMs, timeZone) } : {}) };
+  if (!input) return target;
+  const set: NonNullable<ChangeTarget["set"]> = {};
+  if (input.title !== undefined) set.title = input.title;
+  if (input.location !== undefined) set.location = input.location;
+  if (input.notes !== undefined) set.notes = input.notes;
+  if (input.start !== undefined || input.allDay !== undefined) {
+    set.moves = true;
+    if (input.start !== undefined) {
+      try {
+        const span = resolveSpan({ start: input.start, end: input.end, allDay: input.allDay }, timeZone);
+        set.day = span.startDate ?? dayOf(span.startMs, timeZone);
+        if (!span.allDay) set.clock = clockWords(span.startMs, timeZone);
+      } catch {
+        // Unworked out: with "Ask me first" off, it's read back.
+      }
+    }
+  }
+  return { ...target, set };
+}
+
+const fitTitle = (title: string) => (title.trim().slice(0, 200) || "(no title)").replace(/[\r\n]+/g, " ");
+
+/** Undo of an add: remove the event it made, by the id it came back with (and its title, checked then). */
+export function undoAdd(result: unknown): { action: string; params: unknown; summary: string } | { none: string } {
+  const added = (result as { added?: { id?: unknown; title?: unknown; when?: unknown } } | null)?.added;
+  const id = typeof added?.id === "string" ? added.id.trim() : "";
+  const title = typeof added?.title === "string" ? added.title : "";
+  if (!id) return { none: "the calendar didn't say which event it made" };
+  const when = typeof added?.when === "string" && added.when ? `, ${added.when}` : "";
+  return { action: "delete", params: { eventId: id, ...(title && title !== "(no title)" ? { name: fitTitle(title) } : {}) }, summary: `Remove ${titleWords(title)}${when} (just added).` };
+}
+
+/** Undo of a delete: add it back as it was. Only one occurrence: a whole series can't be put back from here. */
+export function undoDelete(before: unknown): { action: string; params: unknown; summary: string; note?: string } | { none: string } {
+  const was = before as EventBefore | undefined;
+  if (!was || typeof was.title !== "string" || typeof was.start !== "string") return { none: "nothing was kept about the event" };
+  if (was.scope !== "one") return { none: `it was every repeat of ${titleWords(was.title)}, and a whole series can't be put back from here` };
+  const params: Record<string, unknown> = { title: fitTitle(was.title), start: was.start, end: was.end, ...(was.allDay ? { allDay: true } : {}) };
+  if (was.calendar) params.calendar = was.calendar.slice(0, 100);
+  if (was.location) params.location = was.location.replace(/[\r\n]+/g, " ").slice(0, 300);
+  if (was.notes) params.notes = was.notes.slice(0, 2000);
+  const notes: string[] = [];
+  if (was.recurring) notes.push("as a one-off: it won't rejoin the repeating series");
+  if (!was.notesKnown) notes.push("its notes can't be put back");
+  return { action: "add", params, summary: `Put back ${titleWords(was.title)}, ${was.when}.`, ...(notes.length ? { note: notes.join("; ") } : {}) };
+}
+
+/**
+ * Undo of an edit: change it back to how it was, by the id the change came back with (an Apple event's id
+ * moves with its time) and its title now (checked then). Only what the edit changed goes back.
+ */
+export function undoEdit(before: unknown, params: unknown, result: unknown): { action: string; params: unknown; summary: string; note?: string } | { none: string } {
+  const was = before as EventBefore | undefined;
+  const input = params as EditInput;
+  if (!was || typeof was.title !== "string") return { none: "nothing was kept about the event" };
+  if (was.scope !== "one") return { none: `it changed every repeat of ${titleWords(was.title)}, which can't be undone from here` };
+  const changed = (result as { changed?: { id?: unknown; title?: unknown } } | null)?.changed;
+  const eventId = typeof changed?.id === "string" && changed.id ? changed.id : input.eventId;
+  if (!eventId) return { none: "the calendar didn't say which event it changed" };
+  const now = input.title ?? was.title;
+  const back: Record<string, unknown> = { eventId, name: fitTitle(now) };
+  const notes: string[] = [];
+  if (input.title !== undefined) back.title = fitTitle(was.title);
+  if (input.start !== undefined || input.end !== undefined || input.allDay !== undefined) Object.assign(back, { start: was.start, end: was.end, allDay: was.allDay });
+  if (input.location !== undefined) back.location = (was.location ?? "").replace(/[\r\n]+/g, " ").slice(0, 300);
+  if (input.notes !== undefined) {
+    if (was.notesKnown) back.notes = (was.notes ?? "").slice(0, 2000);
+    else notes.push("its notes can't be put back");
+  }
+  if (Object.keys(back).length === 2) return { none: "nothing it changed can be put back from here" };
+  const title = input.title !== undefined ? `, called ${titleWords(was.title)}` : "";
+  return { action: "edit", params: back, summary: `Change ${titleWords(now)} back to how it was${title}, ${was.when}.`, ...(notes.length ? { note: notes.join("; ") } : {}) };
 }

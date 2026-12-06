@@ -90,6 +90,12 @@ private func iso(_ text: String) -> Date { ISO8601DateFormatter().date(from: tex
         #expect(json["calendar"] as? String == "Work" && json["source"] as? String == "Exchange")
         #expect(json["recurring"] as? Bool == true)
         #expect(json["allDay"] == nil && json["free"] == nil && json["location"] == nil && json["notes"] == nil, "notes stay on this Mac")
+        // `get` (an edit or delete's look-up) sends the notes, so a deleted event can be put back as it was.
+        let full = timed.json(calendar: kolkata, full: true)
+        #expect(full["notes"] as? String == "agenda")
+        let bare = CalendarItem(identifier: "E4", title: "Gym", start: iso("2026-12-06T04:30:00Z"), end: iso("2026-12-06T05:30:00Z"), allDay: false, calendar: "Home", source: "iCloud", location: String(repeating: "x", count: 250), notes: nil, recurring: false, free: false).json(calendar: kolkata, full: true)
+        #expect(bare["notes"] as? String == "", "the key is always there, so the hub knows there were none")
+        #expect((bare["location"] as? String)?.count == 250)
 
         // EventKit's all-day event: midnight to 23:59:59 of its last day.
         let holiday = CalendarItem(identifier: "E3", title: "Holiday", start: iso("2026-12-05T18:30:00Z"), end: iso("2026-12-06T18:29:59Z"), allDay: true, calendar: "Holidays", source: "Other", location: nil, notes: nil, recurring: false, free: true)

@@ -1,24 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, describe, it } from "vitest";
+import { describe, it } from "vitest";
 import { z } from "zod";
-import { loadAgents } from "../agents.ts";
-import type { createAnthropic } from "../anthropic.ts";
-import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
-import { createLiveSpeech } from "../live-speech.ts";
-import { roundGuidance, type ToolCall, type ToolRound } from "../memory-tools.ts";
-import { createTurnRunner } from "../run-turn.ts";
-import { parseReply } from "../sentences.ts";
-import { createSpeechCache } from "../speech-cache.ts";
-import { createSpeechJobs } from "../speech-job.ts";
-import { createUsageLog } from "../usage.ts";
-import { createVoice } from "../voice.ts";
+import { roundGuidance, type ToolCall } from "../memory-tools.ts";
 import { changesStanding, CLOCK_SKEW_MS, declines, isPlainQuestion, STANDING_MS, standingKinds, type OwnerLine } from "./consent.ts";
-import { createAppleCalendarConnector, type MacChannel, type MacEvent } from "./builtin/applecalendar.ts";
 import { MaybeChanged } from "./errors.ts";
+import { event, macCalendar, scriptedHub } from "./turn-harness.ts";
 import type { ConnectorAdapter } from "./types.ts";
 
 /**
@@ -97,71 +84,6 @@ const fakeApple: ConnectorAdapter = {
     return { ok: true };
   },
 };
-
-/**
- * A hub with these connectors (on, changes on) and a scripted model: what she does on each owner
- * message is pushed to `script` (the tool calls, then her words, then the calls a quiet pass makes).
- */
-function scriptedHub(adapters: ConnectorAdapter[], name: string) {
-  const cfg = loadConfig();
-  const dir = mkdtempSync(join(tmpdir(), `nef-${name}-`));
-  const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
-  const db = openDb(testCfg, { connectorAdapters: adapters });
-  for (const adapter of adapters) db.connectors.patch(adapter.manifest.id, { enabled: true, allowChanges: true }, { native: true });
-  const agents = loadAgents(cfg.root);
-  afterAll(() => {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** What she does on each owner message: the tool calls, then her words. */
-  const script: { calls: ToolCall[]; words: string; thenCalls?: ToolCall[]; error?: string }[] = [];
-  /** What the hub's end-of-turn check asked for, per scripted reply that has `thenCalls`. */
-  const endTurns: unknown[] = [];
-  const rounds: ToolRound[] = [];
-  const trailing: string[] = [];
-  const anthropic: ReturnType<typeof createAnthropic> = {
-    health: async () => ({ ok: true, detail: "scripted" }),
-    async streamReply(args) {
-      trailing.push(args.trailingContext ?? "");
-      const step = script.shift() ?? { calls: [], words: "mood calm 0.4\nOkay." };
-      // The model failed before saying anything.
-      if (step.error) return args.handlers.onError(new Error(step.error), { latencyMs: 1, ttftMs: null });
-      if (step.calls.length) rounds.push(await args.onToolCalls!(step.calls, { hiddenWords: false }));
-      args.handlers.onText(step.words);
-      // Words with no call, then the hub's end-of-turn check, then the calls its quiet pass makes.
-      if (step.thenCalls) {
-        endTurns.push(args.onEndTurn?.(step.words));
-        if (step.thenCalls.length) rounds.push(await args.onToolCalls!(step.thenCalls, { hiddenWords: false }));
-      }
-      const parsed = parseReply(step.words);
-      args.handlers.onDone({
-        text: step.words,
-        emotion: parsed.emotion,
-        model: "claude-haiku-5-5",
-        sentences: parsed.sentences,
-        latencyMs: 1,
-        ttftMs: 1,
-        inputTokens: 1,
-        outputTokens: 1,
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        thinking: "off",
-      });
-    },
-  };
-  const runTurn = createTurnRunner({
-    cfg: testCfg,
-    db,
-    anthropic,
-    agents,
-    liveSpeech: createLiveSpeech(),
-    speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
-    logUsage: createUsageLog(db),
-    log: { warn: () => {} },
-  });
-  return { db, testCfg, script, endTurns, rounds, trailing, runTurn };
-}
 
 describe("connector changes through a whole turn", () => {
   const { db, testCfg, script, endTurns, rounds, trailing, runTurn } = scriptedHub([fakeCalendar, fakeApple], "consent-turn");
@@ -491,45 +413,6 @@ describe("connector changes through a whole turn", () => {
   });
 });
 
-/**
- * A calendar behind a stand-in Mac: the real Apple Calendar adapter (its look-up by title and day, its
- * read-backs, the Mac's agenda, get and delete ops), under the id and name given. The Mac refuses a
- * delete whose name doesn't match, and `failDeletes` turns every delete down.
- */
-function macCalendar(id: string, name: string, events: MacEvent[], opts: { failDeletes?: boolean } = {}) {
-  const asked: { op: string; params: Record<string, unknown> }[] = [];
-  const removed: string[] = [];
-  const reply = { id: "00000000-0000-4000-8000-000000000000" };
-  const channel: MacChannel = {
-    async ask(_family, op, params) {
-      const given = params as Record<string, unknown>;
-      asked.push({ op, params: given });
-      const live = events.filter((event) => !removed.includes(event.id));
-      const byId = live.find((event) => event.id === given.id);
-      if (op === "agenda") {
-        const from = Date.parse(String(given.from));
-        const to = Date.parse(String(given.to));
-        return { ...reply, ok: true, data: { events: live.filter((event) => Date.parse(event.start) < to && Date.parse(event.end) > from) } };
-      }
-      if (op === "get") return byId ? { ...reply, ok: true, data: { event: byId } } : { ...reply, ok: false, status: "not_found" };
-      if (op === "delete") {
-        if (!byId) return { ...reply, ok: false, status: "not_found" };
-        if (opts.failDeletes) return { ...reply, ok: false, status: "failed", error: "The calendar is read-only on this Mac." };
-        if (given.name && given.name !== byId.title) return { ...reply, ok: false, status: "invalid", error: "That event has another name now." };
-        removed.push(byId.id);
-        return { ...reply, ok: true, data: { event: byId } };
-      }
-      return { ...reply, ok: false, status: "invalid" };
-    },
-  };
-  const adapter = createAppleCalendarConnector({ channel, now: () => Date.now(), timeZone: () => "Asia/Kolkata" });
-  return { adapter: { ...adapter, manifest: { ...adapter.manifest, id, name } } as ConnectorAdapter, asked, removed };
-}
-
-/** Mon 7 Dec 2026 on the owner's clock (Kolkata): "tomorrow" on 6 Dec. */
-const at = (clock: string) => new Date(Date.parse(`2026-12-07T${clock}:00+05:30`)).toISOString();
-const event = (id: string, title: string, from: string, to: string, calendar: string): MacEvent => ({ id, title, start: at(from), end: at(to), calendar });
-
 describe("one ask, one read-back, one yes (6 Dec: \"now remove the event from tomorrow on both calendars\")", () => {
   const google = macCalendar("googlecalendar", "Google Calendar", [
     event("g-rohan|1", "Meetup with Rohan", "11:00", "12:00", "me@gmail.com"),
@@ -807,5 +690,96 @@ describe("a request standing across follow-ups", () => {
     // Drafts never stand, and one asked for later ends an older request.
     assert.deepEqual(standingKinds([line("draft a reply to Sam saying hi", 1)], now), []);
     assert.deepEqual(standingKinds([line(request, 2), line("draft a reply to Sam saying hi", 1)], now), []);
+  });
+});
+
+describe("the 6 Dec 12:49–12:53 live chat (deleting the Rohan meetup from both calendars)", () => {
+  const google = macCalendar("googlecalendar", "Google Calendar", [
+    event("g-rohan|1", "Meetup with Rohan", "11:00", "12:00", "me@gmail.com"),
+    event("g-nish|1", "Lunch with Nish", "13:00", "14:00", "me@gmail.com"),
+    event("g-ana|1", "Call with Ana", "17:00", "17:30", "me@gmail.com"),
+    event("g-tea|1", "Tea with Mo", "18:00", "18:30", "me@gmail.com"),
+  ]);
+  const apple = macCalendar("applecalendar", "Apple Calendar", [
+    event("a-rohan|1", "Meetup with Rohan", "11:00", "12:00", "Work"),
+    event("a-nish|1", "Lunch with Nish", "13:00", "14:00", "Work"),
+    event("a-ana|1", "Call with Ana", "17:00", "17:30", "Work"),
+    event("a-tea|1", "Tea with Mo", "18:00", "18:30", "Work"),
+  ]);
+  const hub = scriptedHub([google.adapter, apple.adapter], "consent-live-1249");
+  const { script, endTurns, rounds, trailing } = hub;
+  const del = (connector: string, params: Record<string, unknown>): ToolCall => ({ id: `toolu_${connector}_${Object.values(params).join("_")}`, name: "connector_invoke", input: { connector, action: "delete", params } });
+  const chatAbout = (name: string) => {
+    const chat = hub.db.createThread(name, "New chat", new Date().toISOString(), "capella");
+    const before = rounds.length;
+    return {
+      say: async (content: string) => {
+        await hub.runTurn({ thread: hub.db.getThread(chat.id)!, content, source: "typed", speak: false, emit: () => {} });
+        return hub.db.listMessages(chat.id).filter((message) => message.role === "assistant").at(-1)!.content;
+      },
+      results: () => rounds.slice(before).flatMap((round) => round.results),
+    };
+  };
+  const ask = "can you remove the event for tomorrow from both the calendars??";
+
+  it("12:49: a promise to queue the deletes, with only a look-up made, gets the pass that makes them", async () => {
+    const { say, results } = chatAbout("live-1249-promise");
+    const rohan = { title: "Meetup with Rohan", date: "2026-12-07" };
+    script.push({
+      calls: [{ id: "toolu_look", name: "connector_invoke", input: { connector: "googlecalendar", action: "agenda", params: { date: "2026-12-07" } } }],
+      words: "mood calm 0.4\nFound both. I'll queue the two deletes now, and nothing runs until you say yes.",
+      thenCalls: [del("googlecalendar", rohan), del("applecalendar", rohan)],
+    });
+    const asked = await say(ask);
+    const pass = endTurns.at(-1) as { note: string; requireTool: boolean } | null;
+    assert.equal(pass?.requireTool, true);
+    assert.match(pass!.note, /Nothing was queued or changed/);
+    assert.deepEqual(results().map((result) => result.status), ["read", "pending", "pending"]);
+    assert.match(asked, /2 changes: Delete “Meetup with Rohan” on Mon 7 Dec 11:00–12:00, in Google Calendar\. Delete “Meetup with Rohan” on Mon 7 Dec 11:00–12:00, in Apple Calendar\. Go ahead with all 2\?$/);
+    // Cleared for the next test: a no.
+    script.push({ calls: [], words: "mood calm 0.4\nOkay, leaving them." });
+    await say("no");
+  });
+
+  it("12:51: \"yes delete them\" is a clear yes to the two deletes read back, and the hub runs both", async () => {
+    const { say } = chatAbout("live-1251-yes-delete-them");
+    const nish = { title: "Lunch with Nish", date: "2026-12-07" };
+    script.push({ calls: [del("googlecalendar", nish), del("applecalendar", nish)], words: "mood calm 0.4\nBoth queued." });
+    await say("delete the lunch with nish tomorrow from both calendars");
+    script.push({ calls: [], words: "mood happy 0.5\nDone, lunch with Nish is off both." });
+    const done = await say("yes delete them");
+    assert.match(trailing.at(-1)!, /They said yes, so the hub carried out the 2 changes you read back before your reply/);
+    assert.ok(google.removed.includes("g-nish|1") && apple.removed.includes("a-nish|1"));
+    assert.equal(done, "Done, lunch with Nish is off both.");
+  });
+
+  it("12:52: two deletes queued after refused ones, read back by the hub, run on \"yes go ahead\", across a hub restart too", async () => {
+    // The same sequence: refused calls (a field the delete doesn't take), then the two deletes in a later
+    // round of the same reply, her words without the read-backs (the hub adds them), then "yes go ahead".
+    const sequence = async (title: string, restart: boolean) => {
+      const { say, results } = chatAbout(`live-1252-${restart ? "restart" : "plain"}`);
+      const bad = { title, date: "2026-12-07", start: "17:00", end: "17:30" };
+      const good = { title, date: "2026-12-07" };
+      script.push({
+        calls: [del("googlecalendar", bad), del("applecalendar", bad)],
+        words: "mood calm 0.4\nBoth bounced on a field the calendars don't take. Retrying with the right ones.",
+        thenCalls: [del("googlecalendar", good), del("applecalendar", good)],
+      });
+      const asked = await say(`remove the ${title.toLowerCase()} tomorrow from both calendars`);
+      assert.deepEqual(results().map((result) => result.status), ["declined", "declined", "pending", "pending"]);
+      assert.match(asked, /Go ahead with all 2\?$/);
+      // 6 Dec: the hub restarted at 12:52:35, between the read-back (12:51:49) and the yes (12:52:54).
+      if (restart) hub.restart();
+      const waiting = () => hub.db.connectors.pendingChanges().filter((change) => change.summary.includes(title));
+      assert.equal(waiting().length, 2);
+      script.push({ calls: [], words: "mood happy 0.5\nDone, both gone." });
+      await say("yes go ahead");
+      assert.match(trailing.at(-1)!, /They said yes, so the hub carried out the 2 changes you read back before your reply\. You ran:\nChange 1 of 2 .*: done\./);
+      assert.equal(waiting().length, 0);
+    };
+    await sequence("Call with Ana", false);
+    assert.ok(google.removed.includes("g-ana|1") && apple.removed.includes("a-ana|1"));
+    await sequence("Tea with Mo", true);
+    assert.ok(google.removed.includes("g-tea|1") && apple.removed.includes("a-tea|1"));
   });
 });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, STANDING_MS } from "./consent.ts";
+import { confirmAnswer, quickWhy, STANDING_MS } from "./consent.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
 import { redactText, TIMED_OUT_ERROR, type ConnectorStore } from "./store.ts";
@@ -18,7 +18,9 @@ import {
   type ConnectorView,
   type ConnectorsView,
   type MasterSource,
+  type ChangeTarget,
   type Prepared,
+  type Undo,
 } from "./types.ts";
 
 /**
@@ -36,14 +38,28 @@ import {
  * who read it back, which runs it only when the owner's very next message,
  * right after that read-back, is a clear yes. On that yes the hub runs it
  * itself before her reply (`runYes`), through the same checks.
+ *
+ * "Ask me first" off for a connector (Mac app only): a write the owner's latest (or standing) request
+ * asks for runs at once, with no read-back, when their own words name its event and what it sets
+ * (consent.ts `quickWhy`), it touches one event and can be put back exactly, the reply hasn't made 5
+ * changes and the chat hasn't had 10 in 10 minutes; anything else waits for their yes as above. Every write that runs keeps how to put it back (store `logUndo`),
+ * and connector_undo puts back the chat's last batch (30 minutes), through these same checks.
  */
+
+/** Params an undo the hub makes keeps out of the audit: a deleted event's notes, put back. */
+const UNDO_HIDDEN = ["notes"] as const;
 
 /** How long a call or a check may take. */
 export const CONNECTOR_TIMEOUT_MS = 10_000;
 /** About how much of a result she gets. */
 export const RESULT_CAP = 4000;
-/** The most changes one reply can queue for a single yes (6 Dec: the same coffee on two calendars). */
-export const MAX_GROUP = 3;
+/** The most changes one reply can make or queue for a single yes (6 Dec: the same coffee on two calendars; a delete and an add on both). */
+export const MAX_GROUP = 5;
+/** With "Ask me first" off: changes that ran in a chat within QUICK_WINDOW_MS before more wait for a yes again. */
+export const QUICK_RATE = 10;
+export const QUICK_WINDOW_MS = 10 * 60_000;
+/** How far back "undo" reaches: the chat's last batch of changes that ran within this. */
+export const UNDO_WINDOW_MS = 30 * 60_000;
 /** How much of a look-up's refusal she gets: room for the day's events or the candidates to choose from. */
 export const LOOKUP_ERROR_MAX = 900;
 /** How long a write waits for the owner's yes. */
@@ -68,6 +84,8 @@ export type InvokeOutcome = {
   clipboard?: string;
   /** A change that was sent and not answered in time: it may or may not have gone through (never retried). */
   maybe?: boolean;
+  /** Changes this call ran straight away ("Ask me first" off, or an undo): what each was and what came of it. */
+  ran?: RanChange[];
 };
 /** One change a yes carried out (or didn't): its read-back, where it went, and what came of it. */
 export type RanChange = { summary: string; connector: string; action: string; outcome: InvokeOutcome };
@@ -82,6 +100,11 @@ export type Caller = {
   replyMessage?: string | null;
   /** That reply's live speech id, when it's spoken. */
   replySpeech?: string | null;
+  /**
+   * The owner's own words behind `ownerAsks`: their latest message, or the standing request's messages
+   * (consent.ts `standingRequest`). With "Ask me first" off, a change runs at once only when these name it.
+   */
+  ownerWords?: readonly string[];
 };
 /** The message just before the owner's: whose it was. A yes counts only right after her read-back. */
 export type LastReply = { id: string; agent: string | null } | null;
@@ -117,6 +140,8 @@ export const REFUSALS = {
   configNativeOnly: (name: string) => `${name} uses a token, so its address is changed in the Mac app.`,
   /** A page tried to let her change things. */
   changesNativeOnly: (name: string) => `Changes for ${name} are turned on in the Mac app.`,
+  /** A page tried to let changes run without a read-back. */
+  askFirstNativeOnly: (name: string) => `"Ask me first" for ${name} is turned off in the Mac app.`,
   checkOff: "Turn it on first.",
   noPending: "Nothing is waiting under that id (a change waits 5 minutes). If they still want it, start again.",
   notAnswered: "They haven't answered yet. Say the sentence in connector_pending to them word for word and ask; confirm only after their yes.",
@@ -124,14 +149,17 @@ export const REFUSALS = {
   sameReadBack: "Not taken: it reads back exactly like a change already waiting from this reply, so one yes couldn't tell them apart. Say how they differ (a calendar, an account) or leave it at one.",
   alreadyDone: "Already done: that change ran on their yes a moment ago, with any read back beside it. Nothing more happened; don't run it again.",
   stopped: "Not taken: they stopped this reply, so a read-back in it may never be heard. If they still want it, they'll ask again.",
-  groupFull: "Not taken: three changes already wait from this reply, the most one yes can carry. Read those back and ask; the rest can follow after.",
+  groupFull: "Not taken: this reply already made or queued five changes, the most one reply can. Finish those; the rest can follow after.",
+  undoNotAsked: "Not done: they haven't asked to undo anything just now (only their own words count). Offer it in a few words if it fits.",
+  nothingToUndo: "Nothing to undo: no change ran in this chat in the last 30 minutes. Say so in a few words.",
+  alreadyUndone: "Nothing to undo: the last changes in this chat were already put back (or couldn't be). Say so in a few words.",
   notRightAfter: "Cancelled: their yes didn't come right after your read-back (someone spoke in between), so nothing changed. Say so in a few words; if they still want it, start again.",
   cancelled: "Cancelled: their answer wasn't a clear yes, so nothing changed. Say so in a few words; if they want something different, start again.",
 } as const;
 
 /** How a refusal names each kind of change. */
-const KIND_WORDS: Record<ChangeKind, string> = { draft: "draft anything", add: "add anything", edit: "change anything", delete: "delete anything" };
-const KIND_VERB: Record<ChangeKind, string> = { draft: "draft", add: "add", edit: "change", delete: "delete" };
+const KIND_WORDS: Record<ChangeKind, string> = { draft: "draft anything", add: "add anything", edit: "change anything", delete: "delete anything", undo: "undo anything" };
+const KIND_VERB: Record<ChangeKind, string> = { draft: "draft", add: "add", edit: "change", delete: "delete", undo: "undo" };
 
 /** A write's kind of change: its manifest's `change`, else read from its id. A draft is "draft". */
 export function changeKindOf(action: ConnectorAction): ChangeKind {
@@ -223,6 +251,12 @@ type Pending = {
   action: string;
   params: unknown;
   summary: string;
+  /** Its kind of change ("undo" for a change that puts an earlier one back): a yes may say it again ("yes delete them"). */
+  kind: ChangeKind;
+  /** What the adapter's look-up found before (handed to its `undo` once this runs). */
+  before?: unknown;
+  /** For a change that puts earlier ones back: the undo rows it settles once it runs. */
+  undoRows?: number[];
   threadId: string | null;
   agent: string | null;
   createdAt: number;
@@ -236,9 +270,39 @@ type Pending = {
   answer?: { message: string; text: string; rightAfter: boolean };
 };
 
+/** A kept pending change as read back from SQLite after a restart, or null when it isn't one. */
+function revivePending(id: string, data: unknown): Pending | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = data as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  const kinds: readonly ChangeKind[] = ["draft", "add", "edit", "delete", "undo"];
+  if (raw.id !== id || !text(raw.connector) || !text(raw.action) || !text(raw.summary) || typeof raw.createdAt !== "number") return null;
+  const answer = raw.answer as Record<string, unknown> | undefined;
+  return {
+    id,
+    connector: raw.connector as string,
+    account: text(raw.account) ?? undefined,
+    action: raw.action as string,
+    params: raw.params,
+    summary: raw.summary as string,
+    kind: kinds.includes(raw.kind as ChangeKind) ? (raw.kind as ChangeKind) : "edit",
+    ...(raw.before !== undefined ? { before: raw.before } : {}),
+    ...(Array.isArray(raw.undoRows) ? { undoRows: raw.undoRows.filter((row): row is number => Number.isInteger(row)) } : {}),
+    threadId: text(raw.threadId),
+    agent: text(raw.agent),
+    createdAt: raw.createdAt,
+    during: text(raw.during),
+    replyMessage: text(raw.replyMessage),
+    replySpeech: text(raw.replySpeech),
+    ...(answer && text(answer.message) && typeof answer.text === "string" && typeof answer.rightAfter === "boolean"
+      ? { answer: { message: answer.message as string, text: answer.text, rightAfter: answer.rightAfter } }
+      : {}),
+  };
+}
+
 /** Said after the list whenever one can be used. */
 export const CONNECTOR_GUIDE =
-  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't. For a change they asked for, make the call: the hub reads it back and asks for their yes, so don't ask first.";
+  "Call first, then answer from the result; no plan or doubts before the call. If this chat says a connector couldn't do something, it may work now: try before saying you can't. For a change they asked for, make the call: the hub reads it back and asks for their yes, so don't ask first. Where a connector says “no read-back”, a change they asked for that names its event runs on the call: say what ran, in a few words. When they say “undo” (or “put it back”), call connector_undo.";
 
 export function createConnectors(deps: {
   store: ConnectorStore;
@@ -258,7 +322,30 @@ export function createConnectors(deps: {
   const registry = createRegistry(deps.adapters);
   const timeoutMs = deps.timeoutMs ?? CONNECTOR_TIMEOUT_MS;
   const listeners = new Set<(change: ConnectorChange) => void>();
-  const pending = new Map<string, Pending>();
+  /**
+   * Changes waiting for a yes. Kept in SQLite too (6 Dec: the hub restarted between a read-back and
+   * "yes go ahead", and the yes found nothing), so every add, answer and removal is written through.
+   */
+  const pending = new (class extends Map<string, Pending> {
+    override set(id: string, entry: Pending): this {
+      super.set(id, entry);
+      quietly(() => store.savePending(id, entry.threadId, entry, entry.createdAt));
+      return this;
+    }
+    override delete(id: string): boolean {
+      const had = super.delete(id);
+      if (had) quietly(() => store.deletePending(id));
+      return had;
+    }
+    /** Back from SQLite: held again without writing it again. */
+    revive(entry: Pending): void {
+      super.set(entry.id, entry);
+    }
+  })();
+  /** Changes run straight away ("Ask me first" off) per reply, for the per-reply cap. */
+  const quickCounts = new Map<string, { at: number; count: number }>();
+  /** Changes running straight away right now, per chat: counted toward the rate before their audit rows land. */
+  const inFlight = new Map<string, number>();
   /** Every change each reply queued (by group key), so a yes can say which ones dropped out before it. */
   const groups = new Map<string, { at: number; members: { id: string; summary: string }[] }>();
   /** Changes that just ran, by id: a second confirm hears "Already done." */
@@ -353,6 +440,7 @@ export function createConnectors(deps: {
       auth: structuredClone(manifest.auth),
       enabled: row.enabled,
       allowChanges: row.allowChanges,
+      askFirst: row.askFirst,
       status,
       statusText: statusText(status, row.lastError, manifest.auth.kind),
       actions: manifest.actions.map(({ id, tier, description }) => ({ id, tier, description })),
@@ -506,6 +594,7 @@ export function createConnectors(deps: {
     for (const [key, group] of groups) if (group.at < cutoff) groups.delete(key);
     for (const [id, at] of ranIds) if (at.at < cutoff) ranIds.delete(id);
     for (const [id, at] of stoppedIds) if (at < cutoff) stoppedIds.delete(id);
+    for (const [key, entry] of quickCounts) if (entry.at < cutoff) quickCounts.delete(key);
   }
   /** A reply's changes: the group one yes answers. */
   const groupKey = (entry: { threadId: string | null; agent: string | null; replyMessage: string | null; id: string }) =>
@@ -517,6 +606,24 @@ export function createConnectors(deps: {
     for (const item of pending.values()) if (item.createdAt < first && groupKey(item) === key) first = item.createdAt;
     return now() - first >= PENDING_TTL_MS;
   };
+
+  // Changes that waited across a restart wait again, with their group (what "dropped before the yes" lists is lost).
+  quietly(() => {
+    for (const { id, data } of store.loadPending(now() - PENDING_TTL_MS)) {
+      const entry = revivePending(id, data);
+      if (!entry) {
+        store.deletePending(id);
+        continue;
+      }
+      pending.revive(entry);
+    }
+    for (const entry of [...pending.values()].sort((a, b) => a.createdAt - b.createdAt)) {
+      const key = groupKey(entry);
+      const record = groups.get(key) ?? { at: entry.createdAt, members: [] };
+      record.members.push({ id: entry.id, summary: entry.summary });
+      groups.set(key, record);
+    }
+  });
 
   type Checked = { adapter: ConnectorAdapter; action: ConnectorAction; data: unknown; account: string | undefined };
 
@@ -611,12 +718,12 @@ export function createConnectors(deps: {
    * Runs a checked action: reach the service, then the audit row, the status write and the wrapped
    * result.
    */
-  async function run(call: Checked, caller: Caller, summary: string | null): Promise<InvokeOutcome> {
+  async function run(call: Checked, caller: Caller, summary: string | null, after?: (result: unknown) => void, hide?: readonly string[]): Promise<InvokeOutcome> {
     const { adapter, action, data, account } = call;
     const { id } = adapter.manifest;
     const audit = (ok: boolean, error: string | null, ms: number | null) =>
       quietly(() =>
-        store.logCall({ connector: id, action: action.id, params: data, ok, error, ms, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account), summary }),
+        store.logCall({ connector: id, action: action.id, params: data, ok, error, ms, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account), summary, ...(hide ? { hide } : {}) }),
       );
 
     const reached = await reach(call, (ctx) => adapter.invoke(action.id, data, ctx));
@@ -639,6 +746,7 @@ export function createConnectors(deps: {
     }
     const result = reached.value;
     audit(true, null, reached.ms);
+    if (after) quietly(() => after(result));
     let cleared = false;
     quietly(() => {
       const hadError = store.get(id).lastError;
@@ -663,6 +771,7 @@ export function createConnectors(deps: {
   function auditDropped(entry: Pending, error: string, agent = entry.agent): void {
     quietly(() =>
       store.logCall({
+        ...(entry.undoRows ? { hide: UNDO_HIDDEN } : {}),
         connector: entry.connector,
         action: entry.action,
         params: entry.params,
@@ -715,7 +824,7 @@ export function createConnectors(deps: {
     const kind = changeKindOf(action);
     if (!caller.ownerAsks?.includes(kind)) return refuse(REFUSALS.notAsked(kind), "refused");
     // The owner stopped this reply: what it would read back may never be heard.
-    if ([caller.replyMessage, caller.replySpeech].some((id) => id && stoppedIds.has(id))) return refuse(REFUSALS.stopped);
+    if (stopped(caller)) return refuse(REFUSALS.stopped);
     if (action.tier === "draft") return run(checked.call, caller, summaryOf(adapter, action, data, account));
 
     // A change to something already there is looked up first: the read-back says what it really touches.
@@ -732,11 +841,164 @@ export function createConnectors(deps: {
       }
     }
     const summary = summaryOf(adapter, action, call.data, account, prepared?.summary);
+    let target: ChangeTarget | undefined;
+    try {
+      target = prepared?.target ?? action.target?.(call.data);
+    } catch {
+      target = undefined;
+    }
 
-    // A write never runs on the first call: it waits for the owner's yes. One group per chat: the changes
-    // she queues in one reply (6 Dec: the coffee on Google and Apple Calendar) wait and run together;
-    // a newer reply's change replaces the whole older group.
+    // Stopped while it was looked up: nothing runs or waits from this reply.
+    if (stopped(caller)) return refuse(REFUSALS.stopped);
+    // At most five changes from one reply, run or waiting.
     dropPending(expired);
+    if (replyCount(caller) >= MAX_GROUP) return refuse(REFUSALS.groupFull);
+    // "Ask me first" off: a change they asked for, naming its event, runs now.
+    const quick = quickBlock(call, kind, target, prepared, caller);
+    if (quick === null) return runNow(call, caller, summary, prepared?.before);
+    return queue(call, caller, summary, kind, { before: prepared?.before, why: quick || undefined });
+  }
+
+  /** The owner stopped this reply (its message or its speech). */
+  const stopped = (caller: Caller) => [caller.replyMessage, caller.replySpeech].some((id) => id && stoppedIds.has(id));
+
+  /** Before it runs, why a change couldn't be put back exactly; null when it can. */
+  function undoBlock(action: ConnectorAction, params: unknown, before: unknown): string | null {
+    if (!action.undo) return "it can't be undone from here";
+    try {
+      if (action.undoable) return action.undoable({ params, before });
+      const probe = action.undo({ params, result: undefined, before });
+      if (!probe || "none" in probe) return `it can't be undone (${oneLine(probe?.none ?? "nothing to put it back with", 160)})`;
+      if (probe.note) return `undo couldn't put it back exactly (${oneLine(probe.note, 160)})`;
+      return null;
+    } catch {
+      return "it can't be undone from here";
+    }
+  }
+
+  /** How many changes this reply has made or queued (both count toward MAX_GROUP). */
+  function replyCount(caller: Caller): number {
+    if (caller.replyMessage == null) return 0;
+    const key = replyKey(caller);
+    const queued = [...pending.values()].filter((entry) => !entry.answer && groupKey(entry) === key).length;
+    return queued + (quickCounts.get(key)?.count ?? 0);
+  }
+  const replyKey = (caller: Caller) => `${caller.threadId ?? null}\u0000${caller.agent ?? null}\u0000${caller.replyMessage}`;
+
+  /** Changes that ran (or may have) in this chat within the window, any kind, any mode: from the audit rows. */
+  function recentRuns(threadId: string | null, windowMs: number): number {
+    if (!threadId) return 0;
+    const since = new Date(now() - windowMs).toISOString();
+    const kept = store.changesRun(threadId, since).filter((row) => registry.get(row.connector)?.manifest.actions.find((entry) => entry.id === row.action)?.tier === "write").length;
+    return kept + (inFlight.get(threadId) ?? 0);
+  }
+
+  /**
+   * Why a write can't run straight away with "Ask me first" off for its connector: null when it can, ""
+   * when "Ask me first" is on (the usual read-back), else the reason it waits for their yes after all.
+   */
+  function quickBlock(call: Checked, kind: ChangeKind, target: ChangeTarget | undefined, prepared: Prepared | null, caller: Caller): string | null {
+    const { adapter, action, data } = call;
+    if (store.get(adapter.manifest.id).askFirst) return "";
+    if (kind !== "add" && kind !== "edit" && kind !== "delete") return "";
+    const waits = (why: string) => `${why}, so it waits for their yes even though Ask me first is off`;
+    // Never without a read-back what can't be put back: a whole series, or what undo can't restore exactly.
+    const scope = prepared?.scope ?? "one";
+    if (scope !== "one") return waits(scope === "all" ? "it changes every repeat of a series" : "it changes this repeat and every one after it");
+    const lost = undoBlock(action, data, prepared?.before);
+    if (lost) return waits(lost);
+    // Their own words must name the event and what it sets: text from a service proposing one more change of
+    // a kind they asked for can't.
+    const why = quickWhy(kind, target, caller.ownerWords ?? []);
+    if (why) return waits(why);
+    if (recentRuns(caller.threadId ?? null, QUICK_WINDOW_MS) >= QUICK_RATE) {
+      return `${QUICK_RATE} changes ran in this chat in the last ${QUICK_WINDOW_MS / 60_000} minutes, so this one waits for their yes`;
+    }
+    return null;
+  }
+
+  /** The undo row for a change that ran: how to put it back, or why it can't be. */
+  function keepUndo(adapter: ConnectorAdapter, action: ConnectorAction, run: { params: unknown; result: unknown; before?: unknown }, rec: { threadId: string | null; agent: string | null; account: string | undefined; summary: string; batch: string }): void {
+    if (!rec.threadId) return;
+    let undo: Undo | null = null;
+    try {
+      undo = action.undo?.(run) ?? null;
+    } catch {
+      undo = null;
+    }
+    store.logUndo({
+      threadId: rec.threadId,
+      batch: rec.batch,
+      connector: adapter.manifest.id,
+      account: auditAccount(rec.account),
+      agent: rec.agent,
+      summary: rec.summary,
+      undo: undo ?? { none: `${adapter.manifest.name} can't put this one back from here` },
+    });
+  }
+
+  /** "Ask me first" off: runs it now, keeps how to undo it, and says what ran. */
+  async function runNow(call: Checked, caller: Caller, summary: string, before?: unknown, undoRows?: number[]): Promise<InvokeOutcome> {
+    const { adapter, action, account } = call;
+    // Checked again right before it runs: a stop can land while an earlier change in this reply ran.
+    if (stopped(caller)) {
+      quietly(() =>
+        store.logCall({ connector: adapter.manifest.id, action: action.id, params: call.data, ok: false, error: REFUSALS.stopped, ms: null, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account), summary, ...(undoRows ? { hide: UNDO_HIDDEN } : {}) }),
+      );
+      return { ok: false, content: readBackText(`Not run: ${readBackText(summary)} ${REFUSALS.stopped}`), kind: "declined" };
+    }
+    const key = replyKey(caller);
+    if (caller.replyMessage != null) quickCounts.set(key, { at: now(), count: (quickCounts.get(key)?.count ?? 0) + 1 });
+    const batch = caller.replyMessage ?? `quick-${randomUUID()}`;
+    const thread = caller.threadId ?? null;
+    if (thread) inFlight.set(thread, (inFlight.get(thread) ?? 0) + 1);
+    let outcome: InvokeOutcome;
+    try {
+      outcome = await run(
+        call,
+        caller,
+        summary,
+        (result) => {
+          // Putting something back settles its undo rows; it isn't kept as a change to undo itself.
+          if (undoRows) for (const row of undoRows) store.markUndone(row);
+          else keepUndo(adapter, action, { params: call.data, result, before }, { threadId: thread, agent: caller.agent ?? null, account, summary, batch });
+        },
+        undoRows ? UNDO_HIDDEN : undefined,
+      );
+      // An undo that may have gone through is settled too: a second "undo" mustn't add it back twice.
+      if (undoRows && !outcome.ok && outcome.maybe) for (const row of undoRows) quietly(() => store.markUndone(row));
+    } finally {
+      if (thread) {
+        const left = (inFlight.get(thread) ?? 1) - 1;
+        if (left > 0) inFlight.set(thread, left);
+        else inFlight.delete(thread);
+      }
+    }
+    const said = readBackText(summary);
+    const ran: RanChange = { summary: said, connector: adapter.manifest.id, action: action.id, outcome };
+    const head = outcome.ok
+      ? undoRows
+        ? `Put back now, with no read-back (Ask me first is off for ${adapter.manifest.name}): ${said}`
+        : `Done now, with no read-back (Ask me first is off for ${adapter.manifest.name}): ${said} Tell them what ran in a few words; don't ask for a yes. If it was wrong, they can say "undo".`
+      : outcome.maybe
+        ? `Sent now (Ask me first is off for ${adapter.manifest.name}), and it may or may not have gone through: ${said} Say so; they should check before trying again.`
+        : `Tried now (Ask me first is off for ${adapter.manifest.name}), and it didn't go through: ${said}`;
+    return { ...outcome, content: `${head}\n${outcome.content}`, ran: [ran] };
+  }
+
+  /**
+   * A write waits for the owner's yes. One group per chat: the changes she queues in one reply (6 Dec: the
+   * coffee on Google and Apple Calendar) wait and run together; a newer reply's change replaces the whole
+   * older group. `why`: Ask me first is off, but this one waits anyway (said to her).
+   */
+  function queue(call: Checked, caller: Caller, summary: string, kind: ChangeKind, extra: { before?: unknown; undoRows?: number[]; why?: string } = {}): InvokeOutcome {
+    const { adapter, action, account } = call;
+    const refuse = (content: string): InvokeOutcome => {
+      quietly(() =>
+        store.logCall({ connector: adapter.manifest.id, action: action.id, params: call.data, ok: false, error: content, ms: null, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account), ...(extra.undoRows ? { hide: UNDO_HIDDEN } : {}) }),
+      );
+      return { ok: false, content: readBackText(content), kind: "declined" };
+    };
     const threadId = caller.threadId ?? null;
     const sameReply = (entry: Pending) =>
       entry.threadId === threadId && entry.agent === (caller.agent ?? null) && caller.replyMessage != null && entry.replyMessage === caller.replyMessage && !entry.answer;
@@ -746,7 +1008,7 @@ export function createConnectors(deps: {
     if (twin) return { ok: true, content: wrapPending(twin.id, twin.summary), kind: "pending" };
     // Two changes that read back the same can't both be heard and agreed to: one read-back would cover both.
     if (group.some((entry) => plainText(entry.summary) === plainText(summary))) return refuse(REFUSALS.sameReadBack);
-    if (group.length >= MAX_GROUP) return refuse(REFUSALS.groupFull);
+    if (replyCount(caller) >= MAX_GROUP) return refuse(REFUSALS.groupFull);
     const replaced: Pending[] = [];
     for (const entry of [...pending.values()]) {
       if (entry.threadId !== threadId || sameReply(entry)) continue;
@@ -763,6 +1025,9 @@ export function createConnectors(deps: {
       action: action.id,
       params: call.data,
       summary,
+      kind,
+      ...(extra.before !== undefined ? { before: extra.before } : {}),
+      ...(extra.undoRows?.length ? { undoRows: extra.undoRows } : {}),
       threadId,
       agent: caller.agent ?? null,
       createdAt: now(),
@@ -786,6 +1051,7 @@ export function createConnectors(deps: {
         agent: caller.agent ?? null,
         account: auditAccount(account),
         summary,
+        ...(extra.undoRows ? { hide: UNDO_HIDDEN } : {}),
       }),
     );
     // The owner hears that the earlier change is gone, above all when another companion read it back.
@@ -801,7 +1067,74 @@ export function createConnectors(deps: {
     const joins = group.length
       ? `\nThis joins the ${group.length === 1 ? "change" : `${group.length} changes`} you already have waiting from this reply: read every one back, and one yes runs them all.`
       : "";
-    return { ok: true, content: `${wrapPending(id, summary)}${note}${joins}`, kind: "pending" };
+    const why = extra.why ? `\nNot run yet: ${extra.why}. Read it back and ask.` : "";
+    return { ok: true, content: `${wrapPending(id, summary)}${note}${joins}${why}`, kind: "pending" };
+  }
+
+  /**
+   * connector_undo: puts back the chat's last batch of changes that ran (within 30 minutes), when the
+   * owner's latest message asks to undo. Each reversal is an ordinary change through every check: it runs
+   * now when "Ask me first" is off for every connector in it (and the chat's rate allows), else it's read
+   * back and waits for their yes as one group. What can't be put back is said, never skipped quietly.
+   */
+  async function undoChecked(caller: Caller): Promise<InvokeOutcome> {
+    const threadId = caller.threadId ?? null;
+    const refuse = (content: string, kind: InvokeOutcome["kind"] = "declined"): InvokeOutcome => {
+      quietly(() => store.logCall({ connector: "hub", action: "undo", params: {}, ok: false, error: content, ms: null, threadId, agent: caller.agent ?? null }));
+      return { ok: false, content: readBackText(content), kind };
+    };
+    if (!caller.ownerAsks?.includes("undo")) return refuse(REFUSALS.undoNotAsked, "refused");
+    if (stopped(caller)) return refuse(REFUSALS.stopped);
+    if (!deps.master().enabled) return refuse(REFUSALS.masterOff);
+    if (!threadId) return refuse(REFUSALS.nothingToUndo);
+    // Not this reply's own changes: "undo" reaches the batch before the one asking for it.
+    const batch = store.lastUndoBatch(threadId, new Date(now() - UNDO_WINDOW_MS).toISOString(), caller.replyMessage ?? "");
+    if (!batch.found) return refuse(REFUSALS.nothingToUndo);
+    if (!batch.rows.length) return refuse(REFUSALS.alreadyUndone);
+    dropPending(expired);
+    const notes: string[] = [];
+    const doable: { row: number; call: Checked; summary: string }[] = [];
+    for (const row of batch.rows) {
+      const what = readBackText(row.summary);
+      const undo = row.undo as Partial<{ action: string; params: unknown; summary: string; note: string; none: string }> | null;
+      if (!undo || typeof undo !== "object" || typeof undo.action !== "string" || typeof undo.summary !== "string") {
+        const why = undo && typeof undo.none === "string" ? undo.none : "there's nothing kept to put it back with";
+        notes.push(`Can't be undone: ${what} (${readBackText(oneLine(why, 200))}).`);
+        // Said once: a second "undo" doesn't say it again.
+        quietly(() => store.markUndone(row.id));
+        continue;
+      }
+      const checked = checkCall(row.connector, undo.action, undo.params, row.account ?? undefined);
+      if (!checked.ok) {
+        notes.push(`Not put back: ${what} ${checked.content}`);
+        continue;
+      }
+      const words = undo.note ? `${undo.summary.replace(/[\s.]+$/, "")} (${undo.note})` : undo.summary;
+      doable.push({ row: row.id, call: checked.call, summary: summaryOf(checked.call.adapter, checked.call.action, checked.call.data, checked.call.account, words) });
+    }
+    const noted = notes.length ? `\n${notes.join("\n")} Tell them plainly what couldn't be undone.` : "";
+    if (!doable.length) return refuse(`Nothing was undone.${noted}`);
+    const quick = doable.every(({ call }) => !store.get(call.adapter.manifest.id).askFirst) && recentRuns(threadId, QUICK_WINDOW_MS) < QUICK_RATE;
+    if (quick) {
+      const outcomes: InvokeOutcome[] = [];
+      for (const { row, call, summary } of doable) outcomes.push(await runNow(call, caller, summary, undefined, [row]));
+      const ran = outcomes.flatMap((outcome) => outcome.ran ?? []);
+      const anyRan = outcomes.some((outcome) => outcome.ok);
+      return {
+        ok: anyRan,
+        content: `${outcomes.map((outcome) => outcome.content).join("\n")}${noted}\nTell them what was put back in a few words.`,
+        kind: anyRan ? "read" : "declined",
+        ran,
+        ...(outcomes.some((outcome) => outcome.maybe) ? { maybe: true } : {}),
+      };
+    }
+    const queued = doable.map(({ row, call, summary }) => queue(call, caller, summary, "undo", { undoRows: [row] }));
+    const anyQueued = queued.some((outcome) => outcome.kind === "pending");
+    return {
+      ok: anyQueued,
+      content: `${queued.map((outcome) => outcome.content).join("\n")}${noted}`,
+      kind: anyQueued ? "pending" : "declined",
+    };
   }
 
   async function confirmChecked(input: unknown, caller: Caller): Promise<InvokeOutcome> {
@@ -837,8 +1170,10 @@ export function createConnectors(deps: {
       ? `\n${dropped.map((member) => `Not run: ${readBackText(member.summary)} It was dropped before their yes (changes turned off, or it expired). Tell them so.`).join("\n")}`
       : "";
     const outcomes: InvokeOutcome[] = [];
+    // A yes may say the change again ("yes delete them"): the kinds waiting in this group.
+    const kinds = [...new Set(group.map((item) => item.kind))];
     for (const item of group) {
-      const outcome = await runAnswered(item, caller);
+      const outcome = await runAnswered(item, caller, kinds);
       if (outcome.ok) ranIds.set(item.id, { threadId: item.threadId, at: now() });
       outcomes.push(outcome);
     }
@@ -857,7 +1192,7 @@ export function createConnectors(deps: {
   }
 
   /** One answered change, taken out of the queue: runs only on a clear yes right after its read-back, after every check again. */
-  async function runAnswered(entry: Pending, caller: Caller): Promise<InvokeOutcome> {
+  async function runAnswered(entry: Pending, caller: Caller, kinds: readonly ChangeKind[] = [entry.kind]): Promise<InvokeOutcome> {
     const audit = (ok: boolean, error: string | null) =>
       quietly(() =>
         store.logCall({
@@ -878,7 +1213,7 @@ export function createConnectors(deps: {
       audit(false, "Cancelled: the yes didn't come right after the read-back.");
       return { ok: false, content: REFUSALS.notRightAfter, kind: "declined" };
     }
-    if (confirmAnswer(entry.answer.text) !== "yes") {
+    if (confirmAnswer(entry.answer.text, kinds) !== "yes") {
       audit(false, "Cancelled: no clear yes.");
       return { ok: false, content: REFUSALS.cancelled, kind: "declined" };
     }
@@ -889,7 +1224,27 @@ export function createConnectors(deps: {
       return { ok: false, content: checked.content, kind: "declined" };
     }
     if (checked.call.action.tier !== "write") return { ok: false, content: REFUSALS.noPending, kind: "declined" };
-    return run(checked.call, caller, entry.summary);
+    const { adapter, action } = checked.call;
+    const outcome = await run(
+      checked.call,
+      caller,
+      entry.summary,
+      (result) => {
+        if (entry.undoRows) for (const row of entry.undoRows) store.markUndone(row);
+        else
+          keepUndo(adapter, action, { params: checked.call.data, result, before: entry.before }, {
+            threadId: entry.threadId,
+            agent: entry.agent,
+            account: entry.account,
+            summary: entry.summary,
+            batch: entry.replyMessage ?? entry.id,
+          });
+      },
+      entry.undoRows ? UNDO_HIDDEN : undefined,
+    );
+    // An undo that may have gone through is settled too: a second "undo" mustn't add it back twice.
+    if (entry.undoRows && !outcome.ok && outcome.maybe) for (const row of entry.undoRows) quietly(() => store.markUndone(row));
+    return outcome;
   }
 
   /** Tokens pushed for an account: set each, validate the expiry. Unknown keys refuse the whole body first. */
@@ -969,11 +1324,12 @@ export function createConnectors(deps: {
      * Turn on or off, let her make changes or not, or change config. Everything is checked before
      * anything is kept. A connector that holds a token takes config only from the Mac app (`native`):
      * a page that could change the address could send the token to a server of its choosing. Turning
-     * changes on is the Mac app's too; turning them off is open to any client.
+     * changes on is the Mac app's too; turning them off is open to any client. So is "Ask me first":
+     * off (changes run with no read-back) only from the Mac app, back on from anywhere.
      */
     patch(
       id: string,
-      body: { enabled?: boolean; allowChanges?: boolean; config?: Record<string, string> },
+      body: { enabled?: boolean; allowChanges?: boolean; askFirst?: boolean; config?: Record<string, string> },
       from: { native?: boolean } = {},
     ): { ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "native-only" } {
       const adapter = registry.get(id);
@@ -983,6 +1339,10 @@ export function createConnectors(deps: {
       }
       if (body.allowChanges === true && !from.native) {
         return { ok: false, error: REFUSALS.changesNativeOnly(adapter.manifest.name), reason: "native-only" };
+      }
+      // Changes with no read-back are the Mac app's to allow; asking first again is open to any client.
+      if (body.askFirst === false && !from.native) {
+        return { ok: false, error: REFUSALS.askFirstNativeOnly(adapter.manifest.name), reason: "native-only" };
       }
       let nextConfig: Record<string, string> | null = null;
       if (body.config) {
@@ -1009,6 +1369,10 @@ export function createConnectors(deps: {
         store.setAllowChanges(id, body.allowChanges);
         // Changes turned off: nothing waiting may still go through.
         if (!body.allowChanges) dropPending((entry) => entry.connector === id);
+        changed = true;
+      }
+      if (body.askFirst !== undefined && body.askFirst !== store.get(id).askFirst) {
+        store.setAskFirst(id, body.askFirst);
         changed = true;
       }
       if (body.enabled !== undefined && body.enabled !== store.get(id).enabled) {
@@ -1147,6 +1511,8 @@ export function createConnectors(deps: {
         if (!entry.answer) {
           const rightAfter = Boolean(entry.replyMessage && lastReply && lastReply.id === entry.replyMessage && lastReply.agent === entry.agent);
           entry.answer = { message, text, rightAfter };
+          // Kept with its answer, so a restart before her turn still runs the yes.
+          pending.set(entry.id, entry);
         } else if (entry.answer.message !== message) {
           pending.delete(entry.id);
           auditDropped(entry, "Cancelled: they moved on.");
@@ -1179,6 +1545,7 @@ export function createConnectors(deps: {
       if (!caller.ownerMessage) return null;
       let entry: Pending | undefined;
       let count = 0;
+      let kinds: ChangeKind[] = [];
       try {
         dropPending(expired);
         const waiting = [...pending.values()]
@@ -1186,10 +1553,11 @@ export function createConnectors(deps: {
           .sort((a, b) => a.createdAt - b.createdAt);
         entry = waiting[0];
         count = waiting.length;
+        kinds = [...new Set(waiting.map((item) => item.kind))];
       } catch {
         return null;
       }
-      if (!entry?.answer?.rightAfter || confirmAnswer(entry.answer.text) !== "yes") return null;
+      if (!entry?.answer?.rightAfter || confirmAnswer(entry.answer.text, kinds) !== "yes") return null;
       try {
         return { ...(await confirmDetailed({ pending: entry.id }, caller)), count };
       } catch {
@@ -1272,6 +1640,15 @@ export function createConnectors(deps: {
       return Boolean(action && action.tier !== "read");
     },
 
+    /** connector_undo: puts back the chat's last batch of changes (30 minutes), through every check. Never rejects. */
+    async undo(caller: Caller = {}): Promise<InvokeOutcome> {
+      try {
+        return await undoChecked(caller);
+      } catch {
+        return { ok: false, content: REFUSALS.broken, kind: "declined" };
+      }
+    },
+
     /** connector_confirm: runs a pending write only after the owner's clear yes; anything else cancels it. */
     async confirm(input: unknown, caller: Caller = {}): Promise<InvokeOutcome> {
       try {
@@ -1296,10 +1673,11 @@ export function createConnectors(deps: {
           const lines = [head];
           const accounts = accountsOf(adapter);
           if (accounts.length) lines.push(`  accounts: ${accounts.map((account) => `${accountLabel(account)}${account.status === "needs_refresh" ? " (signing in again)" : ""}`).join(", ")}`);
-          const allow = store.get(manifest.id).allowChanges;
+          const { allowChanges: allow, askFirst } = store.get(manifest.id);
+          const writes = askFirst ? "change: waits for their yes" : "change: runs when they ask and name the event (Ask me first is off)";
           for (const action of manifest.actions) {
             if (action.tier === "read") lines.push(`  ${action.id}: ${action.description}`);
-            else if (allow) lines.push(`  ${action.id} (${action.tier === "draft" ? "draft: only when they ask" : "change: waits for their yes"}): ${action.description}`);
+            else if (allow) lines.push(`  ${action.id} (${action.tier === "draft" ? "draft: only when they ask" : writes}): ${action.description}`);
           }
           if (!allow && manifest.actions.some((action) => action.tier !== "read")) lines.push("  Changes are off.");
           return lines.join("\n");
@@ -1315,11 +1693,12 @@ export function createConnectors(deps: {
       const items = adapters.map((adapter) => {
         const { manifest } = adapter;
         const { status } = statusOf(adapter, true);
-        const allow = store.get(manifest.id).allowChanges;
+        const { allowChanges: allow, askFirst } = store.get(manifest.id);
         const reads = manifest.actions.filter((action) => action.tier === "read").map((action) => action.id);
         const changes = allow ? manifest.actions.filter((action) => action.tier !== "read").map((action) => action.id) : [];
+        const quick = !askFirst && manifest.actions.some((action) => action.tier === "write");
         // Changes named as such (6 Dec: with add on the line, she still said she could only read).
-        const actions = [reads.join(", "), changes.length ? `changes when they ask: ${changes.join(", ")}` : ""].filter(Boolean).join("; ");
+        const actions = [reads.join(", "), changes.length ? `changes when they ask${quick ? ", no read-back" : ""}: ${changes.join(", ")}` : ""].filter(Boolean).join("; ");
         const accounts = accountsOf(adapter)
           .filter((account) => hasToken(manifest.id, account.account))
           .map((account) => `${accountLabel(account)}${account.status === "needs_refresh" ? " (signing in again)" : ""}`);

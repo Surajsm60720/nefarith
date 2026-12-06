@@ -61,6 +61,7 @@ actor FakeConnectorHub: ConnectorHub {
     var identifyAs = "user-1"
     private(set) var deleted: [String] = []
     private(set) var allowChanges: [String: Bool] = [:]
+    private(set) var askFirst: [String: Bool] = [:]
     func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
         guard listed != nil else { throw HubClient.Failure(message: "down") }
         accountPuts.append((id, account, values))
@@ -71,6 +72,7 @@ actor FakeConnectorHub: ConnectorHub {
         deleted.append("\(id).\(account)")
     }
     func setAllowChanges(_ id: String, _ on: Bool) async throws { allowChanges[id] = on }
+    func setAskFirst(_ id: String, _ on: Bool) async throws { askFirst[id] = on }
     func setListed(_ list: ConnectorList?) { listed = list }
     func setIdentify(_ id: String) { identifyAs = id }
 }

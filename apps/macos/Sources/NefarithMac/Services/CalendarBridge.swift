@@ -279,8 +279,10 @@ struct CalendarItem: Equatable, Sendable {
 
     nonisolated var id: EventID { EventID(identifier: identifier, occurrence: start) }
 
-    /// The reply's shape (`MacEvent` in apps/hub/connectors/builtin/applecalendar.ts).
-    nonisolated func json(calendar cal: Calendar = .current) -> [String: Any] {
+    /// The reply's shape (`MacEvent` in apps/hub/connectors/builtin/applecalendar.ts). `full` (the `get` op):
+    /// the notes too (always the key, "" when none) and the whole place, so the hub can put a deleted event
+    /// back as it was ("undo").
+    nonisolated func json(calendar cal: Calendar = .current, full: Bool = false) -> [String: Any] {
         var out: [String: Any] = [
             "id": id.raw, "title": String(title.prefix(200)),
             "start": Self.iso(start), "end": Self.iso(end),
@@ -296,7 +298,8 @@ struct CalendarItem: Equatable, Sendable {
             out["endDate"] = Self.day(after, cal)
             out["end"] = Self.iso(after)
         }
-        if let location, !location.isEmpty { out["location"] = String(location.prefix(150)) }
+        if let location, !location.isEmpty { out["location"] = String(location.prefix(full ? 300 : 150)) }
+        if full { out["notes"] = String((notes ?? "").prefix(2000)) }
         if recurring { out["recurring"] = true }
         if free { out["free"] = true }
         return out

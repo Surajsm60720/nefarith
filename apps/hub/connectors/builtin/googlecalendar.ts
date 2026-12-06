@@ -16,6 +16,13 @@ import {
 import {
   addInput,
   addSummary,
+  addTarget,
+  foundTarget,
+  spanInput,
+  undoAdd,
+  undoDelete,
+  undoEdit,
+  type EventBefore,
   AGENDA_HELP,
   agendaInput,
   agendaRange,
@@ -271,6 +278,23 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
     }
     return { found, key, lookedUp, target, body, scope: series ? "all" : "one", move };
   }
+
+  /** The event as it is now, kept to put it back ("undo"). */
+  function beforeOf(found: Located, scope: RepeatScope, timeZone: string): EventBefore {
+    const listed = toEvent(found.event, found.calendar, undefined, timeZone);
+    return {
+      id: eventKey(found.event.id, found.calendar.id),
+      title: found.event.summary ?? "",
+      when: listed.when,
+      ...spanInput(spanOf(found.event, timeZone), timeZone),
+      ...(found.event.location ? { location: found.event.location } : {}),
+      ...(found.event.description ? { notes: found.event.description } : {}),
+      notesKnown: true,
+      calendar: found.calendar.id.length <= 100 ? found.calendar.id : calendarName(found.calendar),
+      recurring: Boolean(found.event.recurringEventId),
+      scope,
+    };
+  }
   return {
     manifest: {
       id: "googlecalendar",
@@ -309,6 +333,10 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
           input: addInput,
           change: "add",
           summary: (params) => addSummary(params, deps.timeZone()),
+          target: (params) => addTarget(params, deps.timeZone(), deps.now()),
+          // Undone by the id it comes back with.
+          undoable: () => null,
+          undo: ({ result }) => undoAdd(result),
         },
         {
           id: "edit",
@@ -323,8 +351,15 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
             const plan = await planEdit(ctx, input, timeZone);
             const now = toEvent(plan.found.event, plan.found.calendar, undefined, timeZone);
             const title = plan.found.event.summary ?? "";
-            return { summary: editReadBack({ title, when: now.when }, input, plan.scope, plan.move, timeZone), params: foundParams(input, plan.key, title, plan.lookedUp) };
+            return {
+              summary: editReadBack({ title, when: now.when }, input, plan.scope, plan.move, timeZone),
+              params: foundParams(input, plan.key, title, plan.lookedUp),
+              target: foundTarget({ title, startMs: now.startMs, allDay: now.allDay }, timeZone, deps.now(), input),
+              before: beforeOf(plan.found, plan.scope, timeZone),
+              scope: plan.scope,
+            };
           },
+          undo: ({ params, result, before }) => undoEdit(before, params, result),
         },
         {
           id: "delete",
@@ -336,11 +371,19 @@ export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, 
           async prepare(params, ctx) {
             const input: DeleteInput = deleteInput.parse(params);
             const { found, key, lookedUp } = await findEvent(ctx, input);
-            const now = toEvent(found.event, found.calendar, undefined, deps.timeZone());
+            const timeZone = deps.timeZone();
+            const now = toEvent(found.event, found.calendar, undefined, timeZone);
             const scope: RepeatScope = input.series && found.event.recurringEventId ? "all" : "one";
             const title = found.event.summary ?? "";
-            return { summary: deleteReadBack({ title, when: now.when }, scope), params: foundParams(input, key, title, lookedUp) };
+            return {
+              summary: deleteReadBack({ title, when: now.when }, scope),
+              params: foundParams(input, key, title, lookedUp),
+              target: foundTarget({ title, startMs: now.startMs, allDay: now.allDay }, timeZone, deps.now()),
+              before: beforeOf(found, scope, timeZone),
+              scope,
+            };
           },
+          undo: ({ before }) => undoDelete(before),
         },
       ],
       secrets: googleClientSecrets,

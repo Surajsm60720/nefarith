@@ -305,6 +305,18 @@ describe("connector accounts", () => {
     assert.match(env.connectors.describe(), /add_event \(change: waits for their yes\)/);
   });
 
+  it("turns Ask me first off only from the Mac app, and back on from anywhere", async () => {
+    await ready(env);
+    assert.equal(env.connectors.view("fakemail")!.askFirst, true);
+    assert.deepEqual(env.connectors.patch("fakemail", { askFirst: false }), { ok: false, error: '"Ask me first" for Fake Mail is turned off in the Mac app.', reason: "native-only" });
+    assert.equal(env.connectors.view("fakemail")!.askFirst, true);
+    assert.equal(env.connectors.patch("fakemail", { askFirst: false }, NATIVE).ok, true);
+    assert.equal(env.connectors.view("fakemail")!.askFirst, false);
+    assert.match(env.connectors.describe(), /add_event \(change: runs when they ask and name the event \(Ask me first is off\)\)/);
+    assert.equal(env.connectors.patch("fakemail", { askFirst: true }).ok, true);
+    assert.equal(env.connectors.view("fakemail")!.askFirst, true);
+  });
+
   it("signs out: tokens and who it was go", async () => {
     await ready(env);
     env.changes.length = 0;
@@ -581,21 +593,26 @@ describe("connector consent gate", () => {
     // The same change again in that reply is the one already waiting.
     const twin = await t.invoke({ action: "add_event", params: { when: "Tue 10:00", title: "Dentist" } });
     assert.equal(pendingId(twin.content), pendingId(first.content));
-    // A third is fine, a fourth isn't.
+    // Up to five are fine, a sixth isn't.
     await t.invoke({ action: "add_event", params: { title: "Run", when: "Wed 07:00" } });
-    const fourth = await t.invoke({ action: "add_event", params: { title: "Swim", when: "Thu 07:00" } });
-    assert.equal(fourth.status, "declined");
-    assert.match(fourth.content, /three changes already wait/);
+    await t.invoke({ action: "add_event", params: { title: "Yoga", when: "Wed 08:00" } });
+    await t.invoke({ action: "add_event", params: { title: "Walk", when: "Wed 09:00" } });
+    const sixth = await t.invoke({ action: "add_event", params: { title: "Swim", when: "Thu 07:00" } });
+    assert.equal(sixth.status, "declined");
+    assert.match(sixth.content, /already made or queued five changes/);
     // The read-backs she owes: each one she didn't say.
     assert.equal(
       t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail."),
-      "3 changes: Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. Add “Run”, Wed 07:00, in Fake Mail. Go ahead with all 3?",
+      "5 changes: Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. Add “Run”, Wed 07:00, in Fake Mail. Add “Yoga”, Wed 08:00, in Fake Mail. Add “Walk”, Wed 09:00, in Fake Mail. Go ahead with all 5?",
     );
-    assert.equal(t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. And Add “Run”, Wed 07:00, in Fake Mail. Okay?"), null);
+    assert.equal(
+      t.box.missingReadBack("Add “Dentist”, Tue 10:00, in Fake Mail. Add “Gym”, Tue 18:00, in Fake Mail. And Add “Run”, Wed 07:00, in Fake Mail. Add “Yoga”, Wed 08:00, in Fake Mail. Add “Walk”, Wed 09:00, in Fake Mail. Okay?"),
+      null,
+    );
     // A newer reply's change replaces the whole group.
     const later = turn(env, "m2", "no wait, add the gym on friday instead");
     const third = await later.invoke({ action: "add_event", params: { title: "Gym", when: "Fri 18:00" } });
-    assert.match(third.content, /This replaces the 3 changes you read back earlier: those won't run now\./);
+    assert.match(third.content, /This replaces the 5 changes you read back earlier: those won't run now\./);
     assert.deepEqual(env.connectors.pendingChanges().map((change) => change.summary), ["Add “Gym”, Fri 18:00, in Fake Mail."]);
     assert.ok(env.connectors.calls(20).some((call) => call.error === "Replaced by a newer change." && call.summary === "Add “Dentist”, Tue 10:00, in Fake Mail."));
     const yes = turn(env, "m3", "yes");
@@ -918,6 +935,8 @@ describe("connector consent words", () => {
       "Clear your head",
       "No, cancel that",
       "Remove the onion from the recipe",
+      "Let's move on, tell me about your day.",
+      "delete it",
       "電気消して",
       "お風呂入れて",
       "話題変えて",
@@ -952,6 +971,13 @@ describe("connector consent words", () => {
       ["rename the 3pm to Design review", ["edit"]],
       ["会議を金曜に変更して", ["edit"]],
       ["delete the team sync", ["delete"]],
+      // One command, no event word (6 Dec: "make it less strict").
+      ["cancel yoga", ["delete"]],
+      ["remove piano", ["delete"]],
+      ["delete yoga and piano tomorrow", ["delete"]],
+      ["delete both meetups with Rohan", ["delete"]],
+      ["delete rohan's meetups and add swimming at 7am tomorrow", ["delete", "add"]],
+      ["ヨガをキャンセルして", ["delete"]],
       ["cancel my 3pm", ["delete"]],
       ["remove the gym from my calendar", ["delete"]],
       ["予定を消して", ["delete"]],

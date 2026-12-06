@@ -240,19 +240,38 @@ struct ConnectorPage: View {
 
     private var changesCard: some View {
         let allowed = connectors.allowsChanges(connector)
+        let asks = connectors.asksFirst(connector)
+        let showsAsk = allowed && !connector.writes.isEmpty
         return SettingsCard(title: "Changes") {
-            CardRow(divider: false) {
+            CardRow(divider: showsAsk) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Allow changes")
-                    Text(allowed
+                    Text(!allowed
+                         ? "She only reads. Drafts and changes are refused."
+                         : asks || connector.writes.isEmpty
                          ? "Drafts happen when you ask for one. Anything that changes your data waits for your yes."
-                         : "She only reads. Drafts and changes are refused.")
+                         : "Drafts and changes happen when you ask for them.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } trailing: {
                 Toggle("Allow changes for \(connector.name)", isOn: Binding(get: { allowed }, set: { value in Task { await connectors.setAllowChanges(connector, value) } }))
                     .labelsHidden()
                     .toggleStyle(.flow)
+            }
+            if showsAsk {
+                CardRow(divider: false) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Ask me first")
+                        Text(asks
+                             ? "She reads each change back and waits for your yes."
+                             : "Changes you ask for run straight away, up to five at once. Say “undo” to put them back.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                } trailing: {
+                    Toggle("Ask me first for \(connector.name)", isOn: Binding(get: { asks }, set: { value in Task { await connectors.setAskFirst(connector, value) } }))
+                        .labelsHidden()
+                        .toggleStyle(.flow)
+                }
             }
         }
     }

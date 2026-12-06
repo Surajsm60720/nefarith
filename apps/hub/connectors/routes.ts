@@ -15,6 +15,7 @@ const patchBody = z
   .object({
     enabled: z.boolean().optional(),
     allowChanges: z.boolean().optional(),
+    askFirst: z.boolean().optional(),
     config: z.record(z.string(), z.string().max(2000)).optional(),
   })
   .strict();

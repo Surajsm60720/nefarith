@@ -124,7 +124,7 @@ actor EventKitCalendar {
             return CalendarReply.events(CalendarWindows.collect(from: range.from, to: range.to, fetch: items, keep: { $0.matches(query) }))
         case .get:
             guard let id = ((params["id"] ?? params["eventId"]) as? String).flatMap(EventID.init(raw:)) else { throw CalendarFailure.invalid("Which event? Its id didn't come through.") }
-            return ["event": Self.item(try find(id)).json()]
+            return ["event": Self.item(try find(id)).json(full: true)]
         case .add:
             return try add(EventDraft.parse(params))
         case .edit:

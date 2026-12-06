@@ -7,8 +7,11 @@ import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import { createConnectorToolbox } from "../tools.ts";
 import { NeedsRefresh, type AdapterContext, type ConnectorAccount } from "../types.ts";
-import { addSummary, agendaInput, agendaRange, deleteReadBack, deleteSummary, editSummary, freeTime, rangeWords, readTime, resolveSpan, spanWords, type EditInput } from "./calendar-shared.ts";
+import { addSummary, agendaInput, agendaRange, deleteReadBack, deleteSummary, editInput, editSummary, freeTime, rangeWords, readTime, resolveSpan, spanWords, undoEdit, type EditInput } from "./calendar-shared.ts";
 import { CALENDAR_API, createGoogleCalendarConnector, eventKey, googleCalendarConnector, readEventKey } from "./googlecalendar.ts";
+
+/** What a look-up reads back and runs with (its target and the event kept for undo are checked on their own). */
+const readBack = ({ summary, params }: { summary: string; params?: unknown }) => ({ summary, params });
 
 /** Made-up tokens: never real ones. */
 const TOKEN_ME = "fake-gcal-me-0001";
@@ -291,6 +294,18 @@ describe("google calendar connector", () => {
     assert.deepEqual(second.body, { summary: "Morning yoga" });
   });
 
+  it("review 8: an edit with an empty place or notes clears them, as undo sends it", async () => {
+    const { adapter, sent } = world();
+    const id = eventKey("yoga_20261206T013000Z", "me@gmail.com");
+    const before = { id, title: "yoga", when: "Sun 6 Dec 07:00–08:00", start: "2026-12-06T07:00+05:30", end: "2026-12-06T08:00+05:30", allDay: false, notesKnown: true, recurring: false, scope: "one" };
+    const undo = undoEdit(before, { eventId: id, name: "yoga", location: "Studio 2", notes: "mat" }, { changed: { id } });
+    assert.ok(undo && "action" in undo);
+    assert.deepEqual(undo.params, { eventId: id, name: "yoga", location: "", notes: "" });
+    await adapter.invoke("edit", editInput.parse(undo.params), ctxOf());
+    const patch = sent.filter((entry) => entry.method === "PATCH").at(-1)!;
+    assert.deepEqual(patch.body, { location: "", description: "" });
+  });
+
   it("refuses a change when the name doesn't match, or the event is read-only or missing", async () => {
     const { adapter, sent } = world();
     await assert.rejects(adapter.invoke("delete", { eventId: eventKey("dent1", "me@gmail.com"), name: "Standup" }, ctxOf()), /That event is called “Dentist”, not “Standup”/);
@@ -307,7 +322,7 @@ describe("google calendar connector", () => {
     const edit = adapter.manifest.actions.find((action) => action.id === "edit")!;
     const del = adapter.manifest.actions.find((action) => action.id === "delete")!;
     const dentist = eventKey("dent1", "me@gmail.com");
-    assert.deepEqual(await del.prepare!({ eventId: dentist }, ctxOf()), { summary: "Delete “Dentist” on Sun 6 Dec 17:00–18:00.", params: { eventId: dentist, name: "Dentist" } });
+    assert.deepEqual(readBack(await del.prepare!({ eventId: dentist }, ctxOf())), { summary: "Delete “Dentist” on Sun 6 Dec 17:00–18:00.", params: { eventId: dentist, name: "Dentist" } });
     const moved = await edit.prepare!({ eventId: dentist, start: "2026-12-07T11:00", end: "2026-12-07T11:30", title: "Checkup" }, ctxOf());
     assert.equal(moved.summary, "Change “Dentist” on Sun 6 Dec 17:00–18:00: move it to Mon 7 Dec 11:00–11:30, rename it “Checkup”.");
     assert.equal((moved.params as EditInput).name, "Dentist");
@@ -450,7 +465,7 @@ describe("edit and delete by title and day, no id (6 Dec)", () => {
     const del = adapter.manifest.actions.find((action) => action.id === "delete")!;
     const edit = adapter.manifest.actions.find((action) => action.id === "edit")!;
     const dentist = eventKey("dent1", "me@gmail.com");
-    assert.deepEqual(await del.prepare!({ title: "dentist", date: "2026-12-06", time: "17:00" }, ctxOf()), {
+    assert.deepEqual(readBack(await del.prepare!({ title: "dentist", date: "2026-12-06", time: "17:00" }, ctxOf())), {
       summary: "Delete “Dentist” on Sun 6 Dec 17:00–18:00.",
       params: { eventId: dentist, name: "Dentist" },
     });

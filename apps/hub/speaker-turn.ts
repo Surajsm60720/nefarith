@@ -37,7 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesLookup, writesReadBack } from "./connectors/tools.ts";
+import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -940,18 +940,26 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const checked = changeTalk();
       const claims = checked && ran === 0 && claimsChange(said);
       const readBacks = (appended || (checked && queued === 0)) && writesReadBack(said);
-      if (!claims && !readBacks) return null;
+      // A promise to make it now, still with nothing behind it after the pass: kept, with the plain correction after.
+      const promised = checked && queued === 0 && ran === 0 && promisesChange(said);
+      if (!claims && !readBacks && !promised) return null;
       return { drop: { claims, readBacks }, correction: checked && queued === 0 && ran === 0 ? NOTHING_CHANGED : null };
     };
     /** The hub's words after hers at the end of a reply: a read-back she didn't say, or the correction. */
     const closeReply = (said: string) => {
+      // What ran straight away, in the hub's words, first: the record doesn't rest on how she put it.
+      const done = connectorsBox.doneLines();
+      if (done) {
+        emitStep(reader.flush());
+        emitStep(reader.push(done));
+      }
       const readBack = addReadBack(said);
       const check = changeCheck(said, Boolean(readBack));
       if (check?.correction) {
         emitStep(reader.flush());
         emitStep(reader.push(check.correction));
       }
-      return { appendix: [readBack, check?.correction].filter(Boolean).join("\n") || null, drop: check?.drop ?? null };
+      return { appendix: [done, readBack, check?.correction].filter(Boolean).join("\n") || null, drop: check?.drop ?? null };
     };
     /** Memory lines she wrote as text (save, done, fix): other work this reply. */
     const directivesWritten = () => {
@@ -1058,9 +1066,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // 6 Dec: she wrote two read-backs herself with nothing queued, then said the event was "off Google Calendar
         // and Apple Calendar" with no delete made. A change claimed, or written out as a read-back, with no change
         // queued or run in this reply: one forced pass to make the call, and its answer is shown.
+        // 6 Dec, 12:49: "I'll queue the two deletes now, and nothing runs until you say yes" after two searches
+        // and no change call: a promise to make or queue the change now gets the same pass.
         if (!lookupPass && changeTalk() && !connectorsBox.hubRan()) {
           const { queued, ran } = connectorsBox.changes();
-          if (queued === 0 && ran === 0 && (claimsChange(saidSoFar) || writesReadBack(saidSoFar))) {
+          if (queued === 0 && ran === 0 && (claimsChange(saidSoFar) || writesReadBack(saidSoFar) || promisesChange(saidSoFar))) {
             lookupPass = true;
             emitStep(reader.flush());
             return { note: CHANGE_NOTE, requireTool: true as const };
@@ -1272,9 +1282,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) {
+        const done = connectorsBox.doneLines();
         const readBack = connectorsBox.missingReadBack(fallback.text);
         const check = changeCheck(fallback.text, Boolean(readBack));
-        const appendix = [readBack, check?.correction].filter(Boolean).join("\n") || null;
+        const appendix = [done, readBack, check?.correction].filter(Boolean).join("\n") || null;
         const whole = appendix ? parseReply(`${parseHandoffDirective(spoken).cleanText}\n${appendix}`) : fallback;
         persistAssistant(whole.text, whole.sentences, replyModel(), undefined, appendix, check?.drop);
       }

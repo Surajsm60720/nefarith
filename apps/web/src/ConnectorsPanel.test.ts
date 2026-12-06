@@ -369,6 +369,22 @@ describe("version 2: kinds, accounts and changes", () => {
     expect(html).toContain("Changes are on.");
     expect(html).not.toMatch(/aria-label="[^"]*[Cc]hanges[^"]*"[^>]*role="switch"/);
   });
+
+  it("says whether changes ask first, and offers only to turn it back on", () => {
+    const calendar = { ...gmail, id: "calendar", name: "Calendar", allowChanges: true, actions: [{ id: "add", tier: "write", description: "Add an event." }] };
+    const asks = render({ list: readConnectorList({ ...body(), connectors: [calendar] }) });
+    expect(asks).toContain("Ask me first is on");
+    expect(asks).toContain("· asks first");
+    expect(asks).not.toContain("Ask me first again");
+    const quick = readConnectorList({ ...body(), connectors: [{ ...calendar, askFirst: false }] });
+    expect(quick.connectors[0]?.askFirst).toBe(false);
+    const html = render({ list: quick });
+    expect(html).toContain("Ask me first is off");
+    expect(html).toContain("runs when asked");
+    expect(html).toContain("Ask me first again");
+    // A hub that doesn't say asks first.
+    expect(readConnectorList({ ...body(), connectors: [calendar] }).connectors[0]?.askFirst).toBe(true);
+  });
 });
 
 describe("the clipboard action", () => {

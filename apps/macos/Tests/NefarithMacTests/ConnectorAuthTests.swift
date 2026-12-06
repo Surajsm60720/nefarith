@@ -814,4 +814,17 @@ final class TestClock: @unchecked Sendable {
         await model.setAllowChanges(connector, true)
         #expect(await hub.allowChanges["fake"] == true)
     }
+
+    @Test func askFirstGoesToTheHubAndDefaultsOn() async throws {
+        let connector = oauthConnector()
+        #expect(connector.askFirst, "a hub that doesn't send it asks first")
+        let hub = FakeConnectorHub(ConnectorList(master: .init(enabled: true, source: "default"), connectors: [connector]))
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: FakeConfigStore())
+        #expect(model.asksFirst(connector))
+        await model.setAskFirst(connector, false)
+        #expect(await hub.askFirst["fake"] == false)
+        let decoded = try JSONDecoder().decode(HubConnector.self, from: Data(#"{"id":"c","name":"C","blurb":"b","enabled":true,"status":"ready","statusText":"On.","secrets":[],"actions":[{"id":"add","tier":"write","description":"Adds."}],"askFirst":false}"#.utf8))
+        #expect(!decoded.askFirst)
+        #expect(decoded.writes.map(\.id) == ["add"])
+    }
 }

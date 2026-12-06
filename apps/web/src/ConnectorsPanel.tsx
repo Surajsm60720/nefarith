@@ -3,6 +3,7 @@ import {
   accountDetail,
   accountInitials,
   accountTitle,
+  askFirstAgain,
   CATEGORY_TITLES,
   SETUP_STEPS,
   changeActions,
@@ -64,6 +65,7 @@ export type ConnectorsViewProps = {
   onSave?: (connector: Connector, field: ConnectorConfigField) => void;
   onRevert?: (connector: Connector, field: ConnectorConfigField) => void;
   onCheck?: (connector: Connector) => void;
+  onAskFirst?: (connector: Connector) => void;
   onAddToken?: () => void;
   onMasterOn?: () => void;
 };
@@ -117,6 +119,7 @@ export function ConnectorsView({
   onSave = noop,
   onRevert = noop,
   onCheck = noop,
+  onAskFirst = noop,
   onAddToken = noop,
   onMasterOn = noop,
 }: ConnectorsViewProps) {
@@ -326,13 +329,32 @@ export function ConnectorsView({
               {changes.map((action) => (
                 <li key={action.id}>
                   {action.description || action.id}
-                  {action.tier === "write" ? <span className="connector-tier"> · asks first</span> : null}
+                  {action.tier === "write" ? <span className="connector-tier">{connector.askFirst ? " · asks first" : " · runs when asked"}</span> : null}
                 </li>
               ))}
             </ul>
             <p className={`connector-changes${connector.allowChanges ? " on" : ""}`}>
               {connector.allowChanges ? "Changes are on." : "Changes are off."} {native ? "Set in Settings › Connections." : "Set in the Mac app."}
             </p>
+            {connector.allowChanges && changes.some((a) => a.tier === "write") ? (
+              connector.askFirst ? (
+                <p className="connector-changes">Ask me first is on: she reads each change back and waits for your yes.</p>
+              ) : (
+                <p className="connector-changes on">
+                  Ask me first is off: changes you ask for run straight away, and “undo” puts them back.{" "}
+                  <button
+                    type="button"
+                    className="btn"
+                    data-action="ask-first"
+                    aria-busy={pending.has(`${connector.id}:ask`) || undefined}
+                    aria-disabled={pending.has(`${connector.id}:ask`) || undefined}
+                    onClick={() => onAskFirst(connector)}
+                  >
+                    Ask me first again
+                  </button>
+                </p>
+              )
+            ) : null}
           </div>
         ) : null}
 
@@ -567,6 +589,23 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
     }
   }
 
+  async function askFirst(connector: Connector) {
+    const key = `${connector.id}:ask`;
+    if (pendingRef.current.has(key)) return;
+    mark(pendingRef, setPending, key, true);
+    setRowErrors(({ [connector.id]: _, ...rest }) => rest);
+    loadSeq.current++;
+    try {
+      replace(await askFirstAgain(connector.id));
+      say(`${connector.name} asks first again.`);
+    } catch (err) {
+      setRowErrors((current) => ({ ...current, [connector.id]: connectorErrorText(err) }));
+    } finally {
+      mark(pendingRef, setPending, key, false);
+      void refresh();
+    }
+  }
+
   async function check(connector: Connector) {
     if (checks[connector.id]?.busy) return;
     setChecks((current) => ({ ...current, [connector.id]: { busy: true, result: null } }));
@@ -611,6 +650,7 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
       onSave={(connector, field) => void save(connector, field)}
       onRevert={revert}
       onCheck={(connector) => void check(connector)}
+      onAskFirst={(connector) => void askFirst(connector)}
       onAddToken={() => postNative({ type: "open", view: MAC_CONNECTORS_VIEW })}
       onMasterOn={() => void masterOn()}
     />

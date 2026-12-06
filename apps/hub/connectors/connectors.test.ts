@@ -284,6 +284,33 @@ describe("connector gateway", () => {
     assert.equal(redactParams({ q: "ghp_0123456789abcdef0123456789abcdef0123" }), '{"q":"[hidden]"}');
   });
 
+  it("review 9: hides an undo's notes, and keeps undo rows no longer than two hours (at start too)", () => {
+    assert.equal(redactParams({ title: "Dentist", notes: "x-ray" }, ["notes"]), '{"title":"Dentist","notes":"[hidden]"}');
+    assert.equal(redactParams({ notes: "" }, ["notes"]), '{"notes":""}');
+    const raw = new DatabaseSync(":memory:");
+    const store = createConnectorStore(raw);
+    const old = new Date(Date.now() - 3 * 60 * 60_000).toISOString();
+    const row = { threadId: "t", connector: "applecalendar", account: null, agent: "capella", summary: "Delete “Dentist”.", undo: { action: "add", params: { notes: "x-ray" }, summary: "Put back." } };
+    store.logUndo({ ...row, batch: "old", createdAt: old });
+    // A later read prunes it before it looks.
+    assert.deepEqual(store.lastUndoBatch("t", "2000-01-01T00:00:00Z"), { found: false, rows: [] });
+    store.logUndo({ ...row, batch: "old", createdAt: old });
+    // And a hub start does too.
+    createConnectorStore(raw);
+    assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM connector_undo").get() as { n: number }).n, 0);
+  });
+
+  it("review 7: the newest undo batch leaves out the reply asking for the undo", () => {
+    const raw = new DatabaseSync(":memory:");
+    const store = createConnectorStore(raw);
+    const row = { threadId: "t", connector: "googlecalendar", account: null, agent: "capella", summary: "Add “Tea”.", undo: { action: "delete", params: {}, summary: "Remove." } };
+    store.logUndo({ ...row, batch: "r1" });
+    store.logUndo({ ...row, batch: "r2" });
+    const since = new Date(Date.now() - 60_000).toISOString();
+    assert.equal(store.lastUndoBatch("t", since).rows[0]!.batch, "r2");
+    assert.equal(store.lastUndoBatch("t", since, "r2").rows[0]!.batch, "r1");
+  });
+
   it("checks a connector and keeps the outcome", async () => {
     env.connectors.patch("fakesvc", { enabled: true, config: { url: "https://fake.example" } }, NATIVE);
     assert.deepEqual(await env.connectors.check("fakesvc"), { ok: false, error: "Needs a token." });
@@ -425,7 +452,7 @@ describe("connector gateway", () => {
 describe("connector tools", () => {
   it("sit in HUB_TOOLS once, last, in step with the reply filter", () => {
     const names = HUB_TOOLS.map((tool) => tool.name);
-    assert.deepEqual(names.slice(-3), ["list_connectors", "connector_invoke", "connector_confirm"]);
+    assert.deepEqual(names.slice(-4), ["list_connectors", "connector_invoke", "connector_confirm", "connector_undo"]);
     assert.equal(names.filter((name) => name === "connector_invoke").length, 1);
     assert.deepEqual([...HUB_TOOL_NAMES], names);
     assert.ok(CONNECTOR_TOOLS.every((tool) => tool.input_schema.additionalProperties === false));
@@ -484,7 +511,7 @@ describe("connector routes", () => {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.deepEqual(body.master, { enabled: true, source: "default" });
-    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["accounts", "actions", "allowChanges", "auth", "blurb", "category", "config", "configNativeOnly", "docs", "enabled", "icon", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
+    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["accounts", "actions", "allowChanges", "askFirst", "auth", "blurb", "category", "config", "configNativeOnly", "docs", "enabled", "icon", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
     assert.deepEqual(body.connectors[0].config[0], {
       key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL",
     });

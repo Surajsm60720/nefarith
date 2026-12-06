@@ -20,6 +20,8 @@ protocol ConnectorHub: Sendable {
     func deleteAccount(_ id: String, _ account: String) async throws
     /// `PATCH /api/connectors/:id { allowChanges }`; only the native client may turn it on.
     func setAllowChanges(_ id: String, _ on: Bool) async throws
+    /// `PATCH /api/connectors/:id { askFirst }`; only the native client may turn it off.
+    func setAskFirst(_ id: String, _ on: Bool) async throws
 }
 
 /// The hub said no, in its own words (a 400 for a bad address, a 403).
@@ -206,6 +208,7 @@ final class ConnectorsModel {
     private var pendingMaster: Bool?
     private var pendingEnabled: [String: Bool] = [:]
     private var pendingChanges: [String: Bool] = [:]
+    private var pendingAskFirst: [String: Bool] = [:]
     private var generation = 0
     /// Bumped on every token removal, so a push already under way can take it back.
     private var removals = 0
@@ -258,6 +261,24 @@ final class ConnectorsModel {
         defer { pendingChanges[connector.id] = nil }
         do {
             try await hub.setAllowChanges(connector.id, on)
+            problem = nil
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
+        } catch {
+            problem = "Couldn't change that. Try again."
+        }
+        await refresh()
+    }
+
+    func asksFirst(_ connector: HubConnector) -> Bool { pendingAskFirst[connector.id] ?? connector.askFirst }
+
+    /// "Ask me first": changes are read back and wait for a yes. Off, a change they ask for runs at once.
+    /// Only this app can turn it off.
+    func setAskFirst(_ connector: HubConnector, _ on: Bool) async {
+        pendingAskFirst[connector.id] = on
+        defer { pendingAskFirst[connector.id] = nil }
+        do {
+            try await hub.setAskFirst(connector.id, on)
             problem = nil
         } catch let refusal as ConnectorHubRefusal {
             problem = refusal.message
@@ -479,6 +500,10 @@ struct LiveConnectorHub: ConnectorHub {
 
     func setAllowChanges(_ id: String, _ on: Bool) async throws {
         try await send("PATCH", "api/connectors/\(id)", ["allowChanges": on])
+    }
+
+    func setAskFirst(_ id: String, _ on: Bool) async throws {
+        try await send("PATCH", "api/connectors/\(id)", ["askFirst": on])
     }
 
     /// The account id in a PUT's answer: `{account: "123"}` or `{account: {account: "123"}}`.

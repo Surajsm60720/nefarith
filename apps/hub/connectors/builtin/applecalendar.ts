@@ -6,6 +6,13 @@ import { MaybeChanged } from "../errors.ts";
 import {
   addInput,
   addSummary,
+  addTarget,
+  foundTarget,
+  spanInput,
+  undoAdd,
+  undoDelete,
+  undoEdit,
+  type EventBefore,
   AGENDA_HELP,
   agendaInput,
   agendaRange,
@@ -74,6 +81,8 @@ export type MacEvent = {
   /** The account it's in: "iCloud", "Exchange", a Google address. */
   source?: string;
   location?: string;
+  /** Sent by `get` only (whole, up to 2,000 characters): kept to put a deleted event back. */
+  notes?: string;
   recurring?: boolean;
   /** Marked free, or declined: not busy. */
   free?: boolean;
@@ -138,12 +147,29 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
   const CUT_NOTE = `The list was cut: the Mac sends at most ${MAC_EVENT_CAP} events, so there may be more than this.`;
 
   /** The event an id names, as the Mac has it now (`get`); not found refuses in plain words. */
-  async function lookUp(id: string, name: string | undefined, signal: AbortSignal): Promise<Listed & { recurring: boolean }> {
+  async function lookUp(id: string, name: string | undefined, signal: AbortSignal): Promise<Listed & { recurring: boolean; raw: MacEvent }> {
     const data = await ask<{ event?: MacEvent }>("get", { id }, signal);
     if (!data.event) throw new Error("That event wasn't found. Look it up again with agenda or search.");
     const found = toEvent(data.event, deps.timeZone());
     checkName(name, data.event.title ?? "");
-    return { ...found, title: data.event.title ?? "", recurring: Boolean(data.event.recurring) };
+    return { ...found, title: data.event.title ?? "", recurring: Boolean(data.event.recurring), raw: data.event };
+  }
+
+  /** The event as the Mac has it now, kept to put it back ("undo"). Notes only when the Mac sent them. */
+  function beforeOf(found: Listed & { recurring: boolean; raw: MacEvent }, scope: RepeatScope, timeZone: string): EventBefore {
+    const { raw } = found;
+    return {
+      id: found.id,
+      title: found.title,
+      when: found.when,
+      ...spanInput({ startMs: found.startMs, endMs: found.endMs, allDay: Boolean(raw.allDay), startDate: raw.startDate, endDate: raw.endDate }, timeZone),
+      ...(raw.location ? { location: raw.location } : {}),
+      ...(typeof raw.notes === "string" && raw.notes ? { notes: raw.notes } : {}),
+      notesKnown: typeof raw.notes === "string",
+      ...(raw.calendar ? { calendar: raw.calendar } : {}),
+      recurring: found.recurring,
+      scope,
+    };
   }
 
   /**
@@ -200,6 +226,10 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
           input: addInput,
           change: "add",
           summary: (params) => addSummary(params, deps.timeZone()),
+          target: (params) => addTarget(params, deps.timeZone(), deps.now()),
+          // Undone by the id it comes back with.
+          undoable: () => null,
+          undo: ({ result }) => undoAdd(result),
         },
         {
           id: "edit",
@@ -214,8 +244,15 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
             const { found, key, lookedUp } = await findEvent(input, ctx.signal, true);
             const scope: RepeatScope = input.series && found.recurring ? (changesTime(input) ? "following" : "all") : "one";
             const move = input.start !== undefined ? spanWords(resolveSpan({ start: input.start, end: input.end, allDay: input.allDay }, timeZone), timeZone) : null;
-            return { summary: editReadBack({ title: found.title, when: found.when }, input, scope, move, timeZone), params: withinMacCap(foundParams(input, key, found.title, lookedUp), found.title) };
+            return {
+              summary: editReadBack({ title: found.title, when: found.when }, input, scope, move, timeZone),
+              params: withinMacCap(foundParams(input, key, found.title, lookedUp), found.title),
+              target: foundTarget({ ...found, startDate: found.raw.startDate }, timeZone, deps.now(), input),
+              before: beforeOf(found, scope, timeZone),
+              scope,
+            };
           },
+          undo: ({ params, result, before }) => undoEdit(before, params, result),
         },
         {
           id: "delete",
@@ -228,8 +265,16 @@ export function createAppleCalendarConnector(deps: Deps = { channel: macRequests
             const input: DeleteInput = deleteInput.parse(params);
             const { found, key, lookedUp } = await findEvent(input, ctx.signal);
             const scope: RepeatScope = input.series && found.recurring ? "all" : "one";
-            return { summary: deleteReadBack({ title: found.title, when: found.when }, scope), params: withinMacCap(foundParams(input, key, found.title, lookedUp), found.title) };
+            const timeZone = deps.timeZone();
+            return {
+              summary: deleteReadBack({ title: found.title, when: found.when }, scope),
+              params: withinMacCap(foundParams(input, key, found.title, lookedUp), found.title),
+              target: foundTarget({ ...found, startDate: found.raw.startDate }, timeZone, deps.now()),
+              before: beforeOf(found, scope, timeZone),
+              scope,
+            };
           },
+          undo: ({ before }) => undoDelete(before),
         },
       ],
       secrets: [],

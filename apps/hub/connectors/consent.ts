@@ -1,4 +1,4 @@
-import type { ChangeKind } from "./types.ts";
+import type { ChangeKind, ChangeTarget, WriteKind } from "./types.ts";
 
 /**
  * The owner's say-so for connector changes, read from their own words (the
@@ -41,6 +41,12 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
     String.raw`^${EN_LEAD}(?:(?:delete|remove|cancel|clear|scrap|erase|trash)\b|get\s+rid\s+of\b|take\s+.{1,60}\s+off\s+(?:my|the)\s+(?:calendar|schedule|diary)\b)`,
     "i",
   ),
+  // The whole clause: "undo", "undo that", "revert it", "put it back", "put them all back", "undo the last
+  // change". "Undo the gym" or "revert to the old title" names something else: not this (6 Dec review).
+  undo: new RegExp(
+    String.raw`^${EN_LEAD}(?:undo|revert|reverse|put\s+(?:it|them|that|those|everything|(?:it|them)\s+all|all\s+of\s+(?:it|them))\s+back|change\s+(?:it|that|them)\s+back|bring\s+(?:it|them|that)\s+back)(?:\s+(?:that|it|this|those|them|everything|all|(?:the\s+)?last\s+(?:one|change|changes)|the\s+changes?|(?:what\s+)?you\s+just\s+did))?(?:\s+(?:please|pls|now|for\s+me|again))*\s*$`,
+    "i",
+  ),
 };
 
 /**
@@ -50,7 +56,7 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
  */
 const EN_EVENTISH = new RegExp(
   [
-    String.raw`\b(?:calendar|diary|schedule|agenda|events?|meetings?|appointments?|appt|calls?|lunch|dinner|breakfast|brunch|coffee|drinks|standup|stand-up|sync|1:1|one-on-one|session|class|lesson|reservation|party|dentist|doctor|checkup|check-up|interview|flight|trip|gym|workout|birthday|anniversary|deadline|demo|catch-?up|haircut|practice|concert|webinar|presentation|holiday|vacation|shift|booking|invite)\b`,
+    String.raw`\b(?:calendar|diary|schedule|agenda|events?|meetings?|appointments?|appt|calls?|lunch|dinner|breakfast|brunch|coffee|drinks|standup|stand-up|sync|1:1|one-on-one|session|class|lesson|reservation|party|dentist|doctor|checkup|check-up|meetup|meet-up|hangout|interview|flight|trip|gym|workout|birthday|anniversary|deadline|demo|catch-?up|haircut|practice|concert|webinar|presentation|holiday|vacation|shift|booking|invite)(?:e?s)?\b`,
     String.raw`\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|weekend|next\s+(?:week|month)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b`,
     String.raw`\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\b\d{1,2}:\d{2}\b|\b(?:at|to|from|until|till|by)\s+\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\b|o'clock`,
     String.raw`[“"][^”"]{1,200}[”"]`,
@@ -71,7 +77,10 @@ const JP_VERBS: Record<ChangeKind, RegExp> = {
   add: /(?:入れて|いれて|入れといて|入れておいて|追加して|追加しといて|追加お願い|登録して|登録お願い)/,
   edit: /(?:変更して|変更お願い|変えて|かえて|移動して|ずらして|動かして|直して|リスケして)/,
   delete: /(?:消して|けして|消しといて|消しておいて|削除して|削除お願い|キャンセルして|取り消して)/,
+  undo: /^(?:(?:それ|これ|今の|さっきの|全部)(?:の変更)?(?:を|も)?)?(?:元に戻して|もとに戻して|元通りにして|もとどおりにして|元に戻しといて)(?:ください|くれる|くれ|ね|よ|お願い(?:します)?)?[。.!！]*$/,
 };
+/** 「ヨガをキャンセルして」「ピアノを削除して」: these verbs are about plans, so no event word is needed. */
+const JP_BARE = /.+を(?:キャンセルして|削除して|削除お願い|リスケして)/;
 const JP_NOT = /ないで|なくて|ほしくない|欲しくない|しないで|いらない|やめて/;
 const JP_QUESTION_WORD = /何|なに|なん|いつ|どこ|誰|だれ|どう|なぜ|どれ|どの|ある[？?]?$/;
 /** 「追加してくれる？」「入れてもらえますか」: a request, though it ends like a question. */
@@ -95,6 +104,22 @@ const clauses = (sentence: string) =>
     .map((part) => part.replace(/^(?:and|then|also|but)\s+/i, "").trim())
     .filter(Boolean);
 
+/**
+ * "cancel yoga", "move piano to 5pm": a plain delete or move verb with a short named object counts
+ * without an event word. Not "cancel that", "move on", or "remove the onion from the recipe".
+ */
+const BARE_CHANGE = new RegExp(
+  String.raw`^${EN_LEAD}(?:delete|remove|cancel|scrap|erase|trash|move|reschedule|postpone|rename)\s+(?:(?:my|the|both|all|those|these)\s+)?((?:[\p{L}\d'’-]+\s*){1,4})(?:\s+(?:to|at|until)\s+.*)?$`,
+  "iu",
+);
+const NOT_A_NAME = /^(?:that|it|this|them|those|these|everything|anything|all|on|off|over|along|ahead|forward|back|out|up|me|you|us)$/i;
+function namesSomething(clause: string): boolean {
+  const object = BARE_CHANGE.exec(clause)?.[1]?.trim();
+  if (!object) return false;
+  if (/\b(?:from|of|in|into|out|on)\b/i.test(object)) return false;
+  return !object.split(/\s+/).every((word) => NOT_A_NAME.test(word));
+}
+
 function enKinds(sentence: string): ChangeKind[] {
   const polite = EN_POLITE.test(sentence);
   // A question asks for information, never a change; "can you add…?" is still a request.
@@ -102,10 +127,16 @@ function enKinds(sentence: string): ChangeKind[] {
   // Her name in front: "Nef, add lunch at 1."
   const body = sentence.replace(/^[A-Z][\p{L}'-]{1,20},\s+/u, "").replace(/[.!?]+\s*$/, "");
   const found = new Set<ChangeKind>();
+  // "delete yoga and piano tomorrow": the day sits in another clause of the same sentence.
+  const sentenceEventish = EN_EVENTISH.test(body);
   for (const clause of clauses(body)) {
     if (NOTHING.test(clause)) continue;
     for (const kind of Object.keys(EN_VERBS) as ChangeKind[]) {
-      if (EN_VERBS[kind].test(clause) && (kind === "draft" || EN_EVENTISH.test(clause))) found.add(kind);
+      if (!EN_VERBS[kind].test(clause)) continue;
+      // A draft or an undo names no event: "undo that", "draft a reply to Sam". An edit or delete
+      // ("cancel yoga") can only reach an event whose title is in their words, so it needs no event
+      // word; an add would make one up, so it needs one somewhere in the sentence.
+      if (kind === "draft" || kind === "undo" || EN_EVENTISH.test(clause) || (kind === "add" ? sentenceEventish : sentenceEventish || namesSomething(clause))) found.add(kind);
     }
   }
   return [...found];
@@ -117,7 +148,7 @@ function jpKinds(sentence: string): ChangeKind[] {
   const polite = JP_POLITE.test(compact);
   if (!polite && (/[?？]$/.test(compact) || /(?:か|かな|の)[。]?$/.test(compact) || JP_QUESTION_WORD.test(compact))) return [];
   const eventish = JP_EVENTISH.test(compact);
-  return (Object.keys(JP_VERBS) as ChangeKind[]).filter((kind) => JP_VERBS[kind].test(compact) && (kind === "draft" || eventish));
+  return (Object.keys(JP_VERBS) as ChangeKind[]).filter((kind) => JP_VERBS[kind].test(compact) && (kind === "draft" || kind === "undo" || eventish || JP_BARE.test(compact)));
 }
 
 /** The kinds of change a message tells her to make, in English or Japanese. */
@@ -130,31 +161,50 @@ export function requestedKinds(text: string): ChangeKind[] {
 }
 
 /** Her reply offered to do something ("Want me to draft a reply?", "Shall I add it?", 「追加しようか？」). */
-const EN_OFFER = /\b(?:want me to|should i|shall i|do you want me to|would you like me to|i can|i could)\s+(.+)$/i;
+/** Not "I can"/"I could": "I can see Board review at 3pm" offers nothing (6 Dec review). */
+const EN_OFFER = /\b(?:want me to|should i|shall i|do you want me to|would you like me to)\s+(.+)$/i;
 const JP_OFFER = /しようか|しましょうか|しておこうか|しとこうか|する[？?]|します[か？?]/;
 const JP_OFFER_KINDS: Record<ChangeKind, RegExp> = {
   draft: /下書き|返信|返事/,
   add: /追加|入れ|登録/,
   edit: /変更|変え|移動|ずら|直/,
   delete: /削除|消|キャンセル|取り消/,
+  undo: /元に戻|もとに戻/,
 };
 
-/** The kinds of change her reply offered. */
-export function offeredKinds(reply: string): ChangeKind[] {
-  const found = new Set<ChangeKind>();
+/** Kinds an offer of hers can stand for. Never an undo: only the owner's own words ask for one (6 Dec review). */
+const OFFERABLE: readonly ChangeKind[] = ["draft", "add", "edit", "delete"];
+
+/**
+ * The clauses of her reply that offered a change, each with its kind: "Want me to delete the dentist?" →
+ * "delete the dentist". Only the clause whose verb gave the kind, never the rest of her sentence or
+ * reply ("I can see Board review at 3pm…" names nothing they asked for).
+ */
+function offerClauses(reply: string): { text: string; kind: ChangeKind }[] {
+  const found: { text: string; kind: ChangeKind }[] = [];
   for (const sentence of sentences(reply)) {
     if (hasJapanese(sentence)) {
-      if (JP_OFFER.test(sentence)) for (const kind of Object.keys(JP_OFFER_KINDS) as ChangeKind[]) if (JP_OFFER_KINDS[kind].test(sentence)) found.add(kind);
+      if (!JP_OFFER.test(sentence)) continue;
+      for (const part of sentence.split(/[、,]\s*/)) {
+        const kind = OFFERABLE.find((item) => JP_OFFER_KINDS[item].test(part));
+        if (kind) found.push({ text: part.trim(), kind });
+      }
       continue;
     }
     const offer = EN_OFFER.exec(sentence);
     if (!offer) continue;
     const rest = offer[1]!.replace(/[?.!]+\s*$/, "");
     for (const clause of clauses(rest)) {
-      for (const kind of Object.keys(EN_VERBS) as ChangeKind[]) if (EN_VERBS[kind].test(clause)) found.add(kind);
+      const kind = OFFERABLE.find((item) => EN_VERBS[item].test(clause));
+      if (kind) found.push({ text: clause, kind });
     }
   }
-  return [...found];
+  return found;
+}
+
+/** The kinds of change her reply offered (never an undo). */
+export function offeredKinds(reply: string): ChangeKind[] {
+  return [...new Set(offerClauses(reply).map((offer) => offer.kind))];
 }
 
 /** A short, plain yes, with nothing changed or added. */
@@ -184,16 +234,59 @@ const words = (text: string) =>
     .filter(Boolean);
 
 /**
- * "yes" only for a clear, unchanged yes ("yes", "do it", "go ahead", 「はい」, 「お願い」).
+ * The change itself said again with the yes: "yes delete them", "yes, go ahead and remove it", "yes add
+ * it", 「はい、消して」 (6 Dec: "yes delete them" cancelled both deletes as "no clear yes"). Only the verbs
+ * of the kinds waiting, and only with a pronoun ("it", "them", "both", "all of them", "the two"), never
+ * a title or a time, which would be a different change. "cancel", "clear" and "change" need the pronoun.
+ */
+const EN_REPEAT_VERBS: Record<ChangeKind, string> = {
+  draft: String.raw`draft|write|send`,
+  add: String.raw`add|put|book|schedule|create`,
+  edit: String.raw`move|reschedule|update|rename|edit|shift|change`,
+  delete: String.raw`delete|remove|cancel|clear|erase|scrap|trash`,
+  undo: String.raw`undo|revert|put\s+(?:it|them)\s+back`,
+};
+const EN_NEEDS_OBJECT = /^(?:cancel|clear|change)$/i;
+const EN_OBJECT = String.raw`(?:it|them|that|those|both(?:\s+of\s+them)?|all(?:\s+of\s+them|\s+(?:two|three|four|five))?|them\s+all|them\s+both|the\s+(?:two|three|four|five|\d)(?:\s+(?:of\s+them|events?|changes?|ones|deletes|adds|moves))?|the\s+(?:event|events|change|changes|deletes?|adds?))`;
+const JP_REPEAT_VERBS: Record<ChangeKind, string> = {
+  draft: "下書きして|送って",
+  add: "入れて|いれて|追加して|登録して|入れといて",
+  edit: "変更して|移動して|ずらして|動かして|変えて",
+  delete: "消して|けして|削除して|消しといて|キャンセルして|取り消して",
+  undo: "元に戻して|もとに戻して|戻して",
+};
+const JP_OBJECT = "(?:それ|これ|両方|ふたつ|二つ|全部|どっちも)?(?:とも)?(?:を|も)?";
+
+/** The text with the change it repeats taken out ("yes delete them" → "yes"), for the kinds waiting. */
+function withoutRepeat(text: string, kinds: readonly ChangeKind[]): string {
+  if (!kinds.length) return text;
+  if (hasJapanese(text)) {
+    const verbs = kinds.map((kind) => JP_REPEAT_VERBS[kind]).join("|");
+    return text.replace(new RegExp(`${JP_OBJECT}(?:${verbs})(?:ください|くれ|ね|よ)?`, "g"), "");
+  }
+  let out = text;
+  for (const kind of kinds) {
+    const pattern = new RegExp(String.raw`(?:\band\s+)?\b(${EN_REPEAT_VERBS[kind]})\b(\s+${EN_OBJECT}\b)?(?:\s+(?:now|too|as\s+well))?`, "gi");
+    out = out.replace(pattern, (match, verb: string, object: string | undefined) => (EN_NEEDS_OBJECT.test(verb) && !object ? match : " "));
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * "yes" only for a clear, unchanged yes ("yes", "do it", "go ahead", 「はい」, 「お願い」), or one that says
+ * the waiting change again with a pronoun ("yes delete them", when `kinds` has delete).
  * "no" for a refusal, a wait or a change; null for anything else (unclear, a question, a new topic).
  * Both "no" and null cancel a pending change.
  */
-export function confirmAnswer(text: string): "yes" | "no" | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): "yes" | "no" | null {
+  const given = text.trim();
+  if (!given) return null;
   // "Yes?" asks back.
-  if (/[?？]\s*$/.test(trimmed)) return null;
-  if (hasJapanese(trimmed)) {
+  if (/[?？]\s*$/.test(given)) return null;
+  const trimmed = withoutRepeat(given, kinds);
+  // The verb alone ("delete them") repeats the ask; it isn't a yes.
+  if (!trimmed || (trimmed !== given && !/[\p{L}\p{N}]/u.test(trimmed))) return null;
+  if (hasJapanese(given)) {
     const compact = trimmed.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
     if (JP_NO.test(compact)) return "no";
     // はいはい is brushing off, not agreeing.
@@ -220,7 +313,10 @@ export function confirmAnswer(text: string): "yes" | "no" | null {
  */
 export function changesAsked(ownerText: string, previousReply?: string): ChangeKind[] {
   const asked = new Set(requestedKinds(ownerText));
-  if (previousReply && confirmAnswer(ownerText) === "yes") for (const kind of offeredKinds(previousReply)) asked.add(kind);
+  if (previousReply) {
+    const offered = offeredKinds(previousReply);
+    if (confirmAnswer(ownerText, offered) === "yes") for (const kind of offered) asked.add(kind);
+  }
   return [...asked];
 }
 
@@ -353,19 +449,40 @@ export function standingKinds(
   settledAt: number | null = null,
   who?: { speaker: string; arrivedFrom?: string | null },
 ): ChangeKind[] {
-  if (!Number.isFinite(nowMs)) return [];
+  return standingFrom(earlier, nowMs, settledAt, who).kinds;
+}
+
+/** `standingKinds`, with the owner's words from the request on (and the offer a yes in it agreed to). */
+function standingFrom(
+  earlier: readonly OwnerLine[],
+  nowMs: number,
+  settledAt: number | null,
+  who?: { speaker: string; arrivedFrom?: string | null },
+): { kinds: ChangeKind[]; words: string[] } {
+  const none = { kinds: [], words: [] };
+  if (!Number.isFinite(nowMs)) return none;
   const recent = earlier.slice(-STANDING_MESSAGES);
   for (let index = recent.length - 1; index >= 0; index -= 1) {
     const line = recent[index]!;
-    if (!Number.isFinite(line.at) || line.at > nowMs + CLOCK_SKEW_MS || nowMs - line.at > STANDING_MS) return [];
-    if (settledAt !== null && line.at <= settledAt) return [];
+    if (!Number.isFinite(line.at) || line.at > nowMs + CLOCK_SKEW_MS || nowMs - line.at > STANDING_MS) return none;
+    if (settledAt !== null && line.at <= settledAt) return none;
     const all = changesAsked(line.text, line.replyBefore);
     const asked = all.filter((kind) => STANDS.includes(kind));
-    if (asked.length) return !who || handledBy(recent.slice(index), who.speaker, who.arrivedFrom ?? null) ? asked : [];
-    // A draft asked for then is a newer request: what came before it doesn't stand past it.
-    if (all.length || declines(line.text)) return [];
+    if (asked.length) {
+      if (who && !handledBy(recent.slice(index), who.speaker, who.arrivedFrom ?? null)) return none;
+      return { kinds: asked, words: [...ownWords(line.text, line.replyBefore), ...recent.slice(index + 1).map((later) => later.text)] };
+    }
+    // A draft or an undo asked for then is a newer request: what came before it doesn't stand past it.
+    if (all.length || declines(line.text)) return none;
   }
-  return [];
+  return none;
+}
+
+/** The owner's words behind what one message asks: the message, and her offer when it's a yes to one. */
+function ownWords(ownerText: string, previousReply?: string): string[] {
+  if (!previousReply) return [ownerText];
+  const offered = offeredKinds(previousReply);
+  return offered.length && confirmAnswer(ownerText, offered) === "yes" ? [ownerText, ...offerClauses(previousReply).map((offer) => offer.text)] : [ownerText];
 }
 
 /**
@@ -373,7 +490,11 @@ export function standingKinds(
  * when it asks for nothing, doesn't decline and isn't a plain question, a request still standing from
  * just before it (never a draft; only for the companion it was made or handed to).
  */
-export function changesStanding(args: {
+export function changesStanding(args: StandingArgs): ChangeKind[] {
+  return standingRequest(args).kinds;
+}
+
+type StandingArgs = {
   ownerText: string;
   previousReply?: string;
   earlier?: readonly OwnerLine[];
@@ -381,11 +502,356 @@ export function changesStanding(args: {
   settledAt?: number | null;
   speaker?: string;
   arrivedFrom?: string | null;
-}): ChangeKind[] {
+};
+
+/**
+ * `changesStanding`, with the owner's own words behind it: the latest message, or the standing
+ * request's messages from the ask to now (with her offer when the ask was a yes to it). With "Ask me
+ * first" off, a change runs straight away only when these words name it (`namesTarget`).
+ */
+export function standingRequest(args: StandingArgs): { kinds: ChangeKind[]; words: string[] } {
   const own = changesAsked(args.ownerText, args.previousReply);
-  if (own.length || declines(args.ownerText) || isPlainQuestion(args.ownerText) || !args.earlier?.length) return own;
+  if (own.length || declines(args.ownerText) || isPlainQuestion(args.ownerText) || !args.earlier?.length) {
+    return { kinds: own, words: own.length ? ownWords(args.ownerText, args.previousReply) : [] };
+  }
   const who = args.speaker ? { speaker: args.speaker, arrivedFrom: args.arrivedFrom ?? null } : undefined;
-  return standingKinds(args.earlier, args.nowMs ?? Date.now(), args.settledAt ?? null, who);
+  const standing = standingFrom(args.earlier, args.nowMs ?? Date.now(), args.settledAt ?? null, who);
+  return standing.kinds.length ? { kinds: standing.kinds, words: [...standing.words, args.ownerText] } : standing;
+}
+
+/**
+ * Words that name no event by themselves ("the meeting", "my call", "on Friday", "delete it"): a title
+ * made only of these needs its time named. Days, months, change verbs, pronouns and small words.
+ */
+const GENERIC = new Set([
+  // Small words and pronouns.
+  "the", "and", "with", "for", "from", "about", "into", "onto", "this", "that", "these", "those", "there", "here", "then", "than",
+  "you", "your", "yours", "our", "ours", "his", "her", "hers", "their", "theirs", "them", "they", "she", "him", "its", "mine", "myself",
+  "please", "pls", "just", "also", "too", "now", "can", "could", "would", "will", "should", "want", "need", "like", "let", "lets", "let's",
+  "all", "both", "one", "ones", "some", "any", "every", "each", "new", "next", "last", "other", "same", "again", "instead", "only",
+  "yes", "yeah", "okay", "sure", "thanks", "thank", "what", "which", "when", "where", "who", "how", "not", "don't", "dont", "it's",
+  // Calendar words.
+  "event", "events", "meeting", "meetings", "call", "calls", "calendar", "calendars", "appointment", "appointments", "appt", "thing", "things",
+  "day", "days", "time", "times", "week", "weeks", "month", "months", "today", "tonight", "tomorrow", "yesterday", "morning", "afternoon",
+  "evening", "night", "noon", "midnight", "weekend", "hour", "hours", "minute", "minutes", "o'clock", "half", "past", "google", "apple",
+  "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
+  "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+  // Change verbs.
+  "add", "added", "adding", "book", "booked", "schedule", "scheduled", "put", "create", "make", "set", "plan", "pencil", "block",
+  "delete", "deleted", "remove", "removed", "cancel", "cancelled", "canceled", "clear", "scrap", "erase", "trash", "drop", "get", "rid",
+  "move", "moved", "reschedule", "change", "changed", "rename", "edit", "update", "shift", "push", "bump", "postpone", "delay", "extend", "shorten",
+  "undo", "revert", "back",
+]);
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
+const HOUR = String.raw`(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)`;
+const MERIDIEM = String.raw`(a\.?\s?m\.?|p\.?\s?m\.?)`;
+
+/** A text's words for matching names: any case, "Rohan's" as "rohan", a plural as its singular too. */
+function nameTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .split(/[^\p{L}\p{N}']+/u)
+    .map((word) => word.replace(/^'+|'+$/g, "").replace(/'s$/, ""))
+    .filter(Boolean);
+}
+const stem = (word: string) => (word.length > 3 ? word.replace(/(?:es|s)$/, "") : word);
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/**
+ * One time said in a clause: the clocks it may mean ("4" is 04:00 or 16:00), where it is, and whether it's
+ * where something ends or goes ("to 4pm", "until 5", 「16時に」 in a move, 「17時まで」), not where it is now.
+ */
+type ClockMention = { clocks: string[]; index: number; end: boolean };
+
+function hourOf(word: string): number {
+  return /^\d+$/.test(word) ? Number(word) : (NUMBER_WORDS[word] ?? NaN);
+}
+
+/** The clocks "4", "4pm", "16:00", "4:30" may mean: with am/pm one, without it both halves of the day. */
+function clocksFor(hour: number, minute: number, meridiem?: string): string[] {
+  if (!Number.isInteger(hour) || hour > 23 || minute > 59) return [];
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return [];
+    const pm = meridiem.startsWith("p");
+    return [`${pad((hour % 12) + (pm ? 12 : 0))}:${pad(minute)}`];
+  }
+  if (hour === 0 || hour > 12) return [`${pad(hour)}:${pad(minute)}`];
+  return [`${pad(hour % 12)}:${pad(minute)}`, `${pad((hour % 12) + 12)}:${pad(minute)}`];
+}
+
+/** Where a move's new time starts: after "to", "until" or an arrow ("move my 3pm to 4pm": 4pm is where it goes). */
+const EN_DESTINATION = /\b(?:to|until|till|til|into)\b|→|->/i;
+/** Just before a time: it's an end ("from 3 to 4", "until 5", "3–4pm"). */
+const EN_END_BEFORE = /(?:\b(?:to|until|till|til|through|thru)|[-–—→]|->)\s*$/i;
+
+/**
+ * The times a clause says, in English or Japanese. In a move (`move`), anything from its "to" on is where
+ * it goes, so it's marked `end` too: it doesn't name the event as it is now. 6 Dec review: "the two
+ * meetups" isn't 2 o'clock, so a bare number counts only after "at", "from", "by", "around", "@" or "my".
+ */
+function clockMentions(text: string, move = false): ClockMention[] {
+  const found: ClockMention[] = [];
+  if (hasJapanese(text)) {
+    const compact = text.replace(/\s+/g, "");
+    const pattern = /(午前|午後)?(\d{1,2})時(?:(半)|(\d{1,2})分)?|(\d{1,2}):(\d{2})/g;
+    for (const match of compact.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      const after = compact.slice(index + match[0].length);
+      let clocks: string[];
+      if (match[2] !== undefined) {
+        const hour = Number(match[2]);
+        const minute = match[3] ? 30 : match[4] ? Number(match[4]) : 0;
+        clocks = match[1] ? clocksFor(hour === 0 ? 12 : hour, minute, match[1] === "午後" ? "pm" : "am") : clocksFor(hour, minute);
+      } else {
+        clocks = clocksFor(Number(match[5]), Number(match[6]));
+      }
+      const end = /^まで/.test(after) || (move && /^(?:に|へ)/.test(after));
+      if (clocks.length) found.push({ clocks, index, end });
+    }
+    return found;
+  }
+  const lower = text.toLowerCase().replace(/[’‘]/g, "'");
+  const cut = move ? lower.search(EN_DESTINATION) : -1;
+  const add = (clocks: string[], index: number) => {
+    if (!clocks.length) return;
+    const end = EN_END_BEFORE.test(lower.slice(0, index)) || (cut >= 0 && index >= cut);
+    found.push({ clocks, index, end });
+  };
+  const patterns: [RegExp, (match: RegExpMatchArray) => string[]][] = [
+    // "16:00", "4:30", "4:30pm".
+    [new RegExp(String.raw`(?<![\d:])(\d{1,2}):(\d{2})(?:\s*${MERIDIEM}(?![a-z]))?(?!\d)`, "g"), (m) => clocksFor(Number(m[1]), Number(m[2]), m[3]?.replace(/[.\s]/g, ""))],
+    // "4pm", "four p.m.".
+    [new RegExp(String.raw`(?<![\d:\p{L}])${HOUR}\s*${MERIDIEM}(?![a-z])`, "gu"), (m) => clocksFor(hourOf(m[1]!), 0, m[2]!.replace(/[.\s]/g, ""))],
+    // "at 4", "my 4", "@4", "around four": not "at 4 people", "for 2 hours", "the 2 meetups".
+    [
+      new RegExp(String.raw`(?:\b(?:at|from|by|around|my)\s+|@\s*)${HOUR}\b(?![:\d])(?!\s*(?:a\.?\s?m|p\.?\s?m|o'?clock|th|st|nd|rd|days?|hours?|hrs?|minutes?|mins?|people|persons?|guests?|weeks?|months?|of|%)\b)`, "g"),
+      (m) => clocksFor(hourOf(m[1]!), 0),
+    ],
+    [new RegExp(String.raw`\b${HOUR}\s*o'?clock`, "g"), (m) => clocksFor(hourOf(m[1]!), 0)],
+    [new RegExp(String.raw`\bhalf\s+past\s+${HOUR}\b`, "g"), (m) => clocksFor(hourOf(m[1]!), 30)],
+    [/\bnoon\b|\bmidday\b/g, () => ["12:00"]],
+    [/\bmidnight\b/g, () => ["00:00"]],
+  ];
+  // Where a move goes: "to 5", "until 6". Only ever an end, so it never names the event as it is now.
+  if (move) patterns.push([new RegExp(String.raw`\b(?:to|until|till)\s+${HOUR}\b(?![:\d])(?!\s*(?:a\.?\s?m|p\.?\s?m|o'?clock|th|st|nd|rd|days?|hours?|hrs?|minutes?|mins?|people|weeks?|months?|of|%)\b)`, "g"), (m) => clocksFor(hourOf(m[1]!), 0)]);
+  for (const [pattern, clocks] of patterns) for (const match of lower.matchAll(pattern)) add(clocks(match), match.index ?? 0);
+  return found;
+}
+
+/** "2026-12-07" + n days. */
+function shiftDay(day: string, days: number): string {
+  const ms = Date.parse(`${day}T00:00:00Z`) + days * 86_400_000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH = String.raw`(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?`;
+const WEEKDAYS: [RegExp, number][] = [
+  [/\bsun(?:day)?s?\b|日曜/u, 0],
+  [/\bmon(?:day)?s?\b|月曜/u, 1],
+  [/\btue(?:s|sday)?s?\b|火曜/u, 2],
+  [/\bwed(?:nesday)?s?\b|水曜/u, 3],
+  [/\bthu(?:r|rs|rsday)?s?\b|木曜/u, 4],
+  [/\bfri(?:day)?s?\b|金曜/u, 5],
+  [/\bsat(?:urday)?s?\b|土曜/u, 6],
+];
+
+/** A real day "YYYY-MM-DD", or null (31 Feb). */
+function realDay(year: number, month: number, day: number): string | null {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date.toISOString().slice(0, 10) : null;
+}
+/** "7 Dec" this year or next; "the 7th" this month or next. */
+function datesFor(today: string, month: number | null, day: number): string[] {
+  const year = Number(today.slice(0, 4));
+  const now = Number(today.slice(5, 7));
+  const out = month
+    ? [realDay(year, month, day), realDay(year + 1, month, day)]
+    : [realDay(year, now, day), now === 12 ? realDay(year + 1, 1, day) : realDay(year, now + 1, day)];
+  return out.filter((item): item is string => item !== null);
+}
+
+/**
+ * The days a text names, as "YYYY-MM-DD", from `today`: today/tonight, tomorrow, the day after, a weekday
+ * (its next two), "7 Dec", "Dec 7th", "the 7th", "2026-12-07", 「明日」「金曜」「12月7日」. Null when it names none.
+ */
+function namedDays(text: string, today: string): string[] | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return null;
+  const days = new Set<string>();
+  let lower = text.toLowerCase();
+  const take = (pattern: RegExp, offset: number) => {
+    if (pattern.test(lower)) {
+      days.add(shiftDay(today, offset));
+      lower = lower.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), " ");
+    }
+  };
+  take(/\bday\s+after\s+tomorrow\b|明後日|あさって/u, 2);
+  take(/\btomorrow\b|\btmrw?\b|明日|あした/u, 1);
+  take(/\byesterday\b|昨日/u, -1);
+  take(/\btoday\b|\btonight\b|\bthis\s+(?:morning|afternoon|evening)\b|今日|今夜|今晩|今朝/u, 0);
+  for (const match of lower.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+    const day = realDay(Number(match[1]), Number(match[2]), Number(match[3]));
+    if (day) days.add(day);
+  }
+  const monthNumber = (word: string) => MONTHS.indexOf(word.slice(0, 3)) + 1;
+  for (const match of lower.matchAll(new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?${MONTH}(?![a-z])`, "g"))) {
+    for (const day of datesFor(today, monthNumber(match[2]!), Number(match[1]))) days.add(day);
+  }
+  for (const match of lower.matchAll(new RegExp(String.raw`\b${MONTH}\s+(\d{1,2})(?:st|nd|rd|th)?\b`, "g"))) {
+    for (const day of datesFor(today, monthNumber(match[1]!), Number(match[2]))) days.add(day);
+  }
+  for (const match of lower.matchAll(/\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b/g)) for (const day of datesFor(today, null, Number(match[1]))) days.add(day);
+  const compact = text.replace(/\s+/g, "");
+  for (const match of compact.matchAll(/(\d{1,2})月(\d{1,2})日/g)) for (const day of datesFor(today, Number(match[1]), Number(match[2]))) days.add(day);
+  for (const match of compact.replace(/\d{1,2}月\d{1,2}日/g, "").matchAll(/(?<!\d)(\d{1,2})日/g)) for (const day of datesFor(today, null, Number(match[1]))) days.add(day);
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  for (const [pattern, target] of WEEKDAYS) {
+    if (!pattern.test(lower)) continue;
+    const ahead = (target - weekday + 7) % 7;
+    days.add(shiftDay(today, ahead));
+    days.add(shiftDay(today, ahead + 7));
+  }
+  return days.size ? [...days] : null;
+}
+
+/** One clause of the owner's words, with the kind of change its verb asks for (or the clause it goes with). */
+type OwnerClause = { text: string; kind: ChangeKind | null; message: number; sentence: number };
+
+const CLAUSE_KINDS: readonly ChangeKind[] = ["undo", "draft", "add", "edit", "delete"];
+
+/**
+ * The owner's words in clauses, each with its kind: "delete the gym tomorrow and the dentist at 9, then add
+ * coffee at 11" → delete, delete, add. A clause with no verb goes with the one before it in English and the
+ * one after it in Japanese (「15時の会議、消して」); a message with no verb at all ("at 11 please") has none.
+ */
+function ownerClauses(words: readonly string[]): OwnerClause[] {
+  const out: OwnerClause[] = [];
+  words.forEach((message, messageIndex) => {
+    sentences(message).forEach((sentence, sentenceIndex) => {
+      const japanese = hasJapanese(sentence);
+      const parts = japanese
+        ? sentence.split(/[、,]\s*/).map((part) => part.trim()).filter(Boolean)
+        : clauses(sentence.replace(/^[A-Z][\p{L}'-]{1,20},\s+/u, "").replace(/[.!?]+\s*$/, ""));
+      const kinds = parts.map((part) => {
+        const compact = part.replace(/\s+/g, "");
+        return CLAUSE_KINDS.find((kind) => (japanese ? JP_VERBS[kind].test(compact) : EN_VERBS[kind].test(part))) ?? null;
+      });
+      if (japanese) for (let index = kinds.length - 2; index >= 0; index -= 1) kinds[index] ??= kinds[index + 1]!;
+      else for (let index = 1; index < kinds.length; index += 1) kinds[index] ??= kinds[index - 1]!;
+      parts.forEach((text, index) => out.push({ text, kind: kinds[index] ?? null, message: messageIndex, sentence: sentenceIndex }));
+    });
+  });
+  return out;
+}
+
+/** The title is named in this text: a word of it (three letters or more, not a generic one), its Japanese, or the whole title. */
+function titleNamed(title: string, text: string): boolean {
+  if (!title.trim() || !text.trim()) return false;
+  const said = new Set(nameTokens(text).flatMap((word) => [word, stem(word)]));
+  const own = nameTokens(title).filter((word) => !GENERIC.has(word) && !GENERIC.has(stem(word)) && (word.length >= 3 || hasJapanese(word)));
+  if (own.some((word) => said.has(word) || said.has(stem(word)))) return true;
+  if (hasJapanese(title)) {
+    const runs = title.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー]{2,}/gu) ?? [];
+    if (runs.some((run) => text.includes(run))) return true;
+  }
+  const whole = nameTokens(title).join(" ");
+  return whole.length >= 3 && ` ${nameTokens(text).join(" ")} `.includes(` ${whole} `);
+}
+
+/** Every word of a new value is in their words ("at Blue Bottle" for a place of “Blue Bottle”): the owner gave it. */
+function valueGiven(value: string, text: string): boolean {
+  const said = new Set(nameTokens(text).flatMap((word) => [word, stem(word)]));
+  const own = nameTokens(value).filter((word) => (word.length >= 3 || hasJapanese(word)) && !GENERIC.has(word));
+  if (hasJapanese(value)) {
+    const runs = value.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー]{2,}/gu) ?? [];
+    if (!runs.every((run) => text.includes(run))) return false;
+  }
+  return own.every((word) => said.has(word) || said.has(stem(word)) || /^\d+$/.test(word) && text.includes(word));
+}
+
+/**
+ * The days a clause stands for: the ones it names, else the ones its sentence names, else its message
+ * (only from clauses of `fits` kinds: "add coffee Friday, and cancel my 3pm" doesn't move the 3pm to
+ * Friday), else today.
+ */
+function clauseDays(clause: OwnerClause, all: readonly OwnerClause[], fits: (item: OwnerClause) => boolean, today: string): string[] {
+  const own = namedDays(clause.text, today);
+  if (own) return own;
+  const from = (items: OwnerClause[]) => {
+    const found = items.filter(fits).flatMap((item) => namedDays(item.text, today) ?? []);
+    return found.length ? found : null;
+  };
+  return (
+    from(all.filter((item) => item.message === clause.message && item.sentence === clause.sentence)) ??
+    from(all.filter((item) => item.message === clause.message)) ?? [today]
+  );
+}
+
+/**
+ * Why a change can't run straight away on the owner's words (null when it can), with "Ask me first" off.
+ * 6 Dec rule: their own words must name the event (an add by a word of its title; an edit or delete by
+ * a word of its title, or by its start time on the day they named, today when they named none), and what
+ * it writes must be theirs: an add at the time and day they said, with a place and notes from their words;
+ * an edit's new name, place, notes and start from their words. Only clauses asking for this kind of
+ * change, or no kind ("at 11 please"), count: a time tied to an add doesn't name the event a delete takes.
+ */
+export function quickWhy(kind: WriteKind, target: ChangeTarget | undefined, words: readonly string[]): string | null {
+  if (!target) return "it couldn't be matched to their words";
+  const all = ownerClauses(words);
+  const fits = (item: OwnerClause) => item.kind === null || item.kind === kind;
+  const mine = all.filter(fits);
+  const text = mine.map((item) => item.text).join("\n");
+  const today = target.today ?? "";
+  if (!namesTarget(target, words, kind)) return "their own words don't name this event";
+  const set = target.set ?? {};
+  if (kind === "add") {
+    const said = mine.flatMap((item) => clockMentions(item.text).filter((mention) => !mention.end).flatMap((mention) => mention.clocks));
+    if (said.length && !(target.clock && said.includes(target.clock))) return "its time isn't the one they said";
+    const days = mine.flatMap((item) => namedDays(item.text, today) ?? []);
+    if (days.length && !(target.day && days.includes(target.day))) return "its day isn't the one they said";
+  }
+  if (set.title !== undefined && set.title.trim() && !valueGiven(set.title, text)) return "its new name isn't in their words";
+  if (set.location !== undefined) {
+    if (set.location.trim() ? !valueGiven(set.location, text) : kind === "edit" && !/\b(?:place|location|venue|address|where)\b|場所/i.test(text)) {
+      return "the place isn't from their words";
+    }
+  }
+  if (set.notes !== undefined) {
+    if (set.notes.trim() ? !valueGiven(set.notes, text) : kind === "edit" && !/\bnotes?\b|\bdescription\b|メモ/i.test(text)) return "the notes aren't from their words";
+  }
+  if (kind === "edit" && set.moves) {
+    if (!set.clock && !set.day) return "its new time couldn't be checked against their words";
+    const clocks = mine.flatMap((item) => clockMentions(item.text, true).flatMap((mention) => mention.clocks));
+    if (set.clock && set.clock !== target.clock && !clocks.includes(set.clock)) return "its new time isn't the one they said";
+    const days = mine.flatMap((item) => namedDays(item.text, today) ?? []);
+    if (set.day && set.day !== target.day && !days.includes(set.day)) return "its new day isn't the one they said";
+  }
+  return null;
+}
+
+/**
+ * The owner's own words name this change's event: a word of its title (three letters or more, not a
+ * generic one like "meeting", "Friday" or "delete"), its whole title, or, for an edit or delete (the event
+ * as it is now), its start time where they said it as the event now ("cancel my 3pm", not "move it to
+ * 3pm"), on a day they named (today when they named none). Only their clauses asking for this kind of
+ * change, or none, count. Text from a service proposing one more change of a kind they asked for doesn't
+ * name what they named, so it waits for their yes instead of running.
+ */
+export function namesTarget(target: ChangeTarget, words: readonly string[], kind: WriteKind): boolean {
+  const all = ownerClauses(words);
+  const fits = (item: OwnerClause) => item.kind === null || item.kind === kind;
+  const mine = all.filter(fits);
+  if (!mine.length) return false;
+  if (target.title && titleNamed(target.title, mine.map((item) => item.text).join("\n"))) return true;
+  if (kind === "add" || !target.clock || !target.day || !target.today) return false;
+  return mine.some(
+    (clause) =>
+      clockMentions(clause.text, clause.kind === "edit").some((mention) => !mention.end && mention.clocks.includes(target.clock!)) &&
+      clauseDays(clause, all, fits, target.today!).includes(target.day!),
+  );
 }
 
 /** A read-back as a pattern: its words in order, anything but letters and digits between, and nothing more of the sentence after it. */

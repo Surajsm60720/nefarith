@@ -33,7 +33,7 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     }
 
     /// Something it can do: `read` looks things up, `draft` makes something you can still throw
-    /// away, `write` changes your data (always asks first).
+    /// away, `write` changes your data (asks first unless "Ask me first" is off).
     struct Action: Decodable, Sendable, Equatable, Identifiable {
         let id: String
         let tier: String
@@ -135,6 +135,9 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var auth: Auth = .none
     /// Drafts and writes may run (off by default; turned on only from this app).
     var allowChanges: Bool = false
+    /// "Ask me first": a change is read back and waits for the owner's yes (on by default; turned off only
+    /// from this app). Off, a change they ask for that names its event runs straight away.
+    var askFirst: Bool = true
     var accounts: [Account] = []
 
     /// Its config is set here (or by the hub's environment), never from a page.
@@ -144,6 +147,8 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var reads: [Action] { actions.filter { $0.tier == "read" } }
     /// What she can change: drafts and writes.
     var changes: [Action] { actions.filter { $0.tier != "read" } }
+    /// Changes to their data (not drafts): "Ask me first" is about these.
+    var writes: [Action] { actions.filter { $0.tier == "write" } }
 
     /// Tokens typed by hand (not the client secret an OAuth app uses).
     var handTokens: [Secret] { auth.isOAuth ? [] : secrets }
@@ -196,7 +201,7 @@ extension HubConnector {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError
-        case category, icon, docs, auth, allowChanges, accounts
+        case category, icon, docs, auth, allowChanges, askFirst, accounts
     }
 
     /// An older hub sends none of the newer fields; those read as their defaults.
@@ -218,6 +223,7 @@ extension HubConnector {
         docs = try? c.decodeIfPresent(String.self, forKey: .docs)
         auth = (try? c.decodeIfPresent(Auth.self, forKey: .auth)) ?? .none
         allowChanges = (try? c.decodeIfPresent(Bool.self, forKey: .allowChanges)) ?? false
+        askFirst = (try? c.decodeIfPresent(Bool.self, forKey: .askFirst)) ?? true
         accounts = (try? c.decodeIfPresent([Account].self, forKey: .accounts)) ?? []
     }
 }
