@@ -69,7 +69,9 @@ final class LiveSignInBrowser: NSObject, SignInBrowser, ASWebAuthenticationPrese
     func authorize(_ url: URL, scheme: String) async throws -> URL {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, any Error>) in
-                let session = ASWebAuthenticationSession(url: url, callback: .customScheme(scheme)) { callback, error in
+                // `@Sendable` keeps this closure off the main actor: AuthenticationServices calls it
+                // on its own XPC queue, and a main-actor closure there traps at the isolation check.
+                let session = ASWebAuthenticationSession(url: url, callback: .customScheme(scheme)) { @Sendable callback, error in
                     if let callback {
                         continuation.resume(returning: callback)
                     } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {

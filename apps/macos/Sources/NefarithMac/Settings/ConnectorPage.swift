@@ -136,6 +136,16 @@ struct ConnectorPage: View {
                         .buttonStyle(.glass)
                         .help(docs.absoluteString)
                 }
+                if let hint = Self.registerHints[connector.id] {
+                    CardRow {
+                        Text(hint)
+                            .font(.callout).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } trailing: {
+                        EmptyView()
+                    }
+                }
             }
             let rows = setupRows
             ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
@@ -151,6 +161,13 @@ struct ConnectorPage: View {
             }
         }
     }
+
+    /// What their registration form asks for that isn't obvious, by connector id.
+    static let registerHints: [String: String] = [
+        "anilist": "Redirect URL: nefarith://oauth/anilist",
+        "myanimelist": "App Type: other. App Redirect URL: nefarith://oauth/mal",
+        "github": "No webhook needed: under Webhook, untick Active and the URL field goes away. Tick Enable Device Flow and leave Callback URL empty.",
+    ]
 
     private enum SetupRow: Identifiable {
         case field(HubConnector.Field)
