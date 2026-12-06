@@ -454,6 +454,8 @@ final class NativeTalk {
                     if data["type"] as? String == "open", let view = data["view"] as? String {
                         Self.log("open \(view)")
                         openView(view)
+                    } else if data["type"] as? String == "clipboard" {
+                        copyToClipboard(data)
                     } else {
                         // Open an app, change a window, arrange several: in order, each reported back.
                         runMacAction(data)
@@ -611,6 +613,20 @@ final class NativeTalk {
         }
     }
     private var windowWork: Task<Void, Never>?
+
+    /// A draft she made, put on the clipboard (`{type:"clipboard", text}`: a Gmail draft's text).
+    /// Not an app or window change, so "Let her control apps and windows" doesn't apply. The pill
+    /// says so quietly; with the stage in front, the page says it.
+    func copyToClipboard(_ data: [String: Any]) {
+        guard let text = ClipboardAction.text(data) else {
+            Self.log("clipboard: nothing to copy")
+            return
+        }
+        let copied = ClipboardAction.copy(text, to: .general)
+        Self.log("clipboard: \(copied ? "copied \(text.count) characters" : "failed")")
+        if copied { note("Copied to the clipboard") } else { show(.windowTrouble("Couldn't copy to the clipboard")) }
+        if let id = data["id"] as? String { Self.report(id: id, MacReport(status: copied ? "done" : "failed")) }
+    }
 
     /// What the hub hears back: a status from apps/hub/mac-results.ts and a few words of detail.
     struct MacReport: Equatable, Sendable {
@@ -939,5 +955,25 @@ extension NativeTalk {
             log("reminder: no audio (\(error.localizedDescription))")
             return nil
         }
+    }
+}
+
+/// The hub's `{type:"clipboard", text}` action: a draft's text for the owner to paste.
+enum ClipboardAction {
+    /// Longer than any draft; a runaway answer isn't pasted whole.
+    static let limit = 100_000
+
+    /// The text to copy, or nil when the action isn't one or carries nothing.
+    nonisolated static func text(_ data: [String: Any]) -> String? {
+        guard data["type"] as? String == "clipboard", let text = data["text"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return String(text.prefix(limit))
+    }
+
+    /// Replaces what's on `pasteboard` with the text.
+    @MainActor
+    static func copy(_ text: String, to pasteboard: NSPasteboard) -> Bool {
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 }

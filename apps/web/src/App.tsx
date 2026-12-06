@@ -63,6 +63,7 @@ import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
+import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
@@ -785,6 +786,12 @@ export default function App() {
             // An app on the Mac: only the Mac app can open it (the hub sends this only to it).
             const mac = macMessage(action);
             if (mac) postNative(mac);
+            // A draft she wrote: the Mac app copies it; in a browser the page does.
+            if (action.type === "clipboard") {
+              void copyFromAction(action).then((line) => {
+                if (line) setStatusText(line, line === NOT_COPIED);
+              });
+            }
           } else if (eventName === "agent") {
             const arriving = payload as {
               id?: string;

@@ -7,17 +7,21 @@ import type { Connectors } from "./gateway.ts";
  * /api/connectors…: the Mac's Settings › Connections, and the Connections section of
  * the page's Settings tab in a browser.
  * No route ever returns a token. Every change goes out as a `connectors`
- * event on /api/events ({ changed: id | "master" }); pages refetch the list.
+ * event on /api/events ({ changed: id | "master" }, plus `refresh: account` when
+ * an account's access token stopped working); pages refetch the list.
  */
 
 const patchBody = z
   .object({
     enabled: z.boolean().optional(),
+    allowChanges: z.boolean().optional(),
     config: z.record(z.string(), z.string().max(2000)).optional(),
   })
   .strict();
 /** Values are never echoed back in an error. */
 const secretsBody = z.record(z.string().min(1).max(64), z.string().max(8192).nullable());
+/** Account ids as the provider gives them (a user id), `default`, or `new` for a fresh sign-in. */
+const accountParam = z.string().min(1).max(200).regex(/^[^\u0000-\u001f/]+$/);
 const callsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() });
 
 const zodError = (error: z.ZodError) =>
@@ -69,16 +73,38 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     return result;
   });
 
-  app.put("/api/connectors/:id/secrets", async (request, reply) => {
-    if (!fromNativeClient(request)) {
-      return reply.code(403).send({ error: "Tokens are added in the Mac app.", reason: "native-only" });
-    }
+  const nativeOnly = (reply: FastifyReply) => reply.code(403).send({ error: "Tokens are added in the Mac app.", reason: "native-only" });
+
+  /** Tokens for one account. `new` (or an account not seen before) is a sign-in: the hub asks the service whose it is. */
+  async function putSecrets(request: FastifyRequest, reply: FastifyReply, account: string, legacy = false) {
+    if (!fromNativeClient(request)) return nativeOnly(reply);
     const id = idOf(request);
     if (!connectors.has(id)) return notFound(reply);
+    const who = accountParam.safeParse(account);
+    if (!who.success) return reply.code(400).send({ error: "That isn't an account.", reason: "invalid" });
     const parsed = secretsBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send each token as a string, or null to clear it.", reason: "invalid" });
-    const result = connectors.setSecrets(id, parsed.data);
-    if (!result.ok) return reply.code(400).send({ error: result.error, reason: "invalid" });
-    return { secrets: result.secrets };
+    const result = await connectors.setAccountSecrets(id, who.data, parsed.data);
+    if (!result.ok) return reply.code(result.reason === "identify" ? 502 : 400).send({ error: result.error, reason: result.reason });
+    // The old route answers as it always did.
+    if (legacy) return { secrets: result.secrets };
+    return { account: result.account, secrets: result.secrets, accounts: result.accounts };
+  }
+
+  /** The old route: account `default`. */
+  app.put("/api/connectors/:id/secrets", async (request, reply) => putSecrets(request, reply, "default", true));
+
+  app.put("/api/connectors/:id/accounts/:account/secrets", async (request, reply) =>
+    putSecrets(request, reply, (request.params as { account: string }).account),
+  );
+
+  /** Sign out: the account's tokens and who it was go. */
+  app.delete("/api/connectors/:id/accounts/:account", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Signing out happens in the Mac app.", reason: "native-only" });
+    const id = idOf(request);
+    if (!connectors.has(id)) return notFound(reply);
+    const result = connectors.signOut(id, (request.params as { account: string }).account);
+    if (!result.ok) return reply.code(404).send({ error: result.error, reason: "not-found" });
+    return { accounts: result.accounts };
   });
 }

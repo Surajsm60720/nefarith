@@ -12,16 +12,16 @@ Each connection is called a connector in the code and in some messages. They mea
 
 **Every connector is off until you turn it on.** Nothing is read from a service you haven't switched on in Settings › Connections. If you ask about something whose connector is off, she says so and tells you where to turn it on.
 
-**They only read, for now.** A connector can look things up. It can't post, send, change, delete or buy anything. Actions that write are planned, and they'll wait for a step where you confirm each one before it happens.
+**They read, and change only with your say-so.** Most connectors only look things up. A few can also make something (a Gmail draft) or change something (a calendar event), and only while you've turned on **Allow changes** for that connector. A draft is made only when your message asks for one. A change is read back to you in one sentence first and runs only after a clear yes. Nothing can send mail, post or buy anything.
 
 **She asks through one gateway.** The companions never talk to a service directly. Every request goes through the hub (the part of Nefarith that runs in the background on your Mac), which checks before each call that:
 
 - connectors are allowed at all (there's one switch for all of them),
 - this connector is on, and has its token and address if it needs them,
 - the thing she asked for is one of the connector's fixed actions, with valid inputs,
-- the action only reads.
+- the action only reads, or, for a draft or a change, that changes are allowed and you asked (and said yes).
 
-If any check fails, she gets a short reason she can say out loud, such as "This Mac is off. The owner can turn it on in Settings › Connections." A call that takes longer than 10 seconds is stopped.
+If any check fails, she gets a short reason she can say out loud, such as "System Analyzer is off. The owner can turn it on in Settings › Connections." A call that takes longer than 10 seconds is stopped.
 
 **Tokens stay in your Mac's Keychain.** When a service needs a token (a key that proves the account is yours), you paste it into the Mac app once. The app keeps it in the macOS Keychain and hands it to the hub, which holds it in memory only. It isn't written to Nefarith's database or settings, no screen shows it again, and the companions never see it. The address a token is sent to can only be changed in the Mac app, so a web page can't send your token somewhere else.
 
@@ -50,14 +50,16 @@ You can also just ask. "Which connections do you have?" gets you the list and wh
 
 | Connector | What it's for | Status | Token |
 | --- | --- | --- | --- |
-| [This Mac](system.md) | Disk space, memory, battery, uptime and load of the Mac the hub runs on | Available | None |
-| [AniList](anilist.md) | What you're watching, what airs next, your list and stats | Planned | Optional, for a private list |
-| [MyAnimeList](myanimelist.md) | The same questions as AniList, for MAL users | Planned | Client ID |
-| [GitHub](github.md) | What needs your attention, whether CI passed, a PR's state | Planned | Fine-grained, read-only |
-| [Prometheus](prometheus.md) | Is the homelab OK: alerts, targets that are down, disk and memory per machine | Planned | Optional |
-| [Grafana](grafana.md) | Grafana's alerts, dashboard links, recent events | Planned | Service account token |
+| [System Analyzer](system.md) | Checks your disk storage, memory, battery and what's using your Mac | Available | None |
+| [AniList](anilist.md) | What you're watching, what airs next, your list, recent changes and stats | Available | Sign-in, with your own client ID |
+| [MyAnimeList](myanimelist.md) | The same questions as AniList, for MAL users | Available | Sign-in, with your own client ID |
+| [GitHub](github.md) | What needs you, PRs, commits, project status, CI runs and workflows | Available | Sign-in (your own GitHub App, read-only) |
+| [Prometheus](prometheus.md) | Is the homelab OK: alerts, targets that are down, uptime, CPU, memory and disk per machine, any PromQL | Available | Optional |
+| [Grafana](grafana.md) | Grafana's alerts, dashboard links, recent events, metrics through its Prometheus data source | Available | Service account token, or username and password |
+| [Gmail](gmail.md) | Unread mail, search, reading a message, drafts (never sends) | Available | Sign-in (your own Google Cloud client) |
+| [Google Calendar](google-calendar.md) | What's on, free time, adding and changing events after your yes | Available | Sign-in (your own Google Cloud client) |
+| [Apple Calendar](calendar.md) | Every calendar on your Mac: what's on, free time, changes after your yes | Available | None (you allow Calendar access once) |
 | [Music](music.md) | Suggestions from what you've told them you like | Planned | None |
-| [Calendar](calendar.md) | Today, the next few days, when you're free | Planned | None (macOS asks once) |
 | [WaniKani](ideas.md#wanikani) | Reviews and lessons waiting | Idea | API token |
 | [Anki](ideas.md#anki) | Cards due today | Idea | None |
 | [Weather](ideas.md#weather) | "Do I need an umbrella?" | Idea | None |

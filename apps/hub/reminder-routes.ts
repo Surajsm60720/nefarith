@@ -1,3 +1,4 @@
+import { fromNativeClient } from "./connectors/routes.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { isAgentId } from "./agents.ts";
@@ -89,10 +90,11 @@ export function registerReminderRoutes(
    * fired reminders the page hasn't marked seen come again, so a nudge missed
    * while the page was shut arrives when it opens.
    */
-  app.get("/api/events", async (_request, reply) => {
+  app.get("/api/events", async (request, reply) => {
     const zone = timeZone();
     const missed = db.reminders.unseenFired().map((reminder) => ["reminder", { ...reminderEvent(db, reminder, zone), replay: true }] as [string, unknown]);
-    events.connect(reply, [...missed, ...(deps.onConnect?.() ?? [])]);
+    // The Mac app's stream also carries hub → Mac requests (mac-requests.ts); a page's never does.
+    events.connect(reply, [...missed, ...(deps.onConnect?.() ?? [])], { native: fromNativeClient(request) });
   });
 
   /**

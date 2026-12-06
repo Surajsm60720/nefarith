@@ -49,6 +49,18 @@ describe("fastify routes", () => {
     assert.equal(body.launcher, process.env.NEF_LAUNCHER?.trim() || "terminal");
   });
 
+  it("takes Mac replies only from the Mac app, and asks nothing of a Mac that isn't connected", async () => {
+    const { macRequests, MacUnavailable } = await import("./mac-requests.ts");
+    const id = "00000000-0000-4000-8000-000000000000";
+    const page = await app.inject({ method: "POST", url: "/api/mac/replies", payload: { id, ok: true }, headers: { "x-nef-client": "macos", origin: "http://127.0.0.1:5173" } });
+    assert.equal(page.statusCode, 403);
+    const mac = await app.inject({ method: "POST", url: "/api/mac/replies", payload: { id, ok: true }, headers: { "x-nef-client": "macos" } });
+    assert.deepEqual(mac.json(), { waiting: false });
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/replies", payload: { id: "x" }, headers: { "x-nef-client": "macos" } })).statusCode, 400);
+    // No Mac app stream is open in this test: the request fails at once instead of waiting.
+    await assert.rejects(macRequests.ask("calendar", "status", {}), (error: unknown) => error instanceof MacUnavailable);
+  });
+
   it("shares settings: a voice change applies without a restart, and other sites can't change it", async () => {
     const before = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string } };
     const target = before.speech.value === "kokoro" ? "qwen" : "kokoro";

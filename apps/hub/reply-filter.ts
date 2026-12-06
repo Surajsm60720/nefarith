@@ -475,6 +475,18 @@ const META_SUBJECT =
 const META_PREFIXES = ["the message", "this message", "their message", "the hint", "the context line", "the owner", "the user", "they're asking", "they are asking", "they didn't", "they haven't", "they never", "they skipped", "they ignored", "they dodged", "they brushed off", "they sidestepped"];
 const REASONING =
   /\bso i(?:'ll| will| should| need to| want to| have to|'m (?:not )?going to| am (?:not )?going to|'m not (?:moving on|dropping|letting))\b|\bi should (?:ask|answer|reply|respond|keep|check|say|name|mention|take|treat|go|stay)\b|\bbefore i say\b|\bthe hint (?:says|tells|asks|wants)\b|\bi'll take (?:that|it) at face value\b/i;
+/*
+ * Her plan for a tool call, said out loud (6 Dec, a Prometheus turn: "The
+ * owner is asking about server uptime… I'll pull the health picture."). The
+ * owner or user as the one asking is her narrating them to herself; she talks
+ * to them as "you". Right after such a sentence, a plan to look something up
+ * ("I'll pull…", "Let me check…", "I need to query…") goes with it. A plain
+ * "Let me check the disk." on its own is speech and stays.
+ */
+const OWNER_ASKS =
+  /^(?:\*\*)?the (?:owner|user)(?:'s| is| was| has| just| also| now| still)*\s+(?:asking|asked|asks|wants|wanted|would like|requesting|requested|requests|curious|wondering|interested in|looking for)\b/i;
+const PLAN =
+  /^(?:\*\*)?(?:(?:so|okay|ok|alright|right|first|now),?\s+)?(?:i(?:'ll| will| need to| have to| should| must|'m going to| am going to| want to)|let me|let's)\s+(?:(?:quickly|just|also|go|first|then)\s+)*(?:check|pull|look|grab|get|fetch|query|run|see|find|read|use|dig|scan|peek|search|gather|have a look|take a look)\b/i;
 const THIRD_PERSON_VERB = String.raw`(?:should|needs? to|must|has to|is going to|wants to|will (?:ask|answer|reply|respond|say|tell|check)|decides|replies|responds|answers)`;
 
 function plainHead(text: string): string {
@@ -531,7 +543,7 @@ function metaCut(line: string, names: string[]): number {
     // worded without HELP_SAID words ("Go to the hospital now.") is never cut.
     for (const [index, range] of sentences.entries()) {
       if (HELP_SAID.test(text(range))) break;
-      if (REASONING.test(text(range))) cut = range[1];
+      if (REASONING.test(text(range)) || OWNER_ASKS.test(plainHead(text(range))) || (cut === range[0] && PLAN.test(plainHead(text(range))))) cut = range[1];
       else if (index > 0 && !META_SUBJECT.test(plainHead(text(range)))) break;
     }
   } else if (namesHerself(text(first), names)) {
@@ -579,15 +591,126 @@ function metaLead(text: string, final: boolean, names: string[]): { from: number
   return result(null);
 }
 
-/** Drop her leading reasoning; `final` closes the last line. */
+/** Drop her leading reasoning, and any later line that opens on the owner asking; `final` closes the last line. */
 export function dropMetaLead(text: string, final: boolean, names: string[]): string {
   const { from, to } = metaLead(text, final, names);
-  return to > from ? text.slice(0, from) + text.slice(to) : text;
+  return dropOwnerNarration(to > from ? text.slice(0, from) + text.slice(to) : text, final);
 }
 
-/** Offset of an open lead line that may be her reasoning (held whole until it ends), or null. */
+/** Offset of an open line that may be her reasoning (held whole until it ends), or null. */
 export function metaLeadHold(text: string, names: string[]): number | null {
-  return metaLead(text, false, names).hold;
+  const lead = metaLead(text, false, names).hold;
+  const owner = ownerNarrationHold(text);
+  return lead == null ? owner : owner == null ? lead : Math.min(lead, owner);
+}
+
+/*
+ * Past the lead, too: a tool round's words start a new line, so planning
+ * before a later call ("The owner also asked about CPU. I need to check the
+ * processes next.") is a line of its own. A closed line that opens on the
+ * owner or user asking loses its sentences up to the last one of that shape
+ * (a plan right after it included); the whole line, newline and all, when
+ * nothing else is on it. Never the whole reply.
+ */
+function dropOwnerNarration(text: string, final: boolean): string {
+  if (!/\bthe (?:owner|user)\b/i.test(text)) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let changed = false;
+  for (const [index, line] of lines.entries()) {
+    const closed = index < lines.length - 1 || final;
+    const cut = closed && OWNER_ASKS.test(plainHead(line)) ? metaCut(line, []) : 0;
+    if (!cut) {
+      out.push(line);
+      continue;
+    }
+    changed = true;
+    // A line that was all narration goes with its newline; the last line leaves an empty end.
+    if (cut < line.length) out.push(line.slice(cut));
+    else if (index === lines.length - 1) out.push("");
+  }
+  if (!changed) return text;
+  const result = out.join("\n");
+  // Never empty a reply: if that was all she said, keep it at the end.
+  return final && !HAS_WORDS.test(result) ? text : result;
+}
+
+/** An open line that may yet open on the owner or user asking: held whole until it ends. */
+function ownerNarrationHold(text: string): number | null {
+  const start = text.lastIndexOf("\n") + 1;
+  const head = plainHead(text.slice(start)).toLowerCase();
+  if (!head) return null;
+  return ["the owner", "the user"].some((prefix) => prefix.startsWith(head) || head.startsWith(prefix)) ? start : null;
+}
+
+/*
+ * Her plan for a lookup, said as she starts a round (live check, 6 Dec: "Battery
+ * and memory are a separate check, and I only have the system overview and
+ * process list from here, so I'll pull those now." before a System Analyzer
+ * call). Read only in a round's lead line: the reply's first line, or the
+ * first line after a tool round. A sentence there that plans a lookup ("so
+ * I'll pull those", "I need to check the processes", "I'll query it") or
+ * names her connectors is dropped; each sentence of that line is held until
+ * it ends (speech goes by sentences anyway). A plain "Let me check the disk
+ * and battery." is speech and stays, as does "so I'll check in tomorrow".
+ */
+const PLAN_FILLER = String.raw`(?:(?:quickly|just|also|go|first|then|now|and)\s+)*`;
+const LOOKUP_VERB = String.raw`(?:pull|fetch|query|look(?!\s+(?:after|forward|out for))|check(?!\s+(?:in|back|on you|up on you)\b)|dig|scan|search|run (?:a |the |some )?(?:check|query|scan|search))`;
+const PLAN_SHAPES = [
+  // "…, so I'll pull those now", "then I'll check the processes".
+  new RegExp(String.raw`\b(?:so|then|first)\s*,?\s+(?:i(?:'ll| will|'m going to| am going to| need to| should| have to| must)|let me)\s+${PLAN_FILLER}${LOOKUP_VERB}\b`, "i"),
+  // "I need to check the processes next.", "I should pull uptime first."
+  new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?i(?: need to| have to| should| must|'m going to| am going to)\s+${PLAN_FILLER}${LOOKUP_VERB}\b`, "i"),
+  // "I'll pull the health picture.", "I'll query Prometheus."
+  new RegExp(String.raw`^(?:(?:okay|ok|alright|right|first|now),?\s+)?(?:i'll|i will|let me)\s+${PLAN_FILLER}(?:pull|fetch|query)\b`, "i"),
+  // Her tools by name, before she's used them: "Let me check the system connector."
+  /\b(?:connectors?|system analyzer|top_processes|tool calls?|the tool)\b/i,
+];
+
+export function isPlanSentence(sentence: string): boolean {
+  const head = plainHead(sentence);
+  return PLAN_SHAPES.some((shape) => shape.test(head));
+}
+
+/**
+ * Drop lookup plans from the lead line that starts at `from` (everything
+ * before it is already out); `final` closes it, and so does
+ * `lastLineClosed` (the stream's newline came, though a filter before this one
+ * still holds it). `hold` is where an open sentence of that line starts, or
+ * null. Never empties a reply.
+ */
+export function dropPlans(text: string, final: boolean, from = 0, lastLineClosed = false): { text: string; hold: number | null } {
+  const start = from + /^\s*/.exec(text.slice(from))![0].length;
+  if (start >= text.length) return { text, hold: null };
+  const newline = text.indexOf("\n", start);
+  const lineEnd = newline < 0 ? text.length : newline;
+  const line = text.slice(start, lineEnd);
+  const closedLine = newline >= 0 || final || lastLineClosed;
+  const pieces = lineSentences(line);
+  let kept = "";
+  let open: string | null = null;
+  let dropped = false;
+  for (const [index, range] of pieces.entries()) {
+    const piece = line.slice(...range);
+    // The line's last piece may still grow until the line closes: held, judged later.
+    if (index === pieces.length - 1 && !closedLine) {
+      kept += piece;
+      // With its spaces: if it's dropped, they go with it.
+      if (HAS_WORDS.test(piece)) open = piece;
+      break;
+    }
+    if (isPlanSentence(piece)) dropped = true;
+    else kept += piece;
+  }
+  const holdIn = (keptLine: string) => (open == null ? null : start + keptLine.length - open.length);
+  if (!dropped) return { text, hold: holdIn(kept) };
+  // Pieces carry their leading spaces: with the first one gone, the next starts the line.
+  kept = kept.replace(/^[ \t]+/, "");
+  // A line that was all plan goes with its newline.
+  const out = text.slice(0, start) + kept + (!kept.trim() && newline >= 0 ? text.slice(newline + 1) : text.slice(lineEnd));
+  // Never empty a reply: if that was all she said, keep it at the end.
+  if (final && !HAS_WORDS.test(out)) return { text, hold: null };
+  return { text: out, hold: holdIn(kept) };
 }
 
 /*
@@ -599,7 +722,7 @@ export function metaLeadHold(text: string, names: string[]): number | null {
  */
 
 /** Every tool the hub gives a companion (HUB_TOOLS); a test keeps the two in step. */
-export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "add_note", "edit_note", "find_notes", "open_view", "open_app", "control_window", "arrange_windows", "list_connectors", "connector_invoke"] as const;
+export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "add_note", "edit_note", "find_notes", "open_view", "open_app", "control_window", "arrange_windows", "list_connectors", "connector_invoke", "connector_confirm"] as const;
 const TOOL_ALT = HUB_TOOL_NAMES.join("|");
 /** Markup a pseudo call may sit behind: backticks, bold, a bullet, a bracket. */
 const CALL_MARKUP = String.raw`[ \t\`*_>\-•\[(]*`;

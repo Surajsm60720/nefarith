@@ -1769,6 +1769,179 @@
   color: var(--danger);
 }
 
+.connector-group {
+  display: grid;
+  gap: 6px;
+}
+
+.connector-group-title {
+  margin: 4px 2px 0;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+
+/* The connector's kind as a small tile, like the Mac's list. */
+.connector-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--cat, #6b6680);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.connector-icon.cat-system { --cat: #5f7894; }
+.connector-icon.cat-media { --cat: #c44468; }
+.connector-icon.cat-coding { --cat: #45424f; }
+.connector-icon.cat-homelab { --cat: #2a8a51; }
+.connector-icon.cat-mail { --cat: #2f6fc8; }
+.connector-icon.cat-calendar { --cat: #c8452f; }
+.connector-icon.cat-other { --cat: #7f52c8; }
+
+/* A service's own logo: full-colour marks on a neutral tile, app-style icons as their own tile. */
+.connector-logo {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.connector-logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.connector-logo picture {
+  display: contents;
+}
+
+.connector-icon.connector-logo.tile {
+  background: #fff;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.1), 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.connector-icon.connector-logo.bleed {
+  background: none;
+  outline: 0.5px solid rgb(0 0 0 / 0.1);
+  outline-offset: -0.5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .connector-icon.connector-logo.tile {
+    background: #303033;
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.1), 0 1px 2px rgb(0 0 0 / 0.3);
+  }
+
+  .connector-icon.connector-logo.bleed {
+    outline-color: rgb(255 255 255 / 0.14);
+  }
+}
+
+.connector-head .connector-title {
+  flex: 1;
+}
+
+.connector-accounts {
+  display: grid;
+  gap: 4px;
+}
+
+.connector-accounts ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.connector-accounts .logs-note {
+  margin: 0;
+}
+
+.connector-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.connector-avatar {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: linear-gradient(#8c87a3, #5e5a73);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ink) 15%, transparent);
+}
+
+.connector-initials {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 0.66rem;
+  font-weight: 650;
+}
+
+.connector-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.connector-account-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.connector-account-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-account-detail {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-account-state {
+  margin-left: auto;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #8a5410;
+}
+
+.connector-tier {
+  color: var(--muted);
+}
+
+.connector-changes {
+  margin: 4px 0 0;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.connector-changes.on {
+  color: var(--teal-text);
+}
+
 .connector-master {
   display: grid;
   justify-items: start;
@@ -1856,6 +2029,10 @@
 
   .connector-env {
     background: rgb(255 255 255 / 0.08);
+  }
+
+  .connector-account-state {
+    color: #e6a565;
   }
 }
 

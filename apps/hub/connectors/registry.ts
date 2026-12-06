@@ -1,8 +1,26 @@
+import { anilistConnector } from "./builtin/anilist.ts";
+import { appleCalendarConnector } from "./builtin/applecalendar.ts";
+import { gmailConnector } from "./builtin/gmail.ts";
+import { googleCalendarConnector } from "./builtin/googlecalendar.ts";
+import { githubConnector } from "./builtin/github.ts";
+import { grafanaConnector } from "./builtin/grafana.ts";
+import { myAnimeListConnector } from "./builtin/myanimelist.ts";
+import { prometheusConnector } from "./builtin/prometheus.ts";
 import { systemConnector } from "./builtin/system.ts";
-import type { ConnectorAdapter, ConnectorManifest, ConnectorStatus } from "./types.ts";
+import type { ConnectorAdapter, ConnectorAuth, ConnectorManifest, ConnectorStatus } from "./types.ts";
 
 /** Every built-in connector. Add one here and the tab, the Mac token fields, the turn context and the tools pick it up. */
-export const BUILTIN_CONNECTORS: readonly ConnectorAdapter[] = Object.freeze([systemConnector]);
+export const BUILTIN_CONNECTORS: readonly ConnectorAdapter[] = Object.freeze([
+  systemConnector,
+  anilistConnector,
+  myAnimeListConnector,
+  githubConnector,
+  prometheusConnector,
+  grafanaConnector,
+  gmailConnector,
+  googleCalendarConnector,
+  appleCalendarConnector,
+]);
 
 /** Adapters by id, listed in a stable order (by id). */
 export function createRegistry(adapters: readonly ConnectorAdapter[]) {
@@ -30,25 +48,30 @@ export function secretEnvName(connectorId: string, key: string): string {
 export function connectorStatus(args: {
   master: boolean;
   enabled: boolean;
-  manifest: Pick<ConnectorManifest, "secrets" | "config">;
+  manifest: Pick<ConnectorManifest, "secrets" | "config" | "secretsOneOf">;
   hasSecret: (key: string) => boolean;
   config: Record<string, string>;
   lastError: string | null;
+  /** Sign-in connectors: whether any account holds an access token. Left out for the others. */
+  signedIn?: boolean;
 }): ConnectorStatus {
   if (!args.master) return "master_off";
   if (!args.enabled) return "off";
-  if (args.manifest.secrets.some((secret) => !args.hasSecret(secret.key))) return "needs_secret";
+  if (args.manifest.secrets.some((secret) => !secret.optional && !args.hasSecret(secret.key))) return "needs_secret";
+  const oneOf = args.manifest.secretsOneOf;
+  if (oneOf?.length && !oneOf.some((group) => group.every((key) => args.hasSecret(key)))) return "needs_secret";
   if (args.manifest.config.some((field) => field.required && !args.config[field.key]?.trim())) return "needs_config";
+  if (args.signedIn === false) return "needs_secret";
   if (args.lastError) return "error";
   return "ready";
 }
 
-/** The text for the UI and for her. */
-export function statusText(status: ConnectorStatus, lastError: string | null): string {
+/** The text for the UI and for her. A sign-in connector with nobody signed in says so instead of asking for a token. */
+export function statusText(status: ConnectorStatus, lastError: string | null, auth: ConnectorAuth["kind"] = "token"): string {
   switch (status) {
     case "master_off": return "Connectors are turned off.";
     case "off": return "Off.";
-    case "needs_secret": return "Needs a token.";
+    case "needs_secret": return auth === "oauth" ? "Not signed in." : "Needs a token.";
     case "needs_config": return "Needs its address.";
     case "error": return oneLine(lastError ?? "It failed.");
     case "ready": return "On.";

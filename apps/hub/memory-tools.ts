@@ -116,9 +116,10 @@ export type ToolOutcome = {
   is_error?: boolean;
   /**
    * "found": a search came back (find_notes); she still has to say what it found. "read": a connector
-   * answered (outside data); "declined": a connector refused, and she says why plainly.
+   * answered (outside data); "declined": a connector refused, and she says why plainly. "pending": a
+   * connector change waits for the owner's yes; she reads it back and asks.
    */
-  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused" | "opened" | "unavailable" | "found" | "read" | "declined";
+  status: "saved" | "proposed" | "closed" | "corrected" | "cancelled" | "duplicate" | "refused" | "opened" | "unavailable" | "found" | "read" | "declined" | "pending";
   /** The result holds something the owner should hear once (the reminder notice): she gets to say it. */
   tellOwner?: boolean;
 };
@@ -504,7 +505,7 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
   return outcomes.every((outcome) =>
-    outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" || outcome.status === "read" || outcome.status === "declined" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+    outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" || outcome.status === "read" || outcome.status === "declined" || outcome.status === "pending" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );
 }
 
@@ -527,8 +528,11 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   const declined = outcomes.some((outcome) => outcome.status === "declined")
     ? " The connector couldn't be read: say why in a few plain words, as the result puts it, and don't guess what it would have said."
     : "";
+  const pending = outcomes.some((outcome) => outcome.status === "pending")
+    ? " Nothing has changed yet: read the change in the connector_pending back to them in one plain sentence and ask if you should go ahead. Don't say it's done, and don't confirm it in this reply."
+    : "";
   if (!args.spoken.trim()) {
-    return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${found}${read}${declined}${tell}`;
+    return `They haven't heard anything from you yet: answer them now, briefly, in your own voice, starting with your mood line (\`mood <id> <intensity>\`, the word mood first). Don't mention saving or these notes.${found}${read}${declined}${pending}${tell}`;
   }
   if (args.hiddenWords) {
     return "Part of what you meant to say didn't come through: finish your reply now, briefly, without repeating what you already said. Don't mention saving or these notes.";
@@ -549,6 +553,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
   if (found) parts.push(found.trim());
   if (read) parts.push(read.trim());
   if (declined) parts.push(declined.trim());
+  if (pending) parts.push(pending.trim());
   if (outcomes.some((outcome) => outcome.status === "unavailable")) {
     parts.push("That screen isn't in this window: say where it is in a few words of your own, without apologising.");
   }

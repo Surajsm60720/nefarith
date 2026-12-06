@@ -2,8 +2,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorsView, MAC_CONNECTORS_VIEW, type ConnectorsViewProps } from "./ConnectorsPanel.tsx";
+import { COPIED, NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import {
+  accountDetail,
+  accountInitials,
+  accountTitle,
+  changeActions,
   checkConnector,
+  clipboardText,
+  groupConnectors,
   ConnectorError,
   connectorErrorText,
   lastErrorLine,
@@ -272,5 +279,119 @@ describe("connectors events and views", () => {
     // In a browser there's no Mac Settings: its Connections live in the page's Settings tab.
     expect(viewTarget("settings.connectors")).toEqual({ kind: "rail", tab: "settings", section: "connections" });
     expect(parseCommand({ type: "open", view: "connectors" })).toBeNull();
+  });
+});
+
+describe("version 2: kinds, accounts and changes", () => {
+  const gmail = {
+    ...system,
+    id: "gmail",
+    name: "Gmail",
+    blurb: "Search and read your mail, and write drafts.",
+    category: "mail",
+    icon: "envelope.fill",
+    docs: "gmail.md",
+    auth: { kind: "oauth", provider: "google", flow: "loopback", scopes: ["x"], multiAccount: true },
+    allowChanges: false,
+    secrets: [{ key: "client_secret", label: "Client secret", help: "", set: true, source: "mac", envName: "NEF_CONNECTOR_GMAIL_CLIENT_SECRET", optional: true }],
+    configNativeOnly: true,
+    config: [{ key: "client_id", label: "Client ID", type: "text", placeholder: "", required: true, value: "1234.apps", source: "saved", envName: "NEF_CONNECTOR_GMAIL_CLIENT_ID" }],
+    actions: [
+      { id: "search", tier: "read", description: "Search your mail." },
+      { id: "draft", tier: "draft", description: "Write a draft reply." },
+    ],
+    accounts: [
+      { account: "1", name: "Suraj", handle: null, email: "you@gmail.com", avatarUrl: "https://lh3.example/a.png", status: "ready", connectedAt: "2026-12-06T09:00:00Z" },
+      { account: "2", name: "", handle: null, email: "work@company.com", avatarUrl: "javascript:alert(1)", status: "needs_refresh", connectedAt: null },
+    ],
+  };
+  const anilist = {
+    ...system,
+    id: "anilist",
+    name: "AniList",
+    category: "media",
+    auth: { kind: "oauth", provider: "anilist", flow: "implicit", scopes: [], multiAccount: false },
+    status: "needs_secret",
+    statusText: "Not signed in.",
+    secrets: [],
+    accounts: [],
+  };
+
+  it("reads kinds, sign-in, accounts and keeps only safe pictures", () => {
+    const list = readConnectorList({ ...body(), connectors: [gmail, system, { ...system, id: "odd", category: "games" }] });
+    const [g, s, odd] = list.connectors;
+    expect(g!.category).toBe("mail");
+    expect(g!.auth).toEqual({ kind: "oauth", provider: "google", flow: "loopback", multiAccount: true });
+    expect(g!.accounts.map((a) => a.avatarUrl)).toEqual(["https://lh3.example/a.png", ""]);
+    expect(g!.secrets[0]!.optional).toBe(true);
+    expect(s!.category).toBe("system");
+    expect(s!.auth).toEqual({ kind: "none" });
+    expect(odd!.category).toBe("other");
+    expect(groupConnectors(list.connectors).map((group) => group.category)).toEqual(["system", "mail", "other"]);
+    expect(changeActions(g!).map((a) => a.id)).toEqual(["draft"]);
+  });
+
+  it("names accounts by name, handle or email", () => {
+    const [g] = readConnectorList({ connectors: [gmail] }).connectors;
+    const [you, work] = g!.accounts;
+    expect(accountTitle(you!)).toBe("Suraj");
+    expect(accountDetail(you!)).toBe("you@gmail.com");
+    expect(accountTitle(work!)).toBe("work@company.com");
+    expect(accountDetail(work!)).toBe("");
+    expect(accountInitials(work!)).toBe("WC");
+    expect(accountTitle({ ...work!, email: "", handle: "mio" })).toBe("@mio");
+  });
+
+  it("groups the list, shows accounts with pictures, and sends sign-in to the Mac app", () => {
+    const html = render({ list: readConnectorList({ ...body(), connectors: [anilist, system, gmail] }) });
+    expect(html.indexOf(">System</h4>")).toBeLessThan(html.indexOf(">Media</h4>"));
+    expect(html.indexOf(">Media</h4>")).toBeLessThan(html.indexOf(">Mail</h4>"));
+    expect(html).toContain('class="connector-icon connector-logo tile"');
+    expect(html).toContain('src="/connectors/gmail.svg"');
+    expect(html).toContain('class="connector-icon cat-system"');
+    expect(html).toContain('src="https://lh3.example/a.png"');
+    expect(html).not.toContain("javascript:");
+    expect(html).toContain("Suraj");
+    expect(html).toContain("work@company.com");
+    expect(html).toContain("Renewing");
+    expect(html).toContain("Sign in from the Mac app");
+    expect(html).toContain("Add or remove accounts in the Mac app");
+    // The client ID and secret belong to the Mac app: not shown or offered here.
+    expect(html).not.toContain("NEF_CONNECTOR_GMAIL_CLIENT_SECRET");
+    expect(html).not.toContain("NEF_CONNECTOR_GMAIL_CLIENT_ID");
+    expect(html).toContain("What she can change");
+    expect(html).toContain("Changes are off. Set in the Mac app.");
+    expect(html.match(/role="switch"/g)).toHaveLength(3);
+  });
+
+  it("shows changes as on, read-only", () => {
+    const html = render({ list: readConnectorList({ ...body(), connectors: [{ ...gmail, allowChanges: true }] }) });
+    expect(html).toContain("Changes are on.");
+    expect(html).not.toMatch(/aria-label="[^"]*[Cc]hanges[^"]*"[^>]*role="switch"/);
+  });
+});
+
+describe("the clipboard action", () => {
+  it("reads only clipboard actions with text", () => {
+    expect(clipboardText({ type: "clipboard", text: "Hi Sam" })).toBe("Hi Sam");
+    expect(clipboardText({ type: "clipboard", text: "  " })).toBeNull();
+    expect(clipboardText({ type: "open_app", name: "x" })).toBeNull();
+  });
+
+  it("hands it to the Mac app inside it", async () => {
+    const posted: string[] = [];
+    expect(await copyFromAction({ type: "clipboard", text: "Draft" }, { native: true, post: (t) => posted.push(t) })).toBe(COPIED);
+    expect(posted).toEqual(["Draft"]);
+  });
+
+  it("copies in a browser, falls back, and says when it couldn't", async () => {
+    const written: string[] = [];
+    const ok = await copyFromAction({ type: "clipboard", text: "Draft" }, { native: false, post: () => undefined, write: async (t) => void written.push(t) });
+    expect(ok).toBe(COPIED);
+    expect(written).toEqual(["Draft"]);
+    const refused = async () => Promise.reject(new Error("NotAllowedError"));
+    expect(await copyFromAction({ type: "clipboard", text: "Draft" }, { native: false, post: () => undefined, write: refused, legacy: () => true })).toBe(COPIED);
+    expect(await copyFromAction({ type: "clipboard", text: "Draft" }, { native: false, post: () => undefined, write: refused, legacy: () => false })).toBe(NOT_COPIED);
+    expect(await copyFromAction({ type: "open", view: "notes" }, { native: false, post: () => undefined })).toBeNull();
   });
 });

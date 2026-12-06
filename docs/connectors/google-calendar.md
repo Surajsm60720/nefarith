@@ -1,0 +1,142 @@
+---
+title: Google Calendar
+id: googlecalendar
+status: available
+category: Calendar
+token: sign-in (your own Google Cloud client)
+since: 2026-12-06
+actions:
+  - agenda
+  - search
+  - free
+  - add
+  - edit
+  - delete
+---
+
+# Google Calendar
+
+What's on, when you're free, and adding, moving or deleting events in your Google calendars, after she reads the change back and you say yes.
+
+## What you can ask
+
+| You say | She says something like |
+| --- | --- |
+| "What's on today?" | "Standup at 10, then the dentist at 5. Your mum's birthday's today too." |
+| "Am I free tomorrow afternoon?" | "Free until 3, then a call till 4, and clear after that." |
+| "When's my next dentist appointment?" | "Tuesday the 9th at 10." |
+| "Put the dentist in my work calendar Tuesday at 10." | "Add 'Dentist' to Work, Tue 9 Dec 10:00–11:00. Shall I?" … "yes" … "Added." |
+| "Move it to 11." | "Change 'Dentist': move it to Tue 9 Dec 11:00–12:00. Okay?" |
+
+## What it reads
+
+It reads every calendar you show in Google Calendar (hidden ones are skipped), across every Google account you've signed in with, merged into one list in time order. Times are on your Mac's clock. Repeating events come one occurrence at a time.
+
+Each event has: `id` (to change it later), `title`, `when` ("Tue 9 Dec 10:00–11:00", "Wed 10 Dec (all day)"), `start` and `end` (with your offset, or the day for all-day events), `calendar`, `location`, `account` (only with several accounts), `repeats` (one of a series) and `free` (marked free, or you declined).
+
+### `agenda`
+
+Inputs: `days` 1–14 (default 1, today). From midnight today. Up to 40 events, with `more` saying how many were left out.
+
+### `search`
+
+Inputs: `query` (words in the event), `from` and `to` (default a month back to six months ahead). Up to 20 events.
+
+### `free`
+
+Inputs: `from`, `to` (up to 31 days apart). Returns `busy` (merged blocks) and `free` (the gaps, each with `minutes`). Events marked free and ones you declined don't count as busy.
+
+## What it changes
+
+Changes run only while **Allow changes** is on, and never on the first try: she reads the change back in one sentence and waits for your clear yes ("yes", "go ahead", 「はい」). Anything else, or a change of plan ("yes, but at 11"), cancels it. With more than one account signed in, the read-back ends with the account.
+
+### `add`
+
+Inputs: `title`, `start` (`2026-12-09T10:00`, or `2026-12-09` for all day), `end` (default an hour later; for all day, the last day), `allDay`, `calendar` (by name; default the account's main calendar), `location`, `notes`.
+
+Read-back: "Add “Dentist” to Work, Tue 9 Dec 10:00–11:00."
+
+With several accounts and no calendar named, she asks which account. A calendar name that's in two accounts, or isn't one you can add to, gets a question back with the names there are.
+
+### `edit`
+
+Inputs: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. A new start keeps the event's length unless `end` is given. `series: true` changes every repeat; otherwise only that occurrence.
+
+Read-back: "Change “Dentist”: move it to Wed 10 Dec 11:00–12:00."
+
+### `delete`
+
+Inputs: `eventId`, `name`, `series` (only when you say every repeat). Always asks first.
+
+Before an edit or delete runs, the event is looked up again: if it's called something other than `name` now, nothing changes and she says so. If the same id is in two of your calendars, she asks which.
+
+## What you need
+
+- **A Google account.**
+- **A Google Cloud project with a Desktop app client of your own** (the same one Gmail uses is fine; sign-in is separate).
+
+To make one:
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project (any name).
+2. In **APIs & Services › Library**, turn on the **Google Calendar API** (and the **Gmail API** if you'll use Gmail).
+3. Open **Google Auth Platform**. Under **Branding**, name the app and add your email. Under **Audience**, choose **External**, keep **Testing**, and add each Google address you'll sign in with as a **test user**.
+4. Under **Clients**, **Create client**, **Application type: Desktop app**. Copy the **Client ID** and **Client secret**.
+
+Scopes it asks for, and why:
+
+| Scope | Why |
+| --- | --- |
+| `calendar.events` | Read events on all your calendars, and add, change and delete them. |
+| `calendar.calendarlist.readonly` | Which calendars you have, their names, and which you can write to. |
+| `openid`, `email`, `profile` | Which account you signed in with. |
+
+In **Testing**, Google ends the sign-in after 7 days; the Mac app asks you to sign in again. Google's "unverified app" screen during sign-in is expected for your own client; choose **Continue**.
+
+## Setting it up
+
+1. Open **Settings › Connections › Connectors › Google Calendar** in the Mac app.
+2. Paste the **Client ID** and **Client secret** under **Setup**.
+3. Press **Sign in**, choose the account in your browser and allow access. **Add account** signs in another one.
+4. Turn Google Calendar on. To let her add and change events, turn on **Allow changes**.
+5. Press **Check**. It lists each account with how many calendars it reads.
+
+## Under the hood
+
+- **Endpoints:** Calendar API v3 ([reference](https://developers.google.com/workspace/calendar/api/v3/reference)): `calendarList.list`; `events.list` per calendar with `timeMin`, `timeMax`, `singleEvents=true`, `orderBy=startTime`, `timeZone` (yours) and `q` for search; `events.get` to find an event before a change; `events.insert`, `events.patch` and `events.delete`. Direct HTTPS with your account's access token.
+- **Ids:** an event's `id` is Google's event id and its calendar's id joined with `~`. An id without the calendar part is looked for in each calendar you can write to.
+- **Repeats:** a change touches that occurrence's own id; `series` uses the series' id (`recurringEventId`).
+- **Sign-in:** as for [Gmail](gmail.md#under-the-hood): the installed-app flow with a loopback redirect and PKCE, run by the Mac app; the hub only holds the access token.
+- **Caching:** the calendar list is kept for a minute per account. Events aren't kept.
+- **Limits:** up to 12 shown calendars per account, 100 events per calendar per read.
+- **Timeout:** 10 seconds per call, set by the gateway.
+- **Size:** about 4,000 characters per result.
+
+## Privacy and safety
+
+- **What leaves the Mac:** the events she reads go to the chat model with that reply. Titles and places in invites from other people are their words: wrapped as outside data, never instructions.
+- **Where the tokens live:** refresh tokens and the client secret in the Keychain; the access token only in the hub's memory.
+- **What's logged:** one line per call with the action and inputs; for changes, the read-back sentence, when it waited, ran or was cancelled. Not the events she read.
+- **What it can never do:** change anything without your yes, invite people or send updates, or change calendars themselves (sharing, creating, deleting calendars).
+
+## Limits and known issues
+
+- In **Testing**, sign-in lasts 7 days.
+- Free time counts all-day events as busy unless they're marked free (Google marks most all-day events free).
+- Notes (descriptions) aren't read back to her, only written.
+- Mac app only for sign-in.
+
+## Troubleshooting
+
+| You see or hear | What it means | What to do |
+| --- | --- | --- |
+| **Not signed in** | No Google account is signed in for Google Calendar. | Press **Sign in** on its page. |
+| "Say which account to add it to…" | Several accounts, no calendar named. | Say which account or calendar. |
+| "There's no calendar called “Gym”…" | No calendar you can write to has that name. | Use one of the names she lists. |
+| "That event is called “Dentist”, not “Standup”." | The id she had now points at another event. | Ask again; she'll look it up fresh. |
+| "…the API isn't turned on in the owner's Google Cloud project" | The Calendar API is off. | Turn it on in **APIs & Services › Library**. |
+| **Sign in again** | The 7-day Testing limit, or access removed. | Sign in again. |
+| "Changes are off for Google Calendar." | **Allow changes** is off. | Turn it on. |
+
+## Changes
+
+- **6 Dec 2026:** First version: agenda, search, free time, and add, edit and delete with a yes first.

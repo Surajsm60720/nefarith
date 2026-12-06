@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showSettings(_ section: SettingsSection? = nil) {
-        if let section { settingsNavigation.selection = section }
+        if let section { settingsNavigation.show(section) }
         Task { await SharedSettings.reconcile(model) }
         if settingsWindow == nil {
             let view = SettingsView(actions: self)
@@ -244,6 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard view.hasPrefix("settings."), let section = SettingsSection(rawValue: String(view.dropFirst("settings.".count))) else { return }
             showSettings(section)
         }
+    }
+
+    /// Text a companion put on the clipboard from the page (the theatre forwards it).
+    func copyToClipboard(_ data: [String: Any]) {
+        nativeTalk.copyToClipboard(data)
     }
 
     /// A window change a companion made from the page (the theatre forwards it).

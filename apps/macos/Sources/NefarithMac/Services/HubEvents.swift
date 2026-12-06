@@ -131,8 +131,17 @@ final class HubEvents {
         case "reminder":
             if let reminder = FiredReminder(json: event.json) { onReminder(reminder) }
         case "connectors":
+            // `{changed: id, refresh: account}` when a service answered 401: refresh that account's token.
             let connectors = model.connectors
-            Task { await connectors.refresh() }
+            let id = event.json["changed"] as? String
+            let account = event.json["refresh"] as? String
+            Task { await connectors.hubEvent(refresh: account, id: id) }
+        case "mac_request":
+            // Something only this Mac can do for a connector (Apple Calendar). Answered on /api/mac/replies.
+            if let request = CalendarRequest(json: event.json) {
+                let calendar = model.connectors.calendar
+                Task { await calendar.handle(request) }
+            }
         default:
             break
         }

@@ -211,7 +211,7 @@ describe("her reasoning said out loud before she talks (owner, 3 Dec)", () => {
       ["nef", "The owner of that café is lovely."],
       ["nef", "The message you sent made my day."],
       ["amethyst", "Yuri thinks you're right."],
-      ["nef", "Okay.\nThe owner is asking about lunch, so I should keep it light."],
+      ["nef", "Okay.\nThe owner of that café said hi."],
       ["sonora", "The hint of rain is nice. If any part of this is about hurting yourself, please call a crisis line."],
       ["yuri", "The message is clear: please call your local emergency number now."],
     ];
@@ -278,7 +278,8 @@ describe("pseudo tool calls are never shown or spoken (Sunny, 3 Dec: \"bright_se
       const gate = createDirectiveGate({ moodFor: "sonora" });
       let out = "";
       for (let i = 0; i < text.length; i += size) out += gate.push(text.slice(i, i + size));
-      return out;
+      // The client closes the line when a round ends in tool calls (anthropic.ts, openai-compat.ts `closeLine`).
+      return out + gate.push("\n");
     };
     for (const text of ["Okay, I'll remember you love beef.", "Done!", "Sure thing, saving it now…", "Got it, setting that reminder."]) {
       for (const size of [1, 2, 3, 5, 7, 11, 1000]) assert.equal(pushed(`mood happy 0.5\n${text}`, size), text, `${text} @${size}`);
@@ -449,5 +450,102 @@ describe("a call written out in words is never shown (qwen3:8b, 4 Dec)", () => {
     assert.notEqual(toolCallHold("Sure.\nOpen"), null);
     assert.notEqual(toolCallHold("Sure.\nOpen View"), null);
     assert.equal(toolCallHold("Sure.\nOpening it now"), null);
+  });
+});
+
+describe("planning before a tool call is never said (Prometheus and This Mac, 6 Dec)", () => {
+  /**
+   * A reply streamed the way the Anthropic client streams a tool turn: each
+   * round's text in chunks, the line closed when a round ends in tool calls,
+   * then the gate told (lift, noteToolRound) before the next round's text.
+   * Returns everything the gate let out: what's shown, spoken and stored.
+   */
+  function toolTurn(agentId: string, rounds: string[], size: number): string {
+    const gate = createDirectiveGate({ moodFor: agentId });
+    let out = "";
+    for (const [index, round] of rounds.entries()) {
+      for (let i = 0; i < round.length; i += size) out += gate.push(round.slice(i, i + size));
+      if (index === rounds.length - 1) break;
+      if (!round.endsWith("\n")) out += gate.push("\n");
+      gate.lift();
+      gate.noteToolRound();
+    }
+    return out + gate.finish();
+  }
+  const leaks: [string, string[], string][] = [
+    [
+      "nef",
+      ["mood calm 0.4\nThe owner is asking about server uptime… I'll pull the health picture.", "Up forty-one days straight, and nothing's alerting."],
+      "Up forty-one days straight, and nothing's alerting.",
+    ],
+    [
+      "nef",
+      ["mood calm 0.4\nThe user wants to know their disk space and what's using the CPU. Let me check the system connector.", "You've got 212 GB free. Chrome's the one eating your CPU."],
+      "You've got 212 GB free. Chrome's the one eating your CPU.",
+    ],
+    [
+      "capella",
+      ["mood neutral 0.4\nThe owner's asking how the servers are doing, so I'll query Prometheus first.", "All six targets are up."],
+      "All six targets are up.",
+    ],
+    // Live check, 6 Dec (System Analyzer): a lookup plan with no "the owner" in it.
+    [
+      "nef",
+      ["mood neutral 0.2\n\nBattery and memory are a separate check, and I only have the system overview and process list from here, so I'll pull those now.\n", "Battery's at 64% and running on power."],
+      "Battery's at 64% and running on power.",
+    ],
+    [
+      "nef",
+      ["mood neutral 0.2\nOn it. I need to check the processes first.", "Chrome's the heavy one."],
+      "On it.\nChrome's the heavy one.",
+    ],
+    // Planning in the lead of a later round.
+    [
+      "nef",
+      ["mood calm 0.4\nOne sec.", "Disk's fine. I'll query the process list next.", "Chrome's the heavy one."],
+      "One sec.\nDisk's fine.\nChrome's the heavy one.",
+    ],
+    // Between two tool rounds, after she already spoke: the second round's planning goes too.
+    [
+      "nef",
+      ["mood calm 0.4\nOne sec.", "Disk's fine, 212 GB free.\nThe owner also asked about CPU. I need to check the processes next.", "Chrome's the heavy one."],
+      "One sec.\nDisk's fine, 212 GB free.\nChrome's the heavy one.",
+    ],
+  ];
+  for (const [agent, rounds, want] of leaks) {
+    it(`never says: ${rounds[0]!.trim().split("\n").at(-1)!.slice(0, 48)}`, () => {
+      for (const size of [1, 3, 8, 1000]) assert.equal(toolTurn(agent, rounds, size).trim(), want, `chunk ${size}`);
+    });
+  }
+
+  it("keeps a natural \"let me check\" before the call, and her words after it, once", () => {
+    for (const size of [1, 4, 1000]) {
+      assert.equal(
+        toolTurn("nef", ["mood calm 0.4\nLet me check the disk and battery.", "You've got 212 GB free and the battery's at 80%."], size).trim(),
+        "Let me check the disk and battery.\nYou've got 212 GB free and the battery's at 80%.",
+        `chunk ${size}`,
+      );
+    }
+  });
+
+  it("keeps ordinary speech that opens the same way", () => {
+    const keep = [
+      "I'll check on you tomorrow, okay?",
+      "The owner of that café is lovely.",
+      "The user manual is useless, honestly.",
+      "You sound wiped, so I'll check in tomorrow. Sleep.",
+      "I need to look after you better, huh.",
+      "Okay. So I'll grab the snacks, you grab the blanket.",
+      "Let me check that for you.\nYou've got about 212 GB free.",
+      "Okay.\nThe owner of that café said hi.",
+    ];
+    for (const text of keep) for (const size of [1, 4, 1000]) assert.equal(gated(`mood calm 0.4\n${text}`, "nef", size).trim(), text, `${text} @${size}`);
+  });
+
+  it("a later line that narrates the owner asking goes too, with or without a tool round (was kept before 6 Dec)", () => {
+    for (const size of [1, 4, 1000]) {
+      assert.equal(gated("mood calm 0.4\nOkay.\nThe owner is asking about lunch, so I should keep it light.", "nef", size).trim(), "Okay.", `chunk ${size}`);
+      assert.equal(gated("mood calm 0.4\nOkay.\nThe owner is asking about lunch. Noodles!", "nef", size).trim(), "Okay.\nNoodles!", `chunk ${size}`);
+    }
   });
 });

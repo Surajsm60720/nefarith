@@ -122,7 +122,10 @@ export type MacAction = (
 };
 
 /** The `action` event a turn sends when a screen or an app should open, or a window change. */
-export type AppActionEvent = { type: "open"; view: AppView } | MacAction;
+/** A connector draft's text (connectors/tools.ts): the Mac app copies it, or the page does in a browser. Not a Mac command. */
+export type ClipboardActionEvent = { type: "clipboard"; text: string };
+
+export type AppActionEvent = { type: "open"; view: AppView } | MacAction | ClipboardActionEvent;
 
 export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows"] as const;
 /** The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off. */
@@ -523,7 +526,7 @@ const VIEW_WORDS: Record<AppView, string> = {
 export function createAppToolbox(args: {
   ownerText: string;
   client: ClientKind;
-  onOpen: (event: AppActionEvent) => void;
+  onOpen: (event: { type: "open"; view: AppView } | MacAction) => void;
   /** The apps installed on the Mac (`installedApps`); empty when the hub can't see them, and then any name is passed on. */
   apps?: () => string[];
   /** Done already this turn by the hub's own command reading (mac-commands.ts): her call for the same is a duplicate. */

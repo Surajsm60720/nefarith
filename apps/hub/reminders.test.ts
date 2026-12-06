@@ -188,8 +188,8 @@ describe("reminder tools", () => {
     assert.ok(Object.isFrozen(REMINDER_TOOLS) && Object.isFrozen(HUB_TOOLS));
     // Notes come between reminders and app screens (note-tools.test.ts checks the whole order).
     assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(0, MEMORY_TOOLS.length + REMINDER_TOOLS.length), [...MEMORY_TOOLS, ...REMINDER_TOOLS].map((tool) => tool.name));
-    // App screens, then the two connector tools, close the list.
-    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(-APP_TOOLS.length - 2, -2), APP_TOOLS.map((tool) => tool.name));
+    // App screens, then the three connector tools, close the list.
+    assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(-APP_TOOLS.length - 3, -3), APP_TOOLS.map((tool) => tool.name));
   });
 
   it("refuses set_reminder when the owner didn't ask", () => {

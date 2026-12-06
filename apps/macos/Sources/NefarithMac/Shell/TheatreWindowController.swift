@@ -268,6 +268,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
+        case "clipboard":
+            // A draft she made (the hub's clipboard action, passed on by the page): text only.
+            actions.copyToClipboard(message)
         case "openApp", "window", "arrange":
             // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
             // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.

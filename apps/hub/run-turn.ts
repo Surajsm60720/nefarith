@@ -248,7 +248,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           if (railOpened && railOpened !== action.view) return;
           railOpened = action.view;
         }
-        if (action.type !== "open") {
+        // A draft's clipboard text isn't an app or window action: nothing to remember or repeat.
+        if (action.type !== "open" && action.type !== "clipboard") {
           const { id, ...plain } = action;
           turnActions.push(plain as MacAction);
           if (id) turnIds.set(turnActions.length - 1, id);

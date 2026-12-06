@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropPlans, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -153,6 +153,12 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
    * said before it: after it, a sentence saying one of those again is dropped.
    */
   let roundAt: number | null = null;
+  /**
+   * Where each tool round's words start (offsets in `clean`): with the reply's
+   * start, each is a round's lead line, where a lookup plan is dropped.
+   */
+  const roundStarts: number[] = [];
+  let planHoldAt: number | null = null;
   let heard: Set<string>[] = [];
   let repeatHoldAt: number | null = null;
   /**
@@ -193,6 +199,15 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const filtered = dropMetaLead(dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(found.text, final), names), names, final), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
     clean = stripIdsOutsideDirectives(filtered);
+    // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
+    planHoldAt = null;
+    // The client ends a round's words with a newline (`closeLine`); the mood-line reader holds it, but the line is done.
+    const lineClosed = /\n[ \t]*$/.test(base);
+    for (const at of [0, ...roundStarts]) {
+      const plans = dropPlans(clean, final, Math.min(at, clean.length), lineClosed);
+      clean = plans.text;
+      planHoldAt = minOf(planHoldAt, plans.hold);
+    }
     refusalHoldAt = null;
     repeatHoldAt = null;
     if (roundAt != null && heard.length) {
@@ -233,7 +248,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(refusalHoldAt, repeatHoldAt), firstPersonHold(clean, names)));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), planHoldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
@@ -288,6 +303,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
      * saying again one she already said is dropped. Call after `lift`.
      */
     noteToolRound() {
+      roundStarts.push(forwarded);
       if (roundAt != null) return;
       roundAt = forwarded;
       heard = heardSentences(clean.slice(0, forwarded), names);

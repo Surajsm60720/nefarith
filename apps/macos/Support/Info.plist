@@ -22,6 +22,14 @@
 	<key>NSSpeechRecognitionUsageDescription</key><string>Nefarith listens for “Hey Nef”, “Hey Yuri” and the other wake phrases when you turn them on. Recognition happens on this Mac, and what it hears isn't kept.</string>
 	<key>NSCameraUsageDescription</key><string>Nefarith uses the camera only when you turn it on, so the companion on stage can look at you.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Nefarith can listen to what's playing on your Mac when you ask, like a video you're watching together.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>When you turn on Apple Calendar, your companion can tell you what’s on, find free time, and add or change events after you say yes.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>com.nefarith.mac.oauth</string>
+			<key>CFBundleURLSchemes</key><array><string>nefarith</string></array>
+		</dict>
+	</array>
 	<key>NefRepoRoot</key><string>__REPO__</string>
 </dict>
 </plist>

@@ -44,7 +44,7 @@ import { createSpeechReader, displayText, type Emotion, type SpokenSentence } fr
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -708,7 +708,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     });
     const notesBox = noteBox;
     // Connectors go through the hub's gateway: on/off, tokens and tiers are checked there on every call.
-    const connectorsBox = createConnectorToolbox({ connectors: db.connectors, threadId: thread.id, agentId: speaker.id });
+    // A draft runs only when this message asks for it; a change read back earlier takes this message as its answer.
+    const connectorsBox = createConnectorToolbox({
+      connectors: db.connectors,
+      threadId: thread.id,
+      agentId: speaker.id,
+      ownerText: content,
+      ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null,
+      previousReply: prior.lastReply ?? undefined,
+      // The draft's text: the Mac app copies it; in a browser the page does.
+      onClipboard: (action) => emit("action", action),
+    });
     let connectorsLine: string | undefined;
     try {
       connectorsLine = db.connectors.contextLine();
@@ -1077,11 +1087,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!finished && assembled) {
       gate.finish();
       settleMood();
-      const filtered = dropMetaLead(
-        dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, true), selfNames(speaker.id)), selfNames(speaker.id)), true), true),
+      const filtered = dropPlans(
+        dropMetaLead(
+          dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(extractMoodLines(stripEmoji(stripControlTags(assembled)), speaker.id, true).text, true), selfNames(speaker.id)), selfNames(speaker.id)), true), true),
+          true,
+          selfNames(speaker.id),
+        ),
         true,
-        selfNames(speaker.id),
-      );
+      ).text;
       const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) persistAssistant(fallback.text, fallback.sentences, replyModel());

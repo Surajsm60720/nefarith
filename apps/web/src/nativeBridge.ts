@@ -23,6 +23,7 @@
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
+ *   { type: "clipboard", text }          a draft she made (the hub's clipboard action): the Mac puts it on the clipboard
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -50,6 +51,7 @@ export type NativeMessage =
   | { type: "zoom" }
   | { type: "open"; view: string }
   | { type: "openApp"; name: string; id?: string }
+  | { type: "clipboard"; text: string }
   | ArrangeMessage
   | WindowMessage;
 

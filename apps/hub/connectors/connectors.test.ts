@@ -32,12 +32,16 @@ function fakeService(overrides: Partial<ConnectorAdapter> = {}): ConnectorAdapte
       blurb: "A service for tests.",
       kind: "builtin",
       version: 1,
+      category: "homelab",
+      icon: "server.rack",
+      docs: "fakesvc.md",
+      auth: { kind: "token" },
       actions: [
         { id: "items", tier: "read", description: "Lists items.", input: z.object({ limit: z.number().int().min(1).max(10).optional() }).strict() },
         { id: "big", tier: "read", description: "A huge result.", input: z.object({}).strict() },
         { id: "slow", tier: "read", description: "Never answers.", input: z.object({}).strict() },
         { id: "broken", tier: "read", description: "Throws.", input: z.object({}).strict() },
-        { id: "post", tier: "outward", description: "Posts something.", input: z.object({}).strict() },
+        { id: "post", tier: "write", description: "Posts something.", input: z.object({}).strict() },
       ],
       secrets: [{ key: "token", label: "API token", help: "From the service's settings." }],
       config: [
@@ -74,7 +78,7 @@ function setup(opts: {
   const secrets = createConnectorSecrets(opts.env ?? {});
   const service = fakeService();
   const system: ConnectorAdapter = {
-    manifest: { id: "system", name: "This Mac", blurb: "Stats.", kind: "builtin", version: 1, actions: [{ id: "overview", tier: "read", description: "Stats.", input: z.object({}).strict() }], secrets: [], config: [] },
+    manifest: { id: "system", name: "This Mac", blurb: "Stats.", kind: "builtin", version: 1, category: "system", icon: "gauge", docs: "system.md", auth: { kind: "none" }, actions: [{ id: "overview", tier: "read", description: "Stats.", input: z.object({}).strict() }], secrets: [], config: [] },
     invoke: async () => ({ disk: { freeGB: 10 } }),
   };
   const connectors = createConnectors({
@@ -157,7 +161,7 @@ describe("connector gateway", () => {
     env.settings.apply({ connectors: "off" });
     assert.deepEqual(env.connectors.list().master, { enabled: false, source: "setting" });
     assert.equal(env.connectors.view("system")?.status, "master_off");
-    assert.deepEqual(await env.connectors.invoke({ connector: "system", action: "overview" }), { ok: false, content: "Connectors are turned off." });
+    assert.deepEqual(await env.connectors.invoke({ connector: "system", action: "overview" }), { ok: false, content: "Connectors are turned off.", kind: "declined" });
     assert.equal(env.connectors.contextLine(), "[connectors] turned off");
     assert.equal(env.connectors.describe(), "Connectors are turned off.");
     assert.deepEqual(await env.connectors.check("system"), { ok: false, error: "Connectors are turned off." });
@@ -173,7 +177,7 @@ describe("connector gateway", () => {
     env.connectors.patch("fakesvc", { enabled: true });
     let view = env.connectors.view("fakesvc")!;
     assert.equal(view.status, "needs_secret");
-    assert.deepEqual(view.secrets, [{ key: "token", label: "API token", help: "From the service's settings.", set: false, source: null, envName: "NEF_CONNECTOR_FAKESVC_TOKEN" }]);
+    assert.deepEqual(view.secrets, [{ key: "token", label: "API token", help: "From the service's settings.", optional: false, set: false, source: null, envName: "NEF_CONNECTOR_FAKESVC_TOKEN" }]);
     assert.equal((await env.connectors.invoke({ connector: "fakesvc", action: "items" })).content, "Fake Service needs a token. It's added in the Mac app under Settings › Connections.");
 
     env.connectors.setSecrets("fakesvc", { token: FAKE_TOKEN });
@@ -216,7 +220,7 @@ describe("connector gateway", () => {
     assert.equal(schema.ok, false);
     assert.match(schema.content, /^That didn't fit Fake Service's items: limit /);
     assert.match((await env.connectors.invoke({ connector: "fakesvc", action: "items", params: { extra: 1 } })).content, /^That didn't fit/);
-    assert.deepEqual(await env.connectors.invoke({ connector: "fakesvc", action: "post" }), { ok: false, content: "Only reading is allowed for now." });
+    assert.deepEqual(await env.connectors.invoke({ connector: "fakesvc", action: "post" }), { ok: false, content: "Changes are off for Fake Service. Turn them on in Settings › Connections.", kind: "declined" });
     assert.equal(env.service.seen.length, 0);
   });
 
@@ -224,7 +228,7 @@ describe("connector gateway", () => {
     const quick = setup({ timeoutMs: 30 });
     readyFake(quick);
     const started = Date.now();
-    assert.deepEqual(await quick.connectors.invoke({ connector: "fakesvc", action: "slow" }), { ok: false, content: "Fake Service didn't answer in time." });
+    assert.deepEqual(await quick.connectors.invoke({ connector: "fakesvc", action: "slow" }), { ok: false, content: "Fake Service didn't answer in time.", kind: "declined" });
     assert.ok(Date.now() - started < 1000);
     assert.equal(quick.connectors.view("fakesvc")!.status, "error");
     assert.equal(quick.connectors.view("fakesvc")!.statusText, "It didn't answer in time.");
@@ -237,7 +241,7 @@ describe("connector gateway", () => {
 
   it("reports a failing service in one line", async () => {
     readyFake(env);
-    assert.deepEqual(await env.connectors.invoke({ connector: "fakesvc", action: "broken" }), { ok: false, content: "Fake Service couldn't be read: the service said no" });
+    assert.deepEqual(await env.connectors.invoke({ connector: "fakesvc", action: "broken" }), { ok: false, content: "Fake Service couldn't be read: the service said no", kind: "declined" });
     assert.equal(env.connectors.view("fakesvc")!.lastError, "the service said no");
   });
 
@@ -268,13 +272,13 @@ describe("connector gateway", () => {
     const [refused, odd, first] = env.connectors.calls(10);
     assert.deepEqual(
       { ...first, createdAt: undefined, ms: undefined, id: undefined },
-      { id: undefined, connector: "fakesvc", action: "items", params: { limit: 2 }, ok: true, error: null, ms: undefined, threadId: "t1", agent: "yuri", createdAt: undefined },
+      { id: undefined, connector: "fakesvc", action: "items", params: { limit: 2 }, ok: true, error: null, ms: undefined, threadId: "t1", agent: "yuri", account: null, summary: null, createdAt: undefined },
     );
     assert.equal(typeof first!.ms, "number");
     // A bad param is refused and kept, but its secret-looking value isn't.
     assert.deepEqual(odd!.params, { token: "[hidden]", limit: 1 });
     assert.equal(refused!.ok, false);
-    assert.equal(refused!.error, "Only reading is allowed for now.");
+    assert.equal(refused!.error, "Changes are off for Fake Service. Turn them on in Settings › Connections.");
     assert.equal(JSON.stringify(env.connectors.calls()).includes("items\":[\"a\""), false);
     assert.equal(redactParams({ q: "ghp_0123456789abcdef0123456789abcdef0123" }), '{"q":"[hidden]"}');
   });
@@ -387,7 +391,7 @@ describe("connector gateway", () => {
     assert.equal(read.ok, true);
     assert.match(read.content, /<connector_result connector="fakesvc"/);
     const refused = await shaky.connectors.invoke({ connector: "fakesvc", action: "post" });
-    assert.deepEqual(refused, { ok: false, content: "Only reading is allowed for now." });
+    assert.deepEqual(refused, { ok: false, content: "Changes are off for Fake Service. Turn them on in Settings › Connections.", kind: "declined" });
     const failed = await shaky.connectors.invoke({ connector: "fakesvc", action: "broken" });
     assert.equal(failed.ok, false);
     // Even a store that can't be read at all gives an answer, not a rejection.
@@ -399,7 +403,7 @@ describe("connector gateway", () => {
         },
       }),
     });
-    assert.deepEqual(await dead.connectors.invoke({ connector: "fakesvc", action: "items" }), { ok: false, content: "That connector couldn't be read just now." });
+    assert.deepEqual(await dead.connectors.invoke({ connector: "fakesvc", action: "items" }), { ok: false, content: "That connector couldn't be read just now.", kind: "declined" });
   });
 
   it("writes the turn-context line in a stable order", () => {
@@ -420,7 +424,7 @@ describe("connector gateway", () => {
 describe("connector tools", () => {
   it("sit in HUB_TOOLS once, last, in step with the reply filter", () => {
     const names = HUB_TOOLS.map((tool) => tool.name);
-    assert.deepEqual(names.slice(-2), ["list_connectors", "connector_invoke"]);
+    assert.deepEqual(names.slice(-3), ["list_connectors", "connector_invoke", "connector_confirm"]);
     assert.equal(names.filter((name) => name === "connector_invoke").length, 1);
     assert.deepEqual([...HUB_TOOL_NAMES], names);
     assert.ok(CONNECTOR_TOOLS.every((tool) => tool.input_schema.additionalProperties === false));
@@ -479,7 +483,7 @@ describe("connector routes", () => {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.deepEqual(body.master, { enabled: true, source: "default" });
-    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["actions", "blurb", "config", "configNativeOnly", "enabled", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
+    assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["accounts", "actions", "allowChanges", "auth", "blurb", "category", "config", "configNativeOnly", "docs", "enabled", "icon", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
     assert.deepEqual(body.connectors[0].config[0], {
       key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL",
     });
@@ -513,7 +517,7 @@ describe("connector routes", () => {
     broadcasts.length = 0;
     const res = await app.inject({ method: "PUT", url: "/api/connectors/fakesvc/secrets", headers: native, payload });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json(), { secrets: [{ key: "token", label: "API token", help: "From the service's settings.", set: true, source: "mac", envName: "NEF_CONNECTOR_FAKESVC_TOKEN" }] });
+    assert.deepEqual(res.json(), { secrets: [{ key: "token", label: "API token", help: "From the service's settings.", optional: false, set: true, source: "mac", envName: "NEF_CONNECTOR_FAKESVC_TOKEN" }] });
     assert.deepEqual(broadcasts, [["connectors", { changed: "fakesvc" }]]);
     assert.equal(res.body.includes(FAKE_TOKEN), false);
 

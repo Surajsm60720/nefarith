@@ -54,6 +54,25 @@ actor FakeConnectorHub: ConnectorHub {
         return checkAnswer
     }
     func failPut(_ id: String) { failPuts.insert(id) }
+
+    /// Account pushes, in order: (connector, account asked for, values).
+    private(set) var accountPuts: [(id: String, account: String, values: [String: String?])] = []
+    /// What a push for a new account is identified as.
+    var identifyAs = "user-1"
+    private(set) var deleted: [String] = []
+    private(set) var allowChanges: [String: Bool] = [:]
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        accountPuts.append((id, account, values))
+        return account == "new" ? identifyAs : account
+    }
+    func deleteAccount(_ id: String, _ account: String) async throws {
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        deleted.append("\(id).\(account)")
+    }
+    func setAllowChanges(_ id: String, _ on: Bool) async throws { allowChanges[id] = on }
+    func setListed(_ list: ConnectorList?) { listed = list }
+    func setIdentify(_ id: String) { identifyAs = id }
 }
 
 /// An in-memory Keychain.
@@ -77,6 +96,7 @@ final class FakeTokenStore: ConnectorTokenStore, @unchecked Sendable {
             return true
         }
     }
+    func accounts() -> [String] { lock.withLock { Array(tokens.keys) } }
 }
 
 /// In-memory UserDefaults for connector config.
@@ -107,9 +127,10 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
 }
 
 @Suite struct ConnectorKeychainNaming {
-    @Test func accountIsIdDotKey() {
-        #expect(ConnectorTokens.account("anilist", "token") == "anilist.token")
-        #expect(ConnectorTokens.account("homelab", "api_key") == "homelab.api_key")
+    @Test func accountIsIdDotAccountDotKey() {
+        #expect(ConnectorTokens.account("anilist", "token") == "anilist.default.token")
+        #expect(ConnectorTokens.account("homelab", "api_key") == "homelab.default.api_key")
+        #expect(ConnectorTokens.account("gmail", "refresh_token", account: "1234567") == "gmail.1234567.refresh_token")
     }
 
     @Test func ownService() {
@@ -121,10 +142,10 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
 @Suite struct ConnectorPushOnStart {
     @Test func planSendsOnlyListedConnectorsAndKnownKeys() {
         let store = FakeTokenStore([
-            "anilist.token": "a-1",
-            "github.token": "g-1",
-            "github.stale": "old",       // a key the hub no longer asks for
-            "gone.token": "x",           // a connector the hub doesn't list
+            "anilist.default.token": "a-1",
+            "github.default.token": "g-1",
+            "github.default.stale": "old",       // a key the hub no longer asks for
+            "gone.default.token": "x",           // a connector the hub doesn't list
         ])
         let hubList = list([
             connector("system"),
@@ -144,7 +165,7 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
             connector("anilist", secrets: [secret("token")]),
             connector("homelab", secrets: [secret("token"), secret("user")]),
         ]))
-        let store = FakeTokenStore(["anilist.token": "a-1", "homelab.token": "h-1", "homelab.user": "me", "other.token": "x"])
+        let store = FakeTokenStore(["anilist.default.token": "a-1", "homelab.default.token": "h-1", "homelab.default.user": "me", "other.default.token": "x"])
         let sent = await ConnectorTokens.pushStored(hub: hub, store: store)
         #expect(Set(sent) == ["anilist", "homelab"])
         let puts = await hub.puts
@@ -155,7 +176,7 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
 
     @Test func nothingWhenTheHubIsDown() async {
         let hub = FakeConnectorHub(nil)
-        let sent = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.token": "a-1"]))
+        let sent = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.default.token": "a-1"]))
         #expect(sent.isEmpty)
         #expect(await hub.puts.isEmpty)
     }
@@ -166,36 +187,36 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
             connector("github", secrets: [secret("token")]),
         ]))
         await hub.failPut("anilist")
-        let sent = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.token": "a", "github.token": "g"]))
+        let sent = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.default.token": "a", "github.default.token": "g"]))
         #expect(sent == ["github"])
     }
 
     @Test func usesAListAlreadyFetched() async {
         let known = list([connector("anilist", secrets: [secret("token")])])
         let hub = FakeConnectorHub(known)
-        _ = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.token": "a"]), list: known)
+        _ = await ConnectorTokens.pushStored(hub: hub, store: FakeTokenStore(["anilist.default.token": "a"]), list: known)
         #expect(await hub.listCalls == 0)
     }
 
     @MainActor
     @Test func hubConnectedPushesThenShowsTheList() async {
         let hub = FakeConnectorHub(list([connector("anilist", secrets: [secret("token")])]))
-        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(["anilist.token": "a-1"]))
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(["anilist.default.token": "a-1"]))
         await model.hubConnected()
         #expect(await hub.puts["anilist"] == ["token": "a-1"])
         #expect(model.load == .loaded)
-        #expect(model.stored == ["anilist.token"])
+        #expect(model.stored == ["anilist.default.token"])
     }
 
     @MainActor
     @Test func clearingDeletesAndSendsNull() async {
         let anilist = connector("anilist", secrets: [secret("token", set: true, source: "mac")])
         let hub = FakeConnectorHub(list([anilist]))
-        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let store = FakeTokenStore(["anilist.default.token": "a-1"])
         let model = ConnectorsModel(hub: hub, store: store)
         await model.refresh()
         await model.clearToken(anilist, anilist.secrets[0])
-        #expect(store.token("anilist.token") == nil)
+        #expect(store.token("anilist.default.token") == nil)
         let sent = await hub.puts["anilist"]
         #expect(sent?.keys.sorted() == ["token"])
         #expect(sent?["token"] == .some(nil))
@@ -206,13 +227,13 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
     @Test func aTokenRemovedDuringAPushIsClearedAgain() async {
         let anilist = connector("anilist", secrets: [secret("token", set: true, source: "mac")])
         let hub = FakeConnectorHub(list([anilist]))
-        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let store = FakeTokenStore(["anilist.default.token": "a-1"])
         let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
         await model.refresh()
         // The owner removes it while the start-up push is still on its way.
         await hub.setOnPut { await model.clearToken(anilist, anilist.secrets[0]) }
         await model.hubConnected()
-        #expect(store.token("anilist.token") == nil)
+        #expect(store.token("anilist.default.token") == nil)
         let sent = await hub.puts["anilist"]
         #expect(sent?["token"] == .some(nil))
     }
@@ -222,9 +243,9 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
             connector("anilist", secrets: [secret("token")]),
             connector("github", secrets: [secret("token")]),
         ]))
-        let store = FakeTokenStore(["anilist.token": "a", "github.token": "g"])
+        let store = FakeTokenStore(["anilist.default.token": "a", "github.default.token": "g"])
         // Removed while anilist's PUT was in flight: github's is looked up again and isn't sent.
-        await hub.setOnPut { _ = store.delete("github.token") }
+        await hub.setOnPut { _ = store.delete("github.default.token") }
         let sent = await ConnectorTokens.pushStored(hub: hub, store: store)
         #expect(sent == ["anilist"])
         #expect(await hub.puts["github"] == nil)
@@ -234,23 +255,23 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
     @Test func aFailedKeychainRemovalSaysSo() async {
         let anilist = connector("anilist", secrets: [secret("token", set: true, source: "mac")])
         let hub = FakeConnectorHub(list([anilist]))
-        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let store = FakeTokenStore(["anilist.default.token": "a-1"])
         store.failDeletes = true
         let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
         await model.refresh()
         await model.clearToken(anilist, anilist.secrets[0])
         #expect(model.problem == "Couldn't remove it from the Keychain. Try again.")
-        #expect(model.stored == ["anilist.token"])
+        #expect(model.stored == ["anilist.default.token"])
         #expect(await hub.puts.isEmpty)
     }
 
     @MainActor
     @Test func refreshingChecksPresenceWithoutReadingTokens() async {
         let hub = FakeConnectorHub(list([connector("anilist", secrets: [secret("token")])]))
-        let store = FakeTokenStore(["anilist.token": "a-1"])
+        let store = FakeTokenStore(["anilist.default.token": "a-1"])
         let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
         await model.refresh()
-        #expect(model.stored == ["anilist.token"])
+        #expect(model.stored == ["anilist.default.token"])
         #expect(store.reads == 0)
     }
 
@@ -262,7 +283,7 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         let model = ConnectorsModel(hub: hub, store: store)
         let saved = await model.saveToken(anilist, anilist.secrets[0], "  a-1 \n")
         #expect(saved)
-        #expect(store.token("anilist.token") == "a-1")
+        #expect(store.token("anilist.default.token") == "a-1")
         #expect(model.load == .unreachable)
     }
 }
@@ -279,7 +300,7 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
             "feed": ["url": "https://feed.example"],
             "anilist": ["url": "https://a.example"],                     // the hub has it already
         ])
-        let store = FakeTokenStore(["homelab.token": "h-1"])
+        let store = FakeTokenStore(["homelab.default.token": "h-1"])
         _ = await ConnectorTokens.pushStored(hub: hub, store: store, configs: configs)
         #expect(await hub.order == ["config:homelab", "secrets:homelab"])
         #expect(await hub.configs["homelab"] == ["url": "https://lab.example"])

@@ -5,9 +5,11 @@ import { z } from "zod";
 import type { ConnectorAdapter } from "../types.ts";
 
 /**
- * "This Mac": disk, memory, battery, uptime and load of the machine the hub
- * runs on. No token, no network. The battery comes from `pmset -g batt`, run
- * with fixed arguments (never a shell); a machine without one just leaves it out.
+ * "System Analyzer" (id `system`): disk, memory, battery, uptime and load of
+ * the machine the hub runs on, and what's using it. No token, no network. The
+ * battery comes from `pmset -g batt` and the busiest processes from `ps`, each
+ * run with fixed arguments (never a shell); a machine without a battery just
+ * leaves it out.
  */
 
 export type SystemOverview = {
@@ -30,7 +32,20 @@ export type SystemDeps = {
   battery: (signal: AbortSignal) => Promise<string | null>;
   /** `vm_stat` output, or null off macOS or on failure. */
   vmStat?: (signal: AbortSignal) => Promise<string | null>;
+  /** `ps -Ac -o pid=,pcpu=,rss=,comm=` output: one process per line. Throws when ps can't run. */
+  processes?: (signal: AbortSignal) => Promise<string>;
 };
+
+export type TopProcess = { name: string; pid: number; cpuPercent: number; memoryMB: number };
+/** `byMemory` comes too when no `by` was asked for: she often calls it without params, for either question. */
+export type TopProcesses = { by: "cpu" | "memory"; processes: TopProcess[]; byMemory?: TopProcess[] };
+
+export const topProcessesInput = z
+  .object({
+    by: z.enum(["cpu", "memory"]).optional(),
+    limit: z.number().int().min(1).max(15).optional(),
+  })
+  .strict();
 
 const GB = 1024 ** 3;
 const round1 = (value: number) => Math.round(value * 10) / 10;
@@ -67,6 +82,48 @@ export function usedMemoryBytes(output: string | null): number | null {
   return (Math.max(0, anonymous - purgeable) + wired + compressed) * pageSize;
 }
 
+/** Every process: pid, CPU %, resident memory (KB), and its executable's name (-c), with no headers. Fixed arguments, no shell. */
+const PS_ARGS = ["-Ac", "-o", "pid=,pcpu=,rss=,comm="] as const;
+
+function ps(signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("/bin/ps", [...PS_ARGS], { timeout: 5000, signal, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (error, stdout) =>
+      error ? reject(new Error("ps couldn't list the processes")) : resolve(stdout),
+    );
+  });
+}
+
+/**
+ * `ps` lines ("  412  12.5  204800 Safari") read defensively: a line that doesn't fit is skipped,
+ * a decimal comma is read as a point, names lose control characters and are capped.
+ */
+export function parseProcesses(output: string): TopProcess[] {
+  const out: TopProcess[] = [];
+  for (const line of output.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+(?:[.,]\d+)?)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const cpu = Number(match[2]!.replace(",", "."));
+    const rssKB = Number(match[3]);
+    const name = match[4]!.replace(/[\u0000-\u001f\u007f\p{Cf}]/gu, "").trim().slice(0, 80);
+    if (!Number.isSafeInteger(pid) || !Number.isFinite(cpu) || !Number.isFinite(rssKB) || !name) continue;
+    out.push({ name, pid, cpuPercent: round1(cpu), memoryMB: round1(rssKB / 1024) });
+  }
+  return out;
+}
+
+/** The busiest processes by CPU (default) or memory, the other one breaking ties. */
+export function topProcesses(output: string, by: "cpu" | "memory" = "cpu", limit = 8): TopProcesses {
+  const all = parseProcesses(output);
+  const key = (entry: TopProcess) => (by === "cpu" ? [entry.cpuPercent, entry.memoryMB] : [entry.memoryMB, entry.cpuPercent]);
+  all.sort((a, b) => {
+    const [a1, a2] = key(a);
+    const [b1, b2] = key(b);
+    return b1! - a1! || b2! - a2! || a.pid - b.pid;
+  });
+  return { by, processes: all.slice(0, Math.max(1, Math.min(15, limit))) };
+}
+
 const realDeps: SystemDeps = {
   home: () => os.homedir(),
   statfs: async (path) => {
@@ -79,6 +136,7 @@ const realDeps: SystemDeps = {
   loadavg: () => os.loadavg(),
   battery: pmset,
   vmStat,
+  processes: ps,
 };
 
 /** "3 days, 4 hours", "2 hours, 5 minutes", "12 minutes". */
@@ -136,16 +194,27 @@ export function createSystemConnector(deps: SystemDeps = realDeps): ConnectorAda
   return {
     manifest: {
       id: "system",
-      name: "This Mac",
-      blurb: "Disk space, memory, battery and uptime of the Mac the hub runs on.",
+      name: "System Analyzer",
+      blurb: "Checks your disk storage, memory, battery and what's using your Mac.",
       kind: "builtin",
-      version: 1,
+      version: 2,
+      category: "system",
+      icon: "gauge.with.dots.needle.33percent",
+      docs: "system.md",
+      auth: { kind: "none" },
       actions: [
         {
           id: "overview",
           tier: "read",
           description: "Free and total disk space, memory in use, battery level and whether it's charging, uptime and load.",
           input: z.object({}).strict(),
+        },
+        {
+          id: "top_processes",
+          tier: "read",
+          description:
+            'The busiest processes right now (name, pid, CPU %, memory in MB), busiest first: by CPU in `processes` and by memory in `byMemory`. params {"by": "cpu" | "memory"} gives just that one; limit 1–15 (default 8).',
+          input: topProcessesInput,
         },
       ],
       secrets: [],
@@ -155,9 +224,17 @@ export function createSystemConnector(deps: SystemDeps = realDeps): ConnectorAda
       const overview = await systemOverview(deps, ctx.signal);
       return { ok: true, detail: `${overview.disk.freeGB} GB free, up ${overview.uptime}.` };
     },
-    async invoke(action, _params, ctx) {
-      if (action !== "overview") throw new Error(`no action "${action}"`);
-      return systemOverview(deps, ctx.signal);
+    async invoke(action, params, ctx) {
+      if (action === "overview") return systemOverview(deps, ctx.signal);
+      if (action === "top_processes") {
+        const { by, limit } = topProcessesInput.parse(params ?? {});
+        if (!deps.processes) throw new Error("ps isn't available here");
+        const output = await deps.processes(ctx.signal);
+        if (by) return topProcesses(output, by, limit ?? 8);
+        // Nothing asked for: the busiest by CPU, and by memory beside it.
+        return { ...topProcesses(output, "cpu", limit ?? 8), byMemory: topProcesses(output, "memory", limit ?? 8).processes };
+      }
+      throw new Error(`no action "${action}"`);
     },
   };
 }

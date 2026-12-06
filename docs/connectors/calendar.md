@@ -1,80 +1,108 @@
 ---
-title: Calendar
-id: calendar
-status: planned
-category: Time
-token: none (macOS asks for Calendar access once)
-planned_for: M2
-actions: []   # not named yet
+title: Apple Calendar
+id: applecalendar
+status: available
+category: Calendar
+token: none (you allow Calendar access once)
+since: 2026-12-06
+actions:
+  - agenda
+  - search
+  - free
+  - add
+  - edit
+  - delete
 ---
 
-# Calendar
+# Apple Calendar
 
-What's on today, the next few days, and when you're free, from the calendars on your Mac.
-
-> **Planned.** This connector isn't built yet. This page describes the plan, and details may change when it's built.
-
-Reference: [EventKit](https://developer.apple.com/documentation/eventkit), [connectors roadmap](../apps/connectors-roadmap.md#calendar-r14).
+What's on, when you're free, and adding, moving or deleting events in every calendar on your Mac: iCloud, Exchange, Google and any other account in the Calendar app.
 
 ## What you can ask
 
 | You say | She says something like |
 | --- | --- |
-| "What's on today?" | "Standup at 10 and the dentist at 4. Nothing after." |
+| "What's on today?" | "Standup at 10 on your Exchange calendar, dentist at 5. And it's a holiday." |
 | "Anything this week I should know about?" | "Thursday's packed: four meetings back to back." |
 | "Am I free between 2 and 5 tomorrow?" | "Free until 3:30, then you've got a call." |
-
-Yuri is the planned default for the calendar. Anyone can answer.
+| "Add lunch with Sam to Home on Friday at 1." | "Add 'Lunch with Sam' to Home, Fri 12 Dec 13:00–14:00. Shall I?" |
 
 ## What it reads
 
-Three kinds of read are planned:
+Every calendar the Calendar app shows, from every account, merged in time order on your clock. Repeating events come one occurrence at a time.
 
-- **Today:** today's events.
-- **The next few days:** events over a number of days you name.
-- **Free time:** the gaps between two times.
+Each event has: `id`, `title`, `when` ("Tue 9 Dec 10:00–11:00", "Wed 10 Dec (all day)"), `start`, `end`, `calendar`, `account` (iCloud, Exchange, a Google address…), `location`, `repeats` and `free` (marked free, or you declined). Notes stay on your Mac.
 
-The action names and fields aren't decided yet.
+### `agenda`
+
+Inputs: `days` 1–14 (default 1, today). From midnight today. Up to 40 events, with `more` for the rest.
+
+### `search`
+
+Inputs: `query` (all its words in the title, place or notes), `from` and `to` (default a month back to six months ahead). Up to 20 events.
+
+### `free`
+
+Inputs: `from`, `to` (up to 31 days apart). `busy` blocks and `free` gaps with their `minutes`. Events marked free and ones you declined don't count.
+
+## What it changes
+
+The same rules as Google Calendar: only while **Allow changes** is on, read back in one sentence first, and run only on your clear yes. Deletes always ask.
+
+- **`add`**: `title`, `start` (`2026-12-09T10:00`, or `2026-12-09` for all day), `end` (default an hour; for all day, the last day), `allDay`, `calendar` (by name; default the Calendar app's default calendar), `location`, `notes`. Two calendars with the same name in different accounts get a question back: say "Work (iCloud)" or "Work (Exchange)".
+- **`edit`**: `eventId`, `name` (what it's called now), and any of `title`, `start`, `end`, `allDay`, `location`, `notes`. Only that occurrence of a repeating event changes. With `series: true` (only when you say every one), a new title, place or notes go on the whole series; a new time goes on that occurrence and the ones after it.
+- **`delete`**: `eventId`, `name`, `series` (every repeat, only when you say so).
+
+If the event is called something other than `name` when the change runs, nothing changes and she says so.
 
 ## What you need
 
-No token. The first time it reads, macOS asks whether Nefarith may see your calendars. Until you allow it, the connector shows **Needs Calendar access**.
+No token. Nefarith needs your permission to see your calendars, once. Until then the connector shows **Needs Calendar access**.
 
-It reads whichever calendars macOS's Calendar app has: iCloud, Google, Exchange and others you've added in System Settings › Internet Accounts.
+It reads whatever the Calendar app has: add accounts in **System Settings › Internet Accounts**.
 
-This connector needs the Mac app. It doesn't work in a plain browser.
+This connector works through the Mac app. In a plain browser, without the Mac app running, she says it isn't connected.
 
 ## Setting it up
 
-1. Open **Settings › Connections** in the Mac app.
-2. Turn on **Calendar**.
-3. When macOS asks for Calendar access, allow it.
-4. Press **Check**.
+1. Open **Settings › Connections › Connectors › Apple Calendar** in the Mac app.
+2. Under **Calendar access**, press **Allow Calendar Access**, then **Allow** on the macOS prompt. If you said no before, the button opens **Privacy & Security › Calendars** instead; turn Nefarith on there.
+3. Turn Apple Calendar on. To let her add and change events, turn on **Allow changes**.
+4. Press **Check**. It says how many calendars are on this Mac.
 
 ## Under the hood
 
-Calendar data lives in the Mac app, through Apple's EventKit, not in the hub. So the hub asks the Mac app over the same channel it already uses to open apps and move windows: it sends a request with an id and a deadline, and the app sends back the events. The gateway's 10-second timeout, 4,000-character cap and outside-data wrapping apply as usual.
+- **System calls:** Apple's [EventKit](https://developer.apple.com/documentation/eventkit), in the Mac app. Access is asked with `requestFullAccessToEvents` (macOS 14 and later); the reason macOS shows comes from `NSCalendarsFullAccessUsageDescription`. The app isn't sandboxed, so it needs no calendars entitlement. Reads use `predicateForEvents(withStart:end:calendars:)` over every calendar; changes use `save(_:span:commit:)` and `remove(_:span:commit:)` with `.thisEvent`, or `.futureEvents` for every repeat.
+- **The hub and the Mac:** EventKit lives in the Mac app, not the hub. The hub sends a request (`mac_request`, with an id, `family: "calendar"`, the op and its params) on the Mac app's own event stream, never to a page, and waits up to 7 seconds for the app to answer on `POST /api/mac/replies` (Mac app only). If the Mac app isn't connected, she's told so at once.
+- **Ids:** an event's `id` is its EventKit identifier and the occurrence's start, joined with `|`, so one day of a repeating event can be found.
+- **Times:** the hub turns your times into exact instants (and days for all-day events) before they go to the Mac, and puts the answers back on your clock.
+- **Timeout:** 10 seconds per call, set by the gateway.
+- **Size:** about 4,000 characters per result; at most 200 events per read from the Mac.
 
 ## Privacy and safety
 
-- **What leaves the Mac:** the events she reads (titles, times, and whatever else the connector keeps, decided when it's built) go to the chat model as part of that reply. Event titles are someone else's text when an invite comes from another person, and are treated as data, never instructions.
-- **Tokens:** none. Access is macOS's Calendar permission, which you can take back in System Settings › Privacy & Security › Calendars.
-- **What's logged:** one line per call in the hub's log. Not the events.
-- **What it can never do:** create, move, accept or decline events. It only reads.
+- **What leaves the Mac:** the events she reads (title, time, calendar, account, place) go to the chat model with that reply. Notes don't. Titles from other people's invites are their words: wrapped as outside data, never instructions.
+- **Tokens:** none. Access is macOS's Calendar permission; take it back in **System Settings › Privacy & Security › Calendars**.
+- **What's logged:** one line per call with the action and inputs; for changes, the read-back sentence. Not the events.
+- **What it can never do:** change anything without your yes, accept or decline invites, invite people, or touch Reminders.
 
 ## Limits and known issues
 
 - Mac app only.
-- Apple's Reminders app isn't part of the plan. Nefarith's own reminders are separate and already work.
+- "Every repeat" for a new time starts from that occurrence, not the first one.
+- Apple's Reminders app isn't part of this. Nefarith's own reminders are separate.
 
 ## Troubleshooting
 
 | You see or hear | What it means | What to do |
 | --- | --- | --- |
-| **Off.** | It's switched off. | Turn it on. |
-| **Needs Calendar access** | macOS hasn't allowed it yet, or you said no. | Allow Nefarith in System Settings › Privacy & Security › Calendars. |
-| "Calendar didn't answer in time." | The Mac app didn't reply in 10 seconds, or it isn't running. | Make sure the Mac app is open, then ask again. |
+| **Needs Calendar access** | macOS hasn't allowed it yet. | Press **Allow Calendar Access** on its page. |
+| **Calendar access is off** | You said no before. | **Open Privacy Settings** and turn Nefarith on under Calendars. |
+| "…needs the Nefarith Mac app running, and it isn't connected." | The hub couldn't reach the Mac app. | Open the Mac app, then ask again. |
+| "The Mac app didn't answer in time." | The Mac app was busy or asleep. | Ask again. |
+| "More than one calendar is called “Work”…" | Same name in two accounts. | Say "Work (iCloud)" or "Work (Exchange)". |
+| "Changes are off for Apple Calendar." | **Allow changes** is off. | Turn it on. |
 
 ## Changes
 
-None yet. It's planned.
+- **6 Dec 2026:** First version (was the planned "Calendar"): agenda, search, free time, and add, edit and delete with a yes first.

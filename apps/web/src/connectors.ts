@@ -1,5 +1,5 @@
 /**
- * The Connectors tab: services the companions can read from (docs/apps/connectors.md).
+ * Connections in the page's Settings: services the companions can use (docs/apps/connectors.md).
  * GET /api/connectors lists them; PATCH turns one on or off and saves its config;
  * POST …/check tries it. Tokens never reach the page: only whether each one is set.
  * Every change, from anywhere, comes as a `connectors` event on /api/events.
@@ -16,6 +16,29 @@ export type ConnectorSecret = {
   set: boolean;
   source: "mac" | "env" | null;
   envName: string;
+  /** Doesn't block "ready" (a client secret some services don't need). */
+  optional: boolean;
+};
+
+export type ConnectorCategory = "system" | "media" | "coding" | "homelab" | "mail" | "calendar" | "other";
+
+/** How it's signed in to: nothing, a token set where the hub runs, or a sign-in the Mac app runs. */
+export type ConnectorAuth =
+  | { kind: "none" }
+  | { kind: "token" }
+  | { kind: "oauth"; provider: string; flow: string; multiAccount: boolean };
+
+/** A signed-in account, as the hub identified it. Never a token. */
+export type ConnectorAccount = {
+  account: string;
+  name: string;
+  handle: string;
+  email: string;
+  /** http(s) only; empty otherwise. */
+  avatarUrl: string;
+  /** "ready" or "needs_refresh". */
+  status: string;
+  connectedAt: string | null;
 };
 
 export type ConnectorConfigField = {
@@ -44,6 +67,14 @@ export type Connector = {
   config: ConnectorConfigField[];
   lastUsedAt: string | null;
   lastError: string | null;
+  category: ConnectorCategory;
+  /** An SF Symbol name (for the Mac); the page picks its own glyph by category. */
+  icon: string;
+  docs: string;
+  auth: ConnectorAuth;
+  /** Drafts and changes may run. Turned on only in the Mac app. */
+  allowChanges: boolean;
+  accounts: ConnectorAccount[];
 };
 
 export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
@@ -83,6 +114,36 @@ function readSecret(raw: unknown): ConnectorSecret | null {
     set: r.set === true,
     source: r.source === "mac" || r.source === "env" ? r.source : null,
     envName: str(r.envName),
+    optional: r.optional === true,
+  };
+}
+
+const CATEGORIES: readonly ConnectorCategory[] = ["system", "media", "coding", "homelab", "mail", "calendar", "other"];
+
+function readAuth(raw: unknown): ConnectorAuth {
+  const r = record(raw);
+  if (r?.kind === "oauth") return { kind: "oauth", provider: str(r.provider), flow: str(r.flow), multiAccount: r.multiAccount === true };
+  if (r?.kind === "token") return { kind: "token" };
+  return { kind: "none" };
+}
+
+/** A picture address the page may load: http or https only. */
+function safeImage(value: unknown): string {
+  const url = str(value);
+  return /^https?:\/\//i.test(url) ? url : "";
+}
+
+function readAccount(raw: unknown): ConnectorAccount | null {
+  const r = record(raw);
+  if (!r || typeof r.account !== "string" || !r.account) return null;
+  return {
+    account: r.account,
+    name: str(r.name),
+    handle: str(r.handle),
+    email: str(r.email),
+    avatarUrl: safeImage(r.avatarUrl),
+    status: str(r.status) || "ready",
+    connectedAt: str(r.connectedAt) || null,
   };
 }
 
@@ -122,6 +183,12 @@ export function readConnector(raw: unknown): Connector | null {
     config: list(r.config).flatMap((f) => readField(f) ?? []),
     lastUsedAt: str(r.lastUsedAt) || null,
     lastError: str(r.lastError) || null,
+    category: CATEGORIES.includes(r.category as ConnectorCategory) ? (r.category as ConnectorCategory) : r.category === undefined ? "system" : "other",
+    icon: str(r.icon),
+    docs: str(r.docs),
+    auth: readAuth(r.auth),
+    allowChanges: r.allowChanges === true,
+    accounts: list(r.accounts).flatMap((a) => readAccount(a) ?? []),
   };
 }
 
@@ -264,9 +331,62 @@ export function lastErrorLine(connector: Pick<Connector, "status" | "statusText"
   return connector.lastError;
 }
 
-/** What she can look up: read actions only (M2 runs nothing else). */
+/** What she can look up: the read actions. */
 export function readActions(connector: Pick<Connector, "actions">): ConnectorAction[] {
   return connector.actions.filter((action) => action.tier === "read");
+}
+
+/** What she can change: drafts and writes. */
+export function changeActions(connector: Pick<Connector, "actions">): ConnectorAction[] {
+  return connector.actions.filter((action) => action.tier === "draft" || action.tier === "write");
+}
+
+export const CATEGORY_TITLES: Record<ConnectorCategory, string> = {
+  system: "System",
+  media: "Media",
+  coding: "Coding",
+  homelab: "Homelab",
+  mail: "Mail",
+  calendar: "Calendar",
+  other: "Other",
+};
+
+/** The connectors grouped by kind, groups in a fixed order, each in the hub's order. */
+export function groupConnectors(connectors: Connector[]): { category: ConnectorCategory; connectors: Connector[] }[] {
+  return CATEGORIES.flatMap((category) => {
+    const group = connectors.filter((c) => c.category === category);
+    return group.length ? [{ category, connectors: group }] : [];
+  });
+}
+
+/** An account's name, else its handle or email, else its id. */
+export function accountTitle(account: ConnectorAccount): string {
+  return account.name || (account.handle ? `@${account.handle.replace(/^@/, "")}` : "") || account.email || account.account;
+}
+
+/** The line under the name: @handle or the email, when it says something the name doesn't. */
+export function accountDetail(account: ConnectorAccount): string {
+  const detail = account.handle ? `@${account.handle.replace(/^@/, "")}` : account.email;
+  return detail && detail !== accountTitle(account) ? detail : "";
+}
+
+/** One or two letters for when there's no picture. */
+export function accountInitials(account: ConnectorAccount): string {
+  const words = accountTitle(account).split(/[\s._@-]+/).filter(Boolean);
+  return (
+    words
+      .slice(0, 2)
+      .map((w) => w[0]!)
+      .join("")
+      .toUpperCase() || "?"
+  );
+}
+
+/** The text of a turn's `{ type: "clipboard", text }` action, or null when it isn't one. */
+export function clipboardText(action: unknown): string | null {
+  const a = record(action);
+  if (!a || a.type !== "clipboard" || typeof a.text !== "string" || !a.text.trim()) return null;
+  return a.text.slice(0, 100_000);
 }
 
 /** The `connectors` event on /api/events: which one changed, or "master". */

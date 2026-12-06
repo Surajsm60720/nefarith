@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  accountDetail,
+  accountInitials,
+  accountTitle,
+  CATEGORY_TITLES,
+  changeActions,
   checkConnector,
+  groupConnectors,
   connectorErrorText,
   lastErrorLine,
   loadConnectors,
@@ -14,9 +20,12 @@ import {
   tokenState,
   type CheckResult,
   type Connector,
+  type ConnectorAccount,
+  type ConnectorCategory,
   type ConnectorConfigField,
   type ConnectorList,
 } from "./connectors.ts";
+import { ConnectorLogo } from "./ConnectorLogo.tsx";
 import { postNative } from "./nativeBridge.ts";
 import { noteWhen } from "./notes.ts";
 
@@ -59,6 +68,27 @@ export type ConnectorsViewProps = {
 };
 
 const noop = () => undefined;
+
+/** A signed-in account: its picture (initials until it loads, or if it doesn't), name and handle or email. */
+function AccountChip({ account }: { account: ConnectorAccount }) {
+  const [failed, setFailed] = useState(false);
+  const detail = accountDetail(account);
+  return (
+    <li className="connector-account">
+      <span className="connector-avatar" aria-hidden="true">
+        <span className="connector-initials">{accountInitials(account)}</span>
+        {account.avatarUrl && !failed ? (
+          <img src={account.avatarUrl} alt="" width={28} height={28} loading="lazy" referrerPolicy="no-referrer" decoding="async" onError={() => setFailed(true)} />
+        ) : null}
+      </span>
+      <span className="connector-account-text">
+        <span className="connector-account-name">{accountTitle(account)}</span>
+        {detail ? <span className="connector-account-detail">{detail}</span> : null}
+      </span>
+      {account.status === "needs_refresh" ? <span className="connector-account-state">Renewing</span> : null}
+    </li>
+  );
+}
 const EMPTY: Readonly<Record<string, never>> = {};
 const NONE: ReadonlySet<string> = new Set();
 
@@ -173,12 +203,17 @@ export function ConnectorsView({
     const busy = pending.has(connector.id) || undefined;
     const check = checks[connector.id];
     const actions = readActions(connector);
+    const changes = changeActions(connector);
     const lastError = lastErrorLine(connector);
     const used = connector.lastUsedAt ? noteWhen(connector.lastUsedAt, now) : "";
     const tone = statusTone(connector.status);
+    const signIn = connector.auth.kind === "oauth";
+    // A sign-in connector's secrets are its client secret: set and kept in the Mac app.
+    const secrets = signIn ? [] : connector.secrets;
     return (
       <li key={connector.id} className={`memory-item connector-item${connector.enabled ? " on" : ""}`} data-connector={connector.id} aria-labelledby={nameId}>
         <div className="connector-head">
+          <ConnectorLogo id={connector.id} category={connector.category} />
           <div className="connector-title">
             <p className="connector-name" id={nameId}>
               {connector.name}
@@ -210,11 +245,30 @@ export function ConnectorsView({
           </p>
         ) : null}
 
-        {connector.config.length ? <div className="connector-fields">{connector.config.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}
+        {signIn ? (
+          <div className="connector-accounts">
+            {connector.accounts.length ? (
+              <ul aria-label={`${connector.name} accounts`}>
+                {connector.accounts.map((account) => (
+                  <AccountChip key={account.account} account={account} />
+                ))}
+              </ul>
+            ) : null}
+            <p className="logs-note">
+              {connector.accounts.length
+                ? connector.auth.kind === "oauth" && connector.auth.multiAccount
+                  ? "Add or remove accounts in the Mac app, in Settings › Connections."
+                  : "Sign out in the Mac app, in Settings › Connections."
+                : "Sign in from the Mac app, in Settings › Connections."}
+            </p>
+          </div>
+        ) : null}
 
-        {connector.secrets.length ? (
+        {connector.config.length && !signIn ? <div className="connector-fields">{connector.config.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}
+
+        {secrets.length ? (
           <ul className="connector-secrets" aria-label={`${connector.name} tokens`}>
-            {connector.secrets.map((secret) => {
+            {secrets.map((secret) => {
               const state = tokenState(secret, native);
               return (
                 <li key={secret.key} className={`connector-secret${secret.set ? " set" : ""}`}>
@@ -249,6 +303,25 @@ export function ConnectorsView({
                 <li key={action.id}>{action.description || action.id}</li>
               ))}
             </ul>
+          </div>
+        ) : null}
+
+        {changes.length ? (
+          <div className="connector-actions">
+            <p className="connector-label" id={`connector-changes-${connector.id}`}>
+              What she can change
+            </p>
+            <ul aria-labelledby={`connector-changes-${connector.id}`}>
+              {changes.map((action) => (
+                <li key={action.id}>
+                  {action.description || action.id}
+                  {action.tier === "write" ? <span className="connector-tier"> · asks first</span> : null}
+                </li>
+              ))}
+            </ul>
+            <p className={`connector-changes${connector.allowChanges ? " on" : ""}`}>
+              {connector.allowChanges ? "Changes are on." : "Changes are off."} {native ? "Set in Settings › Connections." : "Set in the Mac app."}
+            </p>
           </div>
         ) : null}
 
@@ -293,7 +366,7 @@ export function ConnectorsView({
         <h3 className="settings-legend" id="settings-connections-title">
           Connections
         </h3>
-        <p className="logs-note">Services the companions can read from. Each stays off until you turn it on.</p>
+        <p className="logs-note">Services the companions can use. Each stays off until you turn it on. Signing in and allowing changes happen in the Mac app.</p>
       </div>
 
       {master && !master.enabled ? (
@@ -338,9 +411,16 @@ export function ConnectorsView({
         <>
           {loadError ? <p className="logs-error">Couldn't refresh. {loadError}</p> : null}
           {list.connectors.length ? (
-            <ul className="memory-list connector-list" aria-labelledby="settings-connections-title">
-              {list.connectors.map(row)}
-            </ul>
+            groupConnectors(list.connectors).map((group) => (
+              <div key={group.category} className="connector-group">
+                <h4 className="connector-group-title" id={`connector-group-${group.category}`}>
+                  {CATEGORY_TITLES[group.category]}
+                </h4>
+                <ul className="memory-list connector-list" aria-labelledby={`connector-group-${group.category}`}>
+                  {group.connectors.map(row)}
+                </ul>
+              </div>
+            ))
           ) : (
             <p className="logs-empty">No connectors yet.</p>
           )}

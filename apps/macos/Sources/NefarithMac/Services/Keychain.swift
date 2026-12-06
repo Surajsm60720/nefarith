@@ -34,6 +34,19 @@ enum Keychain {
         return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess
     }
 
+    /// Every account name kept under `service` (attributes only, never the values).
+    static func accounts(service: String) -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess, let list = items as? [[String: Any]] else { return [] }
+        return list.compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+
     @discardableResult
     static func write(_ value: String, for account: String, service: String = keysService) -> Bool {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

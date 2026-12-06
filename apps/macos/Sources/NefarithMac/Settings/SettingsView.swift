@@ -42,7 +42,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .voice: "How they sound, and how they hear you."
         case .shortcuts: "Keys that work from any app."
         case .permissions: "What Nefarith may use on this Mac."
-        case .connectors: "Services they can read from, with their switches and tokens."
+        case .connectors: "Services they can use, and the accounts you sign in with."
         case .appearance: "Light or dark, and how they show what they're doing."
         case .services: "The hub and voices running on this Mac."
         case .setup: "The guide, the setup tour, and a check of your Mac."
@@ -81,6 +81,14 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
 @Observable
 final class SettingsNavigation {
     var selection: SettingsSection = .general
+    /// Pages opened inside Connections (the Connectors list, a connector); empty at its first page.
+    var connections: [ConnectionsRoute] = []
+
+    /// Opens a section at its first page.
+    func show(_ section: SettingsSection) {
+        selection = section
+        connections = []
+    }
 }
 
 /// Settings, laid out like System Settings: sections down the left, the pane on the right.
@@ -88,6 +96,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(SettingsNavigation.self) private var nav
     let actions: AppDelegate
+    @State private var scroll = ScrollPosition(edge: .top)
 
     var body: some View {
         @Bindable var nav = nav
@@ -98,7 +107,10 @@ struct SettingsView: View {
         } detail: {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.xl) {
-                    PaneHeader(section: nav.selection)
+                    // A page inside Connections brings its own back button and title.
+                    if nav.selection != .connectors || nav.connections.isEmpty {
+                        PaneHeader(section: nav.selection)
+                    }
                     pane(nav.selection)
                 }
                 .frame(maxWidth: 560, alignment: .leading)
@@ -107,6 +119,9 @@ struct SettingsView: View {
                 .padding(.bottom, Theme.Space.xxl)
                 .frame(maxWidth: .infinity)
             }
+            // A page opened inside Connections starts at its top.
+            .scrollPosition($scroll)
+            .onChange(of: nav.connections) { scroll.scrollTo(edge: .top) }
             .navigationTitle(nav.selection.title)
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -192,8 +207,12 @@ private struct SettingsSidebar: View {
     }
 
     private func select(_ section: SettingsSection) {
-        guard section != nav.selection else { return }
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12)) { nav.selection = section }
+        // Clicking the section you're in goes back to its first page, as in System Settings.
+        guard section != nav.selection else {
+            nav.connections = []
+            return
+        }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12)) { nav.show(section) }
     }
 
     private func step(_ delta: Int) -> KeyPress.Result {
@@ -287,28 +306,9 @@ private struct SidebarPress: ButtonStyle {
 private struct SectionTile: View {
     let section: SettingsSection
     var size: CGFloat = 22
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        let base = section.tint
-        Image(systemName: section.symbol)
-            .font(.system(size: size * section.glyphScale, weight: .semibold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
-            .frame(width: size, height: size)
-            .background {
-                shape.fill(LinearGradient(
-                    colors: [base.mix(with: .white, by: 0.18), base, base.mix(with: .black, by: 0.12)],
-                    startPoint: .top, endPoint: .bottom))
-            }
-            .overlay {
-                shape.strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.45), .white.opacity(0.08), .black.opacity(0.12)], startPoint: .top, endPoint: .bottom),
-                    lineWidth: contrast == .increased ? 1 : 0.5)
-            }
-            .shadow(color: .black.opacity(0.16), radius: size * 0.04, y: size * 0.03)
-            .accessibilityHidden(true)
+        GlyphTile(symbol: section.symbol, tint: section.tint, scale: section.glyphScale, size: size)
     }
 }
 
@@ -476,7 +476,7 @@ private struct AtAGlance: View {
 
     private func tile(_ section: SettingsSection, _ title: String, _ value: String) -> some View {
         Button {
-            nav.selection = section
+            nav.show(section)
         } label: {
             HStack(spacing: Theme.Space.m) {
                 SectionTile(section: section, size: 28)

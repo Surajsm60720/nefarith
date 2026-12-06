@@ -3,6 +3,8 @@ import { newThreadLocale, settingsPatch } from "./settings.ts";
 import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
 import { macResultBody, macResults, reportsResultsFrom } from "./mac-results.ts";
+import { macReplyBody, macRequests } from "./mac-requests.ts";
+import { fromNativeClient } from "./connectors/routes.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -254,6 +256,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return { waiting: macResults.report(parsed.data) };
   });
 
+  // The Mac app's answer to a request the hub sent it on its event stream (mac-requests.ts:
+  // Apple Calendar). Only the Mac app sends these; a page gets 403.
+  app.post("/api/mac/replies", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Only the Mac app answers these." });
+    const parsed = macReplyBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "id and ok required" });
+    return { waiting: macRequests.report(parsed.data) };
+  });
+
   app.get("/api/health", async () => {
     const [model, voiceHealth] = await Promise.all([anthropic.health(), voice.health()]);
     return {
@@ -386,6 +397,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // ---- Reminders: the scheduler fires them into their chat and onto the push channel. ----
 
   const events = createEventStream();
+  // Hub → Mac requests (Apple Calendar) go out on the Mac app's own event stream.
+  macRequests.attach((event, data) => events.sendNative(event, data));
   const now = deps.now ?? (() => new Date());
   const timeZone = () => deps.timeZone ?? ownerTimeZone();
   const stopReminders = startReminderScheduler({

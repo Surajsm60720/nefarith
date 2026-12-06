@@ -5,20 +5,48 @@ import type { z } from "zod";
  * in. The hub's gateway is the only way a companion reaches one.
  */
 
-/** Only `read` runs for now; the others wait for the confirm spine. */
-export type ConnectorTier = "read" | "draft" | "write-local" | "outward";
+/**
+ * read: looks something up. draft: makes something you can still throw away (a mail draft,
+ * clipboard text); runs when the owner's latest message asks for it. write: changes the owner's
+ * data (add, edit, delete); never runs before the owner's clear yes (connector_confirm).
+ */
+export type ConnectorTier = "read" | "draft" | "write";
+export const CONNECTOR_TIERS = ["read", "draft", "write"] as const satisfies readonly ConnectorTier[];
 
 export type ConnectorAction = {
   id: string;
   tier: ConnectorTier;
-  /** What it returns, for her. */
+  /** What it returns (or does), for her. */
   description: string;
   /** Params schema; an empty object when there are none. */
   input: z.ZodType;
+  /** One plain sentence saying what a draft or write will do, read back before it runs. Gets the parsed params. */
+  summary?(params: unknown): string;
 };
 
-export type ConnectorSecret = { key: string; label: string; help: string };
+export type ConnectorSecret = {
+  key: string;
+  label: string;
+  help: string;
+  /** Doesn't block "ready"; only a set optional secret makes config native-only. */
+  optional?: boolean;
+};
 export type ConnectorConfigField = { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean };
+
+export type ConnectorCategory = "system" | "media" | "coding" | "homelab" | "mail" | "calendar";
+export const CONNECTOR_CATEGORIES = ["system", "media", "coding", "homelab", "mail", "calendar"] as const satisfies readonly ConnectorCategory[];
+
+export type ConnectorAuth =
+  | { kind: "none" }
+  /** Secrets typed by hand in the Mac app (or set in the hub's environment). */
+  | { kind: "token" }
+  | {
+      kind: "oauth";
+      provider: "anilist" | "mal" | "github" | "google";
+      flow: "pkce" | "implicit" | "device" | "loopback";
+      scopes: string[];
+      multiAccount: boolean;
+    };
 
 export type ConnectorManifest = {
   /** Stable, lowercase: "system", "anilist", "github". */
@@ -28,24 +56,80 @@ export type ConnectorManifest = {
   blurb: string;
   kind: "builtin" | "mcp" | "plugin";
   version: number;
+  category: ConnectorCategory;
+  /** SF Symbol name for the Mac; the web maps it to its own icon set. */
+  icon: string;
+  /** Its page under docs/connectors/, e.g. "anilist.md". */
+  docs: string;
+  auth: ConnectorAuth;
   actions: ConnectorAction[];
   /** Env name derived: NEF_CONNECTOR_<ID>_<KEY>, upper-cased. */
   secrets: ConnectorSecret[];
+  /**
+   * Optional secrets that work as alternatives: ready needs at least one group with every key set
+   * (Grafana: a token, or a username and password). Left out, optional secrets never block ready.
+   */
+  secretsOneOf?: string[][];
   config: ConnectorConfigField[];
 };
 
+/** A signed-in account as the hub keeps it: who, never a token. */
+export type AccountStatus = "ready" | "needs_refresh";
+export type ConnectorAccount = {
+  account: string;
+  name: string;
+  handle: string | null;
+  email: string | null;
+  avatarUrl: string | null;
+  status: AccountStatus;
+  connectedAt: string;
+};
+
+/** What identify() says about the account whose tokens just arrived. */
+export type AccountIdentity = { account: string; name: string; handle?: string; email?: string; avatarUrl?: string };
+
 export type AdapterContext = {
   config: Record<string, string>;
+  /**
+   * A secret for the account this call is for (`account`), else the connector-wide one (account
+   * `default`: a client secret, a hand-typed token, or the environment).
+   */
   secret(key: string): string | undefined;
+  /** The account this call is for: the one asked for, or the only one. Undefined when there are several and none was named. */
+  account?: string;
+  /** Every signed-in account (none for a connector without sign-in). */
+  accounts: ConnectorAccount[];
+  /** A secret for a given account, for adapters that read across all of them. */
+  secretFor(account: string, key: string): string | undefined;
   signal: AbortSignal;
 };
 
 export type CheckResult = { ok: true; detail?: string } | { ok: false; error: string };
 
+/**
+ * Thrown by an adapter when the service says the access token is no longer good (a 401): the hub
+ * marks the account `needs_refresh` and asks the Mac app for a fresh one. `account` defaults to the
+ * call's account.
+ */
+export class NeedsRefresh extends Error {
+  readonly account: string | undefined;
+  constructor(account?: string, message = "The sign-in needs renewing.") {
+    super(message);
+    this.name = "NeedsRefresh";
+    this.account = account;
+  }
+}
+
 export type ConnectorAdapter = {
   manifest: ConnectorManifest;
   /** Optional live check ("Check" button): reach the service, verify the token. */
   check?(ctx: AdapterContext): Promise<CheckResult>;
+  /** Who the tokens just pushed belong to. Called once per new account; `ctx.account` is a temporary slot. */
+  identify?(ctx: AdapterContext): Promise<AccountIdentity>;
+  /**
+   * Runs one action. A draft may return `{ clipboard: string, … }`: the hub copies that text on the
+   * Mac (or the page does, in a browser).
+   */
   invoke(action: string, params: unknown, ctx: AdapterContext): Promise<unknown>;
 };
 
@@ -63,11 +147,20 @@ export type ConnectorView = {
   name: string;
   blurb: string;
   kind: ConnectorManifest["kind"];
+  category: ConnectorCategory;
+  icon: string;
+  docs: string;
+  auth: ConnectorAuth;
   enabled: boolean;
+  /** Draft and write actions may run (write still only after the owner's yes). */
+  allowChanges: boolean;
   status: ConnectorStatus;
   statusText: string;
   actions: { id: string; tier: ConnectorTier; description: string }[];
-  secrets: { key: string; label: string; help: string; set: boolean; source: SecretSource | null; envName: string }[];
+  /** Connector-wide secrets (account `default`): set or missing, never the value. */
+  secrets: { key: string; label: string; help: string; optional: boolean; set: boolean; source: SecretSource | null; envName: string }[];
+  /** Signed-in accounts; empty for a connector without sign-in (its one implicit account is `default`). */
+  accounts: ConnectorAccount[];
   /** It holds a token, so only the Mac app (or the hub's environment) sets its config. */
   configNativeOnly: boolean;
   config: {

@@ -1,0 +1,393 @@
+import type { AdapterContext, ConnectorAdapter } from "../types.ts";
+import { ownerTimeZone } from "../../reminders.ts";
+import { clip } from "./http.ts";
+import {
+  accountsFor,
+  eachAccount,
+  GOOGLE_SCOPE,
+  googleAuth,
+  googleCall,
+  googleClientConfig,
+  googleClientSecrets,
+  googleIdentify,
+  type GoogleAccount,
+  type GoogleDeps,
+} from "./google.ts";
+import {
+  addInput,
+  addSummary,
+  agendaInput,
+  agendaRange,
+  checkName,
+  deleteInput,
+  deleteSummary,
+  editInput,
+  editSummary,
+  freeInput,
+  freeTime,
+  localStamp,
+  MAX_FREE_DAYS,
+  readRange,
+  resolveSpan,
+  sameName,
+  searchInput,
+  searchRange,
+  spanWords,
+  type CalendarEvent,
+  type Span,
+} from "./calendar-shared.ts";
+
+/**
+ * Google Calendar (id `googlecalendar`): the agenda across every calendar of every signed-in
+ * account, search, free time, and adding, changing or deleting events, straight from the Calendar
+ * API v3 (https://developers.google.com/workspace/calendar/api/v3/reference). Scopes:
+ * `calendar.events` (events on all calendars) and `calendar.calendarlist.readonly` (which
+ * calendars there are). Changes are write-tier: the gateway reads them back and waits for the
+ * owner's yes. Repeating events are listed one occurrence at a time (`singleEvents`), so a change
+ * touches only that occurrence unless the owner asks for every repeat (`series`).
+ */
+
+export const CALENDAR_API = "https://www.googleapis.com/calendar/v3";
+/** Enough calendars for anyone's agenda, few enough to answer in time. */
+export const MAX_CALENDARS = 12;
+const AGENDA_SHOWN = 40;
+const SEARCH_SHOWN = 20;
+
+type CalendarEntry = {
+  id: string;
+  summary?: string;
+  summaryOverride?: string;
+  primary?: boolean;
+  accessRole?: string;
+  hidden?: boolean;
+  selected?: boolean;
+  deleted?: boolean;
+  timeZone?: string;
+};
+type EventTime = { date?: string; dateTime?: string; timeZone?: string };
+type GoogleEvent = {
+  id: string;
+  status?: string;
+  summary?: string;
+  location?: string;
+  description?: string;
+  start?: EventTime;
+  end?: EventTime;
+  recurringEventId?: string;
+  transparency?: string;
+  attendees?: { self?: boolean; responseStatus?: string }[];
+};
+
+/** "<event id>~<calendar id>": what she passes back to change an event. */
+export const eventKey = (eventId: string, calendarId: string) => `${eventId}~${calendarId}`;
+export function readEventKey(key: string): { eventId: string; calendarId?: string } {
+  const at = key.indexOf("~");
+  return at > 0 ? { eventId: key.slice(0, at), calendarId: key.slice(at + 1) } : { eventId: key };
+}
+
+const canWrite = (calendar: CalendarEntry) => calendar.accessRole === "owner" || calendar.accessRole === "writer";
+const calendarName = (calendar: CalendarEntry) => calendar.summaryOverride?.trim() || calendar.summary?.trim() || calendar.id;
+
+export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now(), timeZone: ownerTimeZone }): ConnectorAdapter {
+  const calendarsCache = new Map<string, { at: number; list: CalendarEntry[] }>();
+
+  /** The account's calendars: shown ones first, primary at the top. Kept for a minute. */
+  async function calendars(ctx: AdapterContext, who: GoogleAccount): Promise<CalendarEntry[]> {
+    const hit = calendarsCache.get(who.account);
+    if (hit && deps.now() - hit.at < 60_000) return hit.list;
+    const answer = await googleCall<{ items?: CalendarEntry[] }>(deps, ctx, who, `${CALENDAR_API}/users/me/calendarList`, { query: { maxResults: 250 } });
+    const list = (answer?.items ?? [])
+      .filter((calendar) => calendar.id && !calendar.deleted)
+      .sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)));
+    calendarsCache.set(who.account, { at: deps.now(), list });
+    return list;
+  }
+
+  /** The calendars an agenda reads: the ones shown in Google Calendar (not hidden). */
+  const shown = (list: CalendarEntry[]) => list.filter((calendar) => !calendar.hidden && calendar.selected !== false).slice(0, MAX_CALENDARS);
+
+  async function eventsIn(ctx: AdapterContext, who: GoogleAccount, calendar: CalendarEntry, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}): Promise<GoogleEvent[]> {
+    const answer = await googleCall<{ items?: GoogleEvent[] }>(deps, ctx, who, `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events`, {
+      query: {
+        timeMin: new Date(range.fromMs).toISOString(),
+        timeMax: new Date(range.toMs).toISOString(),
+        singleEvents: true,
+        orderBy: "startTime",
+        timeZone: deps.timeZone(),
+        maxResults: 100,
+        ...extra,
+      },
+    });
+    return (answer?.items ?? []).filter((event) => event.status !== "cancelled");
+  }
+
+  /** Events across the accounts and calendars asked about, merged and in time order. */
+  async function gather(ctx: AdapterContext, range: { fromMs: number; toMs: number }, extra: Record<string, string | number> = {}) {
+    const accounts = accountsFor(ctx);
+    const per = await eachAccount(accounts, async (who) => {
+      const list = shown(await calendars(ctx, who));
+      const lists = await Promise.all(list.map(async (calendar) => (await eventsIn(ctx, who, calendar, range, extra)).map((event) => ({ event, calendar, who }))));
+      return lists.flat();
+    });
+    const several = accounts.length > 1;
+    return per
+      .flatMap(({ value }) => value)
+      .map(({ event, calendar, who }) => ({ ...toEvent(event, calendar, several ? who.label : undefined, deps.timeZone()), raw: event }))
+      .sort((a, b) => a.startMs - b.startMs || a.title.localeCompare(b.title));
+  }
+
+  /** Which account and calendar a new event goes to: the one named, else the account's primary. */
+  async function targetCalendar(ctx: AdapterContext, wanted: string | undefined): Promise<{ who: GoogleAccount; calendar: CalendarEntry }> {
+    const accounts = accountsFor(ctx);
+    if (!wanted) {
+      if (accounts.length > 1) throw new Error(`Say which account to add it to: ${accounts.map((who) => who.label).join(", ")}.`);
+      const who = accounts[0]!;
+      const list = await calendars(ctx, who);
+      const primary = list.find((calendar) => calendar.primary && canWrite(calendar)) ?? list.find(canWrite);
+      if (!primary) throw new Error("There's no calendar there they can add to.");
+      return { who, calendar: primary };
+    }
+    const found: { who: GoogleAccount; calendar: CalendarEntry }[] = [];
+    const names: string[] = [];
+    for (const who of accounts) {
+      for (const calendar of (await calendars(ctx, who)).filter(canWrite)) {
+        names.push(calendarName(calendar));
+        if (sameName(calendarName(calendar), wanted) || calendar.id === wanted || (calendar.primary && sameName(wanted, who.label))) found.push({ who, calendar });
+      }
+    }
+    if (found.length === 1) return found[0]!;
+    if (!found.length) throw new Error(`There's no calendar called “${wanted}” they can add to. Their calendars: ${[...new Set(names)].join(", ") || "none"}.`);
+    throw new Error(`More than one calendar is called “${wanted}” (${found.map(({ who }) => who.label).join(", ")}). Ask which account.`);
+  }
+
+  /** Finds an event by the id she was given: in the named calendar, or by looking in each one. */
+  async function locate(ctx: AdapterContext, key: string): Promise<{ who: GoogleAccount; calendar: CalendarEntry; event: GoogleEvent }> {
+    const { eventId, calendarId } = readEventKey(key);
+    const hits: { who: GoogleAccount; calendar: CalendarEntry; event: GoogleEvent }[] = [];
+    for (const who of accountsFor(ctx)) {
+      const list = await calendars(ctx, who);
+      const where = calendarId ? list.filter((calendar) => calendar.id === calendarId) : list.filter(canWrite);
+      for (const calendar of where) {
+        const event = await googleCall<GoogleEvent>(deps, ctx, who, `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(eventId)}`, { query: { timeZone: deps.timeZone() } }, true);
+        if (event && event.status !== "cancelled") hits.push({ who, calendar, event });
+      }
+    }
+    if (!hits.length) throw new Error("That event wasn't found. Look it up again with agenda or search.");
+    if (hits.length > 1) throw new Error(`That event is in more than one place (${hits.map(({ who, calendar }) => `${calendarName(calendar)}, ${who.label}`).join("; ")}). Ask which one.`);
+    const hit = hits[0]!;
+    if (!canWrite(hit.calendar)) throw new Error(`“${calendarName(hit.calendar)}” is read-only for them, so it can't be changed from here.`);
+    return hit;
+  }
+
+  const eventUrl = (calendar: CalendarEntry, id: string) => `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events/${encodeURIComponent(id)}`;
+
+  return {
+    manifest: {
+      id: "googlecalendar",
+      name: "Google Calendar",
+      blurb: "Your Google calendars: what's on, free time, and adding or changing events after you say yes.",
+      kind: "builtin",
+      version: 1,
+      category: "calendar",
+      icon: "calendar",
+      docs: "google-calendar.md",
+      auth: googleAuth([GOOGLE_SCOPE("calendar.events"), GOOGLE_SCOPE("calendar.calendarlist.readonly")]),
+      actions: [
+        {
+          id: "agenda",
+          tier: "read",
+          description: 'What\'s on from today, across every calendar and account: params {"days": 1–14 (default 1)}. Title, when, calendar, place, id; on their clock.',
+          input: agendaInput,
+        },
+        {
+          id: "search",
+          tier: "read",
+          description: 'Finds events by words: params {"query": "dentist", "from"?, "to"?} (default a month back to six months ahead). Times like "2026-12-09T10:00" are their clock.',
+          input: searchInput,
+        },
+        {
+          id: "free",
+          tier: "read",
+          description: 'Free and busy time between two moments: params {"from": "2026-12-09T09:00", "to": "2026-12-09T18:00"} (31 days at most). Events marked free or declined don\'t count.',
+          input: freeInput,
+        },
+        {
+          id: "add",
+          tier: "write",
+          description:
+            'Adds an event (read back, then only after their yes): params {"title", "start": "2026-12-09T10:00" or "2026-12-09" for all day, "end"? (default an hour), "allDay"?, "calendar"? (name; default their main one), "location"?, "notes"?}.',
+          input: addInput,
+          summary: (params) => addSummary(params, deps.timeZone()),
+        },
+        {
+          id: "edit",
+          tier: "write",
+          description:
+            'Changes an event (after their yes): params {"eventId": "<id from agenda or search>", "name": "<its title now>", and what changes: "title", "start", "end", "allDay", "location", "notes"}. A repeating event changes only that day unless they say every one ("series": true).',
+          input: editInput,
+          summary: (params) => editSummary(params, deps.timeZone()),
+        },
+        {
+          id: "delete",
+          tier: "write",
+          description: 'Deletes an event (always asks first): params {"eventId", "name": "<its title>", "series"?: true only when they say every repeat}.',
+          input: deleteInput,
+          summary: deleteSummary,
+        },
+      ],
+      secrets: googleClientSecrets,
+      config: googleClientConfig,
+    },
+
+    identify: (ctx) => googleIdentify(deps, ctx),
+
+    async check(ctx) {
+      const found = await eachAccount(accountsFor(ctx), async (who) => shown(await calendars(ctx, who)).length);
+      return { ok: true, detail: found.map(({ who, value }) => `${who.label}: ${value} calendar${value === 1 ? "" : "s"}`).join(" · ") };
+    },
+
+    async invoke(action, params, ctx) {
+      const timeZone = deps.timeZone();
+      switch (action) {
+        case "agenda": {
+          const { days = 1 } = agendaInput.parse(params ?? {});
+          const range = agendaRange(days, deps.now(), timeZone);
+          const events = await gather(ctx, range);
+          return {
+            from: localStamp(range.fromMs, timeZone),
+            to: localStamp(range.toMs, timeZone),
+            count: events.length,
+            events: events.slice(0, AGENDA_SHOWN).map(strip),
+            more: events.length > AGENDA_SHOWN ? events.length - AGENDA_SHOWN : undefined,
+          };
+        }
+        case "search": {
+          const input = searchInput.parse(params ?? {});
+          const range = searchRange(input, deps.now(), timeZone);
+          const events = await gather(ctx, range, { q: input.query, maxResults: 25 });
+          return { query: input.query, count: events.length, events: events.slice(0, SEARCH_SHOWN).map(strip) };
+        }
+        case "free": {
+          const input = freeInput.parse(params ?? {});
+          const range = readRange(input.from, input.to, MAX_FREE_DAYS, timeZone);
+          const events = await gather(ctx, range);
+          return freeTime(events.filter((event) => !event.free).map(({ startMs, endMs }) => ({ startMs, endMs })), range.fromMs, range.toMs, timeZone);
+        }
+        case "add": {
+          const input = addInput.parse(params ?? {});
+          const span = resolveSpan(input, timeZone);
+          const { who, calendar } = await targetCalendar(ctx, input.calendar);
+          const made = await googleCall<GoogleEvent>(deps, ctx, who, `${CALENDAR_API}/calendars/${encodeURIComponent(calendar.id)}/events`, {
+            method: "POST",
+            body: {
+              summary: input.title,
+              ...(input.location ? { location: input.location } : {}),
+              ...(input.notes ? { description: input.notes } : {}),
+              ...times(span, timeZone),
+            },
+          });
+          return { added: strip({ ...toEvent(made ?? ({ id: "" } as GoogleEvent), calendar, accountsFor(ctx).length > 1 ? who.label : undefined, timeZone), raw: made }) };
+        }
+        case "edit": {
+          const input = editInput.parse(params ?? {});
+          const found = await locate(ctx, input.eventId);
+          checkName(input.name, found.event.summary ?? "");
+          const target = input.series && found.event.recurringEventId ? found.event.recurringEventId : found.event.id;
+          const body: Record<string, unknown> = {};
+          if (input.title !== undefined) body.summary = input.title;
+          if (input.location !== undefined) body.location = input.location;
+          if (input.notes !== undefined) body.description = input.notes;
+          if (input.start !== undefined || input.end !== undefined || input.allDay !== undefined) {
+            Object.assign(body, times(newSpan(found.event, input, timeZone), timeZone));
+          }
+          const changed = await googleCall<GoogleEvent>(deps, ctx, found.who, eventUrl(found.calendar, target), { method: "PATCH", body });
+          return {
+            changed: strip({ ...toEvent(changed ?? found.event, found.calendar, accountsFor(ctx).length > 1 ? found.who.label : undefined, timeZone), raw: changed }),
+            every: target !== found.event.id || undefined,
+          };
+        }
+        case "delete": {
+          const input = deleteInput.parse(params ?? {});
+          const found = await locate(ctx, input.eventId);
+          checkName(input.name, found.event.summary ?? "");
+          const target = input.series && found.event.recurringEventId ? found.event.recurringEventId : found.event.id;
+          await googleCall(deps, ctx, found.who, eventUrl(found.calendar, target), { method: "DELETE" });
+          const event = toEvent(found.event, found.calendar, undefined, timeZone);
+          return { deleted: { title: event.title, when: event.when, calendar: event.calendar }, every: target !== found.event.id || undefined };
+        }
+        default:
+          throw new Error(`no action "${action}"`);
+      }
+    },
+  };
+}
+
+/** The new times for an edit: what's given, the rest kept (a moved start keeps the length). */
+export function newSpan(event: GoogleEvent, input: { start?: string; end?: string; allDay?: boolean }, timeZone: string): Span {
+  const old = spanOf(event, timeZone);
+  const allDay = input.allDay ?? (input.start ? undefined : old.allDay);
+  if (input.start) return resolveSpan({ start: input.start, end: input.end, allDay }, timeZone);
+  if (old.allDay && allDay !== false) {
+    return resolveSpan({ start: old.startDate!, end: input.end ?? lastDay(old), allDay: true }, timeZone);
+  }
+  if (input.end) return resolveSpan({ start: localStamp(old.startMs, timeZone), end: input.end, allDay: false }, timeZone);
+  // allDay false on an all-day event: 09:00 for an hour on its first day.
+  return resolveSpan({ start: `${old.startDate ?? localStamp(old.startMs, timeZone).slice(0, 10)}T09:00`, allDay: false }, timeZone);
+}
+
+const lastDay = (span: Span) => {
+  const end = new Date(Date.parse(`${span.endDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  return end < span.startDate! ? span.startDate! : end;
+};
+
+/** Google's start/end for a span: dates for all-day (end exclusive), else times with the zone. */
+export function times(span: Span, timeZone: string) {
+  if (span.allDay) return { start: { date: span.startDate }, end: { date: span.endDate } };
+  return {
+    start: { dateTime: localStamp(span.startMs, timeZone).replace(/([+-]\d{2}:\d{2})$/, ":00$1"), timeZone },
+    end: { dateTime: localStamp(span.endMs, timeZone).replace(/([+-]\d{2}:\d{2})$/, ":00$1"), timeZone },
+  };
+}
+
+function spanOf(event: GoogleEvent, timeZone: string): Span {
+  if (event.start?.date) {
+    const startDate = event.start.date;
+    const endDate = event.end?.date ?? startDate;
+    return { ...resolveSpan({ start: startDate, allDay: true }, timeZone), startDate, endDate, endMs: resolveSpan({ start: endDate, allDay: true }, timeZone).startMs };
+  }
+  const startMs = Date.parse(event.start?.dateTime ?? "");
+  const endMs = Date.parse(event.end?.dateTime ?? "") || startMs;
+  return { startMs, endMs, allDay: false };
+}
+
+type Listed = CalendarEvent & { startMs: number; endMs: number; raw?: unknown };
+
+/** A Google event in the shared shape. */
+function toEvent(event: GoogleEvent, calendar: CalendarEntry, account: string | undefined, timeZone: string): Listed {
+  const span = event.start ? spanOf(event, timeZone) : { startMs: 0, endMs: 0, allDay: false };
+  const declined = event.attendees?.some((attendee) => attendee.self && attendee.responseStatus === "declined");
+  const out: Listed = {
+    id: eventKey(event.id, calendar.id),
+    title: clip(event.summary, 200) || "(no title)",
+    when: span.startMs ? spanWords(span, timeZone) : "",
+    start: span.allDay ? span.startDate! : span.startMs ? localStamp(span.startMs, timeZone) : "",
+    end: span.allDay ? span.endDate! : span.endMs ? localStamp(span.endMs, timeZone) : "",
+    calendar: calendarName(calendar),
+    startMs: span.startMs,
+    endMs: span.endMs,
+  };
+  if (span.allDay) out.allDay = true;
+  if (account) out.account = account;
+  if (event.location) out.location = clip(event.location, 150);
+  if (event.recurringEventId) out.repeats = true;
+  if (event.transparency === "transparent" || declined) out.free = true;
+  return out;
+}
+
+/** Drops the working fields before she sees it. */
+function strip(event: Listed): CalendarEvent {
+  const { startMs: _start, endMs: _end, raw: _raw, ...rest } = event;
+  return rest;
+}
+
+export const googleCalendarConnector = createGoogleCalendarConnector();

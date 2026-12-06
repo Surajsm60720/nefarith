@@ -1,136 +1,6 @@
 import Foundation
 import Observation
 
-/// One connector as the hub lists it (`GET /api/connectors`, docs/apps/connectors.md). Never
-/// carries a token: only whether each one is set, and where from.
-struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
-    struct Secret: Decodable, Sendable, Equatable, Identifiable {
-        let key: String
-        let label: String
-        let help: String?
-        let set: Bool
-        /// "mac", "env" or nil.
-        let source: String?
-        let envName: String?
-        var id: String { key }
-    }
-
-    /// One config value (an address). For a connector with a token it's set only from this app
-    /// or the hub's environment: a page can't change where the token goes.
-    struct Field: Decodable, Sendable, Equatable, Identifiable {
-        let key: String
-        let label: String
-        /// "url" or "text".
-        let type: String
-        let placeholder: String?
-        let required: Bool
-        let value: String
-        /// "saved", "env" or nil.
-        let source: String?
-        let envName: String?
-        var id: String { key }
-    }
-
-    /// Something it can do. Only `read` runs for now.
-    struct Action: Decodable, Sendable, Equatable, Identifiable {
-        let id: String
-        /// read, draft, write-local or outward.
-        let tier: String
-        let description: String
-    }
-
-    let id: String
-    let name: String
-    let blurb: String
-    let enabled: Bool
-    /// master_off, off, needs_secret, needs_config, error, ready.
-    let status: String
-    let statusText: String
-    let secrets: [Secret]
-    var config: [Field] = []
-    var actions: [Action] = []
-    /// ISO 8601, when she last read from it.
-    var lastUsedAt: String?
-    /// The last failed call or check, already cleaned of tokens by the hub.
-    var lastError: String?
-
-    /// Its config is set here (or by the hub's environment), never from a page.
-    var configHere: Bool { !secrets.isEmpty }
-
-    /// What she can look up: the read actions.
-    var reads: [Action] { actions.filter { $0.tier == "read" } }
-
-    /// The last error, unless the status line already says it.
-    var lastErrorLine: String? {
-        guard let lastError, !lastError.isEmpty else { return nil }
-        if status == "error", statusText.trimmingCharacters(in: .whitespaces) == lastError.trimmingCharacters(in: .whitespaces) { return nil }
-        return lastError
-    }
-
-    var lastUsed: Date? { lastUsedAt.flatMap(ConnectorTime.date) }
-}
-
-/// When a connector was last used, the way the window says it: "Today, 14:05", "Yesterday, 09:30", "3 Dec".
-enum ConnectorTime {
-    nonisolated static func date(_ iso: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-    }
-
-    nonisolated static func words(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let time = date.formatted(date: .omitted, time: .shortened)
-        if calendar.isDate(date, inSameDayAs: now) { return "Today, \(time)" }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday, \(time)" }
-        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
-        return sameYear ? date.formatted(.dateTime.day().month(.abbreviated)) : date.formatted(.dateTime.day().month(.abbreviated).year())
-    }
-}
-
-/// What a Check said (`POST /api/connectors/:id/check`).
-struct ConnectorCheck: Decodable, Sendable, Equatable {
-    let ok: Bool
-    var detail: String?
-    var error: String?
-
-    /// "Works." with its detail, or the hub's reason.
-    var line: String {
-        if ok { return detail.map { $0.isEmpty ? "Works." : "Works. \($0)" } ?? "Works." }
-        return error.flatMap { $0.isEmpty ? nil : $0 } ?? "It didn't work."
-    }
-}
-
-extension HubConnector {
-    private enum CodingKeys: String, CodingKey { case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError }
-
-    /// An older hub sends no config; that reads as none.
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        blurb = try c.decode(String.self, forKey: .blurb)
-        enabled = try c.decode(Bool.self, forKey: .enabled)
-        status = try c.decode(String.self, forKey: .status)
-        statusText = try c.decode(String.self, forKey: .statusText)
-        secrets = try c.decode([Secret].self, forKey: .secrets)
-        config = try c.decodeIfPresent([Field].self, forKey: .config) ?? []
-        actions = (try? c.decodeIfPresent([Action].self, forKey: .actions)) ?? []
-        lastUsedAt = try? c.decodeIfPresent(String.self, forKey: .lastUsedAt)
-        lastError = try? c.decodeIfPresent(String.self, forKey: .lastError)
-    }
-}
-
-struct ConnectorList: Decodable, Sendable, Equatable {
-    struct Master: Decodable, Sendable, Equatable {
-        let enabled: Bool
-        /// "default", "setting" (or "owner") or "env".
-        let source: String
-    }
-
-    let master: Master
-    let connectors: [HubConnector]
-}
-
 /// What the app asks of the hub's connector routes. A protocol so tests can stand in for the hub.
 protocol ConnectorHub: Sendable {
     func list() async throws -> ConnectorList
@@ -143,6 +13,13 @@ protocol ConnectorHub: Sendable {
     func setMaster(_ on: Bool) async throws
     /// `POST /api/connectors/:id/check`: reach the service, verify the token.
     func check(_ id: String) async throws -> ConnectorCheck
+    /// `PUT /api/connectors/:id/accounts/:account/secrets`, as the native client. `account` is
+    /// "new" for a fresh sign-in; returns the account id the hub identified.
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String
+    /// `DELETE /api/connectors/:id/accounts/:account`: sign out.
+    func deleteAccount(_ id: String, _ account: String) async throws
+    /// `PATCH /api/connectors/:id { allowChanges }`; only the native client may turn it on.
+    func setAllowChanges(_ id: String, _ on: Bool) async throws
 }
 
 /// The hub said no, in its own words (a 400 for a bad address, a 403).
@@ -158,6 +35,8 @@ protocol ConnectorTokenStore: Sendable {
     func has(_ account: String) -> Bool
     @discardableResult func save(_ value: String, _ account: String) -> Bool
     @discardableResult func delete(_ account: String) -> Bool
+    /// Every account name kept, never the values.
+    func accounts() -> [String]
 }
 
 /// Config set in this app for connectors with a token (addresses, never tokens), kept so the
@@ -178,11 +57,26 @@ struct DefaultsConnectorConfig: ConnectorConfigStore {
     }
 }
 
+/// The login Keychain, service `com.nefarith.connectors`. A token saved before accounts existed
+/// (`<id>.<key>`) is moved to its `default` account (`<id>.default.<key>`) the first time it's read.
 struct KeychainConnectorTokens: ConnectorTokenStore {
-    func token(_ account: String) -> String? { Keychain.read(account, service: ConnectorTokens.service) }
-    func has(_ account: String) -> Bool { Keychain.exists(account, service: ConnectorTokens.service) }
+    func token(_ account: String) -> String? {
+        if let value = Keychain.read(account, service: ConnectorTokens.service) { return value }
+        guard let legacy = ConnectorTokens.legacy(account), let value = Keychain.read(legacy, service: ConnectorTokens.service) else { return nil }
+        if Keychain.write(value, for: account, service: ConnectorTokens.service) { Keychain.delete(legacy, service: ConnectorTokens.service) }
+        return value
+    }
+    func has(_ account: String) -> Bool {
+        Keychain.exists(account, service: ConnectorTokens.service)
+            || ConnectorTokens.legacy(account).map { Keychain.exists($0, service: ConnectorTokens.service) } == true
+    }
     func save(_ value: String, _ account: String) -> Bool { Keychain.write(value, for: account, service: ConnectorTokens.service) }
-    func delete(_ account: String) -> Bool { Keychain.delete(account, service: ConnectorTokens.service) }
+    func delete(_ account: String) -> Bool {
+        let gone = Keychain.delete(account, service: ConnectorTokens.service)
+        if let legacy = ConnectorTokens.legacy(account) { Keychain.delete(legacy, service: ConnectorTokens.service) }
+        return gone
+    }
+    func accounts() -> [String] { Keychain.accounts(service: ConnectorTokens.service) }
 }
 
 /// One connector's stored tokens, ready to send.
@@ -194,15 +88,38 @@ struct ConnectorPush: Equatable, Sendable {
 enum ConnectorTokens {
     static let service = "com.nefarith.connectors"
 
-    /// The Keychain account for one token: `<connector id>.<secret key>`, e.g. `anilist.token`.
-    nonisolated static func account(_ id: String, _ key: String) -> String { "\(id).\(key)" }
+    /// The account a connector without sign-in has, and where its hand-typed tokens and client
+    /// secret live.
+    nonisolated static let defaultAccount = "default"
+
+    /// The Keychain account for one value: `<connector id>.<account>.<key>`, e.g.
+    /// `anilist.default.token` or `gmail.1234567.refresh_token`.
+    nonisolated static func account(_ id: String, _ key: String, account: String = defaultAccount) -> String { "\(id).\(account).\(key)" }
+
+    /// Where a `default` value was kept before accounts: `<id>.<key>`.
+    nonisolated static func legacy(_ name: String) -> String? {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[1] == Substring(defaultAccount) else { return nil }
+        return "\(parts[0]).\(parts[2])"
+    }
+
+    /// `<id>.<account>.<key>` read back. The id has no dots and the key has none, so the account
+    /// is everything between.
+    nonisolated static func parse(_ name: String) -> (id: String, account: String, key: String)? {
+        guard let first = name.firstIndex(of: "."), let last = name.lastIndex(of: "."), first < last else { return nil }
+        let id = String(name[..<first]), key = String(name[name.index(after: last)...])
+        let account = String(name[name.index(after: first)..<last])
+        guard !id.isEmpty, !key.isEmpty, !account.isEmpty else { return nil }
+        return (id, account, key)
+    }
 
     /// What a push sends: for each connector the hub lists, the tokens stored here for the keys
     /// it asks for. Connectors the hub doesn't list and keys it doesn't know are left alone.
     nonisolated static func pushPlan(_ list: ConnectorList, store: some ConnectorTokenStore) -> [ConnectorPush] {
         list.connectors.compactMap { connector in
             var values: [String: String] = [:]
-            for secret in connector.secrets {
+            // An OAuth connector's access tokens go per account (ConnectorAccounts); only its client secret goes here.
+            for secret in connector.auth.isOAuth ? connector.clientSecrets : connector.secrets {
                 if let token = store.token(account(connector.id, secret.key)) { values[secret.key] = token }
             }
             return values.isEmpty ? nil : ConnectorPush(id: connector.id, values: values)
@@ -288,6 +205,7 @@ final class ConnectorsModel {
     private(set) var checks: [String: ConnectorCheck?] = [:]
     private var pendingMaster: Bool?
     private var pendingEnabled: [String: Bool] = [:]
+    private var pendingChanges: [String: Bool] = [:]
     private var generation = 0
     /// Bumped on every token removal, so a push already under way can take it back.
     private var removals = 0
@@ -295,15 +213,56 @@ final class ConnectorsModel {
     @ObservationIgnored let hub: any ConnectorHub
     @ObservationIgnored let store: any ConnectorTokenStore
     @ObservationIgnored let configs: any ConnectorConfigStore
+    /// Sign-in, refresh and sign-out for OAuth connectors.
+    let accounts: ConnectorAccounts
+    /// Apple Calendar's EventKit side: access, and the hub's `calendar` requests.
+    let calendar = AppleCalendar()
 
     init(
         hub: any ConnectorHub = LiveConnectorHub(),
         store: any ConnectorTokenStore = KeychainConnectorTokens(),
-        configs: any ConnectorConfigStore = DefaultsConnectorConfig()
+        configs: any ConnectorConfigStore = DefaultsConnectorConfig(),
+        accounts: ConnectorAccounts? = nil
     ) {
         self.hub = hub
         self.store = store
         self.configs = configs
+        self.accounts = accounts ?? ConnectorAccounts(hub: hub, store: store)
+        self.accounts.changed = { [weak self] in await self?.refresh() }
+    }
+
+    func connector(_ id: String) -> HubConnector? { list?.connectors.first { $0.id == id } }
+
+    /// This Mac's Calendar access, for the connector that reads the Calendar app; nil for the others.
+    func calendarAccess(_ connector: HubConnector) -> CalendarAccess? {
+        connector.readsMacCalendar ? calendar.access : nil
+    }
+
+    func allowsChanges(_ connector: HubConnector) -> Bool { pendingChanges[connector.id] ?? connector.allowChanges }
+
+    /// "Allow changes": drafts and writes may run. Only this app can turn it on.
+    func setAllowChanges(_ connector: HubConnector, _ on: Bool) async {
+        pendingChanges[connector.id] = on
+        defer { pendingChanges[connector.id] = nil }
+        do {
+            try await hub.setAllowChanges(connector.id, on)
+            problem = nil
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
+        } catch {
+            problem = "Couldn't change that. Try again."
+        }
+        await refresh()
+    }
+
+    func signOut(_ connector: HubConnector, _ account: String) async {
+        problem = await accounts.signOut(connector, account)
+    }
+
+    /// The hub's `connectors` event: refetch, and refresh an account's token when it asks.
+    func hubEvent(refresh account: String?, id: String?) async {
+        await refresh()
+        if let account, let id { await accounts.hubAsksRefresh(list, id: id, account: account) }
     }
 
     var master: ConnectorMasterState? {
@@ -338,6 +297,7 @@ final class ConnectorsModel {
         let fresh = try? await hub.list()
         let before = removals
         let sent = await ConnectorTokens.pushStored(hub: hub, store: store, configs: configs, list: fresh)
+        if let fresh { await accounts.hubConnected(fresh) }
         if removals != before, let fresh {
             for connector in fresh.connectors where sent.contains(connector.id) {
                 let gone = connector.secrets.filter { !store.has(ConnectorTokens.account(connector.id, $0.key)) }
@@ -458,14 +418,14 @@ final class ConnectorsModel {
     private func apply(_ fresh: ConnectorList) {
         if fresh != list { list = fresh }
         load = .loaded
-        var accounts = Set<String>()
+        var kept = Set<String>()
         for connector in fresh.connectors {
-            for secret in connector.secrets {
+            for secret in connector.auth.isOAuth ? connector.clientSecrets : connector.secrets {
                 let account = ConnectorTokens.account(connector.id, secret.key)
-                if store.has(account) { accounts.insert(account) }
+                if store.has(account) { kept.insert(account) }
             }
         }
-        if accounts != stored { stored = accounts }
+        if kept != stored { stored = kept }
     }
 }
 
@@ -495,6 +455,28 @@ struct LiveConnectorHub: ConnectorHub {
         try await send("PATCH", "api/settings", ["connectors": on ? "on" : "off"])
     }
 
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
+        let body: [String: Any] = values.mapValues { $0.map { $0 as Any } ?? NSNull() }
+        let data = try await send("PUT", "api/connectors/\(id)/accounts/\(account)/secrets", body, timeout: 15)
+        return Self.accountID(data) ?? account
+    }
+
+    func deleteAccount(_ id: String, _ account: String) async throws {
+        try await send("DELETE", "api/connectors/\(id)/accounts/\(account)", nil)
+    }
+
+    func setAllowChanges(_ id: String, _ on: Bool) async throws {
+        try await send("PATCH", "api/connectors/\(id)", ["allowChanges": on])
+    }
+
+    /// The account id in a PUT's answer: `{account: "123"}` or `{account: {account: "123"}}`.
+    static func accountID(_ data: Data) -> String? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        if let id = json["account"] as? String, !id.isEmpty { return id }
+        if let nested = json["account"] as? [String: Any], let id = nested["account"] as? String, !id.isEmpty { return id }
+        return nil
+    }
+
     func check(_ id: String) async throws -> ConnectorCheck {
         // A check can wait on the service for up to 10 s.
         var request = URLRequest(url: Services.hubURL.appending(path: "api/connectors/\(id)/check"), timeoutInterval: 15)
@@ -507,12 +489,15 @@ struct LiveConnectorHub: ConnectorHub {
 
     /// The secrets route, and config on a connector with a token, take only the native client:
     /// `x-nef-client: macos` and no Origin (URLSession adds none).
-    private func send(_ method: String, _ path: String, _ body: [String: Any]) async throws {
-        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 5)
+    @discardableResult
+    private func send(_ method: String, _ path: String, _ body: [String: Any]?, timeout: TimeInterval = 5) async throws -> Data {
+        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: timeout)
         request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -522,5 +507,6 @@ struct LiveConnectorHub: ConnectorHub {
             }
             throw HubClient.Failure(message: "The hub didn't take that (\(status)).")
         }
+        return data
     }
 }
