@@ -567,6 +567,47 @@ describe("streamReply with tools", () => {
     }
   });
 
+  it("shows the answer after a lookup made in the quiet follow-up (6 Dec)", async () => {
+    const { client, requests } = fakeClient([
+      { text: ["Let me pull two from your MyAnimeList list."] },
+      { text: ["Pulling them now."], tools: [{ name: "connector_invoke", input: { connector: "myanimelist", action: "watching" } }] },
+      { text: ["Frieren and Dandadan."] },
+    ]);
+    const seen = handlers();
+    let ran = 0;
+    await createAnthropic(gateway, client).streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (l) => ((ran += l.length), { results: l.map(() => ({ content: "[...]", status: "read" as const })), next: "answer" as const }),
+      onEndTurn: () => ({ note: "[context] call connector_invoke", requireTool: true as const }),
+      handlers: seen.handlers,
+    });
+    assert.equal(ran, 1);
+    assert.equal(requests.length, 3);
+    assert.match(seen.seen.text, /Frieren and Dandadan/);
+    assert.doesNotMatch(seen.seen.text, /Pulling them now/);
+  });
+
+  it("still ends a quiet follow-up after its call unless the round asks for an answer", async () => {
+    const { client, requests } = fakeClient([
+      { text: ["Opening it now."] },
+      { tools: [{ name: "open_view", input: { view: "reminders" } }] },
+      { text: ["Never asked for."] },
+    ]);
+    await createAnthropic(gateway, client).streamReply({
+      system: "s",
+      history,
+      deep: false,
+      tools: MEMORY_TOOLS,
+      onToolCalls: (l) => ({ results: l.map(() => ({ content: "Opened.", status: "opened" as const })) }),
+      onEndTurn: () => ({ note: "[context] call open_view", requireTool: true as const }),
+      handlers: handlers().handlers,
+    });
+    assert.equal(requests.length, 2);
+  });
+
   it("never sends a follow-up after calls nobody ran", async () => {
     const { client, requests } = fakeClient([{ text: ["Hm."], tools: [{ name: "open_view", input: { view: "reminders" } }, { name: "open_view", input: { view: "memory" } }], stop: "end_turn" }]);
     let notes = 0;

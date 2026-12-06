@@ -127,9 +127,11 @@ export type ToolOutcome = {
  * One round of tool calls: a result per call, and what happens next.
  * "speak" (default): she carries on talking. "quiet": one more request whose
  * words are never shown (only a summon line she still owes is kept). "stop":
- * the reply ends here.
+ * the reply ends here. "answer": like "speak", and it also ends a quiet
+ * follow-up, so what she says next is shown (a lookup she promised and then
+ * made in the follow-up gets answered).
  */
-export type ToolRound = { results: ToolOutcome[]; next?: "speak" | "quiet" | "stop" };
+export type ToolRound = { results: ToolOutcome[]; next?: "speak" | "quiet" | "stop" | "answer" };
 
 /*
  * Results are for the model, never to be read out: no ids, because a model

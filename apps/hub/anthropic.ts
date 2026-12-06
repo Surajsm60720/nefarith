@@ -377,8 +377,10 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             const round = await args.onToolCalls(calls, { hiddenWords });
             // The calls are applied. Nothing of this exchange is stored, so a
             // finished reply can end here without the model's last word.
-            if (round.next === "stop" || silent) break;
+            if (round.next === "stop" || (silent && round.next !== "answer")) break;
             if (round.next === "quiet") quiet = "handoff";
+            // A lookup made in the quiet follow-up: her answer to it is shown.
+            if (round.next === "answer") quiet = null;
             // The whole assistant turn goes back unchanged (thinking blocks included), then every result in one message.
             messages.push({ role: "assistant", content: final.content });
             messages.push({

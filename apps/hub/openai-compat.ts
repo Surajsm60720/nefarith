@@ -372,8 +372,10 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
             toolCalls += calls.length;
             closeLine();
             const round = await args.onToolCalls(calls, { hiddenWords: false });
-            if (round.next === "stop" || silent) break;
+            if (round.next === "stop" || (silent && round.next !== "answer")) break;
             if (round.next === "quiet") quiet = "handoff";
+            // A lookup made in the quiet follow-up: her answer to it is shown.
+            if (round.next === "answer") quiet = null;
             messages.push({
               role: "assistant",
               content: roundText || null,

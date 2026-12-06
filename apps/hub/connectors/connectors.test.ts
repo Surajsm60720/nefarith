@@ -10,6 +10,7 @@ import type { EventStream } from "../sse.ts";
 import { turnContext } from "../turn-context.ts";
 import { createConnectors, RESULT_CAP, wrapResult, withTimeout } from "./gateway.ts";
 import { connectorStatus, createRegistry, secretEnvName, statusText } from "./registry.ts";
+import { promisesLookup } from "./tools.ts";
 import { fromNativeClient, registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
 import { createConnectorStore, redactParams, redactText } from "./store.ts";
@@ -564,5 +565,28 @@ describe("connector routes", () => {
     assert.equal(res.json().calls.length, 1);
     assert.equal(res.json().calls[0].threadId, "t9");
     assert.equal((await app.inject({ method: "GET", url: "/api/connectors/calls?limit=0" })).statusCode, 400);
+  });
+});
+
+describe("promisesLookup", () => {
+  it("catches a reply that ends on a lookup it never made (6 Dec)", () => {
+    for (const said of [
+      "Let me pull two random ones from your MyAnimeList watching list.",
+      "Not yet, I still need to pull them. Let me check your MyAnimeList watching list for two random ones now.",
+      "I'll pull two random ones from your MyAnimeList watching list now.",
+      "Let me check your Gmail for the latest email.",
+      "Checking your calendar now.",
+      "I'm going to look through your PRs.",
+    ]) assert.equal(promisesLookup(said), true, said);
+  });
+  it("leaves answers, offers and questions alone", () => {
+    for (const said of [
+      "Let me check AniList for you.\nHere's what's on your list right now. Four shows.",
+      "Want me to pull the same two from MyAnimeList too?",
+      "Let me know if you want more.",
+      "I'll save “Yuri sis” as the name you call her by.",
+      "It's 3:28 in the afternoon on your clock.",
+      "",
+    ]) assert.equal(promisesLookup(said), false, said);
   });
 });

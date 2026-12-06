@@ -37,7 +37,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
-import { createConnectorToolbox } from "./connectors/tools.ts";
+import { createConnectorToolbox, promisesLookup } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -271,6 +271,10 @@ export function modelTierFor(args: {
  * handoff it asked for and anything it chose to remember.
  * Resolves to the handoff it asked for, if any.
  */
+/** The quiet pass after a lookup she promised and didn't make. */
+const LOOKUP_NOTE =
+  "[context] You said you'd look it up, but made no call, so nothing was read. Call connector_invoke now for what they asked; don't say anything before the call.";
+
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
 
@@ -348,6 +352,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * behind it, and whether the one corrective pass fixed it.
      */
     let memoryCheck: { claim: "claim" | "ask" | "fix"; retried: boolean } | null = null;
+    /** The quiet pass asked for the connector lookup she promised: its answer is shown. */
+    let lookupPass = false;
     /** Every memory and reminder call this reply made and what came of it, for the log: a refusal says why. */
     const toolLog: { name: string; status: ToolOutcome["status"]; why?: string }[] = [];
     /** A memory or reminder call was refused this reply: what she says after it never reports that. */
@@ -922,9 +928,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const settled = !info.hiddenWords && roundSettled(results, spoken);
         // The quiet round only exists for a summon she may still owe: when a handoff is plausible at all.
         const next = settled ? (handedOn || !handoffPlausible ? "stop" : "quiet") : "speak";
+        const answers = lookupPass && next === "speak" && calls.some((call) => connectorsBox.handles(call.name));
         const last = results.length - 1;
         results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}` };
-        return { results, next };
+        return { results, next: answers ? ("answer" as const) : next };
       },
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
@@ -935,6 +942,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // by name ("open the reminder page") gets the pass too.
         // 4 Dec: "Left half, coming up." for "move TextEdit so it only takes up the left side", and no call:
         // asked for a window change and made no call at all, she gets the same quiet pass.
+        // 6 Dec: "Let me pull two random ones from your MyAnimeList list." and the reply ended, four times running.
+        // A lookup she promised, with connectors to make it and no connector call: one forced pass, and its answer is shown.
+        if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && promisesLookup(saidSoFar)) {
+          lookupPass = true;
+          emitStep(reader.flush());
+          return { note: LOOKUP_NOTE, requireTool: true as const };
+        }
         if (windowAsked && appBox.calls() === 0) {
           // (Off in Settings: no Mac tools, so no pass; her context says where to turn it on.)
           emitStep(reader.flush());

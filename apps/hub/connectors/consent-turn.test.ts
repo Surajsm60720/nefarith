@@ -85,7 +85,9 @@ describe("connector changes through a whole turn", () => {
   });
 
   /** What she does on each owner message: the tool calls, then her words. */
-  const script: { calls: ToolCall[]; words: string }[] = [];
+  const script: { calls: ToolCall[]; words: string; thenCalls?: ToolCall[] }[] = [];
+  /** What the hub's end-of-turn check asked for, per scripted reply that has `thenCalls`. */
+  const endTurns: unknown[] = [];
   const rounds: ToolRound[] = [];
   const trailing: string[] = [];
   const anthropic: ReturnType<typeof createAnthropic> = {
@@ -95,6 +97,11 @@ describe("connector changes through a whole turn", () => {
       const step = script.shift() ?? { calls: [], words: "mood calm 0.4\nOkay." };
       if (step.calls.length) rounds.push(await args.onToolCalls!(step.calls, { hiddenWords: false }));
       args.handlers.onText(step.words);
+      // Words with no call, then the hub's end-of-turn check, then the calls its quiet pass makes.
+      if (step.thenCalls) {
+        endTurns.push(args.onEndTurn?.(step.words));
+        rounds.push(await args.onToolCalls!(step.thenCalls, { hiddenWords: false }));
+      }
       const parsed = parseReply(step.words);
       args.handlers.onDone({
         text: step.words,
@@ -162,6 +169,19 @@ describe("connector changes through a whole turn", () => {
     script.push({ calls: [{ id: "toolu_c2", name: "connector_confirm", input: { pending: /id="([^"]+)"/.exec(rounds[3]!.results[0]!.content)![1]! } }], words: "mood calm 0.4\nOkay." });
     await say("yes");
     assert.deepEqual(deleted, []);
+  });
+
+  it("sends her back for a lookup she promised and didn't make, and lets her answer it (6 Dec)", async () => {
+    script.push({ calls: [], words: "mood calm 0.4\nLet me check your calendar for today.", thenCalls: [invoke("agenda")] });
+    await say("what's on my calendar today?");
+    const asked = endTurns.at(-1) as { note: string; requireTool: boolean };
+    assert.equal(asked.requireTool, true);
+    assert.match(asked.note, /connector_invoke/);
+    assert.equal(rounds.at(-1)!.next, "answer");
+    // A reply that answered is left alone.
+    script.push({ calls: [invoke("agenda")], words: "mood calm 0.4\nJust Team sync at ten.", thenCalls: [] });
+    await say("and tomorrow?");
+    assert.equal(endTurns.at(-1), null);
   });
 
   it("doesn't take a yes that came after another companion spoke (a group round)", async () => {

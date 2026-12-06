@@ -141,3 +141,22 @@ export function createConnectorToolbox(args: {
   };
 }
 export type ConnectorToolbox = ReturnType<typeof createConnectorToolbox>;
+
+/**
+ * Her reply ends on a promise to look something up: "Let me pull two from your MyAnimeList list."
+ * (6 Dec: said four times running with no call, and the owner had to keep asking.)
+ * Only the last sentence counts, so "Let me check… Here's what's on" never does.
+ */
+export function promisesLookup(said: string): boolean {
+  const sentences = said.trim().split(/(?<=[.!?…])\s+/).filter((part) => /\p{L}/u.test(part));
+  const last = sentences.at(-1);
+  if (!last) return false;
+  if (/\?\s*$/.test(last)) return false;
+  const verb = String.raw`(?:check|pull|get|grab|look(?:\s+(?:up|at|through|into))?|fetch|read|find|go\s+through|run|search|see\s+what)`;
+  const promise = new RegExp(
+    String.raw`\b(?:let\s+me|i['’]ll|i\s+will|i['’]m\s+(?:going\s+to|gonna)|(?:i\s+)?(?:still\s+)?need\s+to)\s+(?:just\s+|quickly\s+|now\s+|go\s+(?:and\s+)?)?${verb}\b`,
+    "i",
+  );
+  const progress = /\b(?:checking|pulling|looking\s+(?:it\s+)?up|fetching|grabbing|searching)\b[^.!?]*\b(?:now|your|for\s+you)\b/i;
+  return promise.test(last) || progress.test(last);
+}
