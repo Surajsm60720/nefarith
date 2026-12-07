@@ -21,6 +21,7 @@ final class Preferences {
         superviseServices = defaults.object(forKey: Key.superviseServices) as? Bool ?? true
         controlApps = defaults.object(forKey: Key.controlApps) as? Bool ?? true
         appearance = defaults.string(forKey: Key.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
+        replyBoxGlass = Self.clampedGlass(defaults.object(forKey: Key.replyBoxGlass) as? Double ?? Self.replyBoxGlassDefault)
         talkShortcut = Self.decode(defaults.data(forKey: Key.talkShortcut)) ?? .defaultTalk
         companionShortcuts = Self.decode(defaults.data(forKey: Key.companionShortcuts)) ?? [:]
         talkShortcutEnabled = defaults.object(forKey: Key.talkShortcutEnabled) as? Bool ?? true
@@ -60,6 +61,19 @@ final class Preferences {
     /// Not kept; learned on each reconcile.
     var controlAppsHubOff = false
     var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
+    /// How solid the night glass behind her replies on the stage is (0...1). Mac only: the page
+    /// reads it as `--dialogue-glass` (`TheatreWindowController.replyBoxScript`).
+    var replyBoxGlass: Double { didSet { defaults.set(replyBoxGlass, forKey: Key.replyBoxGlass) } }
+
+    /// The web page's own value (`.dialogue` in apps/web/src/styles.css).
+    nonisolated static let replyBoxGlassDefault = 0.6
+    /// Below this, light parts of her show through enough to wash out the words.
+    nonisolated static let replyBoxGlassRange: ClosedRange<Double> = 0.4...1
+
+    nonisolated static func clampedGlass(_ value: Double) -> Double {
+        guard value.isFinite else { return replyBoxGlassDefault }
+        return min(max(value, replyBoxGlassRange.lowerBound), replyBoxGlassRange.upperBound)
+    }
     var talkShortcut: KeyShortcut { didSet { defaults.set(Self.encode(talkShortcut), forKey: Key.talkShortcut) } }
     var talkShortcutEnabled: Bool { didSet { defaults.set(talkShortcutEnabled, forKey: Key.talkShortcutEnabled) } }
     /// Hands-free: after she answers with the window closed, listen again (the web's conversation mode).
@@ -103,6 +117,7 @@ final class Preferences {
         static let superviseServices = "superviseServices"
         static let controlApps = "controlApps"
         static let appearance = "appearance"
+        static let replyBoxGlass = "replyBoxGlass"
         static let talkShortcut = "talkShortcut"
         static let talkShortcutEnabled = "talkShortcutEnabled"
         static let companionShortcuts = "companionShortcuts"

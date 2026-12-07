@@ -108,6 +108,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         installNativeScript()
         showPlaceholder(true)
         observeServices()
+        observeReplyBox()
         setUpSwipes()
     }
 
@@ -174,8 +175,37 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         contentController.removeAllUserScripts()
         contentController.addUserScript(WKUserScript(
-            source: Self.nativeScript(version: version, ax: AXIsProcessTrusted(), offStage: !stageVisible, said: saidReminders),
+            source: Self.nativeScript(version: version, ax: AXIsProcessTrusted(), offStage: !stageVisible, said: saidReminders)
+                + "\n" + Self.replyBoxScript(model.prefs.replyBoxGlass),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    /// Settings › Appearance › Reply box: how solid the glass behind her replies is. Set on the
+    /// page's root as CSS variables, so it applies before the first paint and live as the slider
+    /// moves. Thinner glass gets a soft shadow under the words so they still read over her.
+    nonisolated static func replyBoxScript(_ glass: Double) -> String {
+        let value = Preferences.clampedGlass(glass)
+        let percent = Int((value * 100).rounded())
+        // Fades in as the glass thins below the page's own 60 %; none at 60 % and above.
+        let shadow = max(0, min(1, (Preferences.replyBoxGlassDefault - value) / 0.2))
+        let shadowCSS = shadow > 0 ? "0 1px 3px rgb(0 0 0 / \(String(format: "%.2f", 0.55 * shadow)))" : "none"
+        return """
+        (function () { var s = document.documentElement.style; s.setProperty("--dialogue-glass", "\(percent)%"); s.setProperty("--dialogue-text-shadow", "\(shadowCSS)"); })();
+        """
+    }
+
+    /// Applies the reply box setting to the open page, and to any page loaded later.
+    private func observeReplyBox() {
+        withObservationTracking {
+            _ = model.prefs.replyBoxGlass
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.installNativeScript()
+                self.webView.evaluateJavaScript(Self.replyBoxScript(self.model.prefs.replyBoxGlass), completionHandler: nil)
+                self.observeReplyBox()
+            }
+        }
     }
 
     nonisolated static func nativeScript(version: String, ax: Bool, offStage: Bool, said: [String]) -> String {

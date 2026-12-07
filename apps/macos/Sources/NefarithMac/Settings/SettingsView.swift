@@ -644,6 +644,10 @@ private struct AppearancePane: View {
                 }
             }
 
+            SettingsCard(title: "Stage", footer: "The glass never goes fully clear, so her words stay easy to read.") {
+                ReplyBoxRow(glass: $prefs.replyBoxGlass, companion: model.prefs.activeCompanion)
+            }
+
             SettingsCard(title: "While she's with you", footer: "Animations stop when Reduce Motion is on in System Settings → Accessibility.") {
                 CardRow {
                     VStack(alignment: .leading, spacing: 1) {
@@ -667,6 +671,96 @@ private struct AppearancePane: View {
                 ListeningGallery()
             }
         }
+    }
+}
+
+/// Settings › Appearance › Reply box: how solid the night glass behind her replies on the stage
+/// is, with a preview of the box over a stand-in for her. The stage changes as the slider moves.
+private struct ReplyBoxRow: View {
+    @Binding var glass: Double
+    let companion: Companion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            CardRow(divider: false) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Reply box")
+                    Text("How much of her shows through behind her words.").font(.caption).foregroundStyle(.secondary)
+                }
+            } trailing: {
+                HStack(spacing: Theme.Space.s) {
+                    Slider(value: $glass, in: Preferences.replyBoxGlassRange, step: 0.05) {
+                        Text("Reply box")
+                    } minimumValueLabel: {
+                        Image(systemName: "circle.dotted").accessibilityLabel("Clearer")
+                    } maximumValueLabel: {
+                        Image(systemName: "circle.fill").accessibilityLabel("More solid")
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                    .accessibilityValue("\(Int((glass * 100).rounded())) percent")
+                    Text("\(Int((glass * 100).rounded())) %")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, alignment: .trailing)
+                }
+            }
+            ReplyBoxPreview(glass: glass, companion: companion)
+                .padding(.bottom, Theme.Space.s)
+        }
+    }
+}
+
+/// The stage's dialogue box in miniature: night glass at the chosen strength over a night sky
+/// with her colour and a pale band where her face and hands would be, which is what thin glass
+/// has to hold the words over. Matches `.dialogue` in apps/web/src/styles.css.
+private struct ReplyBoxPreview: View {
+    let glass: Double
+    let companion: Companion
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            LinearGradient(colors: [Theme.night, Color(hex: 0x1E1B28)], startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [companion.glow.opacity(0.55), .clear], center: .init(x: 0.5, y: 0.35), startRadius: 0, endRadius: 170)
+            // Something light behind the box, like her skin or a bright ribbon.
+            Capsule()
+                .fill(Color(hex: 0xF3E6E1).opacity(0.85))
+                .frame(width: 150, height: 54)
+                .offset(x: 70, y: -24)
+                .blur(radius: 6)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(companion.fullName)
+                    .font(.system(.callout, design: .rounded).weight(.bold))
+                    .foregroundStyle(companion.glow)
+                Text("I moved your call to four, and I'll remind you at quarter to.")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Theme.moon)
+                    .lineLimit(2)
+            }
+            .shadow(color: .black.opacity(Self.shadow(glass)), radius: 1.5, y: 1)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Theme.night.opacity(glass))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+            }
+            .padding(14)
+        }
+        .frame(height: 150)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview of the reply box")
+    }
+
+    /// The page's text shadow (`TheatreWindowController.replyBoxScript`).
+    static func shadow(_ glass: Double) -> Double {
+        0.55 * max(0, min(1, (Preferences.replyBoxGlassDefault - glass) / 0.2))
     }
 }
 
