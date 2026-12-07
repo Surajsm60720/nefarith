@@ -45,7 +45,7 @@ Built (`PhonesPane.swift`, web `PhonesPanel.tsx`). Off by default. On: QR (CoreI
 ## iOS app (`apps/ios`)
 
 Screens:
-1. **Pair**: scan the QR with the iPhone Camera (it opens the `nefarith://pair` link), open a shared link, or type the address and the 6-digit code. An in-app scanner is not built.
+1. **Pair**: **Scan the Code on Your Mac** opens the in-app scanner (`QRScanner`, camera asked for at that tap; if refused, it says where to turn it on); the iPhone Camera app and shared links open the same `nefarith://pair` link. Every link, scanned, opened or pasted, asks "Pair with <name>?" before pairing. Without a camera (the Simulator) the typed form (address and 6-digit code) is shown instead.
 2. **Stage** (home): the companion on stage, her line as a caption, a big hold-to-talk button (tap to talk hands-free until quiet), a composer, the cast to call someone in. Connection dot (latency).
 3. **Chats**: threads, open one, continue it.
 4. **Settings**: hub and connection (addresses, latency, switch, unlink), Action button setup, speak replies, connectors that are on (read-only; sign-ins stay on the Mac).
