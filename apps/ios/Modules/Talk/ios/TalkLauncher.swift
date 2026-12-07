@@ -62,6 +62,8 @@ public enum TalkLauncher {
         TalkDiagnostics.log("intent toggle in phase \(TalkEngine.shared.phase)")
         switch TalkEngine.shared.phase {
         case .listening: TalkEngine.shared.finishListening()
+        // Idle in the short pause between hands-free turns still means a conversation: end it.
+        case .idle where TalkEngine.shared.conversing: stop()
         case .idle: return try startFromIntent(inForeground: inForeground)
         default: stop()
         }
