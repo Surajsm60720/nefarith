@@ -1,5 +1,12 @@
-# iOS (planned)
+# Nefarith for iPhone
 
-No code yet. The plan is to convert the web client (`apps/web`) into a native iOS app with [Nitro UI](https://nitro-ui.com), following its docs, then add what Safari can't do: keeping audio playing, notifications, the microphone without re-asking, and other quality-of-life features. It reaches the hub over Tailscale or the local network, so the phone shares the same chats and memory.
+A remote for your Mac's hub, built with [Nitro UI](https://nitro-ui.com). The phone records, plays her voice and draws her stage; every model runs on the Mac or the self-hosted machine. Plan, decisions and architecture: [`docs/apps/IOS.md`](../../docs/apps/IOS.md).
 
-The Mac app's components, decisions and caveats are written down as the blueprint in [`docs/apps/DESIGN-SYSTEM.md`](../../docs/apps/DESIGN-SYSTEM.md). See also [`docs/apps/ARCHITECTURE.md`](../../docs/apps/ARCHITECTURE.md).
+```sh
+bun install
+bun run start                                   # dev server, for Debug builds
+bun run nitro-ui ios --device <UDID>            # build, install, launch (add --release to embed the bundle)
+bun run typecheck
+```
+
+Pair it from Settings › iPhone on the Mac (or the browser's Settings on the hub's machine). For the simulator, launch with `-NefDevHub http://127.0.0.1:8787` to skip pairing.
