@@ -35,6 +35,7 @@ echo "Built $out/Nefarith.ipa"
 if [[ ${1:-} == --install ]]; then
   device=$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && /available|connected/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) print $i }' | head -1)
   [[ -n $device ]] || { echo "No iPhone found. Plug it in (or keep it on the same Wi‑Fi), unlock it, and try again."; exit 1; }
-  xcrun devicectl device install app --device $device $out/Nefarith.ipa
-  xcrun devicectl device process launch --device $device com.nefarith.ios
+  xcrun devicectl device install app --device $device $out/Nefarith.ipa \
+    || { echo "Couldn't install. Unlock the iPhone, keep it unlocked, and run: xcrun devicectl device install app --device $device $out/Nefarith.ipa"; exit 1; }
+  xcrun devicectl device process launch --device $device com.nefarith.ios || echo "Installed. Open Nefarith on the iPhone."
 fi

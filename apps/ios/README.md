@@ -8,7 +8,7 @@ A remote for your Mac's hub, built with [Nitro UI](https://nitro-ui.com). The ph
 apps/ios/scripts/build-ipa.sh --install
 ```
 
-That builds a signed `tmp/ipa/Nefarith.ipa`, installs it on the iPhone connected to this Mac and opens it. Without `--install` it only builds the file.
+That builds a signed `tmp/ipa/Nefarith.ipa`, installs it on the iPhone connected to this Mac and opens it. Keep the iPhone unlocked while it installs, or the install is refused. Without `--install` it only builds the file.
 
 **First time only**
 1. On the iPhone: Settings › Privacy & Security › Developer Mode, turn it on and restart.
