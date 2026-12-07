@@ -121,6 +121,7 @@ final class Permissions {
             Self.requestSystemAudio()
         case .notifications:
             if state(c) == .denied { open(c); return }
+            guard ReminderAlerts.notificationsAvailable else { return }
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         }
         refresh()
@@ -129,6 +130,8 @@ final class Permissions {
     func open(_ c: Capability) { NSWorkspace.shared.open(c.settingsURL) }
 
     private func refreshNotifications() async {
+        // Outside an app bundle (the bare binary, tests) the notification center aborts the process.
+        guard ReminderAlerts.notificationsAvailable else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         states[.notifications] = switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral: .granted
