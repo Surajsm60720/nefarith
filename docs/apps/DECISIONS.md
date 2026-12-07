@@ -12,6 +12,8 @@ Questions that need the owner before the work goes further. Newest first. When o
 
 ## Settled
 
+- **7 Dec 2026**: the iPhone app is a remote built with Nitro UI (`apps/ios`, iOS 26, iPhone only): every model runs on the Mac or the self-hosted hub; the phone records, plays and draws the stage (the hub's `/stage.html` in a web view). Phones reach the hub over Tailscale (a second listener that accepts only tailnet sources; home Wi‑Fi is a separate opt-in), with per-device tokens from a QR code, link or 6-digit code in Settings › iPhone on the Mac and in the browser. The Action button runs a "Talk to Nefarith" intent with a Dynamic Island Live Activity; iOS doesn't let an app assign the button, so the owner picks it once. Details: `docs/apps/IOS.md`.
+
 - **6 Dec 2026**: M2 starts with the connectors framework (`connectors.md`): one hub gateway with two fixed tools, read-only actions, each connector off until turned on, a master switch (`connectors`, `NEF_CONNECTORS=0`). Tokens live in the Mac Keychain and reach the hub over a native-only write route, or come from env; they are never stored in SQLite or shared settings. The first connector is This Mac (no token). Next, in order: AniList, MyAnimeList, GitHub, Prometheus, Grafana, music, Calendar (`connectors-roadmap.md`).
 - **5 Dec 2026**: M1 (notes, the memory dot on the menu bar icon, reminders with the window closed) tested by the owner along with everything before it. The next milestone is M2, connectors, read-only first: a Connectors screen with each one off until turned on, then Calendar, AniList / MyAnimeList, Prometheus and music suggestions.
 - **5 Dec 2026**: today's work, in the owner's order: she only says an action is done once the Mac reports it done, and never promises one she hasn't taken; one switch (Settings, or `NEF_BRIDGES=0`) turns off every Mac action; arranging several windows at once; custom wake phrases bring her on stage; "Hey Siri" never wakes Yuri; setup gains speech, language and a connectors preview (nothing on by default). Notes, the M1 badge, connectors and distribution wait.
@@ -22,5 +24,5 @@ Questions that need the owner before the work goes further. Newest first. When o
 
 - **4 Dec 2026**: the owner approved four next milestones, built in this order: companions open the app's own windows (7), shared settings in the hub (4), other chat providers (1), and talking with the window closed (2).
 
-- **4 Dec 2026**: Mac app = Swift (SwiftUI + AppKit, SwiftPM), web client in a WKWebView. iOS = Nitro UI conversion of the web client (later). Data only in the hub's SQLite.
+- **4 Dec 2026**: Mac app = Swift (SwiftUI + AppKit, SwiftPM), web client in a WKWebView. iOS = Nitro UI remote for the hub (built 7 Dec). Data only in the hub's SQLite.
 - **4 Dec 2026** (superseded the same day): one brand icon for Mac and web (crescent and star on the night sky); the old interim "N" sigil is retired.
