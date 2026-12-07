@@ -94,7 +94,7 @@ describe("device store", () => {
 });
 
 describe("pairing codes", () => {
-  it("takes the secret or the code once, and only the newest code", () => {
+  it("takes the secret or the code once, and shares the live code", () => {
     let t = T0;
     const pairing = createPairing({ now: () => t });
     assert.deepEqual(pairing.redeem({ code: "123456" }), { ok: false, reason: "none" });
@@ -109,6 +109,7 @@ describe("pairing codes", () => {
 
     const third = pairing.issue();
     t += 1000;
+    assert.deepEqual(pairing.issue(), third, "a second screen gets the same live code");
     assert.deepEqual(pairing.redeem({ code: third.code }), { ok: true });
     assert.equal(pairing.active(), false);
   });
@@ -123,6 +124,16 @@ describe("pairing codes", () => {
     assert.equal(pairing.active(), false);
     assert.deepEqual(pairing.redeem({ code: code.code }), { ok: false, reason: "expired" });
     assert.deepEqual(pairing.redeem({ code: code.code }), { ok: false, reason: "none" });
+  });
+
+  it("replaces the live code once it has two minutes or less left", () => {
+    let t = T0;
+    const pairing = createPairing({ now: () => t });
+    const first = pairing.issue();
+    t += PAIRING_TTL_MS - 2 * 60_000;
+    const next = pairing.issue();
+    assert.notEqual(next.expiresAt, first.expiresAt);
+    assert.equal(pairing.redeem({ secret: first.secret }).ok, first.secret === next.secret);
   });
 
   it("burns the code after five wrong tries, even if the sixth is right", () => {

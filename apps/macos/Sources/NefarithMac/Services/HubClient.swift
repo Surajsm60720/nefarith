@@ -104,7 +104,7 @@ extension HubClient {
         try await send("api/devices/access", method: "PUT", body: ["tailnet": tailnet, "lan": lan], fallback: "That didn't save")
     }
 
-    /// A new pairing code; the one before it stops working.
+    /// The live pairing code, shared with any other open Settings screen.
     static func newPairing() async throws -> PairingOffer {
         try await send("api/devices/pairing", method: "POST", body: nil, fallback: "Couldn't make a code")
     }

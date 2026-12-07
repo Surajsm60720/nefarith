@@ -179,7 +179,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
   }
   app.decorate("issuePairing", issuePairing);
 
-  /** A new pairing code (replacing any other), with where the phone can find this hub. */
+  /** The live pairing code (a new one when there is none or it is nearly out), with where the phone can find this hub. */
   app.post("/api/devices/pairing", async (request, reply) => {
     if (localOnly(request, reply)) return reply;
     reply.header("cache-control", "no-store");

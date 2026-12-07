@@ -73,7 +73,7 @@ describe("pairing routes", () => {
 
   const newCode = async () => (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { code: string; secret: string; expiresAt: string; link: string };
 
-  it("gives this machine a code, a secret and a link with every address, newest code only", async () => {
+  it("gives this machine a code, a secret and a link with every address, shared by every screen", async () => {
     const res = await app.inject({ method: "POST", url: "/api/devices/pairing" });
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers["cache-control"], "no-store");
@@ -99,12 +99,11 @@ describe("pairing routes", () => {
     assert.deepEqual(link.searchParams.getAll("u"), body.addresses.map((a: { url: string }) => a.url));
     assert.equal(body.link.includes(body.code), false);
 
-    // A new code replaces it.
-    const next = await newCode();
-    const stale = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret: body.secret, platform: "ios" } }));
-    assert.equal(stale.statusCode, 401);
-    assert.equal(stale.json().reason, "wrong");
-    assert.equal((await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret: next.secret, platform: "ios" } }))).statusCode, 200);
+    // Another Settings screen asking gets the same live code, so neither shows a dead one.
+    const again = await newCode();
+    assert.equal(again.secret, body.secret);
+    assert.equal(again.code, body.code);
+    assert.equal((await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret: again.secret, platform: "ios" } }))).statusCode, 200);
   });
 
   it("pairs a phone by secret and a browser by code, once each, and the token works", async () => {

@@ -183,13 +183,14 @@ export function hubNameFrom(host: string): string {
 
 export const PAIRING_TTL_MS = 10 * 60_000;
 export const PAIRING_MAX_WRONG = 5;
+const REUSE_MIN_LEFT_MS = 2 * 60_000;
 
 export type PairingCode = { code: string; secret: string; expiresAt: string };
 export type PairingResult = { ok: true } | { ok: false; reason: "none" | "expired" | "wrong" | "burned"; attemptsLeft?: number };
 
 /**
- * The one live pairing code, in memory only (a restart forgets it). Making a new one replaces
- * the old; a code works once; five wrong guesses burn it. The 6-digit code is for typing, the
+ * The one live pairing code, in memory only (a restart forgets it). Asking again returns the
+ * live code while it has over two minutes left, then a new one replaces it; a code works once; five wrong guesses burn it. The 6-digit code is for typing, the
  * 128-bit secret rides in the QR / link.
  */
 export function createPairing(opts: { now?: () => number; ttlMs?: number; maxWrong?: number } = {}) {
@@ -200,6 +201,11 @@ export function createPairing(opts: { now?: () => number; ttlMs?: number; maxWro
 
   return {
     issue(): PairingCode {
+      // Several Settings screens open at once (the Mac pane, a browser) share the live code, so
+      // none of them shows one that another made dead. Near its end it's replaced as before.
+      if (live && live.expiresAt - now() > REUSE_MIN_LEFT_MS) {
+        return { code: live.code, secret: live.secret, expiresAt: new Date(live.expiresAt).toISOString() };
+      }
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
       const secret = randomBytes(16).toString("base64url");
       live = { code, secret, expiresAt: now() + ttlMs, wrong: 0 };
