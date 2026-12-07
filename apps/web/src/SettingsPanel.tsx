@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
 import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
+import { PhonesPanel } from "./PhonesPanel.tsx";
 import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
@@ -250,6 +251,9 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
 
       {/* The Mac app has these in its own Settings › Connections. */}
       {native ? null : <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />}
+
+      {/* The Mac app has this in its own Settings › iPhone. */}
+      {native ? null : <PhonesPanel />}
 
       <div className="settings-group">
         <p className="settings-legend">Chat model, keys, shortcuts and permissions</p>

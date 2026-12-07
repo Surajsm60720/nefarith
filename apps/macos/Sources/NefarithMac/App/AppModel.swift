@@ -47,6 +47,9 @@ final class AppModel {
     /// Memories a companion offered to keep that wait for the owner's OK (the hub's `memories`
     /// event). The menu bar item wears a dot while it's above zero.
     var memoriesWaiting = 0
+    /// The last `devices` event (a phone paired, was renamed or removed, or phone access changed):
+    /// Settings › iPhone reloads when it moves.
+    var devicesChange = DevicesChange()
     /// Her words while she says a reminder with the window closed: the pill shows them.
     var reminderCaption: String?
 

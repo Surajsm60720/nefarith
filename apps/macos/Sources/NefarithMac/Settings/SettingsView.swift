@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
-    case general, chat, voice, shortcuts, permissions, connectors, appearance, services, setup
+    case general, chat, voice, shortcuts, permissions, connectors, phones, appearance, services, setup
 
     var id: String { rawValue }
 
@@ -14,6 +14,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: "Shortcuts"
         case .permissions: "Permissions"
         case .connectors: "Connections"
+        case .phones: "iPhone"
         case .appearance: "Appearance"
         case .services: "Hub & Voices"
         case .setup: "Setup & Help"
@@ -28,6 +29,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: "command"
         case .permissions: "hand.raised.fill"
         case .connectors: "cable.connector"
+        case .phones: "iphone"
         case .appearance: "paintbrush.fill"
         case .services: "server.rack"
         case .setup: "questionmark.circle.fill"
@@ -43,6 +45,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: "Keys, phrases, and the names you call them."
         case .permissions: "What Nefarith may use on this Mac."
         case .connectors: "Services they can use, and the accounts you sign in with."
+        case .phones: "Talk to them from your iPhone."
         case .appearance: "Light or dark, and how they show what they're doing."
         case .services: "The hub and voices running on this Mac."
         case .setup: "The guide, the setup tour, and a check of your Mac."
@@ -59,6 +62,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: Color(hex: 0x3A80E2)
         case .permissions: Color(hex: 0xE5852C)
         case .connectors: Color(hex: 0xC99A1E)
+        case .phones: Color(hex: 0x2F8FC4)
         case .appearance: Color(hex: 0x1F9D94)
         case .services: Color(hex: 0x34A562)
         case .setup: Color(hex: 0x9160E0)
@@ -72,6 +76,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .chat: 0.46
         case .services: 0.5
         case .shortcuts, .permissions, .connectors: 0.54
+        case .phones: 0.62
         default: 0.56
         }
     }
@@ -180,6 +185,7 @@ struct SettingsView: View {
         case .shortcuts: ShortcutsPanel()
         case .permissions: PermissionsPanel(showSwitches: true)
         case .connectors: ConnectorsPane()
+        case .phones: PhonesPane()
         case .appearance: AppearancePane()
         case .services: ServicesPane(actions: actions)
         case .setup: SetupHelpPane(actions: actions)

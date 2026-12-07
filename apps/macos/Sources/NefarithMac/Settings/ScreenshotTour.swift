@@ -15,12 +15,28 @@ enum ScreenshotTour {
                 // Opens one Settings pane and leaves it idle, for a CPU check.
                 let name = CommandLine.arguments.indices.contains(i + 1) ? CommandLine.arguments[i + 1] : "general"
                 delegate.showSettings(SettingsSection(rawValue: name) ?? .general)
+                // `--ui-snap <path>`: also save the window, light then dark, as <path>-light.png and
+                // <path>-dark.png, drawn by the app itself (no Screen Recording permission needed).
+                if let j = CommandLine.arguments.firstIndex(of: "--ui-snap"), CommandLine.arguments.indices.contains(j + 1) {
+                    let path = CommandLine.arguments[j + 1]
+                    for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                        NSApp.appearance = NSAppearance(named: appearance)
+                        try? await Task.sleep(for: .seconds(2.5))
+                        guard let view = NSApp.windows.first(where: { $0.frameAutosaveName == "NefarithSettings" })?.contentView?.superview,
+                              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(path)-\(mode).png"))
+                        print("SNAP \(path)-\(mode).png")
+                        fflush(stdout)
+                    }
+                    NSApp.appearance = nil
+                }
                 return
             }
             let savedStep = delegate.model.prefs.setupStep
             for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 NSApp.appearance = NSAppearance(named: appearance)
-                for (name, section) in [("settings-general", SettingsSection.general), ("settings-chat", .chat), ("extra-settings-appearance", .appearance)] {
+                for (name, section) in [("settings-general", SettingsSection.general), ("settings-chat", .chat), ("extra-settings-appearance", .appearance), ("extra-settings-iphone", .phones)] {
                     delegate.showSettings(section)
                     NSApp.activate(ignoringOtherApps: true)
                     try? await Task.sleep(for: .seconds(2.5))

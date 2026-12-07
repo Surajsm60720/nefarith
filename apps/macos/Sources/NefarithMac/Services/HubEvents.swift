@@ -50,7 +50,7 @@ struct FiredReminder: Equatable, Sendable {
 }
 
 /// The hub's push channel (`GET /api/events`), the same one the page reads: reminders as they go
-/// off, how many memories wait for the owner's OK, and connector changes. Each time it connects
+/// off, how many memories wait for the owner's OK, connector changes, and linked phones. Each time it connects
 /// (the hub started, restarted, or came back) the stored connector tokens are sent again, since
 /// the hub keeps them in memory only. One long-lived connection while the hub is
 /// up (the hub pings it every 25 s), reconnecting with a growing wait; nothing polls.
@@ -137,6 +137,9 @@ final class HubEvents {
                 for (id, name) in names { if let c = Companion(rawValue: id) { parsed[c] = name } }
                 model.profile.adoptHubShortNames(parsed)
             }
+        case "devices":
+            // `{changed, change: "paired" | "renamed" | "removed"}` or `{change: "access"}`.
+            model.devicesChange = DevicesChange(serial: model.devicesChange.serial &+ 1, kind: event.json["change"] as? String ?? "")
         case "reminder":
             if let reminder = FiredReminder(json: event.json) { onReminder(reminder) }
         case "connectors":

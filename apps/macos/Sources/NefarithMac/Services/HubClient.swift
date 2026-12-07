@@ -92,6 +92,66 @@ enum HubClient {
     }
 }
 
+// MARK: - Linked phones (Settings › iPhone)
+
+/// The hub's device routes (apps/hub/device-routes.ts). All local-only; this Mac is always local.
+extension HubClient {
+    static func phoneAccess() async throws -> PhoneAccessStatus {
+        try await send("api/devices/access", method: "GET", body: nil, fallback: "Phone access didn't load")
+    }
+
+    static func setPhoneAccess(tailnet: Bool, lan: Bool) async throws -> PhoneAccessStatus {
+        try await send("api/devices/access", method: "PUT", body: ["tailnet": tailnet, "lan": lan], fallback: "That didn't save")
+    }
+
+    /// A new pairing code; the one before it stops working.
+    static func newPairing() async throws -> PairingOffer {
+        try await send("api/devices/pairing", method: "POST", body: nil, fallback: "Couldn't make a code")
+    }
+
+    static func linkedDevices() async throws -> [LinkedDevice] {
+        struct List: Decodable { let devices: [LinkedDevice] }
+        let list: List = try await send("api/devices", method: "GET", body: nil, fallback: "Linked devices didn't load")
+        return list.devices
+    }
+
+    static func renameDevice(_ id: String, to name: String) async throws {
+        struct Renamed: Decodable { let device: LinkedDevice }
+        let _: Renamed = try await send("api/devices/\(id)", method: "PATCH", body: ["name": name], fallback: "Couldn't rename it")
+    }
+
+    static func removeDevice(_ id: String) async throws {
+        struct Removed: Decodable { let removed: String }
+        let _: Removed = try await send("api/devices/\(id)", method: "DELETE", body: nil, fallback: "Couldn't remove it")
+    }
+
+    private static func send<T: Decodable>(_ path: String, method: String, body: [String: Any]?, fallback: String) async throws -> T {
+        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 8)
+        request.httpMethod = method
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw Failure(message: "Can't reach the hub")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw Failure(message: message ?? "\(fallback) (\(status)).")
+        }
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw Failure(message: "\(fallback): the hub's answer didn't make sense.")
+        }
+    }
+}
+
 /// What the owner told setup about themselves. Kept here until the hub is running, then
 /// saved as memories so the companions know it; editable later in the Memory panel.
 @MainActor

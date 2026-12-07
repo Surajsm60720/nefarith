@@ -2133,3 +2133,155 @@
 .connections-section:focus {
   outline: none;
 }
+
+/* Settings' iPhone: phone access, the pairing code and linked devices (PhonesPanel.tsx). */
+.phones {
+  align-items: stretch;
+  scroll-margin-top: 4px;
+}
+
+.phones-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+
+.phones-row,
+.phones-device {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.phones-row + .phones-row,
+.phones-device + .phones-device {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.phones-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.phones-device {
+  align-items: center;
+}
+
+.phones-device .phones-actions {
+  flex-wrap: nowrap;
+}
+
+.phones-row-title,
+.phones-device-name {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.phones-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+/* White all round, quiet zone included, so a phone camera reads it in dark mode too. */
+.phones-qr {
+  flex: none;
+  width: 168px;
+  height: 168px;
+  border-radius: 8px;
+  background: #fff;
+  image-rendering: pixelated;
+}
+
+.phones-code-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.phones-code {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+
+.phones-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.phones-addresses ul,
+.phones-devices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.phones-devices {
+  gap: 10px;
+}
+
+.phones-addresses li {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 10px;
+  font-size: 0.78rem;
+}
+
+.phones-address-kind {
+  color: var(--muted);
+}
+
+.phones-address-host {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.phones-rename {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.phones-rename-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+}
+
+.phones-rename-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+@media (max-width: 420px) {
+  .phones-device {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
