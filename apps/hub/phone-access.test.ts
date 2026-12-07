@@ -113,10 +113,18 @@ describe("phone listener", () => {
   });
 
   it("drops connections from anywhere access isn't on for, before reading a byte", async () => {
-    const { access } = await hub();
+    // The real source check, with this test's 127.0.0.1 standing in for an address it refuses.
+    const { access } = await hub({ allowSource: (address, on) => address !== "::ffff:127.0.0.1" && address !== "127.0.0.1" && allowedSource(address, on) });
     const on = await access.set({ tailnet: true, lan: true });
-    // This test's own connection comes from 127.0.0.1: neither tailnet nor LAN.
     await assert.rejects(get(on.port), /ECONNRESET|socket hang up|EPIPE/);
+  });
+
+  it("treats loopback on the phone listener as this machine (localhost resolving to ::1)", async () => {
+    const { access } = await hub();
+    const on = await access.set({ tailnet: true, lan: false });
+    const res = await get(on.port);
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).local, true);
   });
 
   it("closes open connections that a narrower setting no longer allows", async () => {

@@ -1,6 +1,6 @@
 import type { Server as HttpServer } from "node:http";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
-import { markNetworkSocket, type PhoneAccess } from "./devices.ts";
+import { isLoopback, markNetworkSocket, type PhoneAccess } from "./devices.ts";
 
 /**
  * How phones reach the hub. The main listener stays on 127.0.0.1 for this machine. When the owner
@@ -92,6 +92,12 @@ export function createPhoneAccess(deps: {
   let queue: Promise<unknown> = Promise.resolve();
 
   function onConnection(socket: Socket) {
+    // `localhost` can resolve to ::1, which only this listener answers while it is open: that's
+    // this machine, so it is handled exactly as on the loopback listener (still judged by Host).
+    if (!deps.allowSource && isLoopback(socket.remoteAddress)) {
+      deps.server.emit("connection", socket);
+      return;
+    }
     if (!allow(socket.remoteAddress, access)) {
       socket.destroy();
       return;
