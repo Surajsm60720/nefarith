@@ -58,6 +58,13 @@ final class HybridTalk: HybridTalkSpec {
         DispatchQueue.main.async { TalkEngine.shared.stop() }
     }
 
+    func takePendingLink() throws -> String? {
+        let defaults = UserDefaults.standard
+        let link = defaults.string(forKey: "nef.pendingLink")
+        defaults.removeObject(forKey: "nef.pendingLink")
+        return link
+    }
+
     func addOnEventListener(listener: any Callback<(String, String), Void>) throws -> ListenerSubscription {
         let box = IDBox()
         DispatchQueue.main.async {

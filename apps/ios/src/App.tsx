@@ -1,34 +1,32 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Talk } from 'app-talk'
-import { TapGestureRecognizer, Text, View, ScrollView, ScrollViewContent } from 'nitro-ui-renderer'
+import { useEffect } from 'react'
+import { createBottomTabNavigator, NavigationContainer } from 'nitro-ui-navigation'
+import { ChatsScreen } from './screens/ChatsScreen'
+import { PairScreen } from './screens/PairScreen'
+import { SettingsScreen } from './screens/SettingsScreen'
+import { StageScreen } from './screens/StageScreen'
+import { refreshConnection, useApp } from './state'
 
-const talk = new Talk()
+const Tab = createBottomTabNavigator()
 
 export function App() {
-  const [log, setLog] = useState<string[]>([])
-  const [thread, setThread] = useState('')
+  const paired = useApp((s) => s.connection.state !== 'unpaired')
+
   useEffect(() => {
-    talk.setHub({ id: 'local', name: 'This Mac', urls: ['http://127.0.0.1:8787'], token: 'none', deviceId: 'sim' })
-    fetch('http://127.0.0.1:8787/api/threads', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json()).then((made) => setThread(String((made as { thread?: { id?: string }; id?: string }).thread?.id ?? (made as { id?: string }).id ?? ''))).catch((e) => setLog((l) => [String(e), ...l]))
-    const sub = talk.addOnEventListener((name, data) => {
-      if (name === 'level' || name === 'delta') return
-      setLog((l) => [`${name} ${data.slice(0, 140)}`, ...l].slice(0, 60))
-    })
-    return () => sub.remove()
+    void refreshConnection()
+    // Addresses change (Wi‑Fi to cellular, Tailscale on and off): check again now and then.
+    const timer = setInterval(() => void refreshConnection(), 30_000)
+    return () => clearInterval(timer)
   }, [])
-  const tap = useMemo(() => {
-    const g = new TapGestureRecognizer()
-    g.onTap = () => talk.listen(thread, false)
-    return [g]
-  }, [thread])
+
+  if (!paired) return <PairScreen />
+
   return (
-    <View layout={{ flex: 1, paddingTop: 80, paddingHorizontal: 16 }}>
-      <Text fontSize={22} layout={{ padding: 12 }} gestureRecognizers={tap}>Talk ({thread.slice(0, 8)})</Text>
-      <ScrollView layout={{ flex: 1 }}>
-        <ScrollViewContent>
-          {log.map((line, i) => <Text key={i} fontSize={11}>{line}</Text>)}
-        </ScrollViewContent>
-      </ScrollView>
-    </View>
+    <NavigationContainer>
+      <Tab.Navigator>
+        <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'sparkles' } }} />
+        <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats', tabBarIcon: { sfSymbol: 'bubble.left.and.bubble.right' } }} />
+        <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings', tabBarIcon: { sfSymbol: 'gearshape' } }} />
+      </Tab.Navigator>
+    </NavigationContainer>
   )
 }

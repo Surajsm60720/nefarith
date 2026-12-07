@@ -49,6 +49,13 @@ final class TalkEngine {
     private var spokeEndAt: CFTimeInterval = 0
     private var marks: [String: Int] = [:]
 
+    private init() {
+        // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
+        NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { TalkEngine.shared.emit("link", [:]) }
+        }
+    }
+
     // MARK: Listeners
 
     func addListener(_ listener: @escaping Listener) -> UUID {

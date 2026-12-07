@@ -4,6 +4,17 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.nefarith.ios.pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nefarith</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Nefarith</string>
 	<key>NSAppTransportSecurity</key>

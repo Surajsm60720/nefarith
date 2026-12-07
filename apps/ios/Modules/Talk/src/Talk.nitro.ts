@@ -33,6 +33,8 @@ export declare class Talk extends HybridObject {
   send(threadId: string, text: string, speak: boolean): void
   /** Stop listening, the reply and its voice. */
   stop(): void
+  /** The link the app was opened with (a pairing link), once; a `link` event says a new one came. */
+  takePendingLink(): string | undefined
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

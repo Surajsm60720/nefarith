@@ -1,0 +1,335 @@
+import { useSyncExternalStore } from 'react'
+import { MMKV } from 'nitro-mmkv'
+import { checkConnection, currentHub, hubJson, type Connection } from './hub'
+import { talk } from './talk'
+
+/**
+ * The app's state, in one small store the screens read with `useApp`. The voice comes from
+ * the native engine's events; everything else from the hub.
+ */
+
+export type Agent = {
+  id: string
+  displayName: string
+  shortName: string
+  accent: string
+  /** Her colour on the night stage (DESIGN-SYSTEM.md). */
+  glow: string
+}
+
+export type Phase = 'idle' | 'listening' | 'sending' | 'thinking' | 'speaking'
+
+export type Notice = { kind: string; text: string; at: number }
+
+export type Timing = { heard?: number; firstSentence?: number; firstAudio?: number; done?: number }
+
+export type Voice = {
+  phase: Phase
+  /** Who is talking or about to. */
+  agentId: string | null
+  /** Her line as it is heard (the clip playing), or the reply streaming in when she isn't speaking. */
+  caption: string
+  emotion: string
+  /** Mic level 0..1 while listening. */
+  level: number
+  /** What the hub heard you say. */
+  heard: string
+  notice: Notice | null
+  timing: Timing | null
+}
+
+export type AppState = {
+  connection: Connection
+  agents: Agent[]
+  activeAgentId: string
+  threadId: string | null
+  voice: Voice
+  /** Typed messages are read out loud too. */
+  speakReplies: boolean
+  /** Bumped when a turn finishes, so lists refetch. */
+  turns: number
+}
+
+const GLOW: Record<string, string> = {
+  nef: '#6FC7C1',
+  yuri: '#B9A6E3',
+  capella: '#F0899B',
+  amethyst: '#9C8CF0',
+  sonora: '#FFC163',
+}
+
+const FALLBACK_AGENTS: Agent[] = [
+  { id: 'nef', displayName: 'Nefarith', shortName: 'Nef', accent: '#0A5C5C', glow: GLOW.nef },
+  { id: 'yuri', displayName: 'Yuri', shortName: 'Yuri', accent: '#5A4A7A', glow: GLOW.yuri },
+  { id: 'capella', displayName: 'Capella', shortName: 'Ellie', accent: '#8A3A4A', glow: GLOW.capella },
+  { id: 'amethyst', displayName: 'Amethyst', shortName: 'Amy', accent: '#4A3A8A', glow: GLOW.amethyst },
+  { id: 'sonora', displayName: 'Sonora', shortName: 'Sunny', accent: '#C47820', glow: GLOW.sonora },
+]
+
+const storage = new MMKV({ id: 'nefarith' })
+
+const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', level: 0, heard: '', notice: null, timing: null }
+
+const initialHub = currentHub()
+
+let state: AppState = {
+  connection: initialHub ? { state: 'checking', hub: initialHub } : { state: 'unpaired' },
+  agents: FALLBACK_AGENTS,
+  activeAgentId: storage.getString('activeAgentId') ?? 'nef',
+  threadId: storage.getString('threadId') ?? null,
+  voice: idleVoice,
+  speakReplies: storage.getBoolean('speakReplies') ?? true,
+  turns: 0,
+}
+
+const listeners = new Set<() => void>()
+
+function set(patch: Partial<AppState>) {
+  state = { ...state, ...patch }
+  for (const listener of listeners) listener()
+}
+
+function setVoice(patch: Partial<Voice>) {
+  set({ voice: { ...state.voice, ...patch } })
+}
+
+export function getState(): AppState {
+  return state
+}
+
+export function useApp<T>(select: (s: AppState) => T): T {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    () => select(state),
+  )
+}
+
+export function agentFor(id: string | null | undefined): Agent {
+  return state.agents.find((agent) => agent.id === id) ?? state.agents[0] ?? FALLBACK_AGENTS[0]
+}
+
+// MARK: Voice events from the native engine
+
+function parse(data: string): Record<string, unknown> {
+  try {
+    return JSON.parse(data) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}
+
+let streaming = ''
+const linkHandlers = new Set<() => void>()
+
+talk.addOnEventListener((name, data) => {
+  const payload = parse(data)
+  switch (name) {
+    case 'phase': {
+      const phase = payload.phase as Phase
+      if (phase === 'listening') {
+        streaming = ''
+        setVoice({ phase, heard: '', caption: '', level: 0, notice: null })
+      } else {
+        setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}), ...(phase === 'idle' ? { level: 0 } : {}) })
+      }
+      break
+    }
+    case 'level':
+      setVoice({ level: Number(payload.level) || 0 })
+      break
+    case 'heard':
+      setVoice({ heard: String(payload.text ?? '') })
+      break
+    case 'user':
+      if (typeof payload.content === 'string') setVoice({ heard: payload.content })
+      break
+    case 'agent': {
+      const id = String(payload.id ?? '')
+      streaming = ''
+      if (id) {
+        setVoice({ agentId: id })
+        if (id !== state.activeAgentId) setActiveAgent(id)
+      }
+      break
+    }
+    case 'mood':
+      if (!payload.provisional) setVoice({ emotion: String(payload.mood ?? 'default') })
+      break
+    case 'delta':
+      // The reply as it is written, shown until her voice catches up (or when she isn't speaking).
+      streaming += String(payload.text ?? '')
+      if (state.voice.phase !== 'speaking') setVoice({ caption: streaming })
+      break
+    case 'clip':
+      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default') })
+      break
+    case 'done': {
+      const active = payload.activeAgentId ? String(payload.activeAgentId) : null
+      if (active && active !== state.activeAgentId) setActiveAgent(active)
+      if (state.voice.phase !== 'speaking' && typeof payload.content === 'string') setVoice({ caption: payload.content })
+      set({ turns: state.turns + 1 })
+      break
+    }
+    case 'notice':
+      setVoice({ notice: { kind: String(payload.kind ?? ''), text: String(payload.text ?? ''), at: Date.now() } })
+      if (payload.kind === 'unauthorized' && state.connection.state !== 'unpaired') {
+        set({ connection: { state: 'unauthorized', hub: state.connection.hub } })
+      }
+      if (payload.kind === 'hubDown') void refreshConnection()
+      break
+    case 'timing':
+      setVoice({ timing: payload as Timing })
+      break
+    case 'ended':
+      setVoice({ phase: 'idle', level: 0 })
+      break
+    case 'link':
+      for (const handler of linkHandlers) handler()
+      break
+  }
+})
+
+/** Called when the app is opened with a link (a pairing QR code scanned by the Camera). */
+export function onLink(handler: () => void): () => void {
+  linkHandlers.add(handler)
+  return () => {
+    linkHandlers.delete(handler)
+  }
+}
+
+// MARK: Actions
+
+export async function refreshConnection(): Promise<Connection> {
+  const hub = currentHub()
+  if (!hub) {
+    set({ connection: { state: 'unpaired' } })
+    return state.connection
+  }
+  if (state.connection.state !== 'online') set({ connection: { state: 'checking', hub } })
+  const connection = await checkConnection(hub)
+  set({ connection })
+  if (connection.state === 'online') {
+    void loadAgents()
+    void ensureThread()
+  }
+  return connection
+}
+
+type AgentsResponse = { agents: { id: string; displayName: string; shortName: string; accent: string }[] }
+
+async function loadAgents() {
+  try {
+    const body = await hubJson<AgentsResponse>('/api/agents')
+    if (body.agents?.length) {
+      set({
+        agents: body.agents.map((agent) => ({
+          id: agent.id,
+          displayName: agent.displayName,
+          shortName: agent.shortName,
+          accent: agent.accent,
+          glow: GLOW[agent.id] ?? agent.accent,
+        })),
+      })
+    }
+  } catch {
+    // Keep the built-in cast.
+  }
+}
+
+type ThreadSummary = { id: string; active_agent_id?: string | null }
+
+/** The chat voice turns go to: the last one used here, else the newest on the hub, else a new one. */
+export async function ensureThread(): Promise<string | null> {
+  try {
+    const { threads } = await hubJson<{ threads: ThreadSummary[] }>('/api/threads')
+    const kept = threads.find((thread) => thread.id === state.threadId)
+    const thread = kept ?? threads[0]
+    if (thread) {
+      setThread(thread.id)
+      if (thread.active_agent_id) setActiveAgent(thread.active_agent_id)
+      return thread.id
+    }
+    return await newThread()
+  } catch {
+    return state.threadId
+  }
+}
+
+export async function newThread(): Promise<string | null> {
+  try {
+    const { thread } = await hubJson<{ thread: ThreadSummary }>('/api/threads', { method: 'POST', body: {} })
+    setThread(thread.id)
+    return thread.id
+  } catch {
+    return null
+  }
+}
+
+export function setThread(threadId: string, agentId?: string | null) {
+  storage.set('threadId', threadId)
+  talk.setThread(threadId)
+  set({ threadId })
+  if (agentId) setActiveAgent(agentId)
+}
+
+function setActiveAgent(agentId: string) {
+  storage.set('activeAgentId', agentId)
+  set({ activeAgentId: agentId })
+}
+
+/** Call someone in: she takes over this chat (and the stage). */
+export async function summon(agentId: string) {
+  if (agentId === state.activeAgentId) return
+  const previous = state.activeAgentId
+  setActiveAgent(agentId)
+  const threadId = state.threadId ?? (await ensureThread())
+  if (!threadId) return
+  try {
+    await hubJson(`/api/threads/${threadId}/handoff`, { method: 'POST', body: { agentId } })
+  } catch {
+    setActiveAgent(previous)
+  }
+}
+
+export function setSpeakReplies(on: boolean) {
+  storage.set('speakReplies', on)
+  set({ speakReplies: on })
+}
+
+export function startTalking(handsFree = true) {
+  const threadId = state.threadId
+  if (!threadId) return
+  talk.listen(threadId, handsFree)
+}
+
+export function sendTyped(text: string) {
+  const threadId = state.threadId
+  const content = text.trim()
+  if (!threadId || !content) return
+  talk.send(threadId, content, state.speakReplies)
+}
+
+export function stopTalking() {
+  talk.stop()
+}
+
+export function dismissNotice() {
+  setVoice({ notice: null })
+}
+
+/** After pairing. */
+export function linked() {
+  storage.remove('threadId')
+  set({ threadId: null })
+  void refreshConnection()
+}
+
+export function unlink() {
+  talk.stop()
+  talk.setHub(undefined)
+  storage.remove('threadId')
+  set({ connection: { state: 'unpaired' }, threadId: null, voice: idleVoice })
+}
