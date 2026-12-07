@@ -1748,12 +1748,30 @@ export type Connectors = ReturnType<typeof createConnectors>;
  * notes, "the owner"); people get the part before the parameters, about them as "you".
  */
 export function actionSummary(description: string): string {
-  let text = description.split(/\s*\b(?:params|Params)\b\s*[{(:]/)[0]!.split(/\s*\bReturns\b/)[0]!.trim();
+  const lead = description.split(/\s*\b(?:params|Params)\b\s*[{(:]/)[0]!.split(/\s*\bReturns\b/)[0]!.trim();
+  // "Call this first for any number…" → "Any number…"; notes naming result fields (`say`) go.
+  let text = lead
+    .replace(/^(?:Call|Use) this (?:first )?for\s+(\w)/, (_, first: string) => first.toUpperCase())
+    .replace(/\s*\([^()]*`[^()]*\)/g, "");
+  // Sentences that tell her what to pass ("Give its title…", "Inputs: …") aren't for people.
   text = text
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/^(?:(?:Give|Pass|Use|Call)\b|Inputs?:)/.test(sentence) && !sentence.includes("`"))
+    .join(" ");
+  text = text
+    .replace(/\(read back, then only after their yes\)/g, "(asks you first)")
     .replace(/\bthe owner's\b/g, "your")
     .replace(/\bThe owner's\b/g, "Your")
     .replace(/\bthe owner\b/g, "you")
     .replace(/\bThe owner\b/g, "You")
+    .replace(/\byou (sees|has|wants|asks|says|gets|means|names)\b/g, (_, verb: string) => `you ${verb === "has" ? "have" : verb.slice(0, -1)}`)
+    // "they"/"their" mean the owner in these descriptions, except for things' own figures
+    // ("processes with their CPU", "how long they took", "metrics give them").
+    .replace(/\bthey're\b/g, "you're")
+    .replace(/\bThey're\b/g, "You're")
+    .replace(/(?<!with )\btheir\b/g, "your")
+    .replace(/\bTheir\b/g, "Your")
+    .replace(/\bassigned to them\b/g, "assigned to you")
     .replace(/\s*[.;,:]+$/, "");
-  return text ? `${text}.` : description;
+  return text ? `${text}.` : lead;
 }
