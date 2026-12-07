@@ -3,8 +3,9 @@ import Talk
 
 /// The app's side of the intents: the Talk module does the work.
 enum TalkIntentBridge {
-  @MainActor static func toggle() throws {
-    try TalkLauncher.toggleFromIntent()
+  /// False when the app has to come to the front to start the microphone.
+  @MainActor static func toggle(inForeground: Bool = false) throws -> Bool {
+    try TalkLauncher.toggleFromIntent(inForeground: inForeground)
   }
 
   @MainActor static func stop() {

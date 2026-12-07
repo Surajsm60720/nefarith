@@ -58,6 +58,10 @@ final class HybridTalk: HybridTalkSpec {
         DispatchQueue.main.async { TalkEngine.shared.stop() }
     }
 
+    func actionButtonLastUsed() throws -> Double {
+        UserDefaults.standard.double(forKey: "nef.actionButtonUsedAt") * 1000
+    }
+
     func takePendingLink() throws -> String? {
         let defaults = UserDefaults.standard
         let link = defaults.string(forKey: "nef.pendingLink")

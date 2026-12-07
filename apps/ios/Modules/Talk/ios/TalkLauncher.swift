@@ -1,5 +1,6 @@
 public import ActivityKit
 public import Foundation
+import UIKit
 
 /// Talking without the app's screens: the Action button (through the app's intent) starts a
 /// hands-free conversation in the last chat, and a Live Activity shows it in the Dynamic Island
@@ -27,15 +28,26 @@ public enum TalkLauncher {
         }
     }
 
-    /// Starts listening now. iOS requires the Live Activity to start inside the intent.
-    public static func startFromIntent() throws {
+    /// Starts listening now. iOS requires the Live Activity to start inside the intent. Returns false
+    /// when iOS won't let the microphone start in the background: the intent then opens the app
+    /// and calls this again in the foreground.
+    @discardableResult
+    public static func startFromIntent(inForeground: Bool = false) throws -> Bool {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "nef.actionButtonUsedAt")
         TalkDiagnostics.log("intent start")
         guard let hub = HubStore.load() else { TalkDiagnostics.log("intent: not paired"); throw Failure.notPaired }
         guard let thread = HubStore.threadId else { TalkDiagnostics.log("intent: no chat"); throw Failure.noChat }
         if AudioSessionSetup.permission != .granted { TalkDiagnostics.log("intent: mic not granted"); throw Failure.micDenied }
         // iOS stops a background recording that has no Live Activity, so without one there's no point listening.
         guard startActivity(hubName: hub.name) else { throw Failure.noLiveActivity }
+        if !inForeground, UIApplication.shared.applicationState != .active {
+            guard AudioSessionSetup.activateForBackgroundStart() else {
+                TalkDiagnostics.log("intent: background mic refused, continuing in the foreground")
+                return false
+            }
+        }
         TalkEngine.shared.listen(threadId: thread, handsFree: true)
+        return TalkEngine.shared.phase == .listening
     }
 
     /// The Stop button on the Live Activity, or pressing the Action button again.
@@ -45,13 +57,15 @@ public enum TalkLauncher {
     }
 
     /// Pressing the Action button while she's listening sends what you said; otherwise starts.
-    public static func toggleFromIntent() throws {
+    /// True when handled; false when the app has to come to the front to listen.
+    public static func toggleFromIntent(inForeground: Bool = false) throws -> Bool {
         TalkDiagnostics.log("intent toggle in phase \(TalkEngine.shared.phase)")
         switch TalkEngine.shared.phase {
         case .listening: TalkEngine.shared.finishListening()
-        case .idle: try startFromIntent()
+        case .idle: return try startFromIntent(inForeground: inForeground)
         default: stop()
         }
+        return true
     }
 
     @discardableResult

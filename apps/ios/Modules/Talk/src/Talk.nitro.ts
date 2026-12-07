@@ -35,6 +35,8 @@ export declare class Talk extends HybridObject {
   stop(): void
   /** The link the app was opened with (a pairing link), once; a `link` event says a new one came. */
   takePendingLink(): string | undefined
+  /** When the Action button (or the Control, Siri, Shortcuts) last started a conversation, in ms since 1970; 0 if never. */
+  actionButtonLastUsed(): number
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

@@ -10,10 +10,14 @@ import AppIntents
 struct TalkToNefarithIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Talk to Nefarith"
     static let description = IntentDescription("Start talking to whoever is on stage. Press again to send; she answers out loud.")
-    static let supportedModes: IntentModes = .background
+    // Background first (the screen can stay locked). iOS sometimes refuses to start the microphone
+    // from the background; then the app comes to the front and listens there.
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
     func perform() async throws -> some IntentResult {
-        try await TalkIntentBridge.toggle()
+        if try await TalkIntentBridge.toggle() { return .result() }
+        try await continueInForeground(nil, alwaysConfirm: false)
+        _ = try await TalkIntentBridge.toggle(inForeground: true)
         return .result()
     }
 }

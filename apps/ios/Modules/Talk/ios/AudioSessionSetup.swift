@@ -8,17 +8,41 @@ enum AudioSessionSetup {
 
     /// `recording: false` is playback only (a typed message read out loud, or the test feed),
     /// which never needs the microphone.
+    /// Set for a conversation started from the Action button while the app is in the background:
+    /// iOS refuses a non-mixable session there ('!int', cannotInterruptOthers), so it mixes.
+    nonisolated(unsafe) static var mixable = false
+
     static func activate(recording: Bool = true) throws {
         let session = AVAudioSession.sharedInstance()
         if recording {
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
+            var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+            if mixable { options.insert(.mixWithOthers) }
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
         } else if session.category != .playAndRecord {
             try session.setCategory(.playback, mode: .spokenAudio)
         }
         try session.setActive(true)
     }
 
+    /// The Action button's start in the background: a few quick tries, since the audio server can
+    /// refuse the first one while the Live Activity is still coming up.
+    static func activateForBackgroundStart() -> Bool {
+        mixable = true
+        for attempt in 1...4 {
+            do {
+                try activate(recording: true)
+                return true
+            } catch {
+                TalkDiagnostics.log("background mic start \(attempt) refused: \((error as NSError).code)")
+                if attempt < 4 { usleep(120_000) }
+            }
+        }
+        mixable = false
+        return false
+    }
+
     static func deactivate() {
+        mixable = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
