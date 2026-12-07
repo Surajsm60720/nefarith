@@ -87,3 +87,26 @@ struct ConversationLoop: Equatable {
         }
     }
 }
+
+// MARK: Who is on stage
+
+/// When each queued piece of her voice starts sounding, so the pill and menu bar change companion
+/// with the voice, not with the text. Two companions answering one message: the hub streams the
+/// second one's `agent` event while the first one still speaks; she comes on stage when her first
+/// clip starts. Times are on one clock (`CACurrentMediaTime`), in seconds.
+struct PlaybackClock: Equatable {
+    /// When everything queued so far will have played.
+    private(set) var endsAt: Double = 0
+
+    /// Audio lasting `seconds` was queued at `now`: returns when it starts sounding.
+    mutating func queue(seconds: Double, now: Double) -> Double {
+        let start = max(now, endsAt)
+        endsAt = start + max(0, seconds)
+        return start
+    }
+
+    /// Seconds of 16-bit mono PCM at `rate`.
+    static func seconds(pcmBytes: Int, rate: Double) -> Double {
+        rate > 0 ? Double(pcmBytes / 2) / rate : 0
+    }
+}

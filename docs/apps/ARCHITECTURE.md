@@ -84,7 +84,7 @@ Defined in `apps/web/src/nativeBridge.ts`; the Swift side is `TheatreWindowContr
 | page → host | `webkit.messageHandlers.nefarith.postMessage({type:"ready"})` | Page loaded; queued commands are sent |
 | page → host | `{type:"presence", phase, agent}` | `idle`, `listening`, `thinking`, `speaking`: drives the menu bar icon and listening pill |
 | page → host | `{type:"level", value}` | Mic level 0–1, at most 15 per second |
-| page → host | `{type:"stage", agent}` | Who is on stage |
+| page → host | `{type:"stage", agent}` | Who is on stage (whose voice is playing; see below) |
 | page → host | `{type:"swipes", drawer, script, hscroll}` | What a swipe may close now (the drawer while open; the side Script while open and under the pointer) and whether the pointer is over something that scrolls sideways. Sent on change only |
 | page → host | `{type:"thread", id}` | The chat open on the page; talking with the window closed goes into it |
 | page → host | `{type:"drag"}` / `{type:"zoom"}` | Press or double-click on empty top bar: move or zoom the window |
@@ -128,7 +128,7 @@ The owner's notes live in the hub's `notes` table (`apps/hub/note-store.ts`), wo
 
 ### Talking with the window closed (native talk)
 
-With the stage in front and key, the talk shortcut goes to the page (`{type:"talk"}`). Otherwise the app talks itself (`Services/NativeTalk.swift`), like Siri: `AVAudioEngine` mic → 16 kHz mono 16-bit WAV, ended by the same voice-activity rules as `apps/web/src/vad.ts` (`VoiceActivity` in `Services/TalkAudio.swift`) → `POST /api/threads/:id/listen` on the newest chat with `x-nef-client: macos` → the turn's SSE (`agent` sets who's on stage, `action` opens native screens) → each `speechId`'s clips from `GET /api/speech/:id/:index` played on an `AVAudioPlayerNode`. It drives `presence`, `micLevel` and `onStage`, so the menu bar item and the pill follow; page presence messages are ignored while it runs. Pressing again sends (or cancels if nothing was said yet), cancels while thinking, and interrupts her while she speaks (`POST /api/speech/stop`, then listens). Escape cancels while the pill shows. A per-companion shortcut hands the chat to her first (`/handoff`). When the turn ends the page gets `{type:"refresh"}`. Both audio engines stop as soon as they're done. Log: `~/Library/Logs/Nefarith/talk.log`. Test hook: `NEF_TALK_TEST_WAV` (see `apps/macos/README.md`).
+With the stage in front and key, the talk shortcut goes to the page (`{type:"talk"}`). Otherwise the app talks itself (`Services/NativeTalk.swift`), like Siri: `AVAudioEngine` mic → 16 kHz mono 16-bit WAV, ended by the same voice-activity rules as `apps/web/src/vad.ts` (`VoiceActivity` in `Services/TalkAudio.swift`) → `POST /api/threads/:id/listen` on the newest chat with `x-nef-client: macos` → the turn's SSE (`agent` queues her reply's voice, `action` opens native screens) → each `speechId`'s clips from `GET /api/speech/:id/:index` played on an `AVAudioPlayerNode`. It drives `presence`, `micLevel` and `onStage`, so the menu bar item and the pill follow; page presence messages are ignored while it runs. Pressing again sends (or cancels if nothing was said yet), cancels while thinking, and interrupts her while she speaks (`POST /api/speech/stop`, then listens). Escape cancels while the pill shows. A per-companion shortcut hands the chat to her first (`/handoff`). When the turn ends the page gets `{type:"refresh"}`. Both audio engines stop as soon as they're done. Log: `~/Library/Logs/Nefarith/talk.log`. Test hook: `NEF_TALK_TEST_WAV` (see `apps/macos/README.md`).
 
 **Hands-free** (`prefs.keepListening`, "Keep listening after she answers", on by default; the native twin of the page's conversation mode): when her last clip has played, the mic opens again after 450 ms, so her own voice can't start the next turn, and the pill stays on listening. Follow-up turns wait 8 s for the owner to start, then end with a calm pill note (`model.talkNote`, "Stopped listening"). Escape ends it; the shortcut while listening sends what was said and stops after her answer (or stops at once if nothing was said); the shortcut while she speaks cuts in and keeps going. Two unheard clips in a row end it with "Didn't catch that"; any failure ends it with its notice. If the stage comes to the front and key between turns, native hands-free stops and the page takes over. Every turn of a session stays in the same chat. The rules are `ConversationLoop` (`Services/TalkAudio.swift`), unit-tested.
 
@@ -167,6 +167,14 @@ cd apps/macos && swift test              # logic tests
 ```
 
 The build is signed with the first Apple Development identity in the keychain (or `NEF_SIGN_IDENTITY`), so macOS keeps permission grants across rebuilds.
+
+## Who is on stage
+
+The stage (her model, mood, caption, name, and the Mac's pill and menu bar) belongs to the companion whose voice is playing. When two or more answer one message (a handoff or a group reply), the hub streams the next one's `agent`, `mood` and text while the first one still speaks; she comes on stage when her first clip starts sounding, not when her text arrives. While voice is still playing, queued or expected this turn, whoever was on stage stays (through the gap while the next clip renders); with no voice coming (typed, voice off) the stage follows the active companion as soon as her text shows. A companion the owner picks comes on at once.
+
+- Web (shared by the Mac's web view): `stageAgentFor` (`apps/web/src/stageHold.ts`) in `App.tsx` gives `stageAgentId` from `speakingAgentId` (set when a clip lights), the speech queue and the turn; `activeAgentId` is only who the next turn goes to. Another companion's `sentence`/`done`/`mood` don't change the face on stage, and her streaming text isn't shown under someone else. The page posts `stageAgentId` in `stage` and `presence`.
+- iPhone: `state.ts` keeps `stageAgentId` with the same rule (a copy in `src/components/stage/stageHold.ts`; `apps/web/src/stageHold.test.ts` tests both), driven by the engine's `clip` event (`agentId` when the clip starts playing), `speechId` on `agent`, and the phase going idle. `StageScreen` shows `stageAgentId`.
+- Mac native talk: `NativeTalk` sets `onStage` when a reply's first audio starts (`PlaybackClock` in `Services/TalkAudio.swift`), or at `agent` when replies aren't spoken.
 
 ## Swipes
 

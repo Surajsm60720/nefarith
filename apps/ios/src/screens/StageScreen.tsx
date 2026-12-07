@@ -17,7 +17,8 @@ export function StageScreen() {
   const keyboard = useKeyboardInset()
   const connection = useApp((s) => s.connection)
   const agents = useApp((s) => s.agents)
-  const activeId = useApp((s) => s.activeAgentId)
+  // Who is on stage follows her voice: a companion whose turn is queued waits for her first clip.
+  const activeId = useApp((s) => s.stageAgentId)
   const threadId = useApp((s) => s.threadId)
   const voice = useApp((s) => s.voice)
   const mood = useStageMood()

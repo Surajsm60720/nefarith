@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { MMKV } from 'nitro-mmkv'
 import { checkConnection, currentHub, hubJson, type Connection } from './hub'
+import { stageAgentFor } from './components/stage/stageHold'
 import { talk } from './talk'
 
 /**
@@ -42,6 +43,12 @@ export type AppState = {
   connection: Connection
   agents: Agent[]
   activeAgentId: string
+  /**
+   * Who is on stage: whose voice is playing, and while more of this turn's voice is still to
+   * come, whoever was there; otherwise the active companion. The stage, her name, mood and
+   * caption follow this, so a second companion comes on when her first clip starts.
+   */
+  stageAgentId: string
   threadId: string | null
   voice: Voice
   /** Typed messages are read out loud too. */
@@ -76,6 +83,7 @@ let state: AppState = {
   connection: initialHub ? { state: 'checking', hub: initialHub } : { state: 'unpaired' },
   agents: FALLBACK_AGENTS,
   activeAgentId: storage.getString('activeAgentId') ?? 'nef',
+  stageAgentId: storage.getString('activeAgentId') ?? 'nef',
   threadId: storage.getString('threadId') ?? null,
   voice: idleVoice,
   speakReplies: storage.getBoolean('speakReplies') ?? true,
@@ -84,9 +92,27 @@ let state: AppState = {
 
 const listeners = new Set<() => void>()
 
+/** Whose clip is sounding (the engine's `clip` event), until her voice ends. */
+let speakingAgent: string | null = null
+/** This turn has voice playing or coming: a reply with a speech id, or a clip that started. */
+let voiceComing = false
+
 function set(patch: Partial<AppState>) {
-  state = { ...state, ...patch }
+  const next = { ...state, ...patch }
+  next.stageAgentId = stageAgentFor({ active: next.activeAgentId, held: state.stageAgentId, speaking: speakingAgent, voiceComing })
+  state = next
   for (const listener of listeners) listener()
+}
+
+/** Her voice is over (the turn ended, or the mic opened again): the stage follows the active companion. */
+function voiceOver() {
+  speakingAgent = null
+  voiceComing = false
+}
+
+/** An event belongs to the companion on stage, or to no one in particular (nothing is playing). */
+function onStageNow(agentId: string | null | undefined): boolean {
+  return !voiceComing || !agentId || agentId === state.stageAgentId
 }
 
 function setVoice(patch: Partial<Voice>) {
@@ -122,6 +148,8 @@ function parse(data: string): Record<string, unknown> {
 }
 
 let streaming = ''
+/** Whose reply is streaming in (the last `agent` event). */
+let writing: string | null = null
 const linkHandlers = new Set<() => void>()
 
 talk.addOnEventListener((name, data) => {
@@ -129,6 +157,7 @@ talk.addOnEventListener((name, data) => {
   switch (name) {
     case 'phase': {
       const phase = payload.phase as Phase
+      if (phase === 'idle' || phase === 'listening') voiceOver()
       if (phase === 'listening') {
         streaming = ''
         setVoice({ phase, heard: '', caption: '', level: 0 })
@@ -149,6 +178,9 @@ talk.addOnEventListener((name, data) => {
     case 'agent': {
       const id = String(payload.id ?? '')
       streaming = ''
+      writing = id || null
+      // Her voice is on its way: she waits for it before taking the stage.
+      if (payload.speechId) voiceComing = true
       if (id) {
         setVoice({ agentId: id })
         if (id !== state.activeAgentId) setActiveAgent(id)
@@ -156,20 +188,30 @@ talk.addOnEventListener((name, data) => {
       break
     }
     case 'mood':
-      if (!payload.provisional) setVoice({ emotion: String(payload.mood ?? 'default') })
+      // Another companion's mood waits for her voice; her clips carry it.
+      if (!payload.provisional && onStageNow(payload.agentId ? String(payload.agentId) : null)) {
+        setVoice({ emotion: String(payload.mood ?? 'default') })
+      }
       break
     case 'delta':
-      // The reply as it is written, shown until her voice catches up (or when she isn't speaking).
+      // The reply as it is written, shown until her voice catches up (or when she isn't speaking),
+      // and never under someone else still on stage.
       streaming += String(payload.text ?? '')
-      if (state.voice.phase !== 'speaking') setVoice({ caption: streaming })
+      if (state.voice.phase !== 'speaking' && onStageNow(writing)) setVoice({ caption: streaming })
       break
-    case 'clip':
-      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default') })
+    case 'clip': {
+      // The moment her clip starts sounding: she is on stage, with this line and face.
+      const id = payload.agentId ? String(payload.agentId) : ''
+      if (id) speakingAgent = id
+      voiceComing = true
+      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default'), ...(id ? { agentId: id } : {}) })
       break
+    }
     case 'done': {
       const active = payload.activeAgentId ? String(payload.activeAgentId) : null
       if (active && active !== state.activeAgentId) setActiveAgent(active)
-      if (state.voice.phase !== 'speaking' && typeof payload.content === 'string') setVoice({ caption: payload.content })
+      const author = typeof payload.agent_id === 'string' ? payload.agent_id : writing
+      if (state.voice.phase !== 'speaking' && onStageNow(author) && typeof payload.content === 'string') setVoice({ caption: payload.content })
       set({ turns: state.turns + 1 })
       break
     }
@@ -184,6 +226,7 @@ talk.addOnEventListener((name, data) => {
       setVoice({ timing: payload as Timing })
       break
     case 'ended':
+      voiceOver()
       setVoice({ phase: 'idle', level: 0 })
       break
     case 'link':
@@ -292,6 +335,9 @@ function setActiveAgent(agentId: string) {
 /** Call someone in: she takes over this chat (and the stage). */
 export async function summon(agentId: string) {
   if (agentId === state.activeAgentId) return
+  // The owner called her: she's on stage now, whoever is still talking.
+  speakingAgent = null
+  state = { ...state, stageAgentId: agentId }
   const previous = state.activeAgentId
   setActiveAgent(agentId)
   const threadId = state.threadId ?? (await ensureThread())
@@ -299,6 +345,7 @@ export async function summon(agentId: string) {
   try {
     await hubJson(`/api/threads/${threadId}/handoff`, { method: 'POST', body: { agentId } })
   } catch {
+    state = { ...state, stageAgentId: previous }
     setActiveAgent(previous)
   }
 }

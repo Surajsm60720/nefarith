@@ -59,6 +59,7 @@ import { Notice, ReminderChipLine, Script } from "./Script.tsx";
 import { Stage, type PresenceState, type StageStatus, type VoiceFrame } from "./Stage.tsx";
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
+import { stageAgentFor } from "./stageHold.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { glowFor } from "./presenceMark.ts";
@@ -154,6 +155,8 @@ export default function App() {
   const [health, setHealth] = useState("Checking…");
   const [healthOk, setHealthOk] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  const streamingRef = useRef(false);
+  streamingRef.current = streaming;
   const [speaking, setSpeaking] = useState(false);
   /** Replies queued to speak that haven't finished; the mic waits for them in conversation mode. */
   const [speechPending, setSpeechPending] = useState(false);
@@ -300,6 +303,8 @@ export default function App() {
   });
   /** Who is on stage right now, readable from async handlers without stale closures. */
   const stageAgentRef = useRef<string>(activeAgentId);
+  /** This turn queued a reply's voice: the stage waits for it before following the active companion. */
+  const turnVoiceRef = useRef(false);
   const presenceMode = useRef(presence.state);
   const lastAssistantId = useRef<string | null>(null);
   const lastSentences = useRef<PacedSentence[]>([]);
@@ -320,8 +325,21 @@ export default function App() {
   activeIdRef.current = activeId;
 
   const activeAgent: CastAgent | null = manifest ? agentById(manifest, activeAgentId) : null;
-  const stageAgent: CastAgent | null =
-    manifest && speakingAgentId ? agentById(manifest, speakingAgentId) : activeAgent;
+  /**
+   * Who is on stage: whose voice is sounding; while voice is still queued or expected this
+   * turn, whoever was there; otherwise the active companion. A second companion's `agent`
+   * event changes `activeAgentId` while the first one still speaks; she comes on when her
+   * first clip sounds (stageHold.ts).
+   */
+  const stageId = stageAgentFor({
+    active: activeAgentId,
+    held: stageAgentRef.current,
+    speaking: speakingAgentId,
+    voiceComing: speaking || speechPending || (streaming && turnVoiceRef.current),
+  });
+  const stageAgentId: CastAgentId = isCastAgentId(stageId) ? stageId : activeAgentId;
+  stageAgentRef.current = stageAgentId;
+  const stageAgent: CastAgent | null = manifest ? agentById(manifest, stageAgentId) : null;
 
   /**
    * The voice level and mouth change every frame while she speaks. They go to the
@@ -354,15 +372,19 @@ export default function App() {
 
   function applyActiveAgent(id: string | null | undefined, _detail?: string) {
     if (!id || !isCastAgentId(id)) return;
-    stageAgentRef.current = id;
+    // Her voice is still playing or on its way: the stage stays with it (see stageId).
+    const held = pendingSpeech.current > 0 || presenceMode.current === "speaking" || (turnVoiceRef.current && streamingRef.current);
+    if (!held) stageAgentRef.current = id;
     setActiveAgentId(id);
-    if (presenceMode.current === "idle") {
+    if (!held && presenceMode.current === "idle") {
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
     }
     localStorage.setItem("nef.activeAgent", id);
   }
 
   async function selectAgent(id: CastAgentId) {
+    // The owner picked her: she's on stage now, whoever is talking.
+    stageAgentRef.current = id;
     applyActiveAgent(id);
     if (!activeId) return;
     try {
@@ -544,9 +566,11 @@ export default function App() {
     lastSentences.current = newest?.sentences ?? [];
     resetStageMoods(next as StageMoodInput[]); // stage mood: this thread's newest reply per companion; none → her emotion
     if (presenceMode.current !== "speaking" && presenceMode.current !== "sample") {
+      // Her own newest face: with two answering, the newest reply may be someone still waiting to speak.
+      const own = next.findLast((message) => message.role === "assistant" && message.agent_id === stageAgentRef.current);
       showPresence({
         state: "idle",
-        emotion: newest?.emotion || clock.current.emotion,
+        emotion: own?.emotion || clock.current.emotion,
         line: idleLine(),
         amp: 0,
       });
@@ -687,6 +711,7 @@ export default function App() {
     { speakAlways = false, onHeard }: { speakAlways?: boolean; onHeard?: () => void } = {},
   ): Promise<"replied" | "silence"> {
     if (!res.body) throw new Error("The hub sent no reply");
+    turnVoiceRef.current = false;
     let raw = "";
     let liveSentences: PacedSentence[] = [];
     // A summon can bring a second speaker into the same stream.
@@ -810,16 +835,21 @@ export default function App() {
             liveSentences = [];
             if (arriving.arriving && arriving.id) {
               applyActiveAgent(arriving.id, `${displayNameFor(manifest, arriving.id)} is coming in`);
-              showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+              // Someone else's voice still holds the stage: her face waits for her own voice.
+              if (stageAgentRef.current === arriving.id) {
+                showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+              }
             }
           } else if (eventName === "sentence") {
             liveSentences = [...liveSentences, payload];
-            showPresence({
-              state: "thinking",
-              emotion: payload.emotion || "default",
-              line: "Thinking…",
-              amp: 0,
-            });
+            if (stageAgentRef.current === liveAgentId) {
+              showPresence({
+                state: "thinking",
+                emotion: payload.emotion || "default",
+                line: "Thinking…",
+                amp: 0,
+              });
+            }
           } else if (eventName === "done") {
             const sentences = readSentences(payload);
             setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
@@ -845,12 +875,15 @@ export default function App() {
               { ...payload, sentences: lastSentences.current },
             ]);
             requestGloss(payload);
-            showPresence({
-              state: "idle",
-              emotion: payload.emotion || clock.current.emotion,
-              line: idleLine(),
-              amp: 0,
-            });
+            // Only her own face settles: while another companion's voice holds the stage, playback sets it.
+            if (stageAgentRef.current === (payload.agent_id ?? liveAgentId)) {
+              showPresence({
+                state: "idle",
+                emotion: payload.emotion || clock.current.emotion,
+                line: idleLine(),
+                amp: 0,
+              });
+            }
           } else if (eventName === "error") {
             throw new Error(payload.error || "Model error");
           }
@@ -1103,7 +1136,8 @@ export default function App() {
     // Lip sync and mood from what is actually sounding, every frame.
     const tick = () => {
       if (token !== speechToken.current) return;
-      if (player.sounding) {
+      // Not before her first clip lights: until then the stage may still be someone else's.
+      if (player.sounding && lit) {
         const level = reduced ? 0 : player.level();
         const mouth = reduced ? undefined : player.mouth();
         showPresence({ state: "speaking", emotion: mood, line: "Speaking…", amp: level, mouth });
@@ -1162,6 +1196,7 @@ export default function App() {
     if (!always && !voiceOnRef.current) return;
     const token = speechToken.current;
     liveIds.current.add(id);
+    turnVoiceRef.current = true;
     pendingSpeech.current += 1;
     setSpeechPending(true);
     const settled = () => {
@@ -1541,13 +1576,14 @@ export default function App() {
     streaming,
     speaking: speaking || speechPending || nudgeSpeaking,
   });
-  const nativeAgent = speakingAgentId ?? activeAgentId;
+  // The Mac's pill and menu bar show who is on stage: the voice they hear, not a turn still queued.
+  const nativeAgent = stageAgentId;
   useEffect(() => {
     postNative({ type: "presence", phase: nativePhase, agent: nativeAgent });
   }, [nativePhase, nativeAgent]);
   useEffect(() => {
-    postNative({ type: "stage", agent: activeAgentId });
-  }, [activeAgentId]);
+    postNative({ type: "stage", agent: stageAgentId });
+  }, [stageAgentId]);
   // The chat open here: talking with the window closed goes into it too.
   useEffect(() => {
     if (activeId) postNative({ type: "thread", id: activeId });
@@ -1711,15 +1747,23 @@ export default function App() {
   /** What the dialogue box shows: the clip being spoken, the reply as it streams, or her last line. */
   /** A reminder from another chat is on this stage: nothing newer is going on. */
   const visitingShown = Boolean(visiting) && !liveLine && !streaming && presence.state === "idle";
+  /** Her newest line since the owner last spoke: with two answering, the one on stage may not have the last word yet. */
+  const stageReply = lines.findLast(
+    (line) =>
+      line.role === "user" ||
+      (line.role === "assistant" && line.id !== "live" && (!stageAgent || line.agent_id === stageAgent.id)),
+  );
+  const stageLine = stageReply?.role === "assistant" ? stageReply : undefined;
   function dialogueText(): string {
     if (caption) return caption;
     if (visiting && visitingShown) {
       // Not the companion on stage: her name with it, so it isn't read as theirs.
       return !stageAgent || visiting.agentId === stageAgent.id ? visiting.line : `${displayNameFor(manifest, visiting.agentId)}: ${visiting.line}`;
     }
-    const fromStage =
-      lastLine?.role === "assistant" && (!stageAgent || lastLine.agent_id === stageAgent.id) ? lastLine.content : "";
-    const text = liveLine?.content || (presence.state === "idle" ? fromStage : "");
+    const fromStage = stageLine?.content ?? "";
+    // The reply streaming in belongs to whoever writes it: not shown under someone else still speaking.
+    const live = liveLine && (!stageAgent || !liveLine.agent_id || liveLine.agent_id === stageAgent.id) ? liveLine.content : "";
+    const text = live || (presence.state === "idle" ? fromStage : "");
     if (text.length <= 260) return text;
     const cut = text.slice(-260);
     const start = cut.search(/[.!?。！？]\s/);
@@ -1733,7 +1777,7 @@ export default function App() {
    * while a clip plays: a reply's English doesn't line up sentence by sentence.
    */
   const dialogueGloss =
-    shownLine && !caption && !liveLine && !visitingShown && lastLine?.role === "assistant" ? glosses[lastLine.id] : undefined;
+    shownLine && !caption && !liveLine && !visitingShown && stageLine ? glosses[stageLine.id] : undefined;
   const lastUserIndex = lines.findLastIndex((line) => line.role === "user");
   const lastUser = lastUserIndex >= 0 ? lines[lastUserIndex] : undefined;
   /** This turn: the owner's latest line and the replies to it. */
@@ -2017,7 +2061,7 @@ export default function App() {
         <Stage
           agent={stageAgent}
           cast={cast}
-          activeId={activeAgentId}
+          activeId={stageAgentId}
           speakingId={speakingAgentId}
           presence={presence}
           voice={voiceFrame}

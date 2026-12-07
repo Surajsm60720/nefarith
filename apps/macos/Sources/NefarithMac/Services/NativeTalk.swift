@@ -103,6 +103,10 @@ final class NativeTalk {
     private var work: Task<Void, Never>?
     private var player: ReplyPlayer?
     private var speechIds: [String] = []
+    /// When this turn's queued voice will have played, so the next reply's companion comes on stage when her voice starts.
+    private var clock = PlaybackClock()
+    /// The companion whose reply is about to be queued: she takes the stage when its first audio sounds.
+    private var cue: Companion?
     private var noticeTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
 
@@ -419,18 +423,23 @@ final class NativeTalk {
     }
 
     private func readTurn(_ bytes: URLSession.AsyncBytes, gen: Int) async throws {
-        let (ids, queue) = AsyncStream<String>.makeStream()
+        let (replies, queue) = AsyncStream<(id: String, companion: Companion?)>.makeStream()
         let player = ReplyPlayer()
         self.player = player
+        clock = PlaybackClock()
         let playback = Task { [weak self] in
-            for await id in ids {
+            for await reply in replies {
                 guard let self, gen == self.generation else { return }
-                await self.play(speech: id, on: player, gen: gen)
+                self.cue = reply.companion
+                await self.play(speech: reply.id, on: player, gen: gen)
+                self.cue = nil
             }
         }
         var parser = SSEParser()
         var tookTurn = false
         var failed = false
+        /// The last companion to answer: on stage once the voice is over, even if hers never played.
+        var lastAgent: Companion?
         do {
             for try await byte in bytes {
                 guard let event = parser.push(byte) else { continue }
@@ -446,11 +455,15 @@ final class NativeTalk {
                 case "user":
                     tookTurn = true
                 case "agent":
-                    if let agent = (data["id"] as? String).flatMap(Companion.init(rawValue:)) { model.onStage = agent }
+                    let agent = (data["id"] as? String).flatMap(Companion.init(rawValue:))
+                    if let agent { lastAgent = agent }
                     // "Speak replies" off: the words show in the pill, nothing is played.
                     if let id = data["speechId"] as? String, !id.isEmpty, model.prefs.speakReplies != false {
                         speechIds.append(id)
-                        queue.yield(id)
+                        // She comes on stage when her voice starts, not while someone else's still plays.
+                        queue.yield((id, agent))
+                    } else if let agent {
+                        model.onStage = agent
                     }
                 case "action":
                     if data["type"] as? String == "open", let view = data["view"] as? String {
@@ -476,6 +489,7 @@ final class NativeTalk {
         queue.finish()
         await playback.value
         guard gen == generation else { return }
+        if let lastAgent { model.onStage = lastAgent }
         if tookTurn { turnFinished() }
         turnEnded(gen: gen, failed ? .failed(.failed) : .replied)
     }
@@ -509,7 +523,8 @@ final class NativeTalk {
                     var data = Data()
                     for try await byte in bytes { data.append(byte) }
                     guard gen == generation else { return }
-                    if player.scheduleFile(data) { set(.speaking) }
+                    // A whole file: its length isn't known here, so count a second, as the iPhone does.
+                    if player.scheduleFile(data) { queued(seconds: 1, gen: gen) }
                 }
             } catch {
                 if gen == generation { Self.log("clip \(index - 1) of \(id): \(error.localizedDescription)") }
@@ -527,11 +542,29 @@ final class NativeTalk {
             pending.append(byte)
             if pending.count >= chunkBytes {
                 guard gen == generation else { return }
-                if player.schedulePCM(pending, rate: rate) { set(.speaking) }
+                if player.schedulePCM(pending, rate: rate) { queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), gen: gen) }
                 pending.removeAll(keepingCapacity: true)
             }
         }
-        if pending.count >= 2, gen == generation, player.schedulePCM(pending, rate: rate) { set(.speaking) }
+        if pending.count >= 2, gen == generation, player.schedulePCM(pending, rate: rate) {
+            queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), gen: gen)
+        }
+    }
+
+    /// Audio was queued: she's speaking, and a reply's first audio brings her on stage when it sounds.
+    private func queued(seconds: Double, gen: Int) {
+        set(.speaking)
+        let now = CACurrentMediaTime()
+        let start = clock.queue(seconds: seconds, now: now)
+        guard let companion = cue else { return }
+        cue = nil
+        let wait = start - now
+        guard wait > 0.01 else { model.onStage = companion; return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, gen == self.generation else { return }
+            self.model.onStage = companion
+        }
     }
 
     /// She stopped being needed mid-sentence: stop playback and the hub's rendering.
