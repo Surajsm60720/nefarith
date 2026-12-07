@@ -402,12 +402,80 @@ describe("hub with linked devices", () => {
     // The Mac app itself still gets through.
     assert.deepEqual((await app.inject({ method: "PUT", url: "/api/connectors/system/secrets", payload: {}, headers: native })).json(), { secrets: [] });
     assert.deepEqual((await app.inject({ method: "POST", url: "/api/mac/replies", payload: { id: "00000000-0000-4000-8000-000000000000", ok: true }, headers: native })).json(), { waiting: false });
-    // Config / allow-changes that need the Mac app: a phone saying it's the Mac isn't.
-    const allow = await app.inject(remote({ method: "PATCH", url: "/api/connectors/system", payload: { allowChanges: true }, headers: native, token }));
-    assert.equal(allow.statusCode, 403);
-    assert.equal(allow.json().reason, "native-only");
+    // What only the Mac app may do: a phone saying it's the Mac isn't.
+    const noAsk = await app.inject(remote({ method: "PATCH", url: "/api/connectors/system", payload: { askFirst: false }, headers: native, token }));
+    assert.equal(noAsk.statusCode, 403);
+    assert.equal(noAsk.json().reason, "native-only");
     // Ordinary connector reads work from a linked phone.
     assert.equal((await app.inject(remote({ method: "GET", url: "/api/connectors", token }))).statusCode, 200);
+  });
+
+  it("lets a linked phone run connectors from its Settings, but never sees or sets a token or a sign-in", async () => {
+    const TOKEN = "glsa_phone-test-secret-value-1234";
+    const native = { "x-nef-client": "macos" };
+    // The Mac app pushes Grafana's token: from now on its address is the Mac's to change.
+    assert.equal((await app.inject({ method: "PUT", url: "/api/connectors/grafana/secrets", payload: { token: TOKEN }, headers: native })).statusCode, 200);
+    const before = (await app.inject({ method: "GET", url: "/api/connectors" })).json() as { connectors: { id: string; enabled: boolean; allowChanges: boolean }[] };
+    const was = before.connectors.find((c) => c.id === "grafana")!;
+
+    // Status, on/off, Allow changes and plain settings.
+    const on = await app.inject(remote({ method: "PATCH", url: "/api/connectors/grafana", token, payload: { enabled: true, allowChanges: true, config: { prometheus_uid: "prom-main" } } }));
+    assert.equal(on.statusCode, 200, on.body);
+    const view = on.json() as { enabled: boolean; allowChanges: boolean; config: { key: string; value: string; macOnly: boolean }[] };
+    assert.equal(view.enabled, true);
+    assert.equal(view.allowChanges, true);
+    assert.equal(view.config.find((f) => f.key === "prometheus_uid")?.value, "prom-main");
+    assert.deepEqual(Object.fromEntries(view.config.map((f) => [f.key, f.macOnly])), { url: true, prometheus_uid: false });
+
+    // Not the address the token goes to, not a sign-in's setup, not changes without asking.
+    for (const [url, payload] of [
+      ["/api/connectors/grafana", { config: { url: "http://attacker.example:3000" } }],
+      ["/api/connectors/github", { config: { client_id: "Iv23li-phone" } }],
+      ["/api/connectors/grafana", { askFirst: false }],
+    ] as const) {
+      const res = await app.inject(remote({ method: "PATCH", url, token, payload }));
+      assert.equal(res.statusCode, 403, `${url} ${JSON.stringify(payload)}`);
+      assert.equal(res.json().reason, "native-only");
+    }
+    // Nor a token, nor a sign-out.
+    for (const request of [
+      { method: "PUT", url: "/api/connectors/grafana/secrets", payload: { token: "x" } },
+      { method: "PUT", url: "/api/connectors/github/accounts/new/secrets", payload: { access_token: "x" } },
+      { method: "DELETE", url: "/api/connectors/github/accounts/default" },
+    ] as const) {
+      assert.equal((await app.inject(remote({ ...request, token }))).statusCode, 403, `${request.method} ${request.url}`);
+    }
+    const kept = (await app.inject({ method: "GET", url: "/api/connectors" })).json() as { connectors: { id: string; config: { key: string; value: string }[]; secrets: { key: string; set: boolean }[] }[] };
+    const grafana = kept.connectors.find((c) => c.id === "grafana")!;
+    assert.equal(grafana.config.find((f) => f.key === "url")?.value ?? "", "");
+    assert.equal(grafana.secrets.find((s) => s.key === "token")?.set, true);
+
+    // What the phone reads says a token is set, never what it is.
+    for (const url of ["/api/connectors", "/api/connectors/calls", "/api/settings"]) {
+      const res = await app.inject(remote({ method: "GET", url, token }));
+      assert.equal(res.statusCode, 200, url);
+      assert.ok(!res.body.includes(TOKEN), `${url} leaks the token`);
+    }
+
+    // Without a token: nothing.
+    for (const request of [
+      { method: "GET", url: "/api/connectors" },
+      { method: "PATCH", url: "/api/connectors/grafana", payload: { enabled: false } },
+      { method: "PATCH", url: "/api/connectors/grafana", payload: { allowChanges: true } },
+    ] as const) {
+      assert.equal((await app.inject(remote(request))).statusCode, 401, `${request.method} ${request.url}`);
+    }
+
+    // A page on this machine is as before: it can't turn changes on or touch a token connector's settings.
+    const page = { origin: "http://127.0.0.1:8787" };
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/grafana", headers: page, payload: { allowChanges: true } })).statusCode, 403);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/grafana", headers: page, payload: { config: { prometheus_uid: "x" } } })).statusCode, 403);
+    // ...nor can a phone's token sent from this machine (it's local, so it's a page).
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/connectors/grafana", headers: { ...page, authorization: `Bearer ${token}` }, payload: { allowChanges: true } })).statusCode, 403);
+
+    // Put Grafana back as it was.
+    await app.inject({ method: "PATCH", url: "/api/connectors/grafana", headers: native, payload: { enabled: was.enabled, allowChanges: was.allowChanges, config: { prometheus_uid: "" } } });
+    await app.inject({ method: "PUT", url: "/api/connectors/grafana/secrets", payload: { token: null }, headers: native });
   });
 
   it("ends a device's event stream when it's removed, and its token stops working", async () => {

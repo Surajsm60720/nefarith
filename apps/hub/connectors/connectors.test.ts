@@ -351,7 +351,7 @@ describe("connector gateway", () => {
     assert.equal(view.status, "ready");
     assert.deepEqual(view.config[0], {
       key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true,
-      value: "https://env.example", source: "env", envName: "NEF_CONNECTOR_FAKESVC_URL",
+      value: "https://env.example", source: "env", envName: "NEF_CONNECTOR_FAKESVC_URL", macOnly: true,
     });
     await fromEnv.connectors.invoke({ connector: "fakesvc", action: "items" });
     assert.deepEqual(fromEnv.service.seen.at(-1), { config: { url: "https://env.example" }, token: FAKE_TOKEN });
@@ -513,7 +513,7 @@ describe("connector routes", () => {
     assert.deepEqual(body.master, { enabled: true, source: "default" });
     assert.deepEqual(Object.keys(body.connectors[0]).sort(), ["accounts", "actions", "allowChanges", "askFirst", "auth", "blurb", "category", "config", "configNativeOnly", "docs", "enabled", "icon", "id", "kind", "lastError", "lastUsedAt", "name", "secrets", "status", "statusText"]);
     assert.deepEqual(body.connectors[0].config[0], {
-      key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL",
+      key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL", macOnly: true,
     });
     assert.equal(body.connectors[0].configNativeOnly, true);
     assert.deepEqual(Object.keys(body.connectors[0].actions[0]).sort(), ["description", "id", "tier"]);

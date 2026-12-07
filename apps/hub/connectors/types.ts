@@ -244,6 +244,8 @@ export type ConnectorView = {
     /** "saved" (set in the tab or the Mac app), "env" (NEF_CONNECTOR_<ID>_<KEY>) or null. */
     source: ConfigSource | null;
     envName: string;
+    /** A linked phone can't change this one: a sign-in's setup, or the address a token is sent to. */
+    macOnly: boolean;
   }[];
   lastUsedAt: string | null;
   lastError: string | null;

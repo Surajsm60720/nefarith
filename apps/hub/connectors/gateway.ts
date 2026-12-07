@@ -13,6 +13,7 @@ import {
   type CheckResult,
   type ConnectorAccount,
   type ConnectorAction,
+  type ConnectorConfigField,
   type ConnectorAdapter,
   type ConnectorStatus,
   type ConnectorView,
@@ -138,6 +139,8 @@ export const REFUSALS = {
   broken: "That connector couldn't be read just now.",
   /** A page tried to change the address of a connector that holds a token. */
   configNativeOnly: (name: string) => `${name} uses a token, so its address is changed in the Mac app.`,
+  /** A linked phone tried to change a sign-in connector's setup (its client ID). */
+  signInNativeOnly: (name: string) => `${name}'s sign-in is set up in the Mac app.`,
   /** A page tried to let her change things. */
   changesNativeOnly: (name: string) => `Changes for ${name} are turned on in the Mac app.`,
   /** A page tried to let changes run without a read-back. */
@@ -392,6 +395,14 @@ export function createConnectors(deps: {
   const configNativeOnly = (adapter: ConnectorAdapter) =>
     signsIn(adapter) || adapter.manifest.secrets.some((secret) => !secret.optional || secrets.has(adapter.manifest.id, secret.key));
 
+  /**
+   * A field a linked device (the owner's paired phone) still can't change: a sign-in connector's
+   * setup, and the address of a connector that holds a token (changing it could send the token
+   * elsewhere). Every other field is open to it, as on the Mac.
+   */
+  const macOnlyField = (adapter: ConnectorAdapter, field: ConnectorConfigField) =>
+    signsIn(adapter) || (field.type === "url" && configNativeOnly(adapter));
+
   /** Every token value this connector holds, to cut out of anything kept, shown or said. */
   const secretValues = (adapter: ConnectorAdapter) =>
     secrets.values(adapter.manifest.id, [...adapter.manifest.secrets.map((secret) => secret.key), ACCESS_TOKEN]);
@@ -463,6 +474,7 @@ export function createConnectors(deps: {
           value: saved ?? fromEnv ?? "",
           source: saved ? ("saved" as const) : fromEnv ? ("env" as const) : null,
           envName: secretEnvName(manifest.id, field.key),
+          macOnly: macOnlyField(adapter, field),
         };
       }),
       lastUsedAt: row.lastUsedAt,
@@ -1326,18 +1338,26 @@ export function createConnectors(deps: {
      * a page that could change the address could send the token to a server of its choosing. Turning
      * changes on is the Mac app's too; turning them off is open to any client. So is "Ask me first":
      * off (changes run with no read-back) only from the Mac app, back on from anywhere.
+     * A linked device (`device`: the owner's paired phone, by its token) may also turn changes on and
+     * change config, except a sign-in's setup and a token connector's address (`macOnlyField`).
      */
     patch(
       id: string,
       body: { enabled?: boolean; allowChanges?: boolean; askFirst?: boolean; config?: Record<string, string> },
-      from: { native?: boolean } = {},
+      from: { native?: boolean; device?: boolean } = {},
     ): { ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "native-only" } {
       const adapter = registry.get(id);
       if (!adapter) return { ok: false, error: "not-found" };
       if (body.config && Object.keys(body.config).length && configNativeOnly(adapter) && !from.native) {
-        return { ok: false, error: REFUSALS.configNativeOnly(adapter.manifest.name), reason: "native-only" };
+        if (!from.device) return { ok: false, error: REFUSALS.configNativeOnly(adapter.manifest.name), reason: "native-only" };
+        for (const key of Object.keys(body.config)) {
+          const field = adapter.manifest.config.find((entry) => entry.key === key);
+          if (!field || !macOnlyField(adapter, field)) continue;
+          const error = signsIn(adapter) ? REFUSALS.signInNativeOnly(adapter.manifest.name) : REFUSALS.configNativeOnly(adapter.manifest.name);
+          return { ok: false, error, reason: "native-only" };
+        }
       }
-      if (body.allowChanges === true && !from.native) {
+      if (body.allowChanges === true && !from.native && !from.device) {
         return { ok: false, error: REFUSALS.changesNativeOnly(adapter.manifest.name), reason: "native-only" };
       }
       // Changes with no read-back are the Mac app's to allow; asking first again is open to any client.

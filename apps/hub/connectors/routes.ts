@@ -41,6 +41,15 @@ export function fromNativeClient(request: Pick<FastifyRequest, "headers"> & { so
   return native && request.headers.origin === undefined && isLocalRequest(request);
 }
 
+/**
+ * The owner's paired phone (or another linked device), by its token, from another machine. It may
+ * turn changes on and change config other than sign-in setup and a token connector's address; tokens
+ * and sign-ins stay with the Mac app. A page on this machine is neither (loopback stays as it was).
+ */
+function fromLinkedDevice(request: FastifyRequest): boolean {
+  return request.device != null && !isLocalRequest(request);
+}
+
 export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors: Connectors; events: EventStream }) {
   const { connectors, events } = deps;
   const unsubscribe = connectors.subscribe((change) => events.broadcast("connectors", change));
@@ -62,7 +71,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!connectors.has(id)) return notFound(reply);
     const parsed = patchBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
-    const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request) });
+    const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request), device: fromLinkedDevice(request) });
     if (!result.ok) {
       if (result.reason === "native-only") return reply.code(403).send({ error: result.error, reason: "native-only" });
       return reply.code(400).send({ error: result.error, reason: "invalid" });
