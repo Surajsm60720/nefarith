@@ -5,11 +5,19 @@ import { ChatsScreen } from './screens/ChatsScreen'
 import { PairScreen } from './screens/PairScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { StageScreen } from './screens/StageScreen'
+import { ConnectorScreen } from './screens/settings/ConnectorScreen'
+import { ConnectorsScreen } from './screens/settings/ConnectorsScreen'
+import { LanguageScreen } from './screens/settings/LanguageScreen'
+import { NicknamesScreen } from './screens/settings/NicknamesScreen'
 import { refreshConnection, useApp } from './state'
 
 export type RootRoutes = {
   Home: undefined
   Chat: { threadId: string; title: string }
+  Language: undefined
+  Nicknames: undefined
+  Connectors: undefined
+  Connector: { id: string; title: string }
 }
 
 const Root = createStackNavigator<RootRoutes>()
@@ -42,6 +50,10 @@ export function App() {
       <Root.Navigator initialRouteName="Home">
         <Root.Screen name="Home" component={Home} options={{ headerShown: false }} />
         <Root.Screen name="Chat" component={ChatScreen} options={({ route }) => ({ title: route.params.title })} />
+        <Root.Screen name="Language" component={LanguageScreen} options={{ title: 'Language' }} />
+        <Root.Screen name="Nicknames" component={NicknamesScreen} options={{ title: 'Nicknames' }} />
+        <Root.Screen name="Connectors" component={ConnectorsScreen} options={{ title: 'Connections' }} />
+        <Root.Screen name="Connector" component={ConnectorScreen} options={({ route }) => ({ title: route.params.title })} />
       </Root.Navigator>
     </NavigationContainer>
   )

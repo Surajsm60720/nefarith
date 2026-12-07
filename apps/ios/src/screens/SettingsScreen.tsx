@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Linking } from 'nitro-ui-core'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
-import { Button, Card, controlTint, Dot, Footnote, Header, Page, Row, Section, Step, Icon, SymbolTile, Toggle, useOnStage, usePalette } from '../components/ui'
-import { hubFetch, hubJson } from '../hub'
+import type { RootRoutes } from '../App'
+import { Button, Card, controlTint, Dot, Footnote, Header, Page, relativeTime, Row, Section, Step, Icon, SymbolTile, Toggle, useOnStage, usePalette } from '../components/ui'
+import { Disclosure } from '../components/settingsKit'
+import { hubFetch } from '../hub'
 import { refreshConnection, setSpeakReplies, unlink, useApp } from '../state'
 import { talk } from '../talk'
 import { hex, space } from '../theme'
+import { languageTitle, useHubResource, type CastMember, type ConnectorList, type SharedSettings } from './settings/shared'
 
 /**
- * The phone's settings: which Mac it talks to and how well, talking, the Action button, and
- * what the companions can reach through your Mac. Sign-ins and switches stay on the Mac.
+ * The phone's settings: which Mac it talks to and how well, talking, the reply language and
+ * nicknames (shared with the Mac), the Action button, and connectors. Language, nicknames and
+ * connectors live on the hub, so a change here shows on the Mac and the web, and theirs here.
+ * Tokens and sign-ins stay on the Mac.
  */
-
-type ConnectorRow = { id: string; name: string; status: string; enabled: boolean; statusText?: string | null }
 
 /** Tile colours, as in the Mac's Settings sidebar. */
 const TILE = {
@@ -21,7 +25,10 @@ const TILE = {
   mic: hex('#FF375F'),
   speak: hex('#FF9F0A'),
   action: hex('#8E8E93'),
+  actionSet: hex('#30D158'),
   connector: hex('#30B0C7'),
+  language: hex('#0A84FF'),
+  names: hex('#BF5AF2'),
 }
 
 export function SettingsScreen() {
@@ -30,23 +37,14 @@ export function SettingsScreen() {
   const connection = useApp((s) => s.connection)
   const speakReplies = useApp((s) => s.speakReplies)
   const timing = useApp((s) => s.voice.timing)
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const [mic, setMic] = useState(talk.micPermission())
-  const [connectors, setConnectors] = useState<ConnectorRow[] | null>(null)
   const [confirmUnpair, setConfirmUnpair] = useState(false)
   const [checking, setChecking] = useState(false)
-
-  const loadConnectors = useCallback(async () => {
-    try {
-      const body = await hubJson<{ connectors: ConnectorRow[] }>('/api/connectors')
-      setConnectors(body.connectors)
-    } catch {
-      setConnectors(null)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (connection.state === 'online') void loadConnectors()
-  }, [connection.state, loadConnectors])
+  const settings = useHubResource<SharedSettings>('/api/settings', ['settings'])
+  const cast = useHubResource<{ agents: CastMember[] }>('/api/agents', ['names'])
+  const list = useHubResource<ConnectorList>('/api/connectors', ['connectors', 'settings'])
+  const actionUsed = useActionButtonLastUsed()
 
   const check = async () => {
     setChecking(true)
@@ -84,8 +82,19 @@ export function SettingsScreen() {
           ? { text: 'This iPhone was removed on the Mac', color: palette.danger }
           : { text: 'Can’t reach it. Is the Mac awake, and Tailscale on?', color: palette.warn }
 
-  const on = connectors?.filter((c) => c.enabled && c.status === 'ready') ?? []
-  const off = connectors?.filter((c) => !(c.enabled && c.status === 'ready')) ?? []
+  const online = connection.state === 'online'
+  const language = settings.state.kind === 'ready' ? languageTitle(settings.state.value.replyLanguage.value) : undefined
+  const names = cast.state.kind === 'ready' ? cast.state.value.agents.map((a) => a.shortName).join(', ') : undefined
+  const connectors = list.state.kind === 'ready' ? list.state.value : null
+  const onCount = connectors?.connectors.filter((c) => c.enabled && c.status === 'ready').length ?? 0
+  const needsSetup = connectors?.connectors.filter((c) => c.enabled && c.status !== 'ready').length ?? 0
+  const connectorsLine = !connectors
+    ? online
+      ? 'Loading…'
+      : 'Shown when your Mac is reachable'
+    : !connectors.master.enabled
+      ? 'Turned off'
+      : [`${onCount} on`, needsSetup ? `${needsSetup} need${needsSetup === 1 ? 's' : ''} setup` : null].filter(Boolean).join(' · ')
   const timings = timing
     ? [
         timing.heard !== undefined ? `Heard you in ${seconds(timing.heard)}` : null,
@@ -144,42 +153,32 @@ export function SettingsScreen() {
         />
       </Section>
 
-      <View layout={{ gap: space.s }}>
-        <SectionTitle>Action button</SectionTitle>
-        <Card padded>
-          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
-            <SymbolTile name="button.horizontal.top.press.fill" color={TILE.action} />
-            <Text fontSize={17} color={palette.label} lineHeight={22} layout={{ flex: 1 }} iosRenderer="label">
-              Press and hold it to talk, even with the screen locked.
-            </Text>
-          </View>
-          <Step n={1} text="Open Settings › Action Button." />
-          <Step n={2} text="Swipe to Controls, then choose Nefarith › Talk to Nefarith." />
-          <Button title="Open Settings" symbol="arrow.up.forward.app" onPress={() => void Linking.openURL('App-prefs:')} />
-        </Card>
-        <Footnote>iPhone 15 Pro and later. iOS only lets you set this yourself.</Footnote>
-      </View>
-
-      <Section header="What they can use" footer="Through your Mac. Sign in and switch these on in Nefarith › Settings › Connections on the Mac.">
-        {connectors === null ? (
-          <Row title={connection.state === 'online' ? 'Loading…' : 'Shown when your Mac is reachable'} last />
-        ) : connectors.length === 0 ? (
-          <Row title="None set up yet" last />
-        ) : (
-          [...on, ...off].map((connector, index, all) => {
-            const ready = connector.enabled && connector.status === 'ready'
-            return (
-              <Row
-                key={connector.id}
-                icon={<SymbolTile name={connectorSymbol(connector.id)} color={ready ? TILE.connector : hex('#8E8E93')} />}
-                title={connector.name}
-                value={connector.enabled ? (ready ? 'On' : (connector.statusText ?? 'Needs setup on the Mac')) : 'Off'}
-                last={index === all.length - 1}
-              />
-            )
-          })
-        )}
+      <Section header="Shared with your Mac" footer="Changes here show on your Mac and the web, and theirs show here.">
+        <Row
+          icon={<SymbolTile name="character.bubble.fill" color={TILE.language} />}
+          title="Language"
+          detail={language ? `Replies: ${language}` : online ? 'Loading…' : 'Shown when your Mac is reachable'}
+          chevron
+          onPress={online ? () => navigation.push('Language') : undefined}
+        />
+        <Row
+          icon={<SymbolTile name="person.2.fill" color={TILE.names} />}
+          title="Nicknames"
+          detail={names ?? (online ? 'Loading…' : 'Shown when your Mac is reachable')}
+          chevron
+          onPress={online ? () => navigation.push('Nicknames') : undefined}
+        />
+        <Row
+          icon={<SymbolTile name="powerplug.fill" color={TILE.connector} />}
+          title="Connections"
+          detail={connectorsLine}
+          chevron
+          onPress={online ? () => navigation.push('Connectors') : undefined}
+          last
+        />
       </Section>
+
+      <ActionButtonCard lastUsed={actionUsed} />
 
       <View layout={{ gap: space.s }}>
         <Button
@@ -214,21 +213,55 @@ function SectionTitle({ children }: { children: string }) {
   )
 }
 
-/** A symbol for each of the hub's connectors, by id. */
-function connectorSymbol(id: string): string {
-  if (/calendar/.test(id)) return 'calendar'
-  if (/weather/.test(id)) return 'cloud.sun.fill'
-  if (/gmail|mail/.test(id)) return 'envelope.fill'
-  if (/github/.test(id)) return 'chevron.left.forwardslash.chevron.right'
-  if (/anime|anilist|myanimelist/.test(id)) return 'play.tv.fill'
-  if (/grafana|prometheus|metrics/.test(id)) return 'chart.xyaxis.line'
-  if (/uptime/.test(id)) return 'waveform.path.ecg'
-  if (/system/.test(id)) return 'cpu'
-  if (/http/.test(id)) return 'globe'
-  if (/google/.test(id)) return 'g.circle.fill'
-  return 'puzzlepiece.extension.fill'
-}
-
 function seconds(ms: number): string {
   return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`
+}
+
+/** When the Action button (or the Control, Siri, Shortcuts) last started a conversation; read again every half minute. */
+function useActionButtonLastUsed(): number {
+  const [at, setAt] = useState(() => talk.actionButtonLastUsed())
+  useEffect(() => {
+    const timer = setInterval(() => setAt(talk.actionButtonLastUsed()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  return at
+}
+
+/**
+ * iOS doesn't let apps see what the Action button is set to, so it counts as set up once it has
+ * started a conversation here. Until then, the steps; after, they fold away.
+ */
+function ActionButtonCard({ lastUsed }: { lastUsed: number }) {
+  const palette = usePalette()
+  const used = lastUsed > 0
+  const steps = (
+    <View layout={{ gap: space.m }}>
+      <Step n={1} text="Open Settings › Action Button." />
+      <Step n={2} text="Swipe to Controls, then choose Nefarith › Talk to Nefarith." />
+      <Button title="Open Settings" symbol="arrow.up.forward.app" onPress={() => void Linking.openURL('App-prefs:')} />
+    </View>
+  )
+  return (
+    <View layout={{ gap: space.s }}>
+      <SectionTitle>Action button</SectionTitle>
+      <Card padded>
+        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
+          <SymbolTile name="button.horizontal.top.press.fill" color={used ? TILE.actionSet : TILE.action} />
+          <View layout={{ flex: 1, gap: 2 }}>
+            <Text fontSize={17} color={palette.label} lineHeight={22} iosRenderer="label">
+              {used ? 'Set up' : 'Press and hold it to talk, even with the screen locked.'}
+            </Text>
+            {used ? (
+              <Text fontSize={14} color={palette.secondary} lineHeight={19} iosRenderer="label">
+                {`Last used ${relativeTime(new Date(lastUsed).toISOString())}`}
+              </Text>
+            ) : null}
+          </View>
+          {used ? <Icon name="checkmark.circle.fill" size={20} color={palette.good} /> : null}
+        </View>
+        {used ? <Disclosure title="How to change it">{steps}</Disclosure> : steps}
+      </Card>
+      <Footnote>{used ? 'Press and hold it to talk, even with the screen locked.' : 'iPhone 15 Pro and later. iOS only lets you set this yourself.'}</Footnote>
+    </View>
+  )
 }
