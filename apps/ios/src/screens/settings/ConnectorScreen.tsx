@@ -132,7 +132,7 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
       {reads.length ? (
         <Section header="What she can look up">
           {reads.map((action, index) => (
-            <Row key={action.id} title={action.description || action.id} last={index === reads.length - 1} />
+            <Row key={action.id} title={action.summary || action.description || action.id} last={index === reads.length - 1} />
           ))}
         </Section>
       ) : null}
@@ -140,7 +140,7 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
       {changes.length ? (
         <Section header="What she can change">
           {changes.map((action, index) => (
-            <Row key={action.id} title={action.description || action.id} value={action.tier === 'write' ? 'Asks first' : 'Draft'} last={index === changes.length - 1} />
+            <Row key={action.id} title={action.summary || action.description || action.id} value={action.tier === 'write' ? 'Asks first' : 'Draft'} last={index === changes.length - 1} />
           ))}
         </Section>
       ) : null}

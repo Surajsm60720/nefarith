@@ -38,6 +38,10 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         let id: String
         let tier: String
         let description: String
+        /// The description for people (no parameter notes); older hubs don't send it.
+        var summary: String?
+        /// What Settings shows.
+        var label: String { summary ?? (description.isEmpty ? id : description) }
     }
 
     /// How it's signed in to: nothing, a token typed by hand, or OAuth run by this app.

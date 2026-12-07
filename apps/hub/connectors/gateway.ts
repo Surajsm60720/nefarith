@@ -454,7 +454,7 @@ export function createConnectors(deps: {
       askFirst: row.askFirst,
       status,
       statusText: statusText(status, row.lastError, manifest.auth.kind),
-      actions: manifest.actions.map(({ id, tier, description }) => ({ id, tier, description })),
+      actions: manifest.actions.map(({ id, tier, description }) => ({ id, tier, description, summary: actionSummary(description) })),
       secrets: manifest.secrets.map(({ key, label, help, optional }) => ({
         key,
         label,
@@ -1742,3 +1742,18 @@ export function createConnectors(deps: {
   };
 }
 export type Connectors = ReturnType<typeof createConnectors>;
+
+/**
+ * An action's description as Settings shows it. Descriptions are written for her (parameter
+ * notes, "the owner"); people get the part before the parameters, about them as "you".
+ */
+export function actionSummary(description: string): string {
+  let text = description.split(/\s*\b(?:params|Params)\b\s*[{(:]/)[0]!.split(/\s*\bReturns\b/)[0]!.trim();
+  text = text
+    .replace(/\bthe owner's\b/g, "your")
+    .replace(/\bThe owner's\b/g, "Your")
+    .replace(/\bthe owner\b/g, "you")
+    .replace(/\bThe owner\b/g, "You")
+    .replace(/\s*[.;,:]+$/, "");
+  return text ? `${text}.` : description;
+}

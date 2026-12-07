@@ -314,7 +314,7 @@ export function ConnectorsView({
             </p>
             <ul aria-labelledby={`connector-reads-${connector.id}`}>
               {actions.map((action) => (
-                <li key={action.id}>{action.description || action.id}</li>
+                <li key={action.id}>{action.summary || action.description || action.id}</li>
               ))}
             </ul>
           </div>
@@ -328,7 +328,7 @@ export function ConnectorsView({
             <ul aria-labelledby={`connector-changes-${connector.id}`}>
               {changes.map((action) => (
                 <li key={action.id}>
-                  {action.description || action.id}
+                  {action.summary || action.description || action.id}
                   {action.tier === "write" ? <span className="connector-tier">{connector.askFirst ? " · asks first" : " · runs when asked"}</span> : null}
                 </li>
               ))}

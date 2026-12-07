@@ -7,7 +7,7 @@
 
 export type ConnectorStatus = "master_off" | "off" | "needs_secret" | "needs_config" | "error" | "ready";
 
-export type ConnectorAction = { id: string; tier: string; description: string };
+export type ConnectorAction = { id: string; tier: string; description: string; summary?: string };
 
 export type ConnectorSecret = {
   key: string;

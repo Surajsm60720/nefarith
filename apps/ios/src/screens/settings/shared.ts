@@ -37,7 +37,7 @@ export type Connector = {
   askFirst: boolean
   status: ConnectorStatus
   statusText: string
-  actions: { id: string; tier: ConnectorTier; description: string }[]
+  actions: { id: string; tier: ConnectorTier; description: string; summary?: string }[]
   secrets: { key: string; label: string; help: string; optional: boolean; set: boolean }[]
   accounts: { account: string; name: string; handle: string | null; email: string | null; status: 'ready' | 'needs_refresh' }[]
   config: { key: string; label: string; type: 'url' | 'text'; placeholder?: string; required: boolean; value: string; source: 'saved' | 'env' | null; macOnly?: boolean }[]

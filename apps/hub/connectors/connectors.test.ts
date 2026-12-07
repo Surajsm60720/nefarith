@@ -516,7 +516,7 @@ describe("connector routes", () => {
       key: "url", label: "Address", type: "url", placeholder: "https://fake.example", required: true, value: "", source: null, envName: "NEF_CONNECTOR_FAKESVC_URL", macOnly: true,
     });
     assert.equal(body.connectors[0].configNativeOnly, true);
-    assert.deepEqual(Object.keys(body.connectors[0].actions[0]).sort(), ["description", "id", "tier"]);
+    assert.deepEqual(Object.keys(body.connectors[0].actions[0]).sort(), ["description", "id", "summary", "tier"]);
   });
 
   it("patches, validates, checks and broadcasts", async () => {

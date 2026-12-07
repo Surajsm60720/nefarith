@@ -227,7 +227,8 @@ export type ConnectorView = {
   askFirst: boolean;
   status: ConnectorStatus;
   statusText: string;
-  actions: { id: string; tier: ConnectorTier; description: string }[];
+  /** `summary` is `description` for people: no parameter notes, "you" for the owner (Settings pages). */
+  actions: { id: string; tier: ConnectorTier; description: string; summary: string }[];
   /** Connector-wide secrets (account `default`): set or missing, never the value. */
   secrets: { key: string; label: string; help: string; optional: boolean; set: boolean; source: SecretSource | null; envName: string }[];
   /** Signed-in accounts; empty for a connector without sign-in (its one implicit account is `default`). */

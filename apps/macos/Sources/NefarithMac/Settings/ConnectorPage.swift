@@ -28,7 +28,7 @@ struct ConnectorPage: View {
                 SettingsCard(title: "What she can look up") {
                     ForEach(Array(connector.reads.enumerated()), id: \.element.id) { i, action in
                         CardRow(divider: i < connector.reads.count - 1) {
-                            Text(action.description.isEmpty ? action.id : action.description)
+                            Text(action.label)
                                 .fixedSize(horizontal: false, vertical: true)
                         } trailing: { EmptyView() }
                     }
@@ -38,7 +38,7 @@ struct ConnectorPage: View {
                 SettingsCard(title: "What she can change") {
                     ForEach(Array(connector.changes.enumerated()), id: \.element.id) { i, action in
                         CardRow(divider: i < connector.changes.count - 1) {
-                            Text(action.description.isEmpty ? action.id : action.description)
+                            Text(action.label)
                                 .fixedSize(horizontal: false, vertical: true)
                         } trailing: {
                             Text(action.tier == "write" ? "Asks first" : "Draft")
