@@ -110,7 +110,7 @@ export function StageScreen() {
 
         <TalkBar
           phase={voice.phase}
-          level={voice.level}
+          conversing={voice.conversing}
           glow={agent.glow}
           name={agent.displayName}
           disabled={!ready}

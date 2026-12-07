@@ -31,8 +31,11 @@ export type Voice = {
   /** Her line as it is heard (the clip playing), or the reply streaming in when she isn't speaking. */
   caption: string
   emotion: string
-  /** Mic level 0..1 while listening. */
-  level: number
+  /**
+   * A conversation is under way, from the mic opening until the engine ends it, including the
+   * pause between hands-free turns. One press on the talk button ends it.
+   */
+  conversing: boolean
   /** What the hub heard you say. */
   heard: string
   notice: Notice | null
@@ -75,7 +78,7 @@ const FALLBACK_AGENTS: Agent[] = [
 
 const storage = new MMKV({ id: 'nefarith' })
 
-const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', level: 0, heard: '', notice: null, timing: null }
+const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', conversing: false, heard: '', notice: null, timing: null }
 
 const initialHub = currentHub()
 
@@ -153,6 +156,8 @@ let writing: string | null = null
 const linkHandlers = new Set<() => void>()
 
 talk.addOnEventListener((name, data) => {
+  // The mic level goes straight from the engine to the wave (VoiceWave), never through React.
+  if (name === 'level') return
   const payload = parse(data)
   switch (name) {
     case 'phase': {
@@ -160,15 +165,12 @@ talk.addOnEventListener((name, data) => {
       if (phase === 'idle' || phase === 'listening') voiceOver()
       if (phase === 'listening') {
         streaming = ''
-        setVoice({ phase, heard: '', caption: '', level: 0 })
+        setVoice({ phase, heard: '', caption: '', conversing: true })
       } else {
-        setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}), ...(phase === 'idle' ? { level: 0 } : {}) })
+        setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}) })
       }
       break
     }
-    case 'level':
-      setVoice({ level: Number(payload.level) || 0 })
-      break
     case 'heard':
       setVoice({ heard: String(payload.text ?? '') })
       break
@@ -227,7 +229,7 @@ talk.addOnEventListener((name, data) => {
       break
     case 'ended':
       voiceOver()
-      setVoice({ phase: 'idle', level: 0 })
+      setVoice({ phase: 'idle', conversing: false })
       break
     case 'link':
       if (linkHandlers.size) {

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { VoiceWave } from 'app-talk'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { Image, TextInput, View, type TextInputRef } from 'nitro-ui-renderer'
 import type { Phase } from '../../state'
@@ -7,8 +8,8 @@ import { symbol, useTap } from './stageBits'
 
 type Props = {
   phase: Phase
-  /** Mic level 0..1 while listening. */
-  level: number
+  /** A conversation is under way (hands-free), including the pause between turns. */
+  conversing: boolean
   /** Her colour on the night stage. */
   glow: string
   name: string
@@ -22,15 +23,18 @@ type Props = {
 const BUTTON = 60
 
 /**
- * The composer and the big talk button. Empty field: tap to talk (hands-free); while you talk
- * the ring follows your voice and a tap sends now; while she thinks or speaks a tap stops her.
- * With text in the field the button sends it.
+ * The composer and the big talk button. Empty field: tap to talk (hands-free). While she
+ * listens the field becomes your voice as her listening mark (the Mac pill's wave). One tap
+ * ends the conversation at any point: while you talk (what you said so far is still sent, and
+ * she answers it), while she thinks or speaks, or in the pause before she listens again. With
+ * text in the field the button sends it.
  */
-export function TalkBar({ phase, level, glow, name, disabled, onTalk, onFinish, onStop, onSend }: Props) {
+export function TalkBar({ phase, conversing, glow, name, disabled, onTalk, onFinish, onStop, onSend }: Props) {
   const input = useRef<TextInputRef>(null)
   const [text, setText] = useState('')
   const typed = text.trim().length > 0
-  const busy = phase === 'sending' || phase === 'thinking' || phase === 'speaking'
+  const listening = phase === 'listening'
+  const busy = phase === 'sending' || phase === 'thinking' || phase === 'speaking' || (phase === 'idle' && conversing)
 
   let icon = 'mic.fill'
   let action = onTalk
@@ -42,35 +46,39 @@ export function TalkBar({ phase, level, glow, name, disabled, onTalk, onFinish, 
       input.current?.blur()
       setText('')
     }
-  } else if (phase === 'listening') {
-    icon = 'arrow.up'
+  } else if (listening) {
+    icon = 'stop.fill'
     action = onFinish
   } else if (busy) {
     icon = 'stop.fill'
     action = onStop
   }
-  const tap = useTap(disabled && !busy && phase !== 'listening' ? undefined : action)
-  const listening = phase === 'listening'
+  const tap = useTap(disabled && !busy && !listening ? undefined : action)
   const image = symbol(icon)
 
   return (
     <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
       <LiquidGlassView colorScheme="dark" style={{ cornerRadius: 24 }} layout={{ flex: 1, height: 48, paddingHorizontal: space.l - 4, justifyContent: 'center' }}>
-        <TextInput
-          ref={input}
-          placeholder={`Message ${name}`}
-          onTextChanged={(change) => setText(change.text)}
-          layout={{ height: 44 }}
-        />
+        {/* Kept mounted while she listens, so a half-typed message waits underneath. */}
+        <View isUserInteractionEnabled={!listening} style={{ opacity: listening ? 0 : 1 }}>
+          <TextInput
+            ref={input}
+            placeholder={`Message ${name}`}
+            onTextChanged={(change) => setText(change.text)}
+            layout={{ height: 44 }}
+          />
+        </View>
+        {/* Your voice, drawn natively from the engine's mic level: no JavaScript per frame. */}
+        {listening ? <VoiceWave color={glow} layout={{ position: 'absolute', left: space.l, right: space.l, top: 8, bottom: 8 }} /> : null}
       </LiquidGlassView>
       <View layout={{ width: BUTTON + 12, height: BUTTON + 12, justifyContent: 'center', alignItems: 'center' }}>
-        {/* Your voice, as the ring's brightness (no motion, so it suits Reduce Motion too). */}
+        {/* Her ring while she's with you. */}
         <View
           layout={{ position: 'absolute', left: 0, top: 0, width: BUTTON + 12, height: BUTTON + 12, borderWidth: 3 }}
           style={{
             cornerRadius: (BUTTON + 12) / 2,
             borderColor: hex(glow, 1),
-            opacity: listening ? 0.25 + Math.min(1, level * 2.5) * 0.75 : busy ? 0.18 : 0,
+            opacity: listening ? 0.55 : busy ? 0.18 : 0,
           }}
         />
         <LiquidGlassView

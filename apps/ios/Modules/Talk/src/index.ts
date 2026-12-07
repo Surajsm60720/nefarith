@@ -6,3 +6,4 @@ export { Stage, type StageProps, type StageActivity, type StageMood, type StageS
 export { QRScannerAccess } from './QRScannerAccess.nitro'
 export type { CameraPermission } from './QRScannerPermission'
 export { QRScanner, type QRScannerProps, type QRScannerStatus } from './QRScanner'
+export { VoiceWave, type VoiceWaveProps } from './VoiceWave'

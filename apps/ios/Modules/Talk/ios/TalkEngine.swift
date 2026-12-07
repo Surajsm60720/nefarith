@@ -201,12 +201,20 @@ final class TalkEngine {
         }
     }
 
-    /// Send what was said so far.
+    /// The owner pressed while she listens: they're done. Mid-sentence, what they said is sent and
+    /// the conversation ends after her answer; before a word, it ends now. (The Mac's talk
+    /// shortcut does the same.) Sending silence instead would come back "unheard" and, hands-free,
+    /// open the mic again: the press that had to be made twice.
     func finishListening() {
         guard phase == .listening else { return }
-        // Under a third of a second with nothing heard is a slip of the thumb.
-        endCapture(send: vad.heard || samples.count > WAV.sampleRate / 3)
+        TalkDiagnostics.log("finish listening heard=\(vad.heard) turn=\(turnInSession)")
+        guard vad.heard else { return stop() }
+        handsFree = false
+        endCapture(send: true)
     }
+
+    /// A conversation is under way: a turn in flight, or the pause before hands-free listens again.
+    var conversing: Bool { phase != .idle || handsFree }
 
     private func stopMic() {
         testFeed?.cancel()
@@ -456,6 +464,7 @@ final class TalkEngine {
     // MARK: Ending
 
     private func turnEnded(_ outcome: Outcome) {
+        TalkDiagnostics.log("turn ended \(outcome) handsFree=\(handsFree)")
         if marks["firstAudio"] == nil, !marks.isEmpty { emitTiming() }
         MouthBus.shared.clear()
         switch outcome {
@@ -476,6 +485,7 @@ final class TalkEngine {
         let token = gen
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, token == self.gen, self.handsFree else { return }
+            TalkDiagnostics.log("listening again")
             self.startListening()
         }
     }
