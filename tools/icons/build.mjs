@@ -186,3 +186,40 @@ if (existsSync(MAC_LIGHT)) {
   writeFileSync(join(ROOT, "apps/macos/Support/AppIcon-Light-1024.png"), light["1024"]);
   console.log("wrote apps/macos/Support/AppIcon-Light-1024.png");
 }
+
+// The iPhone app icon: the same two drawings, cropped to the tile and full bleed (iOS rounds the
+// corners itself), as one asset-catalog icon with light, dark and tinted appearances.
+const IOS_SET = join(ROOT, "apps/ios/ios/NitroUI/Assets.xcassets/AppIcon.appiconset");
+if (existsSync(MAC_SOURCE) && existsSync(MAC_LIGHT)) {
+  const fullBleed = (svg) =>
+    svg
+      .replace('viewBox="0 0 1024 1024" width="1024" height="1024"', 'viewBox="100 100 824 824" width="1024" height="1024"')
+      .replace(/<rect x="101"[^>]*stroke="url\(#rim\)"[^>]*\/>/, "")
+      .replace(/ rx="185"/g, "")
+      .replace(' filter="url(#tileshadow)"', "");
+  // Tinted: iOS colours a grayscale drawing; the night version in grayscale keeps the bubble brightest.
+  const tinted = (svg) =>
+    svg
+      .replace("<defs>", '<defs><filter id="gray"><feColorMatrix type="saturate" values="0"/></filter>')
+      .replace(/(<\/defs>)([\s\S]*)(<\/svg>)/, '$1<g filter="url(#gray)">$2</g>$3');
+  const dark = fullBleed(readFileSync(MAC_SOURCE, "utf8"));
+  const one = (svg, file) => rasterise(svg, svg, [{ file, size: 1024 }]);
+  const lightIos = fullBleed(readFileSync(MAC_LIGHT, "utf8"));
+  const pngs = { ...one(lightIos, "AppIcon-Light.png"), ...one(dark, "AppIcon-Dark.png"), ...one(tinted(dark), "AppIcon-Tinted.png") };
+  execFileSync("mkdir", ["-p", IOS_SET]);
+  for (const [file, png] of Object.entries(pngs)) writeFileSync(join(IOS_SET, file), png);
+  const image = (filename, appearance) => ({
+    filename,
+    idiom: "universal",
+    platform: "ios",
+    size: "1024x1024",
+    ...(appearance ? { appearances: [{ appearance: "luminosity", value: appearance }] } : {}),
+  });
+  const contents = {
+    images: [image("AppIcon-Light.png"), image("AppIcon-Dark.png", "dark"), image("AppIcon-Tinted.png", "tinted")],
+    info: { author: "xcode", version: 1 },
+  };
+  writeFileSync(join(IOS_SET, "Contents.json"), `${JSON.stringify(contents, null, 2)}\n`);
+  writeFileSync(join(IOS_SET, "..", "Contents.json"), `${JSON.stringify({ info: { author: "xcode", version: 1 } }, null, 2)}\n`);
+  console.log("wrote apps/ios/ios/NitroUI/Assets.xcassets/AppIcon.appiconset (light, dark, tinted)");
+}

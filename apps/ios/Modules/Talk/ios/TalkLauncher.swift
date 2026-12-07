@@ -15,22 +15,26 @@ public enum TalkLauncher {
         case notPaired
         case noChat
         case micDenied
+        case noLiveActivity
 
         public var errorDescription: String? {
             switch self {
             case .notPaired: "Open Nefarith and pair it with your Mac first."
             case .noChat: "Open Nefarith once so it knows which chat to use."
             case .micDenied: "Allow the microphone for Nefarith in Settings."
+            case .noLiveActivity: "Turn on Live Activities for Nefarith in Settings › Nefarith."
             }
         }
     }
 
     /// Starts listening now. iOS requires the Live Activity to start inside the intent.
     public static func startFromIntent() throws {
-        guard let hub = HubStore.load() else { throw Failure.notPaired }
-        guard let thread = HubStore.threadId else { throw Failure.noChat }
-        if AudioSessionSetup.permission == .denied { throw Failure.micDenied }
-        startActivity(hubName: hub.name)
+        TalkDiagnostics.log("intent start")
+        guard let hub = HubStore.load() else { TalkDiagnostics.log("intent: not paired"); throw Failure.notPaired }
+        guard let thread = HubStore.threadId else { TalkDiagnostics.log("intent: no chat"); throw Failure.noChat }
+        if AudioSessionSetup.permission != .granted { TalkDiagnostics.log("intent: mic not granted"); throw Failure.micDenied }
+        // iOS stops a background recording that has no Live Activity, so without one there's no point listening.
+        guard startActivity(hubName: hub.name) else { throw Failure.noLiveActivity }
         TalkEngine.shared.listen(threadId: thread, handsFree: true)
     }
 
@@ -42,6 +46,7 @@ public enum TalkLauncher {
 
     /// Pressing the Action button while she's listening sends what you said; otherwise starts.
     public static func toggleFromIntent() throws {
+        TalkDiagnostics.log("intent toggle in phase \(TalkEngine.shared.phase)")
         switch TalkEngine.shared.phase {
         case .listening: TalkEngine.shared.finishListening()
         case .idle: try startFromIntent()
@@ -49,26 +54,33 @@ public enum TalkLauncher {
         }
     }
 
-    private static func startActivity(hubName: String) {
+    @discardableResult
+    private static func startActivity(hubName: String) -> Bool {
         follow()
         let state = TalkActivityAttributes.ContentState(phase: "listening", caption: "Listening…", agentId: lastAgent)
         if let activity {
             Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
-            return
+            return true
         }
         // One left from before the app was last closed would otherwise sit on the Lock Screen for hours.
         for stale in Activity<TalkActivityAttributes>.activities {
             Task { await stale.end(nil, dismissalPolicy: .immediate) }
         }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            TalkDiagnostics.log("live activities are off")
+            return false
+        }
         do {
             activity = try Activity.request(
                 attributes: TalkActivityAttributes(hubName: hubName),
                 content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60)),
                 pushType: nil
             )
+            TalkDiagnostics.log("live activity started")
+            return true
         } catch {
-            NSLog("[nef] live activity failed: %@", String(describing: error))
+            TalkDiagnostics.log("live activity failed: \(error)")
+            return false
         }
     }
 

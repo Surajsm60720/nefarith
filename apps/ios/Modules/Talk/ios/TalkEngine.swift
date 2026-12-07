@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import QuartzCore
+import UIKit
 import TalkCore
 
 /// The phone's side of a conversation. Records until you go quiet (the same detector as the
@@ -50,6 +51,7 @@ final class TalkEngine {
     private var marks: [String: Int] = [:]
 
     private init() {
+        TalkDiagnostics.install()
         // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
         NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.emit("link", [:]) }
@@ -98,12 +100,14 @@ final class TalkEngine {
     }
 
     private func notice(_ kind: String, _ text: String) {
+        TalkDiagnostics.log("notice \(kind): \(text)")
         emit("notice", ["kind": kind, "text": text])
     }
 
     // MARK: Listening
 
     func listen(threadId: String, handsFree: Bool) {
+        TalkDiagnostics.log("listen handsFree=\(handsFree) appState=\(UIApplication.shared.applicationState.rawValue)")
         cutOff()
         self.threadId = threadId
         self.handsFree = handsFree
@@ -137,6 +141,7 @@ final class TalkEngine {
         do {
             try AudioSessionSetup.activate(recording: Self.testFiles == nil)
         } catch {
+            TalkDiagnostics.log("audio session failed: \(error)")
             notice("failed", "The microphone is busy")
             endSession()
             return
@@ -161,6 +166,7 @@ final class TalkEngine {
             do {
                 try capture.start(continuation)
             } catch {
+                TalkDiagnostics.log("mic start failed: \(error)")
                 notice("failed", "No microphone input")
                 endSession()
                 return

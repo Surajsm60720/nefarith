@@ -16,14 +16,14 @@ out=$repo/tmp/ipa
 
 cd $app
 bun install
-bun run nitro-ui prepare
+bun run nitro-ui prepare >/dev/null
 
 rm -rf $out
 mkdir -p $out
 echo "Archiving (the first run compiles Hermes for the phone: 10–30 minutes)…"
 xcodebuild -project ios/NitroUI.xcodeproj -scheme NitroUI -configuration Release \
   -destination generic/platform=iOS -archivePath $out/Nefarith.xcarchive \
-  -derivedDataPath .nitro/build -allowProvisioningUpdates archive > $out/archive.log 2>&1 \
+  -derivedDataPath .nitro/build-device -allowProvisioningUpdates archive > $out/archive.log 2>&1 \
   || { grep -n "error:" $out/archive.log | head -20; echo "Archive failed; full log: $out/archive.log"; exit 1; }
 
 xcodebuild -exportArchive -archivePath $out/Nefarith.xcarchive -exportPath $out \
