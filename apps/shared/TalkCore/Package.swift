@@ -5,7 +5,7 @@ import PackageDescription
 /// reader, and the mic and reply-playback ends. No UI, no hub URLs.
 let package = Package(
     name: "TalkCore",
-    platforms: [.macOS(.v26), .iOS(.v18)],
+    platforms: [.macOS(.v26), .iOS(.v16)],
     products: [.library(name: "TalkCore", targets: ["TalkCore"])],
     targets: [
         .target(name: "TalkCore", swiftSettings: [.swiftLanguageMode(.v6)]),

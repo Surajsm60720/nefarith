@@ -1,0 +1,7 @@
+{
+  "name": "Nefarith",
+  "modules": [
+    "Modules/*",
+    "node_modules/nitro-ui-glass"
+  ]
+}

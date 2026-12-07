@@ -171,7 +171,12 @@ public final class ReplyPlayer {
         let mixer = engine.mainMixerNode
         mixer.removeTap(onBus: 0)
         guard let block else { return }
-        mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0)) { buffer, _ in block(buffer) }
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0), block: Self.outputTap(block))
+    }
+
+    /// Built outside the main actor: the tap runs on Core Audio's thread.
+    nonisolated private static func outputTap(_ block: @escaping @Sendable (AVAudioPCMBuffer) -> Void) -> AVAudioNodeTapBlock {
+        { buffer, _ in block(buffer) }
     }
 
     public func stop() {

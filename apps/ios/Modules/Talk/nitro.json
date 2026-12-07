@@ -1,0 +1,22 @@
+{
+  "environment": "bare",
+  "cxxNamespace": [
+    "app",
+    "talk"
+  ],
+  "apple": {
+    "moduleName": "Talk"
+  },
+  "android": {
+    "namespace": [
+      "app",
+      "talk"
+    ],
+    "cxxLibName": "Talk"
+  },
+  "ignorePaths": [
+    "**/node_modules",
+    "**/.build",
+    "**/.swiftpm"
+  ]
+}

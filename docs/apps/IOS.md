@@ -1,0 +1,70 @@
+# iOS app and phone access
+
+The iPhone app is a remote for the hub. Every model (chat, TTS, STT) runs on the Mac or the self-hosted machine; the phone records, plays audio, draws the stage and shows the UI. Nothing heavy runs on the phone.
+
+Status: in progress (7 Dec 2026). This file is the plan and the architecture; keep it current.
+
+## Decisions
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| UI framework | [Nitro UI](https://nitro-ui.com) 0.4 (React + Hermes, UIKit views) in `apps/ios` | Owner's choice; React/TS skills and logic carry over from `apps/web`. |
+| Live2D stage | A Nitro native view (`StageView`) hosting a `WKWebView` that loads the hub's stage-only page (`/stage.html`), driven by native calls | One Live2D implementation (Cubism Web + `personas.ts`/`rigs.ts`). Porting to Cubism Native means a second rig/mood pipeline that would drift. |
+| Voice turn (record, upload, SSE, clip playback, mouth level) | Native Swift engine (`Talk` module), events to JS | Must also run from the Action button / App Intent without the JS runtime, keep playing when locked (background audio), and avoid JS hops on the audio path. |
+| Typed turns, threads, settings, connectors list | JS `fetch` (Nitro's native fetch streams `text/event-stream`) | Plain request/response; no reason to be native. |
+| Token storage | iOS Keychain via the `Talk`/`Hub` native module; hub list in MMKV | MMKV is unencrypted. |
+| Transport | Plain HTTP to the hub on the LAN or the tailnet; per-device bearer token | Tailscale encrypts (WireGuard). On a home LAN the token is visible to anyone sniffing that LAN; Tailscale is the recommended path and the QR lists it first. |
+| Remote access | Tailscale direct (hub listens on the tailnet address), no `tailscale serve` | Works from anywhere the phone has the tailnet up; no extra proxy. |
+| Action button | App Shortcut + Control (`ControlWidget`) "Talk to Nefarith" that runs an `AudioRecordingIntent`; a Live Activity (Dynamic Island pill) shows listening/thinking/speaking | iOS never lets an app assign the Action button itself: the owner picks it once in Settings › Action Button › Controls. The app explains this and links to Settings. |
+
+## Review changes (7 Dec, adopted)
+
+- No rebind or restart: the hub keeps its loopback listener; a second listener on `::` opens only while phone access is on and drops sockets at accept time unless they come from the tailnet (or the LAN, a separate opt-in). Toggling takes effect at once.
+- Local = untagged loopback socket **and** Host `localhost`/`127.0.0.1`/`[::1]` **and** no forwarding headers. `NEF_TRUST_LOOPBACK=0` for self-hosted setups behind userspace forwarders.
+- Remote requests can't claim to be the Mac: `x-nef-client` / `x-nef-ax` come from the device record.
+- The stage loads through a `WKURLSchemeHandler` (`nef://`) that fetches with the bearer token and caches model files on disk; no cookies in the app. Native forwards the PCM it plays (plus a playback anchor) so the stage runs the existing `visemes.ts`.
+- Action button needs: mic permission granted in onboarding, `UIBackgroundModes: audio`, the Live Activity started inside `perform()`, end of speech detected on the phone (silence), and the turn goes to the last thread with whoever is on stage. Real-device only for the button itself.
+- Added: one active speaker (the device that spoke or typed last plays the voice), a busy state for 409, pending reminders scheduled as local notifications on the phone, an API version on `/api/health`, and prefetching clip n+1.
+
+## Hub: pairing and auth (`apps/hub/devices.ts`)
+
+Today the hub binds `127.0.0.1` and has no authentication (the request guard checks Host/Origin only). Phones change that:
+
+- `NEF_HOST` sets the bind address (default `127.0.0.1`). The Mac app sets `0.0.0.0` when Settings › iPhone › "Let your iPhone connect" is on, and restarts the hub. Self-hosted: `NEF_HOST=0.0.0.0`.
+- **Local** = socket from loopback with no `X-Forwarded-For` / `Forwarded` / `X-Real-IP`. Local requests are trusted as today (the Mac app, a browser on the same machine).
+- **Remote** requests need a device token: `Authorization: Bearer nef_…`, or the `nef_device` cookie (HttpOnly, SameSite=Strict) for browsers and the stage web view. Without one: 401. Open without a token: `GET /api/health`, `POST /api/pair`, `GET /pair` (browser pairing page).
+- **Local-only** routes (403 from remote even with a token): pairing codes, device list/remove, `/api/mac/*`, connector secrets and connector config / allow-changes (today's `x-nef-client: macos` gate becomes header **and** local).
+- Devices table: id, name, platform (`ios` | `web`), sha256 of the token, created, last seen (throttled), last address, revoked.
+- Pairing: `POST /api/devices/pairing` (local) → `{code (6 digits), secret (128-bit), expiresAt (10 min), addresses: [{kind: tailscale|lan|local, url}], link}`. The link is `nefarith://pair?h=<hub id>&n=<hub name>&s=<secret>&u=<url>&u=<url>`; the QR encodes the link, so the iPhone Camera opens the app too. `POST /api/pair {secret | code, name, platform}` → `{token, deviceId, hub: {id, name}}`, single use. Five wrong codes burn the code.
+- `GET /api/devices/me`, `DELETE /api/devices/me` (a phone can unlink itself). Removing a device closes its open event streams.
+- Addresses come from `os.networkInterfaces()` (100.64/10 = tailscale, private v4 = LAN) and the MagicDNS name from `tailscale status --json` when the CLI is there.
+
+## Mac app: Settings › iPhone
+
+Off by default. On: QR (CoreImage), the code with a countdown, the link with Copy, the addresses it'll try, and linked devices (name, last seen, where from, Remove). Web Settings gets the same section (from a browser on the hub's machine; elsewhere it says to manage phones from that machine).
+
+## iOS app (`apps/ios`)
+
+Screens:
+1. **Pair**: scan the QR (VisionKit), paste the link, or type the address and the 6-digit code.
+2. **Stage** (home): the companion on stage, her line as a caption, a big hold-to-talk button (tap to talk hands-free until quiet), a composer, the cast to call someone in. Connection dot (latency).
+3. **Chats**: threads, open one, continue it.
+4. **Settings**: hub and connection (addresses, latency, switch, unlink), Action button setup, speak replies, connectors that are on (read-only; sign-ins stay on the Mac).
+
+Native modules (`apps/ios/Modules`): `Talk` (engine + Keychain), `StageView` (WKWebView view), `QRScanner` (view). Targets: the app, a widget extension (Control + Live Activity).
+
+What the phone can't do (by design or iOS): screen/app control, notification access, wake words in the background, Apple Calendar/location connectors when no Mac is connected (they run on the Mac), push when the app is closed (no APNs server; reminders are spoken when the app is open or a Live Activity is running).
+
+## Latency budget (phone on the same network)
+
+Measured per turn and shown in Settings › Connection: end of speech → `heard` (upload + ASR), → first `sentence`, → first audio clip played. Targets: upload < 150 ms for 5 s of speech (160 KB WAV), first audio no slower than the Mac app + 100 ms.
+
+## Sub-goals (riskiest first)
+
+1. Hub auth + pairing + bind, with tests. Local behaviour unchanged.
+2. iOS scaffold + native `Talk` engine: a spoken turn from the simulator against the hub, audio heard.
+3. Stage-only web entry + `StageView`: the companion drawn on the phone, mouth moving.
+4. Mac Settings › iPhone + web parity; pair the simulator by link.
+5. iOS screens (Pair, Stage, Chats, Settings), connectors through conversation.
+6. Action button: App Shortcut, Control, `AudioRecordingIntent`, Live Activity.
+7. Simulator end-to-end checks, latency numbers, `tmp/test-run.html`, docs.

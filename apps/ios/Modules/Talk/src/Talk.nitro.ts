@@ -1,0 +1,39 @@
+import { iOS, type HybridObject } from 'nitro-core'
+import type { HubLink } from './HubLink'
+import type { ListenerSubscription } from './ListenerSubscription'
+import type { MicPermission } from './MicPermission'
+
+export * from '#nitro/Talk'
+
+/**
+ * The phone's voice: records you, sends it to the hub, plays her reply as it renders and
+ * drives the stage's mouth. Everything runs on the hub; this only moves audio and events.
+ * Native so the Action button can use it without the app's screens running.
+ *
+ * Events come as (name, JSON): the hub's turn events (heard, unheard, user, agent, mood,
+ * delta, sentence, action, memory, done, error) plus phase, level, clip, notice, timing.
+ */
+@iOS({ language: 'swift', implementation: { className: 'HybridTalk' } })
+export declare class Talk extends HybridObject {
+  public constructor()
+  /** Saves the paired hub in the Keychain (undefined forgets it). */
+  setHub(hub: HubLink | undefined): void
+  getHub(): HubLink | undefined
+  /** The address that answered last; tried first next time. */
+  setPreferredUrl(url: string): void
+  /** The chat voice turns go to, remembered for the Action button. */
+  setThread(threadId: string): void
+  micPermission(): MicPermission
+  requestMic(): Promise<boolean>
+  /** Start listening; ends by itself when you go quiet. Hands-free listens again after each reply. */
+  listen(threadId: string, handsFree: boolean): void
+  /** Send what was said so far now. */
+  finishListening(): void
+  /** A typed message; `speak` plays her reply out loud. */
+  send(threadId: string, text: string, speak: boolean): void
+  /** Stop listening, the reply and its voice. */
+  stop(): void
+  /** idle, listening, sending, thinking or speaking. */
+  readonly phase: string
+  addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription
+}

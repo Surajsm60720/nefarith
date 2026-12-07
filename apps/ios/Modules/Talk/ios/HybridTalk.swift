@@ -1,0 +1,72 @@
+import Foundation
+internal import NitroModules
+
+/// The JavaScript face of `TalkEngine`. Calls arrive on the JS thread and hop to the main
+/// actor once; events go back through each listener's callback.
+final class HybridTalk: HybridTalkSpec {
+    private var subscriptions: [UUID] = []
+
+    var phase: String {
+        // NitroUI runs JavaScript on the main thread.
+        if Thread.isMainThread { return MainActor.assumeIsolated { TalkEngine.shared.phase.rawValue } }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated { TalkEngine.shared.phase.rawValue } }
+    }
+
+    func setHub(hub: HubLink?) throws {
+        HubStore.save(hub.map { StoredHub(id: $0.id, name: $0.name, urls: $0.urls, token: $0.token, deviceId: $0.deviceId) })
+        HubHTTP.forget()
+    }
+
+    func getHub() throws -> HubLink? {
+        HubStore.load().map { HubLink(id: $0.id, name: $0.name, urls: $0.urls, token: $0.token, deviceId: $0.deviceId) }
+    }
+
+    func setPreferredUrl(url: String) throws {
+        HubStore.preferredUrl = url
+        HubHTTP.forget()
+    }
+
+    func setThread(threadId: String) throws {
+        HubStore.threadId = threadId
+    }
+
+    func micPermission() throws -> MicPermission {
+        switch AudioSessionSetup.permission {
+        case .granted: .granted
+        case .denied: .denied
+        default: .undetermined
+        }
+    }
+
+    func requestMic() throws -> any Promise<Bool> {
+        .async { await AudioSessionSetup.requestPermission() }
+    }
+
+    func listen(threadId: String, handsFree: Bool) throws {
+        DispatchQueue.main.async { TalkEngine.shared.listen(threadId: threadId, handsFree: handsFree) }
+    }
+
+    func finishListening() throws {
+        DispatchQueue.main.async { TalkEngine.shared.finishListening() }
+    }
+
+    func send(threadId: String, text: String, speak: Bool) throws {
+        DispatchQueue.main.async { TalkEngine.shared.send(threadId: threadId, text: text, speak: speak) }
+    }
+
+    func stop() throws {
+        DispatchQueue.main.async { TalkEngine.shared.stop() }
+    }
+
+    func addOnEventListener(listener: any Callback<(String, String), Void>) throws -> ListenerSubscription {
+        let box = IDBox()
+        DispatchQueue.main.async {
+            box.id = TalkEngine.shared.addListener { name, data in listener.callAndForget((name, data)) }
+        }
+        return ListenerSubscription(remove: .native {
+            DispatchQueue.main.async {
+                if let id = box.id { TalkEngine.shared.removeListener(id) }
+            }
+        })
+    }
+}
