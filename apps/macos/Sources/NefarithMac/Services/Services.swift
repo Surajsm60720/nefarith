@@ -46,7 +46,7 @@ final class Services {
         }
         await startVoice(repo: repo)
         await startHub(repo: repo)
-        startPolling()
+        startPolling(repo: repo)
     }
 
     func stopAll() {
@@ -202,13 +202,19 @@ final class Services {
 
     // MARK: Health
 
-    private func startPolling() {
+    private func startPolling(repo: URL) {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self else { return }
                 if self.voice.isUp { self.voiceHealth = await VoiceHealth.fetch() }
+                // A voice server we only attached to (one a previous launch left behind) goes away
+                // with its old parent when the app is relaunched: start our own instead of going quiet.
+                if self.voice == .attached, !(await Self.reachable(Self.voiceURL.appending(path: "health"))) {
+                    self.voice = .stopped
+                    await self.startVoice(repo: repo)
+                }
                 if self.hub == .attached, !(await Self.reachable(Self.hubURL.appending(path: "api/agents"))) {
                     self.hub = .failed("The hub you started in Terminal stopped.")
                 }
