@@ -20,7 +20,13 @@ enum HubStore {
         #if targetEnvironment(simulator)
         // The NitroUI CLI builds for the simulator unsigned, and the Keychain refuses unsigned
         // apps (-34018). Simulator builds keep the hub in a file in the app's own container.
-        return (try? Data(contentsOf: simulatorFile)).flatMap { try? JSONDecoder().decode(StoredHub.self, from: $0) }
+        if let saved = (try? Data(contentsOf: simulatorFile)).flatMap({ try? JSONDecoder().decode(StoredHub.self, from: $0) }) { return saved }
+        // `-NefDevHub http://127.0.0.1:8787`: the simulator talks to this Mac's hub as "this machine",
+        // which needs no token, so screens can be tested without pairing.
+        if let url = defaults.string(forKey: "NefDevHub") {
+            return StoredHub(id: "dev", name: "This Mac", urls: [url], token: "dev", deviceId: "dev")
+        }
+        return nil
         #else
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
