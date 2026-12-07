@@ -39,6 +39,8 @@ import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
 import { registerNoteRoutes } from "./note-routes.ts";
+import { registerLiveChanges } from "./live-changes.ts";
+import { registerSearchRoutes } from "./search-routes.ts";
 import { registerConnectorRoutes } from "./connectors/routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
@@ -510,6 +512,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     },
   });
   registerNoteRoutes(app, { db, events, now });
+  // Chats, memories and reminders changed anywhere: open apps refresh (live-changes.ts).
+  registerLiveChanges(app, { db, events, now });
+  registerSearchRoutes(app, { db });
   registerConnectorRoutes(app, { connectors: db.connectors, events });
   // Phones connect through a second, filtered listener (phone-access.ts), opened only while the owner has
   // phone access on; the main listener stays on 127.0.0.1. It opens with the hub and closes with it.

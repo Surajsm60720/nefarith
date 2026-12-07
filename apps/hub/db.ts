@@ -33,6 +33,18 @@ export type ThreadSummary = Thread & {
   message_count: number;
 };
 
+/** A chat found by search (`searchThreads`): the newest matching message rides along. */
+export type ThreadSearchHit = Thread & {
+  last_active_at: string;
+  title_match: number;
+  message_id: string | null;
+  message_content: string | null;
+  message_role: "user" | "assistant" | null;
+  message_agent_id: string | null;
+  message_at: string | null;
+  hits: number;
+};
+
 /** What a purge removed: whole chats and the messages in them. */
 export type Purged = { threadIds: string[]; messageIds: string[] };
 
@@ -199,6 +211,34 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
            ORDER BY t.updated_at DESC`,
         )
         .all() as ThreadSummary[];
+    },
+
+    /**
+     * Chats whose title or messages contain `query` (case-insensitive for ASCII), title matches
+     * first, then newest activity. Each carries its newest matching message and how many matched.
+     */
+    searchThreads(query: string, limit = 50): ThreadSearchHit[] {
+      const like = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+      return db
+        .prepare(
+          `WITH hits AS (
+             SELECT m.thread_id, m.id, m.content, m.role, m.agent_id, m.created_at,
+                    ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.rowid DESC) AS n,
+                    COUNT(*) OVER (PARTITION BY m.thread_id) AS hits
+             FROM messages m
+             WHERE m.content LIKE ? ESCAPE '\\'
+           )
+           SELECT ${THREAD_COLUMNS},
+             COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = t.id), t.created_at) AS last_active_at,
+             (t.title LIKE ? ESCAPE '\\') AS title_match,
+             h.id AS message_id, h.content AS message_content, h.role AS message_role,
+             h.agent_id AS message_agent_id, h.created_at AS message_at, COALESCE(h.hits, 0) AS hits
+           FROM threads t LEFT JOIN hits h ON h.thread_id = t.id AND h.n = 1
+           WHERE t.deleted_at IS NULL AND (t.title LIKE ? ESCAPE '\\' OR h.id IS NOT NULL)
+           ORDER BY title_match DESC, COALESCE(h.created_at, t.updated_at) DESC
+           LIMIT ?`,
+        )
+        .all(like, like, like, limit) as ThreadSearchHit[];
     },
 
     /** A live chat; a deleted one (even inside its undo window) reads as missing. */
