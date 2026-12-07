@@ -63,5 +63,12 @@ export default defineConfig({
   build: {
     outDir: "../../dist/web",
     emptyOutDir: true,
+    rolldownOptions: {
+      // The app, and the stage on its own for the iPhone app's web view.
+      input: {
+        main: resolve(import.meta.dirname, "apps/web/index.html"),
+        stage: resolve(import.meta.dirname, "apps/web/stage.html"),
+      },
+    },
   },
 });

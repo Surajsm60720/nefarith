@@ -6,7 +6,9 @@ import PackageDescription
 let name = "Talk"
 let generated = "nitrogen/generated"
 let nitroDependencies: [Target.Dependency] = [
-  .product(name: "NitroModules", package: "nitro-core")
+  .product(name: "NitroModules", package: "nitro-core"),
+  // The stage is a renderer-native view (StageView).
+  .product(name: "NitroUIRenderer", package: "nitro-ui-renderer"),
 ]
 // The voice core shared with the Mac app. Preparation evaluates this manifest from
 // .nitro/native/app-talk, four levels below apps/.
@@ -47,6 +49,7 @@ let package = Package(
   ],
   dependencies: [
     .package(path: "../nitro-core"),
+    .package(path: "../nitro-ui-renderer"),
     .package(path: talkCore),
   ],
   targets: [
