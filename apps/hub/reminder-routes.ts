@@ -95,7 +95,8 @@ export function registerReminderRoutes(
     const missed = db.reminders.unseenFired().map((reminder) => ["reminder", { ...reminderEvent(db, reminder, zone), replay: true }] as [string, unknown]);
     // The Mac app's stream also carries hub → Mac requests (mac-requests.ts); a page's never does.
     const native = fromNativeClient(request);
-    events.connect(reply, [...missed, ...(deps.onConnect?.({ native }) ?? [])], { native });
+    // A linked phone's stream is ended when the phone is unlinked (device-routes.ts).
+    events.connect(reply, [...missed, ...(deps.onConnect?.({ native }) ?? [])], { native, deviceId: request.device?.id ?? null });
   });
 
   /**

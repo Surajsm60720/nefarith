@@ -6,6 +6,10 @@ import { clientKind, windowControlFrom } from "./app-actions.ts";
 import { macResultBody, macResults, reportsResultsFrom } from "./mac-results.ts";
 import { macReplyBody, macRequests } from "./mac-requests.ts";
 import { fromNativeClient } from "./connectors/routes.ts";
+import { registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
+import { isLocalRequest, type PhoneAccess } from "./devices.ts";
+import { accessFromEnv, createPhoneAccess } from "./phone-access.ts";
+import type { NetworkInterfaceInfo } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -73,6 +77,8 @@ const deleteThreadsBody = z.union([
 ]);
 const restoreThreadsBody = z.object({ ids: z.array(threadId).min(1).max(500) }).strict();
 const DAY_MS = 86_400_000;
+/** Bumped when the API changes in a way an older phone app can't follow; in GET /api/health. */
+export const API_VERSION = 1;
 /** How long a deleted chat can be brought back before it is purged. */
 export const UNDO_MS = 30_000;
 const handoffBody = z.object({
@@ -149,6 +155,15 @@ type Deps = {
   reminderWords?: Translate;
   /** Which speech models are installed (voice-models.ts); defaults to asking the voice CLI. */
   voiceModels?: VoiceModels;
+  /** Where phones can reach this hub (hub-network.ts); defaults to this machine's interfaces and the Tailscale CLI. */
+  network?: {
+    tailscaleName?: () => Promise<string | null>;
+    interfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
+    /** The phone listener's port; defaults to cfg.port (tests use 0). */
+    phonePort?: number;
+    /** Which connections the phone listener takes; defaults to phone-access.ts `allowedSource`. */
+    allowSource?: (address: string | undefined, access: PhoneAccess) => boolean;
+  };
 };
 
 const zodError = (error: z.ZodError) =>
@@ -174,6 +189,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   useHouseLanguage(() => db.settings.resolve().replyLanguage.value);
   const app = Fastify({ logger: false });
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
+  // Then who: this machine as before, other machines only with a linked device's token (device-routes.ts).
+  registerDeviceAuth(app, { devices: db.devices, now: deps.now });
   const logUsage = createUsageLog(db);
   const speech = createSpeechJobs({
     cfg,
@@ -276,10 +293,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return { waiting: macRequests.report(parsed.data) };
   });
 
-  app.get("/api/health", async () => {
+  app.get("/api/health", async (request) => {
+    // Open to anyone who can reach the hub, so a phone can tell it found the right one; the rest is for linked devices.
+    if (!isLocalRequest(request) && !request.device) return { ok: true, apiVersion: API_VERSION, hub: db.devices.hub() };
     const [model, voiceHealth] = await Promise.all([anthropic.health(), voice.health()]);
     return {
       ok: true,
+      apiVersion: API_VERSION,
+      hub: db.devices.hub(),
       model,
       // Which backend answers: provider, models and address (never a key).
       chat: anthropic.describe?.() ?? { provider: "anthropic", model: cfg.modelFast, deepModel: cfg.modelDeep, baseUrl: null },
@@ -294,6 +315,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.get("/api/health/identity", async () => ({
     pid: process.pid,
     launcher: process.env.NEF_LAUNCHER?.trim() || "terminal",
+    // Which hub this is, kept across restarts: the id phones are paired with (devices.ts).
+    hub: db.devices.hub(),
   }));
 
   app.get("/api/agents", async () => {
@@ -488,6 +511,30 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   });
   registerNoteRoutes(app, { db, events, now });
   registerConnectorRoutes(app, { connectors: db.connectors, events });
+  // Phones connect through a second, filtered listener (phone-access.ts), opened only while the owner has
+  // phone access on; the main listener stays on 127.0.0.1. It opens with the hub and closes with it.
+  const phoneAccess = createPhoneAccess({
+    server: app.server,
+    port: deps.network?.phonePort ?? cfg.port,
+    load: () => db.devices.phoneAccess(),
+    save: (access) => db.devices.setPhoneAccess(access),
+    forced: accessFromEnv(process.env.NEF_PHONE_ACCESS),
+    allowSource: deps.network?.allowSource,
+  });
+  app.addHook("onListen", async () => {
+    const status = await phoneAccess.apply();
+    if (status.error) app.log.error(`Phone access: ${status.error}`);
+  });
+  app.addHook("preClose", async () => phoneAccess.close());
+  // Pairing and linked devices; unlinking one ends its event streams.
+  registerDeviceRoutes(app, {
+    devices: db.devices,
+    events,
+    access: phoneAccess,
+    now,
+    tailscaleName: deps.network?.tailscaleName,
+    interfaces: deps.network?.interfaces,
+  });
   // Open event streams would keep the server from closing.
   app.addHook("preClose", async () => events.close());
 
@@ -619,7 +666,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         content: parsed.data.content,
         source: "typed",
         speak: parsed.data.speak === true,
-        client: clientKind(request.headers["x-nef-client"]),
+        // Only this machine can be the Mac app (it carries out Mac actions); a phone saying so is a page.
+        client: clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined),
         windowControl: windowControlFrom(request.headers["x-nef-ax"]),
         reportsResults: reportsResultsFrom(request.headers["x-nef-results"]),
         emit: sse.emit,

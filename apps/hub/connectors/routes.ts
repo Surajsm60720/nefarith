@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { EventStream } from "../sse.ts";
 import type { Connectors } from "./gateway.ts";
+import { isLocalRequest } from "../devices.ts";
 
 /**
  * /api/connectors…: the Mac's Settings › Connections, and the Connections section of
@@ -29,14 +30,15 @@ const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
 
 /**
- * The Mac app: it says so, and sends no Origin (a browser page always does). This refuses
- * pages; another local or network client that leaves out Origin can still pass, the same
- * trust model as the rest of the hub. Gates tokens, and config on connectors that hold one.
+ * The Mac app: it says so, sends no Origin (a browser page always does), and calls from this
+ * machine (devices.ts `isLocalRequest`: loopback, not through a proxy). This refuses pages and
+ * every other machine, linked phones included; another local client that leaves out Origin can
+ * still pass. Gates tokens, sign-outs, Mac replies, and config / allow-changes on connectors that hold a token.
  */
-export function fromNativeClient(request: Pick<FastifyRequest, "headers">): boolean {
+export function fromNativeClient(request: Pick<FastifyRequest, "headers"> & { socket?: { remoteAddress?: string } | null }): boolean {
   const client = request.headers["x-nef-client"];
   const native = typeof client === "string" && client.trim().toLowerCase() === "macos";
-  return native && request.headers.origin === undefined;
+  return native && request.headers.origin === undefined && isLocalRequest(request);
 }
 
 export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors: Connectors; events: EventStream }) {

@@ -1,0 +1,503 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { NetworkInterfaceInfo } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify, { type FastifyInstance, type InjectOptions } from "fastify";
+import { afterAll, beforeAll, describe, it } from "vitest";
+import { loadAgents } from "./agents.ts";
+import { createAnthropic } from "./anthropic.ts";
+import { createApp } from "./app.ts";
+import { loadConfig } from "./config.ts";
+import { openDb, type Db } from "./db.ts";
+import { isLocalOnlyRoute, isOpenRoute, PAIR_PAGE, registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
+import { createDeviceStore, hashToken, type PhoneAccess } from "./devices.ts";
+import type { AccessStatus } from "./phone-access.ts";
+import { request as httpRequest } from "node:http";
+import { registerRequestGuard } from "./request-guard.ts";
+import { createSpeechCache } from "./speech-cache.ts";
+import { createSwitchableVoice } from "./voice.ts";
+
+const T0 = Date.parse("2026-12-07T10:00:00.000Z");
+const nic = (address: string): NetworkInterfaceInfo => ({ address, netmask: "255.255.255.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: `${address}/24` });
+const interfaces = () => ({ en0: [nic("192.168.1.20")], utun4: [nic("100.101.102.103")] });
+const tailscaleName = async () => "studio.tail1234.ts.net";
+/** A stand-in for the phone listener (phone-access.ts), with access as given. */
+const fakeAccess = (initial: PhoneAccess, port = 8787) => {
+  let access = { ...initial };
+  const status = (): AccessStatus => ({ ...access, forced: { tailnet: false, lan: false }, listening: access.tailnet || access.lan ? "network" : "local", port, error: null, errorCode: null });
+  return { status, set: async (next: PhoneAccess) => ((access = { ...next }), status()) };
+};
+
+/** A phone on the LAN. */
+const PHONE = "192.168.1.50";
+const remote = (opts: InjectOptions & { token?: string; from?: string }): InjectOptions => {
+  const { token, from, ...rest } = opts;
+  return {
+    ...rest,
+    remoteAddress: from ?? PHONE,
+    headers: { host: "192.168.1.20:8787", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(rest.headers as Record<string, string> | undefined) },
+  };
+};
+
+describe("pairing routes", () => {
+  let t = T0;
+  const db = new DatabaseSync(":memory:");
+  const devices = createDeviceStore(db, { hubName: () => "Studio" });
+  const broadcasts: [string, unknown][] = [];
+  const closed: string[] = [];
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = Fastify();
+    registerRequestGuard(app);
+    registerDeviceAuth(app, { devices, now: () => new Date(t) });
+    registerDeviceRoutes(app, {
+      devices,
+      events: { broadcast: (event, data) => void broadcasts.push([event, data]), closeDevice: (id) => (closed.push(id), 0) },
+      access: fakeAccess({ tailnet: true, lan: true }),
+      now: () => new Date(t),
+      tailscaleName,
+      interfaces,
+      pairLimit: 1000,
+    });
+    app.get("/api/threads", async (request) => ({ device: request.device?.id ?? null }));
+    app.get("/api/client", async (request) => ({ client: request.headers["x-nef-client"] ?? null, ax: request.headers["x-nef-ax"] ?? null, results: request.headers["x-nef-results"] ?? null }));
+    await app.ready();
+  });
+  afterAll(async () => {
+    await app.close();
+    db.close();
+  });
+
+  const newCode = async () => (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { code: string; secret: string; expiresAt: string; link: string };
+
+  it("gives this machine a code, a secret and a link with every address, newest code only", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/devices/pairing" });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["cache-control"], "no-store");
+    const body = res.json();
+    assert.match(body.code, /^\d{6}$/);
+    assert.match(body.secret, /^[A-Za-z0-9_-]{22}$/);
+    assert.equal(body.expiresAt, new Date(T0 + 10 * 60_000).toISOString());
+    assert.deepEqual(body.hub, devices.hub());
+    assert.equal(body.hub.name, "Studio");
+    assert.equal(body.listening, "network");
+    assert.deepEqual(body.addresses, [
+      { kind: "tailscale", url: "http://studio.tail1234.ts.net:8787" },
+      { kind: "tailscale", url: "http://100.101.102.103:8787" },
+      { kind: "lan", url: "http://192.168.1.20:8787" },
+      { kind: "local", url: "http://127.0.0.1:8787" },
+    ]);
+    const link = new URL(body.link);
+    assert.equal(link.protocol, "nefarith:");
+    assert.equal(link.host, "pair");
+    assert.equal(link.searchParams.get("h"), body.hub.id);
+    assert.equal(link.searchParams.get("n"), "Studio");
+    assert.equal(link.searchParams.get("s"), body.secret);
+    assert.deepEqual(link.searchParams.getAll("u"), body.addresses.map((a: { url: string }) => a.url));
+    assert.equal(body.link.includes(body.code), false);
+
+    // A new code replaces it.
+    const next = await newCode();
+    const stale = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret: body.secret, platform: "ios" } }));
+    assert.equal(stale.statusCode, 401);
+    assert.equal(stale.json().reason, "wrong");
+    assert.equal((await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret: next.secret, platform: "ios" } }))).statusCode, 200);
+  });
+
+  it("pairs a phone by secret and a browser by code, once each, and the token works", async () => {
+    broadcasts.length = 0;
+    const { secret } = await newCode();
+    const res = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Suraj's iPhone", platform: "ios" } }));
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers["set-cookie"], undefined);
+    const body = res.json() as { token: string; deviceId: string; hub: { id: string } };
+    assert.match(body.token, /^nef_/);
+    assert.deepEqual(body.hub, devices.hub());
+    assert.deepEqual(broadcasts, [["devices", { changed: body.deviceId, change: "paired" }]]);
+    const again = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Thief", platform: "ios" } }));
+    assert.equal(again.statusCode, 410);
+    assert.equal(again.json().reason, "none");
+    const me = await app.inject(remote({ method: "GET", url: "/api/threads", token: body.token }));
+    assert.deepEqual(me.json(), { device: body.deviceId });
+    const stored = devices.get(body.deviceId)!;
+    assert.equal(stored.name, "Suraj's iPhone");
+    assert.equal(stored.last_address, PHONE);
+
+    const { code } = await newCode();
+    const web = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code: code.replace(/^(\d{3})/, "$1 "), platform: "web" } }));
+    assert.equal(web.statusCode, 200);
+    const token = web.json().token as string;
+    assert.equal(web.headers["set-cookie"], `nef_device=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`);
+    assert.equal(devices.get(web.json().deviceId)!.name, "Browser");
+    const byCookie = await app.inject(remote({ method: "GET", url: "/api/threads", headers: { cookie: `nef_device=${token}` } }));
+    assert.equal(byCookie.statusCode, 200);
+    assert.deepEqual(byCookie.json(), { device: web.json().deviceId });
+    // Never from the query string.
+    assert.equal((await app.inject(remote({ method: "GET", url: `/api/threads?token=${token}` }))).statusCode, 401);
+    assert.equal((await app.inject(remote({ method: "GET", url: `/api/threads?nef_device=${token}` }))).statusCode, 401);
+  });
+
+  it("refuses an expired code", async () => {
+    const { code } = await newCode();
+    t += 10 * 60_000;
+    const res = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code, platform: "ios" } }));
+    assert.equal(res.statusCode, 410);
+    assert.equal(res.json().reason, "expired");
+  });
+
+  it("burns the code after five wrong ones", async () => {
+    const { code } = await newCode();
+    const wrong = code === "000000" ? "000001" : "000000";
+    for (let left = 4; left >= 1; left--) {
+      const res = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code: wrong, platform: "ios" } }));
+      assert.equal(res.statusCode, 401);
+      assert.deepEqual(res.json(), { error: "That code isn't right.", reason: "wrong", attemptsLeft: left });
+    }
+    const fifth = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code: wrong, platform: "ios" } }));
+    assert.equal(fifth.statusCode, 410);
+    assert.equal(fifth.json().reason, "burned");
+    const right = await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code, platform: "ios" } }));
+    assert.equal(right.statusCode, 410);
+  });
+
+  it("rejects malformed pairing requests without counting them", async () => {
+    const { code } = await newCode();
+    for (const payload of [{ platform: "ios" }, { code: "12345", platform: "ios" }, { code, platform: "android" }, { code, platform: "ios", admin: true }, { code, platform: "ios", name: "\u0000 " }]) {
+      const res = await app.inject(remote({ method: "POST", url: "/api/pair", payload }));
+      assert.equal(res.statusCode, 400, JSON.stringify(payload));
+    }
+    assert.equal((await app.inject(remote({ method: "POST", url: "/api/pair", payload: { code, platform: "ios" } }))).statusCode, 200);
+  });
+
+  it("lists, renames and removes devices from this machine only, never showing a token", async () => {
+    const { secret } = await newCode();
+    const paired = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Spare phone", platform: "ios" } }))).json() as { token: string; deviceId: string };
+    const list = await app.inject({ method: "GET", url: "/api/devices" });
+    assert.equal(list.statusCode, 200);
+    assert.ok(list.json().devices.some((d: { id: string }) => d.id === paired.deviceId));
+    assert.equal(list.body.includes(paired.token), false);
+    assert.equal(list.body.includes(hashToken(paired.token)), false);
+    assert.equal(list.body.includes("token"), false);
+
+    for (const [method, url] of [["GET", "/api/devices"], ["POST", "/api/devices/pairing"], ["PATCH", `/api/devices/${paired.deviceId}`], ["DELETE", `/api/devices/${paired.deviceId}`]] as const) {
+      const res = await app.inject(remote({ method, url, token: paired.token, payload: method === "PATCH" ? { name: "Mine now" } : undefined }));
+      assert.equal(res.statusCode, 403, `${method} ${url}`);
+      assert.equal(res.json().reason, "local-only");
+    }
+
+    broadcasts.length = 0;
+    const renamed = await app.inject({ method: "PATCH", url: `/api/devices/${paired.deviceId}`, payload: { name: "  Work   phone " } });
+    assert.deepEqual(renamed.json().device.name, "Work phone");
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/devices/nope", payload: { name: "x" } })).statusCode, 404);
+    assert.equal((await app.inject({ method: "PATCH", url: `/api/devices/${paired.deviceId}`, payload: { name: "" } })).statusCode, 400);
+    closed.length = 0;
+    const removed = await app.inject({ method: "DELETE", url: `/api/devices/${paired.deviceId}` });
+    assert.deepEqual(removed.json(), { removed: paired.deviceId });
+    assert.deepEqual(closed, [paired.deviceId]);
+    assert.deepEqual(broadcasts, [
+      ["devices", { changed: paired.deviceId, change: "renamed" }],
+      ["devices", { changed: paired.deviceId, change: "removed" }],
+    ]);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/devices/${paired.deviceId}` })).statusCode, 404);
+    const revoked = await app.inject(remote({ method: "GET", url: "/api/threads", token: paired.token }));
+    assert.equal(revoked.statusCode, 401);
+    assert.equal(revoked.json().reason, "unpaired");
+  });
+
+  it("lets a phone see and unlink itself", async () => {
+    const { secret } = await newCode();
+    const paired = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, platform: "ios" } }))).json() as { token: string; deviceId: string };
+    const me = await app.inject(remote({ method: "GET", url: "/api/devices/me", token: paired.token }));
+    assert.equal(me.json().device.id, paired.deviceId);
+    assert.equal(me.json().device.name, "iPhone");
+    assert.equal((await app.inject({ method: "GET", url: "/api/devices/me" })).statusCode, 404);
+    closed.length = 0;
+    const gone = await app.inject(remote({ method: "DELETE", url: "/api/devices/me", token: paired.token }));
+    assert.deepEqual(gone.json(), { removed: paired.deviceId });
+    assert.match(String(gone.headers["set-cookie"]), /^nef_device=;.*Max-Age=0$/);
+    assert.deepEqual(closed, [paired.deviceId]);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices/me", token: paired.token }))).statusCode, 401);
+  });
+
+  it("never lets a phone speak for the Mac app", async () => {
+    const { secret } = await newCode();
+    const paired = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, platform: "ios" } }))).json() as { token: string };
+    const mac = { "x-nef-client": "macos", "x-nef-ax": "1", "x-nef-results": "1" };
+    assert.deepEqual((await app.inject(remote({ method: "GET", url: "/api/client", token: paired.token, headers: mac }))).json(), { client: "ios", ax: null, results: null });
+    assert.deepEqual((await app.inject({ method: "GET", url: "/api/client", headers: mac })).json(), { client: "macos", ax: "1", results: "1" });
+  });
+
+  it("turns phone access on and off from this machine only", async () => {
+    broadcasts.length = 0;
+    const on = await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: false } });
+    assert.equal(on.statusCode, 200);
+    assert.deepEqual({ ...(on.json() as AccessStatus), port: 0 }, { tailnet: true, lan: false, forced: { tailnet: false, lan: false }, listening: "network", port: 0, error: null, errorCode: null });
+    assert.deepEqual(broadcasts, [["devices", { change: "access" }]]);
+    assert.equal((await app.inject({ method: "GET", url: "/api/devices/access" })).json().lan, false);
+    for (const payload of [{ tailnet: true }, { tailnet: "yes", lan: false }, { tailnet: true, lan: false, wan: true }]) {
+      assert.equal((await app.inject({ method: "PUT", url: "/api/devices/access", payload })).statusCode, 400);
+    }
+    const { secret } = await newCode();
+    const paired = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, platform: "ios" } }))).json() as { token: string };
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices/access", token: paired.token }))).statusCode, 403);
+    assert.equal((await app.inject(remote({ method: "PUT", url: "/api/devices/access", token: paired.token, payload: { tailnet: true, lan: true } }))).statusCode, 403);
+    assert.equal((await app.inject(remote({ method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: true } }))).statusCode, 401);
+    await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: true } });
+  });
+
+  it("serves the browser pairing page to anyone, with nothing loaded from elsewhere", async () => {
+    const res = await app.inject(remote({ method: "GET", url: "/pair" }));
+    assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers["content-type"]), /^text\/html/);
+    assert.match(String(res.headers["content-security-policy"]), /default-src 'none'/);
+    assert.equal(res.body, PAIR_PAGE);
+    assert.equal(/https?:\/\//.test(PAIR_PAGE), false);
+    assert.match(PAIR_PAGE, /platform: "web"/);
+    assert.match(PAIR_PAGE, /location\.replace\("\/"\)/);
+  });
+
+  it("limits pairing tries per address", async () => {
+    const limited = Fastify();
+    registerDeviceAuth(limited, { devices });
+    registerDeviceRoutes(limited, { devices, events: { broadcast() {}, closeDevice: () => 0 }, access: fakeAccess({ tailnet: false, lan: false }), tailscaleName, interfaces, pairLimit: 3 });
+    for (let i = 0; i < 3; i++) assert.equal((await limited.inject(remote({ method: "POST", url: "/api/pair", payload: { code: "000000", platform: "ios" } }))).statusCode, 410);
+    const blocked = await limited.inject(remote({ method: "POST", url: "/api/pair", payload: { code: "000000", platform: "ios" } }));
+    assert.equal(blocked.statusCode, 429);
+    assert.equal(blocked.headers["retry-after"], "60");
+    assert.equal((await limited.inject(remote({ method: "POST", url: "/api/pair", from: "192.168.1.51", payload: { code: "000000", platform: "ios" } }))).statusCode, 410);
+    // Phone access off: the UI is told so, and the link offers only this machine.
+    const off = (await limited.inject({ method: "POST", url: "/api/devices/pairing" })).json();
+    assert.equal(off.listening, "local");
+    assert.deepEqual(off.addresses, [{ kind: "local", url: "http://127.0.0.1:8787" }]);
+    await limited.close();
+  });
+
+  it("knows which routes are open and which stay on this machine", () => {
+    assert.ok(isOpenRoute("GET", "/api/health"));
+    assert.ok(isOpenRoute("POST", "/api/pair"));
+    assert.ok(isOpenRoute("GET", "/pair"));
+    assert.equal(isOpenRoute("POST", "/api/health"), false);
+    assert.equal(isOpenRoute("GET", "/api/health/identity"), false);
+    assert.equal(isOpenRoute("GET", undefined), false);
+    assert.ok(isLocalOnlyRoute("POST", "/api/mac/results"));
+    assert.ok(isLocalOnlyRoute("GET", "/api/mac/anything"));
+    assert.ok(isLocalOnlyRoute("PUT", "/api/connectors/:id/accounts/:account/secrets"));
+    assert.equal(isLocalOnlyRoute("GET", "/api/devices/me"), false);
+    assert.equal(isLocalOnlyRoute("DELETE", "/api/devices/me"), false);
+    assert.equal(isLocalOnlyRoute("PATCH", "/api/connectors/:id"), false);
+  });
+});
+
+describe("hub with linked devices", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-devices-app-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), live2dDir: join(dir, "live2d"), port: 8899 };
+  let db: Db;
+  let app: FastifyInstance;
+  let token = "";
+  let deviceId = "";
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    app = await createApp({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg),
+      voice: createSwitchableVoice(cfg),
+      speechCache: createSpeechCache(),
+      agents: loadAgents(cfg.root),
+      // The phone listener on a free port, letting this test's own loopback connections through.
+      network: { tailscaleName, interfaces, phonePort: 0, allowSource: () => true },
+    });
+    const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
+    const paired = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Test phone", platform: "ios" } }))).json() as { token: string; deviceId: string };
+    token = paired.token;
+    deviceId = paired.deviceId;
+  });
+
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("trusts this machine as before and asks everyone else for a token", async () => {
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads" })).statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", remoteAddress: "::1" })).statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", remoteAddress: "::ffff:127.0.0.1" })).statusCode, 200);
+    for (const from of [PHONE, "100.101.1.2", "::ffff:192.168.1.50", "fd7a:115c:a1e0::5"]) {
+      const res = await app.inject(remote({ method: "GET", url: "/api/threads", from }));
+      assert.equal(res.statusCode, 401, from);
+      assert.equal(res.json().reason, "unpaired");
+    }
+    // Through a proxy on this machine (tailscale serve, nginx): not this machine.
+    for (const header of ["x-forwarded-for", "forwarded", "x-real-ip"]) {
+      const res = await app.inject({ method: "GET", url: "/api/threads", remoteAddress: "127.0.0.1", headers: { [header]: "127.0.0.1" } });
+      assert.equal(res.statusCode, 401, header);
+    }
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", remoteAddress: "127.0.0.1", headers: { "x-forwarded-for": "100.70.1.2", authorization: `Bearer ${token}` } })).statusCode, 200);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/threads", token }))).statusCode, 200);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/threads", token: token.slice(0, -1) + (token.endsWith("A") ? "B" : "A") }))).statusCode, 401);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/threads", headers: { authorization: token } }))).statusCode, 401);
+    // Routes that don't exist say nothing to a stranger.
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/nothing-here" }))).statusCode, 401);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/nothing-here", token }))).statusCode, 404);
+    // Only a Host naming this machine counts: a LAN or tailnet name over loopback is a proxy or a tunnel.
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "127.0.0.1:8787" } })).statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "[::1]:8787" } })).statusCode, 200);
+    for (const host of ["192.168.1.20:8787", "studio.local", "studio.tail1234.ts.net", "127.0.0.2:8787"]) {
+      assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host } })).statusCode, 401, host);
+    }
+    // The request guard still runs first.
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "rebind.attacker.com" } })).statusCode, 403);
+  });
+
+  it("answers health to anyone, but only says which hub it is until the device is linked", async () => {
+    const open = await app.inject(remote({ method: "GET", url: "/api/health" }));
+    assert.equal(open.statusCode, 200);
+    assert.deepEqual(open.json(), { ok: true, apiVersion: 1, hub: db.devices.hub() });
+    const identity = await app.inject({ method: "GET", url: "/api/health/identity" });
+    assert.deepEqual(identity.json().hub, db.devices.hub());
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/health/identity" }))).statusCode, 401);
+  });
+
+  it("sends a browser that isn't linked to the pairing page", async () => {
+    const page = await app.inject(remote({ method: "GET", url: "/", headers: { accept: "text/html,application/xhtml+xml" } }));
+    assert.equal(page.statusCode, 302);
+    assert.equal(page.headers.location, "/pair");
+    assert.equal((await app.inject(remote({ method: "GET", url: "/pair" }))).statusCode, 200);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/live2d/build/index.json" }))).statusCode, 401);
+  });
+
+  it("keeps Mac-only, device and connector-token routes on this machine, even with a token", async () => {
+    const native = { "x-nef-client": "macos" };
+    const cases: InjectOptions[] = [
+      { method: "POST", url: "/api/mac/replies", payload: { id: "00000000-0000-4000-8000-000000000000", ok: true }, headers: native },
+      { method: "POST", url: "/api/mac/results", payload: { id: "x", status: "done" }, headers: native },
+      { method: "PUT", url: "/api/connectors/system/secrets", payload: {}, headers: native },
+      { method: "PUT", url: "/api/connectors/system/accounts/new/secrets", payload: {}, headers: native },
+      { method: "DELETE", url: "/api/connectors/system/accounts/default", headers: native },
+      { method: "POST", url: "/api/devices/pairing" },
+      { method: "GET", url: "/api/devices/access" },
+      { method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: true } },
+      { method: "GET", url: "/api/devices" },
+      { method: "PATCH", url: `/api/devices/${deviceId}`, payload: { name: "x" } },
+      { method: "DELETE", url: `/api/devices/${deviceId}` },
+    ];
+    for (const request of cases) {
+      const anonymous = await app.inject(remote(request));
+      assert.equal(anonymous.statusCode, 401, `${request.method} ${request.url} without a token`);
+      const linked = await app.inject(remote({ ...request, token }));
+      assert.equal(linked.statusCode, 403, `${request.method} ${request.url} with a token`);
+    }
+    // The Mac app itself still gets through.
+    assert.deepEqual((await app.inject({ method: "PUT", url: "/api/connectors/system/secrets", payload: {}, headers: native })).json(), { secrets: [] });
+    assert.deepEqual((await app.inject({ method: "POST", url: "/api/mac/replies", payload: { id: "00000000-0000-4000-8000-000000000000", ok: true }, headers: native })).json(), { waiting: false });
+    // Config / allow-changes that need the Mac app: a phone saying it's the Mac isn't.
+    const allow = await app.inject(remote({ method: "PATCH", url: "/api/connectors/system", payload: { allowChanges: true }, headers: native, token }));
+    assert.equal(allow.statusCode, 403);
+    assert.equal(allow.json().reason, "native-only");
+    // Ordinary connector reads work from a linked phone.
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/connectors", token }))).statusCode, 200);
+  });
+
+  it("ends a device's event stream when it's removed, and its token stops working", async () => {
+    const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
+    const spare = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Spare", platform: "web" } }))).json() as { token: string; deviceId: string };
+    const stream = app.inject(remote({ method: "GET", url: "/api/events", headers: { cookie: `nef_device=${spare.token}` } }));
+    // Let the stream open before removing the device.
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    const removed = await app.inject({ method: "DELETE", url: `/api/devices/${spare.deviceId}` });
+    assert.equal(removed.statusCode, 200);
+    const ended = await Promise.race([stream, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))]);
+    assert.ok(ended, "the stream ended");
+    assert.equal(ended.statusCode, 200);
+    assert.match(ended.body, /^: connected/);
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/events", headers: { cookie: `nef_device=${spare.token}` } }))).statusCode, 401);
+    // The other phone is still linked.
+    assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices/me", token }))).json().device.id, deviceId);
+  });
+
+  it("asks even this machine for a token when NEF_TRUST_LOOPBACK=0", async () => {
+    const before = process.env.NEF_TRUST_LOOPBACK;
+    process.env.NEF_TRUST_LOOPBACK = "0";
+    try {
+      assert.equal((await app.inject({ method: "GET", url: "/api/threads" })).statusCode, 401);
+      assert.equal((await app.inject({ method: "POST", url: "/api/devices/pairing" })).statusCode, 401);
+      assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { authorization: `Bearer ${token}` } })).statusCode, 200);
+      assert.equal((await app.inject({ method: "GET", url: "/api/devices", headers: { authorization: `Bearer ${token}` } })).statusCode, 403);
+    } finally {
+      if (before === undefined) delete process.env.NEF_TRUST_LOOPBACK;
+      else process.env.NEF_TRUST_LOOPBACK = before;
+    }
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads" })).statusCode, 200);
+  });
+
+  it("opens the phone listener when access is turned on, and what comes through it is never this machine", async () => {
+    assert.equal((await app.inject({ method: "GET", url: "/api/devices/access" })).json().listening, "local");
+    const on = (await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: false } })).json() as AccessStatus;
+    assert.equal(on.listening, "network");
+    assert.equal(on.error, null);
+    assert.ok(on.port > 0);
+    assert.deepEqual(db.devices.phoneAccess(), { tailnet: true, lan: false });
+    const pairing = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json();
+    assert.equal(pairing.listening, "network");
+    assert.deepEqual(pairing.addresses.map((a: { kind: string }) => a.kind), ["tailscale", "tailscale", "local"]);
+
+    // From 127.0.0.1, with Host localhost and no proxy headers, through the phone listener: still remote.
+    const get = (path: string, headers: Record<string, string> = {}) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest({ host: "127.0.0.1", port: on.port, path, headers: { host: "localhost", ...headers } }, (res) => {
+          let body = "";
+          res.on("data", (chunk) => (body += chunk));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    assert.equal((await get("/api/threads")).status, 401);
+    assert.equal((await get("/api/devices/access", { authorization: `Bearer ${token}` })).status, 403);
+    assert.equal((await get("/api/threads", { authorization: `Bearer ${token}` })).status, 200);
+    const health = JSON.parse((await get("/api/health")).body);
+    assert.deepEqual(health, { ok: true, apiVersion: 1, hub: db.devices.hub() });
+
+    const off = (await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: false, lan: false } })).json() as AccessStatus;
+    assert.equal(off.listening, "local");
+    await assert.rejects(get("/api/health"));
+  });
+});
+
+describe("hub start with phone access on", () => {
+  it("opens the phone listener when the hub starts listening, and closes it with the hub", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-devices-start-"));
+    const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), live2dDir: join(dir, "live2d"), port: 0 };
+    const db = openDb(cfg);
+    db.devices.setPhoneAccess({ tailnet: false, lan: true });
+    const app = await createApp({
+      cfg,
+      db,
+      anthropic: createAnthropic(cfg),
+      voice: createSwitchableVoice(cfg),
+      speechCache: createSpeechCache(),
+      agents: loadAgents(cfg.root),
+      network: { tailscaleName, interfaces, phonePort: 0 },
+    });
+    try {
+      assert.equal((await app.inject({ method: "GET", url: "/api/devices/access" })).json().listening, "local");
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      // Fastify runs onListen hooks after listen() resolves; give the phone listener a moment to open.
+      let status = (await app.inject({ method: "GET", url: "/api/devices/access" })).json() as AccessStatus;
+      for (let i = 0; i < 50 && status.listening !== "network"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        status = (await app.inject({ method: "GET", url: "/api/devices/access" })).json() as AccessStatus;
+      }
+      assert.deepEqual([status.listening, status.tailnet, status.lan, status.error], ["network", false, true, null]);
+    } finally {
+      await app.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

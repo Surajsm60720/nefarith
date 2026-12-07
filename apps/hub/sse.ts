@@ -39,6 +39,8 @@ export function createEventStream(args: { pingMs?: number } = {}) {
   const clients = new Set<FastifyReply>();
   /** Streams opened by the Mac app (`x-nef-client: macos`, no Origin): the only ones sent Mac requests. */
   const native = new Set<FastifyReply>();
+  /** Which linked device (devices.ts) opened each stream, so unlinking it can end them. */
+  const deviceOf = new Map<FastifyReply, string>();
   let ping: NodeJS.Timeout | null = null;
   const stopPing = () => {
     if (ping && !clients.size) {
@@ -48,7 +50,7 @@ export function createEventStream(args: { pingMs?: number } = {}) {
   };
   return {
     /** Opens a stream on `reply` and sends `initial` first (missed events, re-sent). */
-    connect(reply: FastifyReply, initial: [event: string, data: unknown][] = [], opts: { native?: boolean } = {}) {
+    connect(reply: FastifyReply, initial: [event: string, data: unknown][] = [], opts: { native?: boolean; deviceId?: string | null } = {}) {
       reply.hijack();
       reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -58,9 +60,11 @@ export function createEventStream(args: { pingMs?: number } = {}) {
       reply.raw.write(": connected\n\n");
       clients.add(reply);
       if (opts.native) native.add(reply);
+      if (opts.deviceId) deviceOf.set(reply, opts.deviceId);
       reply.raw.on("close", () => {
         clients.delete(reply);
         native.delete(reply);
+        deviceOf.delete(reply);
         stopPing();
       });
       for (const [event, data] of initial) writeSse(reply, event, data);
@@ -84,6 +88,20 @@ export function createEventStream(args: { pingMs?: number } = {}) {
       }
       return sent;
     },
+    /** Ends every stream a device opened (it was unlinked). How many were ended. */
+    closeDevice(deviceId: string): number {
+      let closed = 0;
+      for (const [client, id] of deviceOf) {
+        if (id !== deviceId) continue;
+        deviceOf.delete(client);
+        clients.delete(client);
+        native.delete(client);
+        if (!client.raw.writableEnded) client.raw.end();
+        closed += 1;
+      }
+      stopPing();
+      return closed;
+    },
     /** How many pages are listening. */
     size: () => clients.size,
     /** Ends every stream (the hub is closing). */
@@ -91,6 +109,7 @@ export function createEventStream(args: { pingMs?: number } = {}) {
       for (const client of clients) if (!client.raw.writableEnded) client.raw.end();
       clients.clear();
       native.clear();
+      deviceOf.clear();
       stopPing();
     },
   };

@@ -26,7 +26,7 @@ export function createTurnLock() {
 
 export type TurnLock = ReturnType<typeof createTurnLock>;
 
-export const THREAD_BUSY = { error: "Still answering in this chat. Wait for the reply.", reason: "busy" } as const;
+export const THREAD_BUSY = { error: "Still answering in this chat. Wait for the reply.", reason: "busy", busy: true } as const;
 
 /** A chat can't be deleted while it is answering. */
 export const DELETE_BUSY = {

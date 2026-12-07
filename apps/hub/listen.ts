@@ -1,5 +1,6 @@
 import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts";
 import { reportsResultsFrom } from "./mac-results.ts";
+import { isLocalRequest } from "./devices.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { addressedAgents, SPOKEN_NAMES, spokenNames, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
@@ -240,7 +241,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       const release = turnLock.acquire(thread.id);
       if (!release) return reply.code(409).send(THREAD_BUSY);
       try {
-        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(request.headers["x-nef-client"]), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]));
+        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]));
       } finally {
         release();
       }

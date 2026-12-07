@@ -11,6 +11,7 @@ import { createConnectorSecrets } from "./connectors/secrets.ts";
 import { createConnectorStore } from "./connectors/store.ts";
 import type { ConnectorAdapter } from "./connectors/types.ts";
 import { createReminderStore } from "./reminders.ts";
+import { createDeviceStore } from "./devices.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
 export type Thread = {
@@ -149,6 +150,8 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
   /** The owner's notes, word for word: the Notes tab and the note tools (note-store.ts). */
   const notes = createNoteStore(db);
   const settings = createSettingsStore(db, settingsEnvFrom(process.env));
+  /** Phones and browsers linked to this hub, by token hash (devices.ts), and the hub's own id. */
+  const devices = createDeviceStore(db);
   /** Outside services she can read from, through the hub's gateway (connectors/). Tokens stay in memory. */
   const connectors = createConnectors({
     store: createConnectorStore(db),
@@ -179,6 +182,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     notes,
     settings,
     connectors,
+    devices,
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
 

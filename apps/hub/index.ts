@@ -5,6 +5,7 @@ import { createApp } from "./app.ts";
 import { createSwitchableChat } from "./chat-backend.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
+import { trustsLoopback } from "./devices.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createSwitchableVoice } from "./voice.ts";
 
@@ -30,6 +31,16 @@ console.log(`Nefarith hub on ${server}`);
 console.log(`Cast: ${[...agents.keys()].join(", ")}`);
 if (!existsSync(resolve(cfg.webDir, "index.html"))) {
   console.log("Page: http://127.0.0.1:5173");
+}
+// NEF_TRUST_LOOPBACK=0 (self-hosted, no Mac app): nobody is "this machine", so codes are printed
+// here, at start and on `kill -USR2 <pid>`.
+if (!trustsLoopback()) {
+  const printCode = async () => {
+    const offer = await app.issuePairing();
+    console.log(`Pairing code ${offer.code} (until ${offer.expiresAt}). Link: ${offer.link}`);
+  };
+  await printCode();
+  process.on("SIGUSR2", () => void printCode().catch((error) => console.error("Pairing code failed:", error)));
 }
 const backend = chat.describe();
 if (backend.provider !== "anthropic") console.log(`Chat: ${backend.provider} (${backend.model})`);

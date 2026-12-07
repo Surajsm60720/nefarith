@@ -1,0 +1,366 @@
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { hostname } from "node:os";
+import type { DatabaseSync } from "node:sqlite";
+
+/**
+ * Phones and browsers on other machines that may talk to the hub (docs/apps/IOS.md, "Hub: pairing
+ * and auth"). A device is linked once with a short-lived pairing code or secret and gets its own
+ * token; the hub keeps only the token's sha256, so the database alone can't be used to sign in.
+ *
+ * Requests from this machine (`isLocalRequest`) are trusted as before; everything else needs a
+ * token (device-routes.ts). Phones reach the hub through a second, filtered listener
+ * (phone-access.ts) whose sockets are marked here, so they never count as this machine.
+ */
+
+/** Which networks phones may connect from (phone-access.ts). Both off by default. */
+export type PhoneAccess = { tailnet: boolean; lan: boolean };
+
+export const DEVICE_PLATFORMS = ["ios", "web"] as const;
+export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+export type Device = {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  created_at: string;
+  last_seen_at: string | null;
+  last_address: string | null;
+  revoked_at: string | null;
+};
+
+/** How a device is shown to the owner: never the token or its hash. */
+export type DeviceView = {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  createdAt: string;
+  lastSeenAt: string | null;
+  lastAddress: string | null;
+};
+
+export const deviceView = (device: Device): DeviceView => ({
+  id: device.id,
+  name: device.name,
+  platform: device.platform,
+  createdAt: device.created_at,
+  lastSeenAt: device.last_seen_at,
+  lastAddress: device.last_address,
+});
+
+/** `nef_` + 32 random bytes, base64url (43 characters). */
+const TOKEN_SHAPE = /^nef_[A-Za-z0-9_-]{43}$/;
+/** last_seen_at is written at most this often per device. */
+export const SEEN_EVERY_MS = 60_000;
+
+export function newDeviceToken(): string {
+  return `nef_${randomBytes(32).toString("base64url")}`;
+}
+
+export function hashToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/** Equal strings, in time that doesn't depend on where they differ (both are hashed first). */
+export function sameSecret(a: string, b: string): boolean {
+  return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+}
+
+const COLUMNS = "id, name, platform, created_at, last_seen_at, last_address, revoked_at";
+
+export function createDeviceStore(db: DatabaseSync, opts: { hubName?: () => string } = {}) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS devices (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      platform TEXT NOT NULL CHECK (platform IN ('ios', 'web')),
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT,
+      last_address TEXT,
+      revoked_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS hub_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `);
+
+  const findByHash = db.prepare(`SELECT ${COLUMNS}, token_hash FROM devices WHERE token_hash = ? AND revoked_at IS NULL`);
+  const byId = db.prepare(`SELECT ${COLUMNS} FROM devices WHERE id = ?`);
+
+  /** This hub's id, made once and kept: the phone checks it so it never sends its token to another hub. */
+  function hubId(): string {
+    const row = db.prepare(`SELECT value FROM hub_meta WHERE key = 'hub_id'`).get() as { value: string } | undefined;
+    if (row) return row.value;
+    const id = randomUUID();
+    db.prepare(`INSERT OR IGNORE INTO hub_meta (key, value) VALUES ('hub_id', ?)`).run(id);
+    return (db.prepare(`SELECT value FROM hub_meta WHERE key = 'hub_id'`).get() as { value: string }).value;
+  }
+
+  return {
+    /** What the owner chose in Settings › iPhone; both off until they turn one on. */
+    phoneAccess(): PhoneAccess {
+      const row = db.prepare(`SELECT value FROM hub_meta WHERE key = 'phone_access'`).get() as { value: string } | undefined;
+      try {
+        const saved = row ? (JSON.parse(row.value) as Partial<PhoneAccess>) : {};
+        return { tailnet: saved.tailnet === true, lan: saved.lan === true };
+      } catch {
+        return { tailnet: false, lan: false };
+      }
+    },
+
+    setPhoneAccess(access: PhoneAccess): void {
+      db.prepare(`INSERT INTO hub_meta (key, value) VALUES ('phone_access', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(
+        JSON.stringify({ tailnet: access.tailnet === true, lan: access.lan === true }),
+      );
+    },
+
+    hub(): { id: string; name: string } {
+      return { id: hubId(), name: opts.hubName?.() ?? hubNameFrom(hostname()) };
+    },
+
+    /** A new linked device; the token is returned once and never stored. */
+    create(input: { name: string; platform: DevicePlatform; address?: string | null; now: Date }): { device: Device; token: string } {
+      const token = newDeviceToken();
+      const id = randomUUID();
+      const at = input.now.toISOString();
+      db.prepare(
+        `INSERT INTO devices (id, name, platform, token_hash, created_at, last_seen_at, last_address) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(id, input.name, input.platform, hashToken(token), at, at, input.address ?? null);
+      return { device: byId.get(id) as Device, token };
+    },
+
+    /** The live device holding `token`, or undefined. Revoked devices never match. */
+    findByToken(token: string): Device | undefined {
+      if (!TOKEN_SHAPE.test(token)) return undefined;
+      const hash = hashToken(token);
+      const row = findByHash.get(hash) as (Device & { token_hash: string }) | undefined;
+      if (!row) return undefined;
+      // The row was found by its hash; compare again in constant time all the same.
+      if (!timingSafeEqual(Buffer.from(row.token_hash, "hex"), Buffer.from(hash, "hex"))) return undefined;
+      const { token_hash: _hash, ...device } = row;
+      return device;
+    },
+
+    get(id: string): Device | undefined {
+      return byId.get(id) as Device | undefined;
+    },
+
+    /** Linked devices, newest first. Removed ones aren't listed. */
+    list(): Device[] {
+      return db.prepare(`SELECT ${COLUMNS} FROM devices WHERE revoked_at IS NULL ORDER BY created_at DESC`).all() as Device[];
+    },
+
+    /** Notes that the device was here, at most once a minute. True when it wrote. */
+    touch(device: Device, address: string | null, now: Date): boolean {
+      const last = device.last_seen_at ? Date.parse(device.last_seen_at) : 0;
+      if (now.getTime() - last < SEEN_EVERY_MS) return false;
+      db.prepare(`UPDATE devices SET last_seen_at = ?, last_address = ? WHERE id = ? AND revoked_at IS NULL`).run(
+        now.toISOString(),
+        address,
+        device.id,
+      );
+      return true;
+    },
+
+    rename(id: string, name: string): Device | undefined {
+      const result = db.prepare(`UPDATE devices SET name = ? WHERE id = ? AND revoked_at IS NULL`).run(name, id);
+      return result.changes ? (byId.get(id) as Device) : undefined;
+    },
+
+    /** Unlinks a device: its token stops working at once. False when it wasn't linked. */
+    revoke(id: string, now: Date): boolean {
+      return db.prepare(`UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`).run(now.toISOString(), id).changes > 0;
+    },
+  };
+}
+
+export type DeviceStore = ReturnType<typeof createDeviceStore>;
+
+/** "Studio.local" → "Studio". */
+export function hubNameFrom(host: string): string {
+  return host.replace(/\.local\.?$/i, "").trim() || "Nefarith";
+}
+
+// ---- Pairing codes ----
+
+export const PAIRING_TTL_MS = 10 * 60_000;
+export const PAIRING_MAX_WRONG = 5;
+
+export type PairingCode = { code: string; secret: string; expiresAt: string };
+export type PairingResult = { ok: true } | { ok: false; reason: "none" | "expired" | "wrong" | "burned"; attemptsLeft?: number };
+
+/**
+ * The one live pairing code, in memory only (a restart forgets it). Making a new one replaces
+ * the old; a code works once; five wrong guesses burn it. The 6-digit code is for typing, the
+ * 128-bit secret rides in the QR / link.
+ */
+export function createPairing(opts: { now?: () => number; ttlMs?: number; maxWrong?: number } = {}) {
+  const now = opts.now ?? Date.now;
+  const ttlMs = opts.ttlMs ?? PAIRING_TTL_MS;
+  const maxWrong = opts.maxWrong ?? PAIRING_MAX_WRONG;
+  let live: { code: string; secret: string; expiresAt: number; wrong: number } | null = null;
+
+  return {
+    issue(): PairingCode {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      const secret = randomBytes(16).toString("base64url");
+      live = { code, secret, expiresAt: now() + ttlMs, wrong: 0 };
+      return { code, secret, expiresAt: new Date(live.expiresAt).toISOString() };
+    },
+
+    /** Uses the live code up when `secret` (or, without one, `code`) matches it. */
+    redeem(input: { code?: string; secret?: string }): PairingResult {
+      if (!live) return { ok: false, reason: "none" };
+      if (now() >= live.expiresAt) {
+        live = null;
+        return { ok: false, reason: "expired" };
+      }
+      const match =
+        input.secret !== undefined ? sameSecret(input.secret, live.secret) : input.code !== undefined ? sameSecret(input.code, live.code) : false;
+      if (match) {
+        live = null;
+        return { ok: true };
+      }
+      live.wrong += 1;
+      if (live.wrong >= maxWrong) {
+        live = null;
+        return { ok: false, reason: "burned" };
+      }
+      return { ok: false, reason: "wrong", attemptsLeft: maxWrong - live.wrong };
+    },
+
+    /** Whether a code is waiting (and not yet expired). */
+    active(): boolean {
+      return Boolean(live && now() < live.expiresAt);
+    },
+
+    cancel(): void {
+      live = null;
+    },
+  };
+}
+
+export type Pairing = ReturnType<typeof createPairing>;
+
+// ---- A small fixed-window rate limit (POST /api/pair) ----
+
+export function createRateLimit(opts: { limit: number; windowMs: number; now?: () => number }) {
+  const now = opts.now ?? Date.now;
+  const hits = new Map<string, { count: number; start: number }>();
+  return {
+    /** Counts one attempt from `key`. `retryAfterS` when over the limit. */
+    hit(key: string): { ok: true } | { ok: false; retryAfterS: number } {
+      const at = now();
+      if (hits.size > 1000) {
+        for (const [k, entry] of hits) if (at - entry.start >= opts.windowMs) hits.delete(k);
+      }
+      const entry = hits.get(key);
+      if (!entry || at - entry.start >= opts.windowMs) {
+        hits.set(key, { count: 1, start: at });
+        return { ok: true };
+      }
+      entry.count += 1;
+      if (entry.count > opts.limit) return { ok: false, retryAfterS: Math.max(1, Math.ceil((entry.start + opts.windowMs - at) / 1000)) };
+      return { ok: true };
+    },
+  };
+}
+
+// ---- Who is asking ----
+
+type RequestLike = {
+  headers: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string | undefined } | null;
+};
+
+/** Sockets accepted by the phone listener (phone-access.ts): never this machine, whatever their address. */
+const networkSockets = new WeakSet<object>();
+
+export function markNetworkSocket(socket: object): void {
+  networkSockets.add(socket);
+}
+
+export function isNetworkSocket(socket: object | null | undefined): boolean {
+  return Boolean(socket && networkSockets.has(socket));
+}
+
+/** NEF_TRUST_LOOPBACK=0: even this machine needs a token (a self-hosted hub behind userspace Tailscale or `ssh -L`). */
+export function trustsLoopback(): boolean {
+  return process.env.NEF_TRUST_LOOPBACK?.trim() !== "0";
+}
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+
+/** The Host header's name, without the port or IPv6 brackets. */
+function hostName(header: string | string[] | undefined): string | null {
+  if (typeof header !== "string") return null;
+  const value = header.trim().toLowerCase();
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    return end > 0 && (end === value.length - 1 || /^:\d+$/.test(value.slice(end + 1))) ? value.slice(1, end) : null;
+  }
+  return value.replace(/:\d+$/, "");
+}
+
+/** 127.0.0.0/8, ::1, and IPv4-mapped loopback. */
+export function isLoopback(address: string | undefined | null): boolean {
+  if (!address) return false;
+  const value = address.trim().toLowerCase();
+  if (value === "::1" || value === "0:0:0:0:0:0:0:1") return true;
+  const v4 = value.startsWith("::ffff:") ? value.slice(7) : value;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
+}
+
+const PROXY_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip"] as const;
+
+/**
+ * This machine, directly: not a phone-listener socket, a loopback address, a Host of exactly
+ * localhost / 127.0.0.1 / ::1, and nothing saying a proxy passed it on (`tailscale serve`, a
+ * reverse proxy would make every phone look local). Off entirely with NEF_TRUST_LOOPBACK=0.
+ */
+export function isLocalRequest(request: RequestLike): boolean {
+  if (!trustsLoopback()) return false;
+  if (isNetworkSocket(request.socket)) return false;
+  if (!isLoopback(request.socket?.remoteAddress)) return false;
+  const host = hostName(request.headers.host);
+  if (!host || !LOCAL_HOSTS.has(host)) return false;
+  return PROXY_HEADERS.every((name) => request.headers[name] === undefined);
+}
+
+/** Where a request came from, for the device list: the proxy's first hop when it came through one on this machine. */
+export function requestAddress(request: RequestLike): string | null {
+  const socket = request.socket?.remoteAddress ?? null;
+  if (isLoopback(socket)) {
+    const forwarded = request.headers["x-forwarded-for"] ?? request.headers["x-real-ip"];
+    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+  return socket?.replace(/^::ffff:/, "") ?? null;
+}
+
+/** The token a request carries: `Authorization: Bearer …`, else the `nef_device` cookie. Never the query string. */
+export function tokenFrom(request: RequestLike): string | null {
+  const auth = request.headers.authorization;
+  if (typeof auth === "string") {
+    const match = /^Bearer\s+(\S+)\s*$/i.exec(auth);
+    return match ? match[1]! : "";
+  }
+  const cookie = request.headers.cookie;
+  if (typeof cookie === "string") {
+    for (const part of cookie.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() === DEVICE_COOKIE) return part.slice(eq + 1).trim();
+    }
+  }
+  return null;
+}
+
+export const DEVICE_COOKIE = "nef_device";
+const YEAR_S = 31_536_000;
+
+export function deviceCookie(token: string): string {
+  return `${DEVICE_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${YEAR_S}`;
+}
+
+export function clearedDeviceCookie(): string {
+  return `${DEVICE_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+}

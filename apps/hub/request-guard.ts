@@ -1,9 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 /**
- * Who may talk to the hub. It binds to 127.0.0.1 and is reached from other
- * devices only through a proxy (`tailscale serve`, a reverse proxy on the
- * LAN), so every request names a Host we can check:
+ * Which pages may talk to the hub: the first check on every request, before
+ * device-routes.ts decides who (this machine, or a linked device with a token).
+ * The main listener binds 127.0.0.1; phones come in through the phone listener
+ * (phone-access.ts) or a proxy (`tailscale serve`), and every request names a
+ * Host we can check:
  *
  * - Host must be this machine, a private network name or address, or a
  *   Tailscale name/address. That stops DNS rebinding: a web page on some
@@ -14,6 +16,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
  *
  * More names can be allowed with NEF_ALLOWED_HOSTS (comma-separated, e.g.
  * "nefarith.example.com"). Native clients and curl send no Origin and pass.
+ *
+ * This guard is not authentication: passing it only means the request may go
+ * on to the device check, which asks anything not from this machine for a token.
  */
 
 const PRIVATE_V4 = [
