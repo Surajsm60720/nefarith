@@ -79,7 +79,7 @@ export function currentHub(): HubLink | undefined {
 }
 
 /** A request to the paired hub, as this phone. */
-export async function hubFetch(path: string, init: { method?: Method; body?: unknown } = {}): Promise<HubResponse> {
+export async function hubFetch(path: string, init: { method?: Method; body?: unknown; signal?: AbortSignal } = {}): Promise<HubResponse> {
   const hub = currentHub()
   if (!hub) throw new HubError('Pair with your Mac first', 0, 'unpaired')
   const url = await baseUrl(hub)
@@ -92,8 +92,11 @@ export async function hubFetch(path: string, init: { method?: Method; body?: unk
         ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: init.signal,
     })
   } catch {
+    // Cancelled here (a stream closed on purpose): the address is still good.
+    if (init.signal?.aborted) throw new HubError('Cancelled', 0, 'aborted')
     base = null
     throw new HubError(`Can't reach ${hub.name}`, 0, 'offline')
   }
