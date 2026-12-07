@@ -131,7 +131,7 @@ talk.addOnEventListener((name, data) => {
       const phase = payload.phase as Phase
       if (phase === 'listening') {
         streaming = ''
-        setVoice({ phase, heard: '', caption: '', level: 0, notice: null })
+        setVoice({ phase, heard: '', caption: '', level: 0 })
       } else {
         setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}), ...(phase === 'idle' ? { level: 0 } : {}) })
       }
@@ -187,7 +187,14 @@ talk.addOnEventListener((name, data) => {
       setVoice({ phase: 'idle', level: 0 })
       break
     case 'link':
-      for (const handler of linkHandlers) handler()
+      if (linkHandlers.size) {
+        for (const handler of linkHandlers) handler()
+      } else {
+        // Already paired: a pairing link is dropped, never kept for later.
+        talk.takePendingLink()
+        const name = currentHub()?.name ?? 'your Mac'
+        setVoice({ notice: { kind: 'link', text: `Already paired with ${name}. Unpair in Settings first.`, at: Date.now() } })
+      }
       break
   }
 })
@@ -210,6 +217,8 @@ export async function refreshConnection(): Promise<Connection> {
   }
   if (state.connection.state !== 'online') set({ connection: { state: 'checking', hub } })
   const connection = await checkConnection(hub)
+  // Unpaired (or paired elsewhere) while this check was out: its answer is about the old hub.
+  if (currentHub()?.token !== hub.token) return state.connection
   set({ connection })
   if (connection.state === 'online') {
     void loadAgents()

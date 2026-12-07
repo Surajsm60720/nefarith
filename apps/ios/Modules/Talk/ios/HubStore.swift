@@ -48,6 +48,8 @@ enum HubStore {
     #endif
 
     static func save(_ hub: StoredHub?) {
+        // A chat id belongs to one hub; the Action button must not reuse it after re-pairing.
+        if hub?.id != load()?.id { threadId = nil }
         #if targetEnvironment(simulator)
         if let hub, let data = try? JSONEncoder().encode(hub) {
             try? FileManager.default.createDirectory(at: simulatorFile.deletingLastPathComponent(), withIntermediateDirectories: true)

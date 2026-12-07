@@ -1,0 +1,1 @@
+../../Modules/Talk/ios/TalkActivityAttributes.swift

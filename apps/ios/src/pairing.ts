@@ -72,6 +72,12 @@ export async function pair(invite: PairInvite, deviceName: string): Promise<Pair
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 6000)
     try {
+      if (invite.hubId) {
+        // The secret goes only to the hub the link names.
+        const health = await fetch(`${url}/api/health`, { signal: controller.signal })
+        const body = (await health.json()) as unknown as { hub?: { id?: string } }
+        if (body.hub?.id !== invite.hubId) throw new Error('different hub')
+      }
       const res = await fetch(`${url}/api/pair`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -82,6 +88,11 @@ export async function pair(invite: PairInvite, deviceName: string): Promise<Pair
       if (!res.ok || !json.token || !json.hub || !json.deviceId) {
         // The hub answered: a wrong or expired code won't get better at another address.
         return { ok: false, message: json.error ?? 'That code didn’t work. Make a new one on your Mac.' }
+      }
+      if ((invite.hubId && json.hub.id !== invite.hubId) || json.hub.id === 'dev') {
+        // Something else answered at that address; try the next one.
+        lastMessage = 'Couldn’t reach your Mac at any of its addresses.'
+        continue
       }
       const hub: HubLink = {
         id: json.hub.id,

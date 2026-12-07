@@ -34,11 +34,16 @@ function isTailscale(url: string): boolean {
   return host.endsWith('.ts.net') || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
 }
 
-async function probe(url: string, signal: AbortSignal): Promise<number> {
+/** The round trip to `url`, if the hub there is the one this phone paired with. */
+async function probe(url: string, hub: HubLink, signal: AbortSignal): Promise<number> {
   const started = performance.now()
   const res = await fetch(`${url}/api/health`, { signal })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return Math.round(performance.now() - started)
+  const ms = Math.round(performance.now() - started)
+  // Another machine at a stored address (a home LAN address on someone else's Wi-Fi) never gets the token.
+  const body = (await res.json()) as unknown as { hub?: { id?: string } }
+  if (hub.id !== 'dev' && body.hub?.id !== hub.id) throw new Error('different hub')
+  return ms
 }
 
 /** Every address at once; the first to answer wins. */
@@ -46,7 +51,7 @@ export async function checkConnection(hub: HubLink): Promise<Connection> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 3500)
   try {
-    const winner = await Promise.any(hub.urls.map(async (url) => ({ url, ms: await probe(url, controller.signal) })))
+    const winner = await Promise.any(hub.urls.map(async (url) => ({ url, ms: await probe(url, hub, controller.signal) })))
     controller.abort()
     base = { url: winner.url, at: Date.now() }
     talk.setPreferredUrl(winner.url)

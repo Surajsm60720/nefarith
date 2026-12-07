@@ -61,7 +61,11 @@ final class HybridTalk: HybridTalkSpec {
     func takePendingLink() throws -> String? {
         let defaults = UserDefaults.standard
         let link = defaults.string(forKey: "nef.pendingLink")
+        let at = defaults.double(forKey: "nef.pendingLinkAt")
         defaults.removeObject(forKey: "nef.pendingLink")
+        defaults.removeObject(forKey: "nef.pendingLinkAt")
+        // A pairing code lasts 10 minutes; an older link is never acted on later (say, after unpairing).
+        guard Date().timeIntervalSince1970 - at < 600 else { return nil }
         return link
     }
 

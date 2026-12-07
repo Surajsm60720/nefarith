@@ -15,6 +15,7 @@ final class SceneDelegate: NitroUISceneDelegate {
 
   static func deliver(_ url: URL) {
     UserDefaults.standard.set(url.absoluteString, forKey: "nef.pendingLink")
+    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "nef.pendingLinkAt")
     NotificationCenter.default.post(name: Notification.Name("NefarithOpenURL"), object: nil)
   }
 }

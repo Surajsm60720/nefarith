@@ -54,6 +54,17 @@ final class TalkEngine {
         NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.emit("link", [:]) }
         }
+        // A call, Siri or an alarm takes the audio session: end the conversation rather than sit
+        // in "listening" with a dead mic. Same when the media services restart.
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            guard raw == AVAudioSession.InterruptionType.began.rawValue else { return }
+            MainActor.assumeIsolated { TalkEngine.shared.stop() }
+        }
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { TalkEngine.shared.stop() }
+        }
     }
 
     // MARK: Listeners
@@ -345,6 +356,7 @@ final class TalkEngine {
         guard let hub = HubStore.load() else { return }
         let player = ensurePlayer()
         var index = 0
+        var failures = 0
         while token == gen {
             let request: URLRequest
             do {
@@ -353,9 +365,13 @@ final class TalkEngine {
             guard let (bytes, response) = try? await HubHTTP.bytes(request), token == gen else { break }
             if response.statusCode == 204 || response.statusCode == 404 { break }
             if response.statusCode != 200 {
+                // One sentence failed to voice: skip it. Anything else (unlinked, hub trouble) ends the reply.
+                failures += 1
+                guard response.statusCode == 502, response.value(forHTTPHeaderField: "x-nef-clip-failed") != nil, failures < 4 else { break }
                 index += 1
                 continue
             }
+            failures = 0
             let text = (response.value(forHTTPHeaderField: "x-nef-clip-text") ?? "").removingPercentEncoding ?? ""
             let emotion = response.value(forHTTPHeaderField: "x-nef-emotion") ?? "default"
             let type = response.value(forHTTPHeaderField: "content-type") ?? ""
@@ -462,6 +478,15 @@ final class TalkEngine {
         handsFree = false
         set(.idle)
         emit("ended", [:])
+        releaseAudio()
+    }
+
+    /// Hands the audio back so music or a podcast the conversation paused resumes.
+    private func releaseAudio() {
+        player?.stop()
+        player?.onOutput(nil)
+        player = nil
+        AudioSessionSetup.deactivate()
     }
 
     /// Cut everything in flight: the mic, the turn, her voice (and tell the hub to stop rendering it).
@@ -489,10 +514,11 @@ final class TalkEngine {
     }
 
     func stop() {
-        let wasActive = phase != .idle
         cutOff()
         handsFree = false
         set(.idle)
-        if wasActive { emit("ended", [:]) }
+        // Always: a stop between hands-free turns (already idle) still ends the Live Activity.
+        emit("ended", [:])
+        releaseAudio()
     }
 }
