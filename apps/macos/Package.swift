@@ -7,9 +7,13 @@ let package = Package(
     products: [
         .executable(name: "Nefarith", targets: ["NefarithMac"]),
     ],
+    dependencies: [
+        .package(path: "../shared/TalkCore"),
+    ],
     targets: [
         .executableTarget(
             name: "NefarithMac",
+            dependencies: [.product(name: "TalkCore", package: "TalkCore")],
             path: "Sources/NefarithMac",
             exclude: ["Design/Pieces/LICENSE-SwiftPieces.txt"],
             swiftSettings: [.swiftLanguageMode(.v6)],

@@ -1,5 +1,7 @@
 import AVFoundation
+import TalkCore
 import AppKit
+import TalkCore
 import Observation
 
 /// Something to tell the owner in the pill after a native talk didn't go through.

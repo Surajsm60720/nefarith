@@ -1,4 +1,5 @@
 import Foundation
+import TalkCore
 
 /// A reminder that has just gone off, as the hub's `/api/events` sends it (`ReminderEvent` in
 /// apps/hub/reminders.ts).

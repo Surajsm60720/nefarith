@@ -1,5 +1,7 @@
 import AVFoundation
+import TalkCore
 import AppKit
+import TalkCore
 import Speech
 
 /// Wake phrases, like "Hey Siri": "Hey Yuri" brings her on stage and starts a hands-free talk

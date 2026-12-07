@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TalkCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        TalkLog.write = { NativeTalk.log($0) }
         applyAppearance()
         iconSwitcher.start()
         NotificationCenter.default.addObserver(forName: .nefarithHubDataChanged, object: nil, queue: .main) { [weak self] _ in

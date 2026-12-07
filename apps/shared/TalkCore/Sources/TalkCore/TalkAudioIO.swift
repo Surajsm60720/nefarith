@@ -2,14 +2,19 @@ import AVFoundation
 
 /// The audio ends of native talk: format conversion, the mic, and reply playback.
 
+/// Where the core writes its few diagnostics; each app points it at its own log.
+public enum TalkLog {
+    nonisolated(unsafe) public static var write: @Sendable (String) -> Void = { print("[talk] \($0)") }
+}
+
 /// Wraps AVAudioConverter for streaming use: rate, channel count and sample type in one go.
-final class AudioResampler: @unchecked Sendable {
-    static let mono16k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(WAV.sampleRate), channels: 1, interleaved: false)!
+public final class AudioResampler: @unchecked Sendable {
+    public static let mono16k = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(WAV.sampleRate), channels: 1, interleaved: false)!
 
     private let converter: AVAudioConverter
     private let output: AVAudioFormat
 
-    init?(from input: AVAudioFormat, to output: AVAudioFormat) {
+    public init?(from input: AVAudioFormat, to output: AVAudioFormat) {
         guard let converter = AVAudioConverter(from: input, to: output) else { return nil }
         converter.downmix = true
         self.converter = converter
@@ -17,7 +22,7 @@ final class AudioResampler: @unchecked Sendable {
     }
 
     /// Converts one buffer. `endOfStream` flushes what the converter holds back.
-    func convert(_ buffer: AVAudioPCMBuffer, endOfStream: Bool = false) -> AVAudioPCMBuffer? {
+    public func convert(_ buffer: AVAudioPCMBuffer, endOfStream: Bool = false) -> AVAudioPCMBuffer? {
         let ratio = output.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
         guard let out = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else { return nil }
@@ -39,15 +44,18 @@ final class AudioResampler: @unchecked Sendable {
 
 /// The Mac's microphone, converted to 16 kHz mono float in the tap. Built and driven from
 /// the main actor, but the tap runs on Core Audio's thread, so its block is made outside it.
-final class MicCapture: @unchecked Sendable {
+public final class MicCapture: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private var running = false
 
-    struct Unavailable: Error, LocalizedError {
-        var errorDescription: String? { "No microphone input" }
+    public init() {}
+
+    public struct Unavailable: Error, LocalizedError {
+        public init() {}
+        public var errorDescription: String? { "No microphone input" }
     }
 
-    func start(_ sink: AsyncStream<[Float]>.Continuation) throws {
+    public func start(_ sink: AsyncStream<[Float]>.Continuation) throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, let resampler = AudioResampler(from: format, to: AudioResampler.mono16k) else {
@@ -63,7 +71,7 @@ final class MicCapture: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    public func stop() {
         guard running else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -81,7 +89,7 @@ final class MicCapture: @unchecked Sendable {
 /// Plays her reply: PCM chunks and decoded files scheduled back to back on one player node,
 /// so clips run together. The engine starts with the first buffer and stops with `stop()`.
 @MainActor
-final class ReplyPlayer {
+public final class ReplyPlayer {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
@@ -90,13 +98,13 @@ final class ReplyPlayer {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var resamplers: [Double: AudioResampler] = [:]
 
-    init() {
+    public init() {
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
     }
 
     /// 16-bit little-endian mono at `rate`. True once something is scheduled.
-    func schedulePCM(_ bytes: [UInt8], rate: Double) -> Bool {
+    public func schedulePCM(_ bytes: [UInt8], rate: Double) -> Bool {
         let frames = bytes.count / 2
         guard frames > 0, let source = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(frames)),
@@ -117,7 +125,7 @@ final class ReplyPlayer {
 
     /// A whole clip (cloud voices send MP3; a reminder's line comes as WAV): decoded through a
     /// temporary file named for its type.
-    func scheduleFile(_ data: Data, fileExtension: String = "mp3") -> Bool {
+    public func scheduleFile(_ data: Data, fileExtension: String = "mp3") -> Bool {
         let url = FileManager.default.temporaryDirectory.appending(path: "nef-clip-\(UUID().uuidString).\(fileExtension)")
         defer { try? FileManager.default.removeItem(at: url) }
         guard (try? data.write(to: url)) != nil,
@@ -126,7 +134,7 @@ final class ReplyPlayer {
               (try? file.read(into: buffer)) != nil,
               let resampler = AudioResampler(from: file.processingFormat, to: format),
               let converted = resampler.convert(buffer, endOfStream: true) else {
-            NativeTalk.log("couldn't decode a \(data.count)-byte clip")
+            TalkLog.write("couldn't decode a \(data.count)-byte clip")
             return false
         }
         return schedule(converted)
@@ -138,7 +146,7 @@ final class ReplyPlayer {
             do {
                 try engine.start()
             } catch {
-                NativeTalk.log("playback failed: \(error.localizedDescription)")
+                TalkLog.write("playback failed: \(error.localizedDescription)")
                 return false
             }
             node.play()
@@ -152,12 +160,21 @@ final class ReplyPlayer {
     }
 
     /// Waits until everything scheduled so far has been heard.
-    func drain() async {
+    public func drain() async {
         guard outstanding > 0 else { return }
         await withCheckedContinuation { waiters.append($0) }
     }
 
-    func stop() {
+    /// Hands every buffer the speaker is about to play to `block` (on the audio thread), for
+    /// lip sync from what is actually sounding. Nil removes it.
+    public func onOutput(_ block: (@Sendable (AVAudioPCMBuffer) -> Void)?) {
+        let mixer = engine.mainMixerNode
+        mixer.removeTap(onBus: 0)
+        guard let block else { return }
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: mixer.outputFormat(forBus: 0)) { buffer, _ in block(buffer) }
+    }
+
+    public func stop() {
         if started {
             node.stop()
             engine.stop()
