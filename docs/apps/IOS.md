@@ -15,7 +15,7 @@ Status: sub-goals 1–6 built, 7 Dec 2026; checked on the simulator, not yet on 
 | Token storage | iOS Keychain via the `Talk`/`Hub` native module; hub list in MMKV | MMKV is unencrypted. |
 | Transport | Plain HTTP to the hub on the LAN or the tailnet; per-device bearer token | Tailscale encrypts (WireGuard). On a home LAN the token is visible to anyone sniffing that LAN; Tailscale is the recommended path and the QR lists it first. |
 | Remote access | Tailscale direct (hub listens on the tailnet address), no `tailscale serve` | Works from anywhere the phone has the tailnet up; no extra proxy. |
-| Action button | App Shortcut + Control (`ControlWidget`) "Talk to Nefarith" that runs an `AudioRecordingIntent`; a Live Activity (Dynamic Island pill) shows listening/thinking/speaking | iOS never lets an app assign the Action button itself: the owner picks it once in Settings › Action Button › Controls. The app explains this and links to Settings. |
+| Action button | App Shortcut + Control (`ControlWidget`) "Talk to Nefarith" that runs an intent that is both `AudioRecordingIntent` and `LiveActivityIntent` (without the latter, a Control runs it in the widget extension, which can't record); a Live Activity (Dynamic Island pill) shows listening/thinking/speaking | iOS never lets an app assign the Action button itself: the owner picks it once in Settings › Action Button › Controls. The app explains this and links to Settings. |
 
 ## Review changes (7 Dec, adopted)
 
