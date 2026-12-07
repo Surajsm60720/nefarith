@@ -91,6 +91,18 @@ function wantsPage(request: FastifyRequest): boolean {
   return typeof accept === "string" && accept.includes("text/html");
 }
 
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function sameOrigin(request: FastifyRequest): boolean {
+  const origin = request.headers.origin;
+  if (typeof origin !== "string") return false;
+  try {
+    return new URL(origin).host === request.headers.host;
+  } catch {
+    return false;
+  }
+}
+
 export function registerDeviceAuth(app: FastifyInstance, deps: { devices: DeviceStore; now?: () => Date }) {
   const now = deps.now ?? (() => new Date());
   app.decorateRequest("device", null);
@@ -111,6 +123,12 @@ export function registerDeviceAuth(app: FastifyInstance, deps: { devices: Device
       return reply.code(401).send(UNPAIRED);
     }
     if (isLocalOnlyRoute(request.method, route)) return reply.code(403).send(LOCAL_ONLY);
+    // A cookie rides along on requests other pages start: every machine on a tailnet is the same
+    // site to the browser (ts.net is a public suffix). Changes signed in by cookie must come from
+    // a page this hub served.
+    if (!SAFE_METHODS.has(request.method) && typeof request.headers.authorization !== "string" && !sameOrigin(request)) {
+      return reply.code(403).send({ error: "Blocked a change from another page." });
+    }
   });
 }
 
@@ -174,7 +192,8 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     const hub = devices.hub();
     const access = deps.access.status();
     const addresses = hubAddresses({ interfaces: interfaces(), dnsName: access.tailnet ? await tailscaleName() : null, port: access.port, access });
-    const query = [`h=${encodeURIComponent(hub.id)}`, `n=${encodeURIComponent(hub.name)}`, `s=${encodeURIComponent(code.secret)}`, ...addresses.map((address) => `u=${encodeURIComponent(address.url)}`)];
+    // A loopback address in the link would point the phone at itself.
+    const query = [`h=${encodeURIComponent(hub.id)}`, `n=${encodeURIComponent(hub.name)}`, `s=${encodeURIComponent(code.secret)}`, ...addresses.filter((address) => address.kind !== "local").map((address) => `u=${encodeURIComponent(address.url)}`)];
     return { ...code, hub, listening: access.listening, addresses, link: `nefarith://pair?${query.join("&")}` };
   }
   app.decorate("issuePairing", issuePairing);

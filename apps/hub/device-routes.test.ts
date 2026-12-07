@@ -96,7 +96,7 @@ describe("pairing routes", () => {
     assert.equal(link.searchParams.get("h"), body.hub.id);
     assert.equal(link.searchParams.get("n"), "Studio");
     assert.equal(link.searchParams.get("s"), body.secret);
-    assert.deepEqual(link.searchParams.getAll("u"), body.addresses.map((a: { url: string }) => a.url));
+    assert.deepEqual(link.searchParams.getAll("u"), body.addresses.filter((a: { kind: string }) => a.kind !== "local").map((a: { url: string }) => a.url));
     assert.equal(body.link.includes(body.code), false);
 
     // Another Settings screen asking gets the same live code, so neither shows a dead one.
@@ -137,6 +137,14 @@ describe("pairing routes", () => {
     // Never from the query string.
     assert.equal((await app.inject(remote({ method: "GET", url: `/api/threads?token=${token}` }))).statusCode, 401);
     assert.equal((await app.inject(remote({ method: "GET", url: `/api/threads?nef_device=${token}` }))).statusCode, 401);
+    // A change signed in by cookie must come from a page this hub served, not another tailnet machine's.
+    const cookie = `nef_device=${token}`;
+    for (const origin of [undefined, "http://other.tail1234.ts.net:3000", "http://192.168.1.21:8787"]) {
+      const res = await app.inject(remote({ method: "DELETE", url: "/api/devices/me", headers: { cookie, ...(origin ? { origin } : {}) } }));
+      assert.equal(res.statusCode, 403, String(origin));
+    }
+    const own = await app.inject(remote({ method: "DELETE", url: "/api/devices/me", headers: { cookie, origin: "http://192.168.1.20:8787" } }));
+    assert.equal(own.statusCode, 200);
   });
 
   it("refuses an expired code", async () => {

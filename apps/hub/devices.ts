@@ -197,18 +197,18 @@ export function createPairing(opts: { now?: () => number; ttlMs?: number; maxWro
   const now = opts.now ?? Date.now;
   const ttlMs = opts.ttlMs ?? PAIRING_TTL_MS;
   const maxWrong = opts.maxWrong ?? PAIRING_MAX_WRONG;
-  let live: { code: string; secret: string; expiresAt: number; wrong: number } | null = null;
+  let live: { code: string; secret: string; expiresAt: number; wrong: number; codeBurned: boolean } | null = null;
 
   return {
     issue(): PairingCode {
       // Several Settings screens open at once (the Mac pane, a browser) share the live code, so
       // none of them shows one that another made dead. Near its end it's replaced as before.
-      if (live && live.expiresAt - now() > REUSE_MIN_LEFT_MS) {
+      if (live && !live.codeBurned && live.expiresAt - now() > REUSE_MIN_LEFT_MS) {
         return { code: live.code, secret: live.secret, expiresAt: new Date(live.expiresAt).toISOString() };
       }
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
       const secret = randomBytes(16).toString("base64url");
-      live = { code, secret, expiresAt: now() + ttlMs, wrong: 0 };
+      live = { code, secret, expiresAt: now() + ttlMs, wrong: 0, codeBurned: false };
       return { code, secret, expiresAt: new Date(live.expiresAt).toISOString() };
     },
 
@@ -219,15 +219,23 @@ export function createPairing(opts: { now?: () => number; ttlMs?: number; maxWro
         live = null;
         return { ok: false, reason: "expired" };
       }
-      const match =
-        input.secret !== undefined ? sameSecret(input.secret, live.secret) : input.code !== undefined ? sameSecret(input.code, live.code) : false;
-      if (match) {
+      // The 128-bit secret can't be guessed, so wrong tries only count against the typed code:
+      // someone burning the code by guessing doesn't stop the QR code from working.
+      if (input.secret !== undefined) {
+        if (sameSecret(input.secret, live.secret)) {
+          live = null;
+          return { ok: true };
+        }
+        return { ok: false, reason: "wrong" };
+      }
+      if (live.codeBurned) return { ok: false, reason: "burned" };
+      if (input.code !== undefined && sameSecret(input.code, live.code)) {
         live = null;
         return { ok: true };
       }
       live.wrong += 1;
       if (live.wrong >= maxWrong) {
-        live = null;
+        live.codeBurned = true;
         return { ok: false, reason: "burned" };
       }
       return { ok: false, reason: "wrong", attemptsLeft: maxWrong - live.wrong };

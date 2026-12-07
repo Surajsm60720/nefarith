@@ -136,17 +136,23 @@ describe("pairing codes", () => {
     assert.equal(pairing.redeem({ secret: first.secret }).ok, first.secret === next.secret);
   });
 
-  it("burns the code after five wrong tries, even if the sixth is right", () => {
+  it("burns the typed code after five wrong tries, even if the sixth is right; the secret still works", () => {
     const pairing = createPairing({ now: () => T0 });
     const live = pairing.issue();
     const wrong = live.code === "000000" ? "000001" : "000000";
     for (let left = 4; left >= 1; left--) assert.deepEqual(pairing.redeem({ code: wrong }), { ok: false, reason: "wrong", attemptsLeft: left });
     assert.deepEqual(pairing.redeem({ code: wrong }), { ok: false, reason: "burned" });
-    assert.deepEqual(pairing.redeem({ code: live.code }), { ok: false, reason: "none" });
-    // A wrong secret counts the same, and the secret is checked when both come.
+    assert.deepEqual(pairing.redeem({ code: live.code }), { ok: false, reason: "burned" });
+    // Guessing can't lock out the QR code: its secret still pairs.
+    assert.deepEqual(pairing.redeem({ secret: live.secret }), { ok: true });
+    // A burned code is never handed to another screen.
+    const burnedAgain = pairing.issue();
+    for (let i = 0; i < 5; i++) pairing.redeem({ code: burnedAgain.code === "000000" ? "000001" : "000000" });
+    assert.notEqual(pairing.issue().secret, burnedAgain.secret);
+    // A wrong secret is refused but doesn't count against the code; the secret is checked when both come.
     const next = pairing.issue();
     assert.equal(pairing.redeem({ secret: "nope", code: next.code }).ok, false);
-    assert.deepEqual(pairing.redeem({}), { ok: false, reason: "wrong", attemptsLeft: 3 });
+    assert.deepEqual(pairing.redeem({}), { ok: false, reason: "wrong", attemptsLeft: 4 });
   });
 });
 
