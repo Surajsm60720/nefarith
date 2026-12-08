@@ -317,3 +317,49 @@ export function typeWords(eventType: string): string {
   if (eventType === "irlTieIn") return "IRL tie-in";
   return eventType.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 }
+
+/*
+ * Short refs (8 Dec: she read two event UUIDs aloud). Reads give each event a `ref`, the shortest start of its
+ * id (at least REF_MIN characters, lower case) that no other event's id in the snapshot starts with, and
+ * edit_event takes it back: an exact id first, else the one event whose id starts with it. A ref that two
+ * events' ids start with is refused, never guessed, and so is one shorter than any ref given out.
+ */
+export const REF_MIN = 6;
+const refsKept = new WeakMap<readonly LifeEvent[], Map<string, string>>();
+
+/** Each event's ref in this list, by its id (ids sorted, so each is compared with its two neighbours only). */
+export function refsOf(events: readonly LifeEvent[]): Map<string, string> {
+  const kept = refsKept.get(events);
+  if (kept) return kept;
+  const ids = [...new Set(events.map((event) => event.id.toLowerCase()))].sort();
+  const shared = (a: string | undefined, b: string) => {
+    if (a === undefined) return 0;
+    let length = 0;
+    while (length < a.length && length < b.length && a[length] === b[length]) length += 1;
+    return length;
+  };
+  const byId = new Map<string, string>();
+  ids.forEach((id, index) => {
+    const length = Math.min(id.length, Math.max(REF_MIN, Math.max(shared(ids[index - 1], id), shared(ids[index + 1], id)) + 1));
+    byId.set(id, id.slice(0, length));
+  });
+  const refs = new Map<string, string>();
+  for (const event of events) refs.set(event.id, byId.get(event.id.toLowerCase())!);
+  refsKept.set(events, refs);
+  return refs;
+}
+
+export const refOf = (events: readonly LifeEvent[], event: LifeEvent): string => refsOf(events).get(event.id) ?? event.id.toLowerCase();
+
+/** The one event a ref names: `found`, else `none` or `ambiguous` (more than one id starts with it). */
+export function findByRef(events: readonly LifeEvent[], ref: string): { found: LifeEvent } | { none: true } | { ambiguous: number } {
+  const wanted = ref.trim().replace(/^#/, "").toLowerCase();
+  if (!wanted) return { none: true };
+  const exact = events.filter((event) => event.id.toLowerCase() === wanted);
+  if (exact.length === 1) return { found: exact[0]! };
+  if (exact.length > 1) return { ambiguous: exact.length };
+  if (wanted.length < REF_MIN) return { none: true };
+  const starts = events.filter((event) => event.id.toLowerCase().startsWith(wanted));
+  if (starts.length === 1) return { found: starts[0]! };
+  return starts.length ? { ambiguous: starts.length } : { none: true };
+}

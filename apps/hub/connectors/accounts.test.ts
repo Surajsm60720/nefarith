@@ -904,6 +904,62 @@ describe("connector consent words", () => {
     assert.equal(confirmAnswer("いいですよ"), "yes");
   });
 
+  it("reads a clear yes followed only by an offer of more details or thanks as a yes (8 Dec)", () => {
+    for (const text of [
+      "Yep, go ahead and let me know if you need any other fields details as well. I'm happy to give the same.",
+      "Yes, go ahead. Thanks so much!",
+      "Yes go ahead, thank you, let me know if you need anything else",
+      "Yes, and let me know if there's anything else",
+      "Yeah do it. If you need more details just ask.",
+      "Go ahead, I'm happy to help with more info.",
+      "Yes 👍, thanks!",
+      "Yes, if you need anything else, let me know",
+    ]) {
+      assert.equal(confirmAnswer(text, ["add"]), "yes", text);
+    }
+  });
+
+  it("still refuses a yes with a change or a condition after it, a soft yes with only thanks, a no and a question", () => {
+    for (const text of [
+      "yes but make it 11",
+      "yes, if it's free",
+      "go ahead and change the time to 11",
+      "Yes go ahead and make it 11, thanks",
+      "yes, go ahead and move it to 11, let me know if you need anything",
+      "Yes, if you need it moved let me know",
+      "Yep. Let me know if you need the time changed to 11.",
+      "Yes. Also add one on Friday.",
+      "Yes go ahead, let me know if you want me to add dinner too",
+      "Yes do it. I'm happy to give you the address too",
+      "yes, let me know if you need anything else?",
+      "Let me know if you need anything, yes go ahead",
+      "ok, thanks",
+      "Sure, let me know if you need anything",
+      "no, let me know if you need anything",
+      "nope. thanks though",
+      "can you make it 11? let me know",
+      // Review: a time, a day or a target tucked into the offer, a second change after thanks, a question,
+      // an "ask me"/"tell me" that may mean "ask me first", a choice left to her, other languages.
+      "yes, let me know if you need it at 11",
+      "go ahead, happy to give you the new date tomorrow",
+      "yes thanks, and delete the other one",
+      "yes, let me know if you need the other one",
+      "yes, let me know if you need it moved",
+      "yes, I'm happy to send the other one",
+      "Yes go ahead. Let me know if you need anything? Thanks",
+      "yes, ask me",
+      "yes, tell me",
+      "yes, if you want",
+      "yes, if you want it",
+      "yes, let me know if you need anything later",
+      "sí, gracias",
+      "yes, let me know if you need anything, 明日に変えて",
+    ]) {
+      assert.notEqual(confirmAnswer(text, ["add"]), "yes", text);
+    }
+    assert.equal(confirmAnswer("yes but make it 11, let me know if you need anything", ["add"]), "no");
+  });
+
   it("never reads a question as asking for a change", () => {
     const questions = [
       "anything new in my inbox?",

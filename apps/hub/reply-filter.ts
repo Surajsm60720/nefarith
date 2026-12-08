@@ -965,3 +965,91 @@ export function dropRepeats(text: string, final: boolean, from: number, heard: S
   const { out, hold } = dropSentencesAfter(text, from, final, (sentence) => repeatsHeard(sentence, heard, names));
   return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
 }
+
+/*
+ * UUIDs (8-4-4-4-12 hex) never reach her shown or spoken words, from any connector (8 Dec: "The sync test
+ * is 57BB3D6A-5214-4AE3-B0BA01C91577…"). Ids are for tool calls; read aloud they're half a minute of
+ * letters. The UUID goes with what only introduces it: a copula right before ("is", "are"), an id word
+ * ("ID", "id:", "uuid is"), brackets, quotes or bold around it. Shorter ids are left alone: a GitHub #42, a
+ * commit's short hash, a time or a year; so is a link that carries one (a meeting's URL still works).
+ *
+ * Streaming: the end of the text that could still become one (a copula, an id word, an opening bracket,
+ * a run of hex with hyphens, or the start of any of them) is held until it's settled, so nothing it would
+ * take was already sent. Spaces between the parts (at most three) and marks around it (at most four) are
+ * capped, so a long run of either is never searched over and over.
+ */
+const UUID_BODY = String.raw`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
+/** The start of one still arriving: hex, then hyphens and hex in its shape. */
+const UUID_BODY_START = String.raw`[0-9a-f]{1,8}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,4}(?:-[0-9a-f]{0,12})?)?)?)?`;
+const UUID_COPULAS = ["is", "are", "was", "were"];
+const UUID_LABELS = ["ids", "id", "uuids", "uuid", "identifiers", "identifier"];
+const UUID_SP = String.raw`[ \t]{0,3}`;
+const UUID_COPULA = String.raw`(?:[ \t]{1,3}(?:${UUID_COPULAS.join("|")})\b)?`;
+const UUID_LABEL_HEAD = String.raw`${UUID_SP}[(\[]?${UUID_SP}`;
+const UUID_LABEL = String.raw`(?:${UUID_LABEL_HEAD}\b(?:${UUID_LABELS.join("|")})\b${UUID_SP}(?:(?:is|are)\b|[:=#])?)?`;
+const UUID_OPEN = String.raw`${UUID_SP}[(\[“"'\`*]{0,4}`;
+const UUID_CLOSE = String.raw`[)\]”"'\`*]{0,4}`;
+/** Not inside a link: its UUID is part of where it goes. */
+const UUID_NOT_LINK = String.raw`(?<![0-9a-z-])(?=[0-9a-f]{1,8}(?:-|$))(?<!(?:https?:\/\/|www\.)\S*)`;
+/** One UUID, or a few joined by ":" or "/" (an Apple Calendar id is two). */
+const UUID_RUN = String.raw`${UUID_BODY}(?:[:/]${UUID_BODY})*`;
+/** Settled at the end of the text: nothing after it could carry the run on. */
+const UUID_END_FINAL = String.raw`(?![0-9a-z-]|[:/]${UUID_BODY})`;
+/** Settled mid-stream: the next character ends it, or a ":" or "/" is followed by what can't start another. */
+const UUID_END_OPEN = String.raw`(?=[^0-9a-z:/-]|[:/](?!${UUID_BODY})(?!(?:${UUID_BODY_START})?$))`;
+const UUID_SAID = (final: boolean) =>
+  new RegExp(String.raw`${UUID_COPULA}${UUID_LABEL}${UUID_OPEN}${UUID_NOT_LINK}${UUID_RUN}${final ? UUID_END_FINAL : UUID_END_OPEN}${UUID_CLOSE}`, "gi");
+const UUID_SAID_FINAL = UUID_SAID(true);
+const UUID_SAID_OPEN = UUID_SAID(false);
+/** Every start of a word but the whole word ("i", "ar" for "are"), longest first. */
+const startsOf = (words: string[]) => [...new Set(words.flatMap((word) => [...word].map((_, index) => word.slice(0, index)).filter(Boolean)))].sort((a, b) => b.length - a.length).join("|");
+/** The end of the text that may still become one: any start of what `UUID_SAID` takes. */
+const UUID_TAIL = new RegExp(
+  String.raw`(?:` +
+    // A copula still arriving ("i" → "is").
+    String.raw`[ \t]{1,3}(?:${startsOf(UUID_COPULAS)})` +
+    // An id word still arriving ("(I" → "(ID").
+    String.raw`|${UUID_COPULA}${UUID_LABEL_HEAD}(?:\b(?:${startsOf(UUID_LABELS)}))?` +
+    // An id word, then its "is" still arriving ("ID i").
+    String.raw`|${UUID_COPULA}${UUID_LABEL_HEAD}\b(?:${UUID_LABELS.join("|")})\b${UUID_SP}(?:${startsOf(["is", "are"])})?` +
+    // All before the UUID, and as much of it (and any joined to it) as has come.
+    String.raw`|${UUID_COPULA}${UUID_LABEL}${UUID_OPEN}(?:${UUID_NOT_LINK}(?:${UUID_BODY}[:/])*(?:${UUID_BODY_START})?)?` +
+    String.raw`)$`,
+  "i",
+);
+/** How far back the held end is looked for first (it's at most a few words and one run of UUIDs). */
+const UUID_TAIL_WINDOW = 400;
+const UUID_PAIRS: Record<string, string> = { ")": "(", "]": "[", "”": "“", '"': '"', "'": "'", "`": "`", "*": "*" };
+
+/** A UUID's match, less the closing marks that close nothing it opened ("(see X)" keeps its ")"). */
+function uuidGone(match: string): string {
+  const close = /[)\]”"'`*]{0,4}$/.exec(match)![0];
+  if (!close) return "";
+  const opened = [...match.slice(0, match.length - close.length).replace(/[0-9a-f:/-]+$/i, "")].filter((char) => "([“\"'`*".includes(char));
+  let kept = "";
+  for (const char of close) {
+    const at = opened.lastIndexOf(UUID_PAIRS[char]!);
+    if (at >= 0) opened.splice(at, 1);
+    else kept += char;
+  }
+  return kept;
+}
+
+/** The text without UUIDs (and what only introduces them). `final: false` leaves one at the very end for `uuidHold`. */
+export function stripUuids(text: string, final = true): string {
+  if (!/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) return text;
+  return text.replace(final ? UUID_SAID_FINAL : UUID_SAID_OPEN, uuidGone);
+}
+
+/** Offset from which the end of `text` could still become a UUID (or what introduces one), or null. */
+export function uuidHold(text: string): number | null {
+  const from = Math.max(0, text.length - UUID_TAIL_WINDOW);
+  let tail = UUID_TAIL.exec(text.slice(from));
+  let at = tail ? from + tail.index : null;
+  // It fills the window, or carries on a run of joined UUIDs from before it: look in all the text.
+  if (tail && from > 0 && (tail.index === 0 || /[:/]/.test(text[from + tail.index - 1]!))) {
+    tail = UUID_TAIL.exec(text);
+    at = tail ? tail.index : null;
+  }
+  return tail && tail[0].trim() ? at : null;
+}

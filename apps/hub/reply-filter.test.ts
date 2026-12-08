@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
-import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels, stripUuids, uuidHold } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
 function gated(text: string, agentId: string, size: number): string {
@@ -567,5 +567,87 @@ describe("planning before a tool call is never said (Prometheus and This Mac, 6 
       assert.equal(gated("mood calm 0.4\nOkay.\nThe owner is asking about lunch, so I should keep it light.", "nef", size).trim(), "Okay.", `chunk ${size}`);
       assert.equal(gated("mood calm 0.4\nOkay.\nThe owner is asking about lunch. Noodles!", "nef", size).trim(), "Okay.\nNoodles!", `chunk ${size}`);
     }
+  });
+});
+
+describe("UUIDs never reach her words (8 Dec: two LifeOS event ids read aloud)", () => {
+  const A = "57BB3D6A-5214-4AE3-BDC0-B0BA01C91577";
+  const B = "760d03ed-10b4-481b-af63-138800fcb1d2";
+  const cases: [string, string][] = [
+    [`The sync test is ${A}, and the meetup is ${B}.`, "The sync test, and the meetup."],
+    [`Found it (ID: ${A}) for Wednesday.`, "Found it for Wednesday."],
+    [`Its id is ${B}.`, "Its."],
+    [`Event “${A}” moved.`, "Event moved."],
+    [`Apple ids look like ${A}:${B} there.`, "Apple ids look like there."],
+    // Review: a ":" after it, an id word arriving a letter at a time, brackets it didn't open, bold.
+    [`The meetup is ${A}: see you there.`, "The meetup: see you there."],
+    [`It's at 5, uuid is uuid'${A}' now.`, "It's at 5, uuid now."],
+    [`Found ${B} is id:${A} done.`, "Found done."],
+    [`(see ${A}) for more.`, "(see) for more."],
+    [`It's **${A}** now.`, "It's now."],
+    [`Its id is ${A}:5pm there.`, "Its:5pm there."],
+  ];
+  for (const [input, want] of cases) {
+    it(`strips: ${input.slice(0, 40)}`, () => {
+      assert.equal(stripUuids(input), want);
+      for (const size of [1, 3, 7, 1000]) {
+        assert.equal(gated(`mood calm 0.4\n${input}`, "nef", size), want, `chunk ${size}`);
+        const plain = createDirectiveGate();
+        let out = "";
+        for (let i = 0; i < input.length; i += size) out += plain.push(input.slice(i, i + size));
+        assert.equal(out + plain.finish(), want, `no mood, chunk ${size}`);
+      }
+    });
+  }
+
+  it("leaves other ids, hashes, times and words alone", () => {
+    const keep = [
+      "Pull request 42 merged at 10:30, commit 3f2a9c1 on main.",
+      "Your Apple ID is fine, and the caller ID is on.",
+      "The meetup is Thu 10 Dec 10:30, IRL. That's a decade of cafe facades.",
+      "Gmail message 18c2f0a9b3d4e5f6 and event abc123def456ghi789jkl012mn.",
+      "Order 1234-5678-9012 is a card-like number, 2026-12-08 is a day.",
+      `Not quite: ${A.slice(0, 35)} has a short last group.`,
+      `Too long: ${A}7 isn't one.`,
+      // A link keeps its UUID: it's where the link goes.
+      `Join at https://meet.example.com/r/${A}/join, or www.example.com/e/${B}.`,
+      "I think a decade is a good id, and they are ace.",
+    ];
+    for (const text of keep) {
+      assert.equal(stripUuids(text), text);
+      for (const size of [1, 2, 5, 1000]) assert.equal(gated(`mood calm 0.4\n${text}`, "nef", size), text, `${text} / chunk ${size}`);
+    }
+  });
+
+  it("lets a UUID out in no chunking, with or without a mood line, and stays quick on long runs of spaces or quotes", () => {
+    for (const text of [`The meetup is ${A}: see you. Then ${B}/ok.`, `Saved (ID ${A}) and “${B}”, then ${A}:${B}:5 again.`]) {
+      for (const moodFor of [undefined, "nef"]) {
+        for (const size of [1, 2, 3, 5, 9]) {
+          const gate = createDirectiveGate(moodFor ? { moodFor } : {});
+          let out = "";
+          const parts: string[] = [];
+          for (let i = 0; i < text.length; i += size) parts.push(gate.push(text.slice(i, i + size)));
+          out = parts.join("") + gate.finish();
+          assert.equal(out, stripUuids(text), `${moodFor ?? "none"} / chunk ${size}`);
+          for (const part of parts) assert.doesNotMatch(part, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i);
+        }
+      }
+    }
+    const started = performance.now();
+    stripUuids(`${A} x${" ".repeat(5000)}y${'"'.repeat(5000)}z`);
+    uuidHold(" ".repeat(5000));
+    uuidHold(`"${'"'.repeat(5000)}`);
+    assert.ok(performance.now() - started < 200, `${performance.now() - started}ms`);
+  });
+
+  it("works without a mood line too (a gate for any reply), and leaves directive lines alone", () => {
+    const gate = createDirectiveGate();
+    let out = "";
+    const text = `Saved it as ${A}, all good.\nremember The owner's LifeOS folder is set`;
+    for (let i = 0; i < text.length; i += 4) out += gate.push(text.slice(i, i + 4));
+    out += gate.finish();
+    assert.equal(out.trim(), "Saved it as, all good.");
+    assert.match(gate.raw(), /^Saved it as, all good\.\nremember /);
+    assert.doesNotMatch(gate.raw(), /57BB3D6A/i);
   });
 });

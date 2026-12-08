@@ -1,7 +1,7 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropPlans, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, toolCallHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropPlans, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -114,6 +114,19 @@ function stripIdsOutsideDirectives(text: string): string {
   return lines.map((line, index) => (isDirective(line) || (index === lines.length - 1 && mayBeDirective(line)) ? line : stripSpokenIds(line))).join("\n");
 }
 
+/** UUIDs out of every line but a directive (or the last line, while it may become one): no connector's long id is shown or said. */
+function stripUuidsOutsideDirectives(text: string, final: boolean): string {
+  if (!/[0-9a-f]{8}-[0-9a-f]{4}-/i.test(text)) return text;
+  const lines = text.split("\n");
+  return lines.map((line, index) => (isDirective(line) || (index === lines.length - 1 && !final && mayBeDirective(line)) ? line : stripUuids(line, final || index < lines.length - 1))).join("\n");
+}
+
+function uuidHoldOutsideDirectives(text: string): number | null {
+  const lineStart = text.lastIndexOf("\n") + 1;
+  if (mayBeDirective(text.slice(lineStart))) return null;
+  return uuidHold(text);
+}
+
 function idHoldOutsideDirectives(text: string): number | null {
   const lineStart = text.lastIndexOf("\n") + 1;
   if (mayBeDirective(text.slice(lineStart))) return null;
@@ -189,7 +202,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     // Emoji never reach display, speech or storage; half an emoji (a lone high surrogate) waits for the rest.
     base = stripEmoji(final ? base : base.replace(/[\uD800-\uDBFF]$/, ""));
     if (!options.moodFor) {
-      clean = base;
+      clean = stripUuidsOutsideDirectives(base, final);
       return;
     }
     // Nothing after an unclosed control tag is read yet: it may hide what comes first.
@@ -198,7 +211,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const found = extractMoodLines(base, options.moodFor, final);
     const filtered = dropMetaLead(dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(found.text, final), names), names, final), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
-    clean = stripIdsOutsideDirectives(filtered);
+    clean = stripUuidsOutsideDirectives(stripIdsOutsideDirectives(filtered), final);
     // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
     planHoldAt = null;
     // The client ends a round's words with a newline (`closeLine`); the mood-line reader holds it, but the line is done.
@@ -251,7 +264,9 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
         : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), planHoldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
-    let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, spaced);
+    // The end that could still become a UUID (or its "is", its "ID") waits: any companion, any connector.
+    const uuid = final ? null : uuidHoldOutsideDirectives(clean);
+    let upto = Math.min(open ? open.index : clean.length, tool ? tool.index : clean.length, label ?? clean.length, narration ?? clean.length, uuid ?? clean.length, spaced);
     // A directive may sit just before that tag.
     const block = blockStart(clean.slice(0, upto));
     // Hold the block and the newline before it while it could still be one.

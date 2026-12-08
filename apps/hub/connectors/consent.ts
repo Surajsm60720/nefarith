@@ -319,6 +319,76 @@ export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): 
     return null;
   }
   if (EN_NO.test(trimmed.replace(/[’]/g, "'"))) return "no";
+  const plain = enYes(trimmed);
+  if (plain !== null) return plain;
+  // "Yep, go ahead and let me know if you need anything else. I'm happy to give it." (8 Dec: cancelled as
+  // "no clear yes"): a strong yes first, then only an offer of more details or thanks.
+  const head = withoutPleasantries(trimmed);
+  return head !== null && strongYes(head) ? enYes(head) : null;
+}
+
+/*
+ * What may follow a yes without changing it: an offer of more details ("let me know if you need anything
+ * else", "I'm happy to give more") or thanks. Each is a whole clause, and every word after its opening is
+ * from a short list with no times, days, names or verbs of change, so nothing in it can carry a change or a
+ * condition ("let me know if you need it moved" isn't one; "yes, if it's free" isn't one).
+ */
+/*
+ * Only "let me know" may stand alone: "yes, ask me" may mean "ask me first", "yes, tell me" may ask for
+ * something else. "If you want" alone leaves the choice to her ("yes, if you want it"), so an "if" clause
+ * must name more details ("if you need anything else") or end by asking for the question ("…just ask").
+ */
+const OFFER_FORMS = [
+  /^(?:just\s+)?let\s+me\s+know$/,
+  /^(?:just\s+)?(?:let\s+me\s+know|tell\s+me|ask(?:\s+me)?|ping\s+me|shout)\s+if\s+(?:you\s+)?(?:need|want|there'?s|there\s+is|anything)\b(.*)$/,
+  /^if\s+(?:you\s+)?(?:need|want)\b(.*?)(\s+(?:just\s+)?(?:let\s+me\s+know|tell\s+me|ask(?:\s+me)?))?$/,
+  /^(?:i'?m|i\s+am|i'?d\s+be|i\s+would\s+be)\s+(?:(?:more\s+than|very|really|always|so)\s+)?(?:happy|glad)\s+to\s+(?:give|share|provide|help|fill\s+in|send|answer|tell)\b(.*)$/,
+];
+/** What an "if" clause must name when it doesn't end by asking for the question. */
+const OFFER_MORE = new Set(["any", "anything", "more", "else", "further", "extra", "additional", "field", "fields", "detail", "details", "info", "information", "missing", "question", "questions", "something", "stuff", "things"]);
+const OFFER_WORDS = new Set([
+  "any", "anything", "more", "other", "else", "further", "extra", "additional", "field", "fields", "detail", "details", "info", "information",
+  "as", "well", "too", "also", "the", "same", "them", "those", "it", "that", "some", "something", "few", "bit", "of", "a", "you", "me", "from",
+  "needed", "missing", "question", "questions", "stuff", "things", "with",
+]);
+const THANKS_WORDS = new Set(["thanks", "thank", "you", "so", "much", "a", "lot", "cheers", "ty", "appreciate", "it", "really", "great", "awesome", "nice", "cool", "lovely"]);
+const THANKS_CORE = new Set(["thanks", "thank", "cheers", "ty", "appreciate"]);
+/** The most words the pleasantries after a yes may have in all. */
+const PLEASANTRY_MAX_WORDS = 30;
+
+function isPleasantry(clause: string): boolean {
+  const text = clause.toLowerCase().replace(/[’‘]/g, "'").replace(/[.!…~]+$/u, "").replace(/\s+/g, " ").trim();
+  // A question isn't a pleasantry ("yes. let me know if you need it?").
+  if (!text || /[?？]/.test(text)) return false;
+  for (const form of OFFER_FORMS) {
+    const match = form.exec(text);
+    if (!match) continue;
+    const tail = words(match[1] ?? "");
+    if (!tail.every((word) => OFFER_WORDS.has(word))) return false;
+    return form !== OFFER_FORMS[2] || Boolean(match[2]) || tail.some((word) => OFFER_MORE.has(word));
+  }
+  const tokens = words(text);
+  return tokens.some((word) => THANKS_CORE.has(word)) && tokens.every((word) => THANKS_WORDS.has(word));
+}
+
+/** The message without the offers and thanks that close it ("Yep, go ahead. Let me know…" → "Yep, go ahead"), or null when none do. */
+function withoutPleasantries(text: string): string | null {
+  const parts = sentences(text).flatMap((sentence) => clauses(sentence.replace(/[.!…]+$/u, "")));
+  let end = parts.length;
+  while (end > 1 && isPleasantry(parts[end - 1]!)) end -= 1;
+  if (end === parts.length || words(parts.slice(end).join(" ")).length > PLEASANTRY_MAX_WORDS) return null;
+  return parts.slice(0, end).join(", ");
+}
+
+/** A yes word that isn't a soft one ("yes", "yep", "go ahead"; not "ok" or "sure" alone). */
+function strongYes(text: string): boolean {
+  const tokens = words(text);
+  const joined = ` ${tokens.join(" ")} `;
+  return tokens.some((word) => EN_YES_CORE.has(word) && !EN_SOFT_YES.has(word)) || EN_YES_PHRASES.some((item) => joined.includes(` ${item} `));
+}
+
+/** The English yes check on words already cleared of a no: "yes", or null when it isn't a short, plain one. */
+function enYes(trimmed: string): "yes" | null {
   const tokens = words(trimmed);
   if (!tokens.length || tokens.length > 8) return null;
   const joined = ` ${tokens.join(" ")} `;

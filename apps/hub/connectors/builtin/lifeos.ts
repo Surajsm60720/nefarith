@@ -22,7 +22,7 @@ import {
   type IntentFields,
 } from "./lifeos-intents.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
-import { clean, CONTRACT_ENUMS, isStale, matchEnum, parseSnapshot, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
+import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
 
 /**
  * "LifeOS" (id `lifeos`, docs/connectors/lifeos.md and lifeos-nefarith.md): the owner's LifeOS app keeps its
@@ -41,17 +41,35 @@ const LOOK_MS = 30_000;
 const CHANGES_SHOWN = 5;
 const CHANGES_DAYS = 7;
 const DAY_MS = 86_400_000;
+/** Beside every list of refs: they're for her calls, never her words (8 Dec: she read two UUIDs aloud). */
+const REF_NOTE = "Refs are only for edit_event. Never say, spell out or list them; name events by title and day.";
 
 type Deps = { now?: () => number; timeZone?: () => string };
 
-const eventsInput = z
+/** One day asked for as `date` (or `day`) is that day from start to end. */
+const oneDay = (raw: unknown): unknown => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  const day = out.date ?? out.day;
+  if (typeof day === "string" && out.from === undefined && out.to === undefined) {
+    out.from = day;
+    out.to = day;
+  }
+  if (typeof day === "string") {
+    delete out.date;
+    delete out.day;
+  }
+  return out;
+};
+
+const eventsInput = z.preprocess(oneDay, z
   .object({
     from: z.string().trim().refine(isDay, "use a day like 2026-12-09").optional(),
     to: z.string().trim().refine(isDay, "use a day like 2026-12-09").optional(),
     query: z.string().trim().min(1).max(80).optional(),
     game: z.string().trim().min(1).max(60).optional(),
   })
-  .strict();
+  .strict());
 const upcomingInput = z.object({ days: z.coerce.number().int().min(1).max(14).optional(), game: z.string().trim().min(1).max(60).optional() }).strict();
 const gameInput = z.object({ game: z.string().trim().min(1).max(60).optional() }).strict();
 const pityInput = gameInput;
@@ -215,10 +233,10 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
 
   const tz = () => zone();
 
-  /** An event as a row: its id (for a change), title, kind, and when in words (the owner's clock), kept short. */
-  function eventRow(event: LifeEvent): Record<string, unknown> {
+  /** An event as a row: its short ref (for a change, never said), title, kind, and when in words (the owner's clock), kept short. */
+  function eventRow(snapshot: Snapshot, event: LifeEvent): Record<string, unknown> {
     const row: Record<string, unknown> = {
-      id: event.id,
+      ref: refOf(snapshot.events, event),
       title: event.title,
       category: event.category,
       ...(event.subCategory ? { subCategory: event.subCategory } : {}),
@@ -268,7 +286,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     matches.sort((a, b) => Math.max(a.startMs, from) - Math.max(b.startMs, from) || a.endMs - b.endMs);
     const { head, tail } = await frame(folder, snapshot);
     const range = fromDay || params.to ? { from: fromDay ?? "the start", to: params.to ?? "on" } : {};
-    return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", matches.map(eventRow), tail);
+    return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", matches.map((event) => eventRow(snapshot, event)), { ...(matches.length ? { refNote: REF_NOTE } : {}), ...tail });
   }
 
   async function upcoming(params: z.infer<typeof upcomingInput>, ctx: AdapterContext) {
@@ -282,13 +300,13 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const repeating = mine
       .filter((event) => event.recurrence && touches(event, fromMs, toMs))
       .slice(0, 12)
-      .map((event) => ({ id: event.id, title: event.title, ...(event.subCategory ? { subCategory: event.subCategory } : {}), repeats: repeatWords(event.recurrence) }));
+      .map((event) => ({ ref: refOf(snapshot.events, event), title: event.title, ...(event.subCategory ? { subCategory: event.subCategory } : {}), repeats: repeatWords(event.recurrence) }));
     const { head, tail } = await frame(folder, snapshot);
     return fit(
       { ...head, days, ...(game ? { game } : {}), count: starting.length },
       "events",
-      starting.map(eventRow),
-      { ...(repeating.length ? { repeating, repeatingNote: "These repeat through the window; LifeOS's snapshot lists each one once." } : {}), ...tail },
+      starting.map((event) => eventRow(snapshot, event)),
+      { ...(repeating.length ? { repeating, repeatingNote: "These repeat through the window; LifeOS's snapshot lists each one once." } : {}), ...(starting.length || repeating.length ? { refNote: REF_NOTE } : {}), ...tail },
     );
   }
 
@@ -343,7 +361,12 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
 
   async function notifications(_params: unknown, ctx: AdapterContext) {
     const { folder, snapshot } = await need(ctx);
-    const rows = snapshot.notifications.map((rule) => ({ title: rule.title, ...(rule.entryId ? { entryId: rule.entryId } : {}), triggerKind: rule.triggerKind, fireHint: rule.fireHint, isActive: rule.isActive }));
+    // The event a rule belongs to, by its title (and ref): never LifeOS's own long ids.
+    const eventOf = (entryId: string | null) => (entryId ? snapshot.events.find((event) => event.id.toLowerCase() === entryId.toLowerCase()) : undefined);
+    const rows = snapshot.notifications.map((rule) => {
+      const event = eventOf(rule.entryId);
+      return { title: rule.title, ...(event ? { event: event.title, ref: refOf(snapshot.events, event) } : {}), triggerKind: rule.triggerKind, fireHint: rule.fireHint, isActive: rule.isActive };
+    });
     const { head, tail } = await frame(folder, snapshot);
     return fit({ ...head, count: rows.length }, "notifications", rows, tail);
   }
@@ -353,6 +376,14 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const folder = await verifyFolder(ctx.config.folder);
     const snapshot = await loadSnapshot(folder);
     return { folder, snapshot, enums: snapshot?.enums ?? { ...CONTRACT_ENUMS } };
+  }
+
+  /** The one event a ref names in this snapshot, else her refusal (none, or more than one). */
+  function eventByRef(snapshot: Snapshot, ref: string): LifeEvent {
+    const got = findByRef(snapshot.events, ref);
+    if ("found" in got) return got.found;
+    if ("ambiguous" in got) throw new LifeosRefused(`That ref fits ${got.ambiguous} LifeOS events, so nothing was read back. Look the event up with events and use the ref it gives (don't say it to them), then call again.`);
+    throw new LifeosRefused("There's no LifeOS event with that ref in its last snapshot. Look it up with events and use the ref it gives (don't say it to them), then call again.");
   }
 
   const WAITS = "LifeOS adds it when it next opens";
@@ -370,11 +401,11 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const input = params as EditParams;
     const { snapshot, enums } = await enumsFor(ctx);
     if (!snapshot) throw new LifeosRefused(FOLDER_WORDS.noSnapshot);
-    const event = snapshot.events.find((entry) => entry.id.toLowerCase() === input.entryId.toLowerCase());
-    if (!event) throw new LifeosRefused(`There's no LifeOS event with id “${clean(input.entryId, 64)}” in its last snapshot. Find it with events (its id), then call again.`);
+    const event = eventByRef(snapshot, input.ref);
     const { fields, whole, before } = editFields(input, event, enums, tz());
     const readBack = editReadBack(fields, whole, before, tz());
-    return { summary: `${readBack}; ${WAITS_EDIT}.`, params: { ...input, entryId: event.id, intentId: randomUUID(), readBack: `${readBack}.` } };
+    // From here the change holds the event's full id: the one event read back is the one changed.
+    return { summary: `${readBack}; ${WAITS_EDIT}.`, params: { ...input, ref: event.id, intentId: randomUUID(), readBack: `${readBack}.` } };
   }
 
   /** After their yes: the change, checked again against the folder as it is now, written as one pending intent. */
@@ -387,7 +418,8 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     else {
       const input = params as EditParams;
       if (!snapshot) throw new LifeosRefused(FOLDER_WORDS.noSnapshot);
-      const event = snapshot.events.find((entry) => entry.id.toLowerCase() === input.entryId.toLowerCase());
+      // Its full id, set at the read-back: only that exact event, never a ref's best match in a newer snapshot.
+      const event = snapshot.events.find((entry) => entry.id.toLowerCase() === input.ref.toLowerCase());
       if (!event) throw new LifeosRefused("That event isn't in LifeOS's snapshot any more, so nothing was sent.");
       entryId = event.id;
       fields = editFields(input, event, enums, tz()).fields;
@@ -399,7 +431,6 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     looks.delete(folder);
     return {
       sent: true,
-      intentId: params.intentId,
       waiting: `Written for LifeOS. It isn't in LifeOS yet: LifeOS ${op === "add" ? "adds" : "changes"} it the next time it opens on their phone, checks it with its own rules, and shows them a card with what changed; there is nothing for them to confirm there. Say it's waiting for LifeOS, not that it's done.`,
       ...(snapshot ? {} : { note: "LifeOS hasn't written a snapshot to this folder yet, so check sync is on in LifeOS." }),
     };
@@ -427,7 +458,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
           id: "events",
           tier: "read",
           description:
-            "Events in LifeOS, the owner's planner on their phone (games, IRL plans, shows): id, title, category, game or kind, event type, when. Params {from?, to? (days, YYYY-MM-DD), game?, query? (a word in the title or a type)}: with none, from today on. Answers from the last snapshot LifeOS wrote; stale means it's over a week old.",
+            "Events in LifeOS, the owner's planner on their phone (games, IRL plans, shows): ref, title, category, game or kind, event type, when. A ref is only for edit_event: never say, spell out or list refs or ids to them; name events by title and day. Params {from?, to? (days, YYYY-MM-DD; one day is from and to the same day), game?, query? (a word in the title or a type)}: with none, from today on. Answers from the last snapshot LifeOS wrote; stale means it's over a week old.",
           input: eventsInput,
           readsText: true,
         },
@@ -481,7 +512,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
           alwaysAsk: true,
           readsText: true,
           description:
-            "Sends LifeOS a change to one of its events; LifeOS changes it the next time it opens. Params {entryId (the event's id from events), then only the fields that change, named as in add_event}. Always read back; it runs only after their yes.",
+            "Sends LifeOS a change to one of its events; LifeOS changes it the next time it opens. Params {ref (the event's ref from events; for this call only, never said to them), then only the fields that change, named as in add_event}. It can't delete: LifeOS changes only add and edit, so for a delete tell them once, in one sentence, that they delete it in LifeOS on their phone, and don't call this. Always read back; it runs only after their yes.",
           input: editEventInput,
           prepare: prepareEdit,
           ownerCheck: (params, words) => coordinatesProblem(params as EditParams, words),

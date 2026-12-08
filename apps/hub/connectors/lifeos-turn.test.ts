@@ -139,6 +139,56 @@ describe("LifeOS, through whole turns", () => {
     assert.deepEqual(pending(), []);
   });
 
+  it("takes a clear yes with an offer of more details after it (8 Dec: cancelled as “no clear yes”)", async () => {
+    script.push({ calls: [call("add_event", { title: "Meet up with Nef", category: "irl", start: "2026-12-10T10:30" }, "-meet")], words: "mood happy 0.5\nShould I go ahead?" });
+    const asked = await say("add an IRL event called Meet up with Nef on the 10th at 10:30am");
+    assert.equal(asked.results[0]!.status, "pending");
+    assert.match(asked.saved, /Add “Meet up with Nef”, Thu 10 Dec 10:30, IRL/);
+    script.push({ calls: [], words: "mood happy 0.5\nIt's waiting for LifeOS." });
+    await say("Yep, go ahead and let me know if you need any other fields details as well. I'm happy to give the same.");
+    const files = pending();
+    assert.equal(files.length, 1);
+    const intent = JSON.parse(readFileSync(join(folder, "intents", "pending", files[0]!), "utf8"));
+    assert.equal(intent.fields.title, "Meet up with Nef");
+    rmSync(join(folder, "intents", "pending", files[0]!));
+  });
+
+  it("still cancels a yes with a change after it", async () => {
+    script.push({ calls: [call("add_event", { title: "Meet up with Nef", category: "irl", start: "2026-12-10T10:30" }, "-meet2")], words: "mood happy 0.5\nShould I go ahead?" });
+    await say("add an IRL event called Meet up with Nef on the 10th at 10:30am");
+    script.push({ calls: [], words: "mood calm 0.4\nOkay." });
+    await say("Yes go ahead and make it 11, thanks");
+    assert.deepEqual(pending(), []);
+  });
+
+  it("asked to delete, says LifeOS can't, in plain words, whatever she sends instead (8 Dec)", async () => {
+    script.push({
+      calls: [
+        call("edit_event", { title: "Weekly boss", date: "2026-12-08", action: "delete" }, "-del1"),
+        call("edit_event", { id: "111111", delete: true }, "-del2"),
+        call("edit_event", { ref: "111111", title: "Weekly boss", category: "game" }, "-del3"),
+      ],
+      words: "mood calm 0.4\nLifeOS can't delete from here, so delete it in LifeOS on your phone.",
+    });
+    const { results } = await say("remove the weekly boss event from LifeOS");
+    assert.deepEqual(results.map((result) => result.status === "pending"), [false, false, false]);
+    for (const result of results.slice(0, 2)) {
+      assert.match(result.content, /^Not sent: LifeOS changes can't delete an event/);
+      assert.doesNotMatch(result.content, /It takes|didn't fit/);
+    }
+    assert.match(results[2]!.content, /^Not done: LifeOS can't delete anything from here; its changes only add and edit\. Nothing changed\. Tell them in one sentence that they can delete it in LifeOS itself, and don't try again\./);
+    assert.deepEqual(pending(), []);
+  });
+
+  it("never shows, stores or says an event's UUID, even when she writes one", async () => {
+    const id = "57BB3D6A-5214-4AE3-BDC0-B0BA01C91577";
+    script.push({ calls: [call("events", { query: "boss" }, "-ids")], words: `mood calm 0.4\nFound it. The weekly boss is ${id}, on Tuesday.` });
+    const { saved, results } = await say("which event is the weekly boss?");
+    assert.match(results[0]!.content, /"ref": "111111"/);
+    assert.doesNotMatch(results[0]!.content, /11111111-1111/);
+    assert.equal(saved, "Found it. The weekly boss, on Tuesday.");
+  });
+
   it("lets only the Mac app pick the folder, and shows the last export, what's waiting and the last rejection", async () => {
     const app = Fastify();
     registerConnectorRoutes(app, { connectors: db.connectors, events: { broadcast: () => {} } as unknown as EventStream });

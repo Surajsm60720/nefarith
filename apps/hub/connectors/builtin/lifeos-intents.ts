@@ -58,11 +58,32 @@ const fieldShape = {
 };
 
 /**
- * The names she reaches for first, moved onto the real ones; a day with a bare "18:00" start is one start; a
- * place given as text is one place.
+ * LifeOS changes add and edit; there is no delete (lifeos.md). What she's told when she tries one anyway
+ * (8 Dec: `action: "delete"`, then `delete: true`, then a bare edit), said once, with no retry.
  */
-function shapeInput(raw: unknown): unknown {
+export const NO_DELETE_WORDS =
+  "Not sent: LifeOS changes can't delete an event (Nefarith can only add events and change them). Tell them in one sentence that they can delete it in LifeOS on their phone, and don't try again.";
+
+/** Keys that ask for a delete outright ("delete": true), and keys whose words name one ("action": "delete"). */
+const DELETE_FLAGS = /^(?:delete|deleted|remove|removed|cancel|cancelled|canceled|trash|trashed|erase|archive|archived|isdeleted|isremoved|iscancelled)$/i;
+const DELETE_VERB_KEYS = /^(?:action|op|operation|mode|change|kind|intent|status|do|command)$/i;
+const DELETE_WORD = /delet|remov|cancel|trash|eras|discard|destroy/i;
+
+/** Her params try to delete: a delete flag that's set, or an action named as one. */
+export function triesDelete(raw: Record<string, unknown>): boolean {
+  return Object.entries(raw).some(([key, value]) => (DELETE_FLAGS.test(key) && value !== false && value !== null && value !== undefined) || (DELETE_VERB_KEYS.test(key) && typeof value === "string" && DELETE_WORD.test(value)));
+}
+
+/**
+ * The names she reaches for first, moved onto the real ones; a day with a bare "18:00" start is one start; a
+ * place given as text is one place. A try at a delete is refused here, in plain words she says once.
+ */
+function shapeInput(raw: unknown, ctx: z.RefinementCtx): unknown {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  if (triesDelete(raw as Record<string, unknown>)) {
+    ctx.addIssue({ code: "custom", message: NO_DELETE_WORDS, params: { plain: true } });
+    return z.NEVER;
+  }
   const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
   const move = (alias: string, real: string) => {
     if (!(alias in out) || real in out) return;
@@ -74,8 +95,10 @@ function shapeInput(raw: unknown): unknown {
   move("type", "eventType");
   move("allDay", "isAllDay");
   move("description", "notes");
-  move("id", "entryId");
-  move("eventId", "entryId");
+  // The event's ref, under the names she may give it (the intent's own `entryId` is the full id, set after the read-back).
+  move("entryId", "ref");
+  move("id", "ref");
+  move("eventId", "ref");
   if (typeof out.location === "string" && out.location.trim() && !("locations" in out)) {
     out.locations = [{ name: out.location }];
     delete out.location;
@@ -97,7 +120,19 @@ function shapeInput(raw: unknown): unknown {
 }
 
 export const addEventInput = z.preprocess(shapeInput, z.object(fieldShape).strict());
-export const editEventInput = z.preprocess(shapeInput, z.object({ entryId: line(64), ...fieldShape }).strict());
+/** The fields an edit may change: anything in it but the ref and the hub's own two. */
+const CHANGE_KEYS = Object.keys(fieldShape).filter((key) => key !== "intentId" && key !== "readBack");
+export const NOTHING_TO_CHANGE_WORDS =
+  "Not sent: that edit names no field to change. Send the ref with only the fields that change. LifeOS changes can't delete an event: if they want it gone, they delete it in LifeOS on their phone.";
+export const editEventInput = z.preprocess(
+  shapeInput,
+  z
+    .object({ ref: line(64), ...fieldShape })
+    .strict()
+    .superRefine((input, ctx) => {
+      if (!CHANGE_KEYS.some((key) => (input as Record<string, unknown>)[key] !== undefined)) ctx.addIssue({ code: "custom", message: NOTHING_TO_CHANGE_WORDS, params: { plain: true } });
+    }),
+);
 export const withdrawInput = z.object({ intentId: z.uuid() }).strict();
 
 export type AddParams = z.infer<typeof addEventInput>;
@@ -327,7 +362,7 @@ export function editFields(input: EditParams, event: LifeEvent, enums: Enums, ti
   if (!same(whole.locations, before.locations)) fields.locations = whole.locations;
   if (!same(whole.expenses, before.expenses)) fields.expenses = whole.expenses ?? null;
   if (!same(whole.recurrence, before.recurrence)) fields.recurrence = whole.recurrence ?? null;
-  if (!Object.keys(fields).length) refuse(`Nothing to change: “${before.title}” already looks like that in LifeOS.`);
+  if (!Object.keys(fields).length) refuse(`Nothing to change: “${before.title}” already looks like that in LifeOS, so nothing was sent. LifeOS changes can't delete an event: if they want it gone, they delete it in LifeOS on their phone. Say so in one sentence; don't try again.`);
   return { fields, whole, before };
 }
 

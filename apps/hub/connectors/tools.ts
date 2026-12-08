@@ -225,7 +225,7 @@ export function createConnectorToolbox(args: {
       // The read-back isn't quoted: it carries a title from outside (a calendar's, a stranger's invite).
       const what = waiting.count > 1 ? `The ${waiting.count} changes you read back in your last reply wait` : "The change you read back in your last reply waits";
       const runs = waiting.count > 1 ? "it runs them all, each once, only on a clear yes" : "it runs only on a clear yes";
-      return `[context] ${what} on this message. Call connector_confirm {"pending": "${waiting.id}"} once, now, whatever they said: ${runs} and cancels on anything else. Don't call connector_invoke for ${waiting.count > 1 ? "them" : "it"} again.`;
+      return `[context] ${what} on this message. Call connector_confirm {"pending": "${waiting.id}"} once, now, whatever they said: ${runs} and cancels on anything else. Don't call connector_invoke for ${waiting.count > 1 ? "them" : "it"} again, and don't tell them you're confirming or whether their answer was a yes: say only what came of it.`;
     },
     /**
      * The hub's read-back of a change waiting from this reply, when her words (`said`) don't already

@@ -6,8 +6,8 @@ import { afterAll, beforeEach, describe, it } from "vitest";
 import type { AdapterContext, ConnectorAction } from "../types.ts";
 import { createLifeosConnector } from "./lifeos.ts";
 import { SNAPSHOT_MAX_BYTES } from "./lifeos-folder.ts";
-import { coordinatesProblem } from "./lifeos-intents.ts";
-import { CONTRACT_ENUMS, matchEnum, parseSnapshot } from "./lifeos-snapshot.ts";
+import { coordinatesProblem, NO_DELETE_WORDS, NOTHING_TO_CHANGE_WORDS } from "./lifeos-intents.ts";
+import { CONTRACT_ENUMS, findByRef, matchEnum, parseSnapshot, REF_MIN, refsOf, type LifeEvent } from "./lifeos-snapshot.ts";
 
 /**
  * LifeOS on real temp folders with a made-up snapshot (fixtures/lifeos-snapshot.json): the read slices, the
@@ -99,8 +99,16 @@ describe("LifeOS: reading the snapshot", () => {
     assert.equal(day.events.find((event) => event.title === "Dinner with Asha")!.when, "Wed 9 Dec 19:30–21:30");
     const genshin = (await read("events", { game: "genshin" })) as { events: { title: string }[] };
     assert.deepEqual(genshin.events.map((event) => event.title), ["Ley Line Overflow", "Weekly boss"]);
-    const word = (await read("events", { query: "frieren" })) as { events: { id: string; subCategory: string }[] };
-    assert.deepEqual(word.events.map((event) => [event.id, event.subCategory]), [["33333333-3333-4333-8333-333333333333", "Anime"]]);
+    const word = (await read("events", { query: "frieren" })) as { events: { ref: string; subCategory: string }[]; refNote: string };
+    assert.deepEqual(word.events.map((event) => [event.ref, event.subCategory]), [["333333", "Anime"]]);
+    assert.match(word.refNote, /Never say, spell out or list them/);
+  });
+
+  it("never hands her a long id to repeat: events, upcoming and notifications give short refs (8 Dec)", async () => {
+    const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    for (const action of ["events", "upcoming", "ongoing", "notifications", "pity"]) assert.doesNotMatch(JSON.stringify(await read(action)), uuid, action);
+    const { run } = await change("add_event", ley);
+    assert.doesNotMatch(JSON.stringify(await run()), uuid);
   });
 
   it("gives ongoing windows that haven't ended, ending soonest first, with LifeOS's days left", async () => {
@@ -120,7 +128,7 @@ describe("LifeOS: reading the snapshot", () => {
 
   it("gives the notification rules", async () => {
     const rules = (await read("notifications")) as { notifications: { title: string; fireHint: string }[] };
-    assert.deepEqual(rules.notifications, [{ title: "Dailies", entryId: "44444444-4444-4444-8444-444444444444", triggerKind: "ifNotCompletedBy", fireHint: "If Not Completed By · 22:00", isActive: true }]);
+    assert.deepEqual(rules.notifications, [{ title: "Dailies", event: "Dailies", ref: "444444", triggerKind: "ifNotCompletedBy", fireHint: "If Not Completed By · 22:00", isActive: true }]);
   });
 
   it("caps every slice and says how many were left out", async () => {
@@ -296,7 +304,7 @@ describe("LifeOS: changes", () => {
   });
 
   it("edits only an event in the snapshot, sending just what changes", async () => {
-    await refused(change("edit_event", { entryId: "00000000-0000-4000-8000-000000000000", start: "2026-12-08T17:00" }), /There's no LifeOS event with id/);
+    await refused(change("edit_event", { ref: "00000000-0000-4000-8000-000000000000", start: "2026-12-08T17:00" }), /There's no LifeOS event with that ref/);
     await refused(change("edit_event", { entryId: "11111111-1111-4111-8111-111111111111", title: "Weekly boss" }), /Nothing to change/);
     const { prepared, run } = await change("edit_event", { id: "11111111-1111-4111-8111-111111111111", start: "2026-12-08T17:00" });
     assert.equal(prepared.summary, "Change “Weekly boss” (Tue 8 Dec 16:00–17:00): make it Tue 8 Dec 17:00–18:00; LifeOS changes it when it next opens.");
@@ -306,6 +314,9 @@ describe("LifeOS: changes", () => {
     assert.equal(intent.op, "edit");
     assert.equal(intent.entryId, "11111111-1111-4111-8111-111111111111");
     assert.deepEqual(intent.fields, { start: "2026-12-08T11:30:00Z" });
+    // Its short ref names it too, and the change holds the full id from the read-back on.
+    const byRef = await change("edit_event", { ref: "111111", start: "2026-12-08T17:00" });
+    assert.equal((byRef.prepared.params as { ref: string }).ref, "11111111-1111-4111-8111-111111111111");
     // Moving it to IRL drops its game and type.
     const moved = await change("edit_event", { entryId: "11111111-1111-4111-8111-111111111111", category: "irl" });
     assert.match(moved.prepared.summary, /make it IRL/);
@@ -325,6 +336,96 @@ describe("LifeOS: changes", () => {
     await refused(second.run(), /“intents\/pending” in LifeOS's folder is a link/);
     assert.deepEqual(readdirSync(join(elsewhere, "pending")), []);
     assert.deepEqual(readdirSync(join(folder, "intents")), ["pending"]);
+  });
+
+  it("takes a ref only when exactly one event's id starts with it", async () => {
+    snapshotWith((raw) => {
+      const events = raw.events as { id: string }[];
+      events[0]!.id = "abcdef12-0000-4000-8000-000000000001";
+      events[1]!.id = "abcdef12-0000-4000-8000-000000000002";
+      events[2]!.id = "ABCDEF99-0000-4000-8000-000000000003";
+    });
+    const refs = ((await read("events", { from: "2026-12-01", to: "2026-12-31" })).events as { ref: string; title: string }[]).map((event) => [event.title, event.ref]);
+    // Two ids share 35 characters: each gets enough to be its own; the third one more than six.
+    assert.deepEqual(Object.fromEntries(refs.filter(([title]) => ["Weekly boss", "Dinner with Asha", "Frieren season 2"].includes(title!))), {
+      "Weekly boss": "abcdef12-0000-4000-8000-000000000001",
+      "Dinner with Asha": "abcdef12-0000-4000-8000-000000000002",
+      "Frieren season 2": "abcdef9",
+    });
+    await refused(change("edit_event", { ref: "abcdef", title: "Raid" }), /That ref fits 3 LifeOS events/);
+    await refused(change("edit_event", { ref: "abcdef1", title: "Raid" }), /That ref fits 2 LifeOS events, so nothing was read back/);
+    await refused(change("edit_event", { ref: "abc", title: "Raid" }), /no LifeOS event with that ref/);
+    // Shorter than any ref given out: never matched as a start, even when only one id starts with it.
+    await refused(change("edit_event", { ref: "abcde", title: "Raid" }), /no LifeOS event with that ref/);
+    await refused(change("edit_event", { ref: "ABCDE", title: "Raid" }), /no LifeOS event with that ref/);
+    const one = await change("edit_event", { ref: "ABCDEF9", title: "Anime night" });
+    assert.match(one.prepared.summary, /^Change “Frieren season 2”/);
+    const exact = await change("edit_event", { ref: "abcdef12-0000-4000-8000-000000000002", title: "Dinner" });
+    assert.match(exact.prepared.summary, /^Change “Dinner with Asha”/);
+    assert.deepEqual(pendingFiles(), []);
+  });
+
+  it("changes only the event read back, even when a newer snapshot has another its ref would fit", async () => {
+    const { prepared, run } = await change("edit_event", { ref: "111111", start: "2026-12-08T17:00" });
+    assert.match(prepared.summary, /^Change “Weekly boss”/);
+    snapshotWith((raw) => {
+      const events = raw.events as { id: string; title: string }[];
+      events[0]!.id = "11111111-9999-4111-8111-111111111111";
+      events[0]!.title = "Someone else's weekly boss";
+    });
+    await refused(run(), /isn't in LifeOS's snapshot any more, so nothing was sent/);
+    assert.deepEqual(pendingFiles(), []);
+  });
+
+  it("gives refs the same as checking every other id, quickly for a big snapshot", () => {
+    let seed = 11;
+    const hex = () => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return "0123456789abcdef"[seed % 16]!;
+    };
+    // Many ids that share long starts, a few that differ only in case, one a start of another.
+    const ids = Array.from({ length: 400 }, (_, index) => `${index % 3 ? "aaaa" : ""}${Array.from({ length: 4 + (index % 9) }, hex).join("")}`);
+    ids.push(ids[5]!.toUpperCase(), `${ids[7]}0`, "ab");
+    const events = ids.map((id) => ({ id }) as LifeEvent);
+    const refs = refsOf(events);
+    for (const event of events) {
+      const id = event.id.toLowerCase();
+      let length = Math.min(REF_MIN, id.length);
+      while (length < id.length && ids.some((other) => other.toLowerCase() !== id && other.toLowerCase().startsWith(id.slice(0, length)))) length += 1;
+      assert.equal(refs.get(event.id), id.slice(0, length), event.id);
+      const found = findByRef(events, refs.get(event.id)!);
+      if ("found" in found) assert.equal(found.found.id.toLowerCase(), id);
+      else assert.ok(ids.filter((other) => other.toLowerCase() === id).length > 1, event.id);
+    }
+    const big = Array.from({ length: 20_000 }, (_, index) => ({ id: `${index.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000` }) as LifeEvent);
+    const started = performance.now();
+    refsOf(big);
+    assert.ok(performance.now() - started < 500, `${performance.now() - started}ms`);
+  });
+
+  it("refuses a delete in plain words, and an edit that changes nothing (8 Dec)", async () => {
+    const edit = spec("edit_event").input;
+    for (const tries of [
+      { title: "Meet up with Nef", date: "2026-12-10", action: "delete" },
+      { id: "111111", delete: true },
+      { ref: "111111", op: "remove" },
+      { ref: "111111", cancelled: true },
+    ]) {
+      const parsed = edit.safeParse(tries);
+      assert.equal(parsed.success, false);
+      assert.deepEqual(parsed.error!.issues.map((issue) => [issue.code, issue.message, (issue as { params?: unknown }).params]), [["custom", NO_DELETE_WORDS, { plain: true }]]);
+    }
+    assert.match(NO_DELETE_WORDS, /can't delete.*delete it in LifeOS on their phone, and don't try again/);
+    assert.match(spec("edit_event").description, /It can't delete/);
+    // An edit naming no field at all is refused before anything is looked up.
+    const bare = edit.safeParse({ ref: "111111" });
+    assert.deepEqual(bare.error!.issues.map((issue) => issue.message), [NOTHING_TO_CHANGE_WORDS]);
+    // Not a delete: a false flag, and a word that only looks like one.
+    assert.equal(edit.safeParse({ ref: "111111", title: "Cancel culture", delete: false }).success, false);
+    assert.equal(edit.safeParse({ ref: "111111", title: "Cancel culture" }).success, true);
+    // The same title and category it already has: nothing to send.
+    await refused(change("edit_event", { ref: "111111", title: "Weekly boss", category: "game" }), /Nothing to change: “Weekly boss” already looks like that in LifeOS, so nothing was sent\. LifeOS changes can't delete/);
+    assert.deepEqual(pendingFiles(), []);
   });
 
   it("leaves the kept snapshot as LifeOS wrote it while an edit is checked", async () => {
@@ -438,5 +539,14 @@ describe("lifeos add input from a live run", () => {
     const line = addReadBack(whole, "Asia/Kolkata");
     assert.match(line, /note “bring primogems”/);
     assert.doesNotMatch(line, /with a note/);
+  });
+});
+
+describe("lifeos events on one day", () => {
+  it("takes a single date as that whole day", async () => {
+    const connector = createLifeosConnector();
+    const action = connector.manifest.actions.find((a) => a.id === "events")!;
+    const parsed = (action as { input: { parse: (v: unknown) => unknown } }).input.parse({ date: "2026-12-14" });
+    assert.deepEqual(parsed, { from: "2026-12-14", to: "2026-12-14" });
   });
 });
