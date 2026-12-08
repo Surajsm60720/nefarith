@@ -25,9 +25,26 @@ export type CastMember = { id: string; displayName: string; shortName: string; d
 
 export type ConnectorTier = 'read' | 'draft' | 'write'
 export type ConnectorStatus = 'master_off' | 'off' | 'needs_secret' | 'needs_config' | 'error' | 'ready'
+/** What LifeOS answered about one change sent to it. */
+export type SyncReceipt = { intentId: string; status: 'applied' | 'rejected'; reason: string; at: string | null; change: string | null }
+
+/** LifeOS: its sync folder (picked in the Mac app), its last snapshot, and the changes sent to it. Never the data. */
+export type ConnectorSync = {
+  state: 'no_folder' | 'folder_problem' | 'waiting' | 'ready' | 'newer' | 'unreadable'
+  folderName: string | null
+  problem: string | null
+  exportedAt: string | null
+  stale: boolean
+  pending: number
+  lastRejection: SyncReceipt | null
+  receipts: SyncReceipt[]
+}
+
 export type Connector = {
   id: string
   name: string
+  /** 'plugin' when added from a file: it never borrows a built-in's logo. */
+  kind?: 'builtin' | 'plugin'
   blurb: string
   category: string
   icon: string
@@ -37,12 +54,14 @@ export type Connector = {
   askFirst: boolean
   status: ConnectorStatus
   statusText: string
-  actions: { id: string; tier: ConnectorTier; description: string; summary?: string }[]
+  actions: { id: string; tier: ConnectorTier; description: string; summary?: string; alwaysAsk?: boolean }[]
   secrets: { key: string; label: string; help: string; optional: boolean; set: boolean }[]
   accounts: { account: string; name: string; handle: string | null; email: string | null; status: 'ready' | 'needs_refresh' }[]
-  config: { key: string; label: string; type: 'url' | 'text'; placeholder?: string; required: boolean; value: string; source: 'saved' | 'env' | null; macOnly?: boolean }[]
+  config: { key: string; label: string; type: 'url' | 'text' | 'folder'; placeholder?: string; required: boolean; value: string; source: 'saved' | 'env' | null; macOnly?: boolean }[]
   lastUsedAt: string | null
   lastError: string | null
+  /** LifeOS: its sync folder and snapshot; absent for every other connector. */
+  sync?: ConnectorSync | null
 }
 export type ConnectorList = { master: { enabled: boolean; source: string }; connectors: Connector[] }
 
@@ -78,8 +97,9 @@ export function messageOf(error: unknown): string {
 
 export const languageTitle = (id: ReplyLanguage | undefined) => LANGUAGES.find((l) => l.id === id)?.title ?? 'Follow my message'
 
-/** A symbol for each connector, by id (the Mac uses its own logos). */
+/** A symbol for each connector, by id (the Mac uses its own logos; LifeOS shows its own icon here too). */
 export function connectorSymbol(id: string): string {
+  if (id === 'lifeos') return 'calendar.badge.clock'
   if (/calendar/.test(id)) return 'calendar'
   if (/weather/.test(id)) return 'cloud.sun.fill'
   if (/gmail|mail/.test(id)) return 'envelope.fill'
@@ -109,4 +129,52 @@ export function grouped(connectors: Connector[]): { title: string; connectors: C
   const groups = CATEGORIES.map((c) => ({ title: c.title, connectors: connectors.filter((x) => x.category === c.id) }))
   groups.push({ title: 'Other', connectors: connectors.filter((x) => !known.has(x.category)) })
   return groups.filter((g) => g.connectors.length > 0)
+}
+
+/** One line on the LifeOS page: `warn` when something needs doing. */
+export type SyncLine = { text: string; warn: boolean }
+
+/**
+ * What the LifeOS page says, from the hub's sync status, in the web's and the Mac's words. `when` words a
+ * time ("2 h ago"). The folder is picked in the Mac app, so this page only says which one it is.
+ */
+export function syncWords(sync: ConnectorSync, when: (iso: string) => string) {
+  const folder: SyncLine =
+    sync.state === 'no_folder'
+      ? { text: 'Pick the folder LifeOS syncs to in the Mac app.', warn: true }
+      : sync.state === 'folder_problem'
+        ? { text: sync.problem ?? 'Its folder can’t be read. Pick it again in the Mac app.', warn: true }
+        : { text: 'Folder chosen in the Mac app', warn: false }
+  let snapshot: (SyncLine & { badge: string }) | null = null
+  if (sync.state === 'waiting') snapshot = { text: 'Waiting for the first snapshot. Open LifeOS with sync on.', warn: false, badge: 'Waiting' }
+  else if (sync.state === 'newer') snapshot = { text: 'LifeOS’s snapshot is a newer format than this Nefarith. Update Nefarith to read it.', warn: true, badge: 'Newer format' }
+  else if (sync.state === 'unreadable') snapshot = { text: sync.problem ?? 'Its snapshot couldn’t be read.', warn: true, badge: 'Can’t read' }
+  else if (sync.state === 'ready') {
+    const at = sync.exportedAt ? when(sync.exportedAt) : ''
+    snapshot = sync.stale
+      ? { text: `From ${at || 'a while ago'}: over a week old. Open LifeOS to send a fresh one.`, warn: true, badge: 'Old' }
+      : { text: `From ${at || 'earlier'}.`, warn: false, badge: 'Read' }
+  }
+  const pending = sync.pending === 0 ? 'None waiting for LifeOS.' : `${sync.pending} ${sync.pending === 1 ? 'change' : 'changes'} waiting for LifeOS to open.`
+  const reason = sync.lastRejection?.reason.trim() ?? ''
+  const rejection = sync.lastRejection ? (reason ? `LifeOS rejected the last change: ${reason}` : 'LifeOS rejected the last change.') : null
+  return {
+    folderName: sync.folderName ?? (sync.state === 'no_folder' ? 'No folder yet' : 'LifeOS folder'),
+    folder,
+    snapshot,
+    pending,
+    rejection,
+    /** Whether there's anything to say about changes sent. */
+    changes: sync.pending > 0 || sync.lastRejection != null || sync.receipts.length > 0,
+    receipts: sync.receipts.slice(0, 3).map((receipt) => ({ ...receipt, title: receipt.change ?? 'A change from Nefarith', line: receiptLine(receipt, when) })),
+  }
+}
+
+/** "LifeOS made it. 2 h ago", or why it turned it down. */
+function receiptLine(receipt: SyncReceipt, when: (iso: string) => string): string {
+  const reason = receipt.reason.trim()
+  const what = receipt.status === 'applied' ? 'LifeOS made it' : reason ? `LifeOS turned it down: ${reason}` : 'LifeOS turned it down'
+  const said = what.endsWith('.') ? what : `${what}.`
+  const at = receipt.at ? when(receipt.at) : ''
+  return at ? `${said} ${at}` : said
 }

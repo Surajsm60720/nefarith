@@ -108,6 +108,7 @@ struct ConnectorLogo: View {
     static func art(_ id: String) -> Art? {
         switch id {
         case "anilist": .fullBleed("anilist.png")
+        case "lifeos": .fullBleed("lifeos.png")
         case "myanimelist": .fullBleed("myanimelist.svg")
         case "github": .tile(light: "github.svg", dark: "github-dark.svg", inset: 0.2)
         case "prometheus": .tile(light: "prometheus.svg", dark: nil, inset: 0.16)

@@ -1,17 +1,18 @@
 import { useState } from 'react'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Button, Callout, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, usePalette, type Palette } from '../../components/ui'
+import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, usePalette, type Palette } from '../../components/ui'
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
-import { connectorTile } from './ConnectorsScreen'
-import { connectorSymbol, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
+import { ConnectorIcon } from './ConnectorsScreen'
+import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorSync } from './shared'
 
 /**
  * One connector, as on the Mac's Settings › Connections page for it: its switch, the account,
  * its setup, Allow changes, what she can look up and change, and its status with Check.
  * Tokens and sign-ins are the Mac's: this page says whether they're there, never what they are.
+ * LifeOS adds its sync folder (picked on the Mac), its last snapshot, and what became of the changes sent to it.
  */
 
 type Check = { ok: boolean; detail?: string; error?: string }
@@ -78,11 +79,15 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
   const changes = connector.actions.filter((a) => a.tier !== 'read')
   const writes = changes.filter((a) => a.tier === 'write')
   const signsIn = connector.auth.kind === 'oauth'
+  // Every change is read back and waits for a yes (LifeOS): no "Ask me first" to turn off.
+  const alwaysAsks = writes.length > 0 && writes.every((a) => a.alwaysAsk === true)
+  // LifeOS's folder shows with its sync status, not as a setup field.
+  const setup = connector.sync ? { ...connector, config: connector.config.filter((f) => f.type !== 'folder') } : connector
 
   return (
     <SubPage>
       <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingHorizontal: space.xs }}>
-        <SymbolTile name={connectorSymbol(connector.id)} color={connectorTile(connector)} size={48} />
+        <ConnectorIcon connector={connector} size={48} />
         <View layout={{ flex: 1, gap: 2 }}>
           <Text fontSize={24} fontWeight="bold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
             {connector.name}
@@ -98,7 +103,9 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
 
       {signsIn ? <AccountSection connector={connector} /> : null}
 
-      {connector.config.length || connector.secrets.length ? <SetupSection connector={connector} onSave={(config) => patch({ config })} /> : null}
+      {connector.sync ? <SyncSection sync={connector.sync} /> : null}
+
+      {setup.config.length || setup.secrets.length ? <SetupSection connector={setup} onSave={(config) => patch({ config })} /> : null}
 
       {changes.length ? (
         <Section header="Changes">
@@ -107,14 +114,18 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
             detail={
               !connector.allowChanges
                 ? 'She only reads. Drafts and changes are refused.'
-                : connector.askFirst || !writes.length
-                  ? 'Drafts happen when you ask for one. Anything that changes your data waits for your yes.'
-                  : 'Drafts and changes happen when you ask for them.'
+                : connector.sync
+                  ? 'She reads each change back and waits for your yes. LifeOS makes it the next time it opens.'
+                  : alwaysAsks
+                    ? 'She reads each change back and waits for your yes.'
+                    : connector.askFirst || !writes.length
+                      ? 'Drafts happen when you ask for one. Anything that changes your data waits for your yes.'
+                      : 'Drafts and changes happen when you ask for them.'
             }
             right={<Toggle on={connector.allowChanges} onChange={(on) => void patch({ allowChanges: on })} />}
-            last={!(connector.allowChanges && writes.length)}
+            last={!(connector.allowChanges && writes.length && !alwaysAsks)}
           />
-          {connector.allowChanges && writes.length ? (
+          {connector.allowChanges && writes.length && !alwaysAsks ? (
             <Row
               title="Ask me first"
               detail={
@@ -168,6 +179,60 @@ function statusColor(connector: Connector, palette: Palette): number {
   if (connector.status === 'ready') return palette.good
   if (connector.status === 'error') return palette.danger
   return palette.warn
+}
+
+/** LifeOS: its folder (chosen in the Mac app), how old its snapshot is or why it can't be read, and the changes sent. */
+function SyncSection({ sync }: { sync: ConnectorSync }) {
+  const words = syncWords(sync, (iso) => relativeTime(iso))
+  return (
+    <>
+      <Section header="Sync folder">
+        <SyncRow symbol={sync.state === 'folder_problem' || sync.state === 'no_folder' ? 'exclamationmark.triangle.fill' : 'folder.fill'} title={words.folderName} detail={words.folder.text} warn={words.folder.warn} last={!words.snapshot} />
+        {words.snapshot ? <SyncRow title="Snapshot" detail={words.snapshot.text} warn={words.snapshot.warn} badge={words.snapshot.badge} last /> : null}
+      </Section>
+      {words.changes ? (
+        <Section header="Changes sent">
+          <SyncRow title={words.pending} detail={words.rejection ?? undefined} warn={words.rejection != null} last={words.receipts.length === 0} />
+          {words.receipts.map((receipt, index) => (
+            <SyncRow
+              key={receipt.intentId}
+              title={receipt.title}
+              detail={receipt.line}
+              badge={receipt.status === 'applied' ? 'Made' : 'Turned down'}
+              badgeWarns={receipt.status !== 'applied'}
+              last={index === words.receipts.length - 1}
+            />
+          ))}
+        </Section>
+      ) : null}
+    </>
+  )
+}
+
+/** A read-only row whose line can warn, with an optional word on the right. */
+function SyncRow({ symbol, title, detail, warn, badge, badgeWarns, last }: { symbol?: string; title: string; detail?: string; warn?: boolean; badge?: string; badgeWarns?: boolean; last?: boolean }) {
+  const palette = usePalette()
+  return (
+    <View layout={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: space.m }}>
+      {symbol ? <Icon name={symbol} size={18} color={warn ? palette.warn : palette.secondary} /> : null}
+      <View layout={{ flex: 1, gap: 3 }}>
+        <Text fontSize={17} color={palette.label} iosRenderer="label">
+          {title}
+        </Text>
+        {detail ? (
+          <Text fontSize={14} color={warn ? palette.warn : palette.secondary} lineHeight={19} iosRenderer="label">
+            {detail}
+          </Text>
+        ) : null}
+      </View>
+      {badge ? (
+        <Text fontSize={15} color={badgeWarns || warn ? palette.warn : palette.secondary} numberOfLines={1} iosRenderer="core-text">
+          {badge}
+        </Text>
+      ) : null}
+      {last ? null : <Divider />}
+    </View>
+  )
 }
 
 function AccountSection({ connector }: { connector: Connector }) {

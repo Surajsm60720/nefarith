@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
-import { View } from 'nitro-ui-renderer'
+import { Image, View } from 'nitro-ui-renderer'
+import type { ImageLoader } from 'nitro-ui-renderer/hybrids'
+import lifeosIcon from '../../assets/connectors/lifeos.png'
 import type { RootRoutes } from '../../App'
 import { Callout, Row, Section, SymbolTile, Toggle, usePalette } from '../../components/ui'
 import { RowNote, SubPage } from '../../components/settingsKit'
@@ -25,6 +27,24 @@ export function connectorLine(connector: Connector): string {
 
 export function connectorTile(connector: Connector): number {
   return connector.enabled && connector.status === 'ready' ? CONNECTOR_TILE : QUIET_TILE
+}
+
+/** Connectors with their own icon bundled in the app; the rest get a symbol tile. */
+const LOGOS: Readonly<Record<string, ImageLoader>> = { lifeos: lifeosIcon }
+
+/** A connector's icon: its own when the app has it (a file's connector never borrows one), else its symbol. */
+export function ConnectorIcon({ connector, size = 30 }: { connector: Connector; size?: number }) {
+  const palette = usePalette()
+  const logo = connector.kind !== 'plugin' && Object.hasOwn(LOGOS, connector.id) ? LOGOS[connector.id] : undefined
+  if (!logo) return <SymbolTile name={connectorSymbol(connector.id)} color={connectorTile(connector)} size={size} />
+  return (
+    <View
+      layout={{ width: size, height: size, overflow: 'hidden', borderWidth: 0.5 }}
+      style={{ cornerRadius: size * 0.26, cornerCurve: 'continuous', borderColor: palette.line }}
+    >
+      <Image image={logo} resizeMode="cover" layout={{ width: size, height: size }} />
+    </View>
+  )
 }
 
 export function ConnectorsScreen() {
@@ -87,7 +107,7 @@ export function ConnectorsScreen() {
             {group.connectors.map((connector, index) => (
               <Row
                 key={connector.id}
-                icon={<SymbolTile name={connectorSymbol(connector.id)} color={connectorTile(connector)} />}
+                icon={<ConnectorIcon connector={connector} />}
                 title={connector.name}
                 detail={master.enabled ? connectorLine(connector) : 'Connectors are off'}
                 chevron

@@ -9,6 +9,7 @@ type Logo = { kind: "tile"; light: string; dark?: string; inset: number } | { ki
 
 export const CONNECTOR_LOGOS: Readonly<Record<string, Logo>> = {
   anilist: { kind: "bleed", src: "anilist.png" },
+  lifeos: { kind: "bleed", src: "lifeos.png" },
   myanimelist: { kind: "bleed", src: "myanimelist.svg" },
   github: { kind: "tile", light: "github.svg", dark: "github-dark.svg", inset: 0.2 },
   prometheus: { kind: "tile", light: "prometheus.svg", inset: 0.16 },
