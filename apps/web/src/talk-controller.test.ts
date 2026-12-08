@@ -116,6 +116,27 @@ describe("hold to talk", () => {
     assert.equal(controller.isHolding, false);
   });
 
+  it("tells the hub a held clip was held, and a hands-free one wasn't (the camera takes only the first)", async () => {
+    const held: (boolean | undefined)[] = [];
+    const { controller, mics, advance } = setup({
+      submit: async (_clip, heard, _signal, wasHeld) => {
+        held.push(wasHeld);
+        heard();
+        return "replied";
+      },
+    });
+    controller.holdStart();
+    await tick();
+    mics[0]!.feed(0.08, 1000);
+    controller.holdEnd();
+    await tick();
+    controller.tap();
+    await tick();
+    speak(mics[1]!);
+    await advance(3000);
+    assert.deepEqual(held, [true, false]);
+  });
+
   it("throws the hold away, unsent, when the window loses focus mid-hold", async () => {
     const { controller, mics, submitted, state } = setup();
     controller.holdStart();

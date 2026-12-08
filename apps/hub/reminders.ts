@@ -724,6 +724,11 @@ export type ReminderEvent = {
   line: string;
   /** Sent again on connect because the page hadn't seen it: never a reason to switch chats. */
   replay?: boolean;
+  /**
+   * Added per stream on /api/events: this app says it out loud (it's on the device the owner
+   * used last, speaker.ts). False: show it, stay quiet. Missing (older hubs): say it as before.
+   */
+  speakHere?: boolean;
 };
 
 type SchedulerDb = Pick<

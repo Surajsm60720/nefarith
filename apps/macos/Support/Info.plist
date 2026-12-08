@@ -20,7 +20,7 @@
 	<key>NSHumanReadableCopyright</key><string>Nefarith</string>
 	<key>NSMicrophoneUsageDescription</key><string>Nefarith listens when you talk to a companion. Audio is turned into text on this Mac and isn't kept.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Nefarith listens for “Hey Nef”, “Hey Yuri” and the other wake phrases when you turn them on. Recognition happens on this Mac, and what it hears isn't kept.</string>
-	<key>NSCameraUsageDescription</key><string>Nefarith uses the camera only when you turn it on, so the companion on stage can look at you.</string>
+	<key>NSCameraUsageDescription</key><string>When you ask a companion “how do I look?” with the camera switch on in Settings, Nefarith takes one photo for that answer. It goes to your chat model and isn’t kept.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>Nefarith can listen to what's playing on your Mac when you ask, like a video you're watching together.</string>
 	<key>NSLocationUsageDescription</key><string>When you press Use My Location in Weather, your companion can tell you the weather where your Mac is. A rough position, about a kilometre, is used to fetch the forecast from Open-Meteo. She says “where you are” or your nearest saved place, and that name reaches the chat model; the position doesn’t.</string>
 	<key>NSLocationWhenInUseUsageDescription</key><string>When you press Use My Location in Weather, your companion can tell you the weather where your Mac is. A rough position, about a kilometre, is used to fetch the forecast from Open-Meteo. She says “where you are” or your nearest saved place, and that name reaches the chat model; the position doesn’t.</string>

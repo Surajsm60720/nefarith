@@ -94,6 +94,19 @@ export type StreamHandlers = {
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
 };
 
+/** A picture for one reply (capture.ts): JPEG as base64, and the line that says what it is. */
+export type LookAttachment = { mediaType: "image/jpeg"; data: string; label: string };
+
+/** The closing user turn with a picture in it: its label, the picture, then the hub lines. Null without one. */
+export function lookBlocks(image: LookAttachment | undefined, trailingContext: string | undefined) {
+  if (!image) return null;
+  return [
+    { type: "text" as const, text: image.label },
+    { type: "image" as const, source: { type: "base64" as const, media_type: image.mediaType, data: image.data } },
+    ...(trailingContext ? [{ type: "text" as const, text: trailingContext }] : []),
+  ];
+}
+
 /** The same messages with a cache breakpoint on the last one. */
 export function withCacheBreakpoint<M extends { role: "user" | "assistant"; content: string }>(messages: M[]) {
   return messages.map((message, index) =>
@@ -243,6 +256,13 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       forceToolFirst?: boolean;
       /** What a quiet round after a save wrote (never shown or spoken); the caller keeps only a summon/hand_back line. */
       onQuietText?: (text: string) => void;
+      /**
+       * One picture the owner asked her to look at (capture.ts), sent with its label on the user side after
+       * the conversation, beside the hub lines: never stored, never in the cached prefix, never replayed.
+       */
+      image?: LookAttachment;
+      /** Calls the request off (the owner hung up on a turn that carries a picture). */
+      signal?: AbortSignal;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -266,9 +286,12 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       // (the conversation so far), never on the per-turn hub lines after it,
       // so the next turn reads this one's cache. A gateway adds its own markers.
       const stable = ownCache ? withCacheBreakpoint(built) : built;
-      const messages: unknown[] = args.trailingContext
-        ? [...stable, { role: "user" as const, content: args.trailingContext }]
-        : [...stable];
+      const closing = lookBlocks(args.image, args.trailingContext);
+      const messages: unknown[] = closing
+        ? [...stable, { role: "user" as const, content: closing }]
+        : args.trailingContext
+          ? [...stable, { role: "user" as const, content: args.trailingContext }]
+          : [...stable];
 
       let raw = "";
       let ttftMs: number | null = null;
@@ -309,7 +332,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
                 ? { tool_choice: { type: "any" } }
                 : {}
               : {}),
-          } as Parameters<typeof client.messages.stream>[0]);
+          } as Parameters<typeof client.messages.stream>[0], args.signal ? { signal: args.signal } : undefined);
 
           stream.on("text", (delta) => {
             if (!delta) return;

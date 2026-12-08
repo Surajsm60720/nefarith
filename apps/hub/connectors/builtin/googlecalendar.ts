@@ -1,6 +1,6 @@
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
 import { ownerTimeZone } from "../../reminders.ts";
-import { clip } from "./http.ts";
+import { clip, guardedFetch } from "./http.ts";
 import {
   accountsFor,
   eachAccount,
@@ -117,7 +117,7 @@ export function readEventKey(key: string): { eventId: string; calendarId?: strin
 const canWrite = (calendar: CalendarEntry) => calendar.accessRole === "owner" || calendar.accessRole === "writer";
 const calendarName = (calendar: CalendarEntry) => calendar.summaryOverride?.trim() || calendar.summary?.trim() || calendar.id;
 
-export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now(), timeZone: ownerTimeZone }): ConnectorAdapter {
+export function createGoogleCalendarConnector(deps: GoogleDeps = { fetch: guardedFetch, now: () => Date.now(), timeZone: ownerTimeZone }): ConnectorAdapter {
   const calendarsCache = new Map<string, { at: number; list: CalendarEntry[] }>();
 
   /** The account's calendars: shown ones first, primary at the top. Kept for a minute. */

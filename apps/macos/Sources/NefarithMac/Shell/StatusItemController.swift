@@ -152,6 +152,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         bring.submenu = sub
         menu.addItem(bring)
 
+        let everyone = action("Invite Everyone", #selector(inviteEveryone))
+        everyone.image = NSImage(systemSymbolName: "person.3", accessibilityDescription: nil)
+        everyone.showImage()
+        menu.addItem(everyone)
+
         if let waiting = MemoryBadge.text(model.memoriesWaiting) {
             let memories = action(waiting, #selector(openWaitingMemories))
             memories.image = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)
@@ -199,6 +204,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func talkNow() { actions.talk() }
     @objc private func openTheatre() { actions.showTheatre() }
     @objc private func openWaitingMemories() { actions.showWaitingMemories() }
+    @objc private func inviteEveryone() { actions.inviteEveryone() }
     @objc private func openSettings() { actions.showSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func summon(_ sender: NSMenuItem) {

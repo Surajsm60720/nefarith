@@ -97,6 +97,17 @@ describe("managing chats", () => {
     assert.ok(Date.now() - Date.parse(row.last_active_at) < 60_000);
   });
 
+  it("opens a roundtable on request, listed as one", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/threads", payload: { roundtable: true } });
+    assert.equal(res.statusCode, 201);
+    const thread = res.json().thread as { id: string; title: string; roundtable: number };
+    assert.equal(thread.title, "Roundtable");
+    assert.equal(thread.roundtable, 1);
+    const row = (await listed()).find((chat) => chat.id === thread.id) as { roundtable?: number } | undefined;
+    assert.equal(row?.roundtable, 1);
+    assert.equal((await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.roundtable, 0);
+  });
+
   it("deletes a chat, hides it everywhere during the undo window, and restores it", async () => {
     const id = await create();
     await say(id);

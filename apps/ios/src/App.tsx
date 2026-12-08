@@ -17,6 +17,7 @@ import { NicknamesScreen } from './screens/settings/NicknamesScreen'
 import type { MemoryFilter, MemoryKind } from './library'
 import { refreshConnection, useApp } from './state'
 import { reconnectNow, startSync, stopSync } from './sync'
+import { startVoiceRoute } from './voiceRoute'
 
 export type RootRoutes = {
   Home: undefined
@@ -64,6 +65,8 @@ export function App() {
   useEffect(() => {
     if (!paired) return
     startSync()
+    // One speaker at a time, and reminders as notifications on this phone.
+    startVoiceRoute()
     return () => stopSync()
   }, [paired])
   useEffect(() => {

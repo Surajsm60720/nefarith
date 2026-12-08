@@ -35,6 +35,8 @@ type Props = {
   cast: CastAgent[];
   activeId: string;
   speakingId: string | null;
+  /** A roundtable: everyone is at the table; `waiting` are still to speak this round, in order. */
+  table?: { waiting: readonly string[] } | null;
   presence: PresenceState;
   /** The live voice level and mouth (the page writes it each frame, and the stage's --amp with it). */
   voice: RefObject<VoiceFrame>;
@@ -52,6 +54,8 @@ type Props = {
   onStageStatus: (status: StageStatus, detail: string) => void;
   /** English under the dialogue line when it's Japanese. */
   gloss?: string;
+  /** She's looking at the owner's screen, or at them through the camera, for this turn. */
+  looking?: "screen" | "camera" | null;
   /** What the owner just said, shown above her line while she answers. */
   heard?: { text: string; gloss?: string; spoken: boolean } | null;
   /** Memory notes from this turn, above the dialogue box. */
@@ -66,6 +70,7 @@ export function Stage({
   cast,
   activeId,
   speakingId,
+  table,
   presence,
   voice,
   stageRef,
@@ -77,6 +82,7 @@ export function Stage({
   onStageStatus,
   gloss,
   heard,
+  looking,
   notes,
   lineActions,
 }: Props) {
@@ -91,7 +97,8 @@ export function Stage({
       data-state={state}
       data-emotion={presence.emotion}
       data-phase={phase}
-      aria-label="Stage"
+      data-table={table ? "" : undefined}
+      aria-label={table ? "Stage, everyone at the table" : "Stage"}
     >
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
@@ -114,6 +121,12 @@ export function Stage({
 
       <div className="stage-front">
         {notes}
+        {looking ? (
+          <p className="look-cue" role="status">
+            <span className="look-dot" aria-hidden="true" />
+            {looking === "screen" ? "Looking at your screen" : "Looking at you through the camera"}
+          </p>
+        ) : null}
         {heard ? (
           <p className="heard">
             <span className="heard-label">{heard.spoken ? "You said" : "You"}</span>
@@ -148,10 +161,11 @@ export function Stage({
         {lineActions}
       </div>
 
-      <nav className="cast" aria-label="Companions">
+      <nav className="cast" aria-label={table ? "At the table" : "Companions"}>
         {cast.map((member) => {
           const active = member.id === activeId;
           const speaking = member.id === speakingId;
+          const waiting = Boolean(table?.waiting.includes(member.id)) && !speaking;
           const tint = glowFor(member.id, member.accent);
           // Only the one on stage moves; the others rest, so the strip costs nothing while idle.
           const markPhase: PresencePhase = speaking ? "speaking" : active ? phase : "idle";
@@ -161,14 +175,16 @@ export function Stage({
               type="button"
               className="token"
               aria-pressed={active}
-              aria-label={`${member.displayName}${active ? ", on stage" : ""}`}
+              aria-label={`${member.displayName}${active ? ", on stage" : ""}${waiting ? ", about to speak" : ""}`}
               data-speaking={speaking || undefined}
+              data-waiting={waiting || undefined}
               title={member.shortName === member.displayName ? member.displayName : `${member.displayName}, “${member.shortName}” for short`}
               style={{ ["--token" as string]: member.accent, ["--token-glow" as string]: tint }}
               onClick={() => onSelect(member.id)}
             >
               <span className="token-sigil" aria-hidden="true">
-                {active || speaking ? (
+                {/* At the table everyone is present: each seat shows her mark (still unless she's on stage). */}
+                {active || speaking || table ? (
                   <PresenceMark phase={markPhase} level={active ? level : undefined} tint={tint} />
                 ) : (
                   member.displayName.charAt(0)

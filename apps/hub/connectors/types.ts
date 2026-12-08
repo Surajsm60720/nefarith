@@ -67,6 +67,11 @@ export type ConnectorAction = {
   input: z.ZodType;
   /** A write's kind of change; left out, it's read from the id (add/create → add, delete/remove → delete, else edit). Drafts are "draft". */
   change?: WriteKind;
+  /**
+   * Inputs whose words she chooses and that go to the service as they are (a file's free-text params).
+   * In a turn that already read outside data, a connector from a file won't send them (gateway.ts).
+   */
+  sendsWords?: readonly string[];
   /** One plain sentence saying what a draft or write will do, read back before it runs. Gets the parsed params. */
   summary?(params: unknown): string;
   /**
@@ -88,6 +93,31 @@ export type ConnectorAction = {
    * comes back with). Left out, the hub tries `undo` with no result.
    */
   undoable?(run: { params: unknown; before?: unknown }): string | null;
+  /**
+   * The other kinds of request that also ask for this one (Files' edit: "add milk to shopping.md" asks for
+   * an add, and appending is how it's done). Its own kind always counts.
+   */
+  asks?: readonly WriteKind[];
+  /** Always read back and waits for a yes, whatever "Ask me first" says (a file edit). */
+  alwaysAsk?: boolean;
+  /**
+   * Only the hub's undo runs it (it puts back a change that ran: removes a file Files added, restores an
+   * edited one). She can't call it, and it's never listed.
+   */
+  undoOnly?: boolean;
+  /**
+   * It reads the owner's own text (a file): the rest of the turn is treated as having read words anyone
+   * could have written, so changes elsewhere wait for a yes and can't go to an address only that text named.
+   */
+  readsText?: boolean;
+  /** Param names whose values never reach the audit (a file's new text). */
+  auditHide?: readonly string[];
+  /** The audit row's summary for a read (path and size, never contents), from its params and result. */
+  audit?(params: unknown, result: unknown): string;
+  /** The read-back as kept in the audit: what it would write left out. */
+  auditSummary?(summary: string): string;
+  /** About how much of its result she gets (RESULT_CAP when left out): a file's page is bigger. */
+  resultCap?: number;
 };
 
 export type ConnectorSecret = {
@@ -99,8 +129,28 @@ export type ConnectorSecret = {
 };
 export type ConnectorConfigField = { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean };
 
-export type ConnectorCategory = "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar";
-export const CONNECTOR_CATEGORIES = ["system", "day", "media", "coding", "homelab", "mail", "calendar"] as const satisfies readonly ConnectorCategory[];
+/** "other": connectors added from a manifest file. */
+export type ConnectorCategory = "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar" | "other";
+export const CONNECTOR_CATEGORIES = ["system", "day", "media", "coding", "homelab", "mail", "calendar", "other"] as const satisfies readonly ConnectorCategory[];
+
+/**
+ * A connector added from a manifest file (manifest.ts): where it came from and where it goes, shown
+ * in Settings and kept with it.
+ */
+export type PluginInfo = {
+  /**
+   * A fresh id per install. The Mac app keeps this file's tokens and address under it
+   * (`<id>~<install>`), so a later file with the same id never gets them.
+   */
+  install: string;
+  /** The fixed address from the file ("https://en.wikipedia.org"), or "" when the owner types it. */
+  address: string;
+  /** Where requests and tokens go: the fixed host, or the typed address' host once there is one ("" before). */
+  host: string;
+  /** The owner types the address in the Mac app (an address on their network). */
+  ownerTyped: boolean;
+  installedAt: string;
+};
 
 export type ConnectorAuth =
   | { kind: "none" }
@@ -137,6 +187,25 @@ export type ConnectorManifest = {
    */
   secretsOneOf?: string[][];
   config: ConnectorConfigField[];
+  /** Set for a connector added from a manifest file (`kind: "plugin"`). */
+  plugin?: PluginInfo;
+  /** Works in the folders the owner picked in the Mac app (Files): the gateway hands them over as `ctx.files`. */
+  usesFolders?: boolean;
+};
+
+/** A folder the owner picked in the Mac app: read in it, or also write. `path` is its real path, as checked then. */
+export type FolderMode = "read" | "write";
+export type FileFolder = { id: string; path: string; name: string; mode: FolderMode; addedAt: string };
+
+/** What Files gets: the folders, where edit backups go, and what's never touched even inside a folder. */
+export type FilesAccess = {
+  folders: readonly FileFolder[];
+  /** Where an edited file's copy is kept for undo; null when this hub keeps none (edits refuse). */
+  backupDir: string | null;
+  /** Real paths never read or written (the repo, the hub's data and database, its logs). */
+  protect: readonly string[];
+  /** The owner's home folder (its real path): ~/Library is never touched. */
+  home: string;
 };
 
 /** A signed-in account as the hub keeps it: who, never a token. */
@@ -168,6 +237,8 @@ export type AdapterContext = {
   /** A secret for a given account, for adapters that read across all of them. */
   secretFor(account: string, key: string): string | undefined;
   signal: AbortSignal;
+  /** Files only (`usesFolders`): the folders the owner picked and the hub's limits. */
+  files?: FilesAccess;
 };
 
 export type CheckResult = { ok: true; detail?: string } | { ok: false; error: string };
@@ -228,7 +299,7 @@ export type ConnectorView = {
   status: ConnectorStatus;
   statusText: string;
   /** `summary` is `description` for people: no parameter notes, "you" for the owner (Settings pages). */
-  actions: { id: string; tier: ConnectorTier; description: string; summary: string }[];
+  actions: { id: string; tier: ConnectorTier; description: string; summary: string; sendsWords?: string[] }[];
   /** Connector-wide secrets (account `default`): set or missing, never the value. */
   secrets: { key: string; label: string; help: string; optional: boolean; set: boolean; source: SecretSource | null; envName: string }[];
   /** Signed-in accounts; empty for a connector without sign-in (its one implicit account is `default`). */
@@ -250,9 +321,20 @@ export type ConnectorView = {
   }[];
   lastUsedAt: string | null;
   lastError: string | null;
+  /** Added from a manifest file: where it goes. Absent for the built-ins. */
+  plugin?: PluginInfo;
+  /**
+   * Files: the folders the owner picked (added only in the Mac app; any client may remove one). `problem`
+   * says why one can't be used now (gone, moved, replaced by a link), else null.
+   */
+  folders?: { id: string; name: string; path: string; mode: FolderMode; addedAt: string; problem: string | null }[];
 };
 
 export type ConnectorsView = {
   master: { enabled: boolean; source: MasterSource };
   connectors: ConnectorView[];
+  /** Files removed from this hub, by install (newest first): the Mac app deletes the tokens it kept for them. */
+  removed?: { id: string; install: string; removedAt: string }[];
+  /** This hub's id (devices.ts), so the Mac app acts on `removed` only for installs it saw on this hub. */
+  hub?: string;
 };

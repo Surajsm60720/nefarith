@@ -4,6 +4,8 @@ export type ChatSummary = {
   id: string;
   title: string;
   long_session: number;
+  /** 1 for a roundtable ("Invite everyone"): all five present. */
+  roundtable?: number;
   active_agent_id?: string;
   voice_locale?: string;
   /** The newest message, or when the chat was made if it has none. */

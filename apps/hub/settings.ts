@@ -17,6 +17,11 @@ export const BRIDGE_STATES = ["on", "off"] as const;
 /** Master switch for connectors (outside data she can read). Each connector is still off on its own. */
 export const CONNECTOR_STATES = ["on", "off"] as const;
 /**
+ * Screen and camera questions (capture.ts): she may look when the owner asks. Off by default; only the
+ * Mac app may turn either on (app.ts), any surface may turn it off.
+ */
+export const LOOK_STATES = ["on", "off"] as const;
+/**
  * What language the companions reply in. `auto` follows each message (English,
  * or Japanese when the owner writes in Japanese); `en` stays in English; `jp`
  * starts new chats in Japanese. A chat's own EN/JP switch (`voice_locale`)
@@ -83,6 +88,8 @@ export const settingsPatch = z
     replyLanguage: z.enum(REPLY_LANGUAGES).nullable(),
     bridges: z.enum(BRIDGE_STATES).nullable(),
     connectors: z.enum(CONNECTOR_STATES).nullable(),
+    lookScreen: z.enum(LOOK_STATES).nullable(),
+    lookCamera: z.enum(LOOK_STATES).nullable(),
   })
   .partial()
   .strict();
@@ -99,6 +106,8 @@ export type Settings = {
   replyLanguage: Resolved<ReplyLanguage>;
   bridges: Resolved<(typeof BRIDGE_STATES)[number]>;
   connectors: Resolved<(typeof CONNECTOR_STATES)[number]>;
+  lookScreen: Resolved<(typeof LOOK_STATES)[number]>;
+  lookCamera: Resolved<(typeof LOOK_STATES)[number]>;
 };
 
 export type SettingsEnv = {
@@ -187,6 +196,9 @@ function resolveBridges(owner: string | undefined, env: string | undefined): Res
   return pick(BRIDGE_STATES, owner, fromEnv && ["1", "on", "true", "yes"].includes(fromEnv) ? "on" : undefined, "on");
 }
 
+/** The settings row that says who set the chat backend last (`markChat`); not a setting itself. */
+const CHAT_SET_BY = "chatSetBy";
+
 export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
   db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   const read = db.prepare(`SELECT key, value FROM settings`);
@@ -210,11 +222,25 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       replyLanguage: pick(REPLY_LANGUAGES, set.replyLanguage, undefined, "auto"),
       bridges: resolveBridges(set.bridges, env.bridges),
       connectors: resolveBridges(set.connectors, env.connectors),
+      lookScreen: pick(LOOK_STATES, set.lookScreen, undefined, "off"),
+      lookCamera: pick(LOOK_STATES, set.lookCamera, undefined, "off"),
     };
   }
 
   return {
     resolve,
+    /**
+     * Who last set the chat backend: "macos" (the Mac app) or "other" (a page or a phone). Kept beside
+     * the settings, never sent to a surface as one: a picture (capture.ts) goes only to a backend the Mac
+     * app set, or the one the hub was started with.
+     */
+    markChat(by: "macos" | "other", now = new Date()): void {
+      upsert.run(CHAT_SET_BY, by, now.toISOString());
+    },
+    /** The chat backend is the hub's own (env or default), or the Mac app set it last. */
+    chatConfirmed(): boolean {
+      return resolve().chat.source !== "owner" || owner()[CHAT_SET_BY] === "macos";
+    },
     /** Applies a validated patch: a value sets it, null goes back to env/default. Returns what changed. */
     apply(patch: SettingsPatch, now = new Date()): SettingKey[] {
       const before = resolve();

@@ -11,7 +11,8 @@ export * from '#nitro/Talk'
  * Native so the Action button can use it without the app's screens running.
  *
  * Events come as (name, JSON): the hub's turn events (heard, unheard, user, agent, mood,
- * delta, sentence, action, memory, done, error) plus phase, level, clip, notice, timing.
+ * delta, sentence, action, memory, done, error) plus phase, level, clip, notice, timing, and
+ * app ({state: 'active' | 'background'}: the app came to the front or went to the background).
  */
 @iOS({ language: 'swift', implementation: { className: 'HybridTalk' } })
 export declare class Talk extends HybridObject {
@@ -37,6 +38,20 @@ export declare class Talk extends HybridObject {
   takePendingLink(): string | undefined
   /** When the Action button (or the Control, Siri, Shortcuts) last started a conversation, in ms since 1970; 0 if never. */
   actionButtonLastUsed(): number
+  /**
+   * One speaker at a time: the hub's `speaker` event. `here` false stops her voice on this phone
+   * (it plays on the device used last, named `name`). `live`: the event stream is up. `speak`:
+   * Speak replies is on. Together they decide whether reminders ring or are said in the app.
+   * `seq`: the event's; one older than this phone's own claim is ignored.
+   */
+  setVoiceRoute(here: boolean, live: boolean, speak: boolean, name: string, seq: number): void
+  /**
+   * A reminder went off and this phone says it: her line in her voice, with the stage. Skipped if
+   * it was said here already, or (`replay`, sent again on reconnect) its notification rang here.
+   */
+  sayReminder(threadId: string, messageId: string, agentId: string, line: string, reminderId: number, dueAt: string, replay: boolean): void
+  /** Bring the phone's reminder notifications up to date with the hub (after a `reminders` change). */
+  syncReminders(): void
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

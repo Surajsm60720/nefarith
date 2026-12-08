@@ -2,7 +2,7 @@ import { z } from "zod";
 import { macRequests, MacUnavailable, type MacReply } from "../../mac-requests.ts";
 import { withAliases } from "../params.ts";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
-import { bodyReason, clip, requestJson, type FetchLike } from "./http.ts";
+import { bodyReason, clip, guardedFetch, requestJson, type FetchLike } from "./http.ts";
 import { AIR_CURRENT, AIR_HOURLY, shapeAir } from "./weather-air.ts";
 import { CURRENT_VARS, DAILY_VARS, FIELDS, HOURLY_VARS, localNow, shapeCompare, shapeForecast, type Field, type Forecast, type Place } from "./weather-shape.ts";
 import { MAX_DAYS, MAX_HOURS, parseWhen, WHEN_HELP } from "./weather-window.ts";
@@ -104,7 +104,7 @@ export type LocationChannel = {
   onConnect?(listener: () => void): () => void;
 };
 export type WeatherDeps = { fetch: FetchLike; now: () => number; mac: LocationChannel; locationTimeoutMs?: number };
-const realDeps: WeatherDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now(), mac: macRequests };
+const realDeps: WeatherDeps = { fetch: guardedFetch, now: () => Date.now(), mac: macRequests };
 
 /** What the Mac said about where it is. */
 type Fix = { ok: true; latitude: number; longitude: number } | { ok: false; why: string; silent?: boolean };

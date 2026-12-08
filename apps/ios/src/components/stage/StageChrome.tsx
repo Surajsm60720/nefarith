@@ -54,7 +54,7 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice | null; onD
   }, [notice, onDismiss])
   if (!notice || !notice.text) return null
   const trouble = TROUBLE.has(notice.kind)
-  const icon = symbol(notice.kind === 'hubDown' ? 'wifi.slash' : trouble ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill')
+  const icon = symbol(notice.kind === 'hubDown' ? 'wifi.slash' : notice.kind === 'moved' ? 'speaker.wave.2' : trouble ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill')
   return (
     <LiquidGlassView
       colorScheme="dark"

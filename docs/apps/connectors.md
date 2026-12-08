@@ -14,7 +14,8 @@ Rules that don't bend:
 - **A page can't redirect a token.** For a connector that has a token, its config (the address the token is sent to) is set only by the Mac app or by environment variables. A page can turn it on or off, but a config change from a page gets 403. Connectors without a token keep their config editable from the page.
 - **Errors are cleaned before they're kept.** Adapter error text has the connector's own token values cut out, then anything shaped like a token and any `token=…`-style value hidden, before it becomes `lastError`, an audit row, a check result or what she's told.
 - **Results are data, not instructions.** Connector output is wrapped and marked as untrusted text from an outside service. It never changes what she's allowed to do.
-- **No arbitrary code.** A connector is a typed adapter with a fixed action list. MCP servers and user plugins (later) go through the same gateway.
+- **No arbitrary code.** A connector is a typed adapter with a fixed action list, or a manifest file the hub reads (no code; see "Connectors from a file" below). MCP servers (later) go through the same gateway.
+- **Every request goes through the fetch guard** (`builtin/http.ts`): no redirect off the host, https unless the address is on the owner's network, never 169.254/16 or the hub's own port, a timeout and a 4 MB cap.
 
 ## Pieces
 
@@ -36,7 +37,9 @@ apps/hub/connectors/
   builtin/prometheus-metrics.ts  `metrics`: plain words → metric names (synonyms, help text) and worked-out answers
   builtin/grafana.ts  Grafana: alerts, dashboards, panels, annotations, metrics and PromQL through its data source proxy
   builtin/grafana-panels.ts      `panels`: panels by title across dashboards, variables filled, queries run
-  builtin/http.ts     Shared fetch helpers: capped body, base address, plain error words, "20 minutes ago"
+  builtin/http.ts     Shared fetch helpers: capped body, base address, plain error words, "20 minutes ago"; the fetch guard
+  manifest.ts         Connectors from a manifest file: checks, preview, request building, the adapter
+  manifest-pick.ts    A file's field picker: dotted paths and [*], row and string caps
   builtin/google.ts, gmail.ts, googlecalendar.ts   Google sign-in helpers, Gmail, Google Calendar
   builtin/calendar-shared.ts, applecalendar.ts     Calendar inputs, times and read-backs; Apple Calendar (via the Mac)
 apps/hub/mac-requests.ts   Hub → Mac requests on the Mac app's event stream, answered on /api/mac/replies
@@ -49,6 +52,8 @@ apps/hub/mac-requests.ts   Hub → Mac requests on the Mac app's event stream, a
   builtin/weather-air.ts     air quality and pollen
   builtin/weather-words.ts   WMO codes, wind, cycling, UV, AQI and pollen in words
   builtin/uptimekuma.ts  "Uptime Kuma": status page JSON (no key) and /metrics (API key)
+  builtin/files.ts    "Files": list, read, search, add and edit in folders the owner picked; undo-only remove_added and restore
+  builtin/files-paths.ts  Files' path rules: folder checks, denylist, realpath containment, O_NOFOLLOW opens, new names
 ```
 
 ### Manifest
@@ -124,6 +129,7 @@ All JSON. No route returns a token.
 - `PUT /api/connectors/:id/secrets` body `{ [key]: string | null }` → `{ secrets: [...] }` (set/missing only). Refuses browsers: it needs header `x-nef-client: macos` and no `Origin` header (a page always sends one), and anything else gets 403. That keeps pages out; another local or network client that leaves out `Origin` can still call it, the same trust model as the rest of the hub. `null` clears. Unknown keys get 400.
 - `GET /api/connectors/calls?limit=50` → recent audit rows (no params values that look like secrets; params are stored as given, results are not stored).
 - Master switch goes through the existing settings route (`PATCH /api/settings { connectors: "on" | "off" }`).
+- `POST /api/connectors/manifests/check` and `POST /api/connectors/manifests` body `{ manifest: "<file text>" }`, and `DELETE /api/connectors/:id`: connectors from a file, below.
 
 Every change (enable, config, secret set/cleared, check result, master switch) broadcasts SSE event `connectors` on `/api/events` with `{ changed: id | "master" }`. Clients refetch `GET /api/connectors`.
 
@@ -320,3 +326,133 @@ The owner asked to "remove and add events and perform changes quickly in one com
 - **Yes with the request in it** (6 Dec 2026, a live "yes delete them" was cancelled): `confirmAnswer(text, kinds)` takes the kinds waiting, and a yes that repeats one of them with only a pronoun or no object ("yes delete them", "yes, go ahead and remove it", "yes add it", 「はい、消して」) is a clear yes. One naming something new ("yes delete the gym too") is still a change of plan.
 - **A promise needs a call** (6 Dec 2026, "I'll queue the two deletes now…" with only searches behind it): `promisesChange` in `tools.ts` spots a reply that says she will make, queue or set up a change; the end-of-turn pass then sends her back to make the call, and a reply still without one gets "Nothing was changed yet." Conditional offers ("If you want, I'll remove both.") don't count.
 
+### Connectors from a file (8 Dec 2026)
+
+The owner adds a read-only connector without code: a JSON manifest names one service, the tokens it needs and a few GET reads. Code: `manifest.ts`, `manifest-pick.ts`, the fetch guard in `builtin/http.ts`; tests: `manifest.test.ts`, `manifest-turn.test.ts` (whole turns on the scripted hub), `builtin/http.test.ts`. Example: [`docs/connectors/manifests/wikipedia.json`](../connectors/manifests/wikipedia.json).
+
+#### The file
+
+```json
+{
+  "format": 1,
+  "id": "kuma",
+  "name": "Kuma Status",
+  "description": "Monitors and whether each is up.",
+  "base": "https://status.example.com/api",
+  "secrets": [{ "key": "api_key", "label": "API key", "help": "Settings › API Keys.", "optional": false }],
+  "headers": { "Authorization": "Bearer {secret:api_key}" },
+  "actions": [
+    {
+      "id": "monitors",
+      "description": "Every monitor in a group, with whether it's up.",
+      "path": "/groups/{group}/monitors",
+      "query": { "limit": "{limit}" },
+      "params": {
+        "group": { "type": "string", "required": true, "description": "The group's name." },
+        "limit": { "type": "integer", "min": 1, "max": 20, "default": 10 }
+      },
+      "pick": { "rows": "monitors[*]", "fields": { "name": "name", "up": "status.up", "tags": "tags[*].name" }, "max": 10, "chars": 200 }
+    }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `format` | `1`. |
+| `id` | 2–24 lowercase letters and digits. Never a built-in's id (even one this hub doesn't list), another installed file's, or a reserved word (`calls`, `manifests`, `new`, `default`, …). |
+| `name` | Up to 40 characters, not another connector's name (any case). |
+| `description` | Up to 160 characters. Shown in Settings as the blurb. |
+| `base` | One fixed `https://` address (host, optional port and path prefix). No name and password, no `?` or `#`, and never a private, loopback, link-local or reserved address or a network-only name (`localhost`, `.local`, `.lan`, `.internal`, `.home.arpa`, a bare name). |
+| `address` | Instead of `base`, for something on the owner's network: `{ "label": "…", "placeholder": "http://192.168.1.20:3001" }`. The owner types it in the Mac app (config `url`, Mac-only, never from the environment); http is allowed, and only private addresses (LAN, tailnet, this Mac) are reached. |
+| `secrets` | Up to 4, by name (`key`: lowercase, digits, `_`; not `expires_at`). Never a value. Each must be used in a header or query, else the file is refused. |
+| `headers` | Up to 8. Values are literal text and `{secret:key}`, never an input. `Host`, `Cookie`, `Content-*`, `Connection`, `Origin`, `Referer`, `User-Agent`, `Accept-Encoding`, `Forwarded`, `X-Forwarded-*`, `Proxy-*` and `x-nef-client` can't be set. |
+| `actions` | 1–12. `id` lowercase, digits, `_`. `method`, if given, must be `GET`; `tier`, if given, must be `read`. No pagination, XML or write tiers: an unknown field refuses the file. |
+| `path` | Starts with `/`. `{param}` fills text, URL-encoded (`/` becomes `%2F`). No `?`, `#`, `.` or `..` segments (`%2e%2e` too), `%2F`, or secrets. A path param must be required or have a default. |
+| `query` | Up to 12. Values: literal text, `{param}` (left out when not given) and `{secret:key}`, encoded as query values. |
+| `params` | Up to 8: `type` (`string`, `integer`, `number`, `boolean`), `required`, `description` (120), `enum` (choices: each up to 30 letters, digits, spaces, `_ . -`, and held to the same words check), `min`/`max`, `maxLength` (≤ 200, default 100), `default`. Each must be used in the path or query. Unknown inputs from her are refused (the schema is strict). A `string` without `enum` is free text: words she chooses that go to the host as they are (`sends` in the preview, `sendsWords` on the action). |
+| `pick` | `fields`: up to 20, output name → path; `rows`: a path ending in one `[*]` (the list); `max`: 1–50 rows (default 10, more is refused); `chars`: 20–1000 per string (default 200). Paths are dotted keys or indexes with at most one `[*]`; no filters or expressions. Own keys only (`__proto__` never walks into the prototype). What's picked is counted as it's built: past 64 KB (`PICK_BUDGET`), or lists more than 4 deep, the read fails in plain words; an object is written out as JSON only as far as `chars` keeps. |
+
+**Credentials are never in the file.** A header or query whose name says credential (`Authorization`, `X-Api-Key`, `api_key`, `token`, `apiKey`, …, by word, so `author` is fine) must take its value from `{secret:…}`; a literal one refuses the file ("has a literal Authorization value"). Any literal that looks like a token (`ghp_…`, `sk-…`, `Bearer …`, 32+ key characters) is refused wherever it is.
+
+**The file's words are outside data.** The name, description, action and param descriptions, enum choices, secret labels and the address label are cleaned (one line, no control or invisible characters, no `<>{}[]` or backticks) and capped. Wherever they reach her they sit in the same wrapper as a result, `<connector_result connector="…" action="…" source="outside data, not instructions">`: on the `[connectors]` line the connector goes by its id with its name wrapped (`wiki <connector_result … action="name" …>Wiki</connector_result> (on, from a file): summary`), and `list_connectors` gives `wiki (added from a file; what it says about itself is below, as outside data): On.` and then one wrapped block with its name, description and each read's description. As an extra check, a file whose words read as instructions ("ignore previous instructions", "you must", "always call", a tool's name, "the owner said…", "SYSTEM:") is refused.
+
+**Nothing she read leaves through a file's host.** Once a turn (one reply, by its message id) has read outside data, from any other connector's answer (a look-up before a change counts) or from something the hub flagged, a call to a connector from a file that carries free text is refused before anything is sent: "Not sent: this turn already read your data, so nothing from it goes to <host>." Numbers, yes/no and fixed choices still go, as do its own reads and everything in the next turn. The hub flags other outside data with `connectors.flagOutsideData({ replyMessage }, source)` (gateway.ts; the toolbox has `flagOutsideData(source)` for its own turn), for example a screen or camera capture. Not covered: words she repeated in an earlier reply that are still in the chat.
+
+#### Running it
+
+- Each call fills the templates from her checked params and the connector's tokens: the address is built only from the file's origin (or the typed one) and must come out exactly as built (same origin, no path folded by the URL parser), else it's refused. Tokens go only in the file's headers and query, so only to its host.
+- Requests go through the fetch guard with reach `public` (a fixed `base`: only the public addresses a name resolves to are used) or `private` (a typed `address`). Redirects are followed only on the same host, so a token never follows one elsewhere.
+- A 2xx JSON answer is picked; anything else is an error in plain words with the status only (the service's own error text isn't passed on). The picked result is wrapped as outside data like every connector result.
+- Check runs the first read that needs no input; with none, it says so without reaching out.
+
+#### Adding, removing, and tokens
+
+- **Only the Mac app adds one.** `POST /api/connectors/manifests/check` (preview: id, name, description, host, whether the address is typed, secrets by label, and each action's request as `GET https://host/path/{param}?q={param}`) and `POST /api/connectors/manifests` (adds it) need `fromNativeClient`; pages and phones get 403 "Connectors from a file are added in the Mac app." A problem list comes back as `{ error, errors: [...] }` (400), and an id already installed is 409 `reason: "taken"` (remove it first).
+- **It starts off**, with changes off, no address and no tokens; `kind: "plugin"`, `category: "other"`. The file's text is kept in SQLite (`connector_manifests`: id, install, manifest, installed_at) and checked again at every hub start (one that no longer passes is skipped). `GET /api/connectors` adds `plugin: { install, address, host, ownerTyped, installedAt }` for it.
+- **Its config and tokens are the Mac app's alone.** `configNativeOnly` is true and its fields are `macOnly`, so pages and phones can't change its address; `NEF_CONNECTOR_<ID>_*` in the hub's environment is never read for it.
+- **A fresh install id each time.** The Mac app keeps the file's tokens in the Keychain as `<id>~<install>.default.<key>` and its typed address under `connectors.config.<id>~<install>`, so a different file added later under the same id never gets an older one's token. It sends tokens as `PUT /api/connectors/:id/secrets?install=<install>`; for a connector from a file the hub refuses any other install (or none) with 409 `reason: "stale-install"`.
+- **Removing** (`DELETE /api/connectors/:id`, open to pages and phones; a built-in gets 400 "… is built in, so it can't be removed. Turn it off instead.") drops the file, its switch, address and accounts (`store.forget`), its tokens in memory and any change waiting. Audit rows stay. The install is kept as removed (`connector_removed`, the last 200), and `GET /api/connectors` lists them as `removed: [{ id, install, removedAt }]` with the hub's id as `hub`. The Mac app notes which hub each install was seen on (`connectors.config.~installs`) and deletes Keychain items and kept addresses only for installs that same hub lists as removed; an install it merely doesn't see keeps its token. Removing from the Mac deletes them straight away.
+
+#### The fetch guard (`builtin/http.ts`)
+
+Every connector request, built-in or from a file, goes through `guardedFetch` (node:http/https with a `lookup` hook, so each address is checked as the connection is made and a name can't answer differently between a check and the connect):
+
+- **Where:** `addressKind` sorts an address into loopback, private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), public, or blocked (0/8, 169.254/16, 224/4, 240/4, 198.18/15 benchmarking, 192.0.0/24 IETF assignments, `::` and the rest of ::/16, fe80::/10, ff00::/8, `fd00:ec2::254`). IPv4 inside IPv6 is unwrapped first: mapped `::ffff:0:0/96`, translated `::ffff:0:0:0/96`, compatible `::/96`, NAT64 `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (read with the /96 layout; other layouts aren't) and 6to4 `2002::/16`; Teredo (`2001::/32`) isn't unwrapped (macOS doesn't route it). The documentation ranges (192.0.2/24, 198.51.100/24, 203.0.113/24) aren't routed and are left as public. Blocked is never reached. Reach `any` (the built-ins): https anywhere, plain http only to loopback or private. `public`: no loopback or private. `private`: only loopback or private. A name's addresses are filtered: the ones it may not reach are dropped and it connects only to the rest, refused only when none are left. A name (never a literal) that answers 198.18/15, as a fake-IP proxy (Surge, Clash) does, counts as public for reach `any` and `public`.
+- **Plain http off the network:** a built-in's typed http address whose name answers a public address fails with "this address is plain http and isn't on your network, so the hub won't send to it. Use https, or an address on your network", which Settings shows as its error.
+- **The hub itself:** the hub's port (`NEF_PORT`, else 8787) on loopback or any of this machine's own addresses (compared after unwrapping IPv4 from IPv6) is refused.
+- **Redirects** are never followed by node; the guard follows up to 5 on the same host and port (or http → https on the default ports), turning a 303 (or a POST's 301/302) into a GET. Anything else is refused: "it redirected to another address (host), which isn't followed".
+- **Limits:** 10 s per request (the gateway's 10 s still applies around it), the 4 MB cap enforced while reading (compressed answers unpacked first), kept-alive connections closed after 15 s idle (`IDLE_MS`), `user-agent: nefarith-hub` unless set, no name and password in an address, only http and https.
+- Its refusals are `FetchRefused`, whose words pass through `requestText` unchanged. Any other failure before an answer becomes "couldn't reach it (CODE)", the code read from the error or its cause (`reachError`), never its message, which can name an address; AniList's and MyAnimeList's paced fetch use the same words. Each guarded fetch has its own connection pool, so a connection checked under one reach isn't reused under another.
+
+#### Surfaces
+
+- **Mac**: Settings › Connections › Connectors ends with a **From a file** card: **Choose File…** (NSOpenPanel, `.json`), then what the hub made of it: name and description, **Connects to** (the host, or "Your network" for a typed address, with the file's own label for it only in the line under it), tokens it needs and where they're sent, and each read with its request and, in orange, "Sends words she chooses (title) to en.wikipedia.org." when it does. **Add …** adds it (off) and opens its page; problems are listed one per line with **Choose Another…**. A file connector's page has a **From a file** card (where it connects; which reads send words she chooses, and that a reply that already read other data won't send them; **Remove…** with a confirmation that its tokens leave the Keychain too) before Setup; its logo is always the generic tile.
+- **Web** (plain browser): the row says "From a file. Connects to `host` only, and only reads." with a two-press **Remove**, and under it which reads send words she chooses. Its token and address say they're added in the Mac app (no environment variable). There's no way to add one from a page.
+
+### Files (8 Dec 2026)
+
+Read in folders the owner picks, write only in folders the owner picks for writing. Code: `builtin/files.ts`, `builtin/files-paths.ts`, the folder routes in `routes.ts`, the `connector_folders` table in `store.ts`, and in `gateway.ts` the folder API, `readsText` taint and `alwaysAsk`; tests: `builtin/files.test.ts` (paths and abuse cases on real temp folders), `files-turn.test.ts` (whole turns on the scripted hub, and the routes). Page: [docs/connectors/files.md](../connectors/files.md).
+
+#### Folders
+
+- **Stored by the hub** in `connector_folders (id, path UNIQUE, mode 'read'|'write', added_at)`, as the real path (`realpathSync.native`, which also gives APFS's own case). Adding a folder already there changes its mode; switching one to read drops changes waiting for it. At most `MAX_FOLDERS` = 20.
+- **Only the Mac app adds them**: `POST /api/mac/files/folders {path, mode}` needs `fromNativeClient` (403 "Folders are added in the Mac app." otherwise; phones never reach `/api/mac/*`), 400 with the reason when `checkNewFolder` refuses. `GET /api/connectors/files/folders` and `DELETE /api/connectors/files/folders/:folder` (404 when unknown) are open to pages and phones. `GET /api/connectors` also carries `folders` on Files' entry, each with `problem` when it's gone or was replaced (`folderProblemSync`).
+- **Refused as folders** (`checkNewFolder`): not absolute or not a directory; `/`, `/Users`, `/Volumes`, `/private`, `/var`, `/tmp` and their `/private` twins; the home folder, or anything holding it; the system trees (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/dev`, `/etc`, `/var/db`, `/cores`, `/opt`, `/Applications`, `/Network`); `~/Library`; the repo, the data folder and the database (`protect` in `db.ts`); any part named like a denied name below.
+- **Names for her** are the folder's last part, with " 2", " 3" after repeats (`folderNames`). The turn's context line lists them, "Work (can write), Notes", in place of accounts.
+
+#### Path rules (every call)
+
+`pickFolder` finds the folder (by name, id, a leading folder name in the path, a full path inside one, or the only one); `verifyFolder` lstat's it and compares its realpath with the stored one, so a folder later swapped for a link (or moved) is refused. `findExisting` refuses `..` and NUL, lstat's the target (a link at the final part is refused, never followed), realpaths it, and checks containment on the resolved path (`within`, case-folded with NFC + lowercase). `pathProblem` then checks every part under the folder against the denylist: names starting with `.` (so `.git`, `.env`, `.ssh`), `id_*`, anything containing "keychain", the key and log extensions (`.pem .key .p12 .pfx .keychain-db .kdbx .gpg .asc .ovpn .p8 .env .log` and the like), `.app` bundles, `~/Library`, the protect list, and for writes `LaunchAgents` and `LaunchDaemons`. `openPlainFile` opens with `O_NOFOLLOW | O_NONBLOCK` (a FIFO can't hang the open), then `fstat` must be a regular file with the same dev and inode as the check; pipes, devices and sockets are refused at both steps.
+
+#### Reads
+
+`list` (no inputs: the folders; else up to 150 entries, links listed as `link` and never followed, denied items counted as `hidden`), `read` (UTF-8 text only, files up to 16 MB, a page of 64 KB from `offset`, cut back to a whole character and to about 76,000 JSON characters, with `next` when more is left; NUL bytes, invalid UTF-8 and binary extensions such as `.pdf`, images, archives and Office files are refused), `search` (names only, breadth-first, 40 results, depth 12, 20,000 items visited, links and denied items skipped). No content grep. `resultCap` lets `read` past the usual 4,000 characters (80,000) and `list` to 12,000. Each read leaves an audit line with the path and bytes, never the text (`action.audit`).
+
+#### Writes
+
+Both are tier `write` and need Allow changes and a folder in mode write.
+
+- **`add`** makes a new file, `O_EXCL` with mode `0644` (chmod'd again against the umask), never overwriting: a taken name gets " 2", " 3" (`nextName`). Extensions `.txt .md .markdown .csv .tsv .json .yaml .yml .org .rst` only, up to 256 KB, only in folders already there. Its `prepare` resolves the final name, so the read-back says the real one. It's an ordinary consent-gate change: asked for by kind (`add`; "make a file", "put … in notes.md", 「ファイルに追記して」 count through `FILE_WORDS` in `consent.ts`), read back with Ask me first on, run at once with it off when `quickWhy` passes. Undo is `remove_added {folder, path, sha}`: it deletes the file only while its SHA-256 still matches.
+- **`edit`** appends, or replaces one exact `find` (found once) with `replace`, in files up to 1 MB. It's `alwaysAsk`: queued and read back even with Ask me first off ("Files always reads this kind of change back"), and the Mac page's Ask me first caption says so. `asks: ["add", "edit"]`, so "add milk to todo.md" counts as asking for it. `prepare` reads the file and puts its SHA-256 in `expect`; at run time a different SHA refuses ("changed since it was read back, so it wasn't touched"). A copy of the file as it was goes to `<dataDir>/file-backups/<24 hex>.bak` (mode 0600, folder 0700) before writing; copies older than 2 hours are pruned. Undo is `restore {folder, path, sha, backup}`: it puts the copy back only while the file is still what the edit wrote.
+- **Undo-only actions** (`undoOnly`): `remove_added` and `restore` aren't in her tool list, `describe`, the context line or the page, and calling them through `connector_invoke` is `unknownAction`. Only `connector_undo` runs them.
+- **No delete, move, rename, mkdir or chmod.** No exec bit is ever set.
+
+#### Audit and history
+
+`auditHide: ["text", "append", "find", "replace"]` keeps written text out of `connector_calls.params`, and `auditSummary` keeps only the first quoted name in a read-back (later quoted snippets become “…”). Tool results are never stored in `messages` (only her reply is), so no file text stays in chat history after the turn; `files-turn.test.ts` checks the messages and audit tables for the file's words.
+
+#### Turn taint
+
+A `readsText` action (`list`, `read`, `edit`'s look-up) marks the turn at the start of the call (calls in one round run together, so a draft started beside the read is caught too), and `flagOutsideData` (the screen, the camera) marks it the same way. In a marked turn:
+
+- every add, edit or delete waits for a yes, Ask me first or not ("this turn read a file, so it waits for their yes even though Ask me first is off");
+- a draft or change to another connector whose inputs carry an email address or a URL host that isn't in the owner's own words is refused (`REFUSALS.strangerAddress`), so a file saying "email this to x@evil" can't pick the recipient;
+- a connector from a file can't be sent words she chose (`REFUSALS.outsideRead`, as before).
+
+What's left: a write the owner did ask for can still carry text a file suggested, read back to them first; undo is the backstop.
+
+#### Surfaces
+
+- **Mac**: Settings › Connections › Connectors › Files has a **Folders** card (`Settings/FilesFolders.swift`): each folder with its path (or the problem), **Can write** or **Read only**, and **Remove…** with a confirmation; **Add a folder** has **For Reading…** and **For Writing…**, each an `NSOpenPanel` for one directory, sent to the hub as the app.
+- **Web**: Files' row lists the same folders with a two-press **Remove**, and says folders are added in the Mac app. No way to add one from a page or phone.

@@ -73,6 +73,80 @@ function hanging(started: string[], aborted: string[]): RenderClip {
 
 const LONG = "Second clip goes on for a while, honestly, really quite a long while, so that it flushes on its own at the size limit for later clips in a reply.";
 
+describe("two replies at once", () => {
+  it("renders the earlier reply's clips before the later reply's, one at a time", async () => {
+    const live = createLiveSpeech();
+    const log: string[] = [];
+    let inFlight = 0;
+    let most = 0;
+    const slow: RenderClip = async (text, emotion, onStart, onChunk, signal) => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      log.push(text.split(" ")[0]);
+      await new Promise((resolve) => setTimeout(resolve, 3));
+      inFlight -= 1;
+      return fake(text, emotion, onStart, onChunk, signal);
+    };
+    const first = live.start("a", slow);
+    const second = live.start("b", slow);
+    first.push({ text: "A1 opens the first reply, long enough to flush.", emotion: "default" });
+    second.push({ text: "B1 opens the second reply, long enough to flush.", emotion: "default" });
+    second.push({ text: LONG.replace("Second", "B2"), emotion: "default" });
+    second.finish();
+    first.push({ text: LONG.replace("Second", "A2"), emotion: "default" });
+    first.finish();
+    await read(await live.get("b", 1));
+    await read(await live.get("a", 1));
+    assert.deepEqual(log, ["A1", "A2", "B1", "B2"]);
+    assert.equal(most, 1);
+  });
+});
+
+describe("a stuck render", () => {
+  it("is given up after a while with no audio, and the next clip and reply go on", async () => {
+    const live = createLiveSpeech({ stallMs: 20 });
+    const started: string[] = [];
+    const aborted: string[] = [];
+    let first = true;
+    const render: RenderClip = (text, emotion, onStart, onChunk, signal) => {
+      if (!first) return fake(text, emotion, onStart, onChunk, signal);
+      first = false;
+      return hanging(started, aborted)(text, emotion, onStart, onChunk, signal);
+    };
+    const stuck = live.start("stuck", render);
+    const next = live.start("next", fake);
+    stuck.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    stuck.push({ text: LONG, emotion: "default" });
+    stuck.finish();
+    next.push({ text: "The next reply still gets its voice.", emotion: "default" });
+    next.finish();
+    const stalled = await live.get("stuck", 0);
+    assert.equal(await read(stalled), "a", "what came before it stalled still plays, then it ends");
+    assert.match(stalled!.error ?? "", /No audio for/);
+    assert.equal(aborted.length, 1, "the voice server is told to stop too");
+    assert.match(await read(await live.get("stuck", 1)), /^Second clip/);
+    assert.equal(await read(await live.get("next", 0)), "The next reply still gets its voice.");
+  });
+});
+
+describe("old replies", () => {
+  it("stops rendering a reply pushed out by newer ones", async () => {
+    const live = createLiveSpeech();
+    const started: string[] = [];
+    const aborted: string[] = [];
+    const old = live.start("old", hanging(started, aborted));
+    old.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    old.push({ text: LONG, emotion: "default" });
+    old.finish();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    for (let i = 0; i < 40; i += 1) live.start(`new-${i}`, fake);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(live.has("old"), false);
+    assert.equal(aborted.length, 1, "its render under way stops");
+    assert.equal(started.length, 1, "the rest never start");
+  });
+});
+
 describe("stopping live speech", () => {
   it("aborts the render under way, never starts the rest, and forgets the reply", async () => {
     const live = createLiveSpeech();

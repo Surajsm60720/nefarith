@@ -122,6 +122,14 @@ function setVoice(patch: Partial<Voice>) {
   set({ voice: { ...state.voice, ...patch } })
 }
 
+/** Called after every change. Returns the unsubscribe. */
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
 export function getState(): AppState {
   return state
 }
@@ -312,9 +320,10 @@ export async function ensureThread(): Promise<string | null> {
   }
 }
 
-export async function newThread(): Promise<string | null> {
+/** `roundtable`: "Invite everyone", a chat where all five answer together. */
+export async function newThread(roundtable = false): Promise<string | null> {
   try {
-    const { thread } = await hubJson<{ thread: ThreadSummary }>('/api/threads', { method: 'POST', body: {} })
+    const { thread } = await hubJson<{ thread: ThreadSummary }>('/api/threads', { method: 'POST', body: roundtable ? { roundtable: true } : {} })
     setThread(thread.id)
     return thread.id
   } catch {
@@ -388,6 +397,8 @@ export function linked() {
 export function unlink() {
   talk.stop()
   talk.setHub(undefined)
+  // The old hub's reminders stop ringing here.
+  talk.syncReminders()
   storage.remove('threadId')
   set({ connection: { state: 'unpaired' }, threadId: null, voice: idleVoice })
 }

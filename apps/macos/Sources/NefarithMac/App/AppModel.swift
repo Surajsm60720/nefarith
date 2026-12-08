@@ -52,6 +52,11 @@ final class AppModel {
     var devicesChange = DevicesChange()
     /// Her words while she says a reminder with the window closed: the pill shows them.
     var reminderCaption: String?
+    /// She's looking at the owner's screen or at them (MacCapture): the pill says so while she thinks.
+    var looking: CaptureKind?
+    /// When the owner last sent a message from this Mac (native talk, or the stage's own send):
+    /// MacCapture takes a picture only soon after one.
+    var turnSentAt: Date?
 
     /// Shortcuts macOS refused because another app holds them.
     var refusedShortcuts: [KeyShortcut] = []

@@ -17,6 +17,7 @@ import {
   SAY_LATER_MS,
   stillWorthSaying,
   parseReminderEvent,
+  parseSpeakerEvent,
   readLists,
   recentTag,
   ReminderError,
@@ -49,6 +50,7 @@ const event = (partial: Partial<ReminderEvent> = {}): ReminderEvent => ({
   line: "It's time: call mum.",
   firedAt: new Date(NOW).toISOString(),
   replay: false,
+  speakHere: true,
   ...partial,
 });
 
@@ -66,11 +68,26 @@ describe("reading reminder events", () => {
       line: "bins",
       firedAt: "",
       replay: false,
+      speakHere: true,
     });
     expect(parseReminderEvent(JSON.stringify({ id: 7, text: "bins", dueAt: "x", firedAt: "2026-12-03T20:00:01.000Z", replay: true }))).toMatchObject({
       firedAt: "2026-12-03T20:00:01.000Z",
       replay: true,
     });
+    // The iPhone was used last: this machine shows it and stays quiet.
+    expect(parseReminderEvent(JSON.stringify({ id: 7, text: "bins", dueAt: "x", speakHere: false }))?.speakHere).toBe(false);
+  });
+
+  it("reads which device plays her voice", () => {
+    expect(parseSpeakerEvent(JSON.stringify({ here: false, seq: 4, speaker: { kind: "ios", name: "Owner's iPhone" } }))).toEqual({
+      here: false,
+      kind: "ios",
+      name: "Owner's iPhone",
+      seq: 4,
+    });
+    expect(parseSpeakerEvent({ here: true, speaker: { id: "mac", kind: "mac", name: "Studio" } })).toEqual({ here: true, kind: "mac", name: "Studio", seq: 0 });
+    expect(parseSpeakerEvent(JSON.stringify({ speaker: {} }))).toBeNull();
+    expect(parseSpeakerEvent("nope")).toBeNull();
   });
 
   it("ignores what isn't a reminder", () => {

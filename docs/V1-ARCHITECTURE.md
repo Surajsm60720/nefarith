@@ -16,7 +16,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 ## What v1 is not
 
 - Native App Store macOS or iOS apps. The browser page is the product; a thin macOS menu-bar helper (global talk hotkey, permissions the browser can't get) is allowed — see [`docs/roadmap.md`](roadmap.md)
-- Five models loaded at once, or free-for-all group chat
+- Five models loaded at once, or free-for-all group chat (the roundtable is bounded: at most three answers per message, one Live2D model at a time; see `docs/apps/ARCHITECTURE.md` › Roundtable)
 - Ripped or extracted meshes, textures, or audio from commercial games
 - Heavy local production TTS stacks beyond the current Kokoro audition server
 - Full mail / Discord / Telegram / music / stage polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works

@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "id": "wikipedia",
+  "name": "Wikipedia",
+  "description": "Looks up short summaries of Wikipedia articles and searches article titles.",
+  "base": "https://en.wikipedia.org",
+  "actions": [
+    {
+      "id": "summary",
+      "description": "The opening of one English Wikipedia article: its title, a one-line description and the first paragraph.",
+      "path": "/api/rest_v1/page/summary/{title}",
+      "params": {
+        "title": { "type": "string", "required": true, "description": "The article's title, like Kyoto or Ada Lovelace." }
+      },
+      "pick": {
+        "fields": {
+          "title": "title",
+          "description": "description",
+          "extract": "extract",
+          "link": "content_urls.desktop.page"
+        },
+        "chars": 900
+      }
+    },
+    {
+      "id": "search",
+      "description": "Article titles that match some words, with a one-line description of each.",
+      "path": "/w/rest.php/v1/search/title",
+      "query": { "q": "{words}", "limit": "{limit}" },
+      "params": {
+        "words": { "type": "string", "required": true, "description": "What to look for." },
+        "limit": { "type": "integer", "min": 1, "max": 10, "default": 5, "description": "How many titles, 1 to 10." }
+      },
+      "pick": {
+        "rows": "pages[*]",
+        "fields": { "title": "title", "description": "description" },
+        "max": 10,
+        "chars": 160
+      }
+    }
+  ]
+}

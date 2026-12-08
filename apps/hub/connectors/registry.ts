@@ -1,5 +1,6 @@
 import { anilistConnector } from "./builtin/anilist.ts";
 import { appleCalendarConnector } from "./builtin/applecalendar.ts";
+import { filesConnector } from "./builtin/files.ts";
 import { gmailConnector } from "./builtin/gmail.ts";
 import { googleCalendarConnector } from "./builtin/googlecalendar.ts";
 import { githubConnector } from "./builtin/github.ts";
@@ -24,21 +25,51 @@ export const BUILTIN_CONNECTORS: readonly ConnectorAdapter[] = Object.freeze([
   appleCalendarConnector,
   weatherConnector,
   uptimeKumaConnector,
+  filesConnector,
 ]);
 
-/** Adapters by id, listed in a stable order (by id). */
+/** A connector id: lowercase letters and digits. */
+const VALID_ID = /^[a-z][a-z0-9]*$/;
+
+/**
+ * Adapters by id, listed in a stable order (by id). The ones given here are fixed; connectors added
+ * from a manifest file come and go with `add` and `remove`, which never touch a fixed one.
+ */
 export function createRegistry(adapters: readonly ConnectorAdapter[]) {
   const byId = new Map<string, ConnectorAdapter>();
+  const fixed = new Set<string>();
   for (const adapter of adapters) {
     const id = adapter.manifest.id;
-    if (!/^[a-z][a-z0-9]*$/.test(id)) throw new Error(`connector id "${id}" must be lowercase letters and digits`);
+    if (!VALID_ID.test(id)) throw new Error(`connector id "${id}" must be lowercase letters and digits`);
     if (byId.has(id)) throw new Error(`connector "${id}" is registered twice`);
     byId.set(id, adapter);
+    fixed.add(id);
   }
-  const ordered = [...byId.values()].sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+  let ordered: ConnectorAdapter[] = [];
+  const reorder = () => {
+    ordered = [...byId.values()].sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+  };
+  reorder();
   return {
     get: (id: string) => byId.get(id),
     list: () => ordered,
+    /** Whether an id is one of the fixed ones (built-in, or a test's). */
+    isFixed: (id: string) => fixed.has(id),
+    /** A connector from a file. Refuses an id that's taken. */
+    add(adapter: ConnectorAdapter): void {
+      const id = adapter.manifest.id;
+      if (!VALID_ID.test(id)) throw new Error(`connector id "${id}" must be lowercase letters and digits`);
+      if (byId.has(id)) throw new Error(`connector "${id}" is registered twice`);
+      byId.set(id, adapter);
+      reorder();
+    },
+    /** Takes away a connector from a file; never a fixed one. */
+    remove(id: string): boolean {
+      if (fixed.has(id) || !byId.has(id)) return false;
+      byId.delete(id);
+      reorder();
+      return true;
+    },
   };
 }
 export type Registry = ReturnType<typeof createRegistry>;

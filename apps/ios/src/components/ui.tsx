@@ -368,9 +368,13 @@ export function Button({
   large,
   small,
   destructive,
+  iconOnly,
 }: {
+  /** Shown, or with `iconOnly` read by VoiceOver only (the label stays in the view, invisible). */
   title: string
   symbol?: string
+  /** Just the symbol: a round button, with `title` as its spoken label. */
+  iconOnly?: boolean
   onPress: () => void
   prominent?: boolean
   tint?: number
@@ -393,12 +397,19 @@ export function Button({
       tintColor={fill}
       gestureRecognizers={tap}
       style={{ cornerRadius: height / 2, opacity: disabled ? 0.45 : 1 }}
-      layout={{ height, paddingHorizontal: small ? 14 : space.l, flexDirection: 'row', gap: 6, justifyContent: 'center', alignItems: 'center' }}
+      layout={{ height, ...(iconOnly ? { width: height } : { paddingHorizontal: small ? 14 : space.l }), flexDirection: 'row', gap: 6, justifyContent: 'center', alignItems: 'center' }}
     >
       {symbol ? <Icon name={symbol} size={small ? 14 : 17} color={color} /> : null}
-      <Text fontSize={small ? 15 : 17} fontWeight="semibold" color={color} numberOfLines={1} iosRenderer="core-text">
-        {title}
-      </Text>
+      {iconOnly ? (
+        // NitroUI has no accessibility props: a transparent label carries the name for VoiceOver.
+        <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+          {title}
+        </Text>
+      ) : (
+        <Text fontSize={small ? 15 : 17} fontWeight="semibold" color={color} numberOfLines={1} iosRenderer="core-text">
+          {title}
+        </Text>
+      )}
     </LiquidGlassView>
   )
 }

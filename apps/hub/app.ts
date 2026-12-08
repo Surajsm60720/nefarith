@@ -1,5 +1,6 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
-import { newThreadLocale, settingsPatch } from "./settings.ts";
+import { newThreadLocale, settingsPatch, type Settings } from "./settings.ts";
+import { lookDestination } from "./capture.ts";
 import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
 import { shortNameOf, shortNamesFrom, useShortNames } from "./cast-names.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
@@ -14,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   AGENT_IDS,
@@ -38,6 +39,7 @@ import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
+import { registerSpeakerRoutes, stopCancelsReadBack } from "./speaker-routes.ts";
 import { registerNoteRoutes } from "./note-routes.ts";
 import { registerLiveChanges } from "./live-changes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
@@ -57,7 +59,8 @@ import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 
-const threadBody = z.object({ title: z.string().optional() });
+/** `roundtable`: "Invite everyone", a chat where all five are present (roundtable.ts). */
+const threadBody = z.object({ title: z.string().optional(), roundtable: z.boolean().optional() });
 const TITLE_MAX = 80;
 const sessionBody = z
   .object({
@@ -113,11 +116,12 @@ const memoryPatch = z
 
 /**
  * `reason`: "reply" when the owner is answering (sent a message, started talking), "replay" when they
- * asked to hear it again. Anything else, or none, is a cut-off (Escape, voice off, another chat).
+ * asked to hear it again, "moved" when her voice moved to another device (the owner is still there,
+ * and may answer from that one). Anything else, or none, is a cut-off (Escape, voice off, another chat).
  */
 const speechStopBody = z.object({
   ids: z.array(z.string().min(1).max(100)).min(1).max(50),
-  reason: z.enum(["reply", "replay", "cutoff"]).optional(),
+  reason: z.enum(["reply", "replay", "moved", "cutoff"]).optional(),
 });
 const speakBody = z.object({
   messageId: z.string().optional(),
@@ -226,6 +230,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     speech,
     logUsage,
     log: app.log,
+    now: deps.now,
   });
   const turnLock = createTurnLock();
   const glosser = createGlosser({
@@ -253,13 +258,27 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return normalizeVoiceLocale(thread.voice_locale);
   }
 
-  // Settings every surface shares (settings.ts). Keys are never here.
-  app.get("/api/settings", async () => db.settings.resolve());
+  // Settings every surface shares (settings.ts). Keys are never here. `lookTo`: where a screen or camera
+  // picture would go with the chat backend set now (capture.ts), for the Settings note beside the switches.
+  const withLookTo = (settings: Settings) => ({ ...settings, lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl) });
+  app.get("/api/settings", async () => withLookTo(db.settings.resolve()));
 
   app.patch("/api/settings", async (request, reply) => {
     const parsed = settingsPatch.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send(zodError(parsed.error));
+    // Looking at the screen or through the camera (capture.ts) is turned on only in the Mac app; anyone may turn it off.
+    const native = fromNativeClient(request);
+    if ((parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on") && !native) {
+      return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
+    }
     const changed = db.settings.apply(parsed.data);
+    // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
+    // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
+    // app's own pick, or its switch turned on beside the "pictures go to <host>" line, lets them go there.
+    if (changed.includes("chat") && !native) {
+      for (const key of db.settings.apply({ lookScreen: "off", lookCamera: "off" })) if (!changed.includes(key)) changed.push(key);
+    }
+    if (changed.includes("chat") || (native && (parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on"))) db.settings.markChat(native ? "macos" : "other");
     const settings = db.settings.resolve();
     // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language.
     if (changed.length) events.broadcast("settings", { changed, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage });
@@ -269,7 +288,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (changed.includes("chat")) anthropic.use?.(settings.chat.value);
     // The connectors master switch: pages refetch the list.
     if (changed.includes("connectors")) db.connectors.notify("master");
-    return { settings, changed };
+    return { settings: withLookTo(settings), changed };
   });
 
   // Which speech models are on this machine, for the web Settings tab (read-only).
@@ -288,8 +307,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   // The Mac app's answer to a request the hub sent it on its event stream (mac-requests.ts:
   // Apple Calendar). Only the Mac app sends these; a page gets 403.
-  app.post("/api/mac/replies", async (request, reply) => {
+  // A screen or camera picture (capture.ts) comes back this way, so it takes a bigger body than the 1 MB default.
+  // Refused before the body is read: a page can't make the hub parse 4 MB to hear no.
+  const onlyTheMac = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!fromNativeClient(request)) return reply.code(403).send({ error: "Only the Mac app answers these." });
+  };
+  app.post("/api/mac/replies", { bodyLimit: 4 * 1024 * 1024, onRequest: onlyTheMac }, async (request, reply) => {
     const parsed = macReplyBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "id and ok required" });
     return { waiting: macRequests.report(parsed.data) };
@@ -359,9 +382,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/threads", async (request, reply) => {
     const parsed = threadBody.safeParse(request.body ?? {});
     const rawTitle = parsed.success ? parsed.data.title?.trim() : "";
-    const title = rawTitle ? rawTitle.slice(0, 80) : "New chat";
+    const roundtable = parsed.success && parsed.data.roundtable === true;
+    const title = rawTitle ? rawTitle.slice(0, 80) : roundtable ? "Roundtable" : "New chat";
     const now = new Date().toISOString();
-    const thread = db.createThread(randomUUID(), title, now, "nef", newThreadLocale(db.settings.resolve().replyLanguage.value));
+    const thread = db.createThread(randomUUID(), title, now, "nef", newThreadLocale(db.settings.resolve().replyLanguage.value), roundtable);
     return reply.code(201).send({ thread });
   });
 
@@ -437,13 +461,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   macRequests.attach((event, data) => events.sendNative(event, data));
   const now = deps.now ?? (() => new Date());
   const timeZone = () => deps.timeZone ?? ownerTimeZone();
+  // One speaker at a time: the device used last plays her voice and says reminders (speaker.ts).
+  const speakerRoutes = registerSpeakerRoutes(app, { devices: db.devices, events, now });
   const stopReminders = startReminderScheduler({
     db,
     now,
     timeZone: deps.timeZone,
     intervalMs: deps.reminderIntervalMs,
     emit: (event, data) => {
-      events.broadcast(event, data);
+      // Every app shows it; only the speaker's says it (`speakHere`).
+      events.broadcastEach(event, (deviceId) => ({ ...data, speakHere: speakerRoutes.saysReminder(data, deviceId) }));
       logUsage({
         kind: "info",
         thread_id: data.threadId,
@@ -504,18 +531,22 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now,
     timeZone,
     undoMs: deps.reminderUndoMs,
-    onConnect: ({ native }) => {
+    onConnect: ({ native, deviceId }) => {
       // The Mac app (re)connected: connectors forget what it couldn't do before (Weather's location).
       if (native) macRequests.connected();
       memoriesWaiting = countWaiting();
-      return [["memories", { waiting: memoriesWaiting }]];
+      return [
+        ["memories", { waiting: memoriesWaiting }],
+        ["speaker", speakerRoutes.view(deviceId)],
+      ];
     },
+    speakHere: (reminder, deviceId) => speakerRoutes.saysReminder(reminder, deviceId),
   });
   registerNoteRoutes(app, { db, events, now });
   // Chats, memories and reminders changed anywhere: open apps refresh (live-changes.ts).
   registerLiveChanges(app, { db, events, now });
   registerSearchRoutes(app, { db });
-  registerConnectorRoutes(app, { connectors: db.connectors, events });
+  registerConnectorRoutes(app, { connectors: db.connectors, events, hubId: () => db.devices.hub().id });
   // Phones connect through a second, filtered listener (phone-access.ts), opened only while the owner has
   // phone access on; the main listener stays on 127.0.0.1. It opens with the hub and closes with it.
   const phoneAccess = createPhoneAccess({
@@ -539,6 +570,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now,
     tailscaleName: deps.network?.tailscaleName,
     interfaces: deps.network?.interfaces,
+    onRemoved: (id) => speakerRoutes.removed(id),
   });
   // Open event streams would keep the server from closing.
   app.addHook("preClose", async () => events.close());
@@ -665,11 +697,18 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const release = turnLock.acquire(thread.id);
     if (!release) return reply.code(409).send(THREAD_BUSY);
     const sse = lazySse(reply);
+    // The page hung up (Escape, a new message): a screen or camera picture not yet sent goes nowhere.
+    const hangUp = new AbortController();
+    reply.raw.on("close", () => {
+      if (!reply.raw.writableFinished) hangUp.abort();
+    });
     try {
       await runTurn({
         thread,
         content: parsed.data.content,
         source: "typed",
+        trigger: "typed",
+        signal: hangUp.signal,
         speak: parsed.data.speak === true,
         // Only this machine can be the Mac app (it carries out Mac actions); a phone saying so is a page.
         client: clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined),
@@ -694,9 +733,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     // A change read back in a reply they cut off may not have been heard: it doesn't wait for a yes.
     // Answering stops her voice too (6 Dec: two yeses cancelled the change they answered): the read-back
     // is on screen, and the yes is judged as usual. Only a cut-off cancels.
-    const answering = parsed.data.reason === "reply" || parsed.data.reason === "replay";
+    // Her voice moving to another device isn't a cut-off either: the owner answers from there.
     try {
-      if (!answering) db.connectors.speechStopped(parsed.data.ids);
+      if (stopCancelsReadBack(parsed.data.reason)) db.connectors.speechStopped(parsed.data.ids);
     } catch {
       // Stopping the voice comes first either way.
     }

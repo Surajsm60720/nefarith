@@ -5,6 +5,7 @@ describe("native bridge", () => {
   it("accepts only the commands it knows", () => {
     expect(parseCommand({ type: "talk" })).toEqual({ type: "talk" });
     expect(parseCommand({ type: "stop" })).toEqual({ type: "stop" });
+    expect(parseCommand({ type: "roundtable" })).toEqual({ type: "roundtable" });
     expect(parseCommand({ type: "summon", agent: "yuri" })).toEqual({ type: "summon", agent: "yuri" });
     expect(parseCommand({ type: "summon" })).toBeNull();
     expect(parseCommand({ type: "refresh" })).toEqual({ type: "refresh" });

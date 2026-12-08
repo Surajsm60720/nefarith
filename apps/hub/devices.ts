@@ -112,6 +112,16 @@ export function createDeviceStore(db: DatabaseSync, opts: { hubName?: () => stri
       );
     },
 
+    /** A small piece of hub state kept across restarts (JSON text), or null. */
+    meta(key: string): string | null {
+      const row = db.prepare(`SELECT value FROM hub_meta WHERE key = ?`).get(key) as { value: string } | undefined;
+      return row?.value ?? null;
+    },
+
+    setMeta(key: string, value: string): void {
+      db.prepare(`INSERT INTO hub_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, value);
+    },
+
     hub(): { id: string; name: string } {
       return { id: hubId(), name: opts.hubName?.() ?? hubNameFrom(hostname()) };
     },

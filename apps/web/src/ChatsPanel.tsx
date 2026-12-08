@@ -29,6 +29,8 @@ type Props = {
   busy: boolean;
   onOpen: (id: string) => void;
   onNew: () => void;
+  /** "Invite everyone": a roundtable with all five. */
+  onInvite?: () => void;
   onDelete: (request: DeleteRequest) => Promise<DeleteOutcome>;
   onRestore: (ids: string[]) => Promise<RestoreOutcome>;
   /** What the hub can still undo: Undo comes back after a reload or in another tab. */
@@ -82,6 +84,7 @@ export function ChatsPanel({
   busy,
   onOpen,
   onNew,
+  onInvite,
   onDelete,
   onRestore,
   onLoadPending,
@@ -314,9 +317,16 @@ export function ChatsPanel({
 
   return (
     <div className="chats-panel">
-      <button ref={newRef} type="button" className="new-chat" onClick={onNew} disabled={busy}>
-        New chat
-      </button>
+      <div className="chats-start">
+        <button ref={newRef} type="button" className="new-chat" onClick={onNew} disabled={busy}>
+          New chat
+        </button>
+        {onInvite ? (
+          <button type="button" className="invite-everyone" onClick={onInvite} disabled={busy}>
+            Invite everyone
+          </button>
+        ) : null}
+      </div>
 
       {chats.length ? (
         <div className="chats-tools">
@@ -411,7 +421,10 @@ export function ChatsPanel({
                   />
                   <span className="thread-text">
                     <span className="thread-title">{chat.title}</span>
-                    <span className="thread-when">{locked ? "Answering now" : meta}</span>
+                    <span className="thread-when">
+                      {chat.roundtable ? <span className="thread-table">Roundtable · </span> : null}
+                      {locked ? "Answering now" : meta}
+                    </span>
                   </span>
                 </label>
               </li>
@@ -455,6 +468,7 @@ export function ChatsPanel({
                 <span className="thread-title">{chat.title}</span>
                 <span className="thread-when">
                   {marked?.has(chat.id) ? <span className="thread-mark">Reminder went off · </span> : null}
+                  {chat.roundtable ? <span className="thread-table">Roundtable · </span> : null}
                   {meta}
                   {goes ? <span className="thread-going">, will be deleted</span> : null}
                 </span>

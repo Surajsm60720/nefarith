@@ -10,6 +10,7 @@ import {
   type CastManifest,
 } from "./cast.ts";
 import type { ChatSummary } from "./chats.ts";
+import { leaveTo, markAnswered, markSpoken, startRound, waitingSeats, type Round } from "./roundtable.ts";
 import { createChatActions, type ChatActionDeps } from "./chatActions.ts";
 import { ChatsPanel } from "./ChatsPanel.tsx";
 import { LogsPanel } from "./LogsPanel.tsx";
@@ -46,6 +47,7 @@ import {
   type EventSourceLike,
   type ReminderChip,
   type ReminderEvent,
+  type SpeakerEvent,
 } from "./reminders.ts";
 import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
@@ -87,6 +89,8 @@ type ChatMessage = {
   agent_id?: string | null;
   /** How the owner's line arrived. */
   source?: "typed" | "voice";
+  /** She looked at their screen or them for this line (the hub's `capture`); the picture isn't kept. */
+  look?: "screen" | "camera" | null;
   sample?: boolean;
 };
 
@@ -146,6 +150,16 @@ export default function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [title, setTitle] = useState("New chat");
   const [longSession, setLongSession] = useState(false);
+  /** The open chat is a roundtable: all five at the table (apps/hub/roundtable.ts). */
+  const [roundtable, setRoundtable] = useState(false);
+  /** This round at the table: who the hub said will answer, who has. */
+  const [round, setRound] = useState<Round | null>(null);
+  /** She's looking at the owner's screen or at them for this turn: the stage says so (the hub's `capture` event). */
+  const [looking, setLooking] = useState<"screen" | "camera" | null>(null);
+  /** "Invite everyone" came during a reply: it opens the table once the reply is done. */
+  const [inviteWaiting, setInviteWaiting] = useState(false);
+  /** The chat the owner was in before inviting everyone: "Leave table" goes back to it. */
+  const tableCameFrom = useRef<string | null>(localStorage.getItem("nef.tableCameFrom"));
   const [voiceLocale, setVoiceLocale] = useState<VoiceLocale>("en");
   const [draft, setDraft] = useState("");
   /** Typing during conversation mode: listening waits until the message is sent, or the box is cleared and left. */
@@ -550,6 +564,7 @@ export default function App() {
     if (gone) return;
     setTitle(data.thread.title);
     setLongSession(Boolean(data.thread.long_session));
+    setRoundtable(Boolean(data.thread.roundtable));
     setVoiceLocale(data.thread.voice_locale === "jp" ? "jp" : "en");
     applyActiveAgent(data.thread.active_agent_id || "nef");
     const next = (data.messages as ChatMessage[]).map((message) => ({
@@ -616,6 +631,7 @@ export default function App() {
     stopSample();
     stopAllSpeech();
     setStatusText("");
+    setRound(null);
     localStorage.setItem("nef.activeThread", id);
     setActiveId(id);
     setRailOpen(false);
@@ -623,14 +639,20 @@ export default function App() {
     await openThread(id);
   }
 
-  async function createThread() {
+  async function createThread(table = false) {
     if (turnBusy()) return;
     stopSample();
     stopAllSpeech();
     setStatusText("");
+    setRound(null);
+    // Inviting everyone from an ordinary chat: "Leave table" comes back to it.
+    if (table && activeIdRef.current && !roundtable) {
+      tableCameFrom.current = activeIdRef.current;
+      localStorage.setItem("nef.tableCameFrom", activeIdRef.current);
+    }
     const created = await api("/api/threads", {
       method: "POST",
-      body: JSON.stringify({ title: "New chat" }),
+      body: JSON.stringify(table ? { roundtable: true } : { title: "New chat" }),
     });
     const id = created.thread.id as string;
     localStorage.setItem("nef.activeThread", id);
@@ -638,6 +660,30 @@ export default function App() {
     setRailOpen(false);
     setScriptView("lines");
     await reloadThreads(id);
+    promptRef.current?.focus();
+  }
+
+  /** "Invite everyone": a roundtable with all five. During a reply it waits for the reply to finish. */
+  function inviteEveryone() {
+    if (turnBusy()) {
+      setInviteWaiting(true);
+      setStatusText("Inviting everyone after this reply.");
+      return;
+    }
+    // Already at an empty table: everyone's here, nothing to start.
+    if (roundtable && !messages.some((message) => !message.sample)) {
+      promptRef.current?.focus();
+      return;
+    }
+    void createThread(true).catch((error) => setStatusText(error instanceof Error ? error.message : String(error), true));
+  }
+
+  /** "Leave table": back to the chat you came from, your newest ordinary chat, or a new one. */
+  async function leaveTable() {
+    if (turnBusy()) return;
+    const back = leaveTo(threads, tableCameFrom.current, activeIdRef.current);
+    if (back) await selectThread(back);
+    else await createThread();
     promptRef.current?.focus();
   }
 
@@ -804,6 +850,21 @@ export default function App() {
             setNotices(settleProposals);
             // Spoken answers come in their own "memory" event; this covers a hub that puts them on your line.
             noteMemory(payload, null);
+          } else if (eventName === "capture") {
+            // Asked to look at the screen or through the camera: the stage says so until the turn is done (the
+            // picture travels with her answer), or at once when no picture was taken.
+            const cue = payload as unknown as { kind?: unknown; state?: unknown };
+            const kind = cue.kind === "screen" || cue.kind === "camera" ? cue.kind : null;
+            if (cue.state === "start") setLooking(kind);
+            else if (cue.state !== "done") setLooking(null);
+            const looked = lastLineId;
+            if (cue.state === "done" && kind && looked) {
+              setMessages((current) => current.map((message) => (message.id === looked && message.role === "user" ? { ...message, look: kind } : message)));
+            }
+          } else if (eventName === "round") {
+            // At the roundtable: who answers this message, in order (an invite mid-round adds one).
+            const order = (payload as unknown as { speakers?: unknown }).speakers;
+            if (Array.isArray(order)) setRound((current) => startRound(order.filter((id): id is string => typeof id === "string"), current));
           } else if (eventName === "mood") {
             setStageMood(payload as StageMoodInput); // stage mood: her face reacts before she speaks
           } else if (eventName === "memory") {
@@ -851,6 +912,7 @@ export default function App() {
               });
             }
           } else if (eventName === "done") {
+            setLooking(null);
             const sentences = readSentences(payload);
             setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
             lastAssistantId.current = payload.id;
@@ -863,6 +925,7 @@ export default function App() {
               );
             }
             setLogsTick((tick) => tick + 1);
+            setRound((current) => markAnswered(current, payload.agent_id ?? liveAgentId));
             lastLineId = payload.id ?? lastLineId;
             noteMemory(payload, payload.agent_id ?? liveAgentId);
             const chips = chipsFrom(payload, payload.id);
@@ -894,6 +957,7 @@ export default function App() {
     } finally {
       // Left the chat, failed or finished: a frame still pending has nothing to show.
       if (liveFrame) cancelAnimationFrame(liveFrame);
+      setLooking(null);
     }
     return outcome;
   }
@@ -910,10 +974,16 @@ export default function App() {
       void unlockAudio().catch(() => undefined);
     }
     setStreaming(true);
+    // A new round at the table starts clean.
+    setRound(null);
+    // Typing here makes this the speaker (the hub records it with the message).
+    voiceHereRef.current = true;
     setDraft("");
     setTypingPause(false);
     setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
+    // Inside the Mac app: a screen or camera picture is taken only soon after a message the app sent.
+    postNative({ type: "turn" });
     try {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
@@ -960,16 +1030,20 @@ export default function App() {
    * The owner spoke: send the recording, and once the words come back run it
    * as their message. Replies are spoken whether or not Voice is on.
    */
-  async function sendVoice(clip: Blob, heard: () => void, signal: AbortSignal): Promise<SubmitResult> {
+  async function sendVoice(clip: Blob, heard: () => void, signal: AbortSignal, held = false): Promise<SubmitResult> {
     const threadId = activeIdRef.current;
     if (!threadId) return { reason: "gone", message: "No chat open" };
+    voiceHereRef.current = true;
+    setRound(null);
     stopSample();
     setStatusText("");
     let res: Response;
+    postNative({ type: "turn" });
     try {
       res = await fetch(`/api/threads/${threadId}/listen`, {
         method: "POST",
-        headers: { "content-type": "audio/wav", ...clientHeaders() },
+        // Held Space for this one message, or hands-free: the camera only takes the first (apps/hub/capture.ts).
+        headers: { "content-type": "audio/wav", "x-nef-trigger": held ? "push" : "handsfree", ...clientHeaders() },
         body: clip,
         signal,
       });
@@ -1089,8 +1163,8 @@ export default function App() {
   }
 
   /** Stop whatever is speaking and drop queued replies. */
-  /** `reason`: "reply" when the owner is answering, "replay" to hear it again; otherwise a cut-off. */
-  function stopAllSpeech(reason?: "reply" | "replay") {
+  /** `reason`: "reply" when the owner is answering, "replay" to hear it again, "moved" when her voice went to another device; otherwise a cut-off. */
+  function stopAllSpeech(reason?: "reply" | "replay" | "moved") {
     speechToken.current += 1;
     nudgeSpeech.current.clear();
     if (liveIds.current.size) {
@@ -1194,6 +1268,8 @@ export default function App() {
   function queueLive(id: string, agentId: string | null, always = false) {
     // Voice may have been turned off after a typed message was sent; spoken ones always get spoken replies.
     if (!always && !voiceOnRef.current) return;
+    // The owner moved to the iPhone mid-reply: the words keep coming here, her voice plays there.
+    if (!voiceHereRef.current) return;
     const token = speechToken.current;
     liveIds.current.add(id);
     turnVoiceRef.current = true;
@@ -1307,6 +1383,38 @@ export default function App() {
 
   /** Something is speaking or about to (a reply, a replay, a turn on its way): a nudge waits. */
   const speechBusy = useRef<() => boolean>(() => false);
+
+  /**
+   * One speaker at a time: this machine plays her voice only while it's the device the owner
+   * used last (the hub's `speaker` event). Talking or typing here takes it back at once.
+   */
+  const voiceHereRef = useRef(true);
+  /** The seq of this page's own last claim: a `speaker` event from before it is stale. */
+  const claimSeqRef = useRef(0);
+  function claimVoice() {
+    voiceHereRef.current = true;
+    void fetch("/api/speaker", { method: "POST", headers: clientHeaders() })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { seq?: unknown } | null) => {
+        if (typeof body?.seq === "number") claimSeqRef.current = Math.max(claimSeqRef.current, body.seq);
+      })
+      .catch(() => undefined);
+  }
+  function onSpeaker(event: SpeakerEvent) {
+    if (event.seq < claimSeqRef.current) return;
+    voiceHereRef.current = event.here;
+    if (event.here) return;
+    // Used elsewhere: stop talking here. The words still come in; the stage settles. "moved" keeps a
+    // read-back waiting: the owner can say yes on the other device.
+    const wasSpeaking = speechBusy.current() || nudgeSpeech.current.size() > 0;
+    if (wasSpeaking) {
+      stopAllSpeech("moved");
+      setNudgeSpeaking(false);
+      setStatusText(event.name ? `Her voice moved to ${event.name}` : "Her voice moved to your other device");
+    }
+  }
+  const onSpeakerRef = useRef(onSpeaker);
+  onSpeakerRef.current = onSpeaker;
   const nudgeSpeech = useRef(createSpeechLine({ busy: () => speechBusy.current() }));
 
   /**
@@ -1359,7 +1467,8 @@ export default function App() {
       void nudgeSpeech.current
         .add(async () => {
           // The window went out of sight while it waited: the Mac app says it instead.
-          if (hostSaysReminder(event)) return;
+          // Or the owner picked up the iPhone meanwhile: it isn't said here at all.
+          if (hostSaysReminder(event) || !voiceHereRef.current) return;
           const ctx = await audioIfAllowed();
           if (!ctx || !voiceOnRef.current || hostSaysReminder(event)) return;
           const token = speechToken.current;
@@ -1433,7 +1542,8 @@ export default function App() {
       void refreshChats().catch(() => undefined);
     }
     // With the window out of sight the Mac app says it (and it can't be heard from here).
-    if (plan.speak && !pageStaysQuiet(event, document.visibilityState === "hidden")) speakReminder(event);
+    // The iPhone was used last (or is the one that rings it): it says it, this page only shows it.
+    if (plan.speak && event.speakHere && !pageStaysQuiet(event, document.visibilityState === "hidden")) speakReminder(event);
   }
   const onReminderRef = useRef(onReminder);
   onReminderRef.current = onReminder;
@@ -1453,6 +1563,7 @@ export default function App() {
       onConnectors: () => setConnectorsTick((tick) => tick + 1),
       // A short name set in the Mac app or by asking her: the cast strip and editor follow.
       onNames: () => setCastTick((tick) => tick + 1),
+      onSpeaker: (event) => onSpeakerRef.current(event),
       onSettings: (data) => {
         const event = parseSettingsEvent(data);
         if (event?.speakReplies && event.changed.includes("speakReplies")) {
@@ -1559,6 +1670,8 @@ export default function App() {
     paused: railOpen,
     typing: typingPause,
     beforeListen() {
+      // Pressing talk here: her voice comes back to this machine, and the iPhone goes quiet.
+      claimVoice();
       stopSample();
       stopAllSpeech("reply");
       // Inside the tap or key press, so the spoken reply is allowed to play.
@@ -1584,6 +1697,20 @@ export default function App() {
   useEffect(() => {
     postNative({ type: "stage", agent: stageAgentId });
   }, [stageAgentId]);
+  // "Invite everyone" during a reply: the table opens once the reply is done.
+  useEffect(() => {
+    if (!inviteWaiting || streaming || talk.phase === "sending") return;
+    setInviteWaiting(false);
+    setStatusText("");
+    inviteEveryone();
+  }, [inviteWaiting, streaming, talk.phase]);
+  // At the table: a seat stops waiting once her voice starts; the round is over once nobody is talking.
+  useEffect(() => {
+    if (speakingAgentId) setRound((current) => markSpoken(current, speakingAgentId));
+  }, [speakingAgentId]);
+  useEffect(() => {
+    if (!streaming && !speaking && !speechPending) setRound(null);
+  }, [streaming, speaking, speechPending]);
   // The chat open here: talking with the window closed goes into it too.
   useEffect(() => {
     if (activeId) postNative({ type: "thread", id: activeId });
@@ -1597,6 +1724,10 @@ export default function App() {
       talk.stop();
     } else if (command.type === "summon" && isCastAgentId(command.agent)) {
       void selectAgent(command.agent);
+    } else if (command.type === "roundtable") {
+      // "Invite everyone" from the menu bar or the app menu.
+      setRailOpen(false);
+      inviteEveryone();
     } else if (command.type === "open") {
       // A native talk opened one of this page's panels; the menu bar opens Memory at what's waiting.
       if (command.view === "memory.waiting") openMemory();
@@ -1724,6 +1855,8 @@ export default function App() {
     sourceRef.current !== null ||
     speaking;
   const busyNow = streaming || talk.phase === "sending";
+  /** Seats at the table still waiting their turn this round. */
+  const tableWaiting = roundtable ? waitingSeats(round, voiceOn) : [];
   const canSay = !streaming && !speaking;
   const speakerName = stageAgent?.displayName || activeAgent?.displayName || "Nefarith";
   const cast = manifest?.agents ?? [];
@@ -1965,6 +2098,21 @@ export default function App() {
           {title}
         </p>
         <div className="topbar-controls">
+          {roundtable ? (
+            <button type="button" className="pill leave-table" disabled={busyNow} onClick={() => void leaveTable()}>
+              <svg className="leave-glyph" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path
+                  d="M9.5 2.5h-6v11h6M7 8h7M11.5 5.5 14 8l-2.5 2.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="leave-label">Leave table</span>
+            </button>
+          ) : null}
           <button
             type="button"
             ref={scriptToggleRef}
@@ -2063,6 +2211,7 @@ export default function App() {
           cast={cast}
           activeId={stageAgentId}
           speakingId={speakingAgentId}
+          table={roundtable ? { waiting: tableWaiting } : null}
           presence={presence}
           voice={voiceFrame}
           stageRef={stageRef}
@@ -2072,6 +2221,7 @@ export default function App() {
           announce={Boolean(caption) && !sheetCoversStage}
           gloss={dialogueGloss}
           heard={heard}
+          looking={looking}
           notes={
             !scriptOpen && (stageNotices.length || stageChips.length) ? (
               <ul className="stage-notes" aria-label="This turn">
@@ -2194,6 +2344,7 @@ export default function App() {
                 void selectThread(id);
               }}
               onNew={() => void createThread()}
+              onInvite={inviteEveryone}
               onDelete={chatActions.remove}
               onRestore={chatActions.restore}
               onLoadPending={chatActions.pending}
@@ -2235,13 +2386,13 @@ export default function App() {
               meterRef={micRef}
             />
             <label className="sr-only" htmlFor="prompt">
-              Message to {speakerName}
+              {roundtable ? "Message to everyone at the table" : `Message to ${speakerName}`}
             </label>
             <textarea
               id="prompt"
               ref={promptRef}
               rows={1}
-              placeholder={micLive ? "Listening… or type" : `Or type to ${speakerName}…`}
+              placeholder={micLive ? "Listening… or type" : roundtable ? "Or type to everyone…" : `Or type to ${speakerName}…`}
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);

@@ -53,4 +53,8 @@ import Testing
         #expect(TheatreCommand.open(.notes).json == #"{"type":"open","view":"notes"}"#)
         #expect(PageView(rawValue: "settings") == nil)
     }
+
+    @Test func inviteEveryoneOpensATable() {
+        #expect(TheatreCommand.roundtable.json == #"{"type":"roundtable"}"#)
+    }
 }

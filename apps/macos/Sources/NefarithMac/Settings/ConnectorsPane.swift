@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Navigation
 
@@ -230,6 +232,7 @@ private struct ConnectorsListPage: View {
                 } else {
                     Text("The hub has no connectors yet.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
                 }
+                AddFromFileCard(connectors: connectors, open: open)
             case .unreachable:
                 Text("The hub isn't running. Connectors show up here once it is.")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
@@ -237,6 +240,163 @@ private struct ConnectorsListPage: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity)
             }
         }
+    }
+}
+
+/// Adding a connector from a manifest file: pick it, see where it connects and what it reads, then
+/// add it (off). Only this app can add one; pages and phones can turn it on or off and remove it.
+private struct AddFromFileCard: View {
+    let connectors: ConnectorsModel
+    let open: (String) -> Void
+
+    var body: some View {
+        SettingsCard(title: "From a file", footer: footer) {
+            if let pick = connectors.manifest {
+                if let preview = pick.preview {
+                    ManifestPreviewRows(preview: preview, fileName: pick.fileName)
+                    CardRow(divider: false) {
+                        Text("It starts off. Turn it on from its page.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } trailing: {
+                        HStack(spacing: Theme.Space.s) {
+                            Button("Cancel") { connectors.cancelManifest() }
+                            Button("Add \(preview.name)") {
+                                Task { if let id = await connectors.addManifest() { open(id) } }
+                            }
+                            .buttonStyle(.glassProminent)
+                            .disabled(connectors.manifestBusy)
+                        }
+                    }
+                } else {
+                    CardRow(divider: false) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Can't add \(pick.fileName)")
+                            ForEach(Array(pick.problems.enumerated()), id: \.offset) { _, line in
+                                Text(line).font(.caption).foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } trailing: {
+                        HStack(spacing: Theme.Space.s) {
+                            Button("Cancel") { connectors.cancelManifest() }
+                            Button("Choose Another…", action: choose).disabled(connectors.manifestBusy)
+                        }
+                    }
+                }
+            } else {
+                CardRow(divider: false) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Add a connector from a manifest file")
+                        Text("You'll see where it connects and what it reads before it's added.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                } trailing: {
+                    if connectors.manifestBusy {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Choose File…", action: choose)
+                    }
+                }
+            }
+        }
+    }
+
+    private var footer: String? {
+        connectors.manifest?.preview == nil ? "A manifest file lists one service's address and the reads it allows. Nothing in it runs." : nil
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json]
+        panel.prompt = "Check File"
+        panel.message = "Choose a connector manifest (.json)."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await connectors.pickManifest(url) }
+    }
+}
+
+/// What a manifest file reaches and reads, as the hub checked it.
+struct ManifestPreviewRows: View {
+    let preview: ManifestPreview
+    var fileName: String?
+
+    var body: some View {
+        CardRow {
+            HStack(spacing: Theme.Space.m) {
+                ConnectorLogo(id: "", symbol: "puzzlepiece.extension.fill", category: "other", size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(preview.name)
+                    Text(preview.description).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } trailing: {
+            if let fileName { Text(fileName).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle) }
+        }
+        CardRow {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Connects to")
+                Text(connectsLine)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } trailing: {
+            Text(preview.reaches)
+                .font(.callout.monospaced())
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        if !preview.secrets.isEmpty {
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(preview.secrets.count == 1 ? "Needs a token" : "Needs \(preview.secrets.count) tokens")
+                    Text("\(preview.secrets.map(\.label).joined(separator: ", ")). Kept in your Keychain and sent only to \(destination).")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: { EmptyView() }
+        }
+        ForEach(preview.actions) { action in
+            CardRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(action.description).fixedSize(horizontal: false, vertical: true)
+                    Text(action.request)
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    if let line = ConnectorWords.sendsLine(action.sends, to: destination) {
+                        Text(line).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } trailing: { EmptyView() }
+        }
+    }
+
+    /// Where its requests go, in a sentence: the file's host, or the address you'll type.
+    private var destination: String {
+        preview.ownerTyped ? "the address you type" : (preview.host ?? "that address")
+    }
+
+    /// The file's own label for a typed address is shown here, as its words, never in the Connects to slot.
+    private var connectsLine: String {
+        guard preview.ownerTyped else { return "Only this address. Redirects elsewhere aren't followed." }
+        let label = preview.addressLabel.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        let named = label.isEmpty || label == "Address" ? "" : " The file calls it “\(label)”."
+        return "An address on your network, which you type on its page after adding it.\(named)"
+    }
+}
+
+/// How Settings says what a connector from a file sends out.
+enum ConnectorWords {
+    /// "Sends words she chooses (title) to en.wikipedia.org.", or nil when it sends none.
+    nonisolated static func sendsLine(_ inputs: [String], to destination: String) -> String? {
+        guard !inputs.isEmpty else { return nil }
+        let names = inputs.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+        return "Sends words she chooses (\(names)) to \(destination)."
     }
 }
 

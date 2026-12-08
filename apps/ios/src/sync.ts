@@ -26,6 +26,8 @@ const stateListeners = new Set<() => void>()
 
 let state: SyncState = 'off'
 let running = false
+/** In the background (the app said so): no stream, so the hub knows this phone isn't there to speak. */
+let paused = false
 let controller: AbortController | null = null
 let retry: ReturnType<typeof setTimeout> | null = null
 let attempt = 0
@@ -36,6 +38,18 @@ function setState(next: SyncState) {
   if (next === state) return
   state = next
   for (const listener of stateListeners) listener()
+}
+
+export function getSyncState(): SyncState {
+  return state
+}
+
+/** Called whenever the stream's state changes. Returns the unsubscribe. */
+export function onSyncState(listener: () => void): () => void {
+  stateListeners.add(listener)
+  return () => {
+    stateListeners.delete(listener)
+  }
 }
 
 function emit(event: HubEvent) {
@@ -76,7 +90,7 @@ function parse(block: string): HubEvent | null {
 
 async function connect() {
   retry = null
-  if (!running || controller) return
+  if (!running || paused || controller) return
   if (!currentHub()) {
     setState('off')
     return
@@ -139,7 +153,7 @@ function tick() {
   const now = Date.now()
   const gap = now - lastTick
   lastTick = now
-  if (gap > AWAY_MS && running) reconnectNow()
+  if (gap > AWAY_MS && running && !paused) reconnectNow()
 }
 
 /** Start the stream (after pairing, on launch). Safe to call again. */
@@ -155,6 +169,7 @@ export function startSync() {
 /** Stop it (unpaired). */
 export function stopSync() {
   running = false
+  paused = false
   everOpen = false
   drop()
   if (watchdog) clearInterval(watchdog)
@@ -162,9 +177,28 @@ export function stopSync() {
   setState('off')
 }
 
+/**
+ * The app went to the background: close the stream. The hub then counts this phone as away, so
+ * a reminder this phone hasn't scheduled itself is said on the Mac (speaker.ts).
+ */
+export function pauseSync() {
+  if (!running || paused) return
+  paused = true
+  drop()
+  setState('waiting')
+}
+
+/** Back in front: open the stream again (screens refetch on its `resync`). */
+export function resumeSync() {
+  if (!paused) return
+  paused = false
+  lastTick = Date.now()
+  reconnectNow()
+}
+
 /** Skip the wait: the network is back, or the app came to the front. Screens refetch too. */
 export function reconnectNow() {
-  if (!running) return
+  if (!running || paused) return
   drop()
   attempt = 0
   // The new stream says `resync` once it opens, so screens refetch what they missed.

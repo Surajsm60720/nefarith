@@ -13,7 +13,8 @@ struct ConnectorLogo: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     init(connector: HubConnector, size: CGFloat = 28) {
-        self.init(id: connector.id, symbol: connector.icon, category: connector.category, size: size)
+        // A file's connector never borrows a service's logo by picking that service's id.
+        self.init(id: connector.isFromFile ? "" : connector.id, symbol: connector.icon, category: connector.category, size: size)
     }
 
     init(id: String, symbol: String = "puzzlepiece.extension.fill", category: String = "other", size: CGFloat = 28) {

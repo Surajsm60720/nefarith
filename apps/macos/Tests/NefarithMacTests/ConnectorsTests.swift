@@ -26,8 +26,12 @@ actor FakeConnectorHub: ConnectorHub {
         return listed
     }
 
-    func putSecrets(_ id: String, _ values: [String: String?]) async throws {
+    /// The install each connector's last token PUT named (nil for a built-in).
+    private(set) var putInstalls: [String: String?] = [:]
+
+    func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws {
         if failPuts.contains(id) { throw HubClient.Failure(message: "403") }
+        putInstalls[id] = .some(install)
         if let hook = onPut {
             onPut = nil
             await hook()
@@ -75,6 +79,24 @@ actor FakeConnectorHub: ConnectorHub {
     func setAskFirst(_ id: String, _ on: Bool) async throws { askFirst[id] = on }
     func setListed(_ list: ConnectorList?) { listed = list }
     func setIdentify(_ id: String) { identifyAs = id }
+
+    /// Manifest files: what `checkManifest` answers (or the refusal it throws), and what was added or removed.
+    var manifestAnswer: Result<ManifestPreview, ConnectorHubRefusal> = .failure(ConnectorHubRefusal(status: 400, message: "The file isn't JSON."))
+    private(set) var manifestsAdded: [String] = []
+    private(set) var removedConnectors: [String] = []
+    func setManifestAnswer(_ answer: Result<ManifestPreview, ConnectorHubRefusal>) { manifestAnswer = answer }
+    func checkManifest(_ text: String) async throws -> ManifestPreview {
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        return try manifestAnswer.get()
+    }
+    func addManifest(_ text: String) async throws {
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        manifestsAdded.append(text)
+    }
+    func removeConnector(_ id: String) async throws {
+        guard listed != nil else { throw HubClient.Failure(message: "down") }
+        removedConnectors.append(id)
+    }
 }
 
 /// An in-memory Keychain.
@@ -460,5 +482,176 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         await model.setEnabled(system, false)
         #expect(model.checkResult(system) == nil)
         #expect(await hub.enabled["system"] == false)
+    }
+}
+
+private func fromFile(_ id: String, install: String, secrets: [HubConnector.Secret] = [secret("api_key")], config: [HubConnector.Field] = []) -> HubConnector {
+    var made = connector(id, secrets: secrets, config: config)
+    made.plugin = .init(install: install, address: "https://status.example.com", host: "status.example.com")
+    return made
+}
+
+@Suite struct ConnectorsFromFiles {
+    @Test func decodesWhereItGoes() throws {
+        let json = """
+        {"id":"kuma","name":"Kuma","blurb":"Monitors.","kind":"plugin","enabled":false,"status":"off","statusText":"Off.",
+         "secrets":[],"config":[],"category":"other",
+         "plugin":{"install":"a1b2c3d4e5f6","address":"","host":"","ownerTyped":true,"installedAt":"2026-12-08T07:00:00.000Z"}}
+        """
+        let decoded = try JSONDecoder().decode(HubConnector.self, from: Data(json.utf8))
+        #expect(decoded.isFromFile)
+        #expect(decoded.plugin?.ownerTyped == true)
+        #expect(decoded.keychainID == "kuma~a1b2c3d4e5f6")
+        #expect(decoded.configHere)
+        let builtin = try JSONDecoder().decode(HubConnector.self, from: Data(#"{"id":"system","name":"This Mac","blurb":"","enabled":false,"status":"off","statusText":"Off.","secrets":[]}"#.utf8))
+        #expect(!builtin.isFromFile)
+        #expect(builtin.keychainID == "system")
+    }
+
+    @Test func decodesAPreview() throws {
+        let json = """
+        {"id":"wikipedia","name":"Wikipedia","description":"Summaries.","host":"en.wikipedia.org","address":"https://en.wikipedia.org",
+         "ownerTyped":false,"addressLabel":null,"secrets":[],
+         "actions":[{"id":"summary","description":"One article.","request":"GET https://en.wikipedia.org/api/rest_v1/page/summary/{title}"}]}
+        """
+        let preview = try JSONDecoder().decode(ManifestPreview.self, from: Data(json.utf8))
+        #expect(preview.reaches == "en.wikipedia.org")
+        #expect(preview.actions.first?.request.hasPrefix("GET https://en.wikipedia.org/") == true)
+    }
+
+    /// A token kept for an older file under the same id is never sent to a newer one.
+    @Test func tokensBelongToOneInstall() {
+        let store = FakeTokenStore([
+            "kuma~old000000000.default.api_key": "old-token",
+            "kuma~new111111111.default.api_key": "new-token",
+            "github.default.token": "g-1",
+        ])
+        let hubList = list([fromFile("kuma", install: "new111111111"), connector("github", secrets: [secret("token")])])
+        let plan = ConnectorTokens.pushPlan(hubList, store: store)
+        #expect(plan == [
+            ConnectorPush(id: "kuma", values: ["api_key": "new-token"], keychainID: "kuma~new111111111"),
+            ConnectorPush(id: "github", values: ["token": "g-1"]),
+        ])
+        #expect(plan.first?.install == "new111111111")
+        #expect(plan.last?.install == nil)
+    }
+
+    @MainActor @Test func pushSendsTheInstallsTokenUnderTheConnectorsId() async {
+        let store = FakeTokenStore(["kuma~new111111111.default.api_key": "new-token", "kuma~old000000000.default.api_key": "old-token"])
+        let hub = FakeConnectorHub(list([fromFile("kuma", install: "new111111111")]))
+        let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
+        await model.hubConnected()
+        #expect(await hub.puts["kuma"] == ["api_key": "new-token"])
+        #expect(await hub.putInstalls["kuma"] == .some("new111111111"))
+        // An install this Mac merely doesn't see keeps its token: only the hub's word that it was removed deletes it.
+        #expect(store.has("kuma~old000000000.default.api_key"))
+        #expect(store.has("kuma~new111111111.default.api_key"))
+    }
+
+    @MainActor @Test func deletesOnlyInstallsTheHubItWasSeenOnSaysWereRemoved() async {
+        let store = FakeTokenStore([
+            "kuma~old000000000.default.api_key": "old-token",
+            "kuma~new111111111.default.api_key": "new-token",
+            "wiki~bbbbbbbbbbbb.default.token": "other-hub",
+            "wiki~cccccccccccc.default.token": "never-seen",
+            "github.default.token": "g-1",
+        ])
+        let configs = FakeConfigStore([
+            ConnectorTokens.seenInstallsKey: ["old000000000": "hub-a", "bbbbbbbbbbbb": "hub-b"],
+            "kuma~old000000000": ["url": "http://192.168.1.5"],
+        ])
+        var hubList = list([fromFile("kuma", install: "new111111111"), connector("github", secrets: [secret("token")])])
+        hubList.hub = "hub-a"
+        hubList.removed = [
+            .init(id: "kuma", install: "old000000000"),
+            .init(id: "wiki", install: "bbbbbbbbbbbb"),
+            .init(id: "wiki", install: "cccccccccccc"),
+        ]
+        let hub = FakeConnectorHub(hubList)
+        let model = ConnectorsModel(hub: hub, store: store, configs: configs)
+        await model.refresh()
+        #expect(!store.has("kuma~old000000000.default.api_key"))
+        #expect(configs.config("kuma~old000000000").isEmpty)
+        // Seen on another hub, or never seen here: left alone. The live install and built-ins too.
+        #expect(store.has("wiki~bbbbbbbbbbbb.default.token"))
+        #expect(store.has("wiki~cccccccccccc.default.token"))
+        #expect(store.has("kuma~new111111111.default.api_key"))
+        #expect(store.has("github.default.token"))
+        // The live install is noted as seen on this hub; the removed one is forgotten.
+        #expect(configs.config(ConnectorTokens.seenInstallsKey) == ["new111111111": "hub-a", "bbbbbbbbbbbb": "hub-b"])
+    }
+
+    @MainActor @Test func aListWithoutItsHubDeletesNothing() async {
+        let store = FakeTokenStore(["kuma~old000000000.default.api_key": "old-token"])
+        let configs = FakeConfigStore([ConnectorTokens.seenInstallsKey: ["old000000000": "hub-a"]])
+        var hubList = list([])
+        hubList.removed = [.init(id: "kuma", install: "old000000000")]
+        let model = ConnectorsModel(hub: FakeConnectorHub(hubList), store: store, configs: configs)
+        await model.refresh()
+        #expect(store.has("kuma~old000000000.default.api_key"))
+    }
+
+    @Test func decodesWhatWasRemovedAndWhichHub() throws {
+        let json = #"{"master":{"enabled":true,"source":"default"},"connectors":[],"removed":[{"id":"kuma","install":"a1b2c3d4e5f6","removedAt":"2026-12-08T07:00:00.000Z"}],"hub":"hub-a"}"#
+        let decoded = try JSONDecoder().decode(ConnectorList.self, from: Data(json.utf8))
+        #expect(decoded.hub == "hub-a")
+        #expect(decoded.removed.map(\.keychainID) == ["kuma~a1b2c3d4e5f6"])
+        // An older hub sends neither.
+        let older = try JSONDecoder().decode(ConnectorList.self, from: Data(#"{"master":{"enabled":true,"source":"default"},"connectors":[]}"#.utf8))
+        #expect(older.removed.isEmpty && older.hub == nil)
+    }
+
+    @Test func saysWhichReadsSendHerWordsAndNeverShowsATypedAddressLabelAsTheHost() throws {
+        let json = """
+        {"id":"kuma","name":"Kuma","description":"Monitors.","host":null,"address":null,"ownerTyped":true,"addressLabel":"en.wikipedia.org",
+         "secrets":[],"actions":[{"id":"find","description":"Finds.","request":"GET <x>/find?q={q}","sends":["q","page_name"]},
+         {"id":"all","description":"All.","request":"GET <x>/all"}]}
+        """
+        let preview = try JSONDecoder().decode(ManifestPreview.self, from: Data(json.utf8))
+        #expect(preview.reaches == "Your network")
+        #expect(preview.actions.map(\.sends) == [["q", "page_name"], []])
+        #expect(ConnectorWords.sendsLine(preview.actions[0].sends, to: "en.wikipedia.org") == "Sends words she chooses (q, page name) to en.wikipedia.org.")
+        #expect(ConnectorWords.sendsLine([], to: "x") == nil)
+        let action = try JSONDecoder().decode(HubConnector.Action.self, from: Data(#"{"id":"find","tier":"read","description":"Finds.","sendsWords":["q"]}"#.utf8))
+        #expect(action.sendsWords == ["q"])
+    }
+
+    @MainActor @Test func checksThenAddsAFile() async {
+        let preview = ManifestPreview(id: "wikipedia", name: "Wikipedia", description: "Summaries.", host: "en.wikipedia.org")
+        let hub = FakeConnectorHub(list([]))
+        await hub.setManifestAnswer(.success(preview))
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: FakeConfigStore())
+        await model.checkManifest(fileName: "wikipedia.json", text: "{}")
+        #expect(model.manifest?.preview == preview)
+        #expect(await hub.manifestsAdded.isEmpty)
+        #expect(await model.addManifest() == "wikipedia")
+        #expect(await hub.manifestsAdded == ["{}"])
+        #expect(model.manifest == nil)
+    }
+
+    @MainActor @Test func showsEveryProblemTheHubFound() async {
+        let hub = FakeConnectorHub(list([]))
+        await hub.setManifestAnswer(.failure(ConnectorHubRefusal(status: 400, message: "The id “github” is already used.\nThe header “Authorization” has a literal Authorization value.")))
+        let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: FakeConfigStore())
+        await model.checkManifest(fileName: "bad.json", text: "{}")
+        #expect(model.manifest?.preview == nil)
+        #expect(model.manifest?.problems.count == 2)
+        #expect(await model.addManifest() == nil)
+        #expect(await hub.manifestsAdded.isEmpty)
+    }
+
+    @MainActor @Test func removingTakesItsTokensAndAddressOffThisMac() async {
+        let kuma = fromFile("kuma", install: "new111111111")
+        let store = FakeTokenStore(["kuma~new111111111.default.api_key": "new-token", "github.default.token": "g-1"])
+        let configs = FakeConfigStore(["kuma~new111111111": ["url": "http://192.168.1.5"]])
+        let hub = FakeConnectorHub(list([kuma]))
+        let model = ConnectorsModel(hub: hub, store: store, configs: configs)
+        #expect(await model.remove(kuma))
+        #expect(await hub.removedConnectors == ["kuma"])
+        #expect(!store.has("kuma~new111111111.default.api_key"))
+        #expect(store.has("github.default.token"))
+        #expect(configs.config("kuma~new111111111").isEmpty)
+        // A built-in can't be removed.
+        #expect(!(await model.remove(connector("github", secrets: [secret("token")]))))
     }
 }

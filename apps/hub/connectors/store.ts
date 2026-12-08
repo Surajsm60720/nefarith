@@ -96,6 +96,8 @@ export const TIMED_OUT_ERROR = "It didn't answer in time.";
 
 /** How long a change's undo row is kept: past "undo"'s 30 minutes, with room for a slow chat. */
 export const UNDO_KEEP_MS = 2 * 60 * 60_000;
+/** How many removed installs are remembered for the Mac app to clear their tokens. */
+export const REMOVED_KEPT = 200;
 
 /** One change that ran, with how to put it back (`undo` JSON: the reversing action and params, or why it can't be). */
 export type UndoRow = {
@@ -172,6 +174,26 @@ export function createConnectorStore(db: DatabaseSync) {
       status TEXT NOT NULL DEFAULT 'ready',
       PRIMARY KEY (connector, account)
     );
+
+    CREATE TABLE IF NOT EXISTS connector_manifests (
+      id TEXT PRIMARY KEY,
+      install TEXT NOT NULL,
+      manifest TEXT NOT NULL,
+      installed_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS connector_removed (
+      install TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
+      removed_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS connector_folders (
+      id TEXT PRIMARY KEY,
+      path TEXT NOT NULL UNIQUE,
+      mode TEXT NOT NULL CHECK (mode IN ('read', 'write')),
+      added_at TEXT NOT NULL
+    );
   `);
   // Columns added after the first version: kept data stays, the new column starts at its default.
   const columns = (table: string) => new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((row) => row.name));
@@ -231,6 +253,20 @@ export function createConnectorStore(db: DatabaseSync) {
   );
   const setAccountStatus = db.prepare(`UPDATE connector_accounts SET status = ? WHERE connector = ? AND account = ?`);
   const deleteAccount = db.prepare(`DELETE FROM connector_accounts WHERE connector = ? AND account = ?`);
+  const selectManifests = db.prepare(`SELECT id, install, manifest, installed_at FROM connector_manifests ORDER BY installed_at, id`);
+  const insertManifest = db.prepare(`INSERT INTO connector_manifests (id, install, manifest, installed_at) VALUES (?, ?, ?, ?)`);
+  const deleteManifest = db.prepare(`DELETE FROM connector_manifests WHERE id = ?`);
+  const installOf = db.prepare(`SELECT install FROM connector_manifests WHERE id = ?`);
+  const insertRemoved = db.prepare(`INSERT OR REPLACE INTO connector_removed (install, id, removed_at) VALUES (?, ?, ?)`);
+  const trimRemoved = db.prepare(`DELETE FROM connector_removed WHERE install NOT IN (SELECT install FROM connector_removed ORDER BY removed_at DESC, install LIMIT ${REMOVED_KEPT})`);
+  const selectRemoved = db.prepare(`SELECT id, install, removed_at FROM connector_removed ORDER BY removed_at DESC, install`);
+  const deleteRow = db.prepare(`DELETE FROM connectors WHERE id = ?`);
+  const deleteAccounts = db.prepare(`DELETE FROM connector_accounts WHERE connector = ?`);
+  const selectFolders = db.prepare(`SELECT id, path, mode, added_at FROM connector_folders ORDER BY added_at, id`);
+  const upsertFolder = db.prepare(
+    `INSERT INTO connector_folders (id, path, mode, added_at) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET mode = excluded.mode`,
+  );
+  const deleteFolder = db.prepare(`DELETE FROM connector_folders WHERE id = ?`);
 
   type Raw = { id: string; enabled: number; allow_changes: number; ask_first: number; config: string; last_used_at: string | null; last_error: string | null };
   type RawAccount = { account: string; name: string; handle: string | null; email: string | null; avatar_url: string | null; connected_at: string; status: string };
@@ -362,6 +398,60 @@ export function createConnectorStore(db: DatabaseSync) {
     },
     deleteAccount(connector: string, account: string): boolean {
       return Number(deleteAccount.run(connector, account).changes) > 0;
+    },
+    /** Connectors added from manifest files, as their text was checked when added (oldest first). */
+    manifests(): { id: string; install: string; manifest: string; installedAt: string }[] {
+      return (selectManifests.all() as { id: string; install: string; manifest: string; installed_at: string }[]).map((row) => ({
+        id: row.id,
+        install: row.install,
+        manifest: row.manifest,
+        installedAt: row.installed_at,
+      }));
+    },
+    /** Installs of files that were removed, newest first (the last REMOVED_KEPT): the Mac app deletes their kept tokens. */
+    removedInstalls(): { id: string; install: string; removedAt: string }[] {
+      return (selectRemoved.all() as { id: string; install: string; removed_at: string }[]).map((row) => ({ id: row.id, install: row.install, removedAt: row.removed_at }));
+    },
+    saveManifest(id: string, install: string, manifest: string, installedAt = stamp()): void {
+      insertManifest.run(id, install, manifest, installedAt);
+    },
+    /**
+     * A connector from a file is removed: its file, its switch and config, and any accounts go, so a
+     * file added later under the same id starts off with nothing. Audit rows stay.
+     */
+    forget(id: string): void {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        // Its install is remembered as removed, so the Mac app knows which kept tokens to delete.
+        const row = installOf.get(id) as { install: string } | undefined;
+        if (row) {
+          insertRemoved.run(row.install, id, stamp());
+          trimRemoved.run();
+        }
+        deleteManifest.run(id);
+        deleteRow.run(id);
+        deleteAccounts.run(id);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    /** Folders the owner picked for Files (real paths, as checked when added), oldest first. */
+    folders(): { id: string; path: string; mode: "read" | "write"; addedAt: string }[] {
+      return (selectFolders.all() as { id: string; path: string; mode: string; added_at: string }[]).map((row) => ({
+        id: row.id,
+        path: row.path,
+        mode: row.mode === "write" ? "write" : "read",
+        addedAt: row.added_at,
+      }));
+    },
+    /** A folder picked again keeps its id and takes the new mode. */
+    saveFolder(id: string, path: string, mode: "read" | "write", addedAt = stamp()): void {
+      upsertFolder.run(id, path, mode, addedAt);
+    },
+    deleteFolder(id: string): boolean {
+      return Number(deleteFolder.run(id).changes) > 0;
     },
     setEnabled(id: string, enabled: boolean): void {
       touch(id);

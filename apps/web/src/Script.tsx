@@ -12,6 +12,8 @@ export type ScriptLine = {
   agent_id?: string | null;
   /** Spoken lines get a small mic mark. */
   source?: "typed" | "voice";
+  /** She looked at the owner's screen or at them for this line; only that is kept, never the picture. */
+  look?: "screen" | "camera" | null;
   sample?: boolean;
 };
 
@@ -223,6 +225,9 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
                     {line.content}
                   </p>
                   <Gloss text={glosses[line.id]} />
+                  {line.look ? (
+                    <p className="gloss line-look">{line.look === "screen" ? "Looked at your screen. The picture wasn't kept." : "Looked at you through the camera. The picture wasn't kept."}</p>
+                  ) : null}
                 </li>,
                 ...notesAfter(line.id),
               ];

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { NeedsRefresh, type AccountIdentity, type AdapterContext, type ConnectorAdapter } from "../types.ts";
-import { ago, bodyReason, clip, duration, requestJson, type FetchLike } from "./http.ts";
+import { ago, bodyReason, clip, duration, guardedFetch, requestJson, type FetchLike } from "./http.ts";
 
 /**
  * GitHub (id `github`): pull requests, commits, project status and CI, read with a GitHub App's user
@@ -21,7 +21,7 @@ export const CACHE_MS = 60_000;
 const LOW_REMAINING = 100;
 
 export type GithubDeps = { fetch: FetchLike; now: () => number };
-const realDeps: GithubDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now() };
+const realDeps: GithubDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 const repoField = z.string().trim().min(1).max(200);
 const branchField = z.string().trim().min(1).max(200).regex(/^[^\s~^:?*[\\]+$/, "isn't a branch name");

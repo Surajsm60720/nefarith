@@ -14,6 +14,9 @@ import {
   loadConnectors,
   lockedField,
   readActions,
+  wordsSentLines,
+  removeConnector,
+  removeFolder,
   saveConnectorConfig,
   setConnectorEnabled,
   setConnectorsMaster,
@@ -25,8 +28,10 @@ import {
   type ConnectorAccount,
   type ConnectorCategory,
   type ConnectorConfigField,
+  type ConnectorFolder,
   type ConnectorList,
 } from "./connectors.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import { ConnectorLogo } from "./ConnectorLogo.tsx";
 import { postNative } from "./nativeBridge.ts";
 import { noteWhen } from "./notes.ts";
@@ -66,6 +71,10 @@ export type ConnectorsViewProps = {
   onRevert?: (connector: Connector, field: ConnectorConfigField) => void;
   onCheck?: (connector: Connector) => void;
   onAskFirst?: (connector: Connector) => void;
+  /** Removes a connector added from a file. */
+  onRemove?: (connector: Connector) => void;
+  /** Files: she can't reach this folder any more. */
+  onRemoveFolder?: (folder: ConnectorFolder) => void;
   onAddToken?: () => void;
   onMasterOn?: () => void;
 };
@@ -120,6 +129,8 @@ export function ConnectorsView({
   onRevert = noop,
   onCheck = noop,
   onAskFirst = noop,
+  onRemove = noop,
+  onRemoveFolder = noop,
   onAddToken = noop,
   onMasterOn = noop,
 }: ConnectorsViewProps) {
@@ -176,7 +187,7 @@ export function ConnectorsView({
 
   /** An address that only the Mac app (or the hub's environment) sets: a page could send the token elsewhere. */
   function locked(connector: Connector, f: ConnectorConfigField) {
-    const state = lockedField(f, native);
+    const state = lockedField(f, native, connector.plugin !== null);
     return (
       <div key={f.key} className="connector-field connector-field-locked">
         <div className="connector-secret-line">
@@ -217,7 +228,8 @@ export function ConnectorsView({
     return (
       <li key={connector.id} className={`memory-item connector-item${connector.enabled ? " on" : ""}`} data-connector={connector.id} aria-labelledby={nameId}>
         <div className="connector-head">
-          <ConnectorLogo id={connector.id} category={connector.category} />
+          {/* A file's connector never borrows a service's logo by picking its id. */}
+          <ConnectorLogo id={connector.plugin ? "" : connector.id} category={connector.category} />
           <div className="connector-title">
             <p className="connector-name" id={nameId}>
               {connector.name}
@@ -242,6 +254,63 @@ export function ConnectorsView({
           <span className="connector-dot" aria-hidden="true" />
           {statusLine(connector)}
         </p>
+        {connector.plugin ? (
+          <div className="connector-file">
+            <p className="logs-note">
+              From a file. Connects to{" "}
+              {connector.plugin.host ? <code className="connector-env">{connector.plugin.host}</code> : connector.plugin.ownerTyped ? "an address you type in the Mac app" : "its own address"}{" "}
+              only, and only reads.
+            </p>
+            {wordsSentLines(connector).length ? (
+              <p className="logs-note connector-file-words">
+                {wordsSentLines(connector).join(" ")} In a reply that has already read your other data, it won't send them.
+              </p>
+            ) : null}
+            <ConfirmButton
+              label="Remove"
+              confirmLabel="Remove?"
+              hint={`Press again to remove ${connector.name}. You can add the file again in the Mac app.`}
+              confirmAriaLabel={`Remove ${connector.name}?`}
+              busy={pending.has(`${connector.id}:remove`)}
+              baseClass="btn btn-quiet btn-danger"
+              onConfirm={() => onRemove(connector)}
+            />
+          </div>
+        ) : null}
+        {connector.folders ? (
+          <div className="connector-folders">
+            {connector.folders.length ? (
+              <ul aria-label={`${connector.name} folders`}>
+                {connector.folders.map((folder) => (
+                  <li key={folder.id} className="connector-folder">
+                    <span className="connector-folder-text">
+                      <span className="connector-folder-name">
+                        {folder.name} <span className="connector-folder-mode">{folder.mode === "write" ? "Can write" : "Read only"}</span>
+                      </span>
+                      <span className={folder.problem ? "connector-folder-path connector-folder-problem" : "connector-folder-path"} title={folder.path}>
+                        {folder.problem ?? folder.path}
+                      </span>
+                    </span>
+                    <ConfirmButton
+                      label="Remove"
+                      confirmLabel="Remove?"
+                      hint={`Press again so she can't reach ${folder.name}. The folder and its files stay as they are.`}
+                      confirmAriaLabel={`Remove ${folder.name}?`}
+                      busy={pending.has(`folder:${folder.id}`)}
+                      baseClass="btn btn-quiet btn-danger"
+                      onConfirm={() => onRemoveFolder(folder)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <p className="logs-note">
+              {connector.folders.length
+                ? "Folders are added in the Mac app, in Settings › Connections › Files."
+                : "No folders yet. Add one in the Mac app, in Settings › Connections › Files: she can't see any of your files until you do."}
+            </p>
+          </div>
+        ) : null}
         {lastError && !(check?.result && !check.result.ok) ? <p className="connector-last-error">Last error: {lastError}</p> : null}
         {rowErrors[connector.id] ? (
           <p className="logs-error" role="alert">
@@ -283,7 +352,7 @@ export function ConnectorsView({
         {secrets.length ? (
           <ul className="connector-secrets" aria-label={`${connector.name} tokens`}>
             {secrets.map((secret) => {
-              const state = tokenState(secret, native);
+              const state = tokenState(secret, native, connector.plugin !== null);
               return (
                 <li key={secret.key} className={`connector-secret${secret.set ? " set" : ""}`}>
                   <div className="connector-secret-line">
@@ -399,7 +468,7 @@ export function ConnectorsView({
         <h3 className="settings-legend" id="settings-connections-title">
           Connections
         </h3>
-        <p className="logs-note">Services the companions can use. Each stays off until you turn it on. Signing in and allowing changes happen in the Mac app.</p>
+        <p className="logs-note">Services the companions can use. Each stays off until you turn it on. Signing in, allowing changes and adding connectors from a file happen in the Mac app.</p>
       </div>
 
       {master && !master.enabled ? (
@@ -606,6 +675,46 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
     }
   }
 
+  async function remove(connector: Connector) {
+    const key = `${connector.id}:remove`;
+    if (pendingRef.current.has(key)) return;
+    mark(pendingRef, setPending, key, true);
+    setRowErrors(({ [connector.id]: _, ...rest }) => rest);
+    loadSeq.current++;
+    try {
+      await removeConnector(connector.id);
+      setList((current) => (current ? { ...current, connectors: current.connectors.filter((c) => c.id !== connector.id) } : current));
+      say(`${connector.name} removed.`);
+    } catch (err) {
+      setRowErrors((current) => ({ ...current, [connector.id]: connectorErrorText(err) }));
+    } finally {
+      mark(pendingRef, setPending, key, false);
+      void refresh();
+    }
+  }
+
+  async function dropFolder(folder: ConnectorFolder) {
+    const key = `folder:${folder.id}`;
+    if (pendingRef.current.has(key)) return;
+    mark(pendingRef, setPending, key, true);
+    setRowErrors(({ files: _, ...rest }) => rest);
+    loadSeq.current++;
+    try {
+      await removeFolder(folder.id);
+      setList((current) =>
+        current
+          ? { ...current, connectors: current.connectors.map((c) => (c.folders ? { ...c, folders: c.folders.filter((f) => f.id !== folder.id) } : c)) }
+          : current,
+      );
+      say(`${folder.name} removed. She can't reach it now.`);
+    } catch (err) {
+      setRowErrors((current) => ({ ...current, files: connectorErrorText(err) }));
+    } finally {
+      mark(pendingRef, setPending, key, false);
+      void refresh();
+    }
+  }
+
   async function check(connector: Connector) {
     if (checks[connector.id]?.busy) return;
     setChecks((current) => ({ ...current, [connector.id]: { busy: true, result: null } }));
@@ -651,6 +760,8 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
       onRevert={revert}
       onCheck={(connector) => void check(connector)}
       onAskFirst={(connector) => void askFirst(connector)}
+      onRemove={(connector) => void remove(connector)}
+      onRemoveFolder={(folder) => void dropFolder(folder)}
       onAddToken={() => postNative({ type: "open", view: MAC_CONNECTORS_VIEW })}
       onMasterOn={() => void masterOn()}
     />

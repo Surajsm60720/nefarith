@@ -20,6 +20,8 @@ enum TheatreCommand {
     case open(PageView)
     /// The menu bar's "memory waiting for your OK": Memory, at Needs OK.
     case openWaitingMemories
+    /// "Invite Everyone": a roundtable with all five on stage.
+    case roundtable
 
     var json: String {
         switch self {
@@ -29,6 +31,7 @@ enum TheatreCommand {
         case .refresh: #"{"type":"refresh"}"#
         case .open(let view): #"{"type":"open","view":"\#(view.rawValue)"}"#
         case .openWaitingMemories: #"{"type":"open","view":"memory.waiting"}"#
+        case .roundtable: #"{"type":"roundtable"}"#
         }
     }
 }
@@ -310,6 +313,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "clipboard":
             // A draft she made (the hub's clipboard action, passed on by the page): text only.
             actions.copyToClipboard(message)
+        case "turn":
+            // The owner sent a message from the stage: a screen or camera picture may follow (MacCapture).
+            model.turnSentAt = Date()
         case "openApp", "window", "arrange":
             // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
             // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.

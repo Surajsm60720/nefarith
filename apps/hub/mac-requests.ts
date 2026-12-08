@@ -16,6 +16,8 @@ import { z } from "zod";
 export const MAC_REQUEST_OPS = {
   calendar: ["status", "agenda", "search", "free", "get", "add", "edit", "delete"],
   location: ["current"],
+  /** One picture when the owner asks (capture.ts): a frame of the screen, or one camera still. */
+  capture: ["screen", "camera"],
 } as const;
 export type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
 export type MacRequestOp<F extends MacRequestFamily> = (typeof MAC_REQUEST_OPS)[F][number];
@@ -30,6 +32,8 @@ export const MAC_REPLY_STATUSES = [
   "ambiguous",
   /** The params didn't make sense to the Mac. */
   "invalid",
+  /** Turned off on the Mac itself (a capture with its switch off in the Mac app). */
+  "off",
   "failed",
 ] as const;
 export type MacReplyStatus = (typeof MAC_REPLY_STATUSES)[number];

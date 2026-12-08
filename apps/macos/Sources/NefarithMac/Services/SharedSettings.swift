@@ -76,6 +76,8 @@ enum SharedSettings {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // As the Mac app: a chat backend picked anywhere else turns the screen and camera switches off.
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = body
         let (_, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -106,6 +108,7 @@ enum SharedSettings {
         }
         if !push.isEmpty { try? await update(push) }
         await reconcileControlApps(model)
+        await reconcileLooks(model)
         await reconcileHouse(hub, prefs)
         // The chat backend: adopt one picked on another surface; otherwise send this Mac's,
         // unless it's plain Anthropic, which the hub already runs by default.

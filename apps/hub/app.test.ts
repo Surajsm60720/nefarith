@@ -168,9 +168,20 @@ describe("fastify routes", () => {
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: [] } })).statusCode, 400);
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: {} })).statusCode, 400);
     // Why it stopped: answering ("reply") or hearing it again ("replay") keeps a read-back waiting.
-    for (const reason of ["reply", "replay", "cutoff"]) {
+    for (const reason of ["reply", "replay", "moved", "cutoff"]) {
       assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["x"], reason } })).statusCode, 200);
     }
+    // Her voice moving to the phone isn't a cut-off: a read-back keeps waiting for the yes (from either device).
+    const stopped: string[][] = [];
+    const real = db.connectors.speechStopped;
+    db.connectors.speechStopped = (ids: string[]) => (stopped.push(ids), 0);
+    try {
+      await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["s-moved"], reason: "moved" } });
+      await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["s-cut"], reason: "cutoff" } });
+    } finally {
+      db.connectors.speechStopped = real;
+    }
+    assert.deepEqual(stopped, [["s-cut"]]);
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["x"], reason: "other" } })).statusCode, 400);
   });
 

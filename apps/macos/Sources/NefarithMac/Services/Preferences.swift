@@ -20,6 +20,8 @@ final class Preferences {
         showListeningHUD = defaults.object(forKey: Key.showListeningHUD) as? Bool ?? true
         superviseServices = defaults.object(forKey: Key.superviseServices) as? Bool ?? true
         controlApps = defaults.object(forKey: Key.controlApps) as? Bool ?? true
+        lookScreen = defaults.bool(forKey: Key.lookScreen)
+        lookCamera = defaults.bool(forKey: Key.lookCamera)
         appearance = defaults.string(forKey: Key.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
         replyBoxGlass = Self.clampedGlass(defaults.object(forKey: Key.replyBoxGlass) as? Double ?? Self.replyBoxGlassDefault)
         talkShortcut = Self.decode(defaults.data(forKey: Key.talkShortcut)) ?? .defaultTalk
@@ -60,6 +62,11 @@ final class Preferences {
     /// The hub was started with NEF_BRIDGES=0: app and window control is off there whatever is chosen here.
     /// Not kept; learned on each reconcile.
     var controlAppsHubOff = false
+    /// "Look at your screen when you ask" (Settings › Permissions). Off until the owner turns it on here;
+    /// mirrored to the hub (`lookScreen`), which only this app may turn on. A picture needs both on.
+    var lookScreen: Bool { didSet { defaults.set(lookScreen, forKey: Key.lookScreen) } }
+    /// "Look at you through the camera when you ask". The same rules (`lookCamera`).
+    var lookCamera: Bool { didSet { defaults.set(lookCamera, forKey: Key.lookCamera) } }
     var appearance: AppearanceMode { didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) } }
     /// How solid the night glass behind her replies on the stage is (0...1). Mac only: the page
     /// reads it as `--dialogue-glass` (`TheatreWindowController.replyBoxScript`).
@@ -116,6 +123,8 @@ final class Preferences {
         static let showListeningHUD = "showListeningHUD"
         static let superviseServices = "superviseServices"
         static let controlApps = "controlApps"
+        static let lookScreen = "lookScreen"
+        static let lookCamera = "lookCamera"
         static let appearance = "appearance"
         static let replyBoxGlass = "replyBoxGlass"
         static let talkShortcut = "talkShortcut"

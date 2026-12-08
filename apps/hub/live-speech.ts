@@ -56,6 +56,8 @@ const CLIP_CHARS = 160;
 const MAX_CLIP_CHARS = 240;
 const KEEP_SESSIONS = 40;
 const WAIT_MS = 90_000;
+/** A render that sends no audio for this long is given up, so one stuck clip can't hold up every reply. */
+const STALL_MS = 15_000;
 
 /**
  * Split `text` so the head is at most about `limit` characters, at a clause
@@ -80,6 +82,8 @@ type Session = {
   wake: () => void;
   changed: Promise<void>;
   createdAt: number;
+  /** Start order, so the reply that plays first renders first. */
+  order: number;
   /** Aborts the render under way (and the voice server's work on it). */
   abort: AbortController;
   /** The chat it belongs to, so a new turn there can stop it. */
@@ -91,18 +95,46 @@ type Session = {
  * arrive; they are grouped into clips and rendered one at a time, in order.
  * The page reads clip 0, 1, 2… and plays audio as soon as it exists.
  */
-export function createLiveSpeech() {
+export function createLiveSpeech(opts: { stallMs?: number } = {}) {
+  const stallMs = opts.stallMs ?? STALL_MS;
   const sessions = new Map<string, Session>();
   const aliases = new Map<string, string>();
   /** Sessions stopped or whose chat was deleted: nothing more renders for them. */
   const cancelled = new WeakSet<Session>();
+  /**
+   * One render at a time across every reply, earliest reply first. With two
+   * companions answering, the second reply's clips would otherwise render
+   * alongside the first's and the voice server would split its time, so the
+   * reply playing now waits for audio it needs sooner.
+   */
+  const queue: { session: Session; run: () => Promise<void> }[] = [];
+  let busy = false;
+  let started = 0;
+
+  function enqueue(session: Session, run: () => Promise<void>) {
+    queue.push({ session, run });
+    pump();
+  }
+
+  function pump() {
+    if (busy || queue.length === 0) return;
+    // Stable: clips of one reply keep their order; an earlier reply goes first.
+    let next = 0;
+    for (let i = 1; i < queue.length; i += 1) if (queue[i].session.order < queue[next].session.order) next = i;
+    const [job] = queue.splice(next, 1);
+    busy = true;
+    void job.run().finally(() => {
+      busy = false;
+      pump();
+    });
+  }
 
   function newSession(group: string | null): Session {
     let wake = () => {};
     const changed = new Promise<void>((resolve) => {
       wake = resolve;
     });
-    return { clips: [], done: false, wake, changed, createdAt: Date.now(), abort: new AbortController(), group };
+    return { clips: [], done: false, wake, changed, createdAt: Date.now(), order: started++, abort: new AbortController(), group };
   }
 
   /** Still has audio to render (the reply is streaming, or a clip is unfinished). */
@@ -131,11 +163,9 @@ export function createLiveSpeech() {
 
   function evict() {
     if (sessions.size <= KEEP_SESSIONS) return;
-    const oldest = [...sessions.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
-    for (const [id] of oldest.slice(0, sessions.size - KEEP_SESSIONS)) {
-      sessions.delete(id);
-      for (const [alias, target] of aliases) if (target === id) aliases.delete(alias);
-    }
+    const oldest = [...sessions.entries()].sort((a, b) => a[1].order - b[1].order);
+    // Dropped for good: anything still queued for them never renders.
+    for (const [id] of oldest.slice(0, sessions.size - KEEP_SESSIONS)) drop(id);
   }
 
   return {
@@ -146,7 +176,6 @@ export function createLiveSpeech() {
       evict();
       let pending = "";
       let pendingEmotion: Emotion = "default";
-      let chain: Promise<unknown> = Promise.resolve();
 
       const flush = () => {
         const text = pending.trim();
@@ -156,25 +185,54 @@ export function createLiveSpeech() {
         const clip = new LiveClip(text, emotion);
         session.clips.push(clip);
         notify(session);
-        // Render strictly in order: the voice server does one clip at a time anyway.
-        chain = chain.then(async () => {
+        // Render in order, one at a time: the voice server does one clip at a time anyway.
+        enqueue(session, async () => {
           try {
             if (cancelled.has(session)) throw new Error("This reply was stopped");
-            clip.result = await render(
-              text,
-              emotion,
-              (start) => {
-                clip.format = start;
-                clip.notify();
-              },
-              (chunk) => {
-                // A render already under way when the chat was deleted keeps nothing.
-                if (cancelled.has(session)) return;
-                clip.chunks.push(chunk);
-                clip.notify();
-              },
-              session.abort.signal,
-            );
+            // Given up after `stallMs` with no audio: the next clip (and the next reply) goes on.
+            const stall = new AbortController();
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            let fail: (error: Error) => void = () => {};
+            const stalled = new Promise<never>((_, reject) => {
+              fail = reject;
+            });
+            stalled.catch(() => undefined);
+            const armStall = () => {
+              clearTimeout(timer);
+              timer = setTimeout(() => {
+                const error = new Error(`No audio for ${Math.round(stallMs / 1000)} s`);
+                stall.abort(error);
+                fail(error);
+              }, stallMs);
+            };
+            armStall();
+            try {
+              clip.result = await Promise.race([
+                render(
+                  text,
+                  emotion,
+                  (start) => {
+                    armStall();
+                    clip.format = start;
+                    clip.notify();
+                  },
+                  (chunk) => {
+                    // A render already under way when the chat was deleted, or given up, keeps nothing.
+                    if (cancelled.has(session) || stall.signal.aborted) return;
+                    armStall();
+                    clip.chunks.push(chunk);
+                    clip.notify();
+                  },
+                  AbortSignal.any([session.abort.signal, stall.signal]),
+                ),
+                stalled,
+              ]);
+            } catch (error) {
+              // The voice request fails with its own abort error: say why it was given up.
+              throw stall.signal.aborted ? stall.signal.reason : error;
+            } finally {
+              clearTimeout(timer);
+            }
             // Logged even when cancelled: the render was paid for.
             onClip?.(clip);
           } catch (error) {

@@ -524,7 +524,9 @@ describe("reminders over HTTP", () => {
     assert.match(livebody, /^: connected/);
     assert.match(livebody, /event: reminder\ndata: .*"text":"take the pasta off"/);
     const payload = JSON.parse(livebody.split("event: reminder\ndata: ")[1]!.split("\n")[0]!);
-    assert.deepEqual(Object.keys(payload).sort(), ["agentId", "dueAt", "firedAt", "id", "late", "line", "messageId", "text", "threadId"]);
+    assert.deepEqual(Object.keys(payload).sort(), ["agentId", "dueAt", "firedAt", "id", "late", "line", "messageId", "speakHere", "text", "threadId"]);
+    // Only this machine's apps are open, and nobody used a phone: the Mac says it.
+    assert.equal(payload.speakHere, true);
     assert.equal(payload.id, due.id);
     // Sunny set it; Yuri, on stage, says it.
     assert.equal(payload.agentId, "yuri");
@@ -577,6 +579,46 @@ describe("reminders over HTTP", () => {
     assert.equal(db.reminders.get(reminder.id)?.status, "done");
     // The page's own calls carry no firedAt and work as before.
     assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done` })).statusCode, 200);
+  });
+
+  it("takes a phone notification's Done or Snooze only while the reminder keeps the time it was scheduled for", async () => {
+    const dueAt = new Date(clock.getTime() + 30 * MIN).toISOString();
+    const reminder = db.reminders.add({ text: "water the plants", dueAt, threadId: null, agentId: null, now: clock.toISOString() });
+    // Given another time since: the old notification is stale.
+    const moved = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload: { minutes: 10, dueAt: new Date(clock.getTime() + 5 * MIN).toISOString() } });
+    assert.equal(moved.statusCode, 409);
+    assert.equal(moved.json().reason, "stale");
+    // Same instant written another way still matches; still pending (the phone rang before the hub fired it).
+    const snoozed = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload: { minutes: 10, dueAt: dueAt.replace(".000Z", "Z") } });
+    assert.equal(snoozed.statusCode, 200);
+    const next = snoozed.json().reminder.dueAt;
+    assert.equal(next, new Date(clock.getTime() + 10 * MIN).toISOString());
+    // The snooze's own notification can finish it.
+    assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done`, payload: { dueAt: dueAt } })).json().reason, "stale");
+    const done = await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done`, payload: { dueAt: next } });
+    assert.equal(done.json().reminder.status, "done");
+    // Done is final: a second tap from an older notification doesn't count.
+    assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload: { minutes: 10, dueAt: next } })).statusCode, 409);
+  });
+
+  it("takes a phone's offline Snooze as the time it rang at, and skips one whose time has passed", async () => {
+    const dueAt = new Date(clock.getTime() + 30 * MIN).toISOString();
+    const reminder = db.reminders.add({ text: "feed the cat", dueAt, threadId: null, agentId: null, now: clock.toISOString() });
+    const snooze = (payload: Record<string, unknown>) => app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/snooze`, payload });
+    assert.equal((await snooze({ minutes: 10, until: dueAt, dueAt })).statusCode, 400, "minutes or until, not both");
+    assert.equal((await snooze({ until: "soon", dueAt })).statusCode, 400);
+    assert.equal((await snooze({ until: new Date(clock.getTime() + 8 * 24 * 60 * MIN).toISOString(), dueAt })).statusCode, 400);
+    const until = new Date(clock.getTime() + 40 * MIN).toISOString();
+    const moved = await snooze({ until, dueAt });
+    assert.equal(moved.statusCode, 200);
+    assert.equal(moved.json().reminder.dueAt, until);
+    // A tap kept offline arrives after its snooze already rang on the phone: nothing moves, the going-off is seen.
+    const passed = await snooze({ until: new Date(clock.getTime() - MIN).toISOString(), dueAt: until });
+    assert.equal(passed.statusCode, 200);
+    assert.equal(passed.json().skipped, true);
+    assert.equal(passed.json().reminder.dueAt, until);
+    // Then its Done, sent with the time the hub has, finishes it.
+    assert.equal((await app.inject({ method: "POST", url: `/api/reminders/${reminder.id}/done`, payload: { dueAt: until } })).json().reminder.status, "done");
   });
 
   it("pushes how many memories wait for the owner's OK: on connect, and when a change moves it", async () => {

@@ -13,7 +13,8 @@ import {
 import { addressedAgents } from "./address.ts";
 import { appsNamed } from "./mac-commands.ts";
 import type { MacOutcome, MacResult, MacResults } from "./mac-results.ts";
-import { hidesWordsBetweenTools } from "./anthropic.ts";
+import type { MacRequests } from "./mac-requests.ts";
+import { hidesWordsBetweenTools, type LookAttachment } from "./anthropic.ts";
 import type { ChatClient } from "./chat-backend.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
 import { playfulScare } from "./hard-moments.ts";
@@ -46,6 +47,7 @@ import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./
 import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
+import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
@@ -76,6 +78,8 @@ export type Arrival = {
   together?: string[];
   /** This speaker answers first among several asked. */
   first?: boolean;
+  /** At a roundtable (roundtable.ts): her context line is this, in place of the arrival note. */
+  table?: { note: string; brief: boolean };
 };
 
 export type SpeakerTurnDeps = {
@@ -88,8 +92,14 @@ export type SpeakerTurnDeps = {
   speech: SpeechJobs;
   logUsage: LogUsage;
   log: { warn(obj: unknown, msg: string): void };
+  /** The clock (tests pass their own); the roundtable's spend window reads it. */
+  now?: () => Date;
   /** Where the Mac's action results arrive (mac-results.ts); the hub's own registry unless a test passes one. */
   macResults?: MacResults;
+  /** The channel to the Mac app for a screen or camera picture (mac-requests.ts); the hub's own unless a test passes one. */
+  macRequests?: Pick<MacRequests, "ask">;
+  /** How long a spoken screen ask waits after her lead before the picture is sent (capture.ts LOOK_VOICE_PAUSE_MS); tests shorten it. */
+  lookPauseMs?: number;
 };
 
 /** What the hub read as plain Mac commands this turn, and (when the Mac reports) what came of each. */
@@ -185,6 +195,17 @@ export type SpeakerTurnInput = {
   apps?: () => string[];
   /** An app or window action ran in this chat in the last few minutes: "do it again", "what about the other side" are about it. */
   recentMac?: boolean;
+  /**
+   * The owner's message asked her to look at their screen or them (capture.ts): the picture (or why there's
+   * none) and the hub's words to say first. Only the first speaker of the owner's turn gets it.
+   */
+  look?: Look;
+  /** A picture (of their screen, or of them) came with this owner's message: every speaker this turn is held to `lookTaintRefusal`. */
+  lookedThisTurn?: LookKind;
+  /** After her lead, wait this long (cancel honoured) before a screen picture is sent: a spoken ask. */
+  lookPauseMs?: number;
+  /** The owner's request closed: a picture not yet sent is dropped, and one being sent is called off. */
+  signal?: AbortSignal;
 };
 
 /** Usage stamped on a finished reply. */
@@ -287,6 +308,22 @@ const HUB_CONFIRM = "connector_confirm (hub)";
 /** Said after her words when a change she claimed had nothing behind it. */
 const NOTHING_CHANGED = "Nothing was changed yet.";
 
+/** Waits `ms`, or until `signal` aborts. */
+function pauseFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    if (signal?.aborted) return done();
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        done();
+      },
+      { once: true },
+    );
+  });
+}
+
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
 
@@ -294,6 +331,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Read per turn: the owner can rename a companion at any time.
     const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
+    /** The hub's own words about a look, said before her reply (capture.ts). */
+    const lead = input.look?.lead;
     /** Read before she speaks: only what came before her. */
     const doneBefore = [...(doneThisTurn ?? [])];
     // Her face reacts the moment the turn starts: a keyword read of the owner's
@@ -331,7 +370,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let moodSource: "reply" | "override" | "heuristic" | null = null;
     /** Her mood line as she wrote it ("happy 0.6"); replayed in her history, never the overruled one. */
     let writtenMood: string | null = null;
-    const tier = modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
+    // A later voice at the roundtable keeps it short, on the fast model: the table's cost stays flat.
+    const tier: TaskAnalysis = arrival?.table?.brief
+      ? { tier: "fast", reason: "roundtable", score: 0 }
+      : modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
     const useDeep = tier.tier === "deep";
     /** The model this reply runs on, from whichever backend is active. */
     const replyModel = () => anthropic.modelFor?.(useDeep) ?? (useDeep ? cfg.modelDeep : cfg.modelFast);
@@ -447,7 +489,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           allSentences = parseReply([kept, appendix].filter(Boolean).join("\n")).sentences;
         }
       }
-      const cleanText = appendix ? [ownText.trim(), appendix].filter(Boolean).join("\n") : ownText;
+      let cleanText = appendix ? [ownText.trim(), appendix].filter(Boolean).join("\n") : ownText;
+      // The hub's words before hers ("Let me look at your screen."), already said: kept at the start of her reply.
+      if (lead && !cleanText.startsWith(lead)) {
+        cleanText = [lead, cleanText.trim()].filter(Boolean).join("\n");
+        if (allSentences[0]?.text !== lead) allSentences = parseReply(cleanText).sentences;
+      }
       // A companion can't summon herself; treat that as no handoff.
       const action =
         (parsed.action?.type === "summon" && parsed.action.agentId === speaker.id) ||
@@ -462,7 +509,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       let nextAgentId: AgentId = speaker.id;
       if (action?.type === "summon") nextAgentId = action.agentId;
       if (action?.type === "hand_back") nextAgentId = "nef";
-      if (nextAgentId !== currentAgentId) {
+      // At a table the round decides who is on stage: a summon it drops changes nothing.
+      if (nextAgentId !== currentAgentId && !arrival?.table) {
         db.setActiveAgent(thread.id, nextAgentId, new Date().toISOString());
         logUsage({
           kind: "handoff",
@@ -671,7 +719,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       id: speaker.id,
       displayName: speaker.displayName,
       shortName: speaker.shortName,
-      arriving: Boolean(arrival),
+      // Everyone is already at a roundtable: nobody walks in.
+      arriving: Boolean(arrival) && !arrival?.table,
       speechId: live ? speechId : null,
     });
     emit("mood", { agentId: speaker.id, mood: provisional.mood, intensity: provisional.intensity, provisional: true });
@@ -709,6 +758,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       savedThisTurn,
       hardTime,
       prior,
+      // A picture came with their message: whatever she keeps from it waits for their yes.
+      outsideData: Boolean(input.lookedThisTurn),
     });
     const box = toolbox;
     // Reminders: the clock when they ask for one, the pending list when they ask or talk about them.
@@ -769,6 +820,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // The draft's text: the Mac app copies it; in a browser the page does.
       onClipboard: (action) => emit("action", action),
     });
+    // S2 TURN-TAINT: this owner's message brought a picture of their screen or camera (outside data). Every
+    // speaker's reply this turn is flagged before her model call, so the gateway's own outside-data rule applies too.
+    const lookedThisTurn = Boolean(input.lookedThisTurn);
+    if (input.lookedThisTurn) connectorsBox.flagOutsideData(input.lookedThisTurn);
+    /** In such a turn, a connector change their own message didn't ask for by name is refused (capture.ts). */
+    const lookRefusal = (call: { name: string; input: unknown }) => {
+      const why = lookTaintRefusal(call, content, (id) => db.connectors.view(id));
+      return why ? Promise.resolve(lookTaintOutcome(why)) : null;
+    };
     // Their clear yes, right after her read-back: the hub runs it now, through exactly connector_confirm's
     // checks, and she's told what came of it (6 Dec: six yeses, nothing called, the event still there).
     let yesLine: string | undefined;
@@ -792,7 +852,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
     const replyBefore = before.findLast((message) => message.role === "assistant");
-    const joining = !chimeIn && replyBefore != null && replyBefore.agent_id !== speaker.id;
+    // At a table everyone is present all along: nobody comes in partway.
+    const joining = !arrival?.table && !chimeIn && replyBefore != null && replyBefore.agent_id !== speaker.id;
     const ownerNameKnown = db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
     const macCommand = input.macCommand;
     /** In the Mac app, a window or app ask the hub couldn't read as a plain command: hers to do with control_window. */
@@ -834,7 +895,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
-      arrival: arrival
+      arrival: arrival?.table
+        ? arrival.table.note
+        : arrival
         ? // With nobody's reply saved yet this round, she answers first, whatever the order said.
           arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first || (Boolean(arrival.together) && !roundSoFar.length))
         : undefined,
@@ -983,11 +1046,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     };
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;
+    /** The picture the owner asked for, this reply only (capture.ts): never stored or logged. Dropped if they cancel first. */
+    let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
+    let lookNoteLine = input.look?.note ?? "";
     const attempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [
         trailing ?? "",
         toolsFirst,
+        lookNoteLine,
         retry ? "[context] Your last try had only the mood line and no words. Write the mood line, then your reply." : "",
       ]
         .filter(Boolean)
@@ -996,6 +1063,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       deep: useDeep,
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
+      image: lookImage,
+      // Only a reply carrying a picture is called off when they hang up: the picture mustn't arrive after they cancelled.
+      signal: lookImage ? input.signal : undefined,
       tools: bridges ? HUB_TOOLS : HUB_TOOLS_NO_MAC,
       forceToolFirst: forceToolFirst && !retry,
       onToolCalls: async (calls, info) => {
@@ -1007,13 +1077,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           calls.map((call) => {
             sentBefore.push(sentToMac.length);
             return appBox.handles(call.name)
-              ? appBox.apply(call)
+              ? // A turn that saw a picture opens and moves nothing on her word: only commands the hub read from their message ran.
+                lookedThisTurn && MAC_TOOL_NAMES.includes(call.name)
+                ? Promise.resolve(lookTaintOutcome(LOOK_APP_REFUSAL))
+                : appBox.apply(call)
               : remindersBox.handles(call.name)
                 ? remindersBox.apply(call)
                 : notesBox.handles(call.name)
                   ? notesBox.apply(call)
                   : connectorsBox.handles(call.name)
-                    ? connectorsBox.apply(call)
+                    ? (lookedThisTurn && lookRefusal(call)) || connectorsBox.apply(call)
                     : box.apply(call);
           }),
         );
@@ -1235,6 +1308,17 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       },
     });
 
+    // She says she's looking (or why she can't) before her reply: the hub's words, in her voice.
+    if (lead) {
+      emitStep(reader.push(`${lead}\n`));
+      emitStep(reader.flush());
+    }
+    // Asked out loud: a moment after "Let me look at your screen." to call it off before the picture is sent.
+    if (lookImage && input.look?.kind === "screen" && (input.lookPauseMs ?? 0) > 0) await pauseFor(input.lookPauseMs!, input.signal);
+    if (lookImage && input.signal?.aborted) {
+      lookImage = undefined;
+      lookNoteLine = lookDroppedNote(input.look!.kind);
+    }
     await attempt(false);
     if (onlyMood) {
       onlyMood = false;

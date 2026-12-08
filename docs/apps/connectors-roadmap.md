@@ -115,7 +115,7 @@ Some fit less well: anything that sends (mail, messages, posts) waits for the co
 
 Most read connectors are the same thing: one GET with a token, then pick a few fields. Three plugin kinds, in order:
 
-1. **Declarative HTTP manifests (no code).** A `manifest.json` that lists actions as a request template (method, URL with `{params}`, auth header from a named secret) and a field picker (a small JSONPath subset, a row limit). The hub runs it; nothing executes. That covers Weather, WaniKani, Uptime Kuma, Steam, Readwise, Jellyfin and RSS (with an XML-to-JSON step). This is the best next step after the built-ins, because it makes most of the table above a 30-line file.
+1. **Declarative HTTP manifests (no code).** Built 8 Dec 2026, read-only and GET-only (no POST, XML/RSS step or pagination yet): see "Connectors from a file" in `connectors.md`. Originally: A `manifest.json` that lists actions as a request template (method, URL with `{params}`, auth header from a named secret) and a field picker (a small JSONPath subset, a row limit). The hub runs it; nothing executes. That covers Weather, WaniKani, Uptime Kuma, Steam, Readwise, Jellyfin and RSS (with an XML-to-JSON step). This is the best next step after the built-ins, because it makes most of the table above a 30-line file.
 2. **MCP servers.** For anything with real logic. The hub is the MCP client. Each server is one connector, its tools are actions, and you pick which ones are allowed and at what tier. Raw MCP tool schemas never go into the Anthropic tool list.
 3. **HTTP sidecars.** A small local service you run yourself; the hub POSTs `{action, params}` to it and gets JSON back. For people who'd rather write a 50-line Python server than an MCP one.
 

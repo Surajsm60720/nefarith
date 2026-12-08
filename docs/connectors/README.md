@@ -61,6 +61,7 @@ You can also just ask. "Which connections do you have?" gets you the list and wh
 | [Apple Calendar](calendar.md) | Every calendar on your Mac: what's on, free time, changes after your yes | Available | None (you allow Calendar access once) |
 | [Weather](weather.md) | Any weather question, where you are or anywhere: now, by the hour, 16 days, rain, wind, UV, air quality | Available | None (you allow Location once, or save a place) |
 | [Uptime Kuma](uptimekuma.md) | Which services are up or down, since when, uptime, recent downs and incidents | Available | None with a status page; API key for every monitor |
+| [Files](files.md) | Text files in folders you pick: list, read, find by name; new files and edits in folders you pick for writing | Available | None (you pick folders in the Mac app) |
 | [Music](music.md) | Suggestions from what you've told them you like | Planned | None |
 | [WaniKani](ideas.md#wanikani) | Reviews and lessons waiting | Idea | API token |
 | [Anki](ideas.md#anki) | Cards due today | Idea | None |
@@ -80,15 +81,22 @@ You can also just ask. "Which connections do you have?" gets you the list and wh
 
 Any companion can read any connector that's on. Nefarith hands questions to whoever fits, the same as any other request. Giving each connector a companion who answers by default (Amethyst for GitHub and the homelab, Sonora for anime and music, Yuri for the calendar, Ellie for tasks) is planned.
 
+## Adding your own from a file
+
+You can add a read-only connector from a small JSON file, with no code. The file names one service's address, the tokens it needs (by name, never the token itself), a few reads it may make, and which fields to keep from each answer. In the Mac app, open **Settings › Connections › Connectors**, press **Choose File…** under **From a file**, and check what it shows: the address it connects to, the tokens it needs and each read. Press **Add** and it appears with the others, turned off. Turn it on from its page, and add its token there if it needs one.
+
+What a file can't do: send anything but a plain read, go to any other address (a redirect elsewhere isn't followed), use another connector's token, or give the companions instructions. A file whose words read like instructions is refused. Settings marks the reads that send words she chooses to that address, and in a reply where she has already read your other data (your calendar, your mail), she can't send any. A browser page or your phone can turn it on or off and remove it, but only the Mac app can add one.
+
+An example to start from is [manifests/wikipedia.json](manifests/wikipedia.json). The format is in [the connector framework doc](../apps/connectors.md#connectors-from-a-file-8-dec-2026).
+
 ## Plugins, later
 
-Today every connector is built into Nefarith. Three ways to add your own are planned, in this order:
+Two more ways to add your own are planned:
 
-1. **Manifest files.** A small `manifest.json` that describes a service's requests (address, which token goes in which header) and which fields to keep from the answer. The hub makes the requests; the file contains no code. Most of the ideas above would be a short manifest.
-2. **MCP servers.** For services that need real logic. The hub connects to the server, each of its tools becomes an action, and you choose which ones are allowed.
-3. **Your own local service.** A small program you run yourself. The hub sends it the action and inputs and gets JSON back.
+1. **MCP servers.** For services that need real logic. The hub connects to the server, each of its tools becomes an action, and you choose which ones are allowed.
+2. **Your own local service.** A small program you run yourself. The hub sends it the action and inputs and gets JSON back.
 
-All three go through the same gateway, the same checks and the same log as the built-in ones. No plugin runs code inside the hub. A plugin you download is a file or an address, never a script.
+These and files all go through the same gateway, the same checks and the same log as the built-in ones. No plugin runs code inside the hub. A plugin you download is a file or an address, never a script.
 
 ## Suggesting a connector
 

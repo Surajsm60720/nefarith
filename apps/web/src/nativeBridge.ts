@@ -7,6 +7,7 @@
  *   { type: "stop" }                 stop listening, like Escape
  *   { type: "summon", agent: id }    bring a companion on stage
  *   { type: "refresh" }              a turn happened outside the page (native talk): reload the open chat
+ *   { type: "roundtable" }           "Invite everyone" from the app's menus: open a roundtable with all five
  *   { type: "open", view }           a companion opened one of the page's panels during a native talk:
  *                                    memory | notes | reminders | logs | chats; or the menu bar's
  *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
@@ -25,6 +26,8 @@
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
  *   { type: "clipboard", text }          a draft she made (the hub's clipboard action): the Mac puts it on the clipboard
+ *   { type: "turn" }                     the owner sent a message from the page: the Mac takes a screen or
+ *                                        camera picture the hub asks for only soon after one (MacCapture.swift)
  *   { type: "swipes", drawer, script, hscroll }  what a swipe may close now, and whether the pointer is over
  *                                        something that scrolls sideways (swipe.ts)
  *
@@ -44,6 +47,7 @@ export type NativeCommand =
   | { type: "stop" }
   | { type: "summon"; agent: string }
   | { type: "refresh" }
+  | { type: "roundtable" }
   | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" }
   | SwipeCommand;
 
@@ -58,6 +62,7 @@ export type NativeMessage =
   | { type: "open"; view: string }
   | { type: "openApp"; name: string; id?: string }
   | { type: "clipboard"; text: string }
+  | { type: "turn" }
   | ({ type: "swipes" } & SwipeState)
   | ArrangeMessage
   | WindowMessage;
@@ -139,7 +144,7 @@ export function pageStaysQuiet(event: { id: number; firedAt: string; replay?: bo
 export function parseCommand(detail: unknown): NativeCommand | null {
   if (!detail || typeof detail !== "object") return null;
   const d = detail as Record<string, unknown>;
-  if (d.type === "talk" || d.type === "stop" || d.type === "refresh") return { type: d.type };
+  if (d.type === "talk" || d.type === "stop" || d.type === "refresh" || d.type === "roundtable") return { type: d.type };
   if (d.type === "summon" && typeof d.agent === "string" && d.agent) return { type: "summon", agent: d.agent };
   if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
     return { type: "open", view: d.view };

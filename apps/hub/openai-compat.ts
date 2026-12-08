@@ -164,6 +164,13 @@ async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Chun
 
 /** Key-shaped text, which some providers echo (masked) in their errors. */
 const KEYISH = /\b(?:sk|rk|pk|AIza)[-_A-Za-z0-9*]{6,}/g;
+/** A picture echoed back in an error (a data: URL, or a long base64 run): never logged or shown (capture.ts). */
+const PICTURE_DATA = /data:image\/[\w.+-]+(?:;[\w=.+-]+)*,[A-Za-z0-9+/=_-]*|[A-Za-z0-9+/_-]{41,}={0,2}/g;
+
+/** An error's words without keys or picture data. */
+export function scrubError(text: string): string {
+  return text.replace(PICTURE_DATA, "[data]").replace(KEYISH, "[redacted]");
+}
 
 async function failure(response: Response, provider: string, keyEnv: string | null = null): Promise<Error> {
   // A refused key: say so, without the body (OpenAI quotes part of the key back).
@@ -182,14 +189,14 @@ async function failure(response: Response, provider: string, keyEnv: string | nu
   } catch {
     detail = "";
   }
-  detail = detail.replace(KEYISH, "[redacted]").replace(/\s+/g, " ").trim().slice(0, 300);
+  detail = scrubError(detail).replace(/\s+/g, " ").trim().slice(0, 300);
   return new Error(`${provider} answered ${response.status}${detail ? `: ${detail}` : ""}`);
 }
 
 function chunkError(chunk: Chunk): string | null {
   if (!chunk.error) return null;
   const message = typeof chunk.error === "string" ? chunk.error : chunk.error.message ?? "stream error";
-  return message.replace(KEYISH, "[redacted]").slice(0, 300);
+  return scrubError(message).slice(0, 300);
 }
 
 export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetch) {
@@ -274,7 +281,21 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
       const messages: unknown[] = [
         { role: "system", content: args.system },
         ...built.map((message) => ({ role: message.role, content: message.content })),
-        ...(args.trailingContext ? [{ role: "user", content: args.trailingContext }] : []),
+        // A picture the owner asked her to look at (capture.ts): label, picture, then the hub lines.
+        ...(args.image
+          ? [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: args.image.label },
+                  { type: "image_url", image_url: { url: `data:${args.image.mediaType};base64,${args.image.data}` } },
+                  ...(args.trailingContext ? [{ type: "text", text: args.trailingContext }] : []),
+                ],
+              },
+            ]
+          : args.trailingContext
+            ? [{ role: "user", content: args.trailingContext }]
+            : []),
       ];
       const tools = args.tools?.length ? toFunctionTools(args.tools) : null;
 
@@ -305,6 +326,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
               stream: true,
               stream_options: { include_usage: true },
             }),
+            ...(args.signal ? { signal: args.signal } : {}),
           });
           if (!response.ok || !response.body) throw await failure(response, target.provider, target.keyEnv);
 

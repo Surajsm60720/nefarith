@@ -10,7 +10,19 @@ export type HubSettings = {
   speakReplies?: { value: boolean; source: SettingSource };
   /** What language replies come in (`auto` follows each message). Missing on an older hub. */
   replyLanguage?: { value: ReplyLanguage; source: SettingSource };
+  /** She may look at the screen when asked (apps/hub/capture.ts). Turned on only in the Mac app. Missing on an older hub. */
+  lookScreen?: { value: "on" | "off"; source: SettingSource };
+  /** She may look through the camera when asked. Turned on only in the Mac app. */
+  lookCamera?: { value: "on" | "off"; source: SettingSource };
+  /** Where a screen or camera picture would go now: the chat backend's host, and whether Claude calls pass a gateway. */
+  lookTo?: { host: string; viaGateway: boolean };
 };
+
+/** The two look switches, as the Mac app's Settings › Permissions names them. */
+export const LOOK_SWITCHES = [
+  { key: "lookScreen", title: "Your screen", body: "When you ask “what's on my screen?”, she looks once." },
+  { key: "lookCamera", title: "The camera", body: "When you ask “how do I look?”, she takes one photo." },
+] as const;
 
 export type ReplyLanguage = "auto" | "en" | "jp";
 

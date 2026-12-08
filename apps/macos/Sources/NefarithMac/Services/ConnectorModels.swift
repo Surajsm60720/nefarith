@@ -40,6 +40,8 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         let description: String
         /// The description for people (no parameter notes); older hubs don't send it.
         var summary: String?
+        /// A connector from a file: the inputs whose words she chooses, which go to its host as they are.
+        var sendsWords: [String]?
         /// What Settings shows.
         var label: String { summary ?? (description.isEmpty ? id : description) }
     }
@@ -116,6 +118,49 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         }
     }
 
+    /// Added from a manifest file (`kind: "plugin"`): where it goes, and the install its tokens belong to.
+    struct Plugin: Decodable, Sendable, Equatable {
+        /// A fresh id each time the file is added: its tokens and address are kept here under it.
+        let install: String
+        /// The fixed address from the file, or "" when you type it.
+        var address: String = ""
+        /// Where requests and tokens go: the file's host, or the host of the address you typed ("" before).
+        var host: String = ""
+        /// You type the address here (something on your network).
+        var ownerTyped: Bool = false
+        var installedAt: String?
+
+        private enum CodingKeys: String, CodingKey { case install, address, host, ownerTyped, installedAt }
+        init(install: String, address: String = "", host: String = "", ownerTyped: Bool = false, installedAt: String? = nil) {
+            self.install = install
+            self.address = address
+            self.host = host
+            self.ownerTyped = ownerTyped
+            self.installedAt = installedAt
+        }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            install = try c.decode(String.self, forKey: .install)
+            address = (try? c.decodeIfPresent(String.self, forKey: .address)) ?? ""
+            host = (try? c.decodeIfPresent(String.self, forKey: .host)) ?? ""
+            ownerTyped = (try? c.decodeIfPresent(Bool.self, forKey: .ownerTyped)) ?? false
+            installedAt = try? c.decodeIfPresent(String.self, forKey: .installedAt)
+        }
+    }
+
+    /// Files: a folder you picked here. She reads in it, and writes in it only when `mode` is "write".
+    struct Folder: Decodable, Sendable, Equatable, Identifiable {
+        let id: String
+        let name: String
+        let path: String
+        /// "read" or "write".
+        let mode: String
+        /// Why it can't be used now (gone, moved, a link put in its place), or nil.
+        var problem: String?
+
+        var canWrite: Bool { mode == "write" }
+    }
+
     let id: String
     let name: String
     let blurb: String
@@ -143,9 +188,23 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     /// from this app). Off, a change they ask for that names its event runs straight away.
     var askFirst: Bool = true
     var accounts: [Account] = []
+    /// Set when it was added from a manifest file.
+    var plugin: Plugin?
+    /// Files: the folders you picked (nil for every other connector).
+    var folders: [Folder]?
+
+    /// Files: works only in folders you pick here.
+    var usesFolders: Bool { folders != nil }
 
     /// Its config is set here (or by the hub's environment), never from a page.
-    var configHere: Bool { secrets.contains { !$0.optional || $0.set } || auth.isOAuth }
+    var configHere: Bool { plugin != nil || secrets.contains { !$0.optional || $0.set } || auth.isOAuth }
+
+    /// Added from a manifest file: you can remove it.
+    var isFromFile: Bool { plugin != nil }
+
+    /// Where its tokens and address are kept on this Mac: the id, or for a file `<id>~<install>`,
+    /// so a file added later under the same id never gets an older one's token.
+    var keychainID: String { plugin.map { "\(id)~\($0.install)" } ?? id }
 
     /// What she can look up: the read actions.
     var reads: [Action] { actions.filter { $0.tier == "read" } }
@@ -205,7 +264,7 @@ extension HubConnector {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError
-        case category, icon, docs, auth, allowChanges, askFirst, accounts
+        case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders
     }
 
     /// An older hub sends none of the newer fields; those read as their defaults.
@@ -229,6 +288,60 @@ extension HubConnector {
         allowChanges = (try? c.decodeIfPresent(Bool.self, forKey: .allowChanges)) ?? false
         askFirst = (try? c.decodeIfPresent(Bool.self, forKey: .askFirst)) ?? true
         accounts = (try? c.decodeIfPresent([Account].self, forKey: .accounts)) ?? []
+        plugin = try? c.decodeIfPresent(Plugin.self, forKey: .plugin)
+        folders = try? c.decodeIfPresent([Folder].self, forKey: .folders)
+    }
+}
+
+/// What a manifest file reaches and reads, as the hub checked it (`POST /api/connectors/manifests/check`),
+/// shown before it's added.
+struct ManifestPreview: Decodable, Sendable, Equatable {
+    struct Secret: Decodable, Sendable, Equatable {
+        let key: String
+        let label: String
+        var optional: Bool = false
+    }
+
+    struct Action: Decodable, Sendable, Equatable, Identifiable {
+        let id: String
+        let description: String
+        /// "GET https://host/path/{param}?q={param}".
+        let request: String
+        /// The inputs whose words she chooses, which go to the host as they are (older hubs don't send it).
+        var sends: [String] = []
+
+        private enum CodingKeys: String, CodingKey { case id, description, request, sends }
+        init(id: String, description: String, request: String, sends: [String] = []) {
+            self.id = id
+            self.description = description
+            self.request = request
+            self.sends = sends
+        }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            description = try c.decode(String.self, forKey: .description)
+            request = try c.decode(String.self, forKey: .request)
+            sends = (try? c.decodeIfPresent([String].self, forKey: .sends)) ?? []
+        }
+    }
+
+    let id: String
+    let name: String
+    let description: String
+    /// "en.wikipedia.org", or nil when you type the address.
+    var host: String?
+    var address: String?
+    var ownerTyped: Bool = false
+    var addressLabel: String?
+    var secrets: [Secret] = []
+    var actions: [Action] = []
+
+    /// Where it connects, in a few words: the file's host, or "Your network" for an address you type
+    /// (never the file's own label for it).
+    var reaches: String {
+        if !ownerTyped, let host, !host.isEmpty { return host }
+        return "Your network"
     }
 }
 
@@ -331,8 +444,34 @@ struct ConnectorList: Decodable, Sendable, Equatable {
         let source: String
     }
 
+    /// A file removed from the hub, by its install: the tokens kept for it here can go.
+    struct Removed: Decodable, Sendable, Equatable {
+        let id: String
+        let install: String
+        var keychainID: String { "\(id)~\(install)" }
+    }
+
     let master: Master
     let connectors: [HubConnector]
+    /// Files removed from this hub (older hubs don't send it).
+    var removed: [Removed] = []
+    /// Which hub this is (devices.ts): installs are matched to the hub they were seen on.
+    var hub: String?
+
+    private enum CodingKeys: String, CodingKey { case master, connectors, removed, hub }
+    init(master: Master, connectors: [HubConnector], removed: [Removed] = [], hub: String? = nil) {
+        self.master = master
+        self.connectors = connectors
+        self.removed = removed
+        self.hub = hub
+    }
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        master = try c.decode(Master.self, forKey: .master)
+        connectors = try c.decode([HubConnector].self, forKey: .connectors)
+        removed = (try? c.decodeIfPresent([Removed].self, forKey: .removed)) ?? []
+        hub = try? c.decodeIfPresent(String.self, forKey: .hub)
+    }
 
     /// "2 on", for the Connectors row.
     var onCount: Int { connectors.filter(\.enabled).count }

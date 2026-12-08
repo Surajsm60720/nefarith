@@ -1,4 +1,5 @@
 import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts";
+import type { LookTrigger } from "./capture.ts";
 import { reportsResultsFrom } from "./mac-results.ts";
 import { isLocalRequest } from "./devices.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
@@ -218,6 +219,16 @@ type ListenDeps = {
  * the turn's own events (`user` with source "voice", `agent`, `delta`, …).
  * The audio is never stored.
  */
+/**
+ * How a spoken message started (`x-nef-trigger`): "push" when the owner held or pressed the talk key for
+ * it, "wake" for a wake phrase; anything else counts as a hands-free follow-up. Only "push" lets the
+ * camera be used (capture.ts).
+ */
+export function voiceTrigger(header: unknown): LookTrigger {
+  const value = typeof header === "string" ? header.trim().toLowerCase() : "";
+  return value === "push" || value === "wake" ? value : "handsfree";
+}
+
 export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
   const { db, runTurn, transcriber, turnLock, logUsage } = deps;
 
@@ -241,14 +252,14 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       const release = turnLock.acquire(thread.id);
       if (!release) return reply.code(409).send(THREAD_BUSY);
       try {
-        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]));
+        await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]), voiceTrigger(request.headers["x-nef-trigger"]));
       } finally {
         release();
       }
     });
   });
 
-  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply, client: ClientKind = "web", windowControl?: boolean, reportsResults = false) {
+  async function listenAndAnswer(thread: Thread, wav: Buffer, audioSeconds: number, reply: FastifyReply, client: ClientKind = "web", windowControl?: boolean, reportsResults = false, trigger: LookTrigger = "handsfree") {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
     // Hanging up also calls off the transcription (and any second hearing) on the voice server.
@@ -323,6 +334,9 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         source: "voice",
         speak: true,
         client,
+        trigger,
+        // Hanging up mid-turn also calls off a screen or camera picture not yet sent (capture.ts).
+        signal: hangUp.signal,
         windowControl,
         reportsResults,
         emit: sse.emit,

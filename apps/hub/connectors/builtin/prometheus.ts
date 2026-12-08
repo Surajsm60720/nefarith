@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
-import { ago, basicAuth, baseUrl, bodyReason, clip, duration, requestJson, type FetchLike } from "./http.ts";
+import { ago, basicAuth, baseUrl, bodyReason, clip, duration, guardedFetch, requestJson, type FetchLike } from "./http.ts";
 import { findMetrics, metricsInput } from "./prometheus-metrics.ts";
 import { MAX_SERIES, NODE_QUERIES, SERVER_SERIES_LIMIT, batteryStateWords, num, queryInput, resultOf, runQuery, type PromGet, type Sample } from "./prometheus-query.ts";
 
@@ -218,7 +218,7 @@ export function unwrapProm(status: number, body: unknown): unknown {
 }
 
 export type PrometheusDeps = { fetch: FetchLike; now: () => number };
-const realDeps: PrometheusDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now() };
+const realDeps: PrometheusDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 /** The Authorization header: a bearer token (a proxy in front) wins over basic auth (Prometheus's own web config). */
 export function prometheusAuth(ctx: Pick<AdapterContext, "secret">): string | undefined {

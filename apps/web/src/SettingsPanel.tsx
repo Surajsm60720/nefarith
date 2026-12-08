@@ -8,6 +8,7 @@ import {
   type HubSettings,
   type ReplyLanguage,
   type VoiceFilesReport,
+  LOOK_SWITCHES,
   REPLY_LANGUAGES,
   VOICE_SETS,
   chatLabel,
@@ -235,6 +236,42 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
         checking={checking}
         onCheck={() => void loadFiles(true)}
       />
+
+      {settings?.lookScreen && settings.lookCamera ? (
+        <fieldset className="settings-group" disabled={saving}>
+          <legend className="settings-legend">Screen and camera</legend>
+          <ul className="look-switches">
+            {LOOK_SWITCHES.map((item) => {
+              const on = settings[item.key]?.value === "on";
+              return (
+                <li key={item.key} className="look-switch">
+                  <span className="settings-choice-title">
+                    {item.title}: {on ? "on" : "off"}
+                  </span>
+                  <span className="settings-choice-body">{item.body}</span>
+                  {on ? (
+                    <button type="button" className="btn" onClick={() => void save({ [item.key]: "off" })}>
+                      Turn off
+                    </button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          <p className="logs-note">
+            Only when you ask in the Nefarith app on the Mac, never from a phone. The picture goes to your chat model
+            {settings.chat ? ` (${chatLabel(settings.chat.value)})` : ""}
+            {settings.lookTo ? (
+              <>
+                {" "}at <code>{settings.lookTo.host}</code>
+                {settings.lookTo.viaGateway ? " (your gateway, which passes it on to Anthropic)" : ""}
+              </>
+            ) : null}{" "}
+            for that one answer and isn't kept. Changing the chat model here turns both off. Turn them on in the Mac app's Settings, under
+            Permissions.
+          </p>
+        </fieldset>
+      ) : null}
 
       {settings?.chat ? (
         <div className="settings-group">

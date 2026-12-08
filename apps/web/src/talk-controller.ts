@@ -47,8 +47,8 @@ export type TalkContext = {
 
 export type TalkDeps = {
   openMic: () => Promise<Mic>;
-  /** Send the clip; call `heard` once the words are back. Abort `signal` to call it off. */
-  submit: (clip: Blob, heard: () => void, signal: AbortSignal) => Promise<SubmitResult>;
+  /** Send the clip; call `heard` once the words are back. Abort `signal` to call it off. `held`: said while holding Space. */
+  submit: (clip: Blob, heard: () => void, signal: AbortSignal, held?: boolean) => Promise<SubmitResult>;
   /** Runs inside the owner's tap or key press: stop her speech, unlock sound for the reply. */
   beforeListen: () => void;
   /** Input level 0..1 while listening, for the meter. */
@@ -403,6 +403,7 @@ export class TalkController {
     }
     const sending = new AbortController();
     this.sending = sending;
+    const held = this.state.mode === "hold";
     this.set({ phase: "sending", transcribing: true });
     let result: SubmitResult;
     try {
@@ -412,6 +413,7 @@ export class TalkController {
           if (this.sending === sending) this.set({ transcribing: false });
         },
         sending.signal,
+        held,
       );
     } catch (error) {
       result = sending.signal.aborted

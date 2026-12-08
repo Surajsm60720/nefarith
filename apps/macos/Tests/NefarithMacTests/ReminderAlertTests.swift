@@ -28,6 +28,15 @@ import Testing
         #expect(ReminderDelivery.route(S(screenAway: true, voiceOn: false)) == .notify)
     }
 
+    @Test func theIPhoneUsedLastSaysItAndTheMacOnlyShowsIt() {
+        // One speaker at a time: the hub says the iPhone has it (`speakHere` false).
+        #expect(ReminderDelivery.route(S(elsewhere: true)) == .notify)
+        #expect(ReminderDelivery.route(S(screenAway: true, elsewhere: true)) == .notify)
+        // The stage in sight still shows her line; the page itself stays quiet.
+        #expect(ReminderDelivery.route(S(stageVisible: true, elsewhere: true)) == .page)
+        #expect(ReminderDelivery.recheck(S(stageVisible: true, elsewhere: true), stageVisibleNow: false, pageSpeaking: false) == .notify)
+    }
+
     @Test func neverTwice() {
         #expect(ReminderDelivery.route(S(handled: true)) == .ignore)
         // Re-sent on reconnect long after: the page shows it when it opens; nothing is said now.
@@ -91,6 +100,11 @@ import Testing
         var replayed = json
         replayed["replay"] = true
         #expect(FiredReminder(json: replayed)?.replay == true)
+        // An older hub doesn't say who speaks: the Mac does, as before.
+        #expect(reminder?.speakHere == true)
+        var elsewhere = json
+        elsewhere["speakHere"] = false
+        #expect(FiredReminder(json: elsewhere)?.speakHere == false)
         // Nothing to say or to point at: not a reminder the app can act on.
         var empty = json
         empty["line"] = ""

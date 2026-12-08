@@ -40,6 +40,7 @@ enum MainMenu {
 
         let view = NSMenu(title: "View")
         view.addItem(item("Talk", #selector(AppDelegate.talkAction(_:)), "", target))
+        view.addItem(item("Invite Everyone", #selector(AppDelegate.inviteEveryoneAction(_:)), "", target))
         view.addItem(item("Reload Stage", #selector(AppDelegate.reloadTheatre(_:)), "r", target))
         view.addItem(.separator())
         let full = view.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")

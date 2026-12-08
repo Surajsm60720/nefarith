@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
-import { ago, basicAuth, baseUrl, bodyReason, clip, requestJson, type FetchLike } from "./http.ts";
+import { ago, basicAuth, baseUrl, bodyReason, clip, guardedFetch, requestJson, type FetchLike } from "./http.ts";
 import { withAliases } from "../params.ts";
 import { findPanels, panelsInput } from "./grafana-panels.ts";
 import { findMetrics, metricsInput } from "./prometheus-metrics.ts";
@@ -30,7 +30,7 @@ export const dashboardsInput = withAliases(z.object({ query: z.string().trim().m
 export const recentInput = z.object({ hours: z.number().int().min(1).max(168).optional() }).strict();
 
 export type GrafanaDeps = { fetch: FetchLike; now: () => number };
-const realDeps: GrafanaDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now() };
+const realDeps: GrafanaDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 export const NO_CREDENTIALS = "it needs a service account token, or a username and password";
 

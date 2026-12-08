@@ -21,6 +21,7 @@ struct PermissionsPanel: View {
             }
             if showSwitches {
                 ControlAppsCard()
+                LookCard()
             }
         }
         .onAppear {
@@ -53,6 +54,44 @@ private struct ControlAppsCard: View {
                 .toggleStyle(.flow)
                 .disabled(hubOff)
             }
+        }
+    }
+}
+
+/// Screen and camera questions (owner's plan r22): two switches, off until turned on here. Only
+/// this app can turn them on; a page or a phone can only turn them off.
+private struct LookCard: View {
+    @Environment(AppModel.self) private var model
+    @State private var problem: String?
+    @State private var destination: LookDestination?
+
+    private var footer: String {
+        let to = destination.map { " at \($0.phrase)" } ?? ""
+        return "Only when you ask on this Mac, never from your phone. The picture goes to your chat model (\(model.llm.active.title))\(to) for that one answer and isn't kept. Changing the chat model on a phone or a web page turns both off. macOS asks for permission the first time."
+    }
+
+    var body: some View {
+        SettingsCard(title: "Screen and camera", footer: problem ?? footer) {
+            row(.screen, title: "Look at your screen when you ask", detail: "“What's on my screen?” One picture of the screen you're using. Nefarith's own windows are left out.", divider: true)
+            row(.camera, title: "Look at you through the camera when you ask", detail: "“How do I look?” One photo, then the camera turns off.", divider: false)
+        }
+        .task { destination = await SharedSettings.reconcileLooks(model) }
+        // The chat model changed here: the footer names its host.
+        .onChange(of: model.llm.active.title) { Task { destination = await SharedSettings.reconcileLooks(model) } }
+    }
+
+    private func row(_ kind: CaptureKind, title: String, detail: String, divider: Bool) -> some View {
+        CardRow(divider: divider) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } trailing: {
+            Toggle(title, isOn: Binding(
+                get: { kind == .screen ? model.prefs.lookScreen : model.prefs.lookCamera },
+                set: { on in Task { problem = await SharedSettings.setLook(kind, on, model: model) } }))
+                .labelsHidden()
+                .toggleStyle(.flow)
         }
     }
 }

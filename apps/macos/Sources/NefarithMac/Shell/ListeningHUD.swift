@@ -42,6 +42,7 @@ final class ListeningHUDController {
             _ = model.prefs.showListeningHUD
             _ = model.talkNotice
             _ = model.talkNote
+            _ = model.looking
             _ = model.menuBarPopoverOpen
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -236,7 +237,7 @@ private struct PillBody: View {
         switch (model.presence, model.handsFree) {
         case (.listening, false): "Listening"
         case (.listening, true): "Listening, hands-free"
-        case (.thinking, _): "Thinking"
+        case (.thinking, _): model.looking?.caption ?? "Thinking"
         case (.speaking, false): "Talking"
         case (.speaking, true): "Talking, then listening"
         case (.idle, _): " "

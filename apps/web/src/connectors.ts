@@ -7,7 +7,8 @@
 
 export type ConnectorStatus = "master_off" | "off" | "needs_secret" | "needs_config" | "error" | "ready";
 
-export type ConnectorAction = { id: string; tier: string; description: string; summary?: string };
+/** `sendsWords`: a connector from a file's inputs whose words she chooses, sent to its host as they are. */
+export type ConnectorAction = { id: string; tier: string; description: string; summary?: string; sendsWords?: string[] };
 
 export type ConnectorSecret = {
   key: string;
@@ -53,6 +54,25 @@ export type ConnectorConfigField = {
   envName: string;
 };
 
+/** Added from a manifest file in the Mac app: where it goes. */
+export type ConnectorPlugin = {
+  /** Where requests go: the file's host, or the host of the address typed in the Mac app ("" before). */
+  host: string;
+  /** The address is typed in the Mac app (something on the owner's network). */
+  ownerTyped: boolean;
+  installedAt: string | null;
+};
+
+/** Files: a folder picked in the Mac app. She reads in it, and writes only when `mode` is "write". */
+export type ConnectorFolder = {
+  id: string;
+  name: string;
+  path: string;
+  mode: "read" | "write";
+  /** Why it can't be used now (gone, moved, replaced by a link), else null. */
+  problem: string | null;
+};
+
 export type Connector = {
   id: string;
   name: string;
@@ -77,6 +97,10 @@ export type Connector = {
   /** Changes are read back and wait for a yes. On unless turned off in the Mac app; any client may turn it back on. */
   askFirst: boolean;
   accounts: ConnectorAccount[];
+  /** Set when it was added from a manifest file; null for the built-ins. */
+  plugin: ConnectorPlugin | null;
+  /** Files: the folders picked in the Mac app; null for every other connector. */
+  folders: ConnectorFolder[] | null;
 };
 
 export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
@@ -103,7 +127,16 @@ const record = (value: unknown) => (value && typeof value === "object" ? (value 
 function readAction(raw: unknown): ConnectorAction | null {
   const r = record(raw);
   if (!r || typeof r.id !== "string" || !r.id) return null;
-  return { id: r.id, tier: str(r.tier) || "read", description: str(r.description) };
+  const sends = list(r.sendsWords).filter((name): name is string => typeof name === "string" && Boolean(name));
+  return { id: r.id, tier: str(r.tier) || "read", description: str(r.description), ...(sends.length ? { sendsWords: sends } : {}) };
+}
+
+/** "summary sends words she chooses (title) to en.wikipedia.org.", one per read that does; empty when none do. */
+export function wordsSentLines(connector: Pick<Connector, "actions" | "plugin">): string[] {
+  const host = connector.plugin?.host || "the address you type";
+  return connector.actions
+    .filter((action) => action.sendsWords?.length)
+    .map((action) => `${action.id} sends words she chooses (${action.sendsWords!.map((name) => name.replace(/_/g, " ")).join(", ")}) to ${host}.`);
 }
 
 function readSecret(raw: unknown): ConnectorSecret | null {
@@ -164,6 +197,18 @@ function readField(raw: unknown): ConnectorConfigField | null {
   };
 }
 
+function readPlugin(raw: unknown): ConnectorPlugin | null {
+  const r = record(raw);
+  if (!r || typeof r.install !== "string") return null;
+  return { host: str(r.host), ownerTyped: r.ownerTyped === true, installedAt: str(r.installedAt) || null };
+}
+
+function readFolder(raw: unknown): ConnectorFolder | null {
+  const r = record(raw);
+  if (!r || typeof r.id !== "string" || !r.id || typeof r.path !== "string") return null;
+  return { id: r.id, name: str(r.name) || r.path, path: r.path, mode: r.mode === "write" ? "write" : "read", problem: str(r.problem) || null };
+}
+
 /** One connector as the hub returns it, or null when it isn't one. */
 export function readConnector(raw: unknown): Connector | null {
   const r = record(raw);
@@ -192,6 +237,8 @@ export function readConnector(raw: unknown): Connector | null {
     allowChanges: r.allowChanges === true,
     askFirst: r.askFirst !== false,
     accounts: list(r.accounts).flatMap((a) => readAccount(a) ?? []),
+    plugin: readPlugin(r.plugin),
+    folders: Array.isArray(r.folders) ? r.folders.flatMap((f) => readFolder(f) ?? []) : null,
   };
 }
 
@@ -258,6 +305,16 @@ export const askFirstAgain = (id: string) => patch(id, { askFirst: true });
 
 export const saveConnectorConfig = (id: string, key: string, value: string) => patch(id, { config: { [key]: value } });
 
+/** Removes a connector added from a file. Adding one happens only in the Mac app. */
+export async function removeConnector(id: string): Promise<void> {
+  await request(`/api/connectors/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Files: she can't reach this folder any more (its files stay). Adding one happens only in the Mac app. */
+export async function removeFolder(id: string): Promise<void> {
+  await request(`/api/connectors/files/folders/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export async function checkConnector(id: string): Promise<CheckResult> {
   try {
     return readCheck(await request(`/api/connectors/${encodeURIComponent(id)}/check`, { method: "POST", body: "{}" }));
@@ -303,12 +360,15 @@ export function statusLine(connector: Pick<Connector, "status" | "statusText" | 
 export function tokenState(
   secret: ConnectorSecret,
   native: boolean,
+  /** A connector from a file takes its tokens only from the Mac app, never the hub's environment. */
+  fromFile = false,
 ): { text: string; action: "add" | null; env: string | null } {
   if (secret.set) {
     const from = secret.source === "mac" ? " in the Mac app" : secret.source === "env" && secret.envName ? ` from ${secret.envName}` : "";
     return { text: `Added${from}.`, action: null, env: null };
   }
   if (native) return { text: "Not added yet.", action: "add", env: null };
+  if (fromFile) return { text: "Not added yet. Add it in the Mac app.", action: null, env: null };
   return { text: "Not added yet.", action: null, env: secret.envName || null };
 }
 
@@ -319,12 +379,15 @@ export function tokenState(
 export function lockedField(
   field: ConnectorConfigField,
   native: boolean,
+  /** A connector from a file takes its address only from the Mac app, never the hub's environment. */
+  fromFile = false,
 ): { text: string; action: "mac" | null; note: string | null; env: string | null } {
   const text = field.value || "Not set yet.";
   if (native) {
     const note = field.source === "env" && field.envName ? `From ${field.envName} on the hub.` : null;
     return { text, action: "mac", note, env: null };
   }
+  if (fromFile) return { text, action: null, note: "Set in the Mac app.", env: null };
   if (field.source === "saved") return { text, action: null, note: "Set in the Mac app.", env: null };
   if (field.source === "env") return { text, action: null, note: field.envName ? `From ${field.envName}.` : null, env: null };
   return { text, action: null, note: null, env: field.envName || null };
@@ -353,6 +416,11 @@ export function changeActions(connector: Pick<Connector, "actions">): ConnectorA
  * where tokens and the current location come from the Mac app or the hub's environment.
  */
 export const SETUP_STEPS: Readonly<Record<string, readonly string[]>> = {
+  files: [
+    "Folders are added in the Mac app, under Settings › Connections › Files: one for reading, or one for writing.",
+    "Turn Files on here or there.",
+    "To let her add or edit text files, turn on Allow changes in the Mac app. Edits are always read back first.",
+  ],
   weather: [
     "Add your places below, separated by semicolons: Home = Pune, India; Office = Mumbai.",
     "Press Check to see where each one was found.",

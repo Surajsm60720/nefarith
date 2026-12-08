@@ -58,6 +58,26 @@ final class HybridTalk: HybridTalkSpec {
         DispatchQueue.main.async { TalkEngine.shared.stop() }
     }
 
+    func setVoiceRoute(here: Bool, live: Bool, speak: Bool, name: String, seq: Double) throws {
+        DispatchQueue.main.async {
+            // The engine decides (an event older than this phone's claim doesn't count); the notifications follow it.
+            let settled = TalkEngine.shared.setVoiceHere(here, name: name, seq: Int(seq))
+            ReminderAlerts.setRoute(here: settled, live: live, speak: speak)
+        }
+    }
+
+    func sayReminder(threadId: String, messageId: String, agentId: String, line: String, reminderId: Double, dueAt: String, replay: Bool) throws {
+        DispatchQueue.main.async {
+            let reminder = TalkEngine.HeldReminder(threadId: threadId, messageId: messageId, agentId: agentId, line: line,
+                                                   reminderId: Int(reminderId), dueAt: dueAt, at: Date())
+            TalkEngine.shared.sayReminder(reminder, replay: replay)
+        }
+    }
+
+    func syncReminders() throws {
+        DispatchQueue.main.async { ReminderAlerts.sync() }
+    }
+
     func actionButtonLastUsed() throws -> Double {
         UserDefaults.standard.double(forKey: "nef.actionButtonUsedAt") * 1000
     }

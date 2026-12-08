@@ -18,6 +18,8 @@ struct ConnectorPage: View {
                 AccountCard(connectors: connectors, connector: connector)
             }
             if connector.readsMacCalendar { calendarAccessCard }
+            if connector.isFromFile { fromFileCard }
+            if connector.usesFolders { FilesFoldersCard(connectors: connectors, connector: connector) }
             if hasSetup { setup }
             if connector.usesMacLocation {
                 WeatherLocationCard(location: connectors.location)
@@ -83,6 +85,72 @@ struct ConnectorPage: View {
             .help(masterOn ? (on ? "Turn \(connector.name) off" : "Turn \(connector.name) on") : "Connectors are turned off in Connections.")
         }
         .padding(.horizontal, Theme.Space.xs)
+    }
+
+    // MARK: From a file
+
+    @State private var confirmRemove = false
+
+    private var fromFileCard: some View {
+        let plugin = connector.plugin
+        let host = plugin?.host ?? ""
+        return SettingsCard(title: "From a file", footer: "Added from a manifest file. It only reads, and only from this address.") {
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Connects to")
+                    if plugin?.ownerTyped == true {
+                        Text(host.isEmpty ? "Type its address in Setup: something on your network." : "The address you typed in Setup.")
+                            .font(.caption).foregroundStyle(host.isEmpty ? .orange : .secondary)
+                    }
+                }
+            } trailing: {
+                Text(host.isEmpty ? "No address yet" : host)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(host.isEmpty ? .secondary : .primary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let line = sendsLine {
+                CardRow {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Sends words she chooses")
+                        Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                } trailing: { EmptyView() }
+            }
+            CardRow(divider: false) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Remove \(connector.name)")
+                    Text(addedLine).font(.caption).foregroundStyle(.secondary)
+                }
+            } trailing: {
+                Button("Remove…", role: .destructive) { confirmRemove = true }
+                    .disabled(connectors.manifestBusy)
+            }
+        }
+        .confirmationDialog("Remove \(connector.name)?", isPresented: $confirmRemove) {
+            Button("Remove", role: .destructive) { Task { await connectors.remove(connector) } }
+        } message: {
+            Text(connector.secrets.isEmpty ? "You can add the file again later." : "Its tokens are removed from your Keychain too. You can add the file again later.")
+        }
+    }
+
+    /// Which reads send words she chooses to its host, one per line; nil when none do.
+    private var sendsLine: String? {
+        let host = connector.plugin?.host ?? ""
+        let destination = host.isEmpty ? "the address you type" : host
+        let lines = connector.actions.compactMap { action -> String? in
+            guard let line = ConnectorWords.sendsLine(action.sendsWords ?? [], to: destination) else { return nil }
+            return "\(action.id): \(line)"
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: "\n") + "\nIn a reply that has already read your other data, it won't send them."
+    }
+
+    private var addedLine: String {
+        guard let when = connector.plugin?.installedAt.flatMap(ConnectorTime.date) else { return "Added from a file" }
+        return "Added \(ConnectorTime.words(when))"
     }
 
     // MARK: Calendar access (Apple Calendar)
@@ -190,6 +258,11 @@ struct ConnectorPage: View {
             "Or add a place: a name like Home and a town like Pune, India. She can look up any other town when you ask.",
             "Press Check to see where each place was found.",
         ],
+        "files": [
+            "In Folders above, add a folder For Reading, or For Writing if she may add and edit text files there.",
+            "Turn Files on at the top.",
+            "To let her write, turn on Allow changes below. Edits to a file always wait for your yes.",
+        ],
         "uptimekuma": [
             "Type Uptime Kuma's address with its port, like http://192.168.1.20:3001.",
             "In Uptime Kuma, open Status Pages › New Status Page, add your monitors and save. Type its slug below: the end of its address, /status/<slug>.",
@@ -264,6 +337,8 @@ struct ConnectorPage: View {
                         Text("Ask me first")
                         Text(asks
                              ? "She reads each change back and waits for your yes."
+                             : connector.usesFolders
+                             ? "New files you ask for are made straight away. Edits to a file are always read back first. Say “undo” to put them back."
                              : "Changes you ask for run straight away, up to five at once. Say “undo” to put them back.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }

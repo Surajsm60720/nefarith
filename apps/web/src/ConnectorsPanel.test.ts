@@ -18,6 +18,8 @@ import {
   lockedField,
   parseConnectorsEvent,
   readConnectorList,
+  removeConnector,
+  wordsSentLines,
   saveConnectorConfig,
   setConnectorEnabled,
   setConnectorsMaster,
@@ -438,5 +440,61 @@ describe("setup steps and the Day group", () => {
     const list = readConnectorList({ ...body(), connectors: [system, weather] });
     expect(list.connectors[1]!.category).toBe("day");
     expect(groupConnectors(list.connectors).map((group) => group.category)).toEqual(["system", "day"]);
+  });
+});
+
+describe("connectors added from a file", () => {
+  const fromFile = {
+    id: "wikipedia",
+    name: "Wikipedia",
+    blurb: "Short summaries of articles.",
+    kind: "plugin",
+    category: "other",
+    enabled: false,
+    status: "off",
+    statusText: "Off.",
+    actions: [
+      { id: "summary", tier: "read", description: "The opening of one article.", sendsWords: ["title"] },
+      { id: "random", tier: "read", description: "A random article." },
+    ],
+    secrets: [{ key: "api_key", label: "API key", help: "", set: false, source: null, envName: "NEF_CONNECTOR_WIKIPEDIA_API_KEY" }],
+    configNativeOnly: true,
+    config: [],
+    lastUsedAt: null,
+    lastError: null,
+    plugin: { install: "a1b2c3d4e5f6", address: "https://en.wikipedia.org", host: "en.wikipedia.org", ownerTyped: false, installedAt: "2026-12-08T07:00:00Z" },
+  };
+
+  it("reads where it goes, and nothing for a built-in", () => {
+    const list = readConnectorList({ master: { enabled: true, source: "default" }, connectors: [fromFile, system] });
+    expect(list.connectors[0]!.plugin).toEqual({ host: "en.wikipedia.org", ownerTyped: false, installedAt: "2026-12-08T07:00:00Z" });
+    expect(list.connectors[1]!.plugin).toBeNull();
+  });
+
+  it("says where it connects, offers Remove, and never sends you to the hub's environment for its token", () => {
+    const html = render({ list: readConnectorList({ master: { enabled: true, source: "default" }, connectors: [fromFile, system] }) });
+    expect(html).toContain("From a file. Connects to");
+    expect(html).toContain('<code class="connector-env">en.wikipedia.org</code>');
+    expect(html).toContain("Remove?");
+    expect(html).toContain("Not added yet. Add it in the Mac app.");
+    expect(html).not.toContain("NEF_CONNECTOR_WIKIPEDIA_API_KEY");
+    expect(html).toContain("adding connectors from a file happen in the Mac app");
+    // Built-ins can't be removed.
+    expect(html.match(/Remove\?/g)?.length).toBe(1);
+  });
+
+  it("says which reads send words she chooses to its host", () => {
+    const list = readConnectorList({ master: { enabled: true, source: "default" }, connectors: [fromFile, system] });
+    expect(wordsSentLines(list.connectors[0]!)).toEqual(["summary sends words she chooses (title) to en.wikipedia.org."]);
+    expect(wordsSentLines(list.connectors[1]!)).toEqual([]);
+    const html = render({ list });
+    expect(html).toContain("summary sends words she chooses (title) to en.wikipedia.org. In a reply that has already read your other data, it won&#x27;t send them.");
+  });
+
+  it("removes it with DELETE", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ removed: "wikipedia" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await removeConnector("wikipedia");
+    expect(fetchMock).toHaveBeenCalledWith("/api/connectors/wikipedia", expect.objectContaining({ method: "DELETE" }));
   });
 });

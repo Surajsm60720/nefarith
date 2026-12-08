@@ -164,6 +164,8 @@ export type DeviceRouteDeps = {
   interfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
   /** Attempts on POST /api/pair per address per minute; defaults to 10. */
   pairLimit?: number;
+  /** A device was unlinked (after its streams closed): the speaker falls back (speaker-routes.ts). */
+  onRemoved?: (deviceId: string) => void;
 };
 
 export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps) {
@@ -184,6 +186,7 @@ export function registerDeviceRoutes(app: FastifyInstance, deps: DeviceRouteDeps
     if (!devices.revoke(id, now())) return false;
     events.closeDevice(id);
     changed(id, "removed");
+    deps.onRemoved?.(id);
     return true;
   };
 

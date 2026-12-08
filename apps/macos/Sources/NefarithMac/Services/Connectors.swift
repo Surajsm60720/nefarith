@@ -4,8 +4,9 @@ import Observation
 /// What the app asks of the hub's connector routes. A protocol so tests can stand in for the hub.
 protocol ConnectorHub: Sendable {
     func list() async throws -> ConnectorList
-    /// `PUT /api/connectors/:id/secrets`: a value sets a token, nil clears it.
-    func putSecrets(_ id: String, _ values: [String: String?]) async throws
+    /// `PUT /api/connectors/:id/secrets`: a value sets a token, nil clears it. `install`: a connector
+    /// from a file names the install the tokens were kept for; the hub refuses them for another.
+    func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws
     func setEnabled(_ id: String, _ on: Bool) async throws
     /// `PATCH /api/connectors/:id { config }` as the native client; "" clears a value.
     func setConfig(_ id: String, _ values: [String: String]) async throws
@@ -22,6 +23,27 @@ protocol ConnectorHub: Sendable {
     func setAllowChanges(_ id: String, _ on: Bool) async throws
     /// `PATCH /api/connectors/:id { askFirst }`; only the native client may turn it off.
     func setAskFirst(_ id: String, _ on: Bool) async throws
+    /// `POST /api/connectors/manifests/check`: what a manifest file reaches and reads. Adds nothing.
+    func checkManifest(_ text: String) async throws -> ManifestPreview
+    /// `POST /api/connectors/manifests`: adds it, off.
+    func addManifest(_ text: String) async throws
+    /// `DELETE /api/connectors/:id`: removes a connector added from a file.
+    func removeConnector(_ id: String) async throws
+    /// Files: `POST /api/mac/files/folders`, a folder picked here (only this app adds one).
+    func addFolder(_ path: String, write: Bool) async throws
+    /// Files: `DELETE /api/connectors/files/folders/:id`.
+    func removeFolder(_ id: String) async throws
+}
+
+extension ConnectorHub {
+    /// Stand-ins that don't do folders.
+    func addFolder(_ path: String, write: Bool) async throws { throw HubClient.Failure(message: "No folders here.") }
+    func removeFolder(_ id: String) async throws { throw HubClient.Failure(message: "No folders here.") }
+
+    /// A built-in's tokens: no install.
+    func putSecrets(_ id: String, _ values: [String: String?]) async throws {
+        try await putSecrets(id, values, install: nil)
+    }
 }
 
 /// The hub said no, in its own words (a 400 for a bad address, a 403).
@@ -85,6 +107,12 @@ struct KeychainConnectorTokens: ConnectorTokenStore {
 struct ConnectorPush: Equatable, Sendable {
     let id: String
     let values: [String: String]
+    /// Where they're kept, when that isn't the id (a connector from a file: `<id>~<install>`).
+    var keychainID: String? = nil
+
+    var storedAs: String { keychainID ?? id }
+    /// The install it was kept for (`<id>~<install>`), sent with it so the hub takes it only for that one.
+    var install: String? { keychainID.flatMap { $0.split(separator: "~", maxSplits: 1).dropFirst().first.map(String.init) } }
 }
 
 enum ConnectorTokens {
@@ -122,10 +150,28 @@ enum ConnectorTokens {
             var values: [String: String] = [:]
             // An OAuth connector's access tokens go per account (ConnectorAccounts); only its client secret goes here.
             for secret in connector.auth.isOAuth ? connector.clientSecrets : connector.secrets {
-                if let token = store.token(account(connector.id, secret.key)) { values[secret.key] = token }
+                if let token = store.token(account(connector.keychainID, secret.key)) { values[secret.key] = token }
             }
-            return values.isEmpty ? nil : ConnectorPush(id: connector.id, values: values)
+            guard !values.isEmpty else { return nil }
+            return ConnectorPush(id: connector.id, values: values, keychainID: connector.isFromFile ? connector.keychainID : nil)
         }
+    }
+
+    /// Where the installs of files this Mac has seen are kept, `[install: hub id]`, in the config store.
+    nonisolated static let seenInstallsKey = "~installs"
+
+    /// What to delete for files the hub says were removed: only installs this Mac saw on that same hub
+    /// (`seen`), and only their own Keychain items. An install it merely doesn't see is left alone.
+    nonisolated static func removedPluginTokens(
+        _ list: ConnectorList, store: some ConnectorTokenStore, seen: [String: String]
+    ) -> (accounts: [String], installs: [ConnectorList.Removed]) {
+        guard let hub = list.hub, !hub.isEmpty else { return ([], []) }
+        let live = Set(list.connectors.compactMap { $0.plugin?.install })
+        let gone = list.removed.filter { seen[$0.install] == hub && !live.contains($0.install) }
+        guard !gone.isEmpty else { return ([], []) }
+        let ids = Set(gone.map(\.keychainID))
+        let accounts = store.accounts().filter { name in parse(name).map { ids.contains($0.id) } ?? false }
+        return (accounts, gone)
     }
 
     /// Config kept here that the hub doesn't hold yet: for connectors with a token, keys it
@@ -133,7 +179,7 @@ enum ConnectorTokens {
     nonisolated static func configPlan(_ list: ConnectorList, configs: some ConnectorConfigStore) -> [ConnectorPush] {
         list.connectors.compactMap { connector in
             guard connector.configHere else { return nil }
-            let kept = configs.config(connector.id)
+            let kept = configs.config(connector.keychainID)
             var values: [String: String] = [:]
             for field in connector.config {
                 guard let value = kept[field.key], !value.isEmpty else { continue }
@@ -161,9 +207,9 @@ enum ConnectorTokens {
         for push in pushPlan(known, store: store) {
             var values: [String: String?] = [:]
             for key in push.values.keys {
-                if let token = store.token(account(push.id, key)) { values[key] = token }
+                if let token = store.token(account(push.storedAs, key)) { values[key] = token }
             }
-            guard !values.isEmpty, (try? await hub.putSecrets(push.id, values)) != nil else { continue }
+            guard !values.isEmpty, (try? await hub.putSecrets(push.id, values, install: push.install)) != nil else { continue }
             sent.append(push.id)
         }
         return sent
@@ -288,6 +334,31 @@ final class ConnectorsModel {
         await refresh()
     }
 
+    /// Files: a folder picked in the open panel, for reading or also writing. The hub checks it (not the
+    /// whole disk, the home folder, ~/Library, a hidden folder or Nefarith's own) and keeps its real path.
+    func addFolder(_ url: URL, write: Bool) async {
+        do {
+            try await hub.addFolder(url.path(percentEncoded: false), write: write)
+            problem = nil
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
+        } catch {
+            problem = "Couldn't reach the hub, so the folder wasn't added. Start it and try again."
+        }
+        await refresh()
+    }
+
+    /// Files: she can't reach this folder any more. Its files aren't touched.
+    func removeFolder(_ folder: HubConnector.Folder) async {
+        do {
+            try await hub.removeFolder(folder.id)
+            problem = nil
+        } catch {
+            problem = "Couldn't reach the hub, so “\(folder.name)” is still there. Try again."
+        }
+        await refresh()
+    }
+
     func signOut(_ connector: HubConnector, _ account: String) async {
         problem = await accounts.signOut(connector, account)
     }
@@ -306,7 +377,7 @@ final class ConnectorsModel {
     func isEnabled(_ connector: HubConnector) -> Bool { pendingEnabled[connector.id] ?? connector.enabled }
 
     func isStored(_ connector: HubConnector, _ secret: HubConnector.Secret) -> Bool {
-        stored.contains(ConnectorTokens.account(connector.id, secret.key))
+        stored.contains(ConnectorTokens.account(connector.keychainID, secret.key))
     }
 
     func refresh() async {
@@ -333,9 +404,10 @@ final class ConnectorsModel {
         if let fresh { await accounts.hubConnected(fresh) }
         if removals != before, let fresh {
             for connector in fresh.connectors where sent.contains(connector.id) {
-                let gone = connector.secrets.filter { !store.has(ConnectorTokens.account(connector.id, $0.key)) }
+                let gone = connector.secrets.filter { !store.has(ConnectorTokens.account(connector.keychainID, $0.key)) }
                 guard !gone.isEmpty else { continue }
-                try? await hub.putSecrets(connector.id, Dictionary(uniqueKeysWithValues: gone.map { ($0.key, String?.none) }))
+                try? await hub.putSecrets(
+                    connector.id, Dictionary(uniqueKeysWithValues: gone.map { ($0.key, String?.none) }), install: connector.plugin?.install)
             }
         }
         await refresh()
@@ -346,7 +418,7 @@ final class ConnectorsModel {
     @discardableResult
     func saveConfig(_ connector: HubConnector, _ field: HubConnector.Field, _ value: String) async -> Bool {
         let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        var kept = configs.config(connector.id)
+        var kept = configs.config(connector.keychainID)
         do {
             try await hub.setConfig(connector.id, [field.key: clean])
             problem = nil
@@ -357,7 +429,7 @@ final class ConnectorsModel {
             problem = "Saved here. The hub gets it when it's running."
         }
         if clean.isEmpty { kept[field.key] = nil } else { kept[field.key] = clean }
-        configs.setConfig(kept, connector.id)
+        configs.setConfig(kept, connector.keychainID)
         await refresh()
         return true
     }
@@ -413,15 +485,17 @@ final class ConnectorsModel {
     func saveToken(_ connector: HubConnector, _ secret: HubConnector.Secret, _ value: String) async -> Bool {
         let token = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return false }
-        let account = ConnectorTokens.account(connector.id, secret.key)
+        let account = ConnectorTokens.account(connector.keychainID, secret.key)
         guard store.save(token, account) else {
             problem = "Couldn't save that in the Keychain."
             return false
         }
         stored.insert(account)
         do {
-            try await hub.putSecrets(connector.id, [secret.key: token])
+            try await hub.putSecrets(connector.id, [secret.key: token], install: connector.plugin?.install)
             problem = nil
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
         } catch {
             problem = "Saved here. The hub gets it when it's running."
         }
@@ -431,7 +505,7 @@ final class ConnectorsModel {
 
     /// Removed from the Keychain and cleared on the hub.
     func clearToken(_ connector: HubConnector, _ secret: HubConnector.Secret) async {
-        let account = ConnectorTokens.account(connector.id, secret.key)
+        let account = ConnectorTokens.account(connector.keychainID, secret.key)
         guard store.delete(account) else {
             problem = "Couldn't remove it from the Keychain. Try again."
             return
@@ -439,7 +513,7 @@ final class ConnectorsModel {
         removals += 1
         stored.remove(account)
         do {
-            try await hub.putSecrets(connector.id, [secret.key: nil])
+            try await hub.putSecrets(connector.id, [secret.key: nil], install: connector.plugin?.install)
             problem = nil
         } catch {
             // With the hub down there's nothing to clear: it starts with no tokens.
@@ -448,17 +522,137 @@ final class ConnectorsModel {
         await refresh()
     }
 
+    // MARK: Connectors from a file
+
+    /// What a file reaches, once the hub has checked it; nil until one is picked.
+    private(set) var manifest: ManifestPick?
+    /// Adding or removing is under way.
+    private(set) var manifestBusy = false
+
+    /// A picked manifest file, and what the hub made of it.
+    struct ManifestPick: Equatable {
+        let fileName: String
+        let text: String
+        var preview: ManifestPreview?
+        /// What's wrong with it, one line each, in the hub's words.
+        var problems: [String] = []
+    }
+
+    /// Files past this aren't read (the hub takes 64 KB).
+    static let manifestMaxBytes = 256 * 1024
+
+    /// Reads the picked file and asks the hub what it reaches. Nothing is added yet.
+    func pickManifest(_ url: URL) async {
+        let name = url.lastPathComponent
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            manifest = ManifestPick(fileName: name, text: "", problems: ["Couldn't read that file."])
+            return
+        }
+        guard data.count <= Self.manifestMaxBytes, let text = String(data: data, encoding: .utf8) else {
+            manifest = ManifestPick(fileName: name, text: "", problems: [data.count > Self.manifestMaxBytes ? "That file is too large to be a manifest." : "That file isn't text."])
+            return
+        }
+        await checkManifest(fileName: name, text: text)
+    }
+
+    func checkManifest(fileName: String, text: String) async {
+        manifestBusy = true
+        defer { manifestBusy = false }
+        do {
+            let preview = try await hub.checkManifest(text)
+            manifest = ManifestPick(fileName: fileName, text: text, preview: preview)
+        } catch let refusal as ConnectorHubRefusal {
+            manifest = ManifestPick(fileName: fileName, text: text, problems: refusal.message.split(separator: "\n").map(String.init))
+        } catch {
+            manifest = ManifestPick(fileName: fileName, text: text, problems: ["Couldn't reach the hub. Start it and try again."])
+        }
+    }
+
+    func cancelManifest() { manifest = nil }
+
+    /// Adds the checked file (off). Returns its id when it's in.
+    @discardableResult
+    func addManifest() async -> String? {
+        guard let pick = manifest, let preview = pick.preview else { return nil }
+        manifestBusy = true
+        defer { manifestBusy = false }
+        do {
+            try await hub.addManifest(pick.text)
+            manifest = nil
+            problem = nil
+            await refresh()
+            return preview.id
+        } catch let refusal as ConnectorHubRefusal {
+            manifest?.preview = nil
+            manifest?.problems = refusal.message.split(separator: "\n").map(String.init)
+        } catch {
+            manifest?.problems = ["Couldn't reach the hub. Start it and try again."]
+        }
+        return nil
+    }
+
+    /// Removes a connector added from a file: its tokens and address leave this Mac too.
+    @discardableResult
+    func remove(_ connector: HubConnector) async -> Bool {
+        guard connector.isFromFile else { return false }
+        manifestBusy = true
+        defer { manifestBusy = false }
+        do {
+            try await hub.removeConnector(connector.id)
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
+            return false
+        } catch {
+            problem = "Couldn't reach the hub, so \(connector.name) is still there. Try again."
+            return false
+        }
+        for secret in connector.secrets { store.delete(ConnectorTokens.account(connector.keychainID, secret.key)) }
+        configs.setConfig([:], connector.keychainID)
+        checks[connector.id] = nil
+        problem = nil
+        await refresh()
+        return true
+    }
+
     private func apply(_ fresh: ConnectorList) {
         if fresh != list { list = fresh }
         load = .loaded
+        sweepRemoved(fresh)
         var kept = Set<String>()
         for connector in fresh.connectors {
             for secret in connector.auth.isOAuth ? connector.clientSecrets : connector.secrets {
-                let account = ConnectorTokens.account(connector.id, secret.key)
+                let account = ConnectorTokens.account(connector.keychainID, secret.key)
                 if store.has(account) { kept.insert(account) }
             }
         }
         if kept != stored { stored = kept }
+    }
+}
+
+extension ConnectorsModel {
+    /// Notes which hub each file's install was seen on, then deletes the kept tokens and address of
+    /// installs that hub says were removed. Nothing else is deleted: a file this Mac doesn't see (another
+    /// hub, an older list) keeps its tokens.
+    fileprivate func sweepRemoved(_ fresh: ConnectorList) {
+        guard let hubID = fresh.hub, !hubID.isEmpty else { return }
+        var seen = configs.config(ConnectorTokens.seenInstallsKey)
+        var changed = false
+        for connector in fresh.connectors {
+            guard let install = connector.plugin?.install, seen[install] == nil else { continue }
+            seen[install] = hubID
+            changed = true
+        }
+        let plan = ConnectorTokens.removedPluginTokens(fresh, store: store, seen: seen)
+        var failed = Set<String>()
+        for name in plan.accounts where !store.delete(name) {
+            if let parsed = ConnectorTokens.parse(name) { failed.insert(parsed.id) }
+        }
+        for removed in plan.installs where !failed.contains(removed.keychainID) {
+            configs.setConfig([:], removed.keychainID)
+            seen[removed.install] = nil
+            changed = true
+        }
+        if changed { configs.setConfig(seen, ConnectorTokens.seenInstallsKey) }
     }
 }
 
@@ -471,9 +665,9 @@ struct LiveConnectorHub: ConnectorHub {
         return try JSONDecoder().decode(ConnectorList.self, from: data)
     }
 
-    func putSecrets(_ id: String, _ values: [String: String?]) async throws {
+    func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws {
         let body: [String: Any] = values.mapValues { $0.map { $0 as Any } ?? NSNull() }
-        try await send("PUT", "api/connectors/\(id)/secrets", body)
+        try await send("PUT", "api/connectors/\(id)/secrets", body, query: install.map { [URLQueryItem(name: "install", value: $0)] } ?? [])
     }
 
     func setEnabled(_ id: String, _ on: Bool) async throws {
@@ -506,6 +700,28 @@ struct LiveConnectorHub: ConnectorHub {
         try await send("PATCH", "api/connectors/\(id)", ["askFirst": on])
     }
 
+    func checkManifest(_ text: String) async throws -> ManifestPreview {
+        let data = try await send("POST", "api/connectors/manifests/check", ["manifest": text], timeout: 8)
+        struct Answer: Decodable { let preview: ManifestPreview }
+        return try JSONDecoder().decode(Answer.self, from: data).preview
+    }
+
+    func addManifest(_ text: String) async throws {
+        try await send("POST", "api/connectors/manifests", ["manifest": text], timeout: 8)
+    }
+
+    func removeConnector(_ id: String) async throws {
+        try await send("DELETE", "api/connectors/\(id)", nil)
+    }
+
+    func addFolder(_ path: String, write: Bool) async throws {
+        try await send("POST", "api/mac/files/folders", ["path": path, "mode": write ? "write" : "read"])
+    }
+
+    func removeFolder(_ id: String) async throws {
+        try await send("DELETE", "api/connectors/files/folders/\(id)", nil)
+    }
+
     /// The account id in a PUT's answer: `{account: "123"}` or `{account: {account: "123"}}`.
     static func accountID(_ data: Data) -> String? {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
@@ -527,8 +743,9 @@ struct LiveConnectorHub: ConnectorHub {
     /// The secrets route, and config on a connector with a token, take only the native client:
     /// `x-nef-client: macos` and no Origin (URLSession adds none).
     @discardableResult
-    private func send(_ method: String, _ path: String, _ body: [String: Any]?, timeout: TimeInterval = 5) async throws -> Data {
-        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: timeout)
+    private func send(_ method: String, _ path: String, _ body: [String: Any]?, timeout: TimeInterval = 5, query: [URLQueryItem] = []) async throws -> Data {
+        let url = Services.hubURL.appending(path: path)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         if let body {
@@ -538,8 +755,13 @@ struct LiveConnectorHub: ConnectorHub {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            if let said, !said.isEmpty, status == 400 || status == 403 {
+            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            // A manifest file's problems come as a list: one per line.
+            if let errors = json?["errors"] as? [String], !errors.isEmpty, status == 400 || status == 409 {
+                throw ConnectorHubRefusal(status: status, message: errors.joined(separator: "\n"))
+            }
+            let said = json?["error"] as? String
+            if let said, !said.isEmpty, status == 400 || status == 403 || status == 409 {
                 throw ConnectorHubRefusal(status: status, message: said.hasSuffix(".") ? said : "\(said).")
             }
             throw HubClient.Failure(message: "The hub didn't take that (\(status)).")

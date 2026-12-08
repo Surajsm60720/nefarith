@@ -10,6 +10,8 @@ import { isLocalRequest } from "../devices.ts";
  * No route ever returns a token. Every change goes out as a `connectors`
  * event on /api/events ({ changed: id | "master" }, plus `refresh: account` when
  * an account's access token stopped working); pages refetch the list.
+ * Connectors from a manifest file are checked and added only by the Mac app
+ * (`/api/connectors/manifests…`); any client may remove one (`DELETE /api/connectors/:id`).
  */
 
 const patchBody = z
@@ -25,6 +27,16 @@ const secretsBody = z.record(z.string().min(1).max(64), z.string().max(8192).nul
 /** Account ids as the provider gives them (a user id), `default`, or `new` for a fresh sign-in. */
 const accountParam = z.string().min(1).max(200).regex(/^[^\u0000-\u001f/]+$/);
 const callsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() });
+/** A folder the owner picked in the Mac app (NSOpenPanel), for Files: read in it, or also write. */
+const folderBody = z.object({ path: z.string().min(1).max(1024), mode: z.enum(["read", "write"]) }).strict();
+/** A manifest file's text, as the Mac app read it (manifest.ts checks size and shape). */
+const manifestBody = z.object({ manifest: z.string().min(1).max(256 * 1024) }).strict();
+
+/** `?install=`: which install of a connector from a file the Mac app means. */
+const installQuery = (request: FastifyRequest): string | null => {
+  const value = (request.query as { install?: unknown } | undefined)?.install;
+  return typeof value === "string" && value ? value : null;
+};
 
 const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
@@ -50,7 +62,7 @@ function fromLinkedDevice(request: FastifyRequest): boolean {
   return request.device != null && !isLocalRequest(request);
 }
 
-export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors: Connectors; events: EventStream }) {
+export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors: Connectors; events: EventStream; hubId?: () => string }) {
   const { connectors, events } = deps;
   const unsubscribe = connectors.subscribe((change) => events.broadcast("connectors", change));
   app.addHook("onClose", async () => unsubscribe());
@@ -58,7 +70,16 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "There's no connector by that name.", reason: "not-found" });
   const idOf = (request: FastifyRequest) => (request.params as { id: string }).id;
 
-  app.get("/api/connectors", async () => connectors.list());
+  app.get("/api/connectors", async () => {
+    const list = connectors.list();
+    let hub: string | undefined;
+    try {
+      hub = deps.hubId?.();
+    } catch {
+      hub = undefined;
+    }
+    return hub ? { ...list, hub } : list;
+  });
 
   app.get("/api/connectors/calls", async (request, reply) => {
     const parsed = callsQuery.safeParse(request.query ?? {});
@@ -92,6 +113,11 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!fromNativeClient(request)) return nativeOnly(reply);
     const id = idOf(request);
     if (!connectors.has(id)) return notFound(reply);
+    // A file's tokens name the install they were kept for: one for an earlier copy under this id isn't taken.
+    const install = connectors.installOf(id);
+    if (install !== null && installQuery(request) !== install) {
+      return reply.code(409).send({ error: "That token was kept for an earlier copy of this connector, so it wasn't used.", reason: "stale-install" });
+    }
     const who = accountParam.safeParse(account);
     if (!who.success) return reply.code(400).send({ error: "That isn't an account.", reason: "invalid" });
     const parsed = secretsBody.safeParse(request.body ?? {});
@@ -102,6 +128,62 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (legacy) return { secrets: result.secrets };
     return { account: result.account, secrets: result.secrets, accounts: result.accounts };
   }
+
+  /**
+   * Connectors from manifest files. Checking and adding are the Mac app's (it picks the file); a page
+   * or a phone can see them, turn them on or off and remove them, never add one.
+   */
+  const addNativeOnly = (reply: FastifyReply) => reply.code(403).send({ error: "Connectors from a file are added in the Mac app.", reason: "native-only" });
+
+  app.post("/api/connectors/manifests/check", async (request, reply) => {
+    if (!fromNativeClient(request)) return addNativeOnly(reply);
+    const parsed = manifestBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
+    const result = connectors.previewManifest(parsed.data.manifest);
+    if (!result.ok) return reply.code(400).send({ error: result.errors[0], errors: result.errors, reason: "invalid" });
+    return { preview: result.preview };
+  });
+
+  app.post("/api/connectors/manifests", async (request, reply) => {
+    if (!fromNativeClient(request)) return addNativeOnly(reply);
+    const parsed = manifestBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
+    const result = connectors.installManifest(parsed.data.manifest);
+    if (!result.ok) return reply.code(result.reason === "taken" ? 409 : 400).send({ error: result.errors[0], errors: result.errors, reason: result.reason });
+    return result.connector;
+  });
+
+  /** Removes a connector added from a file. Built-ins can only be turned off. */
+  app.delete("/api/connectors/:id", async (request, reply) => {
+    const result = connectors.removeConnector(idOf(request));
+    if (!result.ok) return reply.code(result.reason === "not-found" ? 404 : 400).send({ error: result.error, reason: result.reason });
+    return { removed: idOf(request) };
+  });
+
+  /**
+   * Files' folders. Only the Mac app adds one (it owns the folder picker): `/api/mac/…` is local-only for
+   * phones (device-routes.ts), and `fromNativeClient` keeps pages out. Anyone may see and remove them.
+   */
+  app.get("/api/connectors/files/folders", async (_request, reply) => {
+    const folders = connectors.folders();
+    if (!folders) return notFound(reply);
+    return { folders };
+  });
+
+  app.post("/api/mac/files/folders", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Folders are added in the Mac app.", reason: "native-only" });
+    const parsed = folderBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Send the folder's path and read or write.", reason: "invalid" });
+    const result = connectors.addFolder(parsed.data.path, parsed.data.mode);
+    if (!result.ok) return reply.code(400).send({ error: result.error, reason: "invalid" });
+    return { folders: result.folders };
+  });
+
+  app.delete("/api/connectors/files/folders/:folder", async (request, reply) => {
+    const result = connectors.removeFolder((request.params as { folder: string }).folder);
+    if (!result.ok) return reply.code(404).send({ error: result.error, reason: result.reason });
+    return { folders: result.folders };
+  });
 
   /** The old route: account `default`. */
   app.put("/api/connectors/:id/secrets", async (request, reply) => putSecrets(request, reply, "default", true));

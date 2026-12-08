@@ -1,5 +1,6 @@
 import { createSettingsStore, settingsEnvFrom } from "./settings.ts";
 import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Config } from "./config.ts";
 import { createGlossStore } from "./gloss.ts";
@@ -10,6 +11,7 @@ import { BUILTIN_CONNECTORS } from "./connectors/registry.ts";
 import { createConnectorSecrets } from "./connectors/secrets.ts";
 import { createConnectorStore } from "./connectors/store.ts";
 import type { ConnectorAdapter } from "./connectors/types.ts";
+import type { ManifestFetch } from "./connectors/manifest.ts";
 import { createReminderStore } from "./reminders.ts";
 import { createDeviceStore } from "./devices.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
@@ -24,6 +26,8 @@ export type Thread = {
   updated_at: string;
   /** 1 once the owner named the chat; the first message no longer sets the title. */
   title_set?: number;
+  /** 1 for a roundtable: all five are present and answer together (roundtable.ts). */
+  roundtable?: number;
 };
 
 /** A chat as the Past chats list shows it. */
@@ -68,6 +72,8 @@ export type Message = {
   mood_intensity?: number | null;
   /** Her mood line as she wrote it ("happy 0.6"), when she wrote one. Replayed in her history; `mood` may differ (an override). */
   mood_line?: string | null;
+  /** The owner's message she looked at their screen or them for (capture.ts); never the picture itself. */
+  look?: "screen" | "camera" | null;
   created_at: string;
 };
 
@@ -83,12 +89,15 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, ddl: stri
 }
 
 const THREAD_COLUMNS =
-  "t.id, t.title, t.long_session, t.active_agent_id, t.voice_locale, t.created_at, t.updated_at, t.title_set";
+  "t.id, t.title, t.long_session, t.active_agent_id, t.voice_locale, t.created_at, t.updated_at, t.title_set, t.roundtable";
 
 const unique = (ids: string[]) => [...new Set(ids)];
 
-/** `connectorAdapters`: the connectors this hub has (tests and throwaway hubs add made-up ones); the built-in ones by default. */
-export function openDb(cfg: Config, opts: { connectorAdapters?: readonly ConnectorAdapter[] } = {}) {
+/**
+ * `connectorAdapters`: the connectors this hub has (tests and throwaway hubs add made-up ones); the built-in ones by default.
+ * `manifestFetch`: how connectors from manifest files reach their service (tests stand in for it); the fetch guard by default.
+ */
+export function openDb(cfg: Config, opts: { connectorAdapters?: readonly ConnectorAdapter[]; manifestFetch?: ManifestFetch } = {}) {
   mkdirSync(cfg.dataDir, { recursive: true });
   const db = new DatabaseSync(cfg.dbPath);
   db.exec("PRAGMA journal_mode = WAL;");
@@ -146,9 +155,11 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
   ensureColumn(db, "messages", "mood", "mood TEXT");
   ensureColumn(db, "messages", "mood_intensity", "mood_intensity REAL");
   ensureColumn(db, "messages", "mood_line", "mood_line TEXT");
+  ensureColumn(db, "messages", "look", "look TEXT");
   ensureColumn(db, "threads", "active_agent_id", "active_agent_id TEXT NOT NULL DEFAULT 'nef'");
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
   ensureColumn(db, "threads", "title_set", "title_set INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "threads", "roundtable", "roundtable INTEGER NOT NULL DEFAULT 0");
   // Set when the owner deletes a chat; the row stays for the undo window, then is purged.
   ensureColumn(db, "threads", "deleted_at", "deleted_at TEXT");
   db.exec(`UPDATE threads SET active_agent_id = 'nef' WHERE active_agent_id IS NULL OR active_agent_id = ''`);
@@ -169,6 +180,9 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     store: createConnectorStore(db),
     secrets: createConnectorSecrets(process.env),
     adapters: opts.connectorAdapters ?? BUILTIN_CONNECTORS,
+    ...(opts.manifestFetch ? { manifestFetch: opts.manifestFetch } : {}),
+    // Files never reads or writes the repo, the hub's data or its database; edited files' copies wait here for undo.
+    files: { backupDir: resolve(cfg.dataDir, "file-backups"), protect: [cfg.root, cfg.dataDir, cfg.dbPath] },
     master: () => {
       const { value, source } = settings.resolve().connectors;
       return { enabled: value === "on", source: source === "owner" ? "setting" : source };
@@ -256,12 +270,28 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     },
 
     /** `voiceLocale`: the house reply language's start for a new chat (settings.ts `newThreadLocale`). */
-    createThread(id: string, title: string, now: string, activeAgentId = "nef", voiceLocale: "en" | "jp" = "en"): Thread {
+    createThread(id: string, title: string, now: string, activeAgentId = "nef", voiceLocale: "en" | "jp" = "en", roundtable = false): Thread {
       db.prepare(
-        `INSERT INTO threads (id, title, long_session, active_agent_id, voice_locale, created_at, updated_at)
-         VALUES (?, ?, 0, ?, ?, ?, ?)`,
-      ).run(id, title, activeAgentId, voiceLocale, now, now);
+        `INSERT INTO threads (id, title, long_session, active_agent_id, voice_locale, created_at, updated_at, roundtable)
+         VALUES (?, ?, 0, ?, ?, ?, ?, ?)`,
+      ).run(id, title, activeAgentId, voiceLocale, now, now, roundtable ? 1 : 0);
       return this.getThread(id)!;
+    },
+
+    /**
+     * What the model replies in every roundtable cost since `since` (ISO), from their usage events'
+     * estimates; a reply with no estimate counts as `unpriced` (roundtable.ts).
+     */
+    roundtableSpendSince(since: string, unpriced: number): number {
+      const row = db
+        .prepare(
+          `SELECT COALESCE(SUM(COALESCE(
+               CASE WHEN json_valid(u.meta) THEN json_extract(u.meta, '$.estimatedUsd') END, ?)), 0) AS usd
+           FROM usage_events u JOIN threads t ON t.id = u.thread_id
+           WHERE t.roundtable = 1 AND (u.kind = 'llm' OR (u.kind = 'error' AND u.model IS NOT NULL)) AND u.created_at >= ?`,
+        )
+        .get(unpriced, since) as { usd: number | null } | undefined;
+      return Number(row?.usd ?? 0);
     },
 
     setLongSession(id: string, longSession: boolean, now: string): Thread | undefined {
@@ -402,7 +432,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     listMessages(threadId: string): Message[] {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, created_at
            FROM messages
            WHERE thread_id = ?
            ORDER BY created_at ASC`,
@@ -413,7 +443,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     getMessage(id: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, created_at
            FROM messages
            WHERE id = ? AND thread_id IN (SELECT id FROM threads WHERE deleted_at IS NULL)`,
         )
@@ -423,7 +453,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     lastAssistantMessage(threadId: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, created_at
            FROM messages
            WHERE thread_id = ? AND role = 'assistant'
            ORDER BY created_at DESC
@@ -451,6 +481,11 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
         message.mood_line ?? null,
         message.created_at,
       );
+    },
+
+    /** She looked at the screen or through the camera for this owner's message (capture.ts): the chat keeps that, not the picture. */
+    markLook(messageId: string, look: "screen" | "camera"): void {
+      db.prepare(`UPDATE messages SET look = ? WHERE id = ? AND role = 'user'`).run(look, messageId);
     },
 
     addUsageEvent(event: UsageEventInput): void {

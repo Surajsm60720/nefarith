@@ -1363,6 +1363,29 @@
   line-height: 1.35;
 }
 
+/* Screen and camera: read here, turned off here, turned on only in the Mac app. */
+.look-switches {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.look-switch {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.6rem 0.75rem;
+}
+
+.look-switch .btn {
+  margin-top: 6px;
+}
+
 .settings-value {
   margin: 0;
   font-size: 0.88rem;
@@ -1864,6 +1887,27 @@
   padding-left: 1.3em;
 }
 
+/* Added from a file: where it connects, and Remove beside it. */
+.connector-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.connector-file .logs-note {
+  margin: 0;
+  flex: 1 1 14em;
+  overflow-wrap: anywhere;
+}
+
+/* What it sends out sits on its own line, under the address and the Remove button. */
+.connector-file .connector-file-words {
+  flex-basis: 100%;
+  order: 1;
+}
+
 .connector-steps li + li {
   margin-top: 2px;
 }
@@ -1991,6 +2035,67 @@
   font-size: 0.7rem;
   font-weight: 600;
   color: #8a5410;
+}
+
+/* Files: the folders picked in the Mac app, each with Remove. */
+.connector-folders {
+  display: grid;
+  gap: 4px;
+}
+
+.connector-folders ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.connector-folders .logs-note {
+  margin: 0;
+}
+
+.connector-folder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.connector-folder-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.connector-folder-name {
+  font-weight: 600;
+}
+
+.connector-folder-mode {
+  margin-left: 4px;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.connector-folder-path {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-folder-problem {
+  white-space: normal;
+  color: #8a5410;
+}
+
+@media (prefers-color-scheme: dark) {
+  .connector-folder-problem {
+    color: #e6a565;
+  }
 }
 
 .connector-tier {

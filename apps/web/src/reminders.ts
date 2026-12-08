@@ -52,6 +52,11 @@ export type ReminderEvent = {
   firedAt: string;
   /** The hub sent it again on connect (a reload, a reconnect): never switches chats. */
   replay: boolean;
+  /**
+   * This page's machine says it out loud: it's where the owner talked or typed last (the hub's
+   * `speakHere`). False: another device (the iPhone) says it, so this one only shows it.
+   */
+  speakHere: boolean;
 };
 
 const MINUTE = 60_000;
@@ -120,7 +125,30 @@ export function parseReminderEvent(data: unknown): ReminderEvent | null {
     line: str(e.line) || e.text,
     firedAt: str(e.firedAt) ?? "",
     replay: e.replay === true,
+    // An older hub doesn't say: every app speaks, as before.
+    speakHere: e.speakHere !== false,
   };
+}
+
+/** Which device plays her voice (the hub's `speaker` event): this one, or another by name. */
+/** `seq` goes up with every claim: an event older than this page's own claim is stale. */
+export type SpeakerEvent = { here: boolean; name: string; kind: "mac" | "ios" | "web"; seq: number };
+
+export function parseSpeakerEvent(data: unknown): SpeakerEvent | null {
+  let raw = data;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!raw || typeof raw !== "object") return null;
+  const e = raw as { here?: unknown; seq?: unknown; speaker?: { name?: unknown; kind?: unknown } };
+  if (typeof e.here !== "boolean") return null;
+  const kind = e.speaker?.kind === "ios" || e.speaker?.kind === "web" ? e.speaker.kind : "mac";
+  const seq = typeof e.seq === "number" && Number.isFinite(e.seq) ? e.seq : 0;
+  return { here: e.here, name: typeof e.speaker?.name === "string" ? e.speaker.name : "", kind, seq };
 }
 
 // ---------- Words ----------
@@ -531,6 +559,8 @@ export function createEventChannel(deps: {
   onConnectors?: (data: string) => void;
   /** What the owner calls someone changed on some surface, or by asking her (`names` event, raw JSON). */
   onNames?: (data: string) => void;
+  /** Which device plays her voice now (`speaker` event): on connect and whenever another is used. */
+  onSpeaker?: (event: SpeakerEvent) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -581,6 +611,11 @@ export function createEventChannel(deps: {
     es.addEventListener("names", (message) => {
       if (source !== es) return;
       deps.onNames?.(message.data);
+    });
+    es.addEventListener("speaker", (message) => {
+      if (source !== es) return;
+      const event = parseSpeakerEvent(message.data);
+      if (event) deps.onSpeaker?.(event);
     });
   }
 

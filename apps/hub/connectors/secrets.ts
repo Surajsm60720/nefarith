@@ -19,14 +19,26 @@ export const DEFAULT_ACCOUNT = "default";
 export function createConnectorSecrets(env: NodeJS.ProcessEnv = process.env) {
   const pushed = new Map<string, string>();
   const expiries = new Map<string, string>();
+  /** Connectors from a manifest file: their tokens come only from the Mac app, never the environment. */
+  const noEnv = new Set<string>();
   const slot = (id: string, account: string, key: string) => `${id}\u0000${account}\u0000${key}`;
   const accountPrefix = (id: string, account: string) => `${id}\u0000${account}\u0000`;
   const fromEnv = (id: string, account: string, key: string) => {
-    if (account !== DEFAULT_ACCOUNT) return undefined;
+    if (account !== DEFAULT_ACCOUNT || noEnv.has(id)) return undefined;
     const value = env[secretEnvName(id, key)]?.trim();
     return value ? value : undefined;
   };
   return {
+    /** A connector whose tokens never come from the environment (one added from a file). */
+    skipEnv(id: string): void {
+      noEnv.add(id);
+    },
+    /** Every token for a connector, any account, goes (a connector from a file was removed). */
+    dropConnector(id: string): void {
+      const prefix = `${id}\u0000`;
+      for (const name of [...pushed.keys()]) if (name.startsWith(prefix)) pushed.delete(name);
+      for (const name of [...expiries.keys()]) if (name.startsWith(prefix)) expiries.delete(name);
+    },
     /** Set from the Mac app; null or "" clears what it pushed (the environment's still counts). */
     set(id: string, key: string, value: string | null, account = DEFAULT_ACCOUNT): void {
       const clean = value?.trim();

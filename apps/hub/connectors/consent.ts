@@ -23,6 +23,13 @@ const EN_LEAD = String.raw`(?:(?:ok(?:ay)?|hey|hi|so|now|also|and|then|please|pl
 /** Not to the owner: "reply to me with…", "write back to me" are her answering them, not a draft. */
 const NOT_ME = String.raw`(?!\s+(?:to\s+)?(?:me|us)\b)`;
 
+/**
+ * A file (Files, docs/connectors/files.md): "a file", "the folder", "a document", or a name like "notes.md".
+ * It stands in for the event word: "add milk to shopping.md", "make a file called ideas.txt".
+ */
+const FILE_WORDS = String.raw`\b(?:files?|folders?|documents?|docs)\b|[\p{L}\p{N}_-]+\.(?:md|markdown|txt|csv|tsv|json|ya?ml|org|rst)\b`;
+const EN_FILEISH = new RegExp(FILE_WORDS, "iu");
+
 /** Each kind's verbs, right where a request puts them (after the lead). */
 const EN_VERBS: Record<ChangeKind, RegExp> = {
   draft: new RegExp(
@@ -30,8 +37,8 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
     "i",
   ),
   add: new RegExp(
-    String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:calendar|diary|schedule|event|meeting|appointment)\b))`,
-    "i",
+    String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:calendar|diary|schedule|event|meeting|appointment)\b)|(?:append|put|create|make|start|write|save|jot(?:\s+down)?)\b(?=.*(?:${FILE_WORDS})))`,
+    "iu",
   ),
   edit: new RegExp(
     String.raw`^${EN_LEAD}(?:(?:move|reschedule|change|rename|retitle|edit|update|shift|push|bump|postpone|delay|extend|shorten)\b|make\s+(?:it|that|the\s+\S+)\s+(?:earlier|later|longer|shorter|all[- ]day)\b)`,
@@ -63,7 +70,7 @@ const EN_EVENTISH = new RegExp(
   ].join("|"),
   "i",
 );
-const JP_EVENTISH = /予定|カレンダー|会議|ミーティング|イベント|約束|アポ|打ち合わせ|面談|面接|歯医者|病院|ランチ|ディナー|飲み会|誕生日|締め切り|締切|\d+時|明日|今日|明後日|あさって|来週|今週|曜日|午前|午後|\d+日|\d+:\d+|「[^」]+」/;
+const JP_EVENTISH = /ファイル|フォルダ|\.(?:md|txt|csv|json)\b|予定|カレンダー|会議|ミーティング|イベント|約束|アポ|打ち合わせ|面談|面接|歯医者|病院|ランチ|ディナー|飲み会|誕生日|締め切り|締切|\d+時|明日|今日|明後日|あさって|来週|今週|曜日|午前|午後|\d+日|\d+:\d+|「[^」]+」/;
 /** "add nothing", "don't change anything": nothing to do. */
 const NOTHING = /\b(?:nothing|anything)\b/i;
 
@@ -74,7 +81,7 @@ const EN_POLITE = /^(?:(?:ok(?:ay)?|hey|so|and|also|please|pls|oh|actually)[\s,]
 /** Japanese: each kind's request forms (て-form or お願い); a word alone, like 返信 or 予定, isn't one. */
 const JP_VERBS: Record<ChangeKind, RegExp> = {
   draft: /下書き(?:して|しといて|しておいて|を(?:作|つく|書|か)(?:って|いて)|お願い|を?頼む)|(?:返信|返事|メール)を?(?:書いて|かいて|作って|つくって|して|お願い)/,
-  add: /(?:入れて|いれて|入れといて|入れておいて|追加して|追加しといて|追加お願い|登録して|登録お願い)/,
+  add: /(?:入れて|いれて|入れといて|入れておいて|追加して|追加しといて|追加お願い|登録して|登録お願い|追記して|追記お願い|保存して|書き込んで)/,
   edit: /(?:変更して|変更お願い|変えて|かえて|移動して|ずらして|動かして|直して|リスケして)/,
   delete: /(?:消して|けして|消しといて|消しておいて|削除して|削除お願い|キャンセルして|取り消して)/,
   undo: /^(?:(?:それ|これ|今の|さっきの|全部)(?:の変更)?(?:を|も)?)?(?:元に戻して|もとに戻して|元通りにして|もとどおりにして|元に戻しといて)(?:ください|くれる|くれ|ね|よ|お願い(?:します)?)?[。.!！]*$/,
@@ -128,7 +135,7 @@ function enKinds(sentence: string): ChangeKind[] {
   const body = sentence.replace(/^[A-Z][\p{L}'-]{1,20},\s+/u, "").replace(/[.!?]+\s*$/, "");
   const found = new Set<ChangeKind>();
   // "delete yoga and piano tomorrow": the day sits in another clause of the same sentence.
-  const sentenceEventish = EN_EVENTISH.test(body);
+  const sentenceEventish = EN_EVENTISH.test(body) || EN_FILEISH.test(body);
   for (const clause of clauses(body)) {
     if (NOTHING.test(clause)) continue;
     for (const kind of Object.keys(EN_VERBS) as ChangeKind[]) {
@@ -136,7 +143,7 @@ function enKinds(sentence: string): ChangeKind[] {
       // A draft or an undo names no event: "undo that", "draft a reply to Sam". An edit or delete
       // ("cancel yoga") can only reach an event whose title is in their words, so it needs no event
       // word; an add would make one up, so it needs one somewhere in the sentence.
-      if (kind === "draft" || kind === "undo" || EN_EVENTISH.test(clause) || (kind === "add" ? sentenceEventish : sentenceEventish || namesSomething(clause))) found.add(kind);
+      if (kind === "draft" || kind === "undo" || EN_EVENTISH.test(clause) || EN_FILEISH.test(clause) || (kind === "add" ? sentenceEventish : sentenceEventish || namesSomething(clause))) found.add(kind);
     }
   }
   return [...found];

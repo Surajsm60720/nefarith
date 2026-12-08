@@ -21,6 +21,8 @@ export type ThreadRow = {
   last_active_at: string | null
   updated_at: string
   message_count: number
+  /** 1 for a roundtable: all five answer together. */
+  roundtable?: number
 }
 
 type SearchResult = {
@@ -86,11 +88,11 @@ export function ChatsScreen() {
     navigation.push('Chat', { threadId: thread.id, title: thread.title || 'Chat', ...(messageId ? { messageId } : {}) })
   }
 
-  const start = async () => {
+  const start = async (roundtable = false) => {
     setStarting(true)
-    const id = await newThread()
+    const id = await newThread(roundtable)
     setStarting(false)
-    if (id) navigation.push('Chat', { threadId: id, title: 'New chat' })
+    if (id) navigation.push('Chat', { threadId: id, title: roundtable ? 'Roundtable' : 'New chat' })
   }
 
   const count = load.kind === 'ready' ? load.threads.length : 0
@@ -103,7 +105,12 @@ export function ChatsScreen() {
           title="Chats"
           subtitle={hubName ? `On ${hubName}` : undefined}
           tint={controlTint(her)}
-          trailing={<Button title="New" symbol="square.and.pencil" small prominent tint={controlTint(her)} disabled={starting} onPress={() => void start()} />}
+          trailing={
+            <View layout={{ flexDirection: 'row', gap: space.s }}>
+              <Button title="Invite everyone" symbol="person.3.fill" iconOnly small tint={controlTint(her)} disabled={starting} onPress={() => void start(true)} />
+              <Button title="New" symbol="square.and.pencil" small prominent tint={controlTint(her)} disabled={starting} onPress={() => void start()} />
+            </View>
+          }
         />
       }
     >
@@ -135,7 +142,7 @@ export function ChatsScreen() {
                 key={thread.id}
                 icon={<Emblem agent={agent} size={36} />}
                 title={thread.title || 'New chat'}
-                detail={`${agent.displayName} · ${when}`}
+                detail={`${thread.roundtable ? 'Roundtable' : agent.displayName} · ${when}`}
                 right={here ? <Badge text="Talking here" color={hex(palette.dark ? agent.glow : agent.accent)} /> : undefined}
                 chevron
                 onPress={() => open(thread)}

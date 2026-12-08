@@ -3,7 +3,7 @@ import { appOf, commandAction, parseMacCommands, type RecentTarget } from "./mac
 import { macResults, type MacResult } from "./mac-results.ts";
 import type { MacCommandDone } from "./speaker-turn.ts";
 import { randomUUID } from "node:crypto";
-import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord } from "./agents.ts";
+import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord, type HandoffAction } from "./agents.ts";
 import { addressedAgents, addressesEveryone, asksEveryone } from "./address.ts";
 import type { Message, Thread } from "./db.ts";
 import {
@@ -14,7 +14,11 @@ import {
   type TurnEmit,
 } from "./speaker-turn.ts";
 import { answerToProposal, asksToRemember } from "./memory-intent.ts";
-import { FRIENDSHIP_DAILY_CAP, localDay } from "./turn-context.ts";
+import { invitedBy, pickSpeakers, tableNote, UNPRICED_REPLY_USD, type TablePick } from "./roundtable.ts";
+import { careFor, riskElsewhere } from "./care.ts";
+import { FRIENDSHIP_DAILY_CAP, localDay, replyLanguage } from "./turn-context.ts";
+import { captureAsked, LOOK_VOICE_PAUSE_MS, lookLogLine, takeLook, type Look, type LookTrigger } from "./capture.ts";
+import { macRequests } from "./mac-requests.ts";
 
 type MemoryNote = { id: number; content: string };
 
@@ -36,6 +40,10 @@ export type TurnInput = {
   apps?: () => string[];
   /** The client reports each Mac action's result (`x-nef-results: 1`, mac-results.ts): the turn waits for them. */
   reportsResults?: boolean;
+  /** How the message came (typed, push-to-talk, wake phrase, hands-free): the camera takes only the first two (capture.ts). */
+  trigger?: LookTrigger;
+  /** The owner's request closed (they hung up, or cancelled): a screen or camera picture not yet sent goes nowhere. */
+  signal?: AbortSignal;
   /**
    * Receives the turn's events in order: user, then per speaker agent,
    * delta/sentence…, done (or error). Not called until the owner's message is
@@ -156,13 +164,104 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     return answered;
   }
 
+  /** When it is, for the table's spend window (`deps.now` in tests and the app). */
+  const nowMs = () => (deps.now ? deps.now().getTime() : Date.now());
+
+  /**
+   * This reply waits on the owner's answer: a connector change she read back, or a memory she offered
+   * (saved as a proposal, or asked out loud). At a table the round ends with her, and she hears the answer first.
+   */
+  function awaitsAnswer(threadId: string, reply: Message | undefined): boolean {
+    if (reply?.role !== "assistant") return false;
+    return (
+      asksToRemember(reply.content) ||
+      db.memory.proposalsFrom([reply.id]).length > 0 ||
+      db.connectors.readBacks(threadId, reply.id).length > 0
+    );
+  }
+
+  /**
+   * One owner message at the roundtable: the picked companions answer in order, each told who's at the
+   * table and where she comes in. A reply that asks another companion something by name (or a summon)
+   * brings her in next while the round has room. `round` tells the page who is still to speak.
+   */
+  async function roundtable(
+    threadId: string,
+    table: TablePick,
+    emit: TurnEmit,
+    turn: (speaker: AgentRecord, arrival?: Arrival) => Promise<HandoffAction | null>,
+    putOnStage: (from: AgentRecord, to: AgentRecord) => void,
+    warmCapella: () => void,
+  ) {
+    const queue = [...table.speakers];
+    emit("round", { speakers: [...queue], quiet: table.quiet });
+    let before: AgentRecord | null = null;
+    for (let index = 0; index < queue.length; index++) {
+      const speaker = requireAgent(agents, queue[index]!);
+      if (before) putOnStage(before, speaker);
+      const order = queue.map((id) => requireAgent(agents, id).shortName);
+      const others = AGENT_IDS.filter((id) => id !== speaker.id).map((id) => requireAgent(agents, id).shortName);
+      const note = tableNote({
+        self: speaker.shortName,
+        others,
+        order,
+        index,
+        previous: before?.shortName,
+        canInvite: queue.length < table.cap,
+      });
+      const action = await turn(speaker, {
+        from: before ?? speaker,
+        reason: "roundtable",
+        calledByOwner: true,
+        together: order,
+        first: index === 0,
+        table: { note, brief: index > 0 },
+      });
+      if (speaker.id === "capella") warmCapella();
+      // Her reply, if one was kept: asking another companion something by name brings her in next.
+      const reply = db.listMessages(threadId).at(-1);
+      const kept = reply?.role === "assistant" && reply.agent_id === speaker.id ? reply.content : "";
+      // She asked for a yes or no (a change read back, a memory offered): nobody talks over the question.
+      if (kept && awaitsAnswer(threadId, reply)) {
+        if (index < queue.length - 1) emit("round", { speakers: queue.slice(0, index + 1), quiet: table.quiet });
+        break;
+      }
+      const invited = action?.type === "summon" ? action.agentId : invitedBy(kept, speaker.id, queue);
+      if (invited && !queue.includes(invited) && queue.length < table.cap) {
+        queue.push(invited);
+        emit("round", { speakers: [...queue], quiet: table.quiet });
+      }
+      before = speaker;
+    }
+  }
+
+  /** Who answers this message at the table, from the chat so far, its care state and the tables' spend. */
+  function pickTable(thread: Thread, content: string, onStage: AgentRecord["id"]): TablePick {
+    const history = db.listMessages(thread.id);
+    const lastReply = history.findLast((message) => message.role === "assistant");
+    const at = new Date(nowMs());
+    const toChat = (id: string) => db.listMessages(id).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+    const chat = [...toChat(thread.id), { role: "user" as const, text: content, at: at.toISOString() }];
+    const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, at) });
+    return pickSpeakers({
+      content,
+      onStage,
+      history,
+      spentUsd: db.roundtableSpendSince(new Date(at.getTime() - 86_400_000).toISOString(), UNPRICED_REPLY_USD),
+      waitingOn: awaitsAnswer(thread.id, lastReply) ? lastReply?.agent_id : null,
+      calm: care.level === "calm" && care.moment == null,
+    });
+  }
+
   return async function runTurn(input: TurnInput): Promise<void> {
     const { thread, content, source, speak, emit, client = "web", windowControl } = input;
     // A new turn supersedes the chat's earlier replies: stop any still rendering
     // so the voice server is free for this one.
     deps.liveSpeech.stopGroup(thread.id);
     const previousAgent = activeAgentFor(agents, thread.active_agent_id);
-    const called = castFor(content, previousAgent.id);
+    // At a roundtable everyone is present: the table decides who answers (roundtable.ts).
+    const table: TablePick | null = thread.roundtable ? pickTable(thread, content, previousAgent.id) : null;
+    const called = table ? table.speakers : castFor(content, previousAgent.id);
     const agent = called[0] ? requireAgent(agents, called[0]) : previousAgent;
     const putOnStage = (from: AgentRecord, to: AgentRecord) => {
       if (db.getThread(thread.id)?.active_agent_id === to.id) return;
@@ -264,8 +363,23 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       }
       emit(event, data);
     };
+    // S2: one look at their screen or them, only when this message of the owner's asks (capture.ts). Taken
+    // below, before anyone speaks; only the first speaker gets the picture, and every speaker the taint rule.
+    const lookKind = captureAsked(content);
+    let look: Look | undefined;
+    let lookedThisTurn: Look["kind"] | undefined;
+    const handLook = () => {
+      const given = look;
+      look = undefined;
+      return given;
+    };
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
       speakerTurn({
+        look: handLook(),
+        lookedThisTurn,
+        // Spoken: after "Let me look at your screen." there's a moment to cancel before the picture is sent.
+        lookPauseMs: source === "voice" ? (deps.lookPauseMs ?? LOOK_VOICE_PAUSE_MS) : 0,
+        signal: input.signal,
         macCommand,
         apps,
         recentMac: Boolean(recent),
@@ -331,13 +445,46 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           meta: JSON.stringify(macCommand.outcomes),
         });
       }
+      if (lookKind) {
+        look = await takeLook(lookKind, {
+          mac: deps.macRequests ?? macRequests,
+          settings: db.settings.resolve(),
+          chatConfirmed: db.settings.chatConfirmed(),
+          client,
+          // A typed message is typed; a spoken one says how it started (listen.ts), hands-free unless it says otherwise.
+          trigger: input.trigger ?? (source === "voice" ? "handsfree" : "typed"),
+          emit,
+          lang: replyLanguage(voiceLocale, content),
+          signal: input.signal,
+        });
+        lookedThisTurn = look.ok ? look.kind : undefined;
+        // The chat keeps that she looked (replayed as "[looked at your screen]"), never the picture.
+        if (look.ok) db.markLook(userMessage.id, look.kind);
+        logUsage({
+          kind: "info",
+          thread_id: thread.id,
+          message_id: userMessage.id,
+          agent_id: null,
+          provider: "hub",
+          model: null,
+          ok: look.ok,
+          latency_ms: null,
+          ttft_ms: null,
+          input_tokens: null,
+          output_tokens: null,
+          chars: null,
+          detail: lookLogLine(look),
+          meta: JSON.stringify({ look: look.kind, ok: look.ok, ...(look.ok ? { width: look.image.width, height: look.image.height } : { miss: look.miss }) }),
+        });
+      }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       // Capella warms up when the owner talks to her or hands her a job.
       const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      if (table) await roundtable(thread.id, table, emit, turn, putOnStage, warmCapella);
       const together = called.map((id) => requireAgent(agents, id).shortName);
       let before = previousAgent;
-      for (const [index, speaker] of speakers.entries()) {
+      for (const [index, speaker] of table ? [] : speakers.entries()) {
         if (index > 0) putOnStage(before, speaker);
         const action = await turn(speaker, arrivalFor(index, speaker, before, previousAgent, together));
         if (speaker.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) warmCapella();

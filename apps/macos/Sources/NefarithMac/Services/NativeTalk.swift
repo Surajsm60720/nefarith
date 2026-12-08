@@ -95,6 +95,9 @@ final class NativeTalk {
     private var wake: WakeHandoff?
     /// The clip so far may be only the wake phrase ("Hey Yuri", then a pause).
     private var wakePhraseOnly = false
+    /// How the clip being heard started, for the hub (`x-nef-trigger`): "push" when the owner pressed
+    /// the shortcut for it, "wake" for a wake phrase, "handsfree" for a follow-up the session listened for.
+    private var talkTrigger = "handsfree"
     private var feeder: Task<Void, Never>?
     private var chunks: AsyncStream<[Float]>.Continuation?
     private var samples: [Float] = []
@@ -109,6 +112,11 @@ final class NativeTalk {
     private var cue: Companion?
     private var noticeTask: Task<Void, Never>?
     private var noteTask: Task<Void, Never>?
+    /// One speaker at a time: false while the owner is using another device (the iPhone), which
+    /// then plays her voice. Talking here takes it back (`POST /api/speaker`).
+    private(set) var voiceHere = true
+    /// The seq of this Mac's own last claim: a `speaker` event from before it is stale.
+    private var claimSeq = 0
 
     private enum Source {
         case mic
@@ -132,6 +140,29 @@ final class NativeTalk {
 
     var isActive: Bool { phase != .idle }
 
+    /// The hub's `speaker` event. Another device was used: whatever plays or listens here stops,
+    /// and the pill says where her voice went. Her words still land in the chat.
+    func speakerChanged(here: Bool, name: String, seq: Int = .max) {
+        guard seq >= claimSeq else { return }
+        voiceHere = here
+        guard !here, phase != .idle else { return }
+        Self.log("speaker moved to \(name.isEmpty ? "another device" : name) while \(phase)")
+        // "moved", not a cut-off: a change she was reading back still waits for the yes on the phone.
+        cancel(reason: "moved")
+        note(name.isEmpty ? "Her voice moved to your other device" : "Her voice moved to \(name)")
+    }
+
+    /// Pressing talk here makes this Mac the speaker at once, before anything is said.
+    /// Returns the claim's seq.
+    nonisolated private static func claimSpeaker() async -> Int? {
+        var request = URLRequest(url: Services.hubURL.appending(path: "api/speaker"), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return (json["seq"] as? NSNumber)?.intValue
+    }
+
     // MARK: Owner actions
 
     /// The talk shortcut: start, send, cancel or barge in, depending on where we are.
@@ -146,6 +177,7 @@ final class NativeTalk {
         case .speaking:
             // Cut in: she stops and the same session listens.
             bargeIn()
+            talkTrigger = "push"
             if let companion {
                 addressed = companion
                 model.onStage = companion
@@ -161,12 +193,12 @@ final class NativeTalk {
         start(addressing: handoff.companion, wake: handoff)
     }
 
-    /// Escape: drop everything, say nothing.
-    func cancel() {
+    /// Escape: drop everything, say nothing. `reason` "moved" when her voice went to another device.
+    func cancel(reason: String? = nil) {
         if phase != .idle { Self.log("cancelled while \(phase)") }
         let ids = speechIds
         reset()
-        if !ids.isEmpty { Task { await Self.stopSpeech(ids) } }
+        if !ids.isEmpty { Task { await Self.stopSpeech(ids, reason: reason) } }
         set(.idle)
         clearNotice()
         clearNote()
@@ -181,11 +213,16 @@ final class NativeTalk {
 
     private func start(addressing companion: Companion?, wake handoff: WakeHandoff? = nil) {
         reset()
+        voiceHere = true
+        Task { [weak self] in
+            if let seq = await Self.claimSpeaker() { self?.claimSeq = max(self?.claimSeq ?? 0, seq) }
+        }
         clearNotice()
         clearNote()
         addressed = companion
         thread = nil
         loop = ConversationLoop(handsFree: model.prefs.keepListening, byWake: handoff != nil)
+        talkTrigger = handoff == nil ? "push" : "wake"
         if let companion { model.onStage = companion }
         let gen = generation
         if let handoff {
@@ -241,6 +278,8 @@ final class NativeTalk {
         }
         vad = VoiceActivity()
         set(.listening)
+        // Nobody pressed anything for this one.
+        talkTrigger = "handsfree"
         work = Task { [weak self] in
             try? await Task.sleep(for: ConversationLoop.reopenDelay)
             guard let self, gen == self.generation, self.phase == .listening else { return }
@@ -395,12 +434,16 @@ final class NativeTalk {
                 self.addressed = nil
             }
             guard gen == generation else { return }
-            var response = try await Self.listen(thread: thread, wav: wav)
+            // A screen or camera picture is taken only soon after a message sent from here (MacCapture).
+            model.turnSentAt = Date()
+            let trigger = talkTrigger
+            var response = try await Self.listen(thread: thread, wav: wav, trigger: trigger)
             if case .busy = response.failure {
                 // The last turn may still be closing; one more go after a moment.
                 try await Task.sleep(for: .milliseconds(1500))
                 guard gen == generation else { return }
-                response = try await Self.listen(thread: thread, wav: wav)
+                model.turnSentAt = Date()
+                response = try await Self.listen(thread: thread, wav: wav, trigger: trigger)
             }
             if let failure = response.failure {
                 Self.log("listen refused: \(failure)")
@@ -434,6 +477,10 @@ final class NativeTalk {
                 await self.play(speech: reply.id, on: player, gen: gen)
                 self.cue = nil
             }
+            // Each reply returns once its clips are queued, so the next one's first clip is
+            // fetched while this one still plays; the turn is over when the last has been heard.
+            guard let self, gen == self.generation else { return }
+            await player.drain()
         }
         var parser = SSEParser()
         var tookTurn = false
@@ -494,34 +541,61 @@ final class NativeTalk {
         turnEnded(gen: gen, failed ? .failed(.failed) : .replied)
     }
 
-    /// Plays one reply's clips in order: 0, 1, 2… until the hub says there are no more.
+    /// One clip's response, as it starts streaming.
+    private final class ClipResponse: @unchecked Sendable {
+        let bytes: URLSession.AsyncBytes
+        let http: HTTPURLResponse?
+        init(_ bytes: URLSession.AsyncBytes, _ http: HTTPURLResponse?) {
+            self.bytes = bytes
+            self.http = http
+        }
+    }
+
+    /// `NEF_TALK_NO_PREFETCH=1`: fetch each clip only when it's needed, to compare.
+    nonisolated static let prefetch = ProcessInfo.processInfo.environment["NEF_TALK_NO_PREFETCH"] != "1"
+
+    /// Queues one reply's clips in order: 0, 1, 2… until the hub says there are no more. Clip n+1
+    /// is asked for while clip n streams (`ClipPrefetch`), so it's waiting when n ends. Returns
+    /// once everything is queued; the turn drains the player.
     private func play(speech id: String, on player: ReplyPlayer, gen: Int) async {
+        var clips = ClipPrefetch<ClipResponse>(
+            enabled: Self.prefetch,
+            fetch: { index in
+                var request = URLRequest(url: Services.hubURL.appending(path: "api/speech/\(id)/\(index)"), timeoutInterval: 60)
+                request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+                do {
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    return ClipResponse(bytes, response as? HTTPURLResponse)
+                } catch {
+                    if !(error is CancellationError) { Self.log("clip \(index) of \(id): \(error.localizedDescription)") }
+                    return nil
+                }
+            },
+            discard: { $0.bytes.task.cancel() })
+        defer { clips.cancel() }
         var index = 0
         while gen == generation, index < 200 {
-            let url = Services.hubURL.appending(path: "api/speech/\(id)/\(index)")
+            guard let clip = await clips.take(index), gen == generation else { return }
+            let http = clip.http
             index += 1
+            switch http?.statusCode ?? 0 {
+            case 200: break
+            case 502 where http?.value(forHTTPHeaderField: "x-nef-clip-failed") == "1":
+                Self.log("clip \(index - 1) of \(id) failed; skipping")
+                continue
+            default:
+                // 204: no more clips. 404: the hub doesn't know this reply.
+                return
+            }
+            clips.prefetch(index)
             do {
-                var request = URLRequest(url: url, timeoutInterval: 60)
-                request.setValue("macos", forHTTPHeaderField: "x-nef-client")
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                let http = response as? HTTPURLResponse
-                switch http?.statusCode ?? 0 {
-                case 200: break
-                case 502 where http?.value(forHTTPHeaderField: "x-nef-clip-failed") == "1":
-                    Self.log("clip \(index - 1) of \(id) failed; skipping")
-                    continue
-                default:
-                    // 204: no more clips. 404: the hub doesn't know this reply.
-                    await player.drain()
-                    return
-                }
                 let type = http?.value(forHTTPHeaderField: "content-type") ?? ""
                 if type.hasPrefix("audio/pcm") {
                     let rate = Double(http?.value(forHTTPHeaderField: "x-nef-sample-rate") ?? "") ?? 24_000
-                    try await streamPCM(bytes, rate: rate, on: player, gen: gen)
+                    try await streamPCM(clip.bytes, rate: rate, on: player, gen: gen)
                 } else {
                     var data = Data()
-                    for try await byte in bytes { data.append(byte) }
+                    for try await byte in clip.bytes { data.append(byte) }
                     guard gen == generation else { return }
                     // A whole file: its length isn't known here, so count a second, as the iPhone does.
                     if player.scheduleFile(data) { queued(seconds: 1, gen: gen) }
@@ -835,7 +909,7 @@ final class NativeTalk {
         _ = try? await URLSession.shared.data(for: request)
     }
 
-    private static func listen(thread: String, wav: Data) async throws -> ListenResponse {
+    private static func listen(thread: String, wav: Data, trigger: String) async throws -> ListenResponse {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/threads/\(thread)/listen"), timeoutInterval: 120)
         request.httpMethod = "POST"
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
@@ -844,6 +918,8 @@ final class NativeTalk {
         request.setValue("1", forHTTPHeaderField: "x-nef-results")
         // Whether she may change other apps' windows: the hub tells her if she can't.
         request.setValue(AXIsProcessTrusted() ? "1" : "0", forHTTPHeaderField: "x-nef-ax")
+        // How this clip started: the camera is only for one the owner pressed the shortcut for (apps/hub/capture.ts).
+        request.setValue(trigger, forHTTPHeaderField: "x-nef-trigger")
         request.httpBody = wav
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -919,7 +995,8 @@ extension NativeTalk {
     /// The talk shortcut cuts in and answers her in the reminder's chat; Escape stops her. True
     /// once it has played to the end.
     func sayReminder(line: String, companion: Companion, thread: String, message: String) async -> Bool {
-        guard phase == .idle else { return false }
+        // The owner moved to the iPhone since (a reminder held for their return): it's said there.
+        guard phase == .idle, voiceHere else { return false }
         reset()
         let gen = generation
         loop = ConversationLoop(handsFree: model.prefs.keepListening)

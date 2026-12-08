@@ -78,6 +78,22 @@ export function createEventStream(args: { pingMs?: number } = {}) {
     broadcast(event: string, data: unknown) {
       for (const client of clients) writeSse(client, event, data);
     },
+    /**
+     * The same event, worded per stream: `data` gets the linked device that opened it, or null
+     * for this machine (the Mac app, its stage, a browser here). Used where the answer differs,
+     * like which device plays her voice (speaker.ts).
+     */
+    broadcastEach(event: string, data: (deviceId: string | null) => unknown) {
+      for (const client of clients) writeSse(client, event, data(deviceOf.get(client) ?? null));
+    },
+    /** Has this linked device (or this machine, for null) a stream open? */
+    hasStream(deviceId: string | null): boolean {
+      for (const client of clients) {
+        if (client.raw.writableEnded || client.raw.destroyed) continue;
+        if ((deviceOf.get(client) ?? null) === deviceId) return true;
+      }
+      return false;
+    },
     /** Only to the Mac app's streams (hub → Mac requests, mac-requests.ts). False when none is open. */
     sendNative(event: string, data: unknown): boolean {
       let sent = false;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AdapterContext } from "../types.ts";
+import { guardedFetch, reachError, type FetchLike } from "./http.ts";
 
 /**
  * What AniList and MyAnimeList share: the statuses she says, the shape of a list entry, the action
@@ -135,7 +136,7 @@ export function signedIn(ctx: AdapterContext): { account: string; token: string 
 }
 
 export type HttpDeps = {
-  fetch: typeof fetch;
+  fetch: FetchLike;
   now: () => number;
   /** Waits `ms`, or rejects when the call is given up. */
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -156,7 +157,7 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export const realHttp: HttpDeps = { fetch: (input, init) => fetch(input, init), now: () => Date.now(), sleep };
+export const realHttp: HttpDeps = { fetch: guardedFetch, now: () => Date.now(), sleep };
 
 export const CACHE_MS = 60_000;
 const CACHE_MAX = 200;
@@ -244,7 +245,13 @@ export async function pacedFetch(
   const started = deps.now();
   for (let attempt = 0; ; attempt++) {
     await pacer.before(init.signal, MAX_WAIT_MS - (deps.now() - started));
-    const response = await deps.fetch(url, init);
+    let response: Response;
+    try {
+      response = await deps.fetch(url, init);
+    } catch (error) {
+      // The same plain words as every other connector: a code, never the message (it can name addresses).
+      throw reachError(error, init.signal);
+    }
     const wait = pacer.after(response.headers, response.status);
     if (response.status !== 429) return response;
     await response.body?.cancel().catch(() => undefined);

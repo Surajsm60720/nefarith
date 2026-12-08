@@ -37,8 +37,36 @@ final class TalkEngine {
     private var samples: [Int16] = []
     private var levelAt: CFTimeInterval = 0
     private var liveIds: [String] = []
-    /// When everything scheduled so far finishes sounding, on the media clock.
-    private var audioEndsAt: CFTimeInterval = 0
+    /// When everything scheduled so far finishes sounding (media clock), and the underruns.
+    private var gaps = PlaybackGaps()
+    /// Between clips: how long each next clip's response took to come once it was needed, and
+    /// the gaps heard there. What prefetching is for.
+    private var clipWaitMs = 0
+    private var boundaryGaps = 0
+    private var boundaryGapMs = 0
+    /// Between one companion's reply and the next in the same turn.
+    private var repliesStarted = 0
+    private var replyGapMs = 0
+    /// Clip n+1 is asked for while clip n plays (`ClipPrefetch`). `-NefNoPrefetch YES` turns it
+    /// off, to measure the difference.
+    private static let prefetch = !UserDefaults.standard.bool(forKey: "NefNoPrefetch")
+    /// `-NefPrefetchAlternate YES`: off on odd turns, on on even ones, so both run under the same load.
+    private static let alternate = UserDefaults.standard.bool(forKey: "NefPrefetchAlternate")
+    private var prefetchThisTurn: Bool { Self.alternate ? turnInSession % 2 == 0 : Self.prefetch }
+
+    // One speaker at a time (the hub's `speaker` event, passed on by the screens).
+    /// This phone plays her voice: it's the device the owner used last.
+    private(set) var voiceHere = true
+    private var claimedAt: CFTimeInterval = -10
+    /// The hub's seq for this phone's last claim (`POST /api/speaker`): a `speaker` event older than it is stale.
+    private var claimSeq = 0
+    /// The last local claim's seq came back (a message sent claims on the hub without one).
+    private var claimSeqKnown = false
+    /// Reminders that went off during a conversation, said once it ends.
+    private var heldReminders: [HeldReminder] = []
+    struct HeldReminder {
+        var threadId: String, messageId: String, agentId: String, line: String, reminderId: Int, dueAt: String, at: Date
+    }
 
     // Hands-free: listen again after each reply until you go quiet.
     private var handsFree = false
@@ -81,6 +109,9 @@ final class TalkEngine {
         listeners[id] = nil
     }
 
+    /// For the module's other parts (the app coming and going, reminders).
+    func post(_ name: String, _ object: [String: Any]) { emit(name, object) }
+
     private func emit(_ name: String, _ object: [String: Any]) {
         let data = (try? JSONSerialization.data(withJSONObject: object)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
         emitRaw(name, data)
@@ -109,6 +140,7 @@ final class TalkEngine {
     func listen(threadId: String, handsFree: Bool) {
         TalkDiagnostics.log("listen handsFree=\(handsFree) appState=\(UIApplication.shared.applicationState.rawValue)")
         cutOff()
+        claimSpeaker()
         self.threadId = threadId
         self.handsFree = handsFree
         turnInSession = 0
@@ -238,6 +270,12 @@ final class TalkEngine {
         samples = []
         spokeEndAt = CACurrentMediaTime()
         marks = [:]
+        gaps = PlaybackGaps()
+        clipWaitMs = 0
+        boundaryGaps = 0
+        boundaryGapMs = 0
+        repliesStarted = 0
+        replyGapMs = 0
         set(.sending)
         runTurn(spoken: true) { hub in
             try await HubHTTP.request(hub, "/api/threads/\(self.threadId)/listen", method: "POST", body: wav, contentType: "audio/wav")
@@ -254,6 +292,17 @@ final class TalkEngine {
         gen += 1
         spokeEndAt = CACurrentMediaTime()
         marks = [:]
+        gaps = PlaybackGaps()
+        clipWaitMs = 0
+        boundaryGaps = 0
+        boundaryGapMs = 0
+        repliesStarted = 0
+        replyGapMs = 0
+        // Typing here makes this phone the speaker (the hub records it with the message).
+        voiceHere = true
+        claimedAt = CACurrentMediaTime()
+        claimSeqKnown = false
+        ReminderAlerts.claimed()
         set(.thinking)
         if speak { try? AudioSessionSetup.activate(recording: false) }
         let body = try? JSONSerialization.data(withJSONObject: ["content": text, "speak": speak])
@@ -271,8 +320,10 @@ final class TalkEngine {
         turnTask = Task { [weak self] in
             guard let self else { return }
             let outcome = await self.readTurn(token: token, spoken: spoken, build)
-            // Her voice finishes before the turn counts as over.
+            // Her voice finishes before the turn counts as over. Each reply's clips are queued as
+            // they arrive, so the next companion's first clip is fetched while this one still plays.
             await self.speechChain?.value
+            if token == self.gen { await self.player?.drain() }
             guard token == self.gen else { return }
             self.turnEnded(outcome)
         }
@@ -366,17 +417,36 @@ final class TalkEngine {
         return made
     }
 
+    /// One clip's response, as it starts streaming.
+    private final class ClipResponse: @unchecked Sendable {
+        let bytes: URLSession.AsyncBytes
+        let response: HTTPURLResponse
+        init(_ bytes: URLSession.AsyncBytes, _ response: HTTPURLResponse) {
+            self.bytes = bytes
+            self.response = response
+        }
+    }
+
+    /// Queues one reply's clips on the player as they stream in, fetching clip n+1 while clip n
+    /// arrives. Returns once every clip is scheduled (not played): the turn drains the player.
     private func play(_ id: String, agentId: String?, token: Int) async {
         guard let hub = HubStore.load() else { return }
         let player = ensurePlayer()
+        var clips = ClipPrefetch<ClipResponse>(
+            enabled: prefetchThisTurn,
+            fetch: { index in
+                guard let request = try? await HubHTTP.request(hub, "/api/speech/\(id)/\(index)"),
+                      let (bytes, response) = try? await HubHTTP.bytes(request) else { return nil }
+                return ClipResponse(bytes, response)
+            },
+            discard: { $0.bytes.task.cancel() })
         var index = 0
         var failures = 0
         while token == gen {
-            let request: URLRequest
-            do {
-                request = try await HubHTTP.request(hub, "/api/speech/\(id)/\(index)")
-            } catch { break }
-            guard let (bytes, response) = try? await HubHTTP.bytes(request), token == gen else { break }
+            let asked = CACurrentMediaTime()
+            guard let clip = await clips.take(index), token == gen else { break }
+            if index > 0 { clipWaitMs += Int((CACurrentMediaTime() - asked) * 1000) }
+            let (bytes, response) = (clip.bytes, clip.response)
             if response.statusCode == 204 || response.statusCode == 404 { break }
             if response.statusCode != 200 {
                 // One sentence failed to voice: skip it. Anything else (unlinked, hub trouble) ends the reply.
@@ -386,6 +456,8 @@ final class TalkEngine {
                 continue
             }
             failures = 0
+            // This clip is coming: ask for the next one now, so it's waiting when this one ends.
+            clips.prefetch(index + 1)
             let text = (response.value(forHTTPHeaderField: "x-nef-clip-text") ?? "").removingPercentEncoding ?? ""
             let emotion = response.value(forHTTPHeaderField: "x-nef-emotion") ?? "default"
             let type = response.value(forHTTPHeaderField: "content-type") ?? ""
@@ -393,6 +465,14 @@ final class TalkEngine {
             func announce(_ startAt: CFTimeInterval) {
                 guard !announced else { return }
                 announced = true
+                if index > 0, gaps.lastGapMs > 0 {
+                    boundaryGaps += 1
+                    boundaryGapMs += gaps.lastGapMs
+                }
+                if index == 0 {
+                    if repliesStarted > 0 { replyGapMs += gaps.lastGapMs }
+                    repliesStarted += 1
+                }
                 announceClip(at: startAt, text: text, emotion: emotion, agentId: agentId, first: index == 0, token: token)
             }
             if type.hasPrefix("audio/pcm") {
@@ -420,14 +500,13 @@ final class TalkEngine {
                 guard token == gen else { break }
                 let ext = type.contains("mpeg") ? "mp3" : type.contains("wav") ? "wav" : "mp3"
                 if player.scheduleFile(data, fileExtension: ext) {
-                    let start = max(CACurrentMediaTime(), audioEndsAt)
-                    audioEndsAt = start + 1
-                    announce(start)
+                    // A whole file: its length isn't read here, so count a second, as the Mac does.
+                    announce(gaps.schedule(seconds: 1, now: CACurrentMediaTime()))
                 }
             }
             index += 1
         }
-        if token == gen { await player.drain() }
+        clips.cancel()
     }
 
     /// Shows her line and mood when the clip actually starts sounding.
@@ -452,20 +531,36 @@ final class TalkEngine {
             NSLog("[nef] schedulePCM refused %d bytes at %f", bytes.count, rate)
             return nil
         }
-        let start = max(CACurrentMediaTime() + 0.02, audioEndsAt)
-        audioEndsAt = start + Double(bytes.count / 2) / rate
-        return start
+        return gaps.schedule(seconds: Double(bytes.count / 2) / rate, now: CACurrentMediaTime())
     }
 
     private func emitTiming() {
         emit("timing", marks.mapValues { $0 as Any })
     }
 
+    /// The whole turn's numbers, once her voice has finished: first audio and the gaps heard.
+    private func logTiming() {
+        guard !marks.isEmpty else { return }
+        var all = marks
+        all["gaps"] = gaps.count
+        all["gapMs"] = gaps.totalMs
+        all["maxGapMs"] = gaps.maxMs
+        all["audioMs"] = gaps.audioMs
+        all["clipWaitMs"] = clipWaitMs
+        all["boundaryGaps"] = boundaryGaps
+        all["boundaryGapMs"] = boundaryGapMs
+        all["replies"] = repliesStarted
+        all["replyGapMs"] = replyGapMs
+        let line = all.keys.sorted().map { "\($0)=\(all[$0]!)" }.joined(separator: " ")
+        TalkDiagnostics.log("timing prefetch=\(prefetchThisTurn) \(line)")
+        emit("timing", all.mapValues { $0 as Any })
+    }
+
     // MARK: Ending
 
     private func turnEnded(_ outcome: Outcome) {
         TalkDiagnostics.log("turn ended \(outcome) handsFree=\(handsFree)")
-        if marks["firstAudio"] == nil, !marks.isEmpty { emitTiming() }
+        logTiming()
         MouthBus.shared.clear()
         switch outcome {
         case .replied:
@@ -495,6 +590,7 @@ final class TalkEngine {
         set(.idle)
         emit("ended", [:])
         releaseAudio()
+        sayHeldReminder()
     }
 
     /// Hands the audio back so music or a podcast the conversation paused resumes.
@@ -506,7 +602,8 @@ final class TalkEngine {
     }
 
     /// Cut everything in flight: the mic, the turn, her voice (and tell the hub to stop rendering it).
-    private func cutOff() {
+    /// `reason` "moved" when her voice went to another device: a read-back still waits for the yes there.
+    private func cutOff(reason: String? = nil) {
         gen += 1
         stopMic()
         turnTask?.cancel()
@@ -516,25 +613,141 @@ final class TalkEngine {
         player?.stop()
         player?.onOutput(nil)
         player = nil
-        audioEndsAt = 0
+        gaps.reset()
         MouthBus.shared.clear()
         let ids = liveIds
         liveIds = []
         if !ids.isEmpty, let hub = HubStore.load() {
             Task.detached {
-                let body = try? JSONSerialization.data(withJSONObject: ["ids": Array(ids.suffix(50))])
+                var stop: [String: Any] = ["ids": Array(ids.suffix(50))]
+                if let reason { stop["reason"] = reason }
+                let body = try? JSONSerialization.data(withJSONObject: stop)
                 guard let request = try? await HubHTTP.request(hub, "/api/speech/stop", method: "POST", body: body, contentType: "application/json") else { return }
                 _ = try? await HubHTTP.data(request)
             }
         }
     }
 
-    func stop() {
-        cutOff()
+    func stop(reason: String? = nil) {
+        cutOff(reason: reason)
         handsFree = false
         set(.idle)
         // Always: a stop between hands-free turns (already idle) still ends the Live Activity.
         emit("ended", [:])
         releaseAudio()
+    }
+
+    // MARK: One speaker at a time
+
+    /// The screens pass on the hub's `speaker` event. Another device was used: whatever plays or
+    /// listens here stops, and the stage says where her voice went.
+    /// Returns whether this phone has her voice after it, for the notifications to follow.
+    @discardableResult
+    func setVoiceHere(_ here: Bool, name: String, seq: Int) -> Bool {
+        // Word from before this phone's own claim: older than the claim's seq, or (while the hub's
+        // answer to the claim is on its way) within a few seconds of it. It doesn't stop what just started.
+        if !here, seq < claimSeq || (!claimSeqKnown && CACurrentMediaTime() - claimedAt < 3) { return voiceHere }
+        voiceHere = here
+        guard !here, conversing else { return voiceHere }
+        TalkDiagnostics.log("speaker moved elsewhere while \(phase)")
+        stop(reason: "moved")
+        notice("moved", name.isEmpty ? "Her voice moved to your other device" : "Her voice moved to \(name)")
+        return voiceHere
+    }
+
+    /// Pressing talk makes this phone the speaker at once, before anything is said, so the Mac
+    /// goes quiet. (The turn itself claims it again on the hub.)
+    private func claimSpeaker() {
+        voiceHere = true
+        claimedAt = CACurrentMediaTime()
+        claimSeqKnown = false
+        ReminderAlerts.claimed()
+        guard let hub = HubStore.load() else { return }
+        Task { [weak self] in
+            guard let request = try? await HubHTTP.request(hub, "/api/speaker", method: "POST"),
+                  let (data, response) = try? await HubHTTP.data(request), response.statusCode == 200,
+                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let seq = (json["seq"] as? NSNumber)?.intValue, let self else { return }
+            self.claimSeq = max(self.claimSeq, seq)
+            self.claimSeqKnown = true
+        }
+    }
+
+    // MARK: Reminders out loud
+
+    /// A reminder went off and this phone says it (the app is open and the owner used it last):
+    /// her line in her voice, as on the Mac (`POST /api/threads/:id/speak`), with the stage
+    /// showing it. During a conversation it waits until the conversation ends.
+    /// `replay`: sent again on reconnect; skipped if its notification already rang here.
+    func sayReminder(_ reminder: HeldReminder, replay: Bool) {
+        guard voiceHere, !reminder.threadId.isEmpty, !reminder.messageId.isEmpty else { return }
+        Task { [weak self] in
+            if await ReminderAlerts.alreadyHandled(reminder.reminderId, dueAt: reminder.dueAt, replay: replay) {
+                TalkDiagnostics.log("reminder: \(reminder.reminderId) already rang or was said here")
+                return
+            }
+            self?.say(reminder)
+        }
+    }
+
+    private func say(_ reminder: HeldReminder) {
+        guard voiceHere else { return }
+        if conversing {
+            heldReminders.append(reminder)
+            return
+        }
+        let (threadId, messageId, agentId, line) = (reminder.threadId, reminder.messageId, reminder.agentId, reminder.line)
+        gen += 1
+        let token = gen
+        TalkDiagnostics.log("reminder: saying \(messageId)")
+        speechChain = Task { [weak self] in
+            guard let self, let hub = HubStore.load() else { return }
+            let body = try? JSONSerialization.data(withJSONObject: ["messageId": messageId])
+            guard let request = try? await HubHTTP.request(hub, "/api/threads/\(threadId)/speak", method: "POST", body: body, contentType: "application/json"),
+                  let (data, response) = try? await HubHTTP.data(request) else { return }
+            guard token == self.gen, self.voiceHere, response.statusCode == 200, !data.isEmpty else {
+                TalkDiagnostics.log("reminder: no audio (\(response.statusCode))")
+                return
+            }
+            do { try AudioSessionSetup.activate(recording: false) } catch { return }
+            let type = (response.value(forHTTPHeaderField: "content-type") ?? "").lowercased()
+            let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
+            let player = self.ensurePlayer()
+            guard player.scheduleFile(data, fileExtension: ext) else { return }
+            self.set(.speaking, agentId: agentId)
+            self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "reminder": true])
+            ReminderAlerts.said(reminder.reminderId, dueAt: reminder.dueAt)
+            await player.drain()
+            guard token == self.gen else { return }
+            self.speechChain = nil
+            MouthBus.shared.clear()
+            self.endSession()
+        }
+    }
+
+    /// One held during a conversation, if it went off in the last two minutes.
+    private func sayHeldReminder() {
+        heldReminders.removeAll { Date().timeIntervalSince($0.at) > 120 }
+        guard !heldReminders.isEmpty else { return }
+        let next = heldReminders.removeFirst()
+        let token = gen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, token == self.gen, !self.conversing else { return }
+            self.say(next)
+        }
+    }
+}
+
+/// Simulator checks, from launch arguments: `-NefTalkThread <chat id>` with
+/// `-NefTalkTestWav a.wav,b.wav` starts a hands-free conversation a few seconds after launch,
+/// reading the files in place of the mic (one per turn, then silence ends it). Nothing happens
+/// without both.
+public enum TalkTestHook {
+    @MainActor public static func start() {
+        let defaults = UserDefaults.standard
+        guard let thread = defaults.string(forKey: "NefTalkThread"), defaults.string(forKey: "NefTalkTestWav") != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            MainActor.assumeIsolated { TalkEngine.shared.listen(threadId: thread, handsFree: true) }
+        }
     }
 }

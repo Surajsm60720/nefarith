@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
-import { ago, basicAuth, baseUrl, bodyReason, clip, duration, requestJson, requestText, type FetchLike } from "./http.ts";
+import { ago, basicAuth, baseUrl, bodyReason, clip, duration, guardedFetch, requestJson, requestText, type FetchLike } from "./http.ts";
 
 /**
  * Uptime Kuma (id `uptimekuma`): which of the homelab's monitors are up, down, pending or in
@@ -236,7 +236,7 @@ export const NEEDS_A_WAY_IN =
   "Uptime Kuma needs a status page slug or an API key before it can be read. In Uptime Kuma, make a status page with your monitors on it and put its slug here, or make an API key under Settings › API Keys";
 
 export type UptimeKumaDeps = { fetch: FetchLike; now: () => number };
-const realDeps: UptimeKumaDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now() };
+const realDeps: UptimeKumaDeps = { fetch: guardedFetch, now: () => Date.now() };
 
 /** A status page slug as typed: "homelab", or pasted as ".../status/homelab". */
 export function slugOf(raw: string | undefined): string {

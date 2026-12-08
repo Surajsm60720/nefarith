@@ -39,7 +39,9 @@ function speechSlot(value: string | undefined): Config["speech"] {
 }
 
 export function loadConfig(): Config {
-  const dataDir = resolve(root, "data");
+  // NEF_DATA_DIR: a separate database for checks (simulator runs, latency measurements), so test
+  // turns never land in the owner's chats.
+  const dataDir = resolve(root, process.env.NEF_DATA_DIR?.trim() || "data");
   return {
     root,
     port: Number(process.env.NEF_PORT || 8787),

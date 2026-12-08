@@ -5,6 +5,7 @@ import { extractMoodLines } from "./mood-line.ts";
 import { selfNames } from "./reply-filter.ts";
 import { toModelHistory } from "./sentences.ts";
 import { customShortNames } from "./cast-names.ts";
+import { LOOK_MARKER } from "./capture.ts";
 
 type TurnMessage = {
   role: "user" | "assistant";
@@ -13,6 +14,8 @@ type TurnMessage = {
   agent_id?: string | null;
   created_at?: string | null;
   mood_line?: string | null;
+  /** She looked at the screen or through the camera for this owner's message (capture.ts). */
+  look?: "screen" | "camera" | null;
 };
 
 export type TurnSpeaker = {
@@ -43,7 +46,7 @@ export function buildModelMessages(
     content:
       message.role === "assistant"
         ? extractMoodLines(stripControlTags(message.content), history[index]?.agent_id ?? "", true).text
-        : message.content,
+        : withLookMarker(message.content, history[index]?.look),
     created_at: history[index]?.created_at,
   }));
   const timed = withTimeNotes(flattened, now, timeZone);
@@ -75,6 +78,11 @@ export function buildModelMessages(
     const owner = message.role === "user" && history[index]?.role === "user";
     return owner && (quoted(index - 1) || quoted(index + 1)) ? { role: message.role, content: `${OWNER_LABEL} ${message.content}` } : message;
   });
+}
+
+/** An owner's message she looked for keeps "[looked at your screen]" in place of the picture, which is never replayed. */
+function withLookMarker(content: string, look: TurnMessage["look"]): string {
+  return look === "screen" || look === "camera" ? `${content}\n${LOOK_MARKER[look]}` : content;
 }
 
 /** Marks the owner's own lines where they sit among other companions' quoted ones. */

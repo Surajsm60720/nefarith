@@ -15,6 +15,9 @@ struct FiredReminder: Equatable, Sendable {
     var late: Bool
     /// Sent again on connect because no page has marked it seen.
     var replay: Bool
+    /// This Mac says it out loud (the hub's `speakHere`). False: the iPhone the owner used last
+    /// says it, so the Mac only shows it. An older hub doesn't say: true.
+    var speakHere: Bool
 
     var key: String { "\(id)@\(firedAt)" }
     var companion: Companion { Companion(rawValue: agentId) ?? .nef }
@@ -24,7 +27,7 @@ struct FiredReminder: Equatable, Sendable {
         return f.date(from: firedAt) ?? ISO8601DateFormatter().date(from: firedAt)
     }
 
-    init(id: Int, text: String, line: String, agentId: String, threadId: String, messageId: String, firedAt: String, late: Bool = false, replay: Bool = false) {
+    init(id: Int, text: String, line: String, agentId: String, threadId: String, messageId: String, firedAt: String, late: Bool = false, replay: Bool = false, speakHere: Bool = true) {
         self.id = id
         self.text = text
         self.line = line
@@ -34,6 +37,7 @@ struct FiredReminder: Equatable, Sendable {
         self.firedAt = firedAt
         self.late = late
         self.replay = replay
+        self.speakHere = speakHere
     }
 
     init?(json: [String: Any]) {
@@ -45,7 +49,8 @@ struct FiredReminder: Equatable, Sendable {
         self.init(
             id: id, text: json["text"] as? String ?? "", line: line, agentId: json["agentId"] as? String ?? "nef",
             threadId: thread, messageId: message, firedAt: firedAt,
-            late: json["late"] as? Bool ?? false, replay: json["replay"] as? Bool ?? false)
+            late: json["late"] as? Bool ?? false, replay: json["replay"] as? Bool ?? false,
+            speakHere: json["speakHere"] as? Bool ?? true)
     }
 }
 
@@ -58,8 +63,13 @@ struct FiredReminder: Equatable, Sendable {
 final class HubEvents {
     private let model: AppModel
     var onReminder: (FiredReminder) -> Void = { _ in }
+    /// Which device plays her voice: this Mac (true), or another by name.
+    /// `(here, name, seq)`: seq goes up with every claim, so an event older than this Mac's own claim is stale.
+    var onSpeaker: (Bool, String, Int) -> Void = { _, _, _ in }
     private var task: Task<Void, Never>?
     private var generation = 0
+    /// One picture when the owner asks her to look (apps/hub/capture.ts).
+    private lazy var capture = MacCapture(model: model)
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -142,6 +152,13 @@ final class HubEvents {
             model.devicesChange = DevicesChange(serial: model.devicesChange.serial &+ 1, kind: event.json["change"] as? String ?? "")
         case "reminder":
             if let reminder = FiredReminder(json: event.json) { onReminder(reminder) }
+        case "speaker":
+            // One speaker at a time: `{here, seq, speaker: {kind, name}}`, on connect and whenever the
+            // owner uses another device. Not here: her voice stops on this Mac and plays there.
+            if let here = event.json["here"] as? Bool {
+                let name = (event.json["speaker"] as? [String: Any])?["name"] as? String ?? ""
+                onSpeaker(here, name, (event.json["seq"] as? NSNumber)?.intValue ?? 0)
+            }
         case "connectors":
             // `{changed: id, refresh: account}` when a service answered 401: refresh that account's token.
             let connectors = model.connectors
@@ -156,6 +173,10 @@ final class HubEvents {
             } else if let request = LocationRequest(json: event.json) {
                 let location = model.connectors.location
                 Task { await location.handle(request) }
+            } else if let request = CaptureRequest(json: event.json) {
+                // A screen or camera picture the owner's own message asked for. Never stored.
+                let capture = capture
+                Task { await capture.handle(request) }
             }
         default:
             break

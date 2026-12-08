@@ -354,6 +354,17 @@ private struct PopoverContent: View {
             .controlSize(.large)
             Button {
                 close()
+                actions.inviteEveryone()
+            } label: {
+                Image(systemName: "person.3.fill")
+            }
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            .help("Invite everyone")
+            .accessibilityLabel("Invite everyone")
+            .accessibilityHint("Opens a chat where all five answer")
+            Button {
+                close()
                 actions.showSettings()
             } label: {
                 Image(systemName: "gearshape.fill")

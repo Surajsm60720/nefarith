@@ -158,6 +158,11 @@ export function createConnectorToolbox(args: {
     handles: isConnectorTool,
     /** How many connector calls this reply made. */
     calls: () => count,
+    /**
+     * The hub read outside data into this reply (a screen or camera capture): from now on in it, a
+     * connector from a file won't send words she chooses. Same as `connectors.flagOutsideData` for this turn.
+     */
+    flagOutsideData: (source: string) => args.connectors.flagOutsideData(caller, source),
     /** A change was asked for in this chat (and still stands), or one waits on this message. */
     asksChange: () => asksChange,
     /** How many changes this reply read back (queued), and how many ran or may have (the hub's run of a yes included). */

@@ -41,6 +41,8 @@ enum ReminderDelivery {
         var voiceOn = true
         /// The Mac's output is muted or at zero.
         var outputSilent = false
+        /// The owner was last using another device (the iPhone): it says it, the Mac only shows it.
+        var elsewhere = false
     }
 
     /// A reminder re-sent on connect counts as new only this soon after it went off (the hub
@@ -55,7 +57,7 @@ enum ReminderDelivery {
         if s.handled { return .ignore }
         if s.replay && s.firedAgo > freshReplay { return .ignore }
         if s.stageVisible && !s.screenAway { return .page }
-        if !s.voiceOn { return .notify }
+        if !s.voiceOn || s.elsewhere { return .notify }
         if s.screenAway { return .notifyAndSpeakOnReturn }
         if s.outputSilent { return .notify }
         return .speakAndNotify
@@ -134,7 +136,8 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
             stageVisible: stageVisible(),
             screenAway: model.screenAway,
             voiceOn: model.prefs.speakReplies != false,
-            outputSilent: SystemOutput.isSilent())
+            outputSilent: SystemOutput.isSilent(),
+            elsewhere: !reminder.speakHere)
         let route = ReminderDelivery.route(situation)
         NativeTalk.log("reminder \(reminder.key): \(route)\(reminder.replay ? " (re-sent)" : "")")
         guard route != .ignore else { return }

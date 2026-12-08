@@ -702,6 +702,49 @@ html[data-native="macos"] .topbar {
   backdrop-filter: blur(20px) saturate(1.5);
 }
 
+/* She's looking at the owner's screen or at them: says so while it happens, never quietly. */
+.look-cue {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px 7px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--night-3) 72%, transparent);
+  border: 1px solid color-mix(in oklab, var(--glow) 40%, var(--hairline));
+  box-shadow: var(--float-shadow);
+  color: var(--moon);
+  font-size: 0.84rem;
+  font-weight: 600;
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+
+.look-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--glow);
+  animation: look-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes look-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .look-dot {
+    animation: none;
+  }
+}
+
+/* Under the owner's line in the script: she looked, and nothing was kept. */
+.line-look {
+  font-size: 0.8rem;
+}
+
 /* The owner's line, small, above hers: proof the mic heard right. */
 .heard {
   max-width: min(100%, 620px);
@@ -2177,5 +2220,136 @@ html[data-native="macos"] .menu-head {
 @media (pointer: coarse) {
   .reminder-chip {
     min-height: 44px;
+  }
+}
+
+/* ---------- Roundtable ("Invite everyone") ---------- */
+
+/* New chat and Invite everyone side by side at the top of Past chats. */
+.chats-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+}
+
+.invite-everyone {
+  min-height: 42px;
+  border: 1px solid color-mix(in srgb, var(--teal) 45%, transparent);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--teal-text);
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.invite-everyone:hover {
+  background: color-mix(in srgb, var(--teal) 10%, transparent);
+}
+
+.invite-everyone:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.invite-everyone:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.thread-table {
+  color: var(--teal-text);
+  font-weight: 650;
+}
+
+.leave-table {
+  white-space: nowrap;
+}
+
+/* Leave table in the top bar: a door with an arrow out. */
+.leave-glyph {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+/* On a phone the glyph alone says Leave table; the words stay for screen readers. */
+@media (max-width: 560px) {
+  .leave-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .leave-table {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .leave-table {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/*
+ * At the table everyone is present: every seat in the tray is lit, the one
+ * talking glows, and those still to speak this round breathe softly. Her
+ * figure on stage stays the one whose voice is playing (one model on the GPU).
+ * Seat names follow the stage's own width (the Script beside it takes room).
+ */
+.stage[data-table] {
+  container: stage / inline-size;
+}
+
+.stage[data-table] .token {
+  color: var(--moon);
+}
+
+.stage[data-table] .token-sigil {
+  position: relative;
+  border-color: color-mix(in oklab, var(--token-glow) 55%, transparent);
+}
+
+/* The breathing ring is its own layer, so only its opacity animates. */
+.stage[data-table] .token[data-waiting] .token-sigil::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--token-glow) 32%, transparent);
+  opacity: 0;
+  animation: seat-waiting 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes seat-waiting {
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Wide enough: every name shows, so the tray reads as the table. */
+@container stage (min-width: 720px) {
+  .token-name {
+    max-width: 9ch;
+    padding: 0 10px 0 8px;
+    opacity: 1;
+  }
+
+  .token:not([aria-pressed="true"]) .token-name {
+    color: var(--moon-dim);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage[data-table] .token[data-waiting] .token-sigil::after {
+    animation: none;
+    opacity: 1;
   }
 }

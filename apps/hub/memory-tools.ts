@@ -197,6 +197,8 @@ export function createMemoryToolbox(args: {
    * (a "is it updated?" checks on an edit they already asked for).
    */
   prior?: { lastReply?: string | null; previousOwner?: string | null };
+  /** Outside data (a screen or camera picture, capture.ts) came with their message: every save waits for their yes. */
+  outsideData?: boolean;
   now?: () => string;
 }) {
   const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
@@ -238,7 +240,11 @@ export function createMemoryToolbox(args: {
     // A clean sentence: the owner's words glued on in brackets ("(I do not like fish much)") go.
     const line = { ...asWritten, content: withoutOwnersAside(asWritten.content) };
     const statedLine = restatesOwner(line);
-    const plan = statedLine ? savePlanFor({ ...line, propose: false }, true) : savePlanFor(line, ownerAsked);
+    const plan = args.outsideData
+      ? savePlanFor({ ...line, propose: true }, false)
+      : statedLine
+        ? savePlanFor({ ...line, propose: false }, true)
+        : savePlanFor(line, ownerAsked);
     const work = plan.kind === "task" || plan.kind === "development";
     if (work ? counts.work >= MEMORY_LINE_CAPS.work : counts.owner >= MEMORY_LINE_CAPS.owner) {
       return { outcome: { content: "Not saved: that's the most you can keep in one reply.", is_error: true, status: "refused" }, memory: null };

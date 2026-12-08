@@ -15,6 +15,7 @@ import { createSpeechJobs } from "../speech-job.ts";
 import { createUsageLog } from "../usage.ts";
 import { createVoice } from "../voice.ts";
 import { createAppleCalendarConnector, type MacChannel, type MacEvent } from "./builtin/applecalendar.ts";
+import type { ManifestFetch } from "./manifest.ts";
 import type { ConnectorAdapter } from "./types.ts";
 
 /**
@@ -26,15 +27,16 @@ import type { ConnectorAdapter } from "./types.ts";
 export type ScriptStep = { calls: ToolCall[]; words: string; thenCalls?: ToolCall[]; error?: string };
 
 /**
- * A hub with these connectors (on, changes on) and a scripted model: what she does on each owner
+ * A hub with these connectors (on, changes on) and a scripted model (connectors from manifest files
+ * reach their service through `opts.manifestFetch`): what she does on each owner
  * message is pushed to `script` (the tool calls, then her words, then the calls a quiet pass makes).
  * `restart()` closes the database and opens a new hub on the same file, as a hub restart does.
  */
-export function scriptedHub(adapters: ConnectorAdapter[], name: string) {
+export function scriptedHub(adapters: ConnectorAdapter[], name: string, opts: { manifestFetch?: ManifestFetch } = {}) {
   const cfg = loadConfig();
   const dir = mkdtempSync(join(tmpdir(), `nef-${name}-`));
   const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
-  let db = openDb(testCfg, { connectorAdapters: adapters });
+  let db = openDb(testCfg, { connectorAdapters: adapters, ...opts });
   for (const adapter of adapters) db.connectors.patch(adapter.manifest.id, { enabled: true, allowChanges: true }, { native: true });
   const agents = loadAgents(cfg.root);
   afterAll(() => {
@@ -103,7 +105,7 @@ export function scriptedHub(adapters: ConnectorAdapter[], name: string) {
     /** A hub restart: what was in memory is gone; SQLite stays. */
     restart() {
       db.close();
-      db = openDb(testCfg, { connectorAdapters: adapters });
+      db = openDb(testCfg, { connectorAdapters: adapters, ...opts });
       runner = runnerFor(db);
     },
   };

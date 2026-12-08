@@ -395,6 +395,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startHubEvents() {
         hubEvents.onReminder = { [weak self] reminder in self?.reminderAlerts.handle(reminder) }
+        // One speaker at a time: the owner picked up the iPhone, so native talk goes quiet here.
+        hubEvents.onSpeaker = { [weak self] here, name, seq in self?.nativeTalk.speakerChanged(here: here, name: name, seq: seq) }
         hubEvents.start()
         observeScreenForStage()
     }
@@ -415,6 +417,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showWaitingMemories() {
         showTheatre()
         theatre?.send(.openWaitingMemories)
+    }
+
+    /// "Invite Everyone": the stage opens a roundtable, a chat where all five answer together.
+    func inviteEveryone() {
+        guard model.prefs.setupCompleted else { showSetup(); return }
+        showTheatre()
+        theatre?.send(.roundtable)
     }
 
     // MARK: Services
@@ -476,6 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func openSettings(_ sender: Any?) { showSettings() }
     @objc func openGuide(_ sender: Any?) { showGuide() }
     @objc func talkAction(_ sender: Any?) { talk() }
+    @objc func inviteEveryoneAction(_ sender: Any?) { inviteEveryone() }
     @objc func reloadTheatre(_ sender: Any?) { theatre?.reload() }
 }
 

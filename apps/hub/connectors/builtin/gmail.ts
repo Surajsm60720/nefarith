@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AdapterContext, ConnectorAdapter } from "../types.ts";
 import { ownerTimeZone } from "../../reminders.ts";
-import { clip } from "./http.ts";
+import { clip, guardedFetch } from "./http.ts";
 import {
   accountsFor,
   eachAccount,
@@ -53,7 +53,7 @@ type Header = { name?: string; value?: string };
 type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number }; parts?: Part[] };
 type Message = { id: string; threadId?: string; labelIds?: string[]; snippet?: string; internalDate?: string; payload?: Part };
 
-export function createGmailConnector(deps: GoogleDeps = { fetch: (url, init) => fetch(url, init), now: () => Date.now(), timeZone: ownerTimeZone }): ConnectorAdapter {
+export function createGmailConnector(deps: GoogleDeps = { fetch: guardedFetch, now: () => Date.now(), timeZone: ownerTimeZone }): ConnectorAdapter {
   const call = <T>(ctx: AdapterContext, who: GoogleAccount, path: string, request?: Parameters<typeof googleCall>[4], allow404 = false) =>
     googleCall<T>(deps, ctx, who, `${GMAIL_API}${path}`, request, allow404);
 
