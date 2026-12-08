@@ -45,7 +45,8 @@ export type ConnectorAccount = {
 export type ConnectorConfigField = {
   key: string;
   label: string;
-  type: "url" | "text";
+  /** A folder is picked in the Mac app, never typed here. */
+  type: "url" | "text" | "folder";
   placeholder: string;
   required: boolean;
   value: string;
@@ -71,6 +72,21 @@ export type ConnectorFolder = {
   mode: "read" | "write";
   /** Why it can't be used now (gone, moved, replaced by a link), else null. */
   problem: string | null;
+};
+
+/** What LifeOS answered about one change sent to it. */
+export type SyncReceipt = { intentId: string; status: "applied" | "rejected"; reason: string; at: string | null; change: string | null };
+
+/** LifeOS: its sync folder (picked in the Mac app), its last snapshot, and the changes sent to it. Never the data. */
+export type ConnectorSync = {
+  state: "no_folder" | "folder_problem" | "waiting" | "ready" | "newer" | "unreadable";
+  folderName: string | null;
+  problem: string | null;
+  exportedAt: string | null;
+  stale: boolean;
+  pending: number;
+  lastRejection: SyncReceipt | null;
+  receipts: SyncReceipt[];
 };
 
 export type Connector = {
@@ -101,6 +117,8 @@ export type Connector = {
   plugin: ConnectorPlugin | null;
   /** Files: the folders picked in the Mac app; null for every other connector. */
   folders: ConnectorFolder[] | null;
+  /** LifeOS: its sync folder and snapshot; null for every other connector. */
+  sync: ConnectorSync | null;
 };
 
 export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
@@ -188,7 +206,7 @@ function readField(raw: unknown): ConnectorConfigField | null {
   return {
     key: r.key,
     label: str(r.label) || r.key,
-    type: r.type === "url" ? "url" : "text",
+    type: r.type === "url" || r.type === "folder" ? r.type : "text",
     placeholder: str(r.placeholder),
     required: r.required === true,
     value: str(r.value),
@@ -207,6 +225,29 @@ function readFolder(raw: unknown): ConnectorFolder | null {
   const r = record(raw);
   if (!r || typeof r.id !== "string" || !r.id || typeof r.path !== "string") return null;
   return { id: r.id, name: str(r.name) || r.path, path: r.path, mode: r.mode === "write" ? "write" : "read", problem: str(r.problem) || null };
+}
+
+const SYNC_STATES: readonly ConnectorSync["state"][] = ["no_folder", "folder_problem", "waiting", "ready", "newer", "unreadable"];
+
+function readReceipt(raw: unknown): SyncReceipt | null {
+  const r = record(raw);
+  if (!r || typeof r.intentId !== "string" || (r.status !== "applied" && r.status !== "rejected")) return null;
+  return { intentId: r.intentId, status: r.status, reason: str(r.reason), at: str(r.at) || null, change: str(r.change) || null };
+}
+
+function readSync(raw: unknown): ConnectorSync | null {
+  const r = record(raw);
+  if (!r) return null;
+  return {
+    state: SYNC_STATES.includes(r.state as ConnectorSync["state"]) ? (r.state as ConnectorSync["state"]) : "waiting",
+    folderName: str(r.folderName) || null,
+    problem: str(r.problem) || null,
+    exportedAt: str(r.exportedAt) || null,
+    stale: r.stale === true,
+    pending: typeof r.pending === "number" && Number.isFinite(r.pending) ? Math.max(0, Math.floor(r.pending)) : 0,
+    lastRejection: readReceipt(r.lastRejection),
+    receipts: list(r.receipts).flatMap((entry) => readReceipt(entry) ?? []),
+  };
 }
 
 /** One connector as the hub returns it, or null when it isn't one. */
@@ -239,6 +280,7 @@ export function readConnector(raw: unknown): Connector | null {
     accounts: list(r.accounts).flatMap((a) => readAccount(a) ?? []),
     plugin: readPlugin(r.plugin),
     folders: Array.isArray(r.folders) ? r.folders.flatMap((f) => readFolder(f) ?? []) : null,
+    sync: readSync(r.sync),
   };
 }
 
@@ -400,6 +442,34 @@ export function lastErrorLine(connector: Pick<Connector, "status" | "statusText"
   return connector.lastError;
 }
 
+/**
+ * LifeOS on the page: its folder (picked in the Mac app), its last snapshot, what's waiting and what LifeOS
+ * last turned down. `when` words a time ("Today, 14:05"). `warn` lines say something is wrong.
+ */
+export function syncLines(sync: ConnectorSync, when: (iso: string) => string): { text: string; warn: boolean }[] {
+  const lines: { text: string; warn: boolean }[] = [];
+  if (sync.state === "no_folder") return [{ text: "Pick the folder LifeOS syncs to in the Mac app.", warn: true }];
+  if (sync.state === "folder_problem") lines.push({ text: sync.problem ?? "Its folder can't be read. Pick it again in the Mac app.", warn: true });
+  else lines.push({ text: `Folder: ${sync.folderName ?? "chosen"}, chosen in the Mac app.`, warn: false });
+  if (sync.state === "waiting") lines.push({ text: "Waiting for the first snapshot. Open LifeOS with sync on.", warn: false });
+  if (sync.state === "newer") lines.push({ text: "LifeOS's snapshot is a newer format than this Nefarith. Update Nefarith to read it.", warn: true });
+  if (sync.state === "unreadable") lines.push({ text: sync.problem ?? "Its snapshot couldn't be read.", warn: true });
+  if (sync.state === "ready" && sync.exportedAt) {
+    const at = when(sync.exportedAt);
+    lines.push(
+      sync.stale
+        ? { text: `Snapshot from ${at || "a while ago"}: over a week old. Open LifeOS to send a fresh one.`, warn: true }
+        : { text: `Snapshot from ${at || "earlier"}.`, warn: false },
+    );
+  }
+  if (sync.pending > 0) lines.push({ text: `${sync.pending} ${sync.pending === 1 ? "change" : "changes"} waiting for LifeOS to open.`, warn: false });
+  if (sync.lastRejection) {
+    const reason = sync.lastRejection.reason.trim();
+    lines.push({ text: reason ? `LifeOS rejected the last change: ${reason}` : "LifeOS rejected the last change.", warn: true });
+  }
+  return lines;
+}
+
 /** What she can look up: the read actions. */
 export function readActions(connector: Pick<Connector, "actions">): ConnectorAction[] {
   return connector.actions.filter((action) => action.tier === "read");
@@ -420,6 +490,12 @@ export const SETUP_STEPS: Readonly<Record<string, readonly string[]>> = {
     "Folders are added in the Mac app, under Settings › Connections › Files: one for reading, or one for writing.",
     "Turn Files on here or there.",
     "To let her add or edit text files, turn on Allow changes in the Mac app. Edits are always read back first.",
+  ],
+  lifeos: [
+    "On your iPhone, open LifeOS Settings › Nefarith and turn sync on.",
+    "In the Mac app, under Settings › Connections › LifeOS, pick the folder LifeOS syncs to.",
+    "Turn LifeOS on here or there. She answers from the last snapshot LifeOS wrote.",
+    "To let her send events to LifeOS, turn on Allow changes in the Mac app. Each one is read back first.",
   ],
   weather: [
     "Add your places below, separated by semicolons: Home = Pune, India; Office = Mumbai.",

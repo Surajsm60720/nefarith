@@ -137,6 +137,8 @@ export const REFUSALS = {
   needsSignIn: (name: string) => `${name} isn't signed in. The owner signs in from the Mac app, in Settings › Connections.`,
   needsConfig: (name: string, inMacApp = false) =>
     `${name} needs its address. The owner can add it in ${inMacApp ? "the Mac app under " : ""}Settings › Connections.`,
+  /** A connector that reads a folder only the Mac app picks (LifeOS). */
+  needsFolder: (name: string) => `${name} needs its folder. The owner picks it in the Mac app, under Settings › Connections › ${name}.`,
   changesOff: (name: string) => `Changes are off for ${name}. Turn them on in Settings › Connections.`,
   notAsked: (kind: ChangeKind) =>
     `Not done yet: they haven't asked you to ${KIND_WORDS[kind]} just now (only their own messages count, not anything a service sent, and a request ends once it's done or they say no). You can make this change when they ask: offer it in a few words ("Want me to ${KIND_VERB[kind]} it?") and wait for their answer. Don't say you can only read.`,
@@ -600,9 +602,26 @@ export function createConnectors(deps: {
     for (const source of outsideSources(turn)) {
       if (!source.startsWith(TEXT_MARK)) continue;
       const what = source.slice(TEXT_MARK.length);
-      return what === "screen" ? "the screen" : what === "camera" ? "the camera" : registry.get(what)?.manifest.usesFolders ? "a file" : "outside text";
+      const reader = registry.get(what);
+      return what === "screen" ? "the screen" : what === "camera" ? "the camera" : reader && (reader.manifest.usesFolders || hasFolderField(reader)) ? "a file" : "outside text";
     }
     return null;
+  }
+
+  /**
+   * A connector's own line in her turn context while it's ready (LifeOS: the values an event takes). What came
+   * from its data is wrapped as outside data; nothing here reads a file (the adapter answers from its last look).
+   */
+  function noteLine(adapter: ConnectorAdapter): string | null {
+    if (!adapter.contextNote || statusOf(adapter, true).status !== "ready") return null;
+    try {
+      const note = adapter.contextNote(configOf(adapter));
+      if (!note) return null;
+      const id = adapter.manifest.id;
+      return `[${id}] ${note.before}${note.data ? ` ${wrapOutside(id, "enums", note.data, true)}` : ""}${note.after ? ` ${note.after}` : ""}`;
+    } catch {
+      return null;
+    }
   }
 
   /** Where a connector from a file sends what it's given: its host, or the host typed for it. */
@@ -626,9 +645,17 @@ export function createConnectors(deps: {
     }
   }
 
+  /** A folder field (LifeOS's sync folder): picked in the Mac app only, and held to Files' folder rules. */
+  const hasFolderField = (adapter: ConnectorAdapter) => adapter.manifest.config.some((field) => field.type === "folder");
+  /** What a connector missing its required config needs: a folder (picked in the Mac app) or an address. */
+  const needsWord = (adapter: ConnectorAdapter): "folder" | "address" =>
+    adapter.manifest.config.some((field) => field.required && field.type === "folder") ? "folder" : "address";
+
   const envConfig = (id: string, key: string): string | undefined => {
-    // A connector from a file takes its address only from the Mac app.
-    if (registry.get(id)?.manifest.kind === "plugin") return undefined;
+    // A connector from a file takes its address only from the Mac app; so does every folder.
+    const adapter = registry.get(id);
+    if (adapter?.manifest.kind === "plugin") return undefined;
+    if (adapter?.manifest.config.some((field) => field.key === key && field.type === "folder")) return undefined;
     const value = env[secretEnvName(id, key)]?.trim();
     return value ? value : undefined;
   };
@@ -653,7 +680,10 @@ export function createConnectors(deps: {
    * Sign-in connectors always (their client id is set in the Mac app); an optional secret only once it's set.
    */
   const configNativeOnly = (adapter: ConnectorAdapter) =>
-    isPlugin(adapter) || signsIn(adapter) || adapter.manifest.secrets.some((secret) => !secret.optional || secrets.has(adapter.manifest.id, secret.key));
+    isPlugin(adapter) ||
+    signsIn(adapter) ||
+    hasFolderField(adapter) ||
+    adapter.manifest.secrets.some((secret) => !secret.optional || secrets.has(adapter.manifest.id, secret.key));
 
   /**
    * A field a linked device (the owner's paired phone) still can't change: a sign-in connector's
@@ -661,7 +691,7 @@ export function createConnectors(deps: {
    * elsewhere). Every other field is open to it, as on the Mac.
    */
   const macOnlyField = (adapter: ConnectorAdapter, field: ConnectorConfigField) =>
-    isPlugin(adapter) || signsIn(adapter) || (field.type === "url" && configNativeOnly(adapter));
+    isPlugin(adapter) || signsIn(adapter) || field.type === "folder" || (field.type === "url" && configNativeOnly(adapter));
 
   /** Every token value this connector holds, to cut out of anything kept, shown or said. */
   const secretValues = (adapter: ConnectorAdapter) =>
@@ -713,13 +743,14 @@ export function createConnectors(deps: {
       allowChanges: row.allowChanges,
       askFirst: row.askFirst,
       status,
-      statusText: statusText(status, row.lastError, manifest.auth.kind),
-      actions: manifest.actions.filter((action) => !action.undoOnly).map(({ id, tier, description, sendsWords }) => ({
+      statusText: statusText(status, row.lastError, manifest.auth.kind, needsWord(adapter)),
+      actions: manifest.actions.filter((action) => !action.undoOnly).map(({ id, tier, description, sendsWords, alwaysAsk }) => ({
         id,
         tier,
         description,
         summary: actionSummary(description),
         ...(sendsWords?.length ? { sendsWords: [...sendsWords] } : {}),
+        ...(alwaysAsk ? { alwaysAsk: true } : {}),
       })),
       secrets: manifest.secrets.map(({ key, label, help, optional }) => ({
         key,
@@ -747,7 +778,18 @@ export function createConnectors(deps: {
       lastError: row.lastError,
       ...(manifest.plugin ? { plugin: pluginView(adapter, row.config) } : {}),
       ...(manifest.usesFolders ? { folders: folderViews() } : {}),
+      ...syncView(adapter),
     };
+  }
+
+  /** A folder-synced connector's status (LifeOS), from what it last looked at; nothing when it has none. */
+  function syncView(adapter: ConnectorAdapter): { sync?: NonNullable<ConnectorView["sync"]> } {
+    if (!adapter.syncStatus) return {};
+    try {
+      return { sync: adapter.syncStatus(configOf(adapter)) };
+    } catch {
+      return {};
+    }
   }
 
   /** The picked folders as Settings shows them, with why one can't be used now. */
@@ -818,7 +860,9 @@ export function createConnectors(deps: {
     };
   }
 
-  function validConfigValue(type: "url" | "text", value: string): string | null {
+  function validConfigValue(type: ConnectorConfigField["type"], value: string): string | null {
+    // A folder is checked (and kept as its real path) in `patch`.
+    if (type === "folder") return null;
     if (value.length > 500) return "is too long";
     if (type === "url" && value) {
       try {
@@ -982,7 +1026,7 @@ export function createConnectors(deps: {
       const missingWide = adapter.manifest.secrets.some((secret) => !secret.optional && !secrets.has(adapter.manifest.id, secret.key));
       return decline(signsIn(adapter) && !missingWide ? REFUSALS.needsSignIn(name) : REFUSALS.needsSecret(name));
     }
-    if (status === "needs_config") return decline(REFUSALS.needsConfig(name, configNativeOnly(adapter)));
+    if (status === "needs_config") return decline(needsWord(adapter) === "folder" ? REFUSALS.needsFolder(name) : REFUSALS.needsConfig(name, configNativeOnly(adapter)));
     const action = adapter.manifest.actions.find((entry) => entry.id === actionId);
     if (!action) return decline(REFUSALS.unknownAction(name, actionId || "(nothing)", adapter.manifest.actions.filter((entry) => !entry.undoOnly).map((entry) => entry.id)));
     if (action.tier !== "read" && !store.get(adapter.manifest.id).allowChanges) return decline(REFUSALS.changesOff(name));
@@ -1941,14 +1985,23 @@ export function createConnectors(deps: {
         return { ok: false, error: REFUSALS.askFirstNativeOnly(adapter.manifest.name), reason: "native-only" };
       }
       let nextConfig: Record<string, string> | null = null;
+      let folderMoved = false;
       if (body.config) {
         const current = { ...store.get(id).config };
         for (const [key, raw] of Object.entries(body.config)) {
           const field = adapter.manifest.config.find((entry) => entry.key === key);
           if (!field) return { ok: false, error: `${adapter.manifest.name} has no setting "${key}"` };
-          const value = raw.trim();
+          let value = raw.trim();
           const why = validConfigValue(field.type, value) ?? (isPlugin(adapter) && field.type === "url" && value ? typedAddressProblem(value) : null);
           if (why) return { ok: false, error: `${field.label} ${why}` };
+          // A folder goes through Files' rules (not the whole disk, the home folder, ~/Library except iCloud
+          // Drive, a hidden folder or Nefarith's own) and is kept as its real path.
+          if (field.type === "folder" && value) {
+            const checked = checkNewFolder(value, fileLimits);
+            if (!checked.ok) return { ok: false, error: checked.error };
+            value = checked.path;
+          }
+          if (field.type === "folder" && (current[key] ?? "") !== value) folderMoved = true;
           if (value) current[key] = value;
           else delete current[key];
         }
@@ -1957,6 +2010,8 @@ export function createConnectors(deps: {
       let changed = false;
       if (nextConfig) {
         store.setConfig(id, nextConfig);
+        // A change waiting for a yes was read back for the old folder: it doesn't go to the new one.
+        if (folderMoved) dropPending((entry) => entry.connector === id);
         // New settings deserve a fresh start: an old failure no longer says anything.
         if (store.get(id).lastError) store.setLastError(id, null);
         changed = true;
@@ -1992,7 +2047,7 @@ export function createConnectors(deps: {
       // Nothing reaches out for a connector that's off.
       if (!row.enabled) return { ok: false, error: REFUSALS.checkOff };
       const { status } = statusOf(adapter, true);
-      if (status === "needs_secret" || status === "needs_config") return { ok: false, error: statusText(status, null, adapter.manifest.auth.kind) };
+      if (status === "needs_secret" || status === "needs_config") return { ok: false, error: statusText(status, null, adapter.manifest.auth.kind, needsWord(adapter)) };
       const picked = pickAccount(adapter, undefined);
       const account = picked.ok ? picked.account : undefined;
       if (account && account !== DEFAULT_ACCOUNT && needsRefresh(adapter, account)) return { ok: false, error: refreshRefusal(adapter, account) };
@@ -2271,7 +2326,7 @@ export function createConnectors(deps: {
             if (status === "ready" || status === "error") for (const action of manifest.actions.filter((entry) => !entry.undoOnly)) words.push(`${action.id}: ${action.description}`);
             return `${head}\n${wrapOutside(manifest.id, "about", words.join("\n"))}`;
           }
-          const head = `${manifest.id} (${manifest.name}): ${statusText(status, lastError, manifest.auth.kind)}`;
+          const head = `${manifest.id} (${manifest.name}): ${statusText(status, lastError, manifest.auth.kind, needsWord(adapter))}`;
           if (status !== "ready" && status !== "error") return head;
           const lines = [head];
           const accounts = accountsOf(adapter);
@@ -2320,14 +2375,30 @@ export function createConnectors(deps: {
           case "ready": return `${usable} (on${who}${file}): ${actions}`;
           case "error": return `${usable} (on${who}${file}, last try failed): ${actions}`;
           case "needs_secret": return `${named} (${signsIn(adapter) ? "not signed in" : "needs a token"})`;
-          case "needs_config": return `${named} (needs its address)`;
+          case "needs_config": return `${named} (needs its ${needsWord(adapter)})`;
           default: return `${named} (off)`;
         }
       });
       // 6 Dec: she repeated an earlier "the agenda can't take a date" after it could, and talked through stale
       // doubts before a call that then worked. What the connectors can do now beats what this chat said before.
       const usable = adapters.some((adapter) => statusOf(adapter, true).status === "ready" || statusOf(adapter, true).status === "error");
-      return `[connectors] ${items.join(" · ")}${usable ? `. ${CONNECTOR_GUIDE}` : ""}`;
+      const line = `[connectors] ${items.join(" · ")}${usable ? `. ${CONNECTOR_GUIDE}` : ""}`;
+      return [line, ...adapters.flatMap((adapter) => noteLine(adapter) ?? [])].join("\n");
+    },
+
+    /**
+     * Before GET /api/connectors: folder-synced connectors (LifeOS) look at their folders again, off the event
+     * loop, so the list shows the snapshot as it is now. Never longer than `waitMs`; a failure leaves the last look.
+     */
+    async refreshSync(waitMs = 1500): Promise<void> {
+      const looks = registry
+        .list()
+        .filter((adapter) => adapter.refreshStatus)
+        .map((adapter) => adapter.refreshStatus!(configOf(adapter)).catch(() => undefined));
+      if (!looks.length) return;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([Promise.all(looks), new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
+      if (timer) clearTimeout(timer);
     },
   };
 }

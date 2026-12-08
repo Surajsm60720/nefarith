@@ -20,6 +20,7 @@ struct ConnectorPage: View {
             if connector.readsMacCalendar { calendarAccessCard }
             if connector.isFromFile { fromFileCard }
             if connector.usesFolders { FilesFoldersCard(connectors: connectors, connector: connector) }
+            if let sync = connector.sync { LifeOSFolderCard(connectors: connectors, connector: connector, sync: sync) }
             if hasSetup { setup }
             if connector.usesMacLocation {
                 WeatherLocationCard(location: connectors.location)
@@ -263,6 +264,12 @@ struct ConnectorPage: View {
             "Turn Files on at the top.",
             "To let her write, turn on Allow changes below. Edits to a file always wait for your yes.",
         ],
+        "lifeos": [
+            "On your iPhone, open LifeOS Settings › Nefarith and turn sync on.",
+            "Press Choose Folder… above and pick the folder LifeOS syncs to, in iCloud Drive.",
+            "Turn LifeOS on at the top. She answers from the last snapshot LifeOS wrote.",
+            "To let her send events to LifeOS, turn on Allow changes below. Each one is read back first, and shows up in LifeOS the next time it opens.",
+        ],
         "uptimekuma": [
             "Type Uptime Kuma's address with its port, like http://192.168.1.20:3001.",
             "In Uptime Kuma, open Status Pages › New Status Page, add your monitors and save. Type its slug below: the end of its address, /status/<slug>.",
@@ -291,8 +298,8 @@ struct ConnectorPage: View {
 
     /// The client ID first, then its secret, then the rest.
     private var setupRows: [SetupRow] {
-        // Weather's places have their own card.
-        let config = connector.usesMacLocation ? connector.config.filter { $0.key != "places" } : connector.config
+        // Weather's places and LifeOS's folder have their own cards.
+        let config = connector.config.filter { !(connector.usesMacLocation && $0.key == "places") && $0.type != "folder" }
         let fields = config.sorted { a, b in (a.key == "client_id" ? 0 : 1) < (b.key == "client_id" ? 0 : 1) }
         let secrets = connector.auth.isOAuth ? connector.clientSecrets : connector.handTokens
         if connector.auth.isOAuth {
@@ -314,13 +321,17 @@ struct ConnectorPage: View {
     private var changesCard: some View {
         let allowed = connectors.allowsChanges(connector)
         let asks = connectors.asksFirst(connector)
-        let showsAsk = allowed && !connector.writes.isEmpty
+        let showsAsk = allowed && !connector.writes.isEmpty && !connector.alwaysAsks
         return SettingsCard(title: "Changes") {
             CardRow(divider: showsAsk) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Allow changes")
                     Text(!allowed
                          ? "She only reads. Drafts and changes are refused."
+                         : connector.sync != nil
+                         ? "She reads each change back and waits for your yes. LifeOS makes it the next time it opens."
+                         : connector.alwaysAsks
+                         ? "She reads each change back and waits for your yes."
                          : asks || connector.writes.isEmpty
                          ? "Drafts happen when you ask for one. Anything that changes your data waits for your yes."
                          : "Drafts and changes happen when you ask for them.")

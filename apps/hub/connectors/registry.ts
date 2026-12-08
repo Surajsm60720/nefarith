@@ -5,6 +5,7 @@ import { gmailConnector } from "./builtin/gmail.ts";
 import { googleCalendarConnector } from "./builtin/googlecalendar.ts";
 import { githubConnector } from "./builtin/github.ts";
 import { grafanaConnector } from "./builtin/grafana.ts";
+import { lifeosConnector } from "./builtin/lifeos.ts";
 import { myAnimeListConnector } from "./builtin/myanimelist.ts";
 import { prometheusConnector } from "./builtin/prometheus.ts";
 import { systemConnector } from "./builtin/system.ts";
@@ -26,6 +27,7 @@ export const BUILTIN_CONNECTORS: readonly ConnectorAdapter[] = Object.freeze([
   weatherConnector,
   uptimeKumaConnector,
   filesConnector,
+  lifeosConnector,
 ]);
 
 /** A connector id: lowercase letters and digits. */
@@ -102,12 +104,12 @@ export function connectorStatus(args: {
 }
 
 /** The text for the UI and for her. A sign-in connector with nobody signed in says so instead of asking for a token. */
-export function statusText(status: ConnectorStatus, lastError: string | null, auth: ConnectorAuth["kind"] = "token"): string {
+export function statusText(status: ConnectorStatus, lastError: string | null, auth: ConnectorAuth["kind"] = "token", needs: "address" | "folder" = "address"): string {
   switch (status) {
     case "master_off": return "Connectors are turned off.";
     case "off": return "Off.";
     case "needs_secret": return auth === "oauth" ? "Not signed in." : "Needs a token.";
-    case "needs_config": return "Needs its address.";
+    case "needs_config": return needs === "folder" ? "Needs its folder." : "Needs its address.";
     case "error": return oneLine(lastError ?? "It failed.");
     case "ready": return "On.";
   }

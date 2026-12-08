@@ -139,7 +139,12 @@ export type ConnectorSecret = {
   /** Doesn't block "ready"; only a set optional secret makes config native-only. */
   optional?: boolean;
 };
-export type ConnectorConfigField = { key: string; label: string; type: "url" | "text"; placeholder?: string; required: boolean };
+/**
+ * `folder`: a folder on this Mac (LifeOS's sync folder). Only the Mac app sets it (never a page, a phone or the
+ * hub's environment), and it's held to Files' folder rules (`checkNewFolder`): kept as its real path.
+ */
+export type ConfigFieldType = "url" | "text" | "folder";
+export type ConnectorConfigField = { key: string; label: string; type: ConfigFieldType; placeholder?: string; required: boolean };
 
 /** "other": connectors added from a manifest file. */
 export type ConnectorCategory = "system" | "day" | "media" | "coding" | "homelab" | "mail" | "calendar" | "other";
@@ -271,8 +276,44 @@ export class NeedsRefresh extends Error {
   }
 }
 
+/**
+ * A connector that reads a folder another app keeps in sync (LifeOS): what Settings shows about it. Never the
+ * data itself. `state`: no folder picked; the folder can't be used (`problem`); nothing in it yet; a snapshot
+ * that's read; one in a newer format than this hub knows; or one that couldn't be read (`problem`).
+ */
+export type SyncState = "no_folder" | "folder_problem" | "waiting" | "ready" | "newer" | "unreadable";
+export type SyncReceipt = { intentId: string; status: "applied" | "rejected"; reason: string; at: string | null; change: string | null };
+export type ConnectorSync = {
+  state: SyncState;
+  /** The folder's own name (its last part), and its path. */
+  folderName: string | null;
+  folder: string | null;
+  problem: string | null;
+  /** When the other app last wrote its snapshot (ISO), and whether that's over a week ago. */
+  exportedAt: string | null;
+  stale: boolean;
+  /** Changes written for the other app that it hasn't picked up yet. */
+  pending: number;
+  /** The newest change it turned down, and why. */
+  lastRejection: SyncReceipt | null;
+  /** What it did with the latest changes, newest first (a few). */
+  receipts: SyncReceipt[];
+};
+
+/** One line for her turn context, from a connector: its own words, and words from its data (wrapped as outside data). */
+export type ContextNote = { before: string; data: string; after: string };
+
 export type ConnectorAdapter = {
   manifest: ConnectorManifest;
+  /**
+   * A folder-synced connector (LifeOS): looks at its folder again (async, never blocking), so `syncStatus` and
+   * `contextNote` can answer from what it found. Called before GET /api/connectors.
+   */
+  refreshStatus?(config: Record<string, string>): Promise<void>;
+  /** What Settings shows about its folder, from what was last looked at. No I/O. */
+  syncStatus?(config: Record<string, string>): ConnectorSync;
+  /** A line for her turn context while it's ready (LifeOS: the values an event can take). No I/O. */
+  contextNote?(config: Record<string, string>): ContextNote | null;
   /** Optional live check ("Check" button): reach the service, verify the token. */
   check?(ctx: AdapterContext): Promise<CheckResult>;
   /** Who the tokens just pushed belong to. Called once per new account; `ctx.account` is a temporary slot. */
@@ -312,8 +353,11 @@ export type ConnectorView = {
   askFirst: boolean;
   status: ConnectorStatus;
   statusText: string;
-  /** `summary` is `description` for people: no parameter notes, "you" for the owner (Settings pages). */
-  actions: { id: string; tier: ConnectorTier; description: string; summary: string; sendsWords?: string[] }[];
+  /**
+   * `summary` is `description` for people: no parameter notes, "you" for the owner (Settings pages).
+   * `alwaysAsk`: read back and waits for a yes even with Ask me first off.
+   */
+  actions: { id: string; tier: ConnectorTier; description: string; summary: string; sendsWords?: string[]; alwaysAsk?: boolean }[];
   /** Connector-wide secrets (account `default`): set or missing, never the value. */
   secrets: { key: string; label: string; help: string; optional: boolean; set: boolean; source: SecretSource | null; envName: string }[];
   /** Signed-in accounts; empty for a connector without sign-in (its one implicit account is `default`). */
@@ -323,7 +367,7 @@ export type ConnectorView = {
   config: {
     key: string;
     label: string;
-    type: "url" | "text";
+    type: ConfigFieldType;
     placeholder?: string;
     required: boolean;
     value: string;
@@ -342,6 +386,8 @@ export type ConnectorView = {
    * says why one can't be used now (gone, moved, replaced by a link), else null.
    */
   folders?: { id: string; name: string; path: string; mode: FolderMode; addedAt: string; problem: string | null }[];
+  /** LifeOS: its sync folder, the last snapshot, and what became of the changes sent to it. */
+  sync?: ConnectorSync;
 };
 
 export type ConnectorsView = {

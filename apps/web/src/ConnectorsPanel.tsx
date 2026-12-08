@@ -22,6 +22,7 @@ import {
   setConnectorsMaster,
   statusLine,
   statusTone,
+  syncLines,
   tokenState,
   type CheckResult,
   type Connector,
@@ -225,6 +226,7 @@ export function ConnectorsView({
     const signIn = connector.auth.kind === "oauth";
     // A sign-in connector's secrets are its client secret: set and kept in the Mac app.
     const secrets = signIn ? [] : connector.secrets;
+    const typed = connector.config.filter((f) => f.type !== "folder");
     return (
       <li key={connector.id} className={`memory-item connector-item${connector.enabled ? " on" : ""}`} data-connector={connector.id} aria-labelledby={nameId}>
         <div className="connector-head">
@@ -311,6 +313,15 @@ export function ConnectorsView({
             </p>
           </div>
         ) : null}
+        {connector.sync ? (
+          <div className="connector-folders connector-sync" aria-label={`${connector.name} sync`}>
+            {syncLines(connector.sync, (iso) => noteWhen(iso, now)).map((line) => (
+              <p key={line.text} className={line.warn ? "connector-folder-path connector-folder-problem" : "logs-note"}>
+                {line.text}
+              </p>
+            ))}
+          </div>
+        ) : null}
         {lastError && !(check?.result && !check.result.ok) ? <p className="connector-last-error">Last error: {lastError}</p> : null}
         {rowErrors[connector.id] ? (
           <p className="logs-error" role="alert">
@@ -347,7 +358,8 @@ export function ConnectorsView({
           </ol>
         ) : null}
 
-        {connector.config.length && !signIn ? <div className="connector-fields">{connector.config.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}
+        {/* A folder (LifeOS's) is picked in the Mac app and shown in its own lines above. */}
+        {typed.length && !signIn ? <div className="connector-fields">{typed.map((f) => (connector.configNativeOnly ? locked(connector, f) : field(connector, f)))}</div> : null}
 
         {secrets.length ? (
           <ul className="connector-secrets" aria-label={`${connector.name} tokens`}>

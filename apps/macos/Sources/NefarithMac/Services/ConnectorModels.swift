@@ -21,7 +21,7 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     struct Field: Decodable, Sendable, Equatable, Identifiable {
         let key: String
         let label: String
-        /// "url" or "text".
+        /// "url", "text" or "folder" (a folder is picked in its own card, never typed).
         let type: String
         let placeholder: String?
         let required: Bool
@@ -42,6 +42,8 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         var summary: String?
         /// A connector from a file: the inputs whose words she chooses, which go to its host as they are.
         var sendsWords: [String]?
+        /// Read back and waits for your yes even with Ask me first off (older hubs don't send it).
+        var alwaysAsk: Bool?
         /// What Settings shows.
         var label: String { summary ?? (description.isEmpty ? id : description) }
     }
@@ -161,6 +163,80 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
         var canWrite: Bool { mode == "write" }
     }
 
+    /// LifeOS: the folder it syncs through, its last snapshot, and what became of the changes sent to it.
+    /// Never the data itself.
+    struct Sync: Decodable, Sendable, Equatable {
+        struct Receipt: Decodable, Sendable, Equatable, Identifiable {
+            let intentId: String
+            /// "applied" or "rejected".
+            let status: String
+            var reason: String = ""
+            /// ISO 8601, when LifeOS answered.
+            var at: String?
+            /// The read-back of the change it answered, when this hub sent it since it started.
+            var change: String?
+            var id: String { intentId }
+
+            private enum CodingKeys: String, CodingKey { case intentId, status, reason, at, change }
+            init(intentId: String, status: String, reason: String = "", at: String? = nil, change: String? = nil) {
+                self.intentId = intentId
+                self.status = status
+                self.reason = reason
+                self.at = at
+                self.change = change
+            }
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                intentId = try c.decode(String.self, forKey: .intentId)
+                status = try c.decode(String.self, forKey: .status)
+                reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? ""
+                at = try? c.decodeIfPresent(String.self, forKey: .at)
+                change = try? c.decodeIfPresent(String.self, forKey: .change)
+            }
+        }
+
+        /// no_folder, folder_problem, waiting, ready, newer, unreadable.
+        let state: String
+        var folderName: String?
+        var folder: String?
+        var problem: String?
+        /// ISO 8601: when LifeOS last wrote its snapshot.
+        var exportedAt: String?
+        var stale: Bool = false
+        /// Changes sent that LifeOS hasn't picked up yet.
+        var pending: Int = 0
+        var lastRejection: Receipt?
+        var receipts: [Receipt] = []
+
+        private enum CodingKeys: String, CodingKey { case state, folderName, folder, problem, exportedAt, stale, pending, lastRejection, receipts }
+        init(state: String, folderName: String? = nil, folder: String? = nil, problem: String? = nil, exportedAt: String? = nil, stale: Bool = false,
+             pending: Int = 0, lastRejection: Receipt? = nil, receipts: [Receipt] = []) {
+            self.state = state
+            self.folderName = folderName
+            self.folder = folder
+            self.problem = problem
+            self.exportedAt = exportedAt
+            self.stale = stale
+            self.pending = pending
+            self.lastRejection = lastRejection
+            self.receipts = receipts
+        }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            state = (try? c.decode(String.self, forKey: .state)) ?? "waiting"
+            folderName = try? c.decodeIfPresent(String.self, forKey: .folderName)
+            folder = try? c.decodeIfPresent(String.self, forKey: .folder)
+            problem = try? c.decodeIfPresent(String.self, forKey: .problem)
+            exportedAt = try? c.decodeIfPresent(String.self, forKey: .exportedAt)
+            stale = (try? c.decodeIfPresent(Bool.self, forKey: .stale)) ?? false
+            pending = (try? c.decodeIfPresent(Int.self, forKey: .pending)) ?? 0
+            lastRejection = try? c.decodeIfPresent(Receipt.self, forKey: .lastRejection)
+            receipts = (try? c.decodeIfPresent([Receipt].self, forKey: .receipts)) ?? []
+        }
+
+        var exported: Date? { exportedAt.flatMap(ConnectorTime.date) }
+    }
+
     let id: String
     let name: String
     let blurb: String
@@ -192,6 +268,8 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var plugin: Plugin?
     /// Files: the folders you picked (nil for every other connector).
     var folders: [Folder]?
+    /// LifeOS: its sync folder and snapshot (nil for every other connector).
+    var sync: Sync?
 
     /// Files: works only in folders you pick here.
     var usesFolders: Bool { folders != nil }
@@ -212,6 +290,8 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var changes: [Action] { actions.filter { $0.tier != "read" } }
     /// Changes to their data (not drafts): "Ask me first" is about these.
     var writes: [Action] { actions.filter { $0.tier == "write" } }
+    /// Every change is read back and waits for your yes whatever Ask me first says (LifeOS).
+    var alwaysAsks: Bool { !writes.isEmpty && writes.allSatisfy { $0.alwaysAsk == true } }
 
     /// Tokens typed by hand (not the client secret an OAuth app uses).
     var handTokens: [Secret] { auth.isOAuth ? [] : secrets }
@@ -264,7 +344,7 @@ extension HubConnector {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError
-        case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders
+        case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders, sync
     }
 
     /// An older hub sends none of the newer fields; those read as their defaults.
@@ -290,6 +370,7 @@ extension HubConnector {
         accounts = (try? c.decodeIfPresent([Account].self, forKey: .accounts)) ?? []
         plugin = try? c.decodeIfPresent(Plugin.self, forKey: .plugin)
         folders = try? c.decodeIfPresent([Folder].self, forKey: .folders)
+        sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
     }
 }
 

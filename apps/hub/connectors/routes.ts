@@ -71,6 +71,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   const idOf = (request: FastifyRequest) => (request.params as { id: string }).id;
 
   app.get("/api/connectors", async () => {
+    // LifeOS's folder is looked at again first (off the event loop, briefly), so its snapshot line is current.
+    await connectors.refreshSync();
     const list = connectors.list();
     let hub: string | undefined;
     try {
@@ -96,6 +98,11 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!result.ok) {
       if (result.reason === "native-only") return reply.code(403).send({ error: result.error, reason: "native-only" });
       return reply.code(400).send({ error: result.error, reason: "invalid" });
+    }
+    // A new folder (LifeOS): answer with what's in it, not what the old one held.
+    if (parsed.data.config && Object.keys(parsed.data.config).length) {
+      await connectors.refreshSync();
+      return connectors.view(id) ?? result.connector;
     }
     return result.connector;
   });

@@ -1,0 +1,583 @@
+import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { z } from "zod";
+import { ownerTimeZone } from "../../reminders.ts";
+import type { AdapterContext, CheckResult, ConnectorAdapter, ConnectorSync, ContextNote, SyncReceipt, Undo } from "../types.ts";
+import { addDays, clockWords, dayOf, dayWords, isDay, startOfDay } from "./calendar-shared.ts";
+import { ago } from "./http.ts";
+import {
+  addEventInput,
+  addFields,
+  addReadBack,
+  coordinatesProblem,
+  editEventInput,
+  editFields,
+  editReadBack,
+  repeatWords,
+  whenWords,
+  withdrawInput,
+  type AddParams,
+  type EditParams,
+  type IntentFields,
+} from "./lifeos-intents.ts";
+import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
+import { clean, CONTRACT_ENUMS, isStale, matchEnum, parseSnapshot, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
+
+/**
+ * "LifeOS" (id `lifeos`, docs/connectors/lifeos.md and lifeos-nefarith.md): the owner's LifeOS app keeps its
+ * events, pity counters and notification rules on the phone and writes `snapshot.json` to a folder both apps
+ * see (iCloud Drive). Reads answer from that file, a capped slice at a time. Changes are intents: after the
+ * owner's yes the hub writes one `intents/pending/<uuid>.json`, and LifeOS applies it (with its own checks)
+ * the next time it opens, then leaves a receipt. The hub never opens LifeOS's database, never writes the
+ * snapshot, and never deletes LifeOS's receipts.
+ */
+
+/** About as much of a slice as she gets: under the gateway's 4,000 characters, counted the way it counts. */
+const SLICE_CHARS = 3600;
+/** How long a look at the folder (for Settings and her context line) is reused before looking again. */
+const LOOK_MS = 30_000;
+/** Changes sent to LifeOS that a read mentions: from the last week, the newest few. */
+const CHANGES_SHOWN = 5;
+const CHANGES_DAYS = 7;
+const DAY_MS = 86_400_000;
+
+type Deps = { now?: () => number; timeZone?: () => string };
+
+const eventsInput = z
+  .object({
+    from: z.string().trim().refine(isDay, "use a day like 2026-12-09").optional(),
+    to: z.string().trim().refine(isDay, "use a day like 2026-12-09").optional(),
+    query: z.string().trim().min(1).max(80).optional(),
+    game: z.string().trim().min(1).max(60).optional(),
+  })
+  .strict();
+const upcomingInput = z.object({ days: z.coerce.number().int().min(1).max(14).optional(), game: z.string().trim().min(1).max(60).optional() }).strict();
+const gameInput = z.object({ game: z.string().trim().min(1).max(60).optional() }).strict();
+const pityInput = gameInput;
+const none = z.object({}).strict();
+
+/**
+ * Trims a list until the whole answer fits about `SLICE_CHARS` (as JSON with two-space indents, the way the
+ * gateway counts), saying how many were left out.
+ */
+function fit<T>(head: Record<string, unknown>, key: string, rows: T[], tail: Record<string, unknown> = {}): Record<string, unknown> {
+  let shown = rows.length;
+  const build = (count: number) => ({ ...head, [key]: rows.slice(0, count), ...(count < rows.length ? { more: rows.length - count, moreNote: "More were left out: narrow it (a day, a game, a word)." } : {}), ...tail });
+  while (shown > 0 && JSON.stringify(build(shown), null, 2).length > SLICE_CHARS) shown -= Math.max(1, Math.ceil((shown - 1) / 8));
+  return build(shown);
+}
+
+export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
+  const now = deps.now ?? Date.now;
+  const zone = deps.timeZone ?? ownerTimeZone;
+  /** The parsed snapshot per folder, kept while the file is the same one (inode, size, time). */
+  const snapshots = new Map<string, { key: string; snapshot: Snapshot }>();
+  /** The last look at each folder, for Settings and her context line. */
+  const looks = new Map<string, { at: number; sync: ConnectorSync }>();
+  const inFlight = new Map<string, Promise<ConnectorSync>>();
+  /** What each change the hub wrote said, by intent id (receipts don't carry it), the newest 200. */
+  const written = new Map<string, string>();
+
+  /** Snapshot reads under way, per folder: one at a time (a file iCloud is still downloading can hold a read for long). */
+  const reading = new Map<string, Promise<Snapshot | null>>();
+
+  async function loadSnapshot(folder: string): Promise<Snapshot | null> {
+    const path = join(folder, "snapshot.json");
+    const stat = await lstat(path).catch(() => null);
+    const key = stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}` : "";
+    const kept = snapshots.get(folder);
+    if (stat && kept && kept.key === key) return kept.snapshot;
+    const running = reading.get(folder);
+    if (running) return running;
+    const work = readSnapshot(folder).finally(() => reading.delete(folder));
+    reading.set(folder, work);
+    return work;
+  }
+
+  async function readSnapshot(folder: string): Promise<Snapshot | null> {
+    const file = await readPlain(folder, ["snapshot.json"], SNAPSHOT_MAX_BYTES);
+    if (!file) {
+      snapshots.delete(folder);
+      return null;
+    }
+    const snapshot = parseSnapshot(file.text);
+    snapshots.set(folder, { key: `${file.stat.dev}:${file.stat.ino}:${file.stat.size}:${file.stat.mtimeMs}`, snapshot });
+    return snapshot;
+  }
+
+  /** The folder (checked) and its snapshot, or her refusal. */
+  async function need(ctx: AdapterContext): Promise<{ folder: string; snapshot: Snapshot }> {
+    const folder = await verifyFolder(ctx.config.folder);
+    const snapshot = await loadSnapshot(folder);
+    if (!snapshot) throw new LifeosRefused((await placeholderOnly(folder, "snapshot.json")) ? FOLDER_WORDS.notDownloaded : FOLDER_WORDS.noSnapshot);
+    return { folder, snapshot };
+  }
+
+  /** What became of one change: LifeOS's receipt, read as outside data. */
+  async function receipt(folder: string, box: "applied" | "rejected", entry: { id: string; name: string; mtimeMs: number }, snapshot: Snapshot | null): Promise<SyncReceipt> {
+    let reason = "";
+    let entryId = "";
+    try {
+      const file = await readPlain(folder, ["intents", box, entry.name], RECEIPT_MAX_BYTES);
+      const raw = file ? (JSON.parse(file.text) as Record<string, unknown>) : {};
+      reason = clean(raw.reason, 300);
+      entryId = clean(raw.entryId, 64);
+    } catch {
+      reason = box === "rejected" ? "LifeOS didn't say why." : "";
+    }
+    const title = entryId ? snapshot?.events.find((event) => event.id.toLowerCase() === entryId.toLowerCase())?.title : undefined;
+    const change = written.get(entry.id) ?? (title ? `“${title}”` : null);
+    return { intentId: entry.id, status: box, reason, at: new Date(entry.mtimeMs).toISOString(), change };
+  }
+
+  /** The folder as Settings shows it: the snapshot, changes waiting, and what LifeOS did with the latest. */
+  async function look(folder: string): Promise<ConnectorSync> {
+    const base: ConnectorSync = { state: "waiting", folderName: basename(folder) || folder, folder, problem: null, exportedAt: null, stale: false, pending: 0, lastRejection: null, receipts: [] };
+    try {
+      await verifyFolder(folder);
+    } catch (error) {
+      return { ...base, state: "folder_problem", problem: (error as Error).message };
+    }
+    let snapshot: Snapshot | null = null;
+    try {
+      snapshot = await loadSnapshot(folder);
+      if (snapshot) Object.assign(base, { state: "ready", exportedAt: snapshot.exportedAt, stale: isStale(snapshot, now()) });
+      else if (await placeholderOnly(folder, "snapshot.json")) base.problem = FOLDER_WORDS.notDownloaded;
+    } catch (error) {
+      const words = (error as Error).message;
+      Object.assign(base, { state: words === SNAPSHOT_WORDS.newer ? "newer" : "unreadable", problem: words });
+    }
+    try {
+      base.pending = (await listIntents(folder, "pending")).length;
+      const applied = (await listIntents(folder, "applied")).slice(0, CHANGES_SHOWN).map((entry) => ({ entry, box: "applied" as const }));
+      const rejected = (await listIntents(folder, "rejected")).slice(0, CHANGES_SHOWN).map((entry) => ({ entry, box: "rejected" as const }));
+      const newest = [...applied, ...rejected].sort((a, b) => b.entry.mtimeMs - a.entry.mtimeMs).slice(0, CHANGES_SHOWN);
+      base.receipts = await Promise.all(newest.map(({ entry, box }) => receipt(folder, box, entry, snapshot)));
+      const lastRejected = rejected[0];
+      base.lastRejection = lastRejected ? (base.receipts.find((entry) => entry.intentId === lastRejected.entry.id) ?? (await receipt(folder, "rejected", lastRejected.entry, snapshot))) : null;
+    } catch {
+      // The intents folders are LifeOS's: one it can't list now just shows nothing.
+    }
+    return base;
+  }
+
+  /** One look at a time per folder; the result is kept for Settings and the context line. */
+  function refresh(folder: string): Promise<ConnectorSync> {
+    const running = inFlight.get(folder);
+    if (running) return running;
+    const work = look(folder)
+      .then((sync) => {
+        looks.set(folder, { at: now(), sync });
+        return sync;
+      })
+      .finally(() => inFlight.delete(folder));
+    inFlight.set(folder, work);
+    return work;
+  }
+
+  /** The changes sent to LifeOS lately and what became of them, for a read (so she can say whether LifeOS took one). */
+  async function recentChanges(folder: string, snapshot: Snapshot): Promise<Record<string, unknown>[]> {
+    try {
+      const since = now() - CHANGES_DAYS * DAY_MS;
+      const waiting = (await listIntents(folder, "pending")).filter((entry) => entry.mtimeMs >= since).map((entry) => ({ entry, box: "pending" as const }));
+      const done = [
+        ...(await listIntents(folder, "applied")).map((entry) => ({ entry, box: "applied" as const })),
+        ...(await listIntents(folder, "rejected")).map((entry) => ({ entry, box: "rejected" as const })),
+      ].filter(({ entry }) => entry.mtimeMs >= since);
+      const newest = [...waiting, ...done].sort((a, b) => b.entry.mtimeMs - a.entry.mtimeMs).slice(0, CHANGES_SHOWN);
+      return await Promise.all(
+        newest.map(async ({ entry, box }) => {
+          if (box === "pending") return { status: "waiting for LifeOS to open", change: written.get(entry.id) ?? "a change from Nefarith", sent: ago(entry.mtimeMs, now()) };
+          const got = await receipt(folder, box, entry, snapshot);
+          return { status: box === "applied" ? "LifeOS made it" : "LifeOS turned it down", change: got.change ?? "a change from Nefarith", ...(got.reason ? { reason: got.reason } : {}), when: ago(entry.mtimeMs, now()) };
+        }),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /** What every read starts and ends with: when LifeOS wrote it, whether that's old, and recent changes. */
+  async function frame(folder: string, snapshot: Snapshot): Promise<{ head: Record<string, unknown>; tail: Record<string, unknown> }> {
+    const stale = isStale(snapshot, now());
+    const head: Record<string, unknown> = {
+      exportedAt: snapshot.exportedAt,
+      written: ago(snapshot.exportedMs, now()) ?? "at an unknown time",
+      ...(stale ? { stale: true, staleNote: "LifeOS last wrote this over a week ago, so it may be out of date. Opening LifeOS on the phone refreshes it." } : {}),
+    };
+    const changes = await recentChanges(folder, snapshot);
+    // Settings and her context line catch up with what this read found.
+    const kept = looks.get(folder);
+    if (!kept || now() - kept.at > LOOK_MS || kept.sync.exportedAt !== snapshot.exportedAt) void refresh(folder).catch(() => undefined);
+    return { head, tail: changes.length ? { yourChanges: changes } : {} };
+  }
+
+  const tz = () => zone();
+
+  /** An event as a row: its id (for a change), title, kind, and when in words (the owner's clock), kept short. */
+  function eventRow(event: LifeEvent): Record<string, unknown> {
+    const row: Record<string, unknown> = {
+      id: event.id,
+      title: event.title,
+      category: event.category,
+      ...(event.subCategory ? { subCategory: event.subCategory } : {}),
+      ...(event.eventType ? { eventType: event.eventType } : {}),
+      when: event.recurrence
+        ? `${repeatWords(event.recurrence)}, ${event.isAllDay ? "all day" : `at ${clockWords(event.startMs, tz())}`}, since ${dayWords(dayOf(event.startMs, tz()))}`
+        : whenWords({ startMs: event.startMs, isAllDay: event.isAllDay, durationSeconds: Number.isFinite(event.endMs) ? Math.round((event.endMs - event.startMs) / 1000) : event.durationSeconds }, tz()),
+    };
+    if (event.locations.length) row.place = event.locations.map((place) => place.name).join(", ");
+    return row;
+  }
+
+  /** The game she named, as LifeOS names it; undefined for none; refused when LifeOS doesn't know it. */
+  function gameOf(snapshot: Snapshot, wanted: string | undefined): string | undefined {
+    if (!wanted) return undefined;
+    const known = [...new Set([...snapshot.enums.games, ...snapshot.pity.map((row) => row.game), ...snapshot.ongoing.flatMap((row) => row.game ?? [])])];
+    return matchEnum(wanted, known, "games") ?? refuseGame(wanted, known);
+  }
+  const refuseGame = (wanted: string, known: string[]): never => {
+    throw new LifeosRefused(`LifeOS doesn't know a game called “${clean(wanted, 60)}”. It knows ${known.join(", ")}.`);
+  };
+
+  /** Whether an event (or a repeating one's run of repeats) touches [from, to). */
+  function touches(event: LifeEvent, fromMs: number, toMs: number): boolean {
+    const endMs = Number.isFinite(event.endMs) ? event.endMs : event.isAllDay ? startOfDay(addDays(dayOf(event.startMs, tz()), 1), tz()) : event.startMs + 1;
+    if (!event.recurrence) return event.startMs < toMs && endMs > fromMs;
+    const until = event.recurrence.end ? Date.parse(event.recurrence.end) : Number.POSITIVE_INFINITY;
+    return event.startMs < toMs && until >= fromMs;
+  }
+
+  async function events(params: z.infer<typeof eventsInput>, ctx: AdapterContext) {
+    const { folder, snapshot } = await need(ctx);
+    const today = dayOf(now(), tz());
+    const fromDay = params.from ?? (params.to || params.query ? undefined : today);
+    const fromMs = fromDay ? startOfDay(fromDay, tz()) : Number.NEGATIVE_INFINITY;
+    const toMs = params.to ? startOfDay(addDays(params.to, 1), tz()) : Number.POSITIVE_INFINITY;
+    const query = params.query?.toLowerCase();
+    const game = gameOf(snapshot, params.game);
+    const from = Number.isFinite(fromMs) ? fromMs : Number.NEGATIVE_INFINITY;
+    const matches = snapshot.events.filter((event) => {
+      if (!touches(event, fromMs, toMs)) return false;
+      if (game && event.subCategory !== game) return false;
+      if (!query) return true;
+      return [event.title, event.subCategory ?? "", event.eventType ?? "", event.eventType ? typeWords(event.eventType) : "", event.category].some((text) => text.toLowerCase().includes(query));
+    });
+    // What starts soonest first; something already running counts as starting at the window's start.
+    matches.sort((a, b) => Math.max(a.startMs, from) - Math.max(b.startMs, from) || a.endMs - b.endMs);
+    const { head, tail } = await frame(folder, snapshot);
+    const range = fromDay || params.to ? { from: fromDay ?? "the start", to: params.to ?? "on" } : {};
+    return fit({ ...head, ...range, ...(query ? { query: params.query } : {}), ...(game ? { game } : {}), count: matches.length }, "events", matches.map(eventRow), tail);
+  }
+
+  async function upcoming(params: z.infer<typeof upcomingInput>, ctx: AdapterContext) {
+    const { folder, snapshot } = await need(ctx);
+    const days = params.days ?? 7;
+    const fromMs = now();
+    const toMs = fromMs + days * DAY_MS;
+    const game = gameOf(snapshot, params.game);
+    const mine = snapshot.events.filter((event) => !game || event.subCategory === game);
+    const starting = mine.filter((event) => !event.recurrence && event.startMs >= fromMs && event.startMs < toMs);
+    const repeating = mine
+      .filter((event) => event.recurrence && touches(event, fromMs, toMs))
+      .slice(0, 12)
+      .map((event) => ({ id: event.id, title: event.title, ...(event.subCategory ? { subCategory: event.subCategory } : {}), repeats: repeatWords(event.recurrence) }));
+    const { head, tail } = await frame(folder, snapshot);
+    return fit(
+      { ...head, days, ...(game ? { game } : {}), count: starting.length },
+      "events",
+      starting.map(eventRow),
+      { ...(repeating.length ? { repeating, repeatingNote: "These repeat through the window; LifeOS's snapshot lists each one once." } : {}), ...tail },
+    );
+  }
+
+  async function ongoing(params: z.infer<typeof gameInput>, ctx: AdapterContext) {
+    const { folder, snapshot } = await need(ctx);
+    const game = gameOf(snapshot, params.game);
+    const rows = snapshot.ongoing
+      .filter((row) => (!Number.isFinite(row.endMs) || row.endMs > now()) && (!game || row.game === game))
+      .sort((a, b) => (Number.isFinite(a.endMs) ? a.endMs : Infinity) - (Number.isFinite(b.endMs) ? b.endMs : Infinity))
+      .map((row) => ({
+        title: row.title,
+        ...(row.game && !game ? { game: row.game } : {}),
+        ...(row.eventType ? { eventType: row.eventType } : {}),
+        ...(Number.isFinite(row.endMs) ? { lastDay: dayWords(dayOf(row.endMs - 1, tz())) } : {}),
+        ...(row.daysLeft !== null ? { daysLeft: row.daysLeft } : {}),
+      }));
+    // Without a game, how many each game has: the whole list may not fit, but the counts always do.
+    const byGame: Record<string, number> = {};
+    if (!game) for (const row of snapshot.ongoing) if (!Number.isFinite(row.endMs) || row.endMs > now()) byGame[row.game ?? "Other"] = (byGame[row.game ?? "Other"] ?? 0) + 1;
+    const { head, tail } = await frame(folder, snapshot);
+    return fit(
+      { ...head, ...(game ? { game } : { byGame }), count: rows.length, note: "Ending soonest first. daysLeft is LifeOS's own count, as of when it wrote this." },
+      "ongoing",
+      rows,
+      tail,
+    );
+  }
+
+  async function pity(params: z.infer<typeof pityInput>, ctx: AdapterContext) {
+    const { folder, snapshot } = await need(ctx);
+    const game = gameOf(snapshot, params.game);
+    const rows = game ? snapshot.pity.filter((row) => row.game === game) : snapshot.pity;
+    const { head, tail } = await frame(folder, snapshot);
+    return fit(
+      { ...head, count: rows.length },
+      "pity",
+      rows.map((row) => ({
+        game: row.game,
+        banner: row.name,
+        currentPity: row.currentPity,
+        softPity: row.softPity,
+        hardPity: row.hardPity,
+        ...(row.hardPity !== null && row.currentPity !== null ? { pullsToHardPity: Math.max(0, row.hardPity - row.currentPity) } : {}),
+        isGuaranteed: row.isGuaranteed,
+        guaranteeKind: row.guaranteeKind,
+        lifetimePulls: row.lifetimePulls,
+        updated: row.updatedAt ? ago(row.updatedAt, now()) : null,
+      })),
+      tail,
+    );
+  }
+
+  async function notifications(_params: unknown, ctx: AdapterContext) {
+    const { folder, snapshot } = await need(ctx);
+    const rows = snapshot.notifications.map((rule) => ({ title: rule.title, ...(rule.entryId ? { entryId: rule.entryId } : {}), triggerKind: rule.triggerKind, fireHint: rule.fireHint, isActive: rule.isActive }));
+    const { head, tail } = await frame(folder, snapshot);
+    return fit({ ...head, count: rows.length }, "notifications", rows, tail);
+  }
+
+  /** The values a change may use: the snapshot's (a newer format refuses), else the contract's when there's none yet. */
+  async function enumsFor(ctx: AdapterContext): Promise<{ folder: string; snapshot: Snapshot | null; enums: Enums }> {
+    const folder = await verifyFolder(ctx.config.folder);
+    const snapshot = await loadSnapshot(folder);
+    return { folder, snapshot, enums: snapshot?.enums ?? { ...CONTRACT_ENUMS } };
+  }
+
+  const WAITS = "LifeOS adds it when it next opens";
+  const WAITS_EDIT = "LifeOS changes it when it next opens";
+
+  async function prepareAdd(params: unknown, ctx: AdapterContext) {
+    const input = params as AddParams;
+    const { enums } = await enumsFor(ctx);
+    const { whole } = addFields(input, enums, tz());
+    const readBack = addReadBack(whole, tz());
+    return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` } };
+  }
+
+  async function prepareEdit(params: unknown, ctx: AdapterContext) {
+    const input = params as EditParams;
+    const { snapshot, enums } = await enumsFor(ctx);
+    if (!snapshot) throw new LifeosRefused(FOLDER_WORDS.noSnapshot);
+    const event = snapshot.events.find((entry) => entry.id.toLowerCase() === input.entryId.toLowerCase());
+    if (!event) throw new LifeosRefused(`There's no LifeOS event with id “${clean(input.entryId, 64)}” in its last snapshot. Find it with events (its id), then call again.`);
+    const { fields, whole, before } = editFields(input, event, enums, tz());
+    const readBack = editReadBack(fields, whole, before, tz());
+    return { summary: `${readBack}; ${WAITS_EDIT}.`, params: { ...input, entryId: event.id, intentId: randomUUID(), readBack: `${readBack}.` } };
+  }
+
+  /** After their yes: the change, checked again against the folder as it is now, written as one pending intent. */
+  async function send(op: "add" | "edit", params: AddParams | EditParams, ctx: AdapterContext) {
+    if (!params.intentId || !params.readBack) throw new LifeosRefused("That change has to be read back first. Nothing was sent to LifeOS.");
+    const { folder, snapshot, enums } = await enumsFor(ctx);
+    let fields: IntentFields;
+    let entryId: string | null = null;
+    if (op === "add") fields = addFields(params as AddParams, enums, tz()).fields;
+    else {
+      const input = params as EditParams;
+      if (!snapshot) throw new LifeosRefused(FOLDER_WORDS.noSnapshot);
+      const event = snapshot.events.find((entry) => entry.id.toLowerCase() === input.entryId.toLowerCase());
+      if (!event) throw new LifeosRefused("That event isn't in LifeOS's snapshot any more, so nothing was sent.");
+      entryId = event.id;
+      fields = editFields(input, event, enums, tz()).fields;
+    }
+    const intent = { schemaVersion: 1, id: params.intentId, op, createdAt: new Date(now()).toISOString().replace(/\.\d{3}Z$/, "Z"), source: "nefarith", entryId, readBack: params.readBack, fields };
+    await writeIntent(folder, params.intentId, `${JSON.stringify(intent, null, 2)}\n`);
+    written.set(params.intentId, params.readBack.replace(/[.\s]+$/, ""));
+    if (written.size > 200) written.delete(written.keys().next().value!);
+    looks.delete(folder);
+    return {
+      sent: true,
+      intentId: params.intentId,
+      waiting: `Written for LifeOS. It isn't in LifeOS yet: LifeOS ${op === "add" ? "adds" : "changes"} it the next time it opens on their phone, checks it with its own rules, and shows them a card with what changed; there is nothing for them to confirm there. Say it's waiting for LifeOS, not that it's done.`,
+      ...(snapshot ? {} : { note: "LifeOS hasn't written a snapshot to this folder yet, so check sync is on in LifeOS." }),
+    };
+  }
+
+  const undoSend = ({ params }: { params: unknown }): Undo => {
+    const given = params as { intentId?: string; readBack?: string };
+    if (!given.intentId) return { none: "the change had no id" };
+    return { action: "withdraw", params: { intentId: given.intentId }, summary: `Take back the change waiting for LifeOS (${(given.readBack ?? "").replace(/[.\s]+$/, "").slice(0, 160)}), if LifeOS hasn't picked it up yet` };
+  };
+
+  return {
+    manifest: {
+      id: "lifeos",
+      name: "LifeOS",
+      blurb: "Reads your LifeOS events, ongoing windows, pity and reminders, and sends it new events after your yes.",
+      kind: "builtin",
+      version: 1,
+      category: "day",
+      icon: "calendar.day.timeline.left",
+      docs: "lifeos.md",
+      auth: { kind: "none" },
+      actions: [
+        {
+          id: "events",
+          tier: "read",
+          description:
+            "Events in LifeOS, the owner's planner on their phone (games, IRL plans, shows): id, title, category, game or kind, event type, when. Params {from?, to? (days, YYYY-MM-DD), game?, query? (a word in the title or a type)}: with none, from today on. Answers from the last snapshot LifeOS wrote; stale means it's over a week old.",
+          input: eventsInput,
+          readsText: true,
+        },
+        {
+          id: "ongoing",
+          tier: "read",
+          description: "What's running now in LifeOS (banners, events, battle passes and other windows) and how many days each has left, as LifeOS counted them. Params {game?}: one game (genshin, star rail, wuwa).",
+          input: gameInput,
+          readsText: true,
+        },
+        {
+          id: "upcoming",
+          tier: "read",
+          description: "LifeOS events starting in the next few days, and the repeating ones that run through them. Params {days?: 1–14, default 7, game?}.",
+          input: upcomingInput,
+          readsText: true,
+        },
+        {
+          id: "pity",
+          tier: "read",
+          description:
+            'Gacha pity from LifeOS: current pity, soft and hard pity, pulls to hard pity, the guarantee, lifetime pulls. Params {game?}: "Genshin Impact", "Honkai Star Rail", "Wuthering Waves" (or genshin, star rail, wuwa). Read-only: she never changes pity.',
+          input: pityInput,
+          readsText: true,
+        },
+        {
+          id: "notifications",
+          tier: "read",
+          description: "The reminders LifeOS has planned for its events (its own notification rules), with when each one fires.",
+          input: none,
+          readsText: true,
+        },
+        {
+          id: "add_event",
+          tier: "write",
+          change: "add",
+          alwaysAsk: true,
+          description:
+            'Sends LifeOS a new event; LifeOS adds it the next time it opens on their phone. Params {title, category: irl|game|entertainment, subCategory (the game, or Anime, Manga, Manhwa, Book, Show), eventType (Genshin Impact, Honkai Star Rail and Wuthering Waves only; "in-game event" is inGameEvents), start ("2026-12-09T18:00" on their clock, or a day for all day), end? or durationSeconds?, notes? (only words they gave; never make one up), locations? [{name}] (IRL only; latitude and longitude only when they say them), expenses? {lines: [{title, amount}]} (IRL, not repeating), recurrence? {frequency: daily|weekly|monthly|everyNMonths, interval?, daysOfWeek? (1 = Sunday … 7 = Saturday)}}. Ask them for anything missing first. Always read back; it runs only after their yes.',
+          input: addEventInput,
+          prepare: prepareAdd,
+          ownerCheck: (params, words) => coordinatesProblem(params as AddParams, words),
+          undoable: () => null,
+          undo: undoSend,
+          readBackMax: 300,
+        },
+        {
+          id: "edit_event",
+          tier: "write",
+          change: "edit",
+          alwaysAsk: true,
+          readsText: true,
+          description:
+            "Sends LifeOS a change to one of its events; LifeOS changes it the next time it opens. Params {entryId (the event's id from events), then only the fields that change, named as in add_event}. Always read back; it runs only after their yes.",
+          input: editEventInput,
+          prepare: prepareEdit,
+          ownerCheck: (params, words) => coordinatesProblem(params as EditParams, words),
+          undoable: () => null,
+          undo: undoSend,
+          readBackMax: 300,
+        },
+        {
+          id: "withdraw",
+          tier: "write",
+          change: "delete",
+          undoOnly: true,
+          description: "Undo of a change sent to LifeOS: takes back its pending file while LifeOS hasn't picked it up.",
+          input: withdrawInput,
+          summary: () => "Take back the change waiting for LifeOS, if LifeOS hasn't picked it up yet.",
+        },
+      ],
+      secrets: [],
+      config: [{ key: "folder", label: "LifeOS folder", type: "folder", placeholder: "The folder LifeOS syncs to, in iCloud Drive", required: true }],
+    },
+
+    async refreshStatus(config) {
+      if (config.folder) await refresh(config.folder);
+    },
+
+    syncStatus(config): ConnectorSync {
+      const folder = config.folder;
+      if (!folder) return { state: "no_folder", folderName: null, folder: null, problem: null, exportedAt: null, stale: false, pending: 0, lastRejection: null, receipts: [] };
+      const kept = looks.get(folder)?.sync;
+      // A snapshot of no known age stays stale, as reads say.
+      if (kept) return { ...kept, stale: kept.state === "ready" && (kept.exportedAt ? now() - Date.parse(kept.exportedAt) > 7 * DAY_MS : kept.stale) };
+      return { state: "waiting", folderName: basename(folder) || folder, folder, problem: null, exportedAt: null, stale: false, pending: 0, lastRejection: null, receipts: [] };
+    },
+
+    contextNote(config): ContextNote | null {
+      const folder = config.folder;
+      if (!folder) return null;
+      const kept = looks.get(folder);
+      if (!kept || now() - kept.at > LOOK_MS) void refresh(folder).catch(() => undefined);
+      if (kept?.sync.state === "newer") return null;
+      const enums = snapshots.get(folder)?.snapshot.enums ?? CONTRACT_ENUMS;
+      return {
+        before: "For a LifeOS event, use only these values:",
+        data: `categories ${enums.categories.join(", ")}; games ${enums.games.join(", ")}; game event types ${enums.gameEventTypes.join(", ")}`,
+        after: `(event types only for Genshin Impact, Honkai Star Rail and Wuthering Waves; “in-game event” is inGameEvents). A change waits until LifeOS next opens on their phone.`,
+      };
+    },
+
+    async check(ctx): Promise<CheckResult> {
+      const folder = ctx.config.folder;
+      if (!folder) return { ok: false, error: FOLDER_WORDS.noFolder };
+      const sync = await refresh(folder);
+      switch (sync.state) {
+        case "folder_problem":
+        case "newer":
+        case "unreadable":
+          return { ok: false, error: sync.problem ?? "LifeOS's folder couldn't be read." };
+        case "waiting":
+          return { ok: true, detail: sync.problem ?? "The folder is fine. Waiting for LifeOS's first snapshot: open LifeOS with sync on." };
+        default: {
+          const snapshot = snapshots.get(folder)?.snapshot;
+          const counts = snapshot ? ` ${snapshot.events.length} events, ${snapshot.pity.length} pity counters.` : "";
+          return { ok: true, detail: `Snapshot from ${ago(sync.exportedAt, now()) ?? "an unknown time"}.${counts}${sync.stale ? " It's over a week old: open LifeOS to refresh it." : ""}` };
+        }
+      }
+    },
+
+    async invoke(action, params, ctx) {
+      switch (action) {
+        case "events":
+          return events(params as z.infer<typeof eventsInput>, ctx);
+        case "ongoing":
+          return ongoing(params as z.infer<typeof gameInput>, ctx);
+        case "upcoming":
+          return upcoming(params as z.infer<typeof upcomingInput>, ctx);
+        case "pity":
+          return pity(params as z.infer<typeof pityInput>, ctx);
+        case "notifications":
+          return notifications(params, ctx);
+        case "add_event":
+          return send("add", params as AddParams, ctx);
+        case "edit_event":
+          return send("edit", params as EditParams, ctx);
+        case "withdraw": {
+          const folder = await verifyFolder(ctx.config.folder);
+          const { intentId } = params as z.infer<typeof withdrawInput>;
+          await withdrawIntent(folder, intentId);
+          looks.delete(folder);
+          // iCloud can lag: the phone may have picked it up before its answer reached this Mac.
+          return { withdrawn: true, note: "Taken back from the folder before LifeOS answered it. If LifeOS already picked it up on the phone before iCloud caught up, it's in LifeOS and can be changed there." };
+        }
+        default:
+          throw new LifeosRefused(`LifeOS can't do "${action}".`);
+      }
+    },
+  };
+}
+
+export const lifeosConnector = createLifeosConnector();
