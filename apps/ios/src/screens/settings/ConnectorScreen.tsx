@@ -5,7 +5,7 @@ import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Secti
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
-import { ConnectorIcon } from './ConnectorsScreen'
+import { ConnectorIcon } from './ConnectorIcon'
 import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorSync } from './shared'
 
 /**

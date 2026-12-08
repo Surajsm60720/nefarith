@@ -1,50 +1,23 @@
 import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
-import { Image, View } from 'nitro-ui-renderer'
-import type { ImageLoader } from 'nitro-ui-renderer/hybrids'
-import lifeosIcon from '../../assets/connectors/lifeos.png'
+import { View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
 import { Callout, Row, Section, SymbolTile, Toggle, usePalette } from '../../components/ui'
 import { RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
-import { hex } from '../../theme'
-import { connectorSymbol, grouped, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
+import { CONNECTOR_TILE, ConnectorIcon, QUIET_TILE } from './ConnectorIcon'
+import { grouped, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
 
 /**
  * Settings › Connections: the master switch and every connector by kind, as on the Mac. Tap one
  * for its page. Tokens and sign-ins are added on the Mac.
  */
 
-export const CONNECTOR_TILE = hex('#30B0C7')
-const QUIET_TILE = hex('#8E8E93')
-
 /** The line under a connector's name in the list. */
 export function connectorLine(connector: Connector): string {
   if (!connector.enabled) return 'Off'
   if (connector.status === 'ready') return connector.allowChanges ? 'On · can make changes' : 'On'
   return connector.statusText
-}
-
-export function connectorTile(connector: Connector): number {
-  return connector.enabled && connector.status === 'ready' ? CONNECTOR_TILE : QUIET_TILE
-}
-
-/** Connectors with their own icon bundled in the app; the rest get a symbol tile. */
-const LOGOS: Readonly<Record<string, ImageLoader>> = { lifeos: lifeosIcon }
-
-/** A connector's icon: its own when the app has it (a file's connector never borrows one), else its symbol. */
-export function ConnectorIcon({ connector, size = 30 }: { connector: Connector; size?: number }) {
-  const palette = usePalette()
-  const logo = connector.kind !== 'plugin' && Object.hasOwn(LOGOS, connector.id) ? LOGOS[connector.id] : undefined
-  if (!logo) return <SymbolTile name={connectorSymbol(connector.id)} color={connectorTile(connector)} size={size} />
-  return (
-    <View
-      layout={{ width: size, height: size, overflow: 'hidden', borderWidth: 0.5 }}
-      style={{ cornerRadius: size * 0.26, cornerCurve: 'continuous', borderColor: palette.line }}
-    >
-      <Image image={logo} resizeMode="cover" layout={{ width: size, height: size }} />
-    </View>
-  )
 }
 
 export function ConnectorsScreen() {

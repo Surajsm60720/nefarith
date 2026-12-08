@@ -97,7 +97,7 @@ export function messageOf(error: unknown): string {
 
 export const languageTitle = (id: ReplyLanguage | undefined) => LANGUAGES.find((l) => l.id === id)?.title ?? 'Follow my message'
 
-/** A symbol for each connector, by id (the Mac uses its own logos; LifeOS shows its own icon here too). */
+/** A symbol for each connector without its own art (see ConnectorIcon), by id. */
 export function connectorSymbol(id: string): string {
   if (id === 'lifeos') return 'calendar.badge.clock'
   if (/calendar/.test(id)) return 'calendar'
