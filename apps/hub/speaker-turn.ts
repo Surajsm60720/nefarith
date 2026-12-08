@@ -47,6 +47,7 @@ import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./
 import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
+import type { CameraMode } from "./camera-mode.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
 import { estimateLlmUsd, type LogUsage } from "./usage.ts";
 
@@ -98,8 +99,10 @@ export type SpeakerTurnDeps = {
   macResults?: MacResults;
   /** The channel to the Mac app for a screen or camera picture (mac-requests.ts); the hub's own unless a test passes one. */
   macRequests?: Pick<MacRequests, "ask">;
-  /** How long a spoken screen ask waits after her lead before the picture is sent (capture.ts LOOK_VOICE_PAUSE_MS); tests shorten it. */
+  /** How long a spoken screen or camera ask waits after her lead before the picture is sent (capture.ts LOOK_VOICE_PAUSE_MS); tests shorten it. */
   lookPauseMs?: number;
+  /** Camera mode (camera-mode.ts): app.ts passes the hub's own so its routes and events see the same state. */
+  cameraMode?: CameraMode;
 };
 
 /** What the hub read as plain Mac commands this turn, and (when the Mac reports) what came of each. */
@@ -204,7 +207,7 @@ export type SpeakerTurnInput = {
   lookHint?: string;
   /** A picture (of their screen, or of them) came with this owner's message: every speaker this turn is held to `lookTaintRefusal`. */
   lookedThisTurn?: LookKind;
-  /** After her lead, wait this long (cancel honoured) before a screen picture is sent: a spoken ask. */
+  /** After her lead, wait this long (cancel honoured) before the picture is sent: a spoken ask. */
   lookPauseMs?: number;
   /** The owner's request closed: a picture not yet sent is dropped, and one being sent is called off. */
   signal?: AbortSignal;
@@ -1328,7 +1331,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       emitStep(reader.flush());
     }
     // Asked out loud: a moment after "Let me look at your screen." to call it off before the picture is sent.
-    if (lookImage && input.look?.kind === "screen" && (input.lookPauseMs ?? 0) > 0) await pauseFor(input.lookPauseMs!, input.signal);
+    if (lookImage && (input.lookPauseMs ?? 0) > 0) await pauseFor(input.lookPauseMs!, input.signal);
     if (lookImage && input.signal?.aborted) {
       lookImage = undefined;
       lookNoteLine = lookDroppedNote(input.look!.kind);

@@ -4,6 +4,8 @@ import SwiftUI
 /// A small glass pill under the menu bar that shows she's listening, thinking or talking
 /// while you're in another app, or with the window closed (native talk), plus a short note
 /// when a talk didn't go through. It never takes focus and ignores clicks except its own.
+/// While camera mode is on it always shows outside the stage (whatever the listening-pill
+/// setting): the camera never runs without a Nefarith sign that says so, and a way to turn it off.
 ///
 /// Cheap by construction: one Canvas (her mark) at 60 fps or less while she's active, and the
 /// SwiftUI content is removed once the pill has left, so nothing ticks while it's hidden.
@@ -13,10 +15,11 @@ final class ListeningHUDController {
     private let panel: NSPanel
     private let state = HUDState()
     private var hideTask: Task<Void, Never>?
+    private var focusObservers: [NSObjectProtocol] = []
     /// Room for the widest note and its button, three lines of a reminder, and the glass's shadow.
     private static let size = NSSize(width: 480, height: 120)
 
-    init(model: AppModel, onAction: @escaping () -> Void) {
+    init(model: AppModel, onAction: @escaping () -> Void, onCameraOff: @escaping () -> Void) {
         self.model = model
         panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 120),
@@ -29,11 +32,24 @@ final class ListeningHUDController {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        let host = ClickThroughHostingView(rootView: AnyView(ListeningPill(state: state, onAction: onAction).environment(model)))
+        let host = ClickThroughHostingView(rootView: AnyView(ListeningPill(state: state, onAction: onAction, onCameraOff: onCameraOff).environment(model)))
         // The panel keeps its size; the pill grows and shrinks inside it.
         host.sizingOptions = []
         panel.contentView = host
         observe()
+        // The stage's own pill covers camera mode only while the stage is in front, so leaving it
+        // (another app, the window closed) brings this one back.
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            focusObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.focusChanged() }
+            })
+        }
+    }
+
+    private func focusChanged() {
+        guard model.cameraMode else { return }
+        update()
     }
 
     private func observe() {
@@ -43,6 +59,7 @@ final class ListeningHUDController {
             _ = model.talkNotice
             _ = model.talkNote
             _ = model.looking
+            _ = model.cameraMode
             _ = model.menuBarPopoverOpen
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -58,7 +75,9 @@ final class ListeningHUDController {
         // popover says the same things itself, so the pill waits while it's open.
         let active = model.presence != .idle && model.prefs.showListeningHUD
         // Asking for Accessibility shows even over the stage: it's the only place its button is.
-        let show = (active || model.talkNotice != nil || model.talkNote != nil) && (!theatreFront || model.talkNotice?.showsOverTheatre == true) && !model.menuBarPopoverOpen
+        let talk = (active || model.talkNotice != nil || model.talkNote != nil) && (!theatreFront || model.talkNotice?.showsOverTheatre == true) && !model.menuBarPopoverOpen
+        // Camera mode: always, except on the stage, which shows its own "Camera on" with Turn off.
+        let show = talk || (model.cameraMode && !theatreFront)
         hideTask?.cancel()
         if show {
             position()
@@ -106,11 +125,12 @@ private final class ClickThroughHostingView: NSHostingView<AnyView> {
 private struct ListeningPill: View {
     let state: HUDState
     let onAction: () -> Void
+    let onCameraOff: () -> Void
 
     var body: some View {
         ZStack(alignment: .top) {
             if state.mounted {
-                PillBody(state: state, onAction: onAction)
+                PillBody(state: state, onAction: onAction, onCameraOff: onCameraOff)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -128,6 +148,7 @@ private struct PillBody: View {
     @Namespace private var glass
     let state: HUDState
     let onAction: () -> Void
+    let onCameraOff: () -> Void
 
     var body: some View {
         let companion = model.onStage
@@ -154,6 +175,21 @@ private struct PillBody: View {
                     .glassEffectID("action", in: glass)
                     .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .leading)))
                     .help("Opens Privacy & Security › Microphone")
+                } else if model.cameraMode {
+                    Button(action: onCameraOff) {
+                        Text("Turn off")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .frame(height: Self.height(notice))
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidSurface(Capsule(), tint: legibility, interactive: true)
+                    .glassEffectID("camera", in: glass)
+                    .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .leading)))
+                    .accessibilityLabel("Turn the camera off")
+                    .help("Turns the camera off")
                 }
             }
         }
@@ -164,6 +200,7 @@ private struct PillBody: View {
         .animation(state.visible ? (reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.45, bounce: 0.22)) : .easeIn(duration: 0.18), value: state.visible)
         .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0.2), value: notice)
         .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.38, bounce: 0.12), value: model.presence)
+        .animation(reduceMotion ? .easeOut(duration: 0.18) : .spring(duration: 0.42, bounce: 0.2), value: model.cameraMode)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 6)
     }
@@ -182,9 +219,22 @@ private struct PillBody: View {
             }
             .frame(width: 30, height: 30)
             VStack(alignment: .leading, spacing: 0) {
-                Text(companion.fullName)
-                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                    .foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    Text(companion.fullName)
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if model.cameraMode {
+                        // Camera mode: the camera stays on while you talk (the camera light says so too).
+                        Label {
+                            Text("Camera on").foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "video.fill").foregroundStyle(.green)
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .font(.caption.weight(.semibold))
+                        .transition(.opacity)
+                    }
+                }
                 if let words = reminderWords(notice) {
                     // A reminder going off with the window closed: her own words, as she says them.
                     Text(words)
@@ -240,7 +290,7 @@ private struct PillBody: View {
         case (.thinking, _): model.looking?.caption ?? "Thinking"
         case (.speaking, false): "Talking"
         case (.speaking, true): "Talking, then listening"
-        case (.idle, _): " "
+        case (.idle, _): model.cameraMode ? "A picture with each message" : " "
         }
     }
 

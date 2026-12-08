@@ -7,8 +7,9 @@ struct LookDestination: Decodable, Sendable, Equatable {
     /// Claude calls go through a gateway in front of Anthropic (NEF_ANTHROPIC_BASE_URL).
     let viaGateway: Bool
 
-    /// "api.openai.com", or "your gateway at gw.example:8080, which passes it on to Anthropic".
-    var phrase: String { viaGateway ? "your gateway at \(host), which passes it on to Anthropic" : host }
+    /// "api.openai.com", or "your gateway at gw.example:8080, which passes it on to Anthropic and may
+    /// keep it in its cache for up to an hour" (the gateway adds cache markers to Claude calls).
+    var phrase: String { viaGateway ? "your gateway at \(host), which passes it on to Anthropic and may keep it in its cache for up to an hour" : host }
 }
 
 /// "Look at your screen when you ask" and "Look at you through the camera when you ask" (Settings ›

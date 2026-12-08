@@ -26,17 +26,32 @@ struct CaptureRequest: Sendable, Equatable {
     var kind: CaptureKind
     /// The longest side the hub wants, in pixels; never more than `CaptureRules.maxEdge`.
     var maxEdge: Int
+    /// Why the hub wants it: one look the owner asked for, the first look of camera mode, or camera
+    /// mode's frame for a message.
+    var purpose: CapturePurpose
 
-    /// `{id, family: "capture", op: "screen" | "camera", params: {maxEdge}}`; nil for anything else.
+    /// `{id, family: "capture", op: "screen" | "camera", params: {maxEdge, purpose}}`; nil for anything else.
     nonisolated init?(json: [String: Any]) {
         guard let id = json["id"] as? String, UUID(uuidString: id) != nil,
               json["family"] as? String == "capture",
               let op = json["op"] as? String, let kind = CaptureKind(rawValue: op) else { return nil }
-        let asked = (json["params"] as? [String: Any])?["maxEdge"] as? Int ?? CaptureRules.maxEdge
+        let params = json["params"] as? [String: Any]
+        let asked = params?["maxEdge"] as? Int ?? CaptureRules.maxEdge
         self.id = id
         self.kind = kind
         self.maxEdge = min(max(asked, 256), CaptureRules.maxEdge)
+        self.purpose = (params?["purpose"] as? String).flatMap(CapturePurpose.init(rawValue:)) ?? .ask
     }
+
+    /// Camera mode's pictures come only from its running session: with none here, the hub and this
+    /// Mac disagree, and the request is refused (and the hub told camera mode is off).
+    nonisolated func needsLiveCamera() -> Bool {
+        kind == .camera && purpose != .ask
+    }
+}
+
+enum CapturePurpose: String, Sendable {
+    case ask, keep, frame
 }
 
 /// One on-screen window, as `CGWindowListCopyWindowInfo` lists them (front to back).

@@ -54,7 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyDockPolicy(windowOpen: true)
         NSApp.mainMenu = MainMenu.build(target: self)
         statusItem = StatusItemController(model: model, actions: self)
-        hud = ListeningHUDController(model: model, onAction: { [weak self] in self?.nativeTalk.openNoticeSettings() })
+        hud = ListeningHUDController(
+            model: model,
+            onAction: { [weak self] in self?.nativeTalk.openNoticeSettings() },
+            onCameraOff: { [weak self] in self?.hubEvents.turnCameraModeOff() })
         registerShortcuts()
         observePreferences()
         macPresence.start()
@@ -158,6 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // The camera goes off with the app, whatever camera mode was doing.
+        hubEvents.endCameraModeForQuit()
         model.services.stopAll()
     }
 

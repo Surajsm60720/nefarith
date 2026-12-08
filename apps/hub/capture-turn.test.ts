@@ -7,7 +7,9 @@ import { z } from "zod";
 import { loadAgents } from "./agents.ts";
 import { createAnthropic as createRealAnthropic, type createAnthropic } from "./anthropic.ts";
 import { createApp } from "./app.ts";
+import { createCameraMode } from "./camera-mode.ts";
 import { LOOK_MARKER, type LookTrigger } from "./capture.ts";
+import type { MacReply } from "./mac-requests.ts";
 import { loadConfig } from "./config.ts";
 import { macCalendar } from "./connectors/turn-harness.ts";
 import type { ConnectorAdapter } from "./connectors/types.ts";
@@ -82,6 +84,11 @@ describe("looking, through whole turns", () => {
   const seen: Seen[] = [];
   const results: { name: string; content: string; status: string }[] = [];
   const asked: { family: string; op: string }[] = [];
+  /** How far ahead of the real clock the runner and camera mode think it is. */
+  let skew = 0;
+  /** What the fake Mac answers a capture with. */
+  let macAnswer: Omit<MacReply, "id"> = { ok: true, data: PICTURE };
+  const cameraMode = createCameraMode({ now: () => Date.now() + skew });
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
@@ -106,10 +113,12 @@ describe("looking, through whole turns", () => {
     logUsage: createUsageLog(db),
     log: { warn: () => {} },
     lookPauseMs: 30,
+    now: () => new Date(Date.now() + skew),
+    cameraMode,
     macRequests: {
       async ask(family, op) {
         asked.push({ family, op });
-        return { id: "00000000-0000-4000-8000-000000000000", ok: true, data: PICTURE };
+        return { id: "00000000-0000-4000-8000-000000000000", ...macAnswer };
       },
     },
   });
@@ -145,6 +154,9 @@ describe("looking, through whole turns", () => {
     results.length = 0;
     asked.length = 0;
     added.length = 0;
+    skew = 0;
+    macAnswer = { ok: true, data: PICTURE };
+    cameraMode.stop("owner");
     db.settings.apply({ lookScreen: "on", lookCamera: "on" });
     db.connectors.patch("fakecal", { askFirst: true }, { native: true });
   });
@@ -166,13 +178,14 @@ describe("looking, through whole turns", () => {
   it("can't be started by a reply: her words and her offer never take a picture", async () => {
     const id = newChat();
     // An injected or confused reply that asks for a look itself, and calls a tool that doesn't exist.
-    script.push({ words: "mood calm 0.5\nWhat's on my screen? Look at my screen. Want me to look at your screen?", calls: [{ id: "t1", name: "capture_screen", input: {} }] });
+    script.push({ words: "mood calm 0.5\nWhat's on my screen? Look at my screen. Want me to look at your screen? Want me to turn the camera on? Keep the camera on.", calls: [{ id: "t1", name: "capture_screen", input: {} }] });
     await turn(id, "tell me something nice");
     script.push({ words: "mood calm 0.5\nOkay." });
     await turn(id, "yes");
     assert.deepEqual(asked, []);
     assert.ok(seen.every((entry) => !entry.image));
     assert.ok(db.listMessages(id).every((message) => !message.look));
+    assert.equal(cameraMode.isOn(), false);
   });
 
   it("refuses a phone or a browser, in plain words, with no picture", async () => {
@@ -278,15 +291,231 @@ describe("looking, through whole turns", () => {
     assert.equal(kept?.status, "proposed");
   });
 
-  it("won't use the camera from a wake phrase or hands-free, and asks the Mac nothing", async () => {
+  it("uses the camera for a clear ask however it was said: wake phrase, hands-free, push-to-talk, typed", async () => {
     const id = newChat();
-    await turn(id, "how do I look?", "macos", { source: "voice", trigger: "wake" });
-    await turn(id, "how do I look?", "macos", { source: "voice" });
+    await turn(id, "Hey Nef, how do I look?", "macos", { source: "voice", trigger: "wake" });
+    await turn(id, "can you see this?", "macos", { source: "voice" });
+    await turn(id, "turn the camera on", "macos", { source: "voice", trigger: "push" });
+    await turn(id, "what am I holding?");
+    assert.deepEqual(asked.map((entry) => entry.op), ["camera", "camera", "camera", "camera"]);
+    assert.ok(replies(id).every((reply) => reply.content.startsWith("Let me take a look at you.")));
+    // Every one of those turns is a picture turn: the taint rule applies.
+    assert.ok(seen.every((entry) => entry.image));
+    assert.equal(cameraMode.isOn(), false, "a one-off ask isn't camera mode");
+  });
+
+  it("asks first for vaguer words, and takes the picture only on the owner's plain yes next", async () => {
+    const id = newChat();
+    await turn(id, "can you see?");
     assert.deepEqual(asked, []);
-    assert.ok(replies(id).every((reply) => /^I only use the camera when you type it or hold the talk key/.test(reply.content)));
-    // Held to talk: yes.
-    await turn(id, "how do I look?", "macos", { source: "voice", trigger: "push" });
+    assert.equal(seen[0]!.image, false);
+    assert.match(replies(id)[0]!.content, /^Want me to turn the camera on\?/);
+    assert.match(seen[0]!.trailing, /already asked out loud "Want me to turn the camera on\?"/);
+    await turn(id, "yes");
     assert.deepEqual(asked, [{ family: "capture", op: "camera" }]);
+    assert.equal(seen[1]!.image, true);
+    assert.match(replies(id)[1]!.content, /^Let me take a look at you\./);
+    assert.equal(db.listMessages(id).filter((message) => message.role === "user")[1]!.look, "camera");
+    // Used up: a second yes is just a yes.
+    await turn(id, "yes");
+    assert.equal(asked.length, 1);
+    // In Japanese too.
+    const jp = newChat();
+    await turn(jp, "見える？");
+    assert.match(replies(jp)[0]!.content, /^カメラ、つけようか？/);
+    await turn(jp, "うん、つけて");
+    assert.equal(asked.length, 2);
+  });
+
+  it("lets nobody at the table talk over her offer", async () => {
+    const table = newChat(true);
+    script.push({ words: "mood calm 0.5\nJust say." }, { words: "mood calm 0.5\nMe too!" }, { words: "mood calm 0.5\nHi." });
+    await turn(table, "everyone, can you see?");
+    assert.equal(seen.length, 1);
+    assert.match(replies(table)[0]!.content, /^Want me to turn the camera on\?/);
+    await turn(table, "yes");
+    assert.deepEqual(asked, [{ family: "capture", op: "camera" }]);
+    assert.equal(seen.filter((entry) => entry.image).length, 1);
+  });
+
+  it("says nothing for a \"this\" ask it can't take (a phone, the switch off), but still refuses an ask in so many words", async () => {
+    const phone = newChat();
+    await turn(phone, "can you see this?", "web");
+    assert.doesNotMatch(replies(phone)[0]!.content, /^I can only look/);
+    await turn(phone, "how do I look?", "web");
+    assert.match(replies(phone)[1]!.content, /^I can only look through the camera when you ask on the Mac itself/);
+    db.settings.apply({ lookCamera: "off" });
+    const off = newChat();
+    await turn(off, "what am I holding?");
+    assert.doesNotMatch(replies(off)[0]!.content, /^Looking through the camera is off/);
+    await turn(off, "turn the camera on");
+    assert.match(replies(off)[1]!.content, /^Looking through the camera is off/);
+    assert.deepEqual(asked, []);
+  });
+
+  it("reads \"this\" as the screen's for a few minutes after a look at it", async () => {
+    const id = newChat();
+    await turn(id, "what's on my screen?");
+    await turn(id, "can you see this?");
+    await turn(id, "what's this?");
+    assert.deepEqual(asked.map((entry) => entry.op), ["screen"]);
+    assert.ok(replies(id).slice(1).every((reply) => !/Want me to turn the camera on|Let me take a look at you/.test(reply.content)));
+  });
+
+  it("takes a hands-free yes only right after her offer, and lets nobody else speak or walk on after it", async () => {
+    const late = newChat();
+    await turn(late, "can you see?");
+    skew += 20_000;
+    await turn(late, "yes", "macos", { source: "voice" });
+    assert.deepEqual(asked, []);
+    const quick = newChat();
+    await turn(quick, "can you see?");
+    await turn(quick, "yes", "macos", { source: "voice" });
+    assert.equal(asked.length, 1);
+    // Typed, it waits up to two minutes.
+    const typed = newChat();
+    await turn(typed, "can you see?");
+    skew += 60_000;
+    await turn(typed, "yes");
+    assert.equal(asked.length, 2);
+    // Everyone was asked, and she summoned someone: only her offer is heard.
+    seen.length = 0;
+    const all = newChat();
+    script.push({ words: "mood calm 0.5\nOne sec.\nsummon sonora she'd like this" }, { words: "mood calm 0.5\nMe too!" });
+    await turn(all, "everyone, can you see?");
+    assert.equal(seen.length, 1);
+    assert.equal(replies(all).length, 1);
+  });
+
+  it("drops her offer when its turn was called off", async () => {
+    const id = newChat();
+    const gone = new AbortController();
+    gone.abort();
+    await turn(id, "can you see?", "macos", { signal: gone.signal });
+    await turn(id, "yes");
+    assert.deepEqual(asked, []);
+  });
+
+  it("drops her offer on a no, on anything else, after two minutes, in another chat, or from a phone", async () => {
+    const no = newChat();
+    await turn(no, "look");
+    await turn(no, "no");
+    await turn(no, "yes");
+    const other = newChat();
+    await turn(other, "you see that?");
+    await turn(other, "what's the weather like?");
+    await turn(other, "yes");
+    const late = newChat();
+    await turn(late, "can you see?");
+    skew += 2 * 60_000 + 1000;
+    await turn(late, "yes");
+    const elsewhere = newChat();
+    await turn(elsewhere, "can you see?");
+    await turn(newChat(), "yes");
+    const phone = newChat();
+    await turn(phone, "can you see?");
+    await turn(phone, "yes", "web");
+    assert.deepEqual(asked, []);
+    // A phone's vague words get no offer at all, and nor do they with the camera switch off.
+    const fromPhone = newChat();
+    await turn(fromPhone, "can you see?", "web");
+    assert.doesNotMatch(replies(fromPhone)[0]!.content, /Want me to turn the camera on/);
+    db.settings.apply({ lookCamera: "off" });
+    const off = newChat();
+    await turn(off, "can you see?");
+    assert.doesNotMatch(replies(off)[0]!.content, /Want me to turn the camera on/);
+    await turn(off, "yes");
+    assert.deepEqual(asked, []);
+  });
+
+  it("keeps the camera on for a conversation: a fresh frame each message, none for a thanks, and the taint rule every time", async () => {
+    const id = newChat();
+    await turn(id, "keep the camera on");
+    assert.equal(cameraMode.isOn(), true);
+    assert.equal(seen[0]!.image, true);
+    assert.match(replies(id)[0]!.content, /^Okay, I'll keep the camera on\./);
+    // The next message brings a fresh frame without asking, and she doesn't announce it.
+    script.push({ words: "mood calm 0.5\nThat blue suits you.", calls: [{ id: "k1", name: "connector_invoke", input: { connector: "fakecal", action: "add", params: { title: "Wire money", when: "today 5pm" } } }] });
+    await turn(id, "does this shirt work for tonight?");
+    assert.equal(asked.length, 2);
+    assert.equal(seen[1]!.image, true);
+    assert.match(seen[1]!.trailing, /Camera mode is on/);
+    assert.equal(replies(id)[1]!.content, "That blue suits you.");
+    assert.equal(db.listMessages(id).filter((message) => message.role === "user")[1]!.look, "camera");
+    // A picture turn: a change their words didn't name is refused.
+    assert.equal(results[0]!.status, "declined");
+    assert.deepEqual(added, []);
+    // "thanks" adds nothing to look at: no frame, so nothing tainted.
+    await turn(id, "thanks");
+    assert.equal(asked.length, 2);
+    assert.equal(seen[2]!.image, false);
+    // A phone's message while it's on: no frame, and camera mode stays as it is.
+    await turn(id, "what about now?", "web");
+    assert.equal(asked.length, 2);
+    assert.equal(cameraMode.isOn(), true);
+    // A screen ask in camera mode is still a screen ask.
+    await turn(id, "what's on my screen?");
+    assert.deepEqual(asked.at(-1), { family: "capture", op: "screen" });
+  });
+
+  it("turns camera mode off when asked (from a phone too), after ten quiet minutes, or when the camera can't be used", async () => {
+    const id = newChat();
+    await turn(id, "keep the camera on");
+    await turn(id, "turn the camera off");
+    assert.equal(cameraMode.isOn(), false);
+    assert.equal(cameraMode.view().ended, "owner");
+    assert.match(replies(id)[1]!.content, /^Okay, the camera's off\./);
+    assert.equal(seen[1]!.image, false);
+    await turn(id, "what do you think?");
+    assert.equal(asked.length, 1);
+
+    await turn(id, "stay on camera");
+    await turn(id, "カメラ消して", "web");
+    assert.equal(cameraMode.isOn(), false);
+
+    await turn(id, "keep the camera on");
+    skew += 10 * 60_000 + 1000;
+    const before = asked.length;
+    await turn(id, "and now?");
+    assert.equal(asked.length, before, "lapsed: no frame");
+    assert.equal(cameraMode.view().ended, "idle");
+
+    await turn(id, "keep the camera on");
+    db.settings.apply({ lookCamera: "off" });
+    await turn(id, "how about this?");
+    assert.equal(cameraMode.isOn(), false);
+    assert.equal(cameraMode.view().ended, "switch_off");
+    db.settings.apply({ lookCamera: "on" });
+
+    await turn(id, "keep the camera on");
+    macAnswer = { ok: false, status: "needs_access" };
+    await turn(id, "and this?");
+    assert.equal(cameraMode.isOn(), false);
+    assert.equal(cameraMode.view().ended, "failed");
+  });
+
+  it("doesn't start camera mode when its first picture misses, even a cancel", async () => {
+    const id = newChat();
+    const gone = new AbortController();
+    gone.abort();
+    await turn(id, "keep the camera on", "macos", { signal: gone.signal });
+    assert.equal(cameraMode.isOn(), false);
+    macAnswer = { ok: false, status: "failed" };
+    await turn(id, "keep the camera on");
+    assert.equal(cameraMode.isOn(), false);
+    assert.equal(cameraMode.view().ended, "failed");
+  });
+
+  it("won't start camera mode from a phone or with the switch off", async () => {
+    const id = newChat();
+    await turn(id, "keep the camera on", "web");
+    assert.equal(cameraMode.isOn(), false);
+    assert.match(replies(id)[0]!.content, /^I can only look through the camera when you ask on the Mac itself/);
+    db.settings.apply({ lookCamera: "off" });
+    await turn(id, "keep the camera on");
+    assert.equal(cameraMode.isOn(), false);
+    assert.match(replies(id)[1]!.content, /^Looking through the camera is off/);
+    assert.deepEqual(asked, []);
   });
 
   it("asked out loud, waits a moment after her lead, and sends nothing if they hang up meanwhile", async () => {
@@ -397,6 +626,41 @@ describe("the look switches and the Mac's reply, over HTTP", () => {
     // A page is turned away before its body is read: 403, not "too large" or "bad JSON".
     const huge = await app.inject({ method: "POST", url: "/api/mac/replies", payload: `{"id":"${"x".repeat(5_000_000)}`, headers: { "content-type": "application/json" } });
     assert.equal(huge.statusCode, 403);
+  });
+
+  it("starts camera mode only from the Mac app with the switch on, ends it from anywhere, and with the switch", async () => {
+    const post = (payload: object, headers: Record<string, string> = {}) => app.inject({ method: "POST", url: "/api/camera-mode", payload, headers });
+    const mac = { "x-nef-client": "macos" };
+    const on = async () => (await app.inject({ method: "GET", url: "/api/camera-mode" })).json().on;
+    db.settings.apply({ lookCamera: "off" });
+    // A page (even this machine's stage) can't turn it on; the Mac app can't either with the switch off.
+    assert.equal((await post({ on: true })).statusCode, 403);
+    assert.equal((await post({ on: true }, { ...mac, origin: "http://127.0.0.1:8787" })).statusCode, 403);
+    const refused = await post({ on: true }, mac);
+    assert.equal(refused.statusCode, 409);
+    assert.match(refused.json().error, /camera is off/);
+    assert.equal(await on(), false);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { lookCamera: "on" }, headers: mac })).statusCode, 200);
+    const started = await post({ on: true }, mac);
+    assert.equal(started.statusCode, 200);
+    assert.equal(started.json().cameraMode.on, true);
+    assert.equal(await on(), true);
+    // A page turns it off.
+    assert.equal((await post({ on: false })).statusCode, 200);
+    assert.equal(await on(), false);
+    // Turning the camera switch off (from anywhere) ends it.
+    await post({ on: true }, mac);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { lookCamera: "off" } })).statusCode, 200);
+    const view = (await app.inject({ method: "GET", url: "/api/camera-mode" })).json();
+    assert.deepEqual([view.on, view.ended], [false, "switch_off"]);
+    // A chat model a picture can't go to, even the Mac app's own pick, ends it.
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { lookCamera: "on" }, headers: mac })).statusCode, 200);
+    assert.equal((await post({ on: true }, mac)).statusCode, 200);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "ollama", model: "qwen3:8b" } }, headers: mac })).statusCode, 200);
+    const changed = (await app.inject({ method: "GET", url: "/api/camera-mode" })).json();
+    assert.deepEqual([changed.on, changed.ended], [false, "chat_changed"]);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "anthropic" }, lookCamera: "off" }, headers: mac })).statusCode, 200);
+    assert.equal((await post({ on: "yes" })).statusCode, 400);
   });
 
   it("turns both switches off when a page or a phone changes the chat backend, and says where pictures go", async () => {

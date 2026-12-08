@@ -21,7 +21,7 @@ export type HubSettings = {
 /** The two look switches, as the Mac app's Settings › Permissions names them. */
 export const LOOK_SWITCHES = [
   { key: "lookScreen", title: "Your screen", body: "When you ask “what's on my screen?”, she looks once." },
-  { key: "lookCamera", title: "The camera", body: "When you ask “how do I look?”, she takes one photo." },
+  { key: "lookCamera", title: "The camera", body: "When you ask “how do I look?”, she takes one photo. Ask her to keep the camera on, and each message brings a fresh one." },
 ] as const;
 
 export type ReplyLanguage = "auto" | "en" | "jp";
@@ -69,18 +69,20 @@ export function voiceOnAtLoad(saved: string | null, override: VoiceOverride | nu
 }
 
 /** The `settings` event on /api/events: a shared setting changed on some surface. */
-export type SettingsEvent = { changed: string[]; speakReplies?: HubSettings["speakReplies"] };
+export type SettingsEvent = { changed: string[]; speakReplies?: HubSettings["speakReplies"]; lookCamera?: "on" | "off" };
 
 export function parseSettingsEvent(data: string): SettingsEvent | null {
   try {
-    const value = JSON.parse(data) as { changed?: unknown; speakReplies?: { value?: unknown; source?: unknown } };
+    const value = JSON.parse(data) as { changed?: unknown; speakReplies?: { value?: unknown; source?: unknown }; lookCamera?: { value?: unknown } };
     if (!Array.isArray(value.changed) || !value.changed.every((key) => typeof key === "string")) return null;
     const speak = value.speakReplies;
     const speakReplies =
       speak && typeof speak.value === "boolean" && (speak.source === "owner" || speak.source === "env" || speak.source === "default")
         ? { value: speak.value, source: speak.source as SettingSource }
         : undefined;
-    return { changed: value.changed as string[], ...(speakReplies ? { speakReplies } : {}) };
+    const camera = value.lookCamera?.value;
+    const lookCamera = camera === "on" || camera === "off" ? camera : undefined;
+    return { changed: value.changed as string[], ...(speakReplies ? { speakReplies } : {}), ...(lookCamera ? { lookCamera } : {}) };
   } catch {
     return null;
   }

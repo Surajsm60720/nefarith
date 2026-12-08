@@ -35,7 +35,7 @@ export function lazySse(reply: FastifyReply) {
  * once, get `: ping` every `pingMs` so proxies and sleep don't drop them, and
  * receive every broadcast event.
  */
-export function createEventStream(args: { pingMs?: number } = {}) {
+export function createEventStream(args: { pingMs?: number; onNativeGone?: () => void } = {}) {
   const clients = new Set<FastifyReply>();
   /** Streams opened by the Mac app (`x-nef-client: macos`, no Origin): the only ones sent Mac requests. */
   const native = new Set<FastifyReply>();
@@ -63,9 +63,11 @@ export function createEventStream(args: { pingMs?: number } = {}) {
       if (opts.deviceId) deviceOf.set(reply, opts.deviceId);
       reply.raw.on("close", () => {
         clients.delete(reply);
-        native.delete(reply);
+        const wasNative = native.delete(reply);
         deviceOf.delete(reply);
         stopPing();
+        // The Mac app's last stream: it quit or lost the hub (camera mode ends, app.ts).
+        if (wasNative && !native.size) args.onNativeGone?.();
       });
       for (const [event, data] of initial) writeSse(reply, event, data);
       if (!ping) {

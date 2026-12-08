@@ -740,6 +740,54 @@ html[data-native="macos"] .topbar {
   }
 }
 
+/* Camera mode: the camera stays on, so the stage says so for as long as it does, with a way out. */
+.camera-cue {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--night-3) 72%, transparent);
+  border: 1px solid color-mix(in oklab, var(--glow) 40%, var(--hairline));
+  box-shadow: var(--float-shadow);
+  color: var(--moon);
+  font-size: 0.84rem;
+  font-weight: 600;
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+
+.camera-cue-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--glow);
+}
+
+.camera-cue-off {
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.1);
+  color: var(--moon);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.camera-cue-off:hover {
+  background: rgb(255 255 255 / 0.18);
+}
+
+.camera-cue-off:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
+}
+
 /* Under the owner's line in the script: she looked, and nothing was kept. */
 .line-look {
   font-size: 0.8rem;
@@ -1608,6 +1656,68 @@ html[data-native="macos"] .topbar {
   outline-offset: 2px;
 }
 
+/* Room for the camera button between the words and Send (in the Mac app, with the camera switch on). */
+.composer.with-camera {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
+/* The camera button: quiet until camera mode is on, then lit in her colour like the camera light it stands for. */
+.camera-toggle {
+  width: 40px;
+  height: 40px;
+  margin: 3px 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.06);
+  color: var(--moon-dim);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, transform 160ms var(--ease-out);
+}
+
+.camera-toggle svg {
+  width: 20px;
+  height: 20px;
+}
+
+.camera-toggle:hover {
+  border-color: color-mix(in oklab, var(--glow) 60%, transparent);
+  color: var(--moon);
+}
+
+.camera-toggle:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.camera-toggle:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
+}
+
+.camera-toggle[aria-pressed="true"] {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--glow) 30%, var(--night));
+  color: var(--glow);
+}
+
+.camera-toggle:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .camera-toggle,
+  .camera-cue-off {
+    transition: none;
+  }
+
+  .camera-toggle:active:not(:disabled) {
+    transform: none;
+  }
+}
+
 /* Nothing typed: the button steps back so the mic leads. */
 .send:disabled {
   background: rgb(255 255 255 / 0.06);
@@ -1999,8 +2109,15 @@ html[data-native="macos"] .menu-head {
   .pill,
   .segmented button,
   .replay,
-  .rail-tab {
+  .rail-tab,
+  .camera-cue-off {
     min-height: 44px;
+  }
+
+  .camera-toggle {
+    width: 44px;
+    height: 44px;
+    margin: 1px 0;
   }
 
   .talk-hint-touch {

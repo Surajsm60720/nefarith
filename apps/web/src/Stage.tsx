@@ -56,6 +56,11 @@ type Props = {
   gloss?: string;
   /** She's looking at the owner's screen, or at them through the camera, for this turn. */
   looking?: "screen" | "camera" | null;
+  /** Camera mode is on (apps/hub/camera-mode.ts): "Camera on" with Turn off, on every surface. */
+  cameraOn?: boolean;
+  /** "Camera on" in the Mac app; "Mac camera on" anywhere else, since it's the Mac's camera, not this device's. */
+  cameraLabel?: string;
+  onCameraOff?: () => void;
   /** What the owner just said, shown above her line while she answers. */
   heard?: { text: string; gloss?: string; spoken: boolean } | null;
   /** Memory notes from this turn, above the dialogue box. */
@@ -83,6 +88,9 @@ export function Stage({
   gloss,
   heard,
   looking,
+  cameraOn,
+  cameraLabel = "Camera on",
+  onCameraOff,
   notes,
   lineActions,
 }: Props) {
@@ -121,7 +129,22 @@ export function Stage({
 
       <div className="stage-front">
         {notes}
-        {looking ? (
+        {cameraOn ? (
+          <div className="camera-cue">
+            <svg className="camera-cue-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="2.5" y="6.5" width="13" height="11" rx="2.6" fill="currentColor" />
+              <path d="M15.5 10.6 21 7.4v9.2l-5.5-3.2z" fill="currentColor" />
+            </svg>
+            <span role="status">{cameraLabel}</span>
+            {onCameraOff ? (
+              <button type="button" className="camera-cue-off" onClick={onCameraOff} aria-label="Turn the camera off">
+                Turn off
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {/* In camera mode every message brings a frame: "Camera on" already says so. */}
+        {looking && !(cameraOn && looking === "camera") ? (
           <p className="look-cue" role="status">
             <span className="look-dot" aria-hidden="true" />
             {looking === "screen" ? "Looking at your screen" : "Looking at you through the camera"}

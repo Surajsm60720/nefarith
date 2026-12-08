@@ -20,6 +20,16 @@ import Testing
         // Never bigger than the rule, whatever is asked; never silly small.
         #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "screen", "params": ["maxEdge": 8000]])?.maxEdge == 1568)
         #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "screen", "params": ["maxEdge": 10]])?.maxEdge == 256)
+        // Purpose: one look unless the hub says it's camera mode's.
+        #expect(screen.purpose == .ask)
+        #expect(screen.needsLiveCamera() == false)
+        let frame = try #require(CaptureRequest(json: ["id": id, "family": "capture", "op": "camera", "params": ["purpose": "frame"]]))
+        #expect(frame.purpose == .frame)
+        #expect(frame.needsLiveCamera())
+        #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "camera", "params": ["purpose": "keep"]])?.needsLiveCamera() == true)
+        #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "camera", "params": ["purpose": "ask"]])?.needsLiveCamera() == false)
+        #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "camera", "params": ["purpose": "weird"]])?.purpose == .ask)
+        #expect(CaptureRequest(json: ["id": id, "family": "capture", "op": "screen", "params": ["purpose": "frame"]])?.needsLiveCamera() == false)
         // Other families never read one as theirs.
         #expect(LocationRequest(json: ["id": id, "family": "capture", "op": "screen"]) == nil)
         #expect(CalendarRequest(json: ["id": id, "family": "capture", "op": "screen"]) == nil)
@@ -126,6 +136,6 @@ import Testing
         let direct = try JSONDecoder().decode(LookDestination.self, from: Data(#"{"host":"api.openai.com","viaGateway":false}"#.utf8))
         #expect(direct.phrase == "api.openai.com")
         let gateway = LookDestination(host: "gw.example:8080", viaGateway: true)
-        #expect(gateway.phrase == "your gateway at gw.example:8080, which passes it on to Anthropic")
+        #expect(gateway.phrase == "your gateway at gw.example:8080, which passes it on to Anthropic and may keep it in its cache for up to an hour")
     }
 }

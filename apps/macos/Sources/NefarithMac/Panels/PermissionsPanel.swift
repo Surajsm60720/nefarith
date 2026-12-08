@@ -67,13 +67,13 @@ private struct LookCard: View {
 
     private var footer: String {
         let to = destination.map { " at \($0.phrase)" } ?? ""
-        return "Only when you ask on this Mac, never from your phone. The picture goes to your chat model (\(model.llm.active.title))\(to) for that one answer and isn't kept. Changing the chat model on a phone or a web page turns both off. macOS asks for permission the first time."
+        return "Only when you ask on this Mac, never from your phone. The picture goes to your chat model (\(model.llm.active.title))\(to) for that one answer; Nefarith doesn't keep it. Changing the chat model on a phone or a web page turns both off. macOS asks for permission the first time."
     }
 
     var body: some View {
         SettingsCard(title: "Screen and camera", footer: problem ?? footer) {
             row(.screen, title: "Look at your screen when you ask", detail: "“What's on my screen?” One picture of the screen you're using. Nefarith's own windows are left out.", divider: true)
-            row(.camera, title: "Look at you through the camera when you ask", detail: "“How do I look?” One photo, then the camera turns off.", divider: false)
+            row(.camera, title: "Look at you through the camera when you ask", detail: "“How do I look?” or “Can you see this?”, typed or said. One photo, then the camera turns off. Say “keep the camera on”, or use the camera button on the stage, to keep it on while you talk; it turns off after 10 quiet minutes.", divider: false)
         }
         .task { destination = await SharedSettings.reconcileLooks(model) }
         // The chat model changed here: the footer names its host.

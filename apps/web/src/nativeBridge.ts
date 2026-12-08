@@ -12,6 +12,7 @@
  *                                    memory | notes | reminders | logs | chats; or the menu bar's
  *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
  *   { type: "swipe", target, amount, end? }  a two-finger swipe closing the drawer or the Script (swipe.ts)
+ *   { type: "cameraError", message }  the camera button's "keep the camera on" didn't go through: why (cameraMode.ts)
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -30,6 +31,8 @@
  *                                        camera picture the hub asks for only soon after one (MacCapture.swift)
  *   { type: "swipes", drawer, script, hscroll }  what a swipe may close now, and whether the pointer is over
  *                                        something that scrolls sideways (swipe.ts)
+ *   { type: "cameraMode", on }           the stage's camera button: the Mac app asks the hub to start (or end)
+ *                                        camera mode, which only it may start (apps/hub/camera-mode.ts)
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -49,6 +52,7 @@ export type NativeCommand =
   | { type: "refresh" }
   | { type: "roundtable" }
   | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" }
+  | { type: "cameraError"; message: string }
   | SwipeCommand;
 
 export type NativeMessage =
@@ -63,6 +67,7 @@ export type NativeMessage =
   | { type: "openApp"; name: string; id?: string }
   | { type: "clipboard"; text: string }
   | { type: "turn" }
+  | { type: "cameraMode"; on: boolean }
   | ({ type: "swipes" } & SwipeState)
   | ArrangeMessage
   | WindowMessage;
@@ -149,6 +154,7 @@ export function parseCommand(detail: unknown): NativeCommand | null {
   if (d.type === "open" && (d.view === "memory" || d.view === "memory.waiting" || d.view === "notes" || d.view === "reminders" || d.view === "logs" || d.view === "chats")) {
     return { type: "open", view: d.view };
   }
+  if (d.type === "cameraError" && typeof d.message === "string" && d.message) return { type: "cameraError", message: d.message.slice(0, 300) };
   if (d.type === "swipe") return parseSwipe(d);
   return null;
 }

@@ -68,8 +68,18 @@ final class HubEvents {
     var onSpeaker: (Bool, String, Int) -> Void = { _, _, _ in }
     private var task: Task<Void, Never>?
     private var generation = 0
-    /// One picture when the owner asks her to look (apps/hub/capture.ts).
+    /// One picture when the owner asks her to look (apps/hub/capture.ts), and camera mode's session.
     private lazy var capture = MacCapture(model: model)
+
+    /// The app is quitting: the camera goes off now, and the hub hears it if it still can.
+    func endCameraModeForQuit() {
+        capture.endCameraMode(model.cameraMode ? .quit : nil)
+    }
+
+    /// Turn off on the listening pill: the camera goes off now, and the hub hears it.
+    func turnCameraModeOff() {
+        capture.endCameraMode(.owner)
+    }
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -101,6 +111,8 @@ final class HubEvents {
             task = nil
             // Nothing can be confirmed with the hub down: no dot that can't be acted on.
             if model.memoriesWaiting != 0 { model.memoriesWaiting = 0 }
+            // Camera mode lives in the hub: without it, the camera goes off.
+            capture.endCameraMode(nil)
         }
     }
 
@@ -126,6 +138,8 @@ final class HubEvents {
             } catch {
                 if Task.isCancelled { break }
             }
+            // The stream dropped: the hub ends camera mode when this Mac's stream closes, so the camera goes off here too.
+            capture.endCameraMode(nil)
             attempt += 1
             try? await Task.sleep(for: .seconds(Self.backoff(attempt)))
         }
@@ -165,6 +179,9 @@ final class HubEvents {
             let id = event.json["changed"] as? String
             let account = event.json["refresh"] as? String
             Task { await connectors.hubEvent(refresh: account, id: id) }
+        case "camera_mode":
+            // Camera mode started or ended (apps/hub/camera-mode.ts): the session runs only while it's on.
+            if let mode = CameraModeEvent(json: event.json) { capture.cameraMode(mode.on) }
         case "mac_request":
             // Something only this Mac can do for a connector (Apple Calendar, Weather's location). Answered on /api/mac/replies.
             if let request = CalendarRequest(json: event.json) {

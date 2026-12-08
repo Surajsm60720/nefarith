@@ -54,6 +54,9 @@ final class AppModel {
     var reminderCaption: String?
     /// She's looking at the owner's screen or at them (MacCapture): the pill says so while she thinks.
     var looking: CaptureKind?
+    /// Camera mode is on and this Mac's camera session is running (CameraMode.swift): the pill says
+    /// "Camera on" during native talk, as the stage does.
+    var cameraMode = false
     /// When the owner last sent a message from this Mac (native talk, or the stage's own send):
     /// MacCapture takes a picture only soon after one.
     var turnSentAt: Date?

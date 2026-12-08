@@ -22,6 +22,8 @@ enum TheatreCommand {
     case openWaitingMemories
     /// "Invite Everyone": a roundtable with all five on stage.
     case roundtable
+    /// The stage's camera button didn't start camera mode: why, for the page's status line.
+    case cameraError(String)
 
     var json: String {
         switch self {
@@ -32,6 +34,9 @@ enum TheatreCommand {
         case .open(let view): #"{"type":"open","view":"\#(view.rawValue)"}"#
         case .openWaitingMemories: #"{"type":"open","view":"memory.waiting"}"#
         case .roundtable: #"{"type":"roundtable"}"#
+        case .cameraError(let message):
+            (try? JSONSerialization.data(withJSONObject: ["type": "cameraError", "message": message]))
+                .map { String(decoding: $0, as: UTF8.self) } ?? #"{"type":"cameraError","message":"The camera couldn't be turned on."}"#
         }
     }
 }
@@ -316,6 +321,17 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "turn":
             // The owner sent a message from the stage: a screen or camera picture may follow (MacCapture).
             model.turnSentAt = Date()
+        case "cameraMode":
+            // The stage's camera button: only this app may start camera mode (apps/hub/camera-mode.ts).
+            let on = message["on"] as? Bool ?? false
+            let prefs = model.prefs
+            if on, let problem = CameraModeRules.buttonProblem(lookCamera: prefs.lookCamera, capabilityOn: prefs.isEnabled(.camera)) {
+                send(.cameraError(problem))
+                break
+            }
+            Task { @MainActor [weak self] in
+                if let problem = await CameraModeClient.set(on, reason: on ? nil : .owner) { self?.send(.cameraError(problem)) }
+            }
         case "openApp", "window", "arrange":
             // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
             // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.

@@ -2,14 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { lookBlocks } from "./anthropic.ts";
 import {
+  cameraMaybe,
+  cameraModeAsk,
   captureAsked,
+  frameAddsNothing,
   lookDestination,
   lookHint,
   lookTaintRefusal,
   namesConnector,
   parseLookImage,
+  readLookAsk,
   takeLook,
+  thisElsewhereInChat,
   visionCapable,
+  yesToCameraOffer,
   type LookDeps,
 } from "./capture.ts";
 import { voiceTrigger } from "./listen.ts";
@@ -39,7 +45,7 @@ describe("what asks for a look", () => {
   it("tells her what she can do when a message is about seeing but took no picture", () => {
     const on = { lookScreen: { value: "on", source: "owner" }, lookCamera: { value: "on", source: "owner" } } as const;
     const off = { lookScreen: { value: "off", source: "default" }, lookCamera: { value: "off", source: "default" } } as const;
-    assert.match(lookHint("can you even use the camera?", on), /how do I look\?.*hold the talk key/);
+    assert.match(lookHint("can you even use the camera?", on), /how do I look\?.*keep the camera on/);
     assert.match(lookHint("do you have a camera?", off), /Settings › Permissions › Screen and camera/);
     assert.equal(lookHint("what's on my screen?", on), "", "a plain ask takes a picture instead");
     assert.equal(lookHint("what's the weather?", on), "");
@@ -83,6 +89,154 @@ describe("what asks for a look", () => {
     // "the screen" counts when it ends the ask.
     assert.equal(captureAsked("what's on the screen?"), "screen");
     assert.equal(captureAsked("look at the screen right now"), "screen");
+  });
+
+  it("reads the looser camera asks (r23), in English and Japanese", () => {
+    // In so many words: a picture at once, and a plain refusal when it can't be done.
+    for (const text of [
+      "turn your camera on",
+      "turn the camera on",
+      "Turn on the camera.",
+      "camera on",
+      "Camera on, please",
+      "use the camera",
+      "can you use the camera?",
+      "Hey Nef, turn the camera on",
+      "hey nef turn on the camera",
+      "can you see me?",
+      "turn the camera on and see this",
+      "turn on the camera and look at me",
+      "how do I look?",
+      "can you see how I look?",
+      "カメラつけて",
+      "カメラオンにして",
+      "カメラつけて、これ見て",
+    ]) {
+      assert.equal(captureAsked(text), "camera", text);
+      assert.equal(readLookAsk(text), "camera", text);
+    }
+    // Clearly held up to the camera, as the whole message (a greeting or her name may come first).
+    for (const text of [
+      "can you see this?",
+      "Can you see this right now?",
+      "Hey Nef, can you see this?",
+      "hey yuri can you see this",
+      "what am I holding?",
+      "what am I holding up?",
+      "What's this in my hand?",
+      "Nef, what is this I'm holding?",
+      "can you see what I'm holding?",
+      "これ見える？",
+      "ねえ、これ見える？",
+      "何持ってるかわかる？",
+      "何持ってる？",
+    ]) {
+      assert.equal(captureAsked(text), "camera", text);
+      assert.equal(readLookAsk(text), "camera_this", text);
+    }
+  });
+
+  it("keeps \"this\" on the screen when they say screen, page, window, tab, browser or app", () => {
+    for (const text of ["can you see this page?", "look at this tab", "what is this window?", "can you see this in my browser?", "look at this app", "このページ見て"]) {
+      assert.notEqual(captureAsked(text), "camera", text);
+      assert.notEqual(readLookAsk(text), "camera_maybe", text);
+    }
+    // The screen asks are as they were.
+    assert.equal(captureAsked("can you see this screen?"), "screen");
+    assert.equal(captureAsked("look at my screen"), "screen");
+  });
+
+  it("doesn't take the new camera forms from look-alikes (r23 negatives, and the review's)", () => {
+    for (const text of [
+      "turn the camera on in Zoom",
+      "can you turn the camera on for the meeting?",
+      "Zoomでカメラつけて",
+      "can you see this coming?",
+      "I can't see this",
+      "I can't see this, it's too small",
+      "これ見てた",
+      "これ見てから寝るね",
+      "don't turn the camera on",
+      "no need to use the camera",
+      "カメラつけないで",
+      "I turn the camera on every morning",
+      "did you see this coming",
+      "look at this mess I made of the project",
+      "what is this nonsense about taxes?",
+      "what am I holding back from you?",
+      "see this through to the end",
+      "Look at me go!",
+      "how do I look good in photos?",
+      "Can you see me at 3 tomorrow?",
+      "Can you check my screen time?",
+      "what's on my mind",
+      // The review's: "this" is something in the chat, not held up.
+      "Got this email from my bank today. What is this?",
+      "TypeError: x is undefined at line 3.\nwhat's this?",
+      "this cat video lol. look at this",
+      "So I made a new song. Can you see this?",
+      "I'm reading about Kafka. What's this?",
+      "no way. what is this?",
+      "lol, what's this?",
+      "この記事、これ見て",
+      "can you see this? https://example.com/a",
+      "can you see this video?",
+      "what's this `useEffect` doing?",
+      "can you see this error?",
+      "この動画、これ見える？",
+    ]) {
+      assert.equal(captureAsked(text), null, text);
+      assert.equal(readLookAsk(text), null, text);
+    }
+  });
+
+  it("reads \"this\" as not the camera right after a link or a look at the screen", () => {
+    const now = Date.parse("2026-12-08T10:00:00.000Z");
+    const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+    const link = [{ role: "user", content: "https://example.com/post", created_at: at(1) }, { role: "assistant", content: "Nice.", created_at: at(1) }];
+    const screen = [{ role: "user", content: "what's on my screen?", look: "screen", created_at: at(3) }, { role: "assistant", content: "A chart.", created_at: at(3) }];
+    const oldScreen = [{ role: "user", content: "what's on my screen?", look: "screen", created_at: at(6) }];
+    assert.equal(thisElsewhereInChat(link, now), true);
+    assert.equal(thisElsewhereInChat(screen, now), true);
+    assert.equal(thisElsewhereInChat(oldScreen, now), false);
+    assert.equal(thisElsewhereInChat([{ role: "user", content: "hi", created_at: at(1) }], now), false);
+    // Then a "this" ask, clear or vague, is nothing; an ask in so many words still counts.
+    assert.equal(readLookAsk("can you see this?", true), null);
+    assert.equal(readLookAsk("what's this?", true), null);
+    assert.equal(readLookAsk("look at this", true), null);
+    assert.equal(readLookAsk("how do I look?", true), "camera");
+    assert.equal(readLookAsk("what's on my screen?", true), "screen");
+  });
+
+  it("asks first for words that only might mean the camera", () => {
+    for (const text of ["can you see?", "Can you see anything?", "look", "Look!", "look here", "you see that?", "do you see it?", "Hey Nef, can you see?", "are you watching?", "what do you see?", "見て見て", "見える？", "ねえ、見える？", "ほら見て", "camera on?", "what's this?", "what is this?", "Wait, what's this?", "look at this", "Look at this!", "Okay, look at this.", "see this", "check this out", "これ見て", "ねえ、これ見て！"]) {
+      assert.equal(cameraMaybe(text), true, text);
+      assert.equal(readLookAsk(text), "camera_maybe", text);
+    }
+    for (const text of ["can you see this?", "Look, I'm tired.", "can you see my screen?", "I can't see", "you see that on the page?", "look at the logs", "見えない", "画面見える？", "can you see me at 3?", ""]) {
+      assert.notEqual(readLookAsk(text), "camera_maybe", text);
+    }
+  });
+
+  it("reads camera mode on and off, and leaves another app's camera alone", () => {
+    for (const text of ["keep the camera on", "Keep your camera on for a bit.", "stay on camera", "Hey Nef, keep the camera on", "can you keep the camera on?", "leave the camera on", "camera mode", "カメラつけたままにして", "カメラつけたままにしておいて"]) {
+      assert.equal(cameraModeAsk(text), "on", text);
+      assert.equal(readLookAsk(text), "camera_keep", text);
+    }
+    for (const text of ["turn the camera off", "Turn off the camera.", "camera off", "Okay, camera off please", "stop the camera", "don't keep the camera on", "stop looking at me", "カメラ消して", "カメラオフにして", "カメラ止めて"]) {
+      assert.equal(cameraModeAsk(text), "off", text);
+      assert.equal(readLookAsk(text), "camera_off", text);
+    }
+    for (const text of ["keep the camera on in Zoom", "should I keep the camera on during the meeting?", "I keep the camera on all day", "don't turn the camera off", "カメラ消さないで", "turn the camera on", "how do I look?"]) {
+      assert.equal(cameraModeAsk(text), null, text);
+    }
+  });
+
+  it("takes only a plain yes to her offer, and skips a frame for a thanks in camera mode", () => {
+    for (const text of ["yes", "Yeah.", "sure", "yes please", "sure, go ahead", "yes, turn it on", "ok do it", "うん", "うん、つけて", "お願い"]) assert.ok(yesToCameraOffer(text), text);
+    for (const text of ["no", "not now", "yes?", "what do you mean", "yes but first tell me the weather", "いや", ""]) assert.equal(yesToCameraOffer(text), false, text);
+    for (const text of ["thanks", "Thank you!", "ok", "lol", "haha", "ありがとう"]) assert.ok(frameAddsNothing(text), text);
+    for (const text of ["thanks, does this shirt work?", "what do you think?", "ok what about now"]) assert.equal(frameAddsNothing(text), false, text);
   });
 
   it("sends a picture only to a chat model that can see one", () => {
@@ -171,17 +325,22 @@ describe("taking a look", () => {
     assert.deepEqual([blind.ok, !blind.ok && blind.miss], [false, "no_vision"]);
   });
 
-  it("uses the camera only when typed or pushed-to-talk, never from a wake phrase or hands-free", async () => {
+  it("uses the camera from any clear ask, and says nothing first for camera mode's fresh frame", async () => {
     const camera = { ...on, lookCamera: on.lookScreen };
-    for (const trigger of ["wake", "handsfree"] as const) {
-      const look = await takeLook("camera", deps(never, { settings: camera, trigger }).deps);
-      assert.ok(!look.ok && look.miss === "voice_camera", trigger);
-      assert.match(look.lead, /type it or hold the talk key/);
-    }
     const ok = async () => ({ id: "00000000-0000-4000-8000-000000000000", ok: true, data: PICTURE });
-    assert.ok((await takeLook("camera", deps(ok, { settings: camera, trigger: "push" }).deps)).ok);
-    // The screen can be asked for out loud.
-    assert.ok((await takeLook("screen", deps(ok, { trigger: "handsfree" }).deps)).ok);
+    const asked = await takeLook("camera", deps(ok, { settings: camera }).deps);
+    assert.ok(asked.ok);
+    assert.equal(asked.lead, "Let me take a look at you.");
+    const kept = await takeLook("camera", deps(ok, { settings: camera, purpose: "keep" }).deps);
+    assert.equal(kept.lead, "Okay, I'll keep the camera on.");
+    assert.match(kept.note, /each message of theirs from the Mac brings a fresh one/);
+    const frame = await takeLook("camera", deps(ok, { settings: camera, purpose: "frame" }).deps);
+    assert.ok(frame.ok);
+    assert.equal(frame.lead, "");
+    assert.match(frame.note, /Camera mode is on/);
+    // Still the Mac app only.
+    const phone = await takeLook("camera", deps(never, { settings: camera, client: "web", purpose: "frame" }).deps);
+    assert.ok(!phone.ok && phone.miss === "remote");
   });
 
   it("sends nothing to a chat backend a page or a phone picked", async () => {
@@ -230,7 +389,7 @@ describe("taking a look", () => {
     });
     const look = await takeLook("screen", given);
     assert.ok(look.ok);
-    assert.deepEqual(asked, [["capture", "screen", { maxEdge: 1568 }]]);
+    assert.deepEqual(asked, [["capture", "screen", { maxEdge: 1568, purpose: "ask" }]]);
     assert.deepEqual(events.map((entry) => (entry.data as { state: string }).state), ["start", "done"]);
     assert.equal(look.lead, "Let me look at your screen.");
     assert.match(look.label, /outside data/);

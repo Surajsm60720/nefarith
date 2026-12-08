@@ -17,7 +17,23 @@ import { answerToProposal, asksToRemember } from "./memory-intent.ts";
 import { invitedBy, pickSpeakers, tableNote, UNPRICED_REPLY_USD, type TablePick } from "./roundtable.ts";
 import { careFor, riskElsewhere } from "./care.ts";
 import { FRIENDSHIP_DAILY_CAP, localDay, replyLanguage } from "./turn-context.ts";
-import { captureAsked, LOOK_VOICE_PAUSE_MS, lookHint, lookLogLine, takeLook, type Look, type LookTrigger } from "./capture.ts";
+import {
+  frameAddsNothing,
+  LOOK_VOICE_PAUSE_MS,
+  lookBlocked,
+  lookHint,
+  lookLogLine,
+  lookMiss,
+  readLookAsk,
+  takeLook,
+  thisElsewhereInChat,
+  yesToCameraOffer,
+  type Look,
+  type LookKind,
+  type LookPurpose,
+  type LookTrigger,
+} from "./capture.ts";
+import { createCameraMode } from "./camera-mode.ts";
 import { macRequests } from "./mac-requests.ts";
 
 type MemoryNote = { id: number; content: string };
@@ -40,7 +56,7 @@ export type TurnInput = {
   apps?: () => string[];
   /** The client reports each Mac action's result (`x-nef-results: 1`, mac-results.ts): the turn waits for them. */
   reportsResults?: boolean;
-  /** How the message came (typed, push-to-talk, wake phrase, hands-free): the camera takes only the first two (capture.ts). */
+  /** How the message came (typed, push-to-talk, wake phrase, hands-free): kept in the log of a look (capture.ts). */
   trigger?: LookTrigger;
   /** The owner's request closed (they hung up, or cancelled): a screen or camera picture not yet sent goes nowhere. */
   signal?: AbortSignal;
@@ -51,6 +67,11 @@ export type TurnInput = {
    */
   emit: TurnEmit;
 };
+
+/** Her "Want me to turn the camera on?" waits this long for the owner's yes (and only for their next message). */
+export const CAMERA_OFFER_MS = 2 * 60_000;
+/** A hands-free yes (no key pressed, no wake phrase: it could be the TV) counts only this soon after she asked. */
+export const CAMERA_OFFER_HANDSFREE_MS = 15_000;
 
 /** How long "it" keeps meaning the app the last app command was about. */
 export const RECENT_APP_MS = 10 * 60_000;
@@ -126,6 +147,14 @@ export function arrivalFor(
 export function createTurnRunner(deps: SpeakerTurnDeps) {
   const { db, agents, logUsage } = deps;
   const speakerTurn = createSpeakerTurn(deps);
+  /** Camera mode (camera-mode.ts): the hub's own, shared with app.ts's routes and events; tests get their own. */
+  const cameraMode = deps.cameraMode ?? createCameraMode();
+  /**
+   * Her "Want me to turn the camera on?" (capture.ts `cameraMaybe`), set only by the hub, never by her words:
+   * the owner's next message, whatever it is, uses it up; only a plain yes from the Mac, in the same chat and
+   * within CAMERA_OFFER_MS, takes the picture.
+   */
+  let cameraOffer: { threadId: string; at: number } | null = null;
 
   /**
    * Resolve the proposals the most recent reply made, but only when that reply
@@ -222,8 +251,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       // Her reply, if one was kept: asking another companion something by name brings her in next.
       const reply = db.listMessages(threadId).at(-1);
       const kept = reply?.role === "assistant" && reply.agent_id === speaker.id ? reply.content : "";
-      // She asked for a yes or no (a change read back, a memory offered): nobody talks over the question.
-      if (kept && awaitsAnswer(threadId, reply)) {
+      // She asked for a yes or no (a change read back, a memory offered, the hub's "Want me to turn the camera
+      // on?" in her voice): nobody talks over the question.
+      if (kept && (awaitsAnswer(threadId, reply) || (index === 0 && cameraOffer?.threadId === threadId))) {
         if (index < queue.length - 1) emit("round", { speakers: queue.slice(0, index + 1), quiet: table.quiet });
         break;
       }
@@ -370,12 +400,51 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       }
       emit(event, data);
     };
-    // S2: one look at their screen or them, only when this message of the owner's asks (capture.ts). Taken
-    // below, before anyone speaks; only the first speaker gets the picture, and every speaker the taint rule.
-    const lookKind = captureAsked(content);
-    // About seeing, but not a plain ask: tell her what she can do, so she doesn't say she has no camera.
-    const seeingHint = lookKind ? "" : lookHint(content, db.settings.resolve());
+    // S2 and r23: what this message of the owner's asks of her eyes (capture.ts), decided from their own words
+    // before anyone speaks. Only the first speaker gets the picture (or the hub's words), every speaker the taint rule.
+    // "This" right after a link or a look at the screen is that, not something held up to the camera.
+    const lookAsk = readLookAsk(content, thisElsewhereInChat(existing.slice(0, -1), nowMs()));
+    const lookLang = replyLanguage(voiceLocale, content);
+    const fromMac = client === "macos";
+    const shared = db.settings.resolve();
+    const lookGate = { client, settings: shared, chatConfirmed: db.settings.chatConfirmed() };
+    // Her offer holds for this message only, whatever it says.
+    const offered = cameraOffer;
+    cameraOffer = null;
+    const trigger: LookTrigger = input.trigger ?? (source === "voice" ? "handsfree" : "typed");
+    const offerWait = trigger === "handsfree" ? CAMERA_OFFER_HANDSFREE_MS : CAMERA_OFFER_MS;
+    const offerYes = Boolean(offered && offered.threadId === thread.id && fromMac && nowMs() - offered.at <= offerWait && yesToCameraOffer(content));
+    // Camera mode, if on and not lapsed, counts this message from the Mac as ten more minutes.
+    const modeOn = cameraMode.isOn();
+    if (modeOn && fromMac) cameraMode.touch();
+    /** The picture to take before anyone speaks, or the hub's words when there's none to take. */
+    let lookPlan: { kind: LookKind; purpose: LookPurpose } | null = null;
     let look: Look | undefined;
+    if (lookAsk === "camera_off") {
+      // Anyone may end it, a phone too.
+      cameraMode.stop("owner");
+      look = lookMiss("camera", "stopped", lookLang);
+    } else if (lookAsk === "screen") {
+      lookPlan = { kind: "screen", purpose: "ask" };
+    } else if (lookAsk === "camera_keep") {
+      const blocked = lookBlocked("camera", lookGate);
+      if (blocked) look = lookMiss("camera", blocked, lookLang);
+      else {
+        cameraMode.start();
+        lookPlan = { kind: "camera", purpose: "keep" };
+      }
+    } else if (lookAsk === "camera" || offerYes || (lookAsk === "camera_this" && !lookBlocked("camera", lookGate))) {
+      // A "this" ask that can't be done (a phone, the switch off) is just talk: no refusal said for it.
+      lookPlan = { kind: "camera", purpose: modeOn && fromMac ? "frame" : "ask" };
+    } else if (modeOn && fromMac && !frameAddsNothing(content)) {
+      lookPlan = { kind: "camera", purpose: "frame" };
+    } else if (lookAsk === "camera_maybe" && !modeOn && !lookBlocked("camera", lookGate)) {
+      // Only might mean the camera: she asks first, and their plain yes next takes it.
+      cameraOffer = { threadId: thread.id, at: nowMs() };
+      look = lookMiss("camera", "offered", lookLang);
+    }
+    // About seeing, but not a plain ask: tell her what she can do, so she doesn't say she has no camera.
+    const seeingHint = lookAsk || lookPlan || look || modeOn ? "" : lookHint(content, shared);
     let lookedThisTurn: Look["kind"] | undefined;
     const handLook = () => {
       const given = look;
@@ -387,8 +456,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         look: handLook(),
         lookHint: seeingHint,
         lookedThisTurn,
-        // Spoken: after "Let me look at your screen." there's a moment to cancel before the picture is sent.
-        lookPauseMs: source === "voice" ? (deps.lookPauseMs ?? LOOK_VOICE_PAUSE_MS) : 0,
+        // Spoken: after "Let me look at your screen." there's a moment to cancel before the picture is sent
+        // (not for camera mode's fresh frame each message: they asked for that once already).
+        lookPauseMs: source === "voice" && lookPlan?.purpose !== "frame" ? (deps.lookPauseMs ?? LOOK_VOICE_PAUSE_MS) : 0,
         signal: input.signal,
         macCommand,
         apps,
@@ -455,21 +525,27 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           meta: JSON.stringify(macCommand.outcomes),
         });
       }
-      if (lookKind) {
-        look = await takeLook(lookKind, {
+      if (lookPlan) {
+        look = await takeLook(lookPlan.kind, {
           mac: deps.macRequests ?? macRequests,
           settings: db.settings.resolve(),
           chatConfirmed: db.settings.chatConfirmed(),
           client,
-          // A typed message is typed; a spoken one says how it started (listen.ts), hands-free unless it says otherwise.
-          trigger: input.trigger ?? (source === "voice" ? "handsfree" : "typed"),
+          purpose: lookPlan.purpose,
           emit,
-          lang: replyLanguage(voiceLocale, content),
+          lang: lookLang,
           signal: input.signal,
         });
         lookedThisTurn = look.ok ? look.kind : undefined;
         // The chat keeps that she looked (replayed as "[looked at your screen]"), never the picture.
         if (look.ok) db.markLook(userMessage.id, look.kind);
+        // Camera mode can't go on without the camera: the switch went off, macOS refused, the Mac is gone.
+        // Its first picture missed for any reason (even a cancel): it doesn't start on a miss.
+        if (!look.ok && (lookPlan.purpose === "keep" || (lookPlan.purpose === "frame" && look.miss !== "failed" && look.miss !== "cancelled"))) {
+          cameraMode.stop(look.miss === "off" ? "switch_off" : look.miss === "no_mac" ? "mac_gone" : "failed");
+        }
+      }
+      if (look) {
         logUsage({
           kind: "info",
           thread_id: thread.id,
@@ -484,7 +560,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           output_tokens: null,
           chars: null,
           detail: lookLogLine(look),
-          meta: JSON.stringify({ look: look.kind, ok: look.ok, ...(look.ok ? { width: look.image.width, height: look.image.height } : { miss: look.miss }) }),
+          meta: JSON.stringify({ look: look.kind, ok: look.ok, purpose: lookPlan?.purpose ?? null, trigger, ...(look.ok ? { width: look.image.width, height: look.image.height } : { miss: look.miss }) }),
         });
       }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
@@ -497,6 +573,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       for (const [index, speaker] of table ? [] : speakers.entries()) {
         if (index > 0) putOnStage(before, speaker);
         const action = await turn(speaker, arrivalFor(index, speaker, before, previousAgent, together));
+        // She asked "Want me to turn the camera on?": nobody walks on or answers after the question.
+        if (cameraOffer?.threadId === thread.id) {
+          if (speaker.id === "capella") warmCapella();
+          break;
+        }
         if (speaker.id === "capella" || (action?.type === "summon" && action.agentId === "capella")) warmCapella();
         // A summoned companion walks on and speaks once, so two companions
         // can't pass the stage back and forth.
@@ -521,7 +602,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         if (lastActions.size > 200) for (const [id, seen] of lastActions) if (!fresh(seen)) lastActions.delete(id);
         lastActions.set(thread.id, { actions: [...turnActions], at: Date.now() });
       } else lastActions.delete(thread.id);
+      // Her offer counts from when she finished asking; a turn they called off asked nothing.
+      if (cameraOffer?.threadId === thread.id) cameraOffer = input.signal?.aborted ? null : { ...cameraOffer, at: nowMs() };
     } catch (error) {
+      // A turn that broke never asked anything the owner heard.
+      if (cameraOffer?.threadId === thread.id) cameraOffer = null;
       const message = error instanceof Error ? error.message : String(error);
       logUsage({
         kind: "error",

@@ -264,10 +264,10 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
             {settings.lookTo ? (
               <>
                 {" "}at <code>{settings.lookTo.host}</code>
-                {settings.lookTo.viaGateway ? " (your gateway, which passes it on to Anthropic)" : ""}
+                {settings.lookTo.viaGateway ? " (your gateway, which passes it on to Anthropic and may keep it in its cache for up to an hour)" : ""}
               </>
             ) : null}{" "}
-            for that one answer and isn't kept. Changing the chat model here turns both off. Turn them on in the Mac app's Settings, under
+            for that one answer; Nefarith doesn't keep it. Changing the chat model here turns both off. Turn them on in the Mac app's Settings, under
             Permissions.
           </p>
         </fieldset>

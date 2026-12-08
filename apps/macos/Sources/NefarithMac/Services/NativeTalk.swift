@@ -918,7 +918,7 @@ final class NativeTalk {
         request.setValue("1", forHTTPHeaderField: "x-nef-results")
         // Whether she may change other apps' windows: the hub tells her if she can't.
         request.setValue(AXIsProcessTrusted() ? "1" : "0", forHTTPHeaderField: "x-nef-ax")
-        // How this clip started: the camera is only for one the owner pressed the shortcut for (apps/hub/capture.ts).
+        // How this clip started (pressed shortcut, wake phrase, hands-free): kept in the hub's log of a look (apps/hub/capture.ts).
         request.setValue(trigger, forHTTPHeaderField: "x-nef-trigger")
         request.httpBody = wav
         let (bytes, response) = try await URLSession.shared.bytes(for: request)

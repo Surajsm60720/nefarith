@@ -561,6 +561,8 @@ export function createEventChannel(deps: {
   onNames?: (data: string) => void;
   /** Which device plays her voice now (`speaker` event): on connect and whenever another is used. */
   onSpeaker?: (event: SpeakerEvent) => void;
+  /** Camera mode on or off (`camera_mode` event, raw JSON): on connect and whenever it changes (cameraMode.ts). */
+  onCameraMode?: (data: string) => void;
   onState?: (state: "open" | "waiting") => void;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
@@ -611,6 +613,10 @@ export function createEventChannel(deps: {
     es.addEventListener("names", (message) => {
       if (source !== es) return;
       deps.onNames?.(message.data);
+    });
+    es.addEventListener("camera_mode", (message) => {
+      if (source !== es) return;
+      deps.onCameraMode?.(message.data);
     });
     es.addEventListener("speaker", (message) => {
       if (source !== es) return;

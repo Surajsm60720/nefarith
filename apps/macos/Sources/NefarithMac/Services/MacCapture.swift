@@ -14,6 +14,10 @@ import UniformTypeIdentifiers
 /// - Screen: one ScreenCaptureKit frame of the display with the frontmost window, with every
 ///   Nefarith window left out, scaled to 1568 px on its longest side.
 /// - Camera: one still from the default camera; the session starts for it and is torn down at once.
+/// - Camera mode (CameraMode.swift): the session keeps running while the hub says it's on, so the
+///   camera light stays on, and each request takes one fresh still from it. It's torn down the
+///   moment camera mode ends: the hub says so, the screen locks or the Mac sleeps, the camera switch
+///   goes off, ten minutes pass with no message from this Mac, the hub goes away, or the app quits.
 ///
 /// Both need the owner's look switch on in Settings › Permissions. macOS's own permission prompt
 /// appears the first time (Screen Recording, or Camera): until the owner allows it, the reply is
@@ -24,8 +28,108 @@ final class MacCapture {
     private var captionTask: Task<Void, Never>?
     /// One picture at a time.
     private var busy = false
+    /// Camera mode's running session, and its start (a request may arrive while it warms up).
+    private var live: LiveCamera?
+    private var liveReady: Task<Void, Error>?
+    private var liveSince = Date()
+    private var idleTask: Task<Void, Never>?
+    /// Bumped whenever camera mode starts or ends, so late observers and timers do nothing.
+    private var liveGeneration = 0
 
     init(model: AppModel) { self.model = model }
+
+    // MARK: Camera mode
+
+    /// The hub's `camera_mode` event. On: start the session (unless this Mac's own rules say no, and
+    /// then the hub is told it's off). Off: tear it down at once.
+    func cameraMode(_ on: Bool) {
+        guard on else {
+            endCameraMode(nil)
+            return
+        }
+        guard live == nil else { return }
+        // A locked screen or a sleeping Mac: nobody is in front of the camera to see the light.
+        guard !model.screenAway else {
+            NativeTalk.log("camera mode refused: the screen is away")
+            endCameraMode(.away)
+            return
+        }
+        let prefs = model.prefs
+        let access = Self.hasAccess(.camera)
+        guard CameraModeRules.canRun(lookCamera: prefs.lookCamera, capabilityOn: prefs.isEnabled(.camera), hasAccess: access) else {
+            // macOS shows its own prompt the first time; the owner answers it, then asks again.
+            if !access { Self.askAccess(.camera) }
+            NativeTalk.log("camera mode refused: \(access ? "the camera switch is off" : "no camera access yet")")
+            endCameraMode(prefs.lookCamera && prefs.isEnabled(.camera) ? .failed : .switchOff)
+            return
+        }
+        liveGeneration += 1
+        let camera = LiveCamera()
+        live = camera
+        liveSince = Date()
+        model.cameraMode = true
+        NativeTalk.log("camera mode on")
+        let gen = liveGeneration
+        liveReady = Task.detached { try await camera.start() }
+        Task { [weak self] in
+            do { try await self?.liveReady?.value } catch {
+                guard let self, self.liveGeneration == gen else { return }
+                NativeTalk.log("camera mode: the camera didn't start (\((error as NSError).code))")
+                self.endCameraMode(.failed)
+            }
+        }
+        watchCameraMode(gen)
+        scheduleIdleCheck(gen)
+    }
+
+    /// Tears camera mode's session down now. With a reason, this Mac ended it, and the hub is told.
+    func endCameraMode(_ reason: CameraModeEnd?) {
+        let wasOn = live != nil || model.cameraMode
+        liveGeneration += 1
+        idleTask?.cancel()
+        idleTask = nil
+        liveReady?.cancel()
+        liveReady = nil
+        live?.tearDown()
+        live = nil
+        if model.cameraMode { model.cameraMode = false }
+        if wasOn { NativeTalk.log("camera mode off\(reason.map { " (\($0.rawValue))" } ?? "")") }
+        if let reason { Task { await CameraModeClient.set(false, reason: reason) } }
+    }
+
+    /// The screen locking, the Mac sleeping, or a switch going off ends it from this side.
+    private func watchCameraMode(_ gen: Int) {
+        withObservationTracking {
+            _ = model.screenAway
+            _ = model.prefs.lookCamera
+            _ = model.prefs.isEnabled(.camera)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.liveGeneration == gen, self.live != nil else { return }
+                let prefs = self.model.prefs
+                if let reason = CameraModeRules.endReason(screenAway: self.model.screenAway, lookCamera: prefs.lookCamera, capabilityOn: prefs.isEnabled(.camera), idle: false) {
+                    self.endCameraMode(reason)
+                } else {
+                    self.watchCameraMode(gen)
+                }
+            }
+        }
+    }
+
+    /// Ten minutes with no message from this Mac: the hub ends it too, but the camera mustn't wait on it.
+    private func scheduleIdleCheck(_ gen: Int) {
+        idleTask?.cancel()
+        let wait = CameraModeRules.nextCheck(startedAt: liveSince, lastTurn: model.turnSentAt, now: Date())
+        idleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self, self.liveGeneration == gen, self.live != nil else { return }
+            if CameraModeRules.idle(startedAt: self.liveSince, lastTurn: self.model.turnSentAt, now: Date()) {
+                self.endCameraMode(.idle)
+            } else {
+                self.scheduleIdleCheck(gen)
+            }
+        }
+    }
 
     /// Answers one request and posts the reply. Never throws: a failure is the reply.
     func handle(_ request: CaptureRequest) async {
@@ -42,14 +146,34 @@ final class MacCapture {
             // macOS shows its own prompt the first time; the owner answers it. She says to ask again.
             Self.askAccess(request.kind)
             reply = CaptureReply.needsAccess(request.id, request.kind)
+        } else if request.needsLiveCamera() && live == nil {
+            // The hub thinks camera mode is on and this Mac has no session: they disagree, so no
+            // picture, and the hub hears it's off. (After the access check, so access is still asked for.)
+            NativeTalk.log("capture camera refused: camera mode isn't running on this Mac")
+            reply = CaptureReply.failed(request.id, "Camera mode isn't on on this Mac.")
+            endCameraMode(.failed)
         } else {
             busy = true
-            model.looking = request.kind
+            // In camera mode the pill and the stage already say "Camera on": no "Looking at you" every message.
+            let fromLive = request.kind == .camera ? live : nil
+            let gen = liveGeneration
+            if fromLive == nil { model.looking = request.kind }
             captionTask?.cancel()
             do {
-                let picture = request.kind == .screen
-                    ? try await Self.screen(maxEdge: request.maxEdge, ownPID: ProcessInfo.processInfo.processIdentifier)
-                    : try await Self.within(CaptureRules.cameraSeconds) { try await Self.camera(maxEdge: request.maxEdge) }
+                let picture: Picture
+                if request.kind == .screen {
+                    picture = try await Self.screen(maxEdge: request.maxEdge, ownPID: ProcessInfo.processInfo.processIdentifier)
+                } else if let fromLive {
+                    let ready = liveReady
+                    picture = try await Self.within(CaptureRules.cameraSeconds) {
+                        try await ready?.value
+                        return try await fromLive.still(maxEdge: request.maxEdge)
+                    }
+                    // Camera mode ended while it was being taken: the owner turned it off, so it isn't sent.
+                    guard liveGeneration == gen else { throw CaptureFailure() }
+                } else {
+                    picture = try await Self.within(CaptureRules.cameraSeconds) { try await Self.camera(maxEdge: request.maxEdge) }
+                }
                 reply = CaptureReply.image(request.id, jpeg: picture.jpeg, width: picture.width, height: picture.height)
             } catch {
                 NativeTalk.log("capture \(request.kind.rawValue) failed: \((error as NSError).code)")
@@ -57,7 +181,7 @@ final class MacCapture {
             }
             busy = false
             // Taken: the pill stays a moment while her answer comes. Not taken: it goes now.
-            if reply["ok"] as? Bool == true { keepCaption(request.kind) } else { model.looking = nil }
+            if fromLive != nil { model.looking = nil } else if reply["ok"] as? Bool == true { keepCaption(request.kind) } else { model.looking = nil }
             model.permissions.refresh()
         }
         guard let body = try? JSONSerialization.data(withJSONObject: reply) else { return }
@@ -159,6 +283,66 @@ final class MacCapture {
         return try picture(from: cgImage, maxEdge: maxEdge)
     }
 
+    /// Camera mode's session: configured and started on its own serial queue, kept running (the camera
+    /// light stays on) until `tearDown`, which stops it and empties it at once.
+    private final class LiveCamera: @unchecked Sendable {
+        private let box = SessionBox()
+        private let output = AVCapturePhotoOutput()
+        /// Every touch of the session happens here, in order: start, each still, tear-down.
+        private let queue = DispatchQueue(label: "nefarith.camera-mode")
+        /// Set on `queue` by `tearDown`; after it nothing starts or captures again.
+        private var tornDown = false
+
+        func start() async throws {
+            let added: Bool = await withCheckedContinuation { done in
+                queue.async { [self] in done.resume(returning: configureAndRun()) }
+            }
+            guard added else { throw CaptureFailure() }
+            // A moment for exposure and white balance to settle, as for a single still.
+            try await Task.sleep(for: .milliseconds(600))
+        }
+
+        /// On `queue`: the default camera in, the photo output out, then running. False if it can't be.
+        private func configureAndRun() -> Bool {
+            guard !tornDown, let device = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: device) else { return false }
+            let session = box.session
+            session.beginConfiguration()
+            session.sessionPreset = .photo
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
+                return false
+            }
+            session.addInput(input)
+            session.addOutput(output)
+            session.commitConfiguration()
+            session.startRunning()
+            return session.isRunning
+        }
+
+        /// One fresh still from the running session.
+        func still(maxEdge: Int) async throws -> Picture {
+            let image = try await PhotoGrab().take(seconds: 3) { [self] grab in
+                queue.async { [self] in
+                    // capturePhoto raises (a crash, not an error) without a running session and a live
+                    // video connection, so the check and the capture happen together, after any start.
+                    guard !tornDown, box.session.isRunning, let connection = output.connection(with: .video), connection.isActive, connection.isEnabled else {
+                        grab.fail()
+                        return
+                    }
+                    output.capturePhoto(with: AVCapturePhotoSettings(), delegate: grab)
+                }
+            }
+            return try MacCapture.picture(from: image, maxEdge: maxEdge)
+        }
+
+        func tearDown() {
+            queue.async { [self] in
+                tornDown = true
+                box.tearDown()
+            }
+        }
+    }
+
     /// `work`, or a failure after `seconds`, whichever comes first. The work goes on by itself if it's
     /// late (the camera session still tears itself down when it ends); its result is dropped.
     nonisolated static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -230,12 +414,21 @@ final class MacCapture {
         private var continuation: CheckedContinuation<CGImage, Error>?
 
         func take(from output: AVCapturePhotoOutput, seconds: Double = 4) async throws -> CGImage {
+            try await take(seconds: seconds) { grab in
+                output.capturePhoto(with: AVCapturePhotoSettings(), delegate: grab)
+            }
+        }
+
+        /// `begin` starts the capture (on whatever queue it likes) with this as the delegate, or calls `fail`.
+        func take(seconds: Double, begin: (PhotoGrab) -> Void) async throws -> CGImage {
             try await withCheckedThrowingContinuation { continuation in
                 lock.withLock { self.continuation = continuation }
-                output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+                begin(self)
                 DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [self] in finish(.failure(CaptureFailure())) }
             }
         }
+
+        func fail() { finish(.failure(CaptureFailure())) }
 
         private func finish(_ result: Result<CGImage, Error>) {
             let waiting = lock.withLock {

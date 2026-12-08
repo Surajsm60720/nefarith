@@ -64,6 +64,7 @@ import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } fr
 import { stageAgentFor } from "./stageHold.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
+import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
 import { glowFor } from "./presenceMark.ts";
 import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
@@ -156,6 +157,12 @@ export default function App() {
   const [round, setRound] = useState<Round | null>(null);
   /** She's looking at the owner's screen or at them for this turn: the stage says so (the hub's `capture` event). */
   const [looking, setLooking] = useState<"screen" | "camera" | null>(null);
+  /** The camera switch (Settings › Permissions in the Mac app): the composer's camera button shows only while it's on. */
+  const [cameraSwitch, setCameraSwitch] = useState<"on" | "off" | undefined>(undefined);
+  /** Camera mode (apps/hub/camera-mode.ts): the stage says "Camera on" while it is, on any surface. */
+  const [cameraOn, setCameraOn] = useState(false);
+  /** The camera button was pressed and the hub hasn't answered yet. */
+  const [cameraBusy, setCameraBusy] = useState(false);
   /** "Invite everyone" came during a reply: it opens the table once the reply is done. */
   const [inviteWaiting, setInviteWaiting] = useState(false);
   /** The chat the owner was in before inviting everyone: "Leave table" goes back to it. */
@@ -280,6 +287,7 @@ export default function App() {
       .then((res) => (res.ok ? (res.json() as Promise<HubSettings>) : null))
       .then((settings) => {
         if (!live || !settings) return;
+        setCameraSwitch(settings.lookCamera?.value);
         houseSpeakRef.current = houseSpeak(settings.speakReplies);
         if (voiceTouched.current) return;
         setVoice(voiceOnAtLoad(readStored("nef.voice"), parseVoiceOverride(readStored("nef.voiceOverride")), settings.speakReplies));
@@ -1042,7 +1050,8 @@ export default function App() {
     try {
       res = await fetch(`/api/threads/${threadId}/listen`, {
         method: "POST",
-        // Held Space for this one message, or hands-free: the camera only takes the first (apps/hub/capture.ts).
+        // Held Space for this one message, or hands-free: the hub logs it with a look, and a hands-free yes to
+        // "Want me to turn the camera on?" counts only right after she asks (apps/hub/run-turn.ts).
         headers: { "content-type": "audio/wav", "x-nef-trigger": held ? "push" : "handsfree", ...clientHeaders() },
         body: clip,
         signal,
@@ -1564,8 +1573,15 @@ export default function App() {
       // A short name set in the Mac app or by asking her: the cast strip and editor follow.
       onNames: () => setCastTick((tick) => tick + 1),
       onSpeaker: (event) => onSpeakerRef.current(event),
+      onCameraMode: (data) => {
+        const on = parseCameraModeEvent(data);
+        if (on === null) return;
+        setCameraOn(on);
+        setCameraBusy(false);
+      },
       onSettings: (data) => {
         const event = parseSettingsEvent(data);
+        if (event?.lookCamera) setCameraSwitch(event.lookCamera);
         if (event?.speakReplies && event.changed.includes("speakReplies")) {
           applyHouseSpeakRef.current(event.speakReplies.value, false);
           houseSpeakRef.current = houseSpeak(event.speakReplies);
@@ -1732,6 +1748,10 @@ export default function App() {
       // A native talk opened one of this page's panels; the menu bar opens Memory at what's waiting.
       if (command.view === "memory.waiting") openMemory();
       else openView(command.view);
+    } else if (command.type === "cameraError") {
+      // The camera button's "keep the camera on" didn't go through: the hub's own reason.
+      setCameraBusy(false);
+      setStatusText(command.message, true);
     } else if (command.type === "swipe") {
       swipeDriver(command);
     } else if (command.type === "refresh") {
@@ -1745,6 +1765,30 @@ export default function App() {
   };
   const topbarRef = useRef<HTMLElement | null>(null);
   useEffect(() => windowDragFor(topbarRef.current), []);
+
+  /** The camera button: on goes through the Mac app (only it may start camera mode); off goes straight to the hub. */
+  function toggleCamera() {
+    if (cameraBusy) return;
+    if (cameraOn) {
+      void turnCameraOff();
+      return;
+    }
+    setCameraBusy(true);
+    postNative({ type: "cameraMode", on: true });
+    // The answer is the hub's `camera_mode` event, or the Mac's `cameraError`; never leave the button stuck.
+    window.setTimeout(() => setCameraBusy(false), 6000);
+  }
+  async function turnCameraOff() {
+    setCameraBusy(true);
+    try {
+      await stopCameraMode(clientHeaders());
+      setCameraOn(false);
+    } catch (error) {
+      setStatusText(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      setCameraBusy(false);
+    }
+  }
 
   // Two-finger swipes in the Mac app (swipe.ts): the drawer leaves left, the side Script right.
   const scrimRef = useRef<HTMLDivElement>(null);
@@ -1865,6 +1909,8 @@ export default function App() {
   const lastLine = lines.at(-1);
   const thinkingAgent = streaming && !liveLine ? activeAgent : null;
   const micLive = talk.phase === "listening" || talk.phase === "opening";
+  /** The camera button by the composer: in the Mac app with the camera switch on, or while it's on (so it can be turned off). */
+  const cameraButton = showCameraButton(nativePlatform(), cameraSwitch) || (cameraOn && nativePlatform() === "macos");
   const talkText = talkLine({
     ...talk,
     typing: typingPause,
@@ -2222,6 +2268,9 @@ export default function App() {
           gloss={dialogueGloss}
           heard={heard}
           looking={looking}
+          cameraOn={cameraOn}
+          cameraLabel={nativePlatform() === "macos" ? "Camera on" : "Mac camera on"}
+          onCameraOff={() => void turnCameraOff()}
           notes={
             !scriptOpen && (stageNotices.length || stageChips.length) ? (
               <ul className="stage-notes" aria-label="This turn">
@@ -2368,7 +2417,7 @@ export default function App() {
         </aside>
 
         <div className="dock">
-          <form className={`composer${micLive ? " live" : ""}`} onSubmit={(event) => void send(event)}>
+          <form className={`composer${micLive ? " live" : ""}${cameraButton ? " with-camera" : ""}`} onSubmit={(event) => void send(event)}>
             <MicButton
               phase={talk.phase}
               transcribing={talk.transcribing}
@@ -2408,6 +2457,23 @@ export default function App() {
               onKeyDown={onDraftKey}
               required
             />
+            {cameraButton ? (
+              <button
+                type="button"
+                className="camera-toggle"
+                aria-pressed={cameraOn}
+                aria-busy={cameraBusy || undefined}
+                disabled={cameraBusy}
+                title={cameraOn ? "Camera on. Click to turn it off." : "Keep the camera on while you talk"}
+                onClick={toggleCamera}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <rect x="2.5" y="6.5" width="13" height="11" rx="2.6" fill={cameraOn ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" />
+                  <path d="M15.5 10.6 21 7.4v9.2l-5.5-3.2z" fill={cameraOn ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+                </svg>
+                <span className="sr-only">Keep the camera on</span>
+              </button>
+            ) : null}
             <button type="submit" className="send" disabled={busyNow || !draft.trim()}>
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 {streaming ? (

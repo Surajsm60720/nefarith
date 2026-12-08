@@ -1,6 +1,7 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
 import { newThreadLocale, settingsPatch, type Settings } from "./settings.ts";
-import { lookDestination } from "./capture.ts";
+import { lookBlocked, lookDestination, lookLead } from "./capture.ts";
+import { CAMERA_MODE_ENDS, createCameraMode } from "./camera-mode.ts";
 import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
 import { shortNameOf, shortNamesFrom, useShortNames } from "./cast-names.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
@@ -221,7 +222,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       }),
   });
   const { speechJob, prepareSpeech } = speech;
+  // Camera mode (camera-mode.ts): one per hub, in memory. Turns read and change it; so do the routes below.
+  const cameraMode = createCameraMode();
   const runTurn = createTurnRunner({
+    cameraMode,
     cfg,
     db,
     anthropic,
@@ -280,8 +284,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
     if (changed.includes("chat") || (native && (parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on"))) db.settings.markChat(native ? "macos" : "other");
     const settings = db.settings.resolve();
-    // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language.
-    if (changed.length) events.broadcast("settings", { changed, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage });
+    // The camera switch went off (here, on a phone, or with a chat backend changed elsewhere): camera mode ends with it.
+    if (changed.includes("lookCamera") && settings.lookCamera.value !== "on") cameraMode.stop("switch_off");
+    // A new chat backend, even the Mac app's own pick: camera mode goes on only if a picture may go to it.
+    if (changed.includes("chat") && lookBlocked("camera", { client: "macos", settings, chatConfirmed: db.settings.chatConfirmed() })) cameraMode.stop("chat_changed");
+    // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language,
+    // and the camera switch (the stage's camera button shows only while it's on).
+    if (changed.length) events.broadcast("settings", { changed, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage, lookCamera: settings.lookCamera });
     // A new voice set takes effect on the next line she says, without a restart.
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
@@ -316,6 +325,25 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const parsed = macReplyBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "id and ok required" });
     return { waiting: macRequests.report(parsed.data) };
+  });
+
+  // Camera mode (camera-mode.ts): on only from the Mac app (its stage button goes through the app, or the owner's own
+  // words from the Mac, run-turn.ts), and only with the camera switch on and a chat model a picture may go to.
+  // Off from anywhere, a phone or a browser too. Every change goes out as `camera_mode` on /api/events.
+  const cameraModeBody = z.object({ on: z.boolean(), reason: z.enum(CAMERA_MODE_ENDS).optional() }).strict();
+  app.get("/api/camera-mode", async () => cameraMode.view());
+  app.post("/api/camera-mode", async (request, reply) => {
+    const parsed = cameraModeBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "on (true or false) required" });
+    if (!parsed.data.on) {
+      cameraMode.stop(parsed.data.reason ?? "owner");
+      return { cameraMode: cameraMode.view() };
+    }
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Only the Mac app can turn the camera on." });
+    const blocked = lookBlocked("camera", { client: "macos", settings: db.settings.resolve(), chatConfirmed: db.settings.chatConfirmed() });
+    if (blocked) return reply.code(409).send({ error: lookLead("camera", blocked, "en"), reason: blocked });
+    cameraMode.start();
+    return { cameraMode: cameraMode.view() };
   });
 
   app.get("/api/health", async (request) => {
@@ -456,7 +484,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   }));
   // ---- Reminders: the scheduler fires them into their chat and onto the push channel. ----
 
-  const events = createEventStream();
+  // The Mac app's last event stream closed (it quit, or lost the hub): camera mode can't be on without it.
+  const events = createEventStream({ onNativeGone: () => cameraMode.stop("mac_gone") });
+  cameraMode.onChange((view) => events.broadcast("camera_mode", view));
   // Hub → Mac requests (Apple Calendar) go out on the Mac app's own event stream.
   macRequests.attach((event, data) => events.sendNative(event, data));
   const now = deps.now ?? (() => new Date());
@@ -538,6 +568,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       return [
         ["memories", { waiting: memoriesWaiting }],
         ["speaker", speakerRoutes.view(deviceId)],
+        // Camera mode as it is now: the stage's "Camera on" pill, and the Mac's session (off ends it there too).
+        ["camera_mode", cameraMode.view()],
       ];
     },
     speakHere: (reminder, deviceId) => speakerRoutes.saysReminder(reminder, deviceId),
@@ -576,6 +608,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.addHook("preClose", async () => events.close());
 
   app.addHook("onClose", async () => {
+    cameraMode.close();
     for (const timer of purgeTimers) clearTimeout(timer);
     purgeTimers.clear();
     stopReminders();
