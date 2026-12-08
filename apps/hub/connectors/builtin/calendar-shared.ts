@@ -132,6 +132,9 @@ function deleteAliases(value: unknown): unknown {
     delete out.title;
   }
   eventDay(out, ["date", "when", "start", "time", "day", "on"]);
+  // Its end and all-day flag describe the event; they don't pick it (6 Dec: both deletes refused over "end").
+  delete out.end;
+  delete out.allDay;
   return out;
 }
 

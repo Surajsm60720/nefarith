@@ -449,6 +449,8 @@ describe("edit and delete by title and day, no id (6 Dec)", () => {
     assert.deepEqual(deleteInput.parse({ name: "Gym", start: "2026-12-07T19:00" }), { name: "Gym", date: "2026-12-07T19:00" });
     assert.deepEqual(deleteInput.parse({ title: "Gym", when: "2026-12-07" }), { name: "Gym", date: "2026-12-07" });
     assert.deepEqual(deleteInput.parse({ eventId: "x~y" }), { eventId: "x~y" });
+    // 6 Dec: her delete carried the event's end; it describes the event, it doesn't pick one.
+    assert.deepEqual(deleteInput.parse({ title: "Meetup with Rohan", date: "2026-12-07", start: "11:00", end: "12:00" }), { name: "Meetup with Rohan", date: "2026-12-07", time: "11:00" });
     assert.match(deleteInput.safeParse({ title: "Gym" }).error!.issues[0]!.message, /its "title" and its day/);
     assert.equal(deleteInput.safeParse({ title: "Gym", date: "tomorrow" }).success, false);
     // An edit: `name` (or `title`, with no name) finds it; a bare "12:00" start is on that day.

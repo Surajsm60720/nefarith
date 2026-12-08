@@ -758,7 +758,7 @@ describe("the 6 Dec 12:49–12:53 live chat (deleting the Rohan meetup from both
     // round of the same reply, her words without the read-backs (the hub adds them), then "yes go ahead".
     const sequence = async (title: string, restart: boolean) => {
       const { say, results } = chatAbout(`live-1252-${restart ? "restart" : "plain"}`);
-      const bad = { title, date: "2026-12-07", start: "17:00", end: "17:30" };
+      const bad = { title, date: "2026-12-07", start: "17:00", colour: "red" };
       const good = { title, date: "2026-12-07" };
       script.push({
         calls: [del("googlecalendar", bad), del("applecalendar", bad)],
