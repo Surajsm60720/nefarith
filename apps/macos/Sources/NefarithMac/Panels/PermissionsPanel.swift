@@ -158,6 +158,11 @@ private struct PermissionRow: View {
                     Text(capability.title)
                     Text(capability.reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     StatusLabel(state).font(.caption)
+                    if capability == .screenRecording, state == .denied {
+                        // macOS keeps answering "not allowed" until the app starts again.
+                        Text("Allowed it already? macOS only notices after Nefarith reopens.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: Theme.Space.m)
                 actions(state)
@@ -185,6 +190,9 @@ private struct PermissionRow: View {
                 Button("Allow") { Task { await model.permissions.request(capability) } }
             case .denied, .asked:
                 Button("Open System Settings") { model.permissions.open(capability) }
+                if capability == .screenRecording, state == .denied {
+                    Button("Reopen") { AppRelaunch.now() }
+                }
             case .granted:
                 if capability == .microphone || capability == .camera {
                     Button(testing ? "Stop Test" : "Test") {
@@ -239,5 +247,18 @@ private struct PermissionRow: View {
         case .accessibility: .blue
         case .notifications: .red
         }
+    }
+}
+
+/// Quits and starts Nefarith again: macOS reads a new Screen Recording answer only at launch.
+enum AppRelaunch {
+    @MainActor static func now() {
+        let path = Bundle.main.bundleURL.path
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // Waits for this copy to finish quitting (and its hub to stop), then opens the app again.
+        task.arguments = ["-c", "while /bin/kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do /bin/sleep 0.3; done; /usr/bin/open \"$0\"", path]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 }

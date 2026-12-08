@@ -200,6 +200,8 @@ export type SpeakerTurnInput = {
    * none) and the hub's words to say first. Only the first speaker of the owner's turn gets it.
    */
   look?: Look;
+  /** The message was about seeing them or their screen but took no picture: what she can do (capture.ts lookHint). */
+  lookHint?: string;
   /** A picture (of their screen, or of them) came with this owner's message: every speaker this turn is held to `lookTaintRefusal`. */
   lookedThisTurn?: LookKind;
   /** After her lead, wait this long (cancel honoured) before a screen picture is sent: a spoken ask. */
@@ -1060,7 +1062,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let onlyMood = false;
     /** The picture the owner asked for, this reply only (capture.ts): never stored or logged. Dropped if they cancel first. */
     let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
-    let lookNoteLine = input.look?.note ?? "";
+    let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
     const attempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [

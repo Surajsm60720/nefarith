@@ -63,6 +63,9 @@ const EN_SCREEN = [
   en(String.raw`\b(?:see|check|read)\s+(?:my|this)\s+${NOUN}`),
   en(String.raw`\bwhat\s+am\s+i\s+looking\s+at(?:\s+(?:right now|now|here))?${MSG_END}`),
   en(String.raw`\bwhat\s+(?:do|can)\s+you\s+see\s+on\s+${ON_SCREEN}`),
+  // 8 Dec live chat: "Ah, are you able to access my screen right now?" took no picture.
+  en(String.raw`\b(?:can|could|would|will)\s+you\s+(?:access|view|look\s+at|see\s+what(?:'s|’s| is)\s+on)\s+${ON_SCREEN}`),
+  en(String.raw`\b(?:are|were)\s+you\s+able\s+to\s+(?:access|see|view|read|check|look\s+at)\s+${ON_SCREEN}`),
 ];
 
 /** "today", "now", "ok" after a short ask, and nothing else. */
@@ -75,6 +78,10 @@ const EN_CAMERA = [
   en(String.raw`\bdo\s+i\s+look\s+(?:ok|okay|alright|all right|good|fine|nice|tired|presentable|ready)${TAIL}${END}`),
   en(String.raw`\bwhat\s+do\s+i\s+look\s+like${TAIL}${END}`),
   en(String.raw`\bcan\s+you\s+see\s+me${TAIL}${MSG_END}`),
+  // 8 Dec live chat: "Hey Nef, can you see how I look right now?" took no picture.
+  en(String.raw`\b(?:can|could)\s+you\s+(?:see|tell|check)\s+how\s+i\s+look${TAIL}${MSG_END}`),
+  en(String.raw`\b(?:are|were)\s+you\s+able\s+to\s+see\s+(?:me|how\s+i\s+look)${TAIL}${MSG_END}`),
+  en(String.raw`\b(?:look\s+at\s+me|see\s+me)\s+(?:through|with|on)\s+(?:the|my)\s+(?:camera|webcam)${TAIL}${END}`),
   // Not "Look at me go!"
   en(String.raw`\b(?:look|glance|peek)\s+at\s+me(?:\s+(?:now|please|right now))?${END}`),
   en(String.raw`\btake\s+a\s+(?:look|peek|glance)\s+at\s+me(?:\s+(?:now|please|right now))?${END}`),
@@ -116,6 +123,24 @@ export function captureAsked(text: string): LookKind | null {
   if (EN_SCREEN.some((pattern) => pattern.test(said)) || JP_SCREEN.some((pattern) => pattern.test(said))) return "screen";
   if (EN_CAMERA.some((pattern) => pattern.test(said)) || JP_CAMERA.some((pattern) => pattern.test(said))) return "camera";
   return null;
+}
+
+/** Talk about seeing them or their screen that wasn't a plain ask: "can you even see me?", 「画面見える？」. */
+const SEEING_TALK = /\b(?:screen|display|monitor|camera|webcam|see\s+me|how\s+i\s+look|look\s+at\s+me)\b|画面|スクリーン|カメラ|見える/i;
+
+/**
+ * For a message about seeing that took no picture: what she can actually do, so she doesn't say she has
+ * no camera (8 Dec live chat: "I've got no camera here, just the chat"). Empty when it isn't about seeing.
+ */
+export function lookHint(text: string, settings: Pick<Settings, "lookScreen" | "lookCamera">): string {
+  if (!SEEING_TALK.test(text) || captureAsked(text)) return "";
+  const on = LOOK_KINDS.filter((kind) => settings[LOOK_SETTING[kind]].value === "on");
+  if (!on.length) {
+    return "[context] If they mean you looking at their screen or at them: you can, once they turn it on in the Mac app under Settings › Permissions › Screen and camera. Say that plainly; don't say you have no camera or can't ever see.";
+  }
+  const asks = on.map((kind) => (kind === "screen" ? `"what's on my screen?"` : `"how do I look?"`)).join(" or ");
+  const camera = on.includes("camera") ? " The camera works when they type it or hold the talk key, not from a wake phrase." : "";
+  return `[context] No picture came with this message. If they want you to look, you can: they ask from the Mac in plain words, like ${asks}, and the hub shows you one picture.${camera} Say that briefly; don't say you have no camera or can't see, and don't describe anything.`;
 }
 
 // ---- Which models can see ------------------------------------------------------------------------

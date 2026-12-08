@@ -26,9 +26,9 @@ enum Capability: String, CaseIterable, Identifiable, Codable, Sendable {
     var reason: String {
         switch self {
         case .microphone: "So you can talk to her instead of typing."
-        case .camera: "So she can look at you on stage. Only when you turn it on."
+        case .camera: "So she can see you when you ask “how do I look?”. Only when you turn it on."
         case .screenRecording: "So you can ask about what's on your screen. Only when you ask."
-        case .systemAudio: "So she can hear what's playing, like a video you're watching together."
+        case .systemAudio: "For later: hearing what's playing, like a video you're watching together. Nothing uses it yet."
         case .accessibility: "So she can arrange windows and open apps when you ask."
         case .notifications: "So reminders reach you when the window is closed."
         }

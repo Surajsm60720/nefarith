@@ -4,6 +4,7 @@ import { lookBlocks } from "./anthropic.ts";
 import {
   captureAsked,
   lookDestination,
+  lookHint,
   lookTaintRefusal,
   namesConnector,
   parseLookImage,
@@ -28,6 +29,20 @@ describe("what asks for a look", () => {
     for (const text of ["how do I look", "How do I look today?", "Okay, how do I look?", "do I look tired", "do I look ok?", "can you see me?", "look at me", "look at me please.", "what am I wearing?", "how's my hair?", "does my outfit look ok?", "私どう見える？", "カメラで私を見て", "私を見て", "私見てね", "この服どう見える？", "今日の髪型、似合ってるかな？"]) {
       assert.equal(captureAsked(text), "camera", text);
     }
+  });
+
+  it("reads the 8 Dec live asks that took no picture", () => {
+    for (const text of ["Ah, are you able to access my screen right now?", "can you access my screen", "could you see what's on my screen?"]) assert.equal(captureAsked(text), "screen", text);
+    for (const text of ["Hey Nef, can you see how I look right now?", "are you able to see me right now?", "look at me through the camera"]) assert.equal(captureAsked(text), "camera", text);
+  });
+
+  it("tells her what she can do when a message is about seeing but took no picture", () => {
+    const on = { lookScreen: { value: "on", source: "owner" }, lookCamera: { value: "on", source: "owner" } } as const;
+    const off = { lookScreen: { value: "off", source: "default" }, lookCamera: { value: "off", source: "default" } } as const;
+    assert.match(lookHint("can you even use the camera?", on), /how do I look\?.*hold the talk key/);
+    assert.match(lookHint("do you have a camera?", off), /Settings › Permissions › Screen and camera/);
+    assert.equal(lookHint("what's on my screen?", on), "", "a plain ask takes a picture instead");
+    assert.equal(lookHint("what's the weather?", on), "");
   });
 
   it("leaves everything else alone: a don't, a mention, a look-up", () => {

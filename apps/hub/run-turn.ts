@@ -17,7 +17,7 @@ import { answerToProposal, asksToRemember } from "./memory-intent.ts";
 import { invitedBy, pickSpeakers, tableNote, UNPRICED_REPLY_USD, type TablePick } from "./roundtable.ts";
 import { careFor, riskElsewhere } from "./care.ts";
 import { FRIENDSHIP_DAILY_CAP, localDay, replyLanguage } from "./turn-context.ts";
-import { captureAsked, LOOK_VOICE_PAUSE_MS, lookLogLine, takeLook, type Look, type LookTrigger } from "./capture.ts";
+import { captureAsked, LOOK_VOICE_PAUSE_MS, lookHint, lookLogLine, takeLook, type Look, type LookTrigger } from "./capture.ts";
 import { macRequests } from "./mac-requests.ts";
 
 type MemoryNote = { id: number; content: string };
@@ -373,6 +373,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // S2: one look at their screen or them, only when this message of the owner's asks (capture.ts). Taken
     // below, before anyone speaks; only the first speaker gets the picture, and every speaker the taint rule.
     const lookKind = captureAsked(content);
+    // About seeing, but not a plain ask: tell her what she can do, so she doesn't say she has no camera.
+    const seeingHint = lookKind ? "" : lookHint(content, db.settings.resolve());
     let look: Look | undefined;
     let lookedThisTurn: Look["kind"] | undefined;
     const handLook = () => {
@@ -383,6 +385,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const turn = (speaker: AgentRecord, arrival?: Arrival) =>
       speakerTurn({
         look: handLook(),
+        lookHint: seeingHint,
         lookedThisTurn,
         // Spoken: after "Let me look at your screen." there's a moment to cancel before the picture is sent.
         lookPauseMs: source === "voice" ? (deps.lookPauseMs ?? LOOK_VOICE_PAUSE_MS) : 0,

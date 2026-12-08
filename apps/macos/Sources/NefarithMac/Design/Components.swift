@@ -57,7 +57,7 @@ extension StatusLabel {
         switch state {
         case .granted: self.init(text: state.label, tone: .ok)
         case .denied: self.init(text: state.label, tone: .warning)
-        case .asked: self.init(text: "Check in System Settings", tone: .neutral)
+        case .asked: self.init(text: "macOS doesn't show apps this one; check System Settings", tone: .neutral)
         case .notAsked: self.init(text: state.label, tone: .neutral)
         }
     }
