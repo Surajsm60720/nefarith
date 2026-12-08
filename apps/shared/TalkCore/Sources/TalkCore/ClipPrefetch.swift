@@ -96,3 +96,35 @@ public struct PlaybackGaps: Sendable, Equatable {
         endsAt = 0
     }
 }
+
+/// What the reply player does when her voice renders slower than it plays and the audio runs
+/// dry: rather than playing each late piece the moment it lands (a gap and a click at every
+/// piece), it waits `lead` before going on, so later pieces queue up behind it and play in long
+/// runs. The lead starts at `minLead` and doubles with each underrun up to `maxLead`. The page's
+/// player (apps/web/src/streamPlayer.ts) does the same. Pure, for tests.
+public struct Rebuffer: Sendable, Equatable {
+    public static let minLead = 0.3
+    public static let maxLead = 2.0
+    /// Fade-in at an edge after silence, so starting mid-wave doesn't click.
+    public static let fadeSeconds = 0.006
+
+    /// The wait before the piece that found the audio dry; 0 until the first underrun.
+    public private(set) var lead: Double = 0
+    public private(set) var underruns = 0
+
+    public init() {}
+
+    /// The audio ran dry: how long to wait before playing the piece that just arrived.
+    public mutating func ranDry() -> Double {
+        underruns += 1
+        lead = min(Self.maxLead, max(Self.minLead, lead * 2))
+        return lead
+    }
+
+    /// Ramps the first `fadeSeconds` of `samples` up from silence.
+    public static func fadeIn(_ samples: UnsafeMutableBufferPointer<Float>, rate: Double) {
+        let count = min(samples.count, Int(rate * fadeSeconds))
+        guard count > 0 else { return }
+        for i in 0..<count { samples[i] *= Float(i) / Float(count) }
+    }
+}

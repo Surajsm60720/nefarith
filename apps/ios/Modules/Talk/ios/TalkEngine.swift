@@ -531,7 +531,8 @@ final class TalkEngine {
             NSLog("[nef] schedulePCM refused %d bytes at %f", bytes.count, rate)
             return nil
         }
-        return gaps.schedule(seconds: Double(bytes.count / 2) / rate, now: CACurrentMediaTime())
+        // After the audio ran dry the player holds the piece back a little (TalkCore `Rebuffer`).
+        return gaps.schedule(seconds: Double(bytes.count / 2) / rate, now: CACurrentMediaTime(), lead: max(0.02, player.lastStartDelay))
     }
 
     private func emitTiming() {

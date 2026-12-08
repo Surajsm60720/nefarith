@@ -88,6 +88,9 @@ public final class MicCapture: @unchecked Sendable {
 
 /// Plays her reply: PCM chunks and decoded files scheduled back to back on one player node,
 /// so clips run together. The engine starts with the first buffer and stops with `stop()`.
+/// When the voice renders slower than real time and the queue runs dry, the next piece waits
+/// a growing lead (`Rebuffer`) so the rest plays in long runs instead of a gap at every piece,
+/// and fades in so the restart doesn't click.
 @MainActor
 public final class ReplyPlayer {
     private let engine = AVAudioEngine()
@@ -97,6 +100,15 @@ public final class ReplyPlayer {
     private var outstanding = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var resamplers: [Double: AudioResampler] = [:]
+    private var rebuffer = Rebuffer()
+    /// Buffers scheduled so far: the first one isn't an underrun.
+    private var scheduled = 0
+
+    /// The wait put before the most recent buffer because the queue had run dry (0 when it was
+    /// queued in time). Callers that time captions add it to "now".
+    public private(set) var lastStartDelay: Double = 0
+    /// Times the queue ran dry while she spoke.
+    public var underruns: Int { rebuffer.underruns }
 
     public init() {
         engine.attach(node)
@@ -152,8 +164,22 @@ public final class ReplyPlayer {
             node.play()
             started = true
         }
+        // Everything queued so far has been heard: she has gone quiet mid-reply.
+        let dry = scheduled > 0 && outstanding == 0
+        var when: AVAudioTime?
+        lastStartDelay = 0
+        if scheduled == 0 || dry, let samples = buffer.floatChannelData?[0] {
+            Rebuffer.fadeIn(UnsafeMutableBufferPointer(start: samples, count: Int(buffer.frameLength)), rate: buffer.format.sampleRate)
+        }
+        if dry {
+            let lead = rebuffer.ranDry()
+            let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
+            when = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: now + lead))
+            lastStartDelay = lead
+        }
+        scheduled += 1
         outstanding += 1
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack, completionHandler: Self.played { [weak self] in
+        node.scheduleBuffer(buffer, at: when, options: [], completionCallbackType: .dataPlayedBack, completionHandler: Self.played { [weak self] in
             self?.bufferPlayed()
         })
         return true
@@ -186,6 +212,10 @@ public final class ReplyPlayer {
             started = false
         }
         outstanding = 0
+        // What comes next starts afresh, quick to start.
+        scheduled = 0
+        rebuffer = Rebuffer()
+        lastStartDelay = 0
         let waiting = waiters
         waiters.removeAll()
         waiting.forEach { $0.resume() }

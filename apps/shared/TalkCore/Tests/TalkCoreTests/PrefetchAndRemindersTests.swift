@@ -205,3 +205,46 @@ private actor Requests {
         #expect(ReminderSchedule.goingOff(4, "2026-12-08T11:10:00Z") == ReminderSchedule.goingOff(4, "2026-12-08T11:10:00.000Z"))
     }
 }
+
+@Suite struct Rebuffering {
+    @Test func theLeadStartsSmallDoublesAndStops() {
+        var rebuffer = Rebuffer()
+        #expect(rebuffer.lead == 0)
+        #expect(rebuffer.ranDry() == Rebuffer.minLead)
+        #expect(rebuffer.ranDry() == Rebuffer.minLead * 2)
+        #expect(rebuffer.ranDry() == Rebuffer.minLead * 4)
+        #expect(rebuffer.ranDry() == Rebuffer.maxLead)
+        #expect(rebuffer.ranDry() == Rebuffer.maxLead)
+        #expect(rebuffer.underruns == 5)
+    }
+
+    /// Pieces of 0.4 s arriving every 0.55 s (rendering at ~73% of real time): without a lead
+    /// every piece after the first follows a gap; with it, only a few do.
+    @Test func slowRenderingGapsRarely() {
+        var rebuffer = Rebuffer()
+        var endsAt = 0.0
+        var gaps = 0
+        for piece in 0..<20 {
+            let now = Double(piece) * 0.55
+            var start = now
+            if piece > 0, endsAt <= now {
+                gaps += 1
+                start = now + rebuffer.ranDry()
+            } else if piece > 0 {
+                start = endsAt
+            }
+            endsAt = start + 0.4
+        }
+        #expect(gaps <= 4)
+    }
+
+    @Test func fadesInFromSilence() {
+        var samples = [Float](repeating: 1, count: 1_000)
+        samples.withUnsafeMutableBufferPointer { Rebuffer.fadeIn($0, rate: 24_000) }
+        let ramp = Int(24_000 * Rebuffer.fadeSeconds)
+        #expect(samples[0] == 0)
+        #expect(samples[ramp / 2] > 0.4 && samples[ramp / 2] < 0.6)
+        #expect(samples[ramp] == 1)
+        #expect(samples[999] == 1)
+    }
+}

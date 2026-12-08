@@ -598,7 +598,7 @@ final class NativeTalk {
                     for try await byte in clip.bytes { data.append(byte) }
                     guard gen == generation else { return }
                     // A whole file: its length isn't known here, so count a second, as the iPhone does.
-                    if player.scheduleFile(data) { queued(seconds: 1, gen: gen) }
+                    if player.scheduleFile(data) { queued(seconds: 1, delay: player.lastStartDelay, gen: gen) }
                 }
             } catch {
                 if gen == generation { Self.log("clip \(index - 1) of \(id): \(error.localizedDescription)") }
@@ -616,20 +616,23 @@ final class NativeTalk {
             pending.append(byte)
             if pending.count >= chunkBytes {
                 guard gen == generation else { return }
-                if player.schedulePCM(pending, rate: rate) { queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), gen: gen) }
+                if player.schedulePCM(pending, rate: rate) {
+                    queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), delay: player.lastStartDelay, gen: gen)
+                }
                 pending.removeAll(keepingCapacity: true)
             }
         }
         if pending.count >= 2, gen == generation, player.schedulePCM(pending, rate: rate) {
-            queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), gen: gen)
+            queued(seconds: PlaybackClock.seconds(pcmBytes: pending.count, rate: rate), delay: player.lastStartDelay, gen: gen)
         }
     }
 
     /// Audio was queued: she's speaking, and a reply's first audio brings her on stage when it sounds.
-    private func queued(seconds: Double, gen: Int) {
+    /// `delay`: the player held it back because the audio had run dry (`ReplyPlayer.lastStartDelay`).
+    private func queued(seconds: Double, delay: Double = 0, gen: Int) {
         set(.speaking)
         let now = CACurrentMediaTime()
-        let start = clock.queue(seconds: seconds, now: now)
+        let start = clock.queue(seconds: seconds, now: now + delay)
         guard let companion = cue else { return }
         cue = nil
         let wait = start - now
