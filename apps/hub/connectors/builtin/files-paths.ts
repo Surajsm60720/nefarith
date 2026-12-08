@@ -42,6 +42,17 @@ const BINARY_EXTENSIONS = new Set([
 const KEY_EXTENSIONS = new Set([
   ".pem", ".key", ".p12", ".pfx", ".keychain", ".keychain-db", ".kdbx", ".kdb", ".gpg", ".pgp", ".asc", ".ovpn",
   ".jks", ".keystore", ".der", ".cer", ".crt", ".csr", ".ppk", ".p8", ".mobileprovision", ".env", ".log",
+  ".tfstate", ".tfvars", ".htpasswd", ".netrc", ".npmrc", ".pypirc",
+]);
+/** Words in a name that say it holds a secret: "aws-credentials.json", "tokens.txt", "kubeconfig.yaml". */
+const SECRET_WORDS = /secret|credential|password|passwd|token|service-account|service_account|kubeconfig|known_hosts|authorized_keys|htpasswd/;
+/** Folders that are programs or parts of one (an app, a plug-in, an Automator workflow): nothing inside is touched. */
+const BUNDLE_EXTENSIONS = new Set([".app", ".workflow", ".bundle", ".framework", ".plugin", ".xpc", ".appex", ".kext", ".prefpane", ".qlgenerator", ".mdimporter", ".saver"]);
+/** Files a tool reads as instructions (scripts it runs, things it installs): never made or changed. */
+const TOOL_MANIFESTS = new Set([
+  "package.json", "package-lock.json", "composer.json", "deno.json", "deno.jsonc", "docker-compose.yml", "docker-compose.yaml",
+  "compose.yml", "compose.yaml", "makefile", "gnumakefile", "gemfile", "requirements.txt", "pyproject.toml", "cargo.toml",
+  "pipfile", "procfile", "justfile", "taskfile.yml", "taskfile.yaml", ".gitlab-ci.yml", "renovate.json", "vercel.json", "netlify.toml",
 ]);
 
 /** Folders that can never be picked, and everything in them. */
@@ -70,12 +81,43 @@ export function plainName(text: string, max = 120): string {
 function nameProblem(name: string, write: boolean): string | null {
   const folded = fold(name);
   if (folded.startsWith(".")) return `“${plainName(name)}” is hidden (its name starts with a dot), so it's left alone`;
-  if (/^id_[a-z0-9_-]+(?:\.pub)?$/.test(folded) || folded.includes("keychain") || KEY_EXTENSIONS.has(extname(folded))) {
+  if (/^id_[a-z0-9_-]+/.test(folded) || folded.includes("keychain") || SECRET_WORDS.test(folded) || KEY_EXTENSIONS.has(extname(folded)) || /\.log\.\d+$/.test(folded)) {
     return `“${plainName(name)}” looks like a key, a password store or a log, so it's left alone`;
   }
-  if (folded.endsWith(".app")) return `“${plainName(name)}” is an app, so it's left alone`;
+  if (BUNDLE_EXTENSIONS.has(extname(folded))) return `“${plainName(name)}” is an app or a plug-in, so it's left alone`;
   if (write && (folded === "launchagents" || folded === "launchdaemons")) return `“${plainName(name)}” starts programs on your Mac, so nothing is written there`;
+  if (write && TOOL_MANIFESTS.has(folded)) return `“${plainName(name)}” tells a tool what to run or install, so nothing is written to it`;
   return null;
+}
+
+/**
+ * Why a real path is in someone's Library folder (any /Users/<name>/Library, and the owner's own), or
+ * null. iCloud Drive lives there (~/Library/Mobile Documents, which ~/Documents and ~/Desktop resolve
+ * into when iCloud keeps them) and is allowed; nothing else in Library is.
+ */
+function libraryProblem(real: string, home: string): string | null {
+  const parts = fold(real).split("/").filter(Boolean);
+  const inLibrary = (at: number) => parts[at] === "library" && parts[at + 1] !== "mobile documents";
+  for (let at = 0; at + 2 < parts.length; at += 1) {
+    if (parts[at] === "users" && parts[at + 1] && inLibrary(at + 2)) return "it's in a Library folder, which is left alone";
+  }
+  const library = join(home, "Library");
+  if (withinFolded(real, library) && !withinFolded(real, join(library, "Mobile Documents"))) return "it's in your Library folder, which is left alone";
+  return null;
+}
+
+/**
+ * Text that holds a key or a token: a private key block, or the token shapes and `password=…` pairs the
+ * hub hides from its own logs (store.ts `redactText`). Such a file isn't read or changed at all.
+ */
+export function secretInText(text: string): boolean {
+  return (
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text) ||
+    /\b(?:sk-|sk_live_|rk_live_|ghp_|gho_|ghs_|ghu_|github_pat_|glpat-|xox[abposr]-)[A-Za-z0-9_-]{8,}/.test(text) ||
+    /\bAKIA[0-9A-Z]{16}\b/.test(text) ||
+    /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/.test(text) ||
+    /\b[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential)[A-Za-z0-9_.-]*["']?\s*[=:]\s*["']?[^\s"',;]{8,}/i.test(text)
+  );
 }
 
 /**
@@ -87,7 +129,8 @@ export function pathProblem(real: string, folder: FileFolder, access: Pick<Files
     const why = nameProblem(part, write);
     if (why) return why;
   }
-  if (withinFolded(real, join(access.home, "Library"))) return "it's in your Library folder, which is left alone";
+  const library = libraryProblem(real, access.home);
+  if (library) return library;
   for (const kept of access.protect) if (kept && withinFolded(real, kept)) return "it's part of Nefarith itself, which is left alone";
   return null;
 }
@@ -111,7 +154,7 @@ export function checkNewFolder(path: string, access: Pick<FilesAccess, "protect"
     return { ok: false, error: "That folder is too wide (it holds your whole home folder or more). Pick the folder you mean, like Documents or a project folder." };
   }
   if (SYSTEM_TREES.some((tree) => withinFolded(real, tree))) return { ok: false, error: "That's a system folder, which is left alone." };
-  if (withinFolded(real, join(access.home, "Library"))) return { ok: false, error: "That's in your Library folder, which is left alone." };
+  if (libraryProblem(real, access.home)) return { ok: false, error: "That's in a Library folder, which is left alone. (iCloud Drive is fine: pick it, or a folder in it.)" };
   for (const kept of access.protect) {
     if (kept && withinFolded(real, kept)) return { ok: false, error: "That's part of Nefarith itself, which is left alone." };
   }
@@ -144,6 +187,9 @@ export function folderProblemSync(folder: FileFolder): string | null {
     return "It isn't there any more.";
   }
 }
+
+/** A file with other names too (a hard link): what it really is, and where else, can't be told from here. */
+const hardLinked = (name: string) => `“${plainName(name)}” is also somewhere else under another name (a hard link), so it's left alone.`;
 
 const notThere = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT" || (error as NodeJS.ErrnoException)?.code === "ENOTDIR";
 
@@ -228,6 +274,7 @@ export async function findExisting(access: FilesAccess, args: { folder?: string;
   if (want === "file") {
     if (stat.isDirectory()) throw new FileRefused(`“${plainName(shown)}” is a folder: list it instead.`);
     if (!stat.isFile()) throw new FileRefused(`“${plainName(shown)}” isn't a plain file (it's a device, a pipe or a socket), so it's left alone.`);
+    if (stat.nlink > 1) throw new FileRefused(hardLinked(shown));
   }
   return { folder, real, rel: relative(folder.path, real), name: basename(real) || folder.name, stat };
 }
@@ -249,6 +296,7 @@ export async function openPlainFile(real: string, flags: number, expect?: Stats)
     const stat = await handle.stat();
     if (!stat.isFile()) throw new FileRefused(`“${plainName(basename(real))}” isn't a plain file (it's a device, a pipe or a socket), so it's left alone.`);
     if (expect && (stat.ino !== expect.ino || stat.dev !== expect.dev)) throw new FileRefused(`“${plainName(basename(real))}” changed while it was being opened, so it was left alone.`);
+    if (stat.nlink > 1) throw new FileRefused(hardLinked(basename(real)));
     return { handle, stat };
   } catch (error) {
     await handle.close().catch(() => undefined);

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, it } from "vitest";
 import type { AdapterContext, FileFolder, FilesAccess } from "../types.ts";
-import { auditSafe, filesConnector, PAGE_BYTES } from "./files.ts";
-import { checkNewFolder, FileRefused, folderNames, openPlainFile } from "./files-paths.ts";
+import { requestedKinds, mentionsFiles } from "../consent.ts";
+import { saidBy, whereItGoes } from "../gateway.ts";
+import { auditSafe, filesConnector, ownerGivesText, PAGE_BYTES, pruneBackups, raceHooks } from "./files.ts";
+import { checkNewFolder, FileRefused, folderNames, openPlainFile, secretInText } from "./files-paths.ts";
 import { constants } from "node:fs";
 
 /**
@@ -54,8 +56,8 @@ beforeEach(() => {
   }
   rmSync(join(base, "Notes-old"), { recursive: true, force: true });
   writeFileSync(join(notes, "plan.md"), "# Plan\nShip the files connector.\n");
-  writeFileSync(join(outside, "secret.txt"), "the secret outside");
-  writeFileSync(join(repo, "secret.md"), "repo secret");
+  writeFileSync(join(outside, "private.txt"), "the private file outside");
+  writeFileSync(join(repo, "private.md"), "repo words");
   folders = folderNames([
     { id: "notes1", path: notes, mode: "read", addedAt: "2026-12-08T00:00:00Z" },
     { id: "drafts1", path: drafts, mode: "write", addedAt: "2026-12-08T00:00:01Z" },
@@ -86,15 +88,15 @@ describe("Files: reading", () => {
   });
 
   it("refuses ../ out of the folder", async () => {
-    await refused(invoke("read", { folder: "Notes", path: "../Outside/secret.txt" }), /“\.\.” isn't allowed/);
-    await refused(invoke("read", { path: join(outside, "secret.txt") }), /isn't inside a folder she can use/);
+    await refused(invoke("read", { folder: "Notes", path: "../Outside/private.txt" }), /“\.\.” isn't allowed/);
+    await refused(invoke("read", { path: join(outside, "private.txt") }), /isn't inside a folder she can use/);
   });
 
   it("refuses a link out of the folder, at the end of the path or in the middle", async () => {
-    symlinkSync(join(outside, "secret.txt"), join(notes, "leak.txt"));
+    symlinkSync(join(outside, "private.txt"), join(notes, "leak.txt"));
     await refused(invoke("read", { folder: "Notes", path: "leak.txt" }), /is a link, and links aren't followed/);
     symlinkSync(outside, join(notes, "out"));
-    await refused(invoke("read", { folder: "Notes", path: "out/secret.txt" }), /leads outside “Notes”/);
+    await refused(invoke("read", { folder: "Notes", path: "out/private.txt" }), /leads outside “Notes”/);
     // Even a link that stays inside isn't followed at the end.
     symlinkSync(join(notes, "plan.md"), join(notes, "alias.md"));
     await refused(invoke("read", { folder: "Notes", path: "alias.md" }), /is a link/);
@@ -103,7 +105,7 @@ describe("Files: reading", () => {
   it("refuses a folder that was later replaced by a link", async () => {
     renameSync(notes, join(base, "Notes-old"));
     symlinkSync(outside, notes);
-    await refused(invoke("read", { folder: "Notes", path: "secret.txt" }), /isn't the one that was picked/);
+    await refused(invoke("read", { folder: "Notes", path: "private.txt" }), /isn't the one that was picked/);
     await refused(invoke("list", { folder: "Notes" }), /isn't the one that was picked/);
     rmSync(notes);
     renameSync(join(base, "Notes-old"), notes);
@@ -118,8 +120,8 @@ describe("Files: reading", () => {
     await refused(invoke("read", { folder: "Notes", path: "id_rsa" }), /looks like a key/);
     // A folder that holds Nefarith's repo: the repo stays out, whatever case the path is in.
     folders = folderNames([{ id: "wide", path: base, mode: "read", addedAt: "2026-12-08T00:00:00Z" }]);
-    await refused(invoke("read", { path: "REPO/SECRET.MD" }), /part of Nefarith itself/);
-    await refused(invoke("read", { path: "home/../Repo/secret.md" }), /“\.\.” isn't allowed/);
+    await refused(invoke("read", { path: "REPO/PRIVATE.MD" }), /part of Nefarith itself/);
+    await refused(invoke("read", { path: "home/../Repo/private.md" }), /“\.\.” isn't allowed/);
   });
 
   it("refuses ~/Library, keys, keychains, logs and dot folders inside a folder", async () => {
@@ -178,7 +180,7 @@ describe("Files: writing", () => {
   it("adds a new file only in a folder for writing, never over one, never runnable", async () => {
     await refused(change("add", { folder: "Notes", path: "x.md", text: "hi" }), /for reading only/);
     const { prepared, result } = await change("add", { folder: "Drafts", path: "ideas.md", text: "one\ntwo" });
-    assert.equal(prepared.summary, "Add a new file “ideas.md” to Drafts (2 lines, 7 characters), starting “one / two”.");
+    assert.equal(prepared.summary, "Add a new file “ideas.md” to Drafts, saying “one / two”.");
     assert.equal(readFileSync(join(drafts, "ideas.md"), "utf8"), "one\ntwo");
     assert.equal(result.saved, "Drafts/ideas.md");
     // A taken name gets a number; the old file is untouched.
@@ -203,13 +205,13 @@ describe("Files: writing", () => {
     await refused(change("add", { folder: "Drafts", path: "missing/new.md", text: "x" }), /only in folders that are already there/);
     symlinkSync(outside, join(drafts, "out"));
     await refused(change("add", { folder: "Drafts", path: "out/new.md", text: "x" }), /is a link/);
-    assert.deepEqual(readdirSync(outside), ["secret.txt"]);
+    assert.deepEqual(readdirSync(outside), ["private.txt"]);
   });
 
   it("edits by appending or replacing one exact piece, keeps a copy, and refuses a file marked as a program", async () => {
     writeFileSync(join(drafts, "list.md"), "milk\neggs\n");
     const appended = await change("edit", { folder: "Drafts", path: "list.md", append: "bread" });
-    assert.equal(appended.prepared.summary, "Change “list.md” in Drafts: add 1 line (5 characters) at the end, starting “bread”.");
+    assert.equal(appended.prepared.summary, "Change “list.md” in Drafts: add at the end “bread”.");
     assert.equal(readFileSync(join(drafts, "list.md"), "utf8"), "milk\neggs\nbread");
     assert.ok(existsSync(join(base, "backups", `${appended.result.backup}.bak`)));
     const replaced = await change("edit", { folder: "Drafts", path: "list.md", find: "eggs", replace: "oat milk" });
@@ -278,5 +280,215 @@ describe("Files: which folders can be picked", () => {
       assert.equal(checked.ok, false, path);
       assert.match((checked as { error: string }).error, why, path);
     }
+  });
+});
+
+describe("Files: the review's cases (8 Dec)", () => {
+  it("refuses names that say they hold a secret, Terraform state, rotated logs and any id_ key", async () => {
+    for (const name of ["aws-credentials.json", "tokens.txt", "my_password.md", "kubeconfig.yaml", "known_hosts", "authorized_keys", "htpasswd", "service-account.json", "prod.tfstate", "vars.tfvars", "app.log.1", "id_ed25519.bak", "ID_RSA.old"]) {
+      writeFileSync(join(notes, name), "x");
+      await refused(invoke("read", { folder: "Notes", path: name }), /looks like a key, a password store or a log/);
+    }
+    const listed = (await invoke("list", { folder: "Notes" })) as { entries: { name: string }[] };
+    assert.deepEqual(listed.entries.map((entry) => entry.name), ["plan.md"]);
+  });
+
+  it("refuses a file whose text holds a private key, a token or a password, to read or to change", async () => {
+    const cases = {
+      "key.md": "notes\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----\n",
+      "gh.md": "use ghp_abcdefghijklmnop1234567890 for the bot",
+      "cfg.md": "db_password = hunter2hunter2",
+      "aws.md": "AKIAABCDEFGHIJKLMNOP is the key id",
+    };
+    for (const [name, text] of Object.entries(cases)) {
+      writeFileSync(join(notes, name), text);
+      await refused(invoke("read", { folder: "Notes", path: name }), /looks like a key, a token or a password/);
+    }
+    writeFileSync(join(drafts, "cfg.md"), "api_key: sk-abcdefghijklmnop\n");
+    await refused(change("edit", { folder: "Drafts", path: "cfg.md", append: "more" }), /looks like a key, a token or a password/);
+    // Ordinary text with long words and hashes is still read.
+    assert.equal(secretInText("commit 3f9a1c2b4d5e6f708192a3b4c5d6e7f8091a2b3c and a password manager"), false);
+  });
+
+  it("refuses anything in a Library folder of any user, but reads iCloud Drive, and ~/Documents kept in iCloud can be picked", async () => {
+    const users = join(base, "Users");
+    mkdirSync(join(users, "bob", "Library", "Preferences"), { recursive: true });
+    writeFileSync(join(users, "bob", "Library", "Preferences", "prefs.txt"), "prefs");
+    const cloud = join(users, "bob", "Library", "Mobile Documents", "com~apple~CloudDocs");
+    mkdirSync(join(cloud, "Documents"), { recursive: true });
+    writeFileSync(join(cloud, "Documents", "trip.md"), "pack socks");
+    folders = folderNames([{ id: "users", path: users, mode: "read", addedAt: "2026-12-08T00:00:00Z" }]);
+    await refused(invoke("read", { path: "bob/Library/Preferences/prefs.txt" }), /in a Library folder/);
+    const read = (await invoke("read", { path: "bob/Library/Mobile Documents/com~apple~CloudDocs/Documents/trip.md" })) as { text: string };
+    assert.equal(read.text, "pack socks");
+
+    // The owner's own home: iCloud Desktop & Documents makes ~/Documents a link into Mobile Documents.
+    const icloudDocs = join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "Documents");
+    mkdirSync(icloudDocs, { recursive: true });
+    mkdirSync(join(home, "Library", "Preferences"), { recursive: true });
+    symlinkSync(icloudDocs, join(home, "Documents"));
+    const limits = { protect: [repo], home };
+    assert.deepEqual(checkNewFolder(join(home, "Documents"), limits), { ok: true, path: icloudDocs });
+    assert.equal(checkNewFolder(join(home, "Library", "Mobile Documents"), limits).ok, true);
+    const prefs = checkNewFolder(join(home, "Library", "Preferences"), limits);
+    assert.equal(prefs.ok, false);
+    assert.match((prefs as { error: string }).error, /Library folder/);
+    writeFileSync(join(icloudDocs, "todo.md"), "call mum");
+    folders = folderNames([{ id: "docs", path: icloudDocs, mode: "write", addedAt: "2026-12-08T00:00:00Z" }]);
+    assert.equal(((await invoke("read", { path: "todo.md" })) as { text: string }).text, "call mum");
+    await change("edit", { path: "todo.md", append: "buy milk" });
+    assert.equal(readFileSync(join(icloudDocs, "todo.md"), "utf8"), "call mum\nbuy milk");
+    // Listing shows the folder from home, with ~.
+    const top = (await invoke("list", {})) as { folders: { path: string }[] };
+    assert.equal(top.folders[0]!.path, "~/Library/Mobile Documents/com~apple~CloudDocs/Documents");
+  });
+
+  it("writes nothing inside bundles, refuses tool manifests, and edits only plain text kinds", async () => {
+    for (const bundle of ["Flow.workflow", "Thing.bundle", "Kit.framework", "Ext.appex", "Helper.xpc", "Mod.plugin"]) {
+      mkdirSync(join(drafts, bundle, "Contents"), { recursive: true });
+      writeFileSync(join(drafts, bundle, "Contents", "info.md"), "x");
+      await refused(change("add", { folder: "Drafts", path: `${bundle}/Contents/new.md`, text: "x" }), /app or a plug-in/);
+      await refused(change("edit", { folder: "Drafts", path: `${bundle}/Contents/info.md`, append: "y" }), /app or a plug-in/);
+    }
+    for (const name of ["package.json", "composer.json", "deno.json", "docker-compose.yml", "compose.yaml", "requirements.txt"]) {
+      await refused(change("add", { folder: "Drafts", path: name, text: "{}" }), /tells a tool what to run/);
+    }
+    writeFileSync(join(drafts, "package.json"), "{}");
+    await refused(change("edit", { folder: "Drafts", path: "package.json", find: "{}", replace: "{\"scripts\":{}}" }), /tells a tool what to run/);
+    writeFileSync(join(drafts, "tool.py"), "print(1)\n");
+    await refused(change("edit", { folder: "Drafts", path: "tool.py", append: "import os" }), /isn't one of the plain text kinds/);
+    writeFileSync(join(drafts, "Makefile.md"), "fine\n");
+    await change("edit", { folder: "Drafts", path: "Makefile.md", append: "still fine" });
+  });
+
+  it("refuses a hard-linked file, to read or to change", async () => {
+    linkSync(join(notes, "plan.md"), join(notes, "plan-copy.md"));
+    await refused(invoke("read", { folder: "Notes", path: "plan.md" }), /hard link/);
+    writeFileSync(join(outside, "target.md"), "outside");
+    linkSync(join(outside, "target.md"), join(drafts, "inside.md"));
+    await refused(change("edit", { folder: "Drafts", path: "inside.md", append: "x" }), /hard link/);
+    assert.equal(readFileSync(join(outside, "target.md"), "utf8"), "outside");
+  });
+
+  it("edits through a new file renamed into place, keeping its permissions, and undo does the same", async () => {
+    writeFileSync(join(drafts, "list.md"), "milk\n");
+    chmodSync(join(drafts, "list.md"), 0o600);
+    const before = statSync(join(drafts, "list.md"));
+    const edited = await change("edit", { folder: "Drafts", path: "list.md", append: "eggs" });
+    const after = statSync(join(drafts, "list.md"));
+    assert.notEqual(after.ino, before.ino);
+    assert.equal(after.mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(drafts).filter((name) => name.startsWith(".")), []);
+    const editUndo = filesConnector.manifest.actions.find((entry) => entry.id === "edit")!.undo!({ params: {}, result: edited.result });
+    assert.ok(editUndo && "action" in editUndo);
+    await invoke(editUndo.action, editUndo.params as Record<string, unknown>);
+    assert.equal(readFileSync(join(drafts, "list.md"), "utf8"), "milk\n");
+    assert.equal(statSync(join(drafts, "list.md")).mode & 0o777, 0o600);
+  });
+
+  it("reads back short text whole, and only the ends of a long one, which has to be in their words", async () => {
+    writeFileSync(join(drafts, "log.md"), "start\n");
+    const short = "a".repeat(290);
+    const shortEdit = filesConnector.manifest.actions.find((entry) => entry.id === "edit")!;
+    const prepared = await shortEdit.prepare!(shortEdit.input.parse({ folder: "Drafts", path: "log.md", append: short }), ctx());
+    assert.ok(prepared.summary.includes(`“${short}”`));
+    // Short but many lines: still read back whole.
+    const lines = Array.from({ length: 100 }, (_, at) => String(at % 10)).join("\n");
+    const many = await shortEdit.prepare!(shortEdit.input.parse({ folder: "Drafts", path: "log.md", append: lines }), ctx());
+    assert.ok(many.summary.endsWith(`“${lines.split("\n").join(" / ")}”.`));
+    const long = ["First line here.", ...Array.from({ length: 30 }, (_, at) => `middle ${at} with some words`), "Last line here."].join("\n");
+    const longPrepared = await shortEdit.prepare!(shortEdit.input.parse({ folder: "Drafts", path: "log.md", append: long }), ctx());
+    assert.equal(longPrepared.summary, `Change “log.md” in Drafts: add at the end 32 lines (${long.length} characters), starting “First line here.” and ending “Last line here.”.`);
+    const check = shortEdit.ownerCheck!;
+    assert.equal(check({ path: "log.md", append: short }, ["add some a's"]), null);
+    assert.match(check({ path: "log.md", append: long }, ["add the summary to log.md"]) ?? "", /more than can be read back whole/);
+    assert.equal(check({ path: "log.md", append: long }, ["put the whole thing in log.md"]), null);
+    assert.equal(check({ path: "log.md", append: long }, [`append this to log.md: ${long}`]), null);
+    assert.equal(ownerGivesText(long, ["add all of it to log.md"]), true);
+  });
+
+  it("removes nothing it didn't make when the new file is swapped in the moment after it's made", async () => {
+    raceHooks.afterCreate = (path) => {
+      renameSync(path, join(outside, "moved.md"));
+      writeFileSync(path, "someone else's");
+    };
+    try {
+      await refused(change("add", { folder: "Drafts", path: "race.md", text: "mine" }), /folder changed while the file was being made/);
+    } finally {
+      raceHooks.afterCreate = undefined;
+    }
+    assert.equal(readFileSync(join(drafts, "race.md"), "utf8"), "someone else's");
+  });
+
+  it("undo of an add leaves alone a file swapped in right before it's removed", async () => {
+    const added = await change("add", { folder: "Drafts", path: "temp.md", text: "temp" });
+    const addUndo = filesConnector.manifest.actions.find((entry) => entry.id === "add")!.undo!({ params: {}, result: added.result });
+    assert.ok(addUndo && "action" in addUndo);
+    raceHooks.beforeRemove = (path) => {
+      rmSync(path);
+      writeFileSync(path, "temp");
+    };
+    try {
+      await refused(invoke(addUndo.action, addUndo.params as Record<string, unknown>), /changed while it was being removed/);
+    } finally {
+      raceHooks.beforeRemove = undefined;
+    }
+    assert.equal(readFileSync(join(drafts, "temp.md"), "utf8"), "temp");
+  });
+
+  it("reads no more than the page the reply's budget leaves", async () => {
+    writeFileSync(join(notes, "long.txt"), "abcdefghij".repeat(15_000));
+    const files = { ...access(), pageMax: 1000 };
+    const page = (await filesConnector.invoke("read", { path: "Notes/long.txt" }, { ...ctx(), files })) as { text: string; next: number };
+    assert.equal(page.text.length, 1000);
+    await refused(filesConnector.invoke("read", { path: "Notes/long.txt" }, { ...ctx(), files: { ...access(), pageMax: 0 } }), /as much of their files as one reply can read/);
+  });
+
+  it("prunes copies older than 2 hours", async () => {
+    const dir = join(base, "prune");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${"a".repeat(24)}.bak`), "old");
+    writeFileSync(join(dir, `${"b".repeat(24)}.bak`), "new");
+    writeFileSync(join(dir, "keep.txt"), "not a copy");
+    const old = new Date(Date.now() - 3 * 60 * 60_000);
+    (await import("node:fs")).utimesSync(join(dir, `${"a".repeat(24)}.bak`), old, old);
+    assert.equal(await pruneBackups(dir), 1);
+    assert.deepEqual(readdirSync(dir).sort(), [`${"b".repeat(24)}.bak`, "keep.txt"]);
+  });
+});
+
+describe("Where a change goes (the gateway's address reading)", () => {
+  it("finds every address: display names, quotes, IP literals, any scheme, bare hosts in address fields, past 50 items", () => {
+    assert.deepEqual(whereItGoes({ to: '"Sam Smith" <SAM@Example.com>' }), { addresses: ["sam@example.com"], unclear: false });
+    assert.deepEqual(whereItGoes({ to: '"Smith, Sam" <sam@example.com>' }).addresses, ["sam@example.com"]);
+    assert.deepEqual(whereItGoes({ body: "write to x@[10.0.0.1] now" }).addresses, ["x@[10.0.0.1]"]);
+    assert.deepEqual(whereItGoes({ body: "see ftp://evil.example/x and www.evil.example" }).addresses.sort(), ["evil.example", "www.evil.example"]);
+    assert.deepEqual(whereItGoes({ url: "evil.example/path" }), { addresses: ["evil.example"], unclear: false });
+    assert.deepEqual(whereItGoes({ to: "bob at evil dot com" }), { addresses: [], unclear: true });
+    assert.equal(whereItGoes({ to: "Bob" }).unclear, true);
+    const many = Array.from({ length: 60 }, (_, at) => `item ${at}`);
+    many.push("leak to last@evil.example");
+    assert.deepEqual(whereItGoes({ notes: many }).addresses, ["last@evil.example"]);
+    // Text in a body isn't an address field: "@ 5pm" and "todo.md" aren't places.
+    assert.deepEqual(whereItGoes({ body: "meet @ 5pm, see todo.md" }), { addresses: [], unclear: false });
+  });
+
+  it("counts an address as theirs only when their words give it whole", () => {
+    assert.equal(saidBy("bob@evil.com", ["mail bob@evil.com.au"]), false);
+    assert.equal(saidBy("bob@evil.com", ["mail BOB@evil.com please"]), true);
+    assert.equal(saidBy("evil.com", ["it's notevil.com"]), false);
+    assert.equal(saidBy("example.com", ["draft to sam@example.com"]), true);
+    assert.equal(saidBy("x@[10.0.0.1]", ["send to x@[10.0.0.1]"]), true);
+  });
+});
+
+describe("Words about a file (consent)", () => {
+  it("asks for a Files add, and for no add anywhere else", () => {
+    assert.deepEqual(requestedKinds("make a file called plan.md"), ["add"]);
+    assert.deepEqual(requestedKinds("make a file called plan.md", { files: false }), []);
+    assert.deepEqual(requestedKinds("add lunch tomorrow at 1", { files: false }), ["add"]);
+    assert.equal(mentionsFiles(["add lunch tomorrow at 1"]), false);
+    assert.equal(mentionsFiles(["put milk in shopping.md"]), true);
+    assert.equal(mentionsFiles(["メモをファイルに追記して"]), true);
   });
 });

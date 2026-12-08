@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, opendir, readdir, readFile, realpath, stat as statPath, unlink, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { lstat, mkdir, open, opendir, readdir, readFile, realpath, rename, stat as statPath, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { withAliases } from "../params.ts";
 import type { AdapterContext, ConnectorAdapter, FilesAccess, Prepared, Undo } from "../types.ts";
@@ -18,8 +19,10 @@ import {
   placeNew,
   plainName,
   READ_MAX_BYTES,
+  secretInText,
   verifyFolder,
   within,
+  WRITE_EXTENSIONS,
 } from "./files-paths.ts";
 
 /**
@@ -48,6 +51,16 @@ const SEARCH_VISIT_MAX = 20_000;
 const SEARCH_DEPTH = 12;
 /** Text quoted in a read-back. */
 const SNIPPET = 60;
+/** New text up to this long is read back whole; longer, its first and last lines and its size. */
+export const READ_BACK_WHOLE = 300;
+/** A read-back's room: the whole text (line breaks read as " / "), the file's name and the words around them. */
+const READ_BACK_MAX = READ_BACK_WHOLE * 3 + 200;
+
+/**
+ * Test-only: called inside the two race windows a swap could land in (after a new file is made and
+ * before it's checked; before an added file is removed), so tests can put something else there.
+ */
+export const raceHooks: { afterCreate?: (path: string) => Promise<void> | void; beforeRemove?: (path: string) => Promise<void> | void } = {};
 
 const folderParam = z.string().min(1).max(200).optional();
 const pathParam = z.string().min(1).max(1024);
@@ -95,10 +108,36 @@ const lines = (text: string) => {
   return count === 1 ? "1 line" : `${count} lines`;
 };
 /** A few of her words for the read-back, on one line, with no quote marks that could end the quote. */
-function snippet(text: string): string {
+function snippet(text: string, max = SNIPPET): string {
   const line = text.replace(/\r?\n+/g, " / ").replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/[“”"<>]/g, "'").replace(/\s+/g, " ").trim();
-  return line.length > SNIPPET ? `${line.slice(0, SNIPPET - 1)}…` : line;
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
+
+/**
+ * New text as it's read back: whole when it's short (up to READ_BACK_WHOLE characters, line breaks
+ * shown as " / "), else its first and last lines with its size, so the yes is to what's really written.
+ */
+function readBackText(text: string): string {
+  if (!text.trim()) return "nothing";
+  // Whole, however many line breaks it has (each reads as " / ").
+  if (text.length <= READ_BACK_WHOLE) return `“${snippet(text, READ_BACK_WHOLE * 3)}”`;
+  const rows = text.split(/\r?\n/).filter((row) => row.trim());
+  const first = snippet(rows[0] ?? text);
+  const last = rows.length > 1 ? snippet(rows.at(-1)!) : "";
+  return `${lines(text)} (${text.length} characters), starting “${first}”${last ? ` and ending “${last}”` : ""}`;
+}
+
+/** Their own words give this text, or plainly ask for all of it ("the whole thing", "all of it", 全部). */
+const WHOLE_ASK = /\b(?:the\s+whole\s+(?:thing|text|list|summary|note|lot|file|page|article)|all\s+of\s+it|in\s+full)\b|全部|全文/i;
+const squash = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
+export function ownerGivesText(text: string, words: readonly string[]): boolean {
+  if (text.length <= READ_BACK_WHOLE) return true;
+  const said = words.join("\n");
+  return WHOLE_ASK.test(said) || squash(said).includes(squash(text));
+}
+
+/** The text an edit writes (what's appended, or the replacement). */
+const newText = (params: { append?: string; replace?: string }) => params.append ?? params.replace ?? "";
 
 function access(ctx: AdapterContext): FilesAccess {
   if (!ctx.files) throw new FileRefused("Files isn't set up on this hub.");
@@ -108,10 +147,13 @@ function access(ctx: AdapterContext): FilesAccess {
 /** Shown as "Notes/ideas/today.md". */
 const shown = (folder: { name: string }, rel: string) => plainName(rel ? `${folder.name}/${rel}` : folder.name, 200);
 
+/** "~/Documents/Notes" for a folder in the home folder. */
+const tilde = (path: string, home: string) => (within(path, home) ? `~${path.slice(home.length)}` : path);
+
 async function listFolders(files: FilesAccess) {
   if (!files.folders.length) throw new FileRefused("No folders yet. The owner picks them in the Mac app, under Settings › Connections › Files.");
   return {
-    folders: files.folders.map((folder) => ({ folder: folder.name, canWrite: folder.mode === "write", path: plainName(folder.path, 300) })),
+    folders: files.folders.map((folder) => ({ folder: folder.name, canWrite: folder.mode === "write", path: plainName(tilde(folder.path, files.home), 300) })),
     note: "List one with {folder}; read a file with {folder, path}.",
   };
 }
@@ -151,6 +193,11 @@ async function list(params: { folder?: string; path?: string }, ctx: AdapterCont
   };
 }
 
+/** A file with a key, a token or a password in it. */
+const holdsSecret = (where: string) => `“${where}” has what looks like a key, a token or a password in it, so it's left alone.`;
+/** This reply has read as much as one reply may. */
+export const BUDGET_SPENT = "That's as much of their files as one reply can read (256 KB). Answer from what you have; more can be read in the next reply.";
+
 async function read(params: ReadParams, ctx: AdapterContext) {
   const files = access(ctx);
   const found = await findExisting(files, params, "file");
@@ -162,7 +209,15 @@ async function read(params: ReadParams, ctx: AdapterContext) {
   try {
     if (stat.size > READ_MAX_BYTES) throw new FileRefused(`“${where}” is ${kb(stat.size)}; only text files up to ${kb(READ_MAX_BYTES)} are read.`);
     if (offset > stat.size) throw new FileRefused(`“${where}” is only ${stat.size} bytes long.`);
-    const buffer = Buffer.alloc(Math.min(PAGE_BYTES, stat.size - offset));
+    const room = Math.min(PAGE_BYTES, files.pageMax ?? PAGE_BYTES);
+    if (room <= 0) throw new FileRefused(BUDGET_SPENT);
+    // A key or a token anywhere in it: not read at all (the whole file is looked at when it's small, else this page).
+    if (stat.size <= EDIT_MAX_BYTES && stat.size > 0) {
+      const whole = Buffer.alloc(stat.size);
+      const { bytesRead } = await handle.read(whole, 0, whole.length, 0);
+      if (secretInText(whole.subarray(0, bytesRead).toString("utf8"))) throw new FileRefused(holdsSecret(where));
+    }
+    const buffer = Buffer.alloc(Math.min(room, stat.size - offset));
     const { bytesRead } = buffer.length ? await handle.read(buffer, 0, buffer.length, offset) : { bytesRead: 0 };
     let length = bytesRead;
     const last = offset + bytesRead >= stat.size;
@@ -174,6 +229,7 @@ async function read(params: ReadParams, ctx: AdapterContext) {
       decoded = decodeText(buffer.subarray(0, length), false);
       if (!decoded) throw new FileRefused(`“${where}” isn't a text file (or isn't UTF-8 text), so it isn't read.`);
     }
+    if (secretInText(decoded.text)) throw new FileRefused(holdsSecret(where));
     const end = offset + decoded.used;
     const more = end < stat.size;
     return {
@@ -253,9 +309,9 @@ async function prepareAdd(raw: unknown, ctx: AdapterContext): Promise<Prepared> 
   if (bytes > ADD_MAX_BYTES) throw new FileRefused(`That's ${kb(bytes)}; a new file can hold up to ${kb(ADD_MAX_BYTES)}.`);
   const rel = place.dirRel ? `${place.dirRel}/${place.name}` : place.name;
   const name = plainName(rel, 120);
-  const first = snippet(params.text);
+  const what = params.text.length <= READ_BACK_WHOLE ? (params.text.trim() ? `, saying ${readBackText(params.text)}` : ", empty") : `: ${readBackText(params.text)}`;
   return {
-    summary: `Add a new file “${name}” to ${place.folder.name} (${lines(params.text)}, ${params.text.length} characters)${first ? `, starting “${first}”` : ", empty"}.`,
+    summary: `Add a new file “${name}” to ${place.folder.name}${what}.`,
     params: { folder: place.folder.id, path: rel, text: params.text },
     target: { title: basename(place.name) },
   };
@@ -277,16 +333,23 @@ async function add(params: AddParams, ctx: AdapterContext) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") continue;
       throw new FileRefused(`“${plainName(name)}” couldn't be made in “${place.folder.name}”.`);
     }
+    let made: Stats;
     try {
+      made = await handle.stat();
       await handle.writeFile(data);
       await handle.chmod(0o644);
     } finally {
       await handle.close().catch(() => undefined);
     }
-    // Made where it was meant to be: a folder swapped for a link in between gets nothing.
-    const real = await realpath(target).catch(() => "");
-    if (!real || !within(real, place.folder.path) || pathProblem(real, place.folder, files, true)) {
-      await unlink(target).catch(() => undefined);
+    // Made where it was meant to be: the name (not followed) is still the file just made, and its real path is
+    // inside the folder. A folder swapped for a link in between gets nothing; what's at the name now, if it
+    // isn't ours, is never removed.
+    await raceHooks.afterCreate?.(target);
+    const there = await lstat(target).catch(() => null);
+    const ours = Boolean(there?.isFile() && there.ino === made.ino && there.dev === made.dev);
+    const real = ours ? await realpath(target).catch(() => "") : "";
+    if (!ours || !real || !within(real, place.folder.path) || pathProblem(real, place.folder, files, true)) {
+      if (ours) await unlink(target).catch(() => undefined);
       throw new FileRefused(`The folder changed while the file was being made, so it was taken away again.`);
     }
     const rel = real.slice(place.folder.path.length + 1);
@@ -319,17 +382,20 @@ function edited(text: string, params: EditParams, where: string): string {
 async function openForEdit(files: FilesAccess, params: { folder?: string; path: string }) {
   const found = await findExisting(files, params, "file", true);
   const where = shown(found.folder, found.rel);
+  if (!WRITE_EXTENSIONS.has(fold(extname(found.name)))) {
+    throw new FileRefused(`“${where}” isn't one of the plain text kinds she changes (${[...WRITE_EXTENSIONS].join(" ")}), so it's left alone.`);
+  }
   if (found.stat.mode & 0o111) throw new FileRefused(`“${where}” is marked as a program, so it isn't changed.`);
   if (binaryByName(found.name)) throw new FileRefused(`“${where}” isn't a text file, so it isn't changed.`);
   if (found.stat.size > EDIT_MAX_BYTES) throw new FileRefused(`“${where}” is ${kb(found.stat.size)}; only text files up to ${kb(EDIT_MAX_BYTES)} are changed.`);
-  const opened = await openPlainFile(found.real, constants.O_RDWR, found.stat);
+  const opened = await openPlainFile(found.real, constants.O_RDONLY, found.stat);
   try {
     if (opened.stat.mode & 0o111) throw new FileRefused(`“${where}” is marked as a program, so it isn't changed.`);
     if (opened.stat.size > EDIT_MAX_BYTES) throw new FileRefused(`“${where}” is ${kb(opened.stat.size)}; only text files up to ${kb(EDIT_MAX_BYTES)} are changed.`);
     const bytes = await opened.handle.readFile();
     const decoded = decodeText(bytes, true);
     if (!decoded) throw new FileRefused(`“${where}” isn't a text file (or isn't UTF-8 text), so it isn't changed.`);
-    return { found, where, handle: opened.handle, bytes, text: decoded.text };
+    return { found, where, handle: opened.handle, stat: opened.stat, bytes, text: decoded.text };
   } catch (error) {
     await opened.handle.close().catch(() => undefined);
     throw error;
@@ -342,13 +408,14 @@ async function prepareEdit(raw: unknown, ctx: AdapterContext): Promise<Prepared>
   if (!files.backupDir) throw new FileRefused("This hub keeps no copies to undo with, so files aren't changed here.");
   const opened = await openForEdit(files, params);
   try {
+    if (secretInText(opened.text)) throw new FileRefused(holdsSecret(opened.where));
     const after = edited(opened.text, params, opened.where);
     if (Buffer.byteLength(after, "utf8") > EDIT_MAX_BYTES) throw new FileRefused(`That would make “${opened.where}” bigger than ${kb(EDIT_MAX_BYTES)}.`);
     const name = plainName(opened.found.rel, 120);
     const summary =
       params.append !== undefined
-        ? `Change “${name}” in ${opened.found.folder.name}: add ${lines(params.append)} (${params.append.length} characters) at the end, starting “${snippet(params.append)}”.`
-        : `Change “${name}” in ${opened.found.folder.name}: “${snippet(params.find!)}” becomes “${snippet(params.replace!) || "nothing"}”.`;
+        ? `Change “${name}” in ${opened.found.folder.name}: add at the end ${readBackText(params.append)}.`
+        : `Change “${name}” in ${opened.found.folder.name}: “${snippet(params.find!)}” becomes ${readBackText(params.replace!)}.`;
     const sha = sha256(opened.bytes);
     const { expect: _ignored, ...rest } = params;
     return {
@@ -362,15 +429,22 @@ async function prepareEdit(raw: unknown, ctx: AdapterContext): Promise<Prepared>
   }
 }
 
-/** Keeps the file as it was, for undo; old copies go. Returns the copy's id. */
-async function keepCopy(backupDir: string, bytes: Uint8Array): Promise<string> {
-  await mkdir(backupDir, { recursive: true, mode: 0o700 });
-  const cutoff = Date.now() - BACKUP_KEEP_MS;
+/** Copies kept for undo past BACKUP_KEEP_MS go (also at hub start). */
+export async function pruneBackups(backupDir: string, nowMs = Date.now()): Promise<number> {
+  const cutoff = nowMs - BACKUP_KEEP_MS;
+  let gone = 0;
   for (const name of await readdir(backupDir).catch(() => [] as string[])) {
     if (!/^[a-f0-9]{24}\.bak$/.test(name)) continue;
     const info = await statPath(join(backupDir, name)).catch(() => null);
-    if (info && info.mtimeMs < cutoff) await unlink(join(backupDir, name)).catch(() => undefined);
+    if (info && info.mtimeMs < cutoff && (await unlink(join(backupDir, name)).then(() => true, () => false))) gone += 1;
   }
+  return gone;
+}
+
+/** Keeps the file as it was, for undo; old copies go. Returns the copy's id. */
+async function keepCopy(backupDir: string, bytes: Uint8Array): Promise<string> {
+  await mkdir(backupDir, { recursive: true, mode: 0o700 });
+  await pruneBackups(backupDir);
   const id = randomBytes(12).toString("hex");
   await writeFile(join(backupDir, `${id}.bak`), bytes, { mode: 0o600, flag: "wx" });
   return id;
@@ -383,14 +457,49 @@ async function edit(params: EditParams, ctx: AdapterContext) {
   const opened = await openForEdit(files, params);
   try {
     if (sha256(opened.bytes) !== params.expect) throw new FileRefused(`“${opened.where}” changed since it was read back, so it wasn't touched. Read it again first.`);
+    if (secretInText(opened.text)) throw new FileRefused(holdsSecret(opened.where));
     const after = Buffer.from(edited(opened.text, params, opened.where), "utf8");
     if (after.length > EDIT_MAX_BYTES) throw new FileRefused(`That would make “${opened.where}” bigger than ${kb(EDIT_MAX_BYTES)}.`);
     const backup = await keepCopy(files.backupDir, opened.bytes);
-    await opened.handle.truncate(0);
-    await opened.handle.write(after, 0, after.length, 0);
+    await replaceWhole(opened, after);
     return { changed: opened.where, bytes: after.length, folder: opened.found.folder.id, path: opened.found.rel, sha: sha256(after), backup };
   } finally {
     await opened.handle.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Writes a file's new text whole: into a new file beside it (made, never followed, with the same
+ * permissions), then renamed over it in one step, so nothing ever sees half of it and a link or another
+ * file put at its name meanwhile is never written through. Checked first that the name is still the file
+ * that was read.
+ */
+async function replaceWhole(opened: { found: { real: string }; where: string; stat: Stats }, data: Uint8Array): Promise<void> {
+  const real = opened.found.real;
+  const temp = join(dirname(real), `.nef-edit-${randomBytes(6).toString("hex")}.tmp`);
+  const mode = opened.stat.mode & 0o666;
+  let handle: FileHandle;
+  try {
+    handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
+  } catch {
+    throw new FileRefused(`“${opened.where}” couldn't be changed (its folder can't be written to).`);
+  }
+  try {
+    try {
+      await handle.writeFile(data);
+      await handle.chmod(mode);
+      await handle.sync();
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+    const now = await lstat(real).catch(() => null);
+    if (!now?.isFile() || now.ino !== opened.stat.ino || now.dev !== opened.stat.dev) {
+      throw new FileRefused(`“${opened.where}” changed while it was being written, so it was left alone.`);
+    }
+    await rename(temp, real);
+  } catch (error) {
+    await unlink(temp).catch(() => undefined);
+    throw error instanceof FileRefused ? error : new FileRefused(`“${opened.where}” couldn't be changed.`);
   }
 }
 
@@ -400,6 +509,12 @@ async function removeAdded(params: z.infer<typeof removeInput>, ctx: AdapterCont
   const opened = await openForEdit(files, params);
   try {
     if (sha256(opened.bytes) !== params.sha) throw new FileRefused(`“${opened.where}” was changed after it was added, so it was left as it is.`);
+    // Right before it goes: the name is still the file that was checked (not swapped in between).
+    await raceHooks.beforeRemove?.(opened.found.real);
+    const now = await lstat(opened.found.real).catch(() => null);
+    if (!now?.isFile() || now.ino !== opened.stat.ino || now.dev !== opened.stat.dev) {
+      throw new FileRefused(`“${opened.where}” changed while it was being removed, so it was left as it is.`);
+    }
     await unlink(opened.found.real);
     return { removed: opened.where };
   } finally {
@@ -417,8 +532,7 @@ async function restore(params: z.infer<typeof restoreInput>, ctx: AdapterContext
   const opened = await openForEdit(files, params);
   try {
     if (sha256(opened.bytes) !== params.sha) throw new FileRefused(`“${opened.where}” was changed again after that edit, so it was left as it is.`);
-    await opened.handle.truncate(0);
-    await opened.handle.write(copy, 0, copy.length, 0);
+    await replaceWhole(opened, copy);
     await unlink(copyPath).catch(() => undefined);
     return { restored: opened.where, bytes: copy.length };
   } finally {
@@ -439,7 +553,8 @@ export function auditSafe(summary: string): string {
 }
 
 const result = (value: unknown) => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
-const TEXT_PARAMS = ["text", "append", "find", "replace"] as const;
+/** Every name the text she writes can arrive under (aliases included), kept out of the audit. */
+const TEXT_PARAMS = ["text", "append", "find", "replace", "content", "contents", "with"] as const;
 
 export const filesConnector: ConnectorAdapter = {
   manifest: {
@@ -499,6 +614,7 @@ export const filesConnector: ConnectorAdapter = {
         input: addInput,
         auditHide: TEXT_PARAMS,
         auditSummary: auditSafe,
+        readBackMax: READ_BACK_MAX,
         prepare: prepareAdd,
         undoable: () => null,
         undo: ({ result: out }): Undo | null => {
@@ -523,6 +639,12 @@ export const filesConnector: ConnectorAdapter = {
         input: editInput,
         auditHide: TEXT_PARAMS,
         auditSummary: auditSafe,
+        readBackMax: READ_BACK_MAX,
+        // Over READ_BACK_WHOLE characters only its ends can be read back: such a text must be theirs.
+        ownerCheck: (params, words) =>
+          ownerGivesText(newText(params as EditParams), words)
+            ? null
+            : `Not done: that's ${newText(params as EditParams).length} characters to write into a file, more than can be read back whole, and their own words don't give it. Write only what they said (up to ${READ_BACK_WHOLE} characters), or ask whether they want the whole thing put in.`,
         prepare: prepareEdit,
         undoable: () => null,
         undo: ({ result: out }): Undo | null => {

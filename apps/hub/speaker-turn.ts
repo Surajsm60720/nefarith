@@ -747,6 +747,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     const gushedAbout = gushesAbout(speaker.id, content);
     const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
+    // This owner message's turn, as the gateway keys what it read: every companion answering it shares it.
+    const outsideTurn = { ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null, replyMessage: assistantId };
+    /** Text anyone could have written reached this turn (a file, the screen), asked when she saves. */
+    const outsideText = () => db.connectors.outsideTextIn(outsideTurn);
+    const holdSave = (summary: string, apply: () => string | null) => {
+      db.heldSaves.hold({ threadId: thread.id, reply: assistantId, summary, apply });
+    };
     toolbox = createMemoryToolbox({
       db,
       ownerText: content,
@@ -758,8 +765,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       savedThisTurn,
       hardTime,
       prior,
-      // A picture came with their message: whatever she keeps from it waits for their yes.
-      outsideData: Boolean(input.lookedThisTurn),
+      // A picture came with their message, or a file or the screen was read this turn (by anyone answering it):
+      // whatever she keeps waits for their yes.
+      outsideData: () => Boolean(input.lookedThisTurn) || outsideText() !== null,
     });
     const box = toolbox;
     // Reminders: the clock when they ask for one, the pending list when they ask or talk about them.
@@ -778,6 +786,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       threadId: thread.id,
       listedIds: new Set((listed ?? []).map((reminder) => reminder.id)),
       timeZone: zone,
+      outsideText,
+      hold: holdSave,
     });
     const remindersBox = reminderBox;
     // Notes: the newest and the best matches when the owner talks about notes (the one to change comes whole),
@@ -791,6 +801,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       threadId: thread.id,
       listedIds: new Set(noteView.lines.map(({ note }) => note.id)),
       wholeIds: new Set(noteView.lines.filter(({ note, max }) => shownWhole(note, max)).map(({ note }) => note.id)),
+      outsideText,
+      hold: holdSave,
     });
     const notesBox = noteBox;
     // Connectors go through the hub's gateway: on/off, tokens and tiers are checked there on every call.

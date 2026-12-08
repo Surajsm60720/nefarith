@@ -118,6 +118,18 @@ export type ConnectorAction = {
   auditSummary?(summary: string): string;
   /** About how much of its result she gets (RESULT_CAP when left out): a file's page is bigger. */
   resultCap?: number;
+  /**
+   * Where a draft or change really goes, when its params don't say it all (Gmail's reply goes to the
+   * original's sender): looked up before it runs in a turn that read outside text, and checked like `to`.
+   */
+  recipients?(params: unknown, ctx: AdapterContext): Promise<string[]>;
+  /**
+   * Why the owner's own words don't cover this change (a long text they never gave), or null. Checked
+   * after the kind they asked for, before the look-up.
+   */
+  ownerCheck?(params: unknown, ownerWords: readonly string[]): string | null;
+  /** How long its read-back may be (240 characters when left out): a file edit says its whole new text. */
+  readBackMax?: number;
 };
 
 export type ConnectorSecret = {
@@ -206,6 +218,8 @@ export type FilesAccess = {
   protect: readonly string[];
   /** The owner's home folder (its real path): ~/Library is never touched. */
   home: string;
+  /** The most one read may return now (what's left of this reply's Files budget); a page when left out. */
+  pageMax?: number;
 };
 
 /** A signed-in account as the hub keeps it: who, never a token. */

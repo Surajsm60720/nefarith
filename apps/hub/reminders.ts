@@ -629,6 +629,13 @@ export function createReminderToolbox(args: {
   /** Reminder ids this turn's context listed: the only ones she may cancel. */
   listedIds: Set<number>;
   timeZone?: string;
+  /**
+   * What text anyone could have written this turn read (a file, the screen), asked at save time (the
+   * gateway's `outsideTextIn`), or null. Set, a reminder isn't set on her word: it's held for their yes.
+   */
+  outsideText?: () => string | null;
+  /** Holds a reminder for the owner's yes (held-saves.ts); `apply` sets it and says what was set. */
+  hold?: (summary: string, apply: () => string | null) => void;
   now?: () => Date;
 }) {
   const { db, agentId, threadId, listedIds } = args;
@@ -640,6 +647,7 @@ export function createReminderToolbox(args: {
   let noticeGiven = false;
   let calls = 0;
   let duplicates = 0;
+  let held = 0;
 
   function set(input: Record<string, unknown>): ToolOutcome {
     const refused = (why: string): ToolOutcome => ({ content: `Not set: ${why}.`, is_error: true, status: "refused" });
@@ -656,6 +664,25 @@ export function createReminderToolbox(args: {
     if (twin) {
       duplicates += 1;
       return { content: `Already set: reminder #${twin.id}, ${localWhen(time.dueMs, nowMs, timeZone)}.`, status: "duplicate" };
+    }
+    let read: string | null = null;
+    try {
+      read = args.outsideText?.() ?? null;
+    } catch {
+      read = "outside text";
+    }
+    if (read) {
+      const when = localWhen(time.dueMs, nowMs, timeZone);
+      if (!args.hold) return refused(`this turn read ${read}, so nothing is set from it on your word; tell them what you'd set, and they can ask again`);
+      args.hold(`a reminder “${text}” ${when}`, () => {
+        const kept = db.reminders.add({ text, dueAt, threadId, agentId, now: now().toISOString() });
+        return `set a reminder "${kept.text}"`;
+      });
+      held += 1;
+      return {
+        content: `Held for their yes: this turn read ${read}, so the reminder “${text}” (${when}) isn't set on your word. Say what you'd set and ask ("Want me to set that?"); it's set when they say yes.`,
+        status: "pending",
+      };
     }
     const reminder = db.reminders.add({ text, dueAt, threadId, agentId, now: new Date(nowMs).toISOString() });
     effects.set.push(reminder);
@@ -702,7 +729,7 @@ export function createReminderToolbox(args: {
       if (noticeGiven) db.reminders.markNoticeHeard();
     },
     /** Anything that landed: set, cancelled, or already set this turn. */
-    landed: () => effects.set.length + effects.cancelled.length + duplicates,
+    landed: () => effects.set.length + effects.cancelled.length + duplicates + held,
   };
 }
 

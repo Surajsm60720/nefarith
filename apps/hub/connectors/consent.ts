@@ -29,6 +29,12 @@ const NOT_ME = String.raw`(?!\s+(?:to\s+)?(?:me|us)\b)`;
  */
 const FILE_WORDS = String.raw`\b(?:files?|folders?|documents?|docs)\b|[\p{L}\p{N}_-]+\.(?:md|markdown|txt|csv|tsv|json|ya?ml|org|rst)\b`;
 const EN_FILEISH = new RegExp(FILE_WORDS, "iu");
+const JP_FILEISH = /ファイル|フォルダ|\.(?:md|txt|csv|json)\b/;
+
+/** Their words name a file or a folder ("make a file…", "add milk to shopping.md", 「メモ.mdに追記して」). */
+export function mentionsFiles(words: readonly string[]): boolean {
+  return words.some((text) => EN_FILEISH.test(text) || JP_FILEISH.test(text));
+}
 
 /** Each kind's verbs, right where a request puts them (after the lead). */
 const EN_VERBS: Record<ChangeKind, RegExp> = {
@@ -55,6 +61,12 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
     "i",
   ),
 };
+
+/** The add verbs without the file ones: what an add asks of anything but Files. */
+const EN_ADD_NO_FILES = new RegExp(
+  String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:calendar|diary|schedule|event|meeting|appointment)\b))`,
+  "iu",
+);
 
 /**
  * An add, edit or delete is about the calendar only when the clause names an event or a time:
@@ -127,7 +139,7 @@ function namesSomething(clause: string): boolean {
   return !object.split(/\s+/).every((word) => NOT_A_NAME.test(word));
 }
 
-function enKinds(sentence: string): ChangeKind[] {
+function enKinds(sentence: string, files = true): ChangeKind[] {
   const polite = EN_POLITE.test(sentence);
   // A question asks for information, never a change; "can you add…?" is still a request.
   if (!polite && (/\?\s*$/.test(sentence) || EN_QUESTION.test(sentence))) return [];
@@ -135,34 +147,39 @@ function enKinds(sentence: string): ChangeKind[] {
   const body = sentence.replace(/^[A-Z][\p{L}'-]{1,20},\s+/u, "").replace(/[.!?]+\s*$/, "");
   const found = new Set<ChangeKind>();
   // "delete yoga and piano tomorrow": the day sits in another clause of the same sentence.
-  const sentenceEventish = EN_EVENTISH.test(body) || EN_FILEISH.test(body);
+  const fileish = (text: string) => files && EN_FILEISH.test(text);
+  const sentenceEventish = EN_EVENTISH.test(body) || fileish(body);
   for (const clause of clauses(body)) {
     if (NOTHING.test(clause)) continue;
     for (const kind of Object.keys(EN_VERBS) as ChangeKind[]) {
-      if (!EN_VERBS[kind].test(clause)) continue;
+      if (!(kind === "add" && !files ? EN_ADD_NO_FILES : EN_VERBS[kind]).test(clause)) continue;
       // A draft or an undo names no event: "undo that", "draft a reply to Sam". An edit or delete
       // ("cancel yoga") can only reach an event whose title is in their words, so it needs no event
       // word; an add would make one up, so it needs one somewhere in the sentence.
-      if (kind === "draft" || kind === "undo" || EN_EVENTISH.test(clause) || EN_FILEISH.test(clause) || (kind === "add" ? sentenceEventish : sentenceEventish || namesSomething(clause))) found.add(kind);
+      if (kind === "draft" || kind === "undo" || EN_EVENTISH.test(clause) || fileish(clause) || (kind === "add" ? sentenceEventish : sentenceEventish || namesSomething(clause))) found.add(kind);
     }
   }
   return [...found];
 }
 
-function jpKinds(sentence: string): ChangeKind[] {
+function jpKinds(sentence: string, files = true): ChangeKind[] {
   const compact = sentence.replace(/\s+/g, "");
   if (JP_NOT.test(compact)) return [];
   const polite = JP_POLITE.test(compact);
   if (!polite && (/[?？]$/.test(compact) || /(?:か|かな|の)[。]?$/.test(compact) || JP_QUESTION_WORD.test(compact))) return [];
-  const eventish = JP_EVENTISH.test(compact);
+  const eventish = files ? JP_EVENTISH.test(compact) : JP_EVENTISH.test(compact.replace(new RegExp(JP_FILEISH.source, "g"), ""));
   return (Object.keys(JP_VERBS) as ChangeKind[]).filter((kind) => JP_VERBS[kind].test(compact) && (kind === "draft" || kind === "undo" || eventish || JP_BARE.test(compact)));
 }
 
-/** The kinds of change a message tells her to make, in English or Japanese. */
-export function requestedKinds(text: string): ChangeKind[] {
+/**
+ * The kinds of change a message tells her to make, in English or Japanese. `files: false` leaves out what
+ * only words about a file ask for ("make a file…", "append … to notes.md"): an add for anything but Files.
+ */
+export function requestedKinds(text: string, opts: { files?: boolean } = {}): ChangeKind[] {
+  const files = opts.files ?? true;
   const found = new Set<ChangeKind>();
   for (const sentence of sentences(text)) {
-    for (const kind of hasJapanese(sentence) ? jpKinds(sentence) : enKinds(sentence)) found.add(kind);
+    for (const kind of hasJapanese(sentence) ? jpKinds(sentence, files) : enKinds(sentence, files)) found.add(kind);
   }
   return [...found];
 }

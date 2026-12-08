@@ -176,6 +176,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     return (
       asksToRemember(reply.content) ||
       db.memory.proposalsFrom([reply.id]).length > 0 ||
+      db.heldSaves.from(threadId, reply.id).length > 0 ||
       db.connectors.readBacks(threadId, reply.id).length > 0
     );
   }
@@ -291,6 +292,12 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const savedThisTurn = new Set<string>();
     /** What speakers before in this owner turn already did to memory and reminders, for the ones after. */
     const doneThisTurn: string[] = [];
+    // Notes and reminders her last reply held for a yes (it read a file or the screen): kept on a plain yes now.
+    const lastBefore = db.listMessages(thread.id).at(-1);
+    if (lastBefore?.role === "assistant") {
+      const held = db.heldSaves.answer(thread.id, lastBefore.id, content);
+      for (const line of held.kept) doneThisTurn.push(`${line} (they said yes to it)`);
+    }
     const userMessage: Message = {
       id: randomUUID(),
       thread_id: thread.id,

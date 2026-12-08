@@ -310,6 +310,13 @@ export function createNoteToolbox(args: {
   listedIds: Set<number>;
   /** Of those, the ones her context showed whole. */
   wholeIds?: Set<number>;
+  /**
+   * What text anyone could have written this turn read (a file, the screen), asked at save time (the
+   * gateway's `outsideTextIn`), or null. Set, a note isn't kept on her word: it's held for their yes.
+   */
+  outsideText?: () => string | null;
+  /** Holds a note for the owner's yes (held-saves.ts); `apply` keeps it and says what was kept. */
+  hold?: (summary: string, apply: () => string | null) => void;
   now?: () => Date;
 }) {
   const { db, agentId, threadId } = args;
@@ -323,6 +330,24 @@ export function createNoteToolbox(args: {
   const effects = { added: [] as Note[], edited: [] as { note: Note; before: string }[] };
   let calls = 0;
   let duplicates = 0;
+  let held = 0;
+  /** This turn read a file or the screen: the note waits for their yes instead (null when it can be kept now). */
+  function holdInstead(summary: string, apply: () => string | null): ToolOutcome | null {
+    let read: string | null = null;
+    try {
+      read = args.outsideText?.() ?? null;
+    } catch {
+      read = "outside text";
+    }
+    if (!read) return null;
+    if (!args.hold) return { content: `Not saved: this turn read ${read}, so nothing is kept from it on your word. Tell them what you'd keep; they can ask again.`, is_error: true, status: "refused" };
+    args.hold(summary, apply);
+    held += 1;
+    return {
+      content: `Held for their yes: this turn read ${read}, so ${summary} isn't kept on your word. Say in a few words what you'd keep and ask ("Want me to save that?"); it's kept when they say yes.`,
+      status: "pending",
+    };
+  }
 
   function add(input: Record<string, unknown>): ToolOutcome {
     const refused = (why: string): ToolOutcome => ({ content: `Not saved: ${why}.`, is_error: true, status: "refused" });
@@ -338,6 +363,11 @@ export function createNoteToolbox(args: {
       duplicates += 1;
       return { content: "Already saved.", status: "duplicate" };
     }
+    const waits = holdInstead(`the note “${text.slice(0, 80)}”`, () => {
+      const kept = db.notes.add({ text, agentId, threadId, now: now().toISOString() });
+      return `wrote the note "${kept.text}"`;
+    });
+    if (waits) return waits;
     const note = db.notes.add({ text, agentId, threadId, now: at.toISOString() });
     known.add(note.id);
     whole.add(note.id);
@@ -384,6 +414,14 @@ export function createNoteToolbox(args: {
       return refused("that would drop most of the note, and they didn't ask to remove anything; use append or replace");
     }
     if (before.text === text) return { content: "Already says that.", status: "duplicate" };
+    const changed = text;
+    const waits = holdInstead(`the change to note #${id}`, () => {
+      // Kept only while the note still says what it said when she asked.
+      if (db.notes.get(id)?.text !== before.text) return null;
+      const kept = db.notes.update(id, changed, now().toISOString());
+      return kept ? `changed note #${kept.id} to "${kept.text}"` : null;
+    });
+    if (waits) return waits;
     const note = db.notes.update(id, text, now().toISOString());
     if (!note) return refused("that note is gone");
     effects.edited.push({ note, before: before.text });
@@ -428,7 +466,7 @@ export function createNoteToolbox(args: {
     },
     calls: () => calls,
     /** Anything written: added, changed, or already added this turn. A search writes nothing. */
-    landed: () => effects.added.length + effects.edited.length + duplicates,
+    landed: () => effects.added.length + effects.edited.length + duplicates + held,
   };
 }
 

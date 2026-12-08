@@ -197,8 +197,12 @@ export function createMemoryToolbox(args: {
    * (a "is it updated?" checks on an edit they already asked for).
    */
   prior?: { lastReply?: string | null; previousOwner?: string | null };
-  /** Outside data (a screen or camera picture, capture.ts) came with their message: every save waits for their yes. */
-  outsideData?: boolean;
+  /**
+   * Outside data reached this turn (a screen or camera picture, capture.ts, or a file Files read; the
+   * gateway is asked at save time, so a read by an earlier speaker or earlier in this reply counts): every
+   * save waits for their yes.
+   */
+  outsideData?: boolean | (() => boolean);
   now?: () => string;
 }) {
   const { db, ownerText, agentId, threadId, messageId, recalledIds, recallText, savedThisTurn } = args;
@@ -240,7 +244,13 @@ export function createMemoryToolbox(args: {
     // A clean sentence: the owner's words glued on in brackets ("(I do not like fish much)") go.
     const line = { ...asWritten, content: withoutOwnersAside(asWritten.content) };
     const statedLine = restatesOwner(line);
-    const plan = args.outsideData
+    let outside = false;
+    try {
+      outside = typeof args.outsideData === "function" ? args.outsideData() : Boolean(args.outsideData);
+    } catch {
+      outside = true;
+    }
+    const plan = outside
       ? savePlanFor({ ...line, propose: true }, false)
       : statedLine
         ? savePlanFor({ ...line, propose: false }, true)

@@ -13,6 +13,7 @@ import { createConnectorStore } from "./connectors/store.ts";
 import type { ConnectorAdapter } from "./connectors/types.ts";
 import type { ManifestFetch } from "./connectors/manifest.ts";
 import { createReminderStore } from "./reminders.ts";
+import { createHeldSaves } from "./held-saves.ts";
 import { createDeviceStore } from "./devices.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
@@ -209,6 +210,8 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     settings,
     connectors,
     devices,
+    /** Notes and reminders asked for in a turn that read a file or the screen, waiting for the owner's yes (held-saves.ts). */
+    heldSaves: createHeldSaves(),
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
 

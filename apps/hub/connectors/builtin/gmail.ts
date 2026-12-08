@@ -122,6 +122,17 @@ export function createGmailConnector(deps: GoogleDeps = { fetch: guardedFetch, n
             'Starts a draft in Gmail and copies its text to the clipboard; never sends: params {"subject", "body", "to"?, "replyTo"?: "<message id>"}. A reply joins that message\'s thread and goes to its sender unless "to" is given. With several accounts, say which one.',
           input: draftInput,
           summary: (params) => draftSummary(params as DraftInput),
+          // A reply with no "to" goes to the original's Reply-To or sender: looked up, so the gateway checks
+          // the real recipient in a turn that read outside text.
+          recipients: async (params, ctx) => {
+            const input = draftInput.parse(params ?? {});
+            if (input.to || !input.replyTo) return input.to ? [input.to] : [];
+            const original = await meta(ctx, oneAccount(ctx, "draft from"), input.replyTo, true);
+            if (!original) throw new Error("The message to reply to wasn't found in that account.");
+            const header = (name: string) => oneHeaderLine(headerOf(original.payload, name));
+            const to = header("Reply-To") || header("From");
+            return to ? [to] : [];
+          },
         },
       ],
       secrets: googleClientSecrets,
