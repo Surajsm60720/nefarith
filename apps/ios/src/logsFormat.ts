@@ -69,6 +69,21 @@ export function customDays(choice: RangeChoice, now = new Date()): { start: stri
   return { start, end }
 }
 
+/** The longest range the hub reports in one go; it cuts a longer one to this many days before its end. */
+export const MAX_RANGE_DAYS = 400
+
+/** The local days a range the hub reported on covers, the end day included. */
+export function rangeDays(range: { from: string; to: string }): { start: string; end: string } {
+  const from = Date.parse(range.from)
+  const to = Date.parse(range.to)
+  return { start: dayString(new Date(from)), end: dayString(new Date(Math.max(from, to - 1))) }
+}
+
+/** "1 Dec 2026", or "1 Dec 2026 to 5 Dec 2026". */
+export function daysWords({ start, end }: { start: string; end: string }): string {
+  return start === end ? longDay(start) : `${longDay(start)} to ${longDay(end)}`
+}
+
 /** Whether new events can still land in the range (it reaches the present). */
 export function rangeIsLive(choice: RangeChoice, now = new Date()): boolean {
   return rangeTimes(choice, now).to.getTime() >= now.getTime() - 60_000
@@ -125,10 +140,14 @@ function shortDay(date: Date): string {
 }
 
 /** The range in words, as on the Mac: "The last 24 hours", "Today and the 6 days before", "1 Dec 2026 to 5 Dec 2026". */
-export function rangeWords(choice: RangeChoice, now = new Date()): string {
+export function rangeWords(choice: RangeChoice, reported?: { from: string; to: string } | null, now = new Date()): string {
   if (choice.preset === 'custom') {
-    const { start, end } = customDays(choice, now)
-    return start === end ? longDay(start) : `${longDay(start)} to ${longDay(end)}`
+    // The hub cut a longer range short: say which days it reported on.
+    const wanted = rangeTimes(choice, now)
+    if (reported && Date.parse(reported.from) > wanted.from.getTime() && Date.parse(reported.to) === wanted.to.getTime()) {
+      return `${daysWords(rangeDays(reported))} (${MAX_RANGE_DAYS} days at most)`
+    }
+    return daysWords(customDays(choice, now))
   }
   if (choice.preset === '24h') return 'The last 24 hours'
   return `Today and the ${PRESET_DAYS[choice.preset] - 1} days before`
@@ -174,7 +193,9 @@ export function money(value: number | null | undefined): string {
   const sign = value < 0 ? '-' : ''
   const abs = Math.abs(value)
   if (abs < 0.01) return `${sign}$${fourSignificant(abs)}`
-  if (abs < 100) return `${sign}$${abs.toFixed(2)}`
+  // Rounded to the cent first, so $99.996 reads "$100" like every amount from $100 up.
+  const cents = Math.round(abs * 100) / 100
+  if (cents < 100) return `${sign}$${cents.toFixed(2)}`
   return `${sign}$${grouped(Math.round(abs))}`
 }
 

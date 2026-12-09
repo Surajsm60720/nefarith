@@ -192,8 +192,10 @@ export function loadUsageEvents(query: string, filter: LogFilter, before?: strin
   return hubJson<{ events: UsageEvent[]; next: string | null }>(`/api/usage/events?${parts.join('&')}`)
 }
 
-/** The range as CSV, from the hub, as this phone. */
-export async function loadUsageCsv(query: string): Promise<string> {
+/** The range as CSV, from the hub, as this phone, with the file name the hub gave it (if any). */
+export async function loadUsageCsv(query: string): Promise<{ text: string; fileName: string | null }> {
   const res = await hubFetch(`/api/usage/export.csv?${query}`)
-  return await res.text()
+  const disposition = res.headers.get('content-disposition') ?? ''
+  const fileName = /filename="?([^";]+)"?/i.exec(disposition)?.[1]?.trim() || null
+  return { text: await res.text(), fileName }
 }

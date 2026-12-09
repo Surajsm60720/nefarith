@@ -8,7 +8,6 @@ import {
   audio,
   count,
   customDays,
-  dayString,
   deviceTimeZone,
   duration,
   engineName,
@@ -16,8 +15,8 @@ import {
   money,
   plural,
   rangeQuery,
+  rangeDays,
   rangeIsLive,
-  rangeTimes,
   readChoice,
   reportIsEmpty,
   tokens,
@@ -31,7 +30,7 @@ import { space } from '../theme'
 import { Breakdown } from './logs/Breakdown'
 import { CostChart } from './logs/CostChart'
 import { EventList } from './logs/EventList'
-import { costParts, Line, LogSection, PartBars, Rule } from './logs/parts'
+import { costParts, Line, LogSection, PartBars, Rule, Spoken } from './logs/parts'
 import { RangePicker } from './logs/RangePicker'
 
 /**
@@ -42,6 +41,24 @@ import { RangePicker } from './logs/RangePicker'
 
 const storage = new MMKV({ id: 'nefarith' })
 const RANGE_KEY = 'logsRange'
+
+/** Whether the app is in front; the native engine says when it goes to the background and back. */
+function useAppActive(): boolean {
+  const [active, setActive] = useState(true)
+  useEffect(() => {
+    const subscription = talk.addOnEventListener((name, raw) => {
+      if (name !== 'app') return
+      try {
+        const state = (JSON.parse(raw) as { state?: unknown }).state
+        if (state === 'active' || state === 'background') setActive(state === 'active')
+      } catch {
+        // Not the shape we know: leave it as it was.
+      }
+    })
+    return () => subscription.remove()
+  }, [])
+  return active
+}
 
 type ReportState = { kind: 'loading' } | { kind: 'ready'; report: UsageReport; key: string; stale: boolean } | { kind: 'failed'; message: string }
 
@@ -64,23 +81,32 @@ export function LogsScreen() {
   }
 
   // A reply lands in a chat as it's logged: chats changing is the cue to look again. Only a range
-  // that runs up to now can change; a slow look every 30 s covers voice and hearing too.
+  // that runs up to now can change; a slow look every 30 s covers voice and hearing too. Neither
+  // runs while the app is in the background; coming back takes one look.
+  const active = useAppActive()
   const chats = useHubVersion(['threads'])
   const endsNow = rangeIsLive(choice)
   useEffect(() => {
-    if (endsNow && chats > 0) setLive((n) => n + 1)
+    if (active && endsNow && chats > 0) setLive((n) => n + 1)
   }, [chats]) // eslint-disable-line react-hooks/exhaustive-deps
+  const wasActive = useRef(active)
   useEffect(() => {
-    if (!endsNow) return
+    if (active && !wasActive.current && endsNow) setLive((n) => n + 1)
+    wasActive.current = active
+    if (!active || !endsNow) return
     const timer = setInterval(() => setLive((n) => n + 1), 30_000)
     return () => clearInterval(timer)
-  }, [endsNow, rangeKey])
+  }, [active, endsNow, rangeKey])
 
-  // The report: kept on screen (dimmed) while a new range loads.
+  // The report: kept on screen (dimmed) while a new range or a Refresh loads; an automatic look
+  // changes the numbers in place, without dimming them or greying out Refresh.
   const asked = useRef(0)
+  const lastAsked = useRef({ rangeKey, refreshes })
   useEffect(() => {
     const ticket = ++asked.current
-    setState((current) => (current.kind === 'ready' ? { ...current, stale: true } : current))
+    const automatic = lastAsked.current.rangeKey === rangeKey && lastAsked.current.refreshes === refreshes && state.kind === 'ready'
+    lastAsked.current = { rangeKey, refreshes }
+    if (!automatic) setState((current) => (current.kind === 'ready' ? { ...current, stale: true } : current))
     loadUsageReport(query())
       .then((report) => {
         if (ticket === asked.current) setState({ kind: 'ready', report, key: rangeKey, stale: false })
@@ -100,7 +126,7 @@ export function LogsScreen() {
 
   return (
     <StackPage>
-      <RangePicker choice={choice} onChange={choose} onRefresh={refresh} busy={busy} tint={tint} />
+      <RangePicker choice={choice} reported={report?.range ?? null} onChange={choose} onRefresh={refresh} busy={busy} tint={tint} />
       {state.kind === 'failed' ? (
         <View layout={{ gap: space.m }}>
           <Callout symbol="wifi.exclamationmark" text={state.message} color={palette.warn} />
@@ -132,8 +158,8 @@ export function LogsScreen() {
           )}
         </View>
       )}
-      <EventList query={query} version={`${rangeKey}|${refreshes}`} live={live} withDay={choice.preset !== '24h' && !(choice.preset === 'custom' && customDays(choice).start === customDays(choice).end)} models={report?.prices.models ?? []} tint={tint} />
-      <Export choice={choice} query={query} />
+      <EventList query={query} rangeKey={rangeKey} refresh={refreshes} live={live} withDay={choice.preset !== '24h' && !(choice.preset === 'custom' && customDays(choice).start === customDays(choice).end)} models={report?.prices.models ?? []} tint={tint} />
+      <Export query={query} reported={report?.range ?? null} />
       <Footnote>
         {`Costs are worked out from token counts at Anthropic's list prices of ${report ? longDay(report.prices.asOf) : 'the hub’s price table'}. Compare a day with the Anthropic Console under Breakdown › Day.`}
       </Footnote>
@@ -208,7 +234,7 @@ function VoiceAndHearing({ report }: { report: UsageReport }) {
       <Line label="Time to make" value={duration(voice.renderMs)} />
       <Line label="Played from the cache" value={count(voice.plays)} />
       {engines.map(([engine, by]) => (
-        <Line key={engine} label={engineName(engine)} value={`${count(by.clips)} clips · ${count(by.chars)} characters · ${duration(by.renderMs)}`} />
+        <Line key={engine} label={engineName(engine)} value={`${count(by.clips)} clips · ${count(by.chars)} characters · made in ${duration(by.renderMs)}`} />
       ))}
       <Rule />
       {sub('Hearing you')}
@@ -237,6 +263,7 @@ function MoreNumbers({ report }: { report: UsageReport }) {
           More numbers
         </Text>
         <Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />
+        <Spoken text={open ? 'More numbers, open, button, double tap to close' : 'More numbers, button, double tap to open'} />
       </View>
       {open ? (
         <View layout={{ paddingHorizontal: 16, paddingBottom: 16, gap: space.s }}>
@@ -259,7 +286,7 @@ function MoreNumbers({ report }: { report: UsageReport }) {
 
 // MARK: Export
 
-function Export({ choice, query }: { choice: RangeChoice; query: () => string }) {
+function Export({ query, reported }: { query: () => string; reported: { from: string; to: string } | null }) {
   const palette = usePalette()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -267,12 +294,21 @@ function Export({ choice, query }: { choice: RangeChoice; query: () => string })
     setBusy(true)
     setProblem(null)
     try {
-      const csv = await loadUsageCsv(query())
-      const { from, to } = rangeTimes(choice)
-      const last = new Date(to.getTime() - 1)
-      await talk.shareFile(`nefarith-usage-${dayString(from)}-to-${dayString(last)}.csv`, csv)
-    } catch (error) {
-      setProblem(messageOf(error, 'Couldn’t export this range.'))
+      let csv: Awaited<ReturnType<typeof loadUsageCsv>>
+      try {
+        csv = await loadUsageCsv(query())
+      } catch (error) {
+        setProblem(messageOf(error, 'Couldn’t export this range.'))
+        return
+      }
+      // The hub names the file after the range it exported (cut to 400 days if need be).
+      const days = reported ? rangeDays(reported) : null
+      const name = csv.fileName ?? (days ? `nefarith-usage-${days.start}-to-${days.end}.csv` : 'nefarith-usage.csv')
+      try {
+        await talk.shareFile(name, csv.text)
+      } catch {
+        setProblem('Couldn’t open the share sheet. Try again.')
+      }
     } finally {
       setBusy(false)
     }

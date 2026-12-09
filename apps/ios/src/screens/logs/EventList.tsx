@@ -37,7 +37,26 @@ type State = { kind: 'loading' } | { kind: 'ready'; page: Page; more: boolean } 
 
 const KIND_WORDS: Record<string, string> = { llm: 'Reply', tts: 'Voice', stt: 'Hearing', handoff: 'Handoff', error: 'Error', info: 'Note' }
 
-export function EventList({ query, version, live, models, withDay, tint }: { query: () => string; version: string; live: number; models: PriceModel[]; withDay: boolean; tint: number }) {
+export function EventList({
+  query,
+  rangeKey,
+  refresh,
+  live,
+  models,
+  withDay,
+  tint,
+}: {
+  query: () => string
+  /** The chosen range: a new one empties the list until its first page comes. */
+  rangeKey: string
+  /** Bumped by Refresh: page one again, keeping the list showing meanwhile. */
+  refresh: number
+  /** Bumped by the automatic look: page one again only while one page is showing. */
+  live: number
+  models: PriceModel[]
+  withDay: boolean
+  tint: number
+}) {
   const palette = usePalette()
   const [filter, setFilter] = useState<LogFilter>('all')
   const [state, setState] = useState<State>({ kind: 'loading' })
@@ -45,39 +64,50 @@ export function EventList({ query, version, live, models, withDay, tint }: { que
   const pages = useRef(1)
   const latest = useRef(query)
   latest.current = query
-  const asked = useRef({ version, filter })
+  const asked = useRef({ rangeKey, filter, refresh })
+  // Every page-one load starts a new generation; an answer from an older one (another range or
+  // filter, or a Load more overtaken by a refresh) is dropped, cursor and all.
+  const generation = useRef(0)
 
-  // The first page again on a new range, filter or Refresh. A live look (`live`) only reloads while
-  // one page is showing, so reading back through the list isn't cut short by a reply arriving.
   useEffect(() => {
-    let live = true
-    const chosen = asked.current.version !== version || asked.current.filter !== filter
-    asked.current = { version, filter }
-    if (!chosen && pages.current > 1) return
+    const before = asked.current
+    asked.current = { rangeKey, filter, refresh }
+    const switched = before.rangeKey !== rangeKey || before.filter !== filter
+    const automatic = !switched && before.refresh === refresh
+    // Reading back through older pages isn't cut short by a reply arriving.
+    if (automatic && pages.current > 1) return
+    const mine = ++generation.current
+    if (switched) {
+      pages.current = 1
+      setState({ kind: 'loading' })
+    }
     loadUsageEvents(latest.current(), filter)
       .then((page) => {
-        if (!live) return
+        if (mine !== generation.current) return
         pages.current = 1
         setState({ kind: 'ready', page, more: false })
       })
       .catch((error: unknown) => {
-        if (live) setState((current) => (current.kind === 'ready' ? current : { kind: 'failed', message: messageOf(error, 'Couldn’t load the events.') }))
+        if (mine !== generation.current) return
+        // A look again that fails keeps this range's list; a new range shows the error.
+        setState((current) => (current.kind === 'ready' && !switched ? { ...current, more: false } : { kind: 'failed', message: messageOf(error, 'Couldn’t load the events.') }))
       })
-    return () => {
-      live = false
-    }
-  }, [version, filter, live])
+  }, [rangeKey, filter, refresh, live])
 
   const loadMore = useCallback(() => {
-    if (state.kind !== 'ready' || !state.page.next) return
+    if (state.kind !== 'ready' || !state.page.next || state.more) return
+    const mine = generation.current
     const before = state.page.next
     setState({ ...state, more: true })
     loadUsageEvents(latest.current(), filter, before)
       .then((page) => {
+        if (mine !== generation.current) return
         pages.current += 1
         setState((current) => (current.kind === 'ready' ? { kind: 'ready', page: { events: [...current.page.events, ...page.events], next: page.next }, more: false } : current))
       })
-      .catch(() => setState((current) => (current.kind === 'ready' ? { ...current, more: false } : current)))
+      .catch(() => {
+        if (mine === generation.current) setState((current) => (current.kind === 'ready' ? { ...current, more: false } : current))
+      })
   }, [state, filter])
 
   const events = state.kind === 'ready' ? state.page.events : []
@@ -90,8 +120,6 @@ export function EventList({ query, version, live, models, withDay, tint }: { que
         onChange={(value) => {
           setFilter(value)
           setOpen(null)
-          pages.current = 1
-          setState({ kind: 'loading' })
         }}
         tint={tint}
       />
@@ -148,12 +176,12 @@ function EventRow({ event, models, withDay, open, onToggle, last }: { event: Usa
     title = who ? `${who}'s voice` : 'Voice'
     const length = heardMs(event)
     meta = [engineName(speechEngine(event)), `${count(event.chars ?? 0)} characters`, length ? audio(length) : null, time]
-    value = event.latency_ms != null ? duration(event.latency_ms) : undefined
+    value = event.latency_ms != null ? `made in ${duration(event.latency_ms)}` : undefined
   } else if (event.kind === 'stt') {
     title = bad ? "Didn't catch it" : 'Heard you'
     const length = heardMs(event)
     meta = [length ? `${audio(length)} heard` : null, `${count(event.chars ?? 0)} characters`, time]
-    value = event.latency_ms != null ? duration(event.latency_ms) : undefined
+    value = event.latency_ms != null ? `transcribed in ${duration(event.latency_ms)}` : undefined
   } else if (event.kind === 'handoff') {
     const hand = handoffOf(event)
     title = hand ? `${companion(hand.from)} to ${companion(hand.to)}` : 'Handoff'
@@ -219,7 +247,7 @@ function EventDetail({ event, models }: { event: UsageEvent; models: PriceModel[
   return (
     <>
       {parts ? <PartLines parts={costParts(parts, event.cost)} /> : null}
-      {parts ? <Line label="Total" value={`${tokens(tokensIn(parts) + parts.output)} · ${event.cost ? money(event.cost.total) : 'No price'}`} strong /> : null}
+      {parts ? <Line label="Total" value={`${count(tokensIn(parts) + parts.output)} · ${event.cost ? money(event.cost.total) : 'No price'}`} strong /> : null}
       {facts.map(([name, value]) => (
         <Line key={name} label={name} value={value} />
       ))}

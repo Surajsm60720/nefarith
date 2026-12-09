@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { audio, bucketTitle, bucketWords, duration, eventTime, eventTokens, money, percent, rangeQuery, rangeTimes, rangeWords, readChoice, tokens, type UsageEvent } from './logsFormat'
+import { audio, bucketTitle, bucketWords, rangeDays, duration, eventTime, eventTokens, money, percent, rangeQuery, rangeTimes, rangeWords, readChoice, tokens, type UsageEvent } from './logsFormat'
 
 // Local days are the device's: run these in a zone with a half-hour offset and no DST.
 // (Node's process, typed here because the app's types describe the phone's.)
@@ -70,11 +70,25 @@ describe('readChoice', () => {
 
 describe('words', () => {
   it('names ranges as the Mac does', () => {
-    expect(rangeWords({ preset: '24h' }, now)).toBe('The last 24 hours')
-    expect(rangeWords({ preset: '7d' }, now)).toBe('Today and the 6 days before')
-    expect(rangeWords({ preset: 'custom', start: '2026-11-01', end: '2026-11-30' }, now)).toBe('1 Nov 2026 to 30 Nov 2026')
-    expect(rangeWords({ preset: 'custom', start: '2026-12-01', end: '2026-12-01' }, now)).toBe('1 Dec 2026')
-    expect(rangeWords({ preset: 'custom' }, now)).toBe('3 Dec 2026 to 9 Dec 2026')
+    expect(rangeWords({ preset: '24h' }, null, now)).toBe('The last 24 hours')
+    expect(rangeWords({ preset: '7d' }, null, now)).toBe('Today and the 6 days before')
+    expect(rangeWords({ preset: 'custom', start: '2026-11-01', end: '2026-11-30' }, null, now)).toBe('1 Nov 2026 to 30 Nov 2026')
+    expect(rangeWords({ preset: 'custom', start: '2026-12-01', end: '2026-12-01' }, null, now)).toBe('1 Dec 2026')
+    expect(rangeWords({ preset: 'custom' }, null, now)).toBe('3 Dec 2026 to 9 Dec 2026')
+  })
+
+  it('says when the hub cut a custom range to 400 days', () => {
+    const choice = { preset: 'custom' as const, start: '2024-01-01', end: '2026-11-30' }
+    const to = rangeTimes(choice, now).to.toISOString()
+    // The hub keeps the end and starts 400 days before it: 27 Oct 2025 00:00 local.
+    const reported = { from: new Date(Date.parse(to) - 400 * 86_400_000).toISOString(), to }
+    expect(rangeWords(choice, reported, now)).toBe('27 Oct 2025 to 30 Nov 2026 (400 days at most)')
+    // A report that matches what was picked says the picked days.
+    expect(rangeWords(choice, { from: rangeTimes(choice, now).from.toISOString(), to }, now)).toBe('1 Jan 2024 to 30 Nov 2026')
+  })
+
+  it('reads the days a reported range covers', () => {
+    expect(rangeDays({ from: '2026-11-30T18:30:00.000Z', to: '2026-12-05T18:30:00.000Z' })).toEqual({ start: '2026-12-01', end: '2026-12-05' })
   })
 
   it('names buckets', () => {
@@ -105,6 +119,8 @@ describe('money', () => {
     expect(money(1.3599293)).toBe('$1.36')
     expect(money(0.01)).toBe('$0.01')
     expect(money(99.994)).toBe('$99.99')
+    expect(money(99.996)).toBe('$100')
+    expect(money(0.019)).toBe('$0.02')
     expect(money(1234.5)).toBe('$1,235')
     expect(money(null)).toBe('–')
   })

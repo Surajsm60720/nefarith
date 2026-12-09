@@ -121,7 +121,7 @@ function BucketDetail({ bucket }: { bucket: Bucket }) {
   return (
     <>
       <PartLines parts={costParts(bucket.tokens, bucket.cost)} />
-      <Line label="Total" value={`${tokens(tokensIn(bucket.tokens) + bucket.tokens.output)} · ${money(bucket.cost.total)}`} strong />
+      <Line label="Total" value={`${count(tokensIn(bucket.tokens) + bucket.tokens.output)} · ${money(bucket.cost.total)}`} strong />
       <Line label="Replies" value={count(bucket.replies)} />
       <Line label="Characters" value={`${count(bucket.charsIn)} in, ${count(bucket.charsOut)} out`} />
       {bucket.voiceClips ? <Line label="Voice" value={`${count(bucket.voiceClips)} clips, ${count(bucket.voiceChars)} characters`} /> : null}

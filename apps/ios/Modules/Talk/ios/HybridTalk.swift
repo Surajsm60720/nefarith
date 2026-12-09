@@ -79,7 +79,7 @@ final class HybridTalk: HybridTalkSpec {
     }
 
     func shareFile(fileName: String, text: String) throws -> any Promise<Bool> {
-        .async { await ShareSheet.share(fileName: fileName, text: text) }
+        .async { try await ShareSheet.share(fileName: fileName, text: text) }
     }
 
     func actionButtonLastUsed() throws -> Double {

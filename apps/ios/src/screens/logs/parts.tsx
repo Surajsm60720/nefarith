@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Text, View } from 'nitro-ui-renderer'
 import { Card, Divider, Icon, usePalette, useTap } from '../../components/ui'
-import { money, percent, tokens, type CostParts, type TokenParts } from '../../logsFormat'
+import { count, money, percent, tokens, type CostParts, type TokenParts } from '../../logsFormat'
 import { useApp } from '../../state'
 import { space } from '../../theme'
 
@@ -74,6 +74,19 @@ export function Words({ label, text }: { label: string; text: string }) {
   )
 }
 
+/**
+ * Words only VoiceOver reads (NitroUI has no accessibility props): a transparent 1-point label,
+ * as in ui.tsx's icon-only Button. Put it inside the view that takes the tap, so double-tapping
+ * it there presses that view.
+ */
+export function Spoken({ text }: { text: string }) {
+  return (
+    <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+      {text}
+    </Text>
+  )
+}
+
 /** A hairline between groups inside a padded card. */
 export function Rule() {
   const palette = usePalette()
@@ -117,7 +130,7 @@ export function costParts(parts: TokenParts, cost: CostParts | null): Part[] {
       label: both ? 'Cache write' : parts.cacheWrite1h ? 'Cache write (1 h)' : parts.cacheWrite5m ? 'Cache write (5 min)' : 'Cache write',
       tokens: parts.cacheWrite5m + parts.cacheWrite1h,
       cost: cost?.cacheWrite ?? null,
-      sub: both ? `5 min ${tokens(parts.cacheWrite5m)}, 1 h ${tokens(parts.cacheWrite1h)}` : undefined,
+      sub: both ? `5 min ${count(parts.cacheWrite5m)}, 1 h ${count(parts.cacheWrite1h)}` : undefined,
     },
     output,
   ]
@@ -153,7 +166,7 @@ export function PartLines({ parts }: { parts: Part[] }) {
   return (
     <View layout={{ gap: space.s }}>
       {parts.map((part) => (
-        <Line key={part.key} label={part.label} sub={part.sub} value={part.cost == null ? tokens(part.tokens) : `${tokens(part.tokens)} · ${money(part.cost)}`} />
+        <Line key={part.key} label={part.label} sub={part.sub} value={part.cost == null ? count(part.tokens) : `${count(part.tokens)} · ${money(part.cost)}`} />
       ))}
     </View>
   )
@@ -200,6 +213,7 @@ export function OpenRow({
           </Text>
         ) : null}
         {onToggle ? <Icon name={open ? 'chevron.up' : 'chevron.down'} size={12} color={palette.tertiary} /> : null}
+        {onToggle ? <Spoken text={`${title}, ${value ? `${value}, ` : ''}${open ? 'open, button, double tap to close' : 'button, double tap to open'}`} /> : null}
       </View>
       {open && children ? <View layout={{ paddingRight: 16, paddingBottom: 14, gap: space.m }}>{children}</View> : null}
       {last ? null : <Divider inset={0} />}

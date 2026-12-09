@@ -4,6 +4,7 @@ import { Empty } from '../../components/library-ui'
 import { usePalette, useTap } from '../../components/ui'
 import { bucketTitle, bucketWords, money, plural, type Bucket } from '../../logsFormat'
 import { space } from '../../theme'
+import { Spoken } from './parts'
 
 /**
  * Cost per hour (24 hours) or per day, one bar per bucket of the report's series, drawn with
@@ -58,7 +59,7 @@ export function CostChart({ series, granularity, total, tint }: { series: Bucket
         </View>
         <View layout={{ flexDirection: 'row', alignItems: 'flex-end', height: HEIGHT, gap }}>
           {series.map((bucket) => (
-            <Bar key={bucket.key} value={bucket.cost.total} max={max} on={bucket.key === chosen} dim={chosen != null && bucket.key !== chosen} tint={tint} onPress={() => setChosen((current) => (current === bucket.key ? null : bucket.key))} />
+            <Bar key={bucket.key} spoken={`${bucketTitle(bucket.key)}, ${money(bucket.cost.total)}`} value={bucket.cost.total} max={max} on={bucket.key === chosen} dim={chosen != null && bucket.key !== chosen} tint={tint} onPress={() => setChosen((current) => (current === bucket.key ? null : bucket.key))} />
           ))}
         </View>
         <View layout={{ height: 0.5 }} style={{ background: palette.line }} />
@@ -72,7 +73,7 @@ export function CostChart({ series, granularity, total, tint }: { series: Bucket
   )
 }
 
-function Bar({ value, max, on, dim, tint, onPress }: { value: number; max: number; on: boolean; dim: boolean; tint: number; onPress: () => void }) {
+function Bar({ spoken, value, max, on, dim, tint, onPress }: { spoken: string; value: number; max: number; on: boolean; dim: boolean; tint: number; onPress: () => void }) {
   const palette = usePalette()
   const tap = useTap(onPress)
   // Any cost at all gets a sliver, so a cheap hour is told apart from a quiet one.
@@ -81,6 +82,7 @@ function Bar({ value, max, on, dim, tint, onPress }: { value: number; max: numbe
     // The whole column takes the tap, not just the bar.
     <View gestureRecognizers={tap} layout={{ flex: 1, height: HEIGHT, justifyContent: 'flex-end' }} style={{ background: on ? (palette.dark ? 0xffffff14 : 0x1c1a240f) : 0x00000000, cornerRadius: 2 }}>
       <View layout={{ height }} style={{ background: tint, opacity: dim ? 0.4 : 1, cornerRadius: 2 }} />
+      <Spoken text={`${spoken}${on ? ', selected' : ''}`} />
     </View>
   )
 }

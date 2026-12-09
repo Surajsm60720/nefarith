@@ -2,14 +2,30 @@ import { useState } from 'react'
 import { Text, View } from 'nitro-ui-renderer'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { Button, Card, Icon, usePalette, useTap } from '../../components/ui'
-import { dayString, MONTHS_LONG, parseDay, RANGE_PRESETS, rangeWords, startOfDay, type RangeChoice, type RangePreset } from '../../logsFormat'
+import { addDays, dayString, longDay, MAX_RANGE_DAYS, MONTHS_LONG, parseDay, RANGE_PRESETS, rangeWords, startOfDay, type RangeChoice, type RangePreset } from '../../logsFormat'
 import { space } from '../../theme'
+import { Spoken } from './parts'
 
 /**
  * The range every number below follows: 24 hours, 7, 30 or 90 days, or Custom, which opens a
  * month calendar to pick a start and an end day (whole local days, end day included).
  */
-export function RangePicker({ choice, onChange, onRefresh, busy, tint }: { choice: RangeChoice; onChange: (choice: RangeChoice) => void; onRefresh: () => void; busy: boolean; tint: number }) {
+export function RangePicker({
+  choice,
+  reported,
+  onChange,
+  onRefresh,
+  busy,
+  tint,
+}: {
+  choice: RangeChoice
+  /** The range the hub reported on, which it cuts to 400 days. */
+  reported: { from: string; to: string } | null
+  onChange: (choice: RangeChoice) => void
+  onRefresh: () => void
+  busy: boolean
+  tint: number
+}) {
   const palette = usePalette()
   const [picking, setPicking] = useState(false)
   const openPicker = useTap(() => setPicking(true))
@@ -33,9 +49,10 @@ export function RangePicker({ choice, onChange, onRefresh, busy, tint }: { choic
         <View gestureRecognizers={choice.preset === 'custom' ? openPicker : undefined} layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Icon name="calendar" size={15} color={palette.secondary} />
           <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ flexShrink: 1 }}>
-            {rangeWords(choice)}
+            {rangeWords(choice, reported)}
           </Text>
           {choice.preset === 'custom' && !picking ? <Icon name="chevron.down" size={11} color={palette.tertiary} /> : null}
+          {choice.preset === 'custom' && !picking ? <Spoken text="Change the days, button" /> : null}
         </View>
         <Button title={busy ? 'Refreshing' : 'Refresh'} symbol="arrow.clockwise" iconOnly small onPress={onRefresh} disabled={busy} />
       </View>
@@ -56,7 +73,8 @@ const WEEK = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
 
 /**
  * A month of days. The first tap after a finished range starts a new one; the second ends it
- * (either order). Days after today can't be picked.
+ * (either order). Days after today can't be picked, nor, once a first day is tapped, days more
+ * than 400 days from it (the most the hub reports on at once).
  */
 function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?: string; tint: number; onChange: (start: string, end: string) => void; onDone: () => void }) {
   const palette = usePalette()
@@ -74,6 +92,10 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
   while (cells.length % 7) cells.push(null)
   const weeks = Array.from({ length: cells.length / 7 }, (_, n) => cells.slice(n * 7, n * 7 + 7))
   const canNext = new Date(month.getFullYear(), month.getMonth() + 1, 1) <= today
+
+  // Within MAX_RANGE_DAYS of the first day tapped, the end day included.
+  const anchorDay = parseDay(anchor ?? undefined)
+  const tooFar = (day: Date) => !!anchorDay && (day < addDays(anchorDay, -(MAX_RANGE_DAYS - 1)) || day > addDays(anchorDay, MAX_RANGE_DAYS - 1))
 
   const tapDay = (day: Date) => {
     const key = dayString(day)
@@ -95,8 +117,8 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
         <Text fontSize={17} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
           {`${MONTHS_LONG[month.getMonth()]} ${month.getFullYear()}`}
         </Text>
-        <MonthArrow symbol="chevron.left" onPress={() => shiftMonth(-1)} />
-        <MonthArrow symbol="chevron.right" onPress={canNext ? () => shiftMonth(1) : undefined} />
+        <MonthArrow symbol="chevron.left" label="Previous month" onPress={() => shiftMonth(-1)} />
+        <MonthArrow symbol="chevron.right" label="Next month" onPress={canNext ? () => shiftMonth(1) : undefined} />
       </View>
       <View layout={{ gap: 2 }}>
         <View layout={{ flexDirection: 'row' }}>
@@ -121,7 +143,7 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
                   rangeStart={!!from && day.getTime() === from.getTime()}
                   rangeEnd={!!to && day.getTime() === to.getTime()}
                   today={day.getTime() === today.getTime()}
-                  future={day > today}
+                  future={day > today || tooFar(day)}
                   tint={tint}
                   onPress={() => tapDay(day)}
                 />
@@ -140,12 +162,13 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
   )
 }
 
-function MonthArrow({ symbol, onPress }: { symbol: string; onPress?: () => void }) {
+function MonthArrow({ symbol, label, onPress }: { symbol: string; label: string; onPress?: () => void }) {
   const palette = usePalette()
   const tap = useTap(onPress)
   return (
     <View gestureRecognizers={onPress ? tap : undefined} layout={{ width: 44, height: 44, justifyContent: 'center', alignItems: 'center' }}>
       <Icon name={symbol} size={17} color={onPress ? palette.accent : palette.tertiary} />
+      <Spoken text={onPress ? `${label}, button` : `${label}, dimmed`} />
     </View>
   )
 }
@@ -191,6 +214,7 @@ function DayCell({
           {String(day.getDate())}
         </Text>
       </View>
+      <Spoken text={[longDay(dayString(day)), rangeStart && rangeEnd ? 'chosen' : rangeStart ? 'first day' : rangeEnd ? 'last day' : inRange ? 'in the range' : null, today ? 'today' : null, future ? 'dimmed' : 'button'].filter(Boolean).join(', ')} />
     </View>
   )
 }
@@ -223,6 +247,7 @@ function Segment({ label, on, tint, onPress }: { label: string; on: boolean; tin
       <Text fontSize={14} fontWeight={on ? 'semibold' : 'medium'} color={on ? 0xffffffff : palette.label} numberOfLines={1} iosRenderer="core-text">
         {label}
       </Text>
+      <Spoken text={on ? 'selected' : 'button'} />
     </View>
   )
 }
