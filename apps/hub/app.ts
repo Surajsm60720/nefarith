@@ -56,7 +56,7 @@ import type { ChatClient, ChatDescription } from "./chat-backend.ts";
 import type { ChatChoice } from "./settings.ts";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
-import { createUsageLog, eventCost, summarizeDaily } from "./usage.ts";
+import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usage.ts";
 import { eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
@@ -411,7 +411,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   /** An event as the Logs list it: its columns, its cost part by part, and what its meta says, read once here. */
   const listedEvent = (event: ReturnType<typeof db.listUsageEvents>[number]) => {
     const detail = eventDetail(event);
-    return { ...event, estimatedUsd: detail.cost?.total ?? null, ...detail };
+    // Tokens part by part, summed over its requests, so no client re-reads meta to find them.
+    const tokens = eventRequests(event).reduce(
+      (sum, r) => ({ input: sum.input + r.input, output: sum.output + r.output, cacheRead: sum.cacheRead + r.cacheRead, cacheWrite5m: sum.cacheWrite5m + r.cacheWrite5m, cacheWrite1h: sum.cacheWrite1h + r.cacheWrite1h }),
+      { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 },
+    );
+    return { ...event, estimatedUsd: detail.cost?.total ?? null, tokens, ...detail };
   };
 
   /**

@@ -82,7 +82,10 @@ export type CostParts = {
   input: number;
   output: number;
   cacheRead: number;
+  /** Both lifetimes together; the two below split it. */
   cacheWrite: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
   total: number;
 };
 
@@ -92,7 +95,7 @@ export type Cost = CostParts & {
   batch: boolean;
 };
 
-export const ZERO_PARTS: CostParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+export const ZERO_PARTS: CostParts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite5m: 0, cacheWrite1h: 0, total: 0 };
 
 /** The whole input of a request: what the long-prompt line is measured against. */
 export function promptTokens(request: RequestTokens): number {
@@ -109,8 +112,10 @@ export function priceRequest(model: string | null | undefined, request: RequestT
   const input = request.input * card.input * scale;
   const output = request.output * card.output * scale;
   const cacheRead = request.cacheRead * card.cacheRead * scale;
-  const cacheWrite = (request.cacheWrite5m * CACHE_WRITE_5M + request.cacheWrite1h * CACHE_WRITE_1H) * card.input * scale;
-  return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite, tier, batch: Boolean(request.batch) };
+  const cacheWrite5m = request.cacheWrite5m * CACHE_WRITE_5M * card.input * scale;
+  const cacheWrite1h = request.cacheWrite1h * CACHE_WRITE_1H * card.input * scale;
+  const cacheWrite = cacheWrite5m + cacheWrite1h;
+  return { input, output, cacheRead, cacheWrite, cacheWrite5m, cacheWrite1h, total: input + output + cacheRead + cacheWrite, tier, batch: Boolean(request.batch) };
 }
 
 /** A reply's cost over all its requests (tool rounds, follow-ups, a retry), each priced on its own card. */
@@ -124,6 +129,8 @@ export function priceRequests(model: string | null | undefined, requests: readon
     sum.output += cost.output;
     sum.cacheRead += cost.cacheRead;
     sum.cacheWrite += cost.cacheWrite;
+    sum.cacheWrite5m += cost.cacheWrite5m;
+    sum.cacheWrite1h += cost.cacheWrite1h;
     sum.total += cost.total;
     sum.batch ||= cost.batch;
     tiers.add(cost.tier as PriceTier);
@@ -137,6 +144,8 @@ export function addParts(into: CostParts, cost: CostParts): void {
   into.output += cost.output;
   into.cacheRead += cost.cacheRead;
   into.cacheWrite += cost.cacheWrite;
+  into.cacheWrite5m += cost.cacheWrite5m;
+  into.cacheWrite1h += cost.cacheWrite1h;
   into.total += cost.total;
 }
 

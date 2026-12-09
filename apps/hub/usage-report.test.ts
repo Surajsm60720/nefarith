@@ -32,6 +32,8 @@ describe("pricing a request, part by part", () => {
     near(cost.input, (2000 * 0.1) / 1e6, "input");
     near(cost.cacheRead, (30_000 * 0.01) / 1e6, "cache read");
     near(cost.cacheWrite, (1000 * 0.1 * 1.25 + 4000 * 0.1 * 2) / 1e6, "cache write");
+    near(cost.cacheWrite5m, (1000 * 0.1 * 1.25) / 1e6, "5-minute write");
+    near(cost.cacheWrite1h, (4000 * 0.1 * 2) / 1e6, "1-hour write");
     near(cost.output, (300 * 0.5) / 1e6, "output");
     near(cost.total, 0.0002 + 0.0003 + 0.000925 + 0.00015, "total");
     assert.equal(cost.tier, "standard");

@@ -97,7 +97,7 @@ export function eventDetail(event: Event): EventDetail {
   const picture = meta.picture === "camera" || meta.picture === "screen" ? meta.picture : null;
   return {
     purpose: purposeOf(event),
-    cost: cost ? { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite, total: cost.total } : null,
+    cost: cost ? { input: cost.input, output: cost.output, cacheRead: cost.cacheRead, cacheWrite: cost.cacheWrite, cacheWrite5m: cost.cacheWrite5m, cacheWrite1h: cost.cacheWrite1h, total: cost.total } : null,
     priceTier: cost?.tier ?? null,
     cacheTtl: w5 && w1 ? "both" : w1 ? "1h" : w5 ? "5m" : null,
     cacheWrite5m: requests.length ? w5 : null,
