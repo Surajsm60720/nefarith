@@ -439,7 +439,10 @@ describe("usage logs: report, pages and CSV for a range", () => {
     const res = await app.inject({ method: "GET", url: `/api/usage/export.csv?${range}` });
     assert.equal(res.statusCode, 200);
     assert.match(String(res.headers["content-type"]), /text\/csv/);
-    assert.match(String(res.headers["content-disposition"]), /nefarith-usage-2026-12-08-to-2026-12-09\.csv/);
+    assert.match(String(res.headers["content-disposition"]), /nefarith-usage-2026-12-08-to-2026-12-08\.csv/, "one day, named for that day");
+    const kolkata = await app.inject({ method: "GET", url: "/api/usage/export.csv?from=2026-12-01T18:30:00.000Z&to=2026-12-08T18:30:00.000Z&tz=Asia/Kolkata" });
+    assert.match(String(kolkata.headers["content-disposition"]), /nefarith-usage-2026-12-02-to-2026-12-08\.csv/, "the owner's own days");
+    assert.match(kolkata.body.split("\r\n")[0]!, /cost_cache_write_5m_usd,cost_cache_write_1h_usd/);
     assert.equal(res.body.trim().split("\r\n").length, 7, "header plus six events");
   });
 });

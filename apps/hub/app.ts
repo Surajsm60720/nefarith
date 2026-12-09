@@ -57,7 +57,7 @@ import type { ChatChoice } from "./settings.ts";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usage.ts";
-import { eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
+import { dayKey, eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 
@@ -458,7 +458,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const parsed = usageRange.safeParse(request.query ?? {});
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "bad query" });
     const range = resolveRange(parsed.data);
-    const name = `nefarith-usage-${range.from.slice(0, 10)}-to-${range.to.slice(0, 10)}.csv`;
+    // Named for the owner's own days: the first day, and the day holding the range's last moment.
+    const lastMoment = new Date(Math.max(Date.parse(range.from), Date.parse(range.to) - 1)).toISOString();
+    const name = `nefarith-usage-${dayKey(range.from, range.timeZone)}-to-${dayKey(lastMoment, range.timeZone)}.csv`;
     return reply
       .header("content-type", "text/csv; charset=utf-8")
       .header("content-disposition", `attachment; filename="${name}"`)
