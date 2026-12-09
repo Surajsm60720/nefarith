@@ -381,11 +381,11 @@ const BLIND = /(?:^|[/:_-])(?:o1-mini|o1-preview|o3-mini)\b|claude-(?:2|instant)
 
 /**
  * Whether the chat backend takes an image block: Claude and Gemini; OpenAI's current models; elsewhere
- * only a model whose name says it sees (a reply may run on either tier, so both must). A model known
+ * only a model whose name says it sees. A model known
  * to be text-only never does.
  */
 export function visionCapable(choice: ChatChoice): boolean {
-  const models = [choice.model, choice.deepModel].filter((model): model is string => Boolean(model));
+  const models = [choice.model].filter((model): model is string => Boolean(model));
   if (models.some((model) => BLIND.test(model))) return false;
   if (choice.provider === "anthropic" || choice.provider === "gemini") return true;
   if (!models.length) return false;

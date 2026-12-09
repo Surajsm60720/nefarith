@@ -40,7 +40,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
 import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
-import { analyzeTask, type RecentTurn, type TaskAnalysis } from "./task-analyzer.ts";
+import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
@@ -243,52 +243,46 @@ export function forClient(message: Message) {
 }
 
 /**
- * Messages of the thread the analyzer sees before the owner's current one:
- * enough for a whole-chat model ask ("from now on…") to hold.
+ * How much this reply thinks, on the one chat model. Companions that read tasks (Amethyst) ask the
+ * task analyzer; the rest think a little only on long or code-heavy messages (anthropic.ts planThinking).
+ * Every companion notices an ask for a better or cheaper model, so she can say plainly there is one.
  */
-const RECENT_MESSAGES = 400;
-
-/**
- * Which model this reply runs on. Fixed-tier companions keep today's rule
- * (deep only in a long session or when their tier is deep); "auto" ones ask
- * the task analyzer.
- */
-export function modelTierFor(args: {
-  cfg: Pick<Config, "modelDeep">;
-  thread: Pick<Thread, "long_session">;
-  speaker: Pick<AgentRecord, "id" | "modelTier">;
-  /** The thread's messages, ending with the owner's current one. */
-  history: Message[];
+export function thinkingFor(args: {
+  speaker: Pick<AgentRecord, "id" | "readsTasks">;
   content: string;
   arrival?: Pick<Arrival, "reason" | "calledByOwner">;
   voiceLocale: VoiceLocale;
 }): TaskAnalysis {
-  const { cfg, thread, speaker, history, content, arrival, voiceLocale } = args;
-  const longSession = Boolean(thread.long_session);
-  if (speaker.modelTier !== "auto") {
-    const deep = longSession || speaker.modelTier === "deep";
-    return { tier: deep ? "deep" : "fast", reason: longSession ? "long session" : `fixed ${speaker.modelTier}`, score: 0 };
+  const { speaker, content, arrival, voiceLocale } = args;
+  if (!speaker.readsTasks) {
+    const asked = asksForModel(content);
+    return { reason: "plain", score: 0, ...(asked ? { modelAsk: asked } : {}) };
   }
-  // Everything before the owner's current message; replies earlier in this turn (a summon) aren't history yet.
-  const current = history.findLastIndex((message) => message.role === "user");
-  const before = current >= 0 && history[current].content === content ? history.slice(0, current) : history;
-  const recent: RecentTurn[] = before.slice(-RECENT_MESSAGES).map((message) =>
-    message.role === "user"
-      ? { speaker: "owner", text: message.content }
-      : {
-          speaker: message.agent_id ?? "nef",
-          text: message.content,
-          tier: message.model ? (message.model === cfg.modelDeep ? "deep" : "fast") : null,
-        },
-  );
   return analyzeTask({
     message: content,
-    speakerId: speaker.id,
-    recent,
     arrival: arrival ? { reason: arrival.reason, calledByOwner: arrival.calledByOwner } : null,
-    longSession,
     locale: voiceLocale,
   });
+}
+
+/** "claude-haiku-5-5" → "Claude Haiku 5.5"; other ids as they are. */
+export function modelName(model: string): string {
+  const claude = /^(?:[a-z.]+\.)?claude-([a-z]+)-(\d+)(?:-(\d+))?$/i.exec(model.trim());
+  if (!claude) return model;
+  const [, family, major, minor] = claude;
+  return `Claude ${family[0].toUpperCase()}${family.slice(1)} ${minor ? `${major}.${minor}` : major}`;
+}
+
+/**
+ * The hub's note when the owner asks for a better or cheaper model: there is one model for every
+ * reply, said plainly in her own words, then she answers what they asked.
+ */
+export function modelAskNote(ask: "best" | "cheap" | undefined, model: string): string {
+  if (!ask) return "";
+  const name = modelName(model);
+  return ask === "best"
+    ? `[context] They asked for your best or a bigger model. Every reply runs on one model, ${name}; there is no bigger one to switch to. Say that plainly in one short sentence, in your own voice, then answer what they asked as well as you can.`
+    : `[context] They asked for the cheaper model. Every reply already runs on one model, ${name}. Say so in a few words if it fits, then answer.`;
 }
 
 /**
@@ -375,13 +369,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let moodSource: "reply" | "override" | "heuristic" | null = null;
     /** Her mood line as she wrote it ("happy 0.6"); replayed in her history, never the overruled one. */
     let writtenMood: string | null = null;
-    // A later voice at the roundtable keeps it short, on the fast model: the table's cost stays flat.
+    // A later voice at the roundtable keeps it short, with no thinking: the table's cost stays flat.
     const tier: TaskAnalysis = arrival?.table?.brief
-      ? { tier: "fast", reason: "roundtable", score: 0 }
-      : modelTierFor({ cfg, thread, speaker, history, content, arrival, voiceLocale });
-    const useDeep = tier.tier === "deep";
-    /** The model this reply runs on, from whichever backend is active. */
-    const replyModel = () => anthropic.modelFor?.(useDeep) ?? (useDeep ? cfg.modelDeep : cfg.modelFast);
+      ? { reason: "roundtable", score: 0 }
+      : thinkingFor({ speaker, content, arrival, voiceLocale });
+    /** The model this reply runs on, from whichever backend is active: the same one for every reply. */
+    const replyModel = () => anthropic.modelFor?.() ?? cfg.modelFast;
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
@@ -672,8 +665,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           handoff: action,
           estimatedUsd: est,
           arrival: arrival ? { from: arrival.from.id, reason: arrival.reason } : null,
-          // The analyzer's call; only auto-tier companions have one worth showing.
-          tier: speaker.modelTier === "auto" ? tier : null,
+          // The analyzer's call (how much she thought, and why); only task-reading companions have one worth showing.
+          analysis: speaker.readsTasks || tier.modelAsk ? tier : null,
           thinking: timing?.thinking ?? null,
           rounds: timing?.rounds ?? null,
           toolCalls: timing?.toolCalls ?? null,
@@ -714,7 +707,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           outputTokens: timing?.outputTokens ?? null,
           estimatedUsd: est,
           moodSource,
-          tier: tier.tier,
+          thinking: tier.think ?? "off",
           tierReason: tier.reason,
         },
       });
@@ -1072,12 +1065,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         trailing ?? "",
         toolsFirst,
         lookNoteLine,
+        modelAskNote(tier.modelAsk, replyModel()),
         retry ? "[context] Your last try had only the mood line and no words. Write the mood line, then your reply." : "",
       ]
         .filter(Boolean)
         .join("\n") || undefined,
       history,
-      deep: useDeep,
+      fullThinking: tier.think === "full",
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },
       image: lookImage,

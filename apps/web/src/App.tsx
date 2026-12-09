@@ -150,7 +150,6 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("nef.activeThread"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [title, setTitle] = useState("New chat");
-  const [longSession, setLongSession] = useState(false);
   /** The open chat is a roundtable: all five at the table (apps/hub/roundtable.ts). */
   const [roundtable, setRoundtable] = useState(false);
   /** This round at the table: who the hub said will answer, who has. */
@@ -571,7 +570,6 @@ export default function App() {
     const data = await api(`/api/threads/${id}`);
     if (gone) return;
     setTitle(data.thread.title);
-    setLongSession(Boolean(data.thread.long_session));
     setRoundtable(Boolean(data.thread.roundtable));
     setVoiceLocale(data.thread.voice_locale === "jp" ? "jp" : "en");
     applyActiveAgent(data.thread.active_agent_id || "nef");
@@ -721,21 +719,6 @@ export default function App() {
     const saved = data.thread.title as string;
     setThreads((current) => current.map((chat) => (chat.id === id ? { ...chat, title: saved } : chat)));
     if (activeIdRef.current === id) setTitle(saved);
-  }
-
-  async function toggleSession(checked: boolean) {
-    if (!activeId) return;
-    setLongSession(checked);
-    try {
-      await api(`/api/threads/${activeId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ longSession: checked }),
-      });
-      setStatusText(checked ? "Long session on for this chat." : "Long session off.");
-    } catch (error) {
-      setLongSession(!checked);
-      setStatusText(error instanceof Error ? error.message : String(error), true);
-    }
   }
 
   async function setLocale(next: VoiceLocale) {
@@ -2399,19 +2382,7 @@ export default function App() {
               onLoadPending={chatActions.pending}
               onRefresh={refreshChats}
               onRename={renameChat}
-            >
-              <label className="setting">
-                <input
-                  type="checkbox"
-                  checked={longSession}
-                  onChange={(event) => void toggleSession(event.target.checked)}
-                />
-                <span>
-                  <strong>Long session</strong>
-                  <span className="setting-note">Use the deeper model for this chat. Slower, costs more.</span>
-                </span>
-              </label>
-            </ChatsPanel>
+            />
           )}
           </div>
         </aside>

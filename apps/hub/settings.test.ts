@@ -23,10 +23,10 @@ describe("shared settings", () => {
     assert.equal(settingsPatch.safeParse({ anthropicApiKey: "sk-ant-x" }).success, false);
   });
 
-  it("resolve the chat backend: Anthropic with the configured tiers by default, owner choice once set", () => {
-    const store = createSettingsStore(new DatabaseSync(":memory:"), { modelFast: "claude-haiku-5-5", modelDeep: "claude-sonnet-5-5" });
+  it("resolve the chat backend: Anthropic on the configured model by default, owner choice once set", () => {
+    const store = createSettingsStore(new DatabaseSync(":memory:"), { modelFast: "claude-haiku-5-5" });
     assert.deepEqual(store.resolve().chat, {
-      value: { provider: "anthropic", model: "claude-haiku-5-5", deepModel: "claude-sonnet-5-5" },
+      value: { provider: "anthropic", model: "claude-haiku-5-5" },
       source: "default",
     });
     assert.deepEqual(store.apply({ chat: { provider: "ollama", model: "qwen3:8b" } }), ["chat"]);
@@ -41,7 +41,10 @@ describe("shared settings", () => {
 
   it("validate the chat choice strictly: known providers, no keys, addresses only where they're safe", () => {
     assert.ok(settingsPatch.safeParse({ chat: { provider: "anthropic" } }).success);
-    assert.ok(settingsPatch.safeParse({ chat: { provider: "openai", model: "gpt-5.5", deepModel: "gpt-5.5-pro" } }).success);
+    // A deepModel from an older app is dropped, not refused: the choice keeps working on its one model.
+    const older = settingsPatch.safeParse({ chat: { provider: "openai", model: "gpt-5.5", deepModel: "gpt-5.5-pro" } });
+    assert.ok(older.success);
+    assert.deepEqual(older.data.chat, { provider: "openai", model: "gpt-5.5" });
     assert.ok(settingsPatch.safeParse({ chat: { provider: "lmstudio", model: "qwen3", baseUrl: "http://192.168.1.5:1234/v1" } }).success);
     assert.ok(settingsPatch.safeParse({ chat: { provider: "custom", model: "m", baseUrl: "https://llm.example/v1" } }).success);
     // Unknown provider.

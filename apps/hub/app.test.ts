@@ -334,7 +334,8 @@ describe("fastify routes", () => {
     const session = await app.inject({
       method: "PATCH",
       url: `/api/threads/${id}`,
-      payload: { longSession: "yes" },
+      // The long-session toggle went with the deeper model (9 Dec 2026): it's no longer a field.
+      payload: { longSession: true },
     });
     assert.equal(session.statusCode, 400);
   });
@@ -366,7 +367,7 @@ describe("chat backend setting", () => {
     const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "gpt-5.5" } } });
     assert.equal(res.statusCode, 200);
     assert.deepEqual((res.json() as { changed: string[] }).changed, ["chat"]);
-    assert.deepEqual((await health()).chat, { provider: "openai", model: "gpt-5.5", deepModel: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
+    assert.deepEqual((await health()).chat, { provider: "openai", model: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
     const settings = await app.inject({ method: "GET", url: "/api/settings" });
     assert.deepEqual((settings.json() as { chat: unknown }).chat, { value: { provider: "openai", model: "gpt-5.5" }, source: "owner" });
     assert.equal(/key/i.test(JSON.stringify((settings.json() as { chat: unknown }).chat)), false);

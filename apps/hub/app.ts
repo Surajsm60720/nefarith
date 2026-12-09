@@ -65,7 +65,6 @@ const threadBody = z.object({ title: z.string().optional(), roundtable: z.boolea
 const TITLE_MAX = 80;
 const sessionBody = z
   .object({
-    longSession: z.boolean().optional(),
     voiceLocale: z.enum(["en", "jp"]).optional(),
     title: z
       .string()
@@ -73,8 +72,8 @@ const sessionBody = z
       .pipe(z.string().min(1, "title can't be empty").max(TITLE_MAX, `title can be at most ${TITLE_MAX} characters`))
       .optional(),
   })
-  .refine((value) => value.longSession !== undefined || value.voiceLocale !== undefined || value.title !== undefined, {
-    message: "title, longSession or voiceLocale required",
+  .refine((value) => value.voiceLocale !== undefined || value.title !== undefined, {
+    message: "title or voiceLocale required",
   });
 const threadId = z.string().trim().min(1).max(64);
 const deleteThreadsBody = z.union([
@@ -356,7 +355,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       hub: db.devices.hub(),
       model,
       // Which backend answers: provider, models and address (never a key).
-      chat: anthropic.describe?.() ?? { provider: "anthropic", model: cfg.modelFast, deepModel: cfg.modelDeep, baseUrl: null },
+      chat: anthropic.describe?.() ?? { provider: "anthropic", model: cfg.modelFast, baseUrl: null },
       voice: voiceHealth,
       presence: hubPresence(agents),
       agents: listAgents(agents).map((agent) => agent.id),
@@ -437,9 +436,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     let updated = thread;
     if (parsed.data.title !== undefined) {
       updated = db.renameThread(thread.id, parsed.data.title) ?? updated;
-    }
-    if (parsed.data.longSession !== undefined) {
-      updated = db.setLongSession(thread.id, parsed.data.longSession, now) ?? updated;
     }
     if (parsed.data.voiceLocale !== undefined) {
       updated = db.setVoiceLocale(thread.id, parsed.data.voiceLocale, now) ?? updated;

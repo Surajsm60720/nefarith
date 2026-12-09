@@ -7,9 +7,6 @@ import { DEFAULT_SHORT_NAMES, customShortNames, renamedLine, shortNameOf } from 
 export const AGENT_IDS = ["nef", "yuri", "capella", "amethyst", "sonora"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
-/** "auto" lets the task analyzer pick fast or deep per reply (apps/hub/task-analyzer.ts). */
-export type AgentModelTier = "fast" | "deep" | "auto";
-
 export type VoiceLocale = "en" | "jp";
 
 export type VoiceProfile = {
@@ -44,7 +41,11 @@ export type AgentRecord = {
   shortName: string;
   accent: string;
   characterPath: string;
-  modelTier: AgentModelTier;
+  /**
+   * The task analyzer reads her messages to decide how much she thinks (apps/hub/task-analyzer.ts):
+   * fully on real work. Every companion runs on the same one model.
+   */
+  readsTasks: boolean;
   voices: Record<VoiceLocale, VoiceProfile>;
   design: VoiceDesign;
   idleLines: IdleLines;
@@ -64,7 +65,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     shortName: "Nef",
     accent: "#0a5c5c",
     file: "nefarith.md",
-    modelTier: "fast",
+    readsTasks: false,
     voices: {
       // Warm lead — slightly measured so she feels deliberate.
       en: { voiceId: "af_heart", voiceLang: "a", speed: 0.94 },
@@ -96,7 +97,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     shortName: "Yuri",
     accent: "#5a4a7a",
     file: "yuri.md",
-    modelTier: "fast",
+    readsTasks: false,
     voices: {
       // Mature British warmth — slower, careful older-sister lane.
       en: { voiceId: "bf_emma", voiceLang: "b", speed: 0.86 },
@@ -128,7 +129,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     shortName: "Ellie",
     accent: "#8a3a4a",
     file: "capella.md",
-    modelTier: "fast",
+    readsTasks: false,
     voices: {
       // Brisk tsundere edge — sky is the sharp young preset.
       en: { voiceId: "af_sky", voiceLang: "a", speed: 1.14 },
@@ -160,8 +161,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     shortName: "Amy",
     accent: "#4a3a8a",
     file: "amethyst.md",
-    // Haiku for chat, Sonnet when the task needs it.
-    modelTier: "auto",
+    // Thinks fully on real work, on the same model as everyone.
+    readsTasks: true,
     voices: {
       // Soft, gentle delivery for the shy hard worker.
       en: { voiceId: "af_river", voiceLang: "a", speed: 0.84 },
@@ -193,7 +194,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     shortName: "Sunny",
     accent: "#c47820",
     file: "sonora.md",
-    modelTier: "fast",
+    readsTasks: false,
     voices: {
       // Bright and upbeat — aoede reads more playful than stock nova.
       en: { voiceId: "af_aoede", voiceLang: "a", speed: 1.18 },
@@ -459,7 +460,7 @@ export function listAgents(agents: Map<AgentId, AgentRecord>) {
       shortName: agent.shortName,
       defaultShortName: DEFAULT_SHORT_NAMES[agent.id],
       accent: agent.accent,
-      modelTier: agent.modelTier,
+      readsTasks: agent.readsTasks,
       voiceId: en.voiceId,
       voiceLang: en.voiceLang,
       voiceSpeed: en.speed,

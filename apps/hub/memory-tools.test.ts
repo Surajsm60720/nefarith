@@ -388,7 +388,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "sys",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (list) => ({ results: list.map((c) => (calls.push(c.name), { content: "Saved.", status: "saved" as const })) }),
       handlers: h,
@@ -411,7 +410,7 @@ describe("streamReply with tools", () => {
   it("puts a newline after a mood line the model broke off at to call a tool", async () => {
     const { client } = fakeClient([{ text: ["mood happy 0.5"], tools: [{ name: "save_memory", input: {} }] }, { text: ["Okay."] }]);
     const { seen, handlers: h } = handlers();
-    await createAnthropic(gateway, client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: h });
+    await createAnthropic(gateway, client).streamReply({ system: "s", history, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: h });
     assert.equal(seen.text, "mood happy 0.5\nOkay.");
   });
 
@@ -422,7 +421,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ((applied += l.length), { results: l.map(() => ({ content: "Saved.", status: "saved" as const })), next: "stop" as const }),
       handlers: h,
@@ -436,12 +434,12 @@ describe("streamReply with tools", () => {
   it("never runs a call from a cut-off turn, and stops answering after the round limit", async () => {
     const cut = fakeClient([{ text: ["Hm."], tools: [{ name: "save_memory", input: {} }], stop: "max_tokens" }]);
     let ran = 0;
-    await createAnthropic(gateway, cut.client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => (ran += l.length, { results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
+    await createAnthropic(gateway, cut.client).streamReply({ system: "s", history, tools: MEMORY_TOOLS, onToolCalls: (l) => (ran += l.length, { results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
     assert.equal(ran, 0);
     assert.equal(cut.requests.length, 1);
 
     const loop = fakeClient([{ tools: [{ name: "save_memory", input: {} }] }]);
-    await createAnthropic(gateway, loop.client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
+    await createAnthropic(gateway, loop.client).streamReply({ system: "s", history, tools: MEMORY_TOOLS, onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }), handlers: handlers().handlers });
     assert.equal(loop.requests.length, MAX_TOOL_ROUNDS + 1);
   });
 
@@ -452,7 +450,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ({ results: l.map(() => ({ content: "Saved.", status: "saved" as const })), next: "quiet" as const }),
       onQuietText: (text) => quiet.push(text),
@@ -470,7 +467,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ((textAtCall = seen.text), { results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
       handlers: h,
@@ -481,10 +477,9 @@ describe("streamReply with tools", () => {
   it("flags words hidden in a thinking block before a tool call (Sonnet 5.5 progress update)", async () => {
     const { client } = fakeClient([{ text: ["Um."], thinkingAfterText: true, tools: [{ name: "save_memory", input: {} }] }, { text: ["Okay."] }]);
     let hidden: boolean | null = null;
-    await createAnthropic(gateway, client).streamReply({
+    await createAnthropic({ ...gateway, modelFast: "claude-sonnet-5-5" }, client).streamReply({
       system: "s",
       history,
-      deep: true,
       tools: MEMORY_TOOLS,
       onToolCalls: (l, info) => ((hidden = info.hiddenWords), { results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
       handlers: handlers().handlers,
@@ -498,7 +493,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l, info) => ((hidden = info.hiddenWords), { results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
       handlers: handlers().handlers,
@@ -534,7 +528,6 @@ describe("streamReply with tools", () => {
       await createAnthropic(gateway, client).streamReply({
         system: "s",
         history,
-        deep: false,
         tools: MEMORY_TOOLS,
         onToolCalls: (l) => (ran.push(...l.map((call) => call.input)), { results: l.map(() => ({ content: "Opened.", status: "opened" as const })), next: "speak" as const }),
         // The "said she'd open it" pass must never send her unanswered calls back.
@@ -555,7 +548,6 @@ describe("streamReply with tools", () => {
       await createAnthropic(cfg, client).streamReply({
         system: "s",
         history,
-        deep: false,
         tools: MEMORY_TOOLS,
         onToolCalls: (l) => ((ran += l.length), { results: l.map(() => ({ content: "Done.", status: "opened" as const })) }),
         onEndTurn: () => ({ note: "[context] call control_window", requireTool: true as const }),
@@ -578,7 +570,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ((ran += l.length), { results: l.map(() => ({ content: "[...]", status: "read" as const })), next: "answer" as const }),
       onEndTurn: () => ({ note: "[context] call connector_invoke", requireTool: true as const }),
@@ -599,7 +590,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ({ results: l.map(() => ({ content: "Opened.", status: "opened" as const })) }),
       onEndTurn: () => ({ note: "[context] call open_view", requireTool: true as const }),
@@ -611,7 +601,7 @@ describe("streamReply with tools", () => {
   it("never sends a follow-up after calls nobody ran", async () => {
     const { client, requests } = fakeClient([{ text: ["Hm."], tools: [{ name: "open_view", input: { view: "reminders" } }, { name: "open_view", input: { view: "memory" } }], stop: "end_turn" }]);
     let notes = 0;
-    await createAnthropic(gateway, client).streamReply({ system: "s", history, deep: false, tools: MEMORY_TOOLS, onEndTurn: () => (notes += 1, "[context] x"), handlers: handlers().handlers });
+    await createAnthropic(gateway, client).streamReply({ system: "s", history, tools: MEMORY_TOOLS, onEndTurn: () => (notes += 1, "[context] x"), handlers: handlers().handlers });
     assert.equal(notes, 0);
     assert.equal(requests.length, 1);
     answeredEverywhere(requests);
@@ -624,7 +614,6 @@ describe("streamReply with tools", () => {
     await createAnthropic(gateway, client).streamReply({
       system: "s",
       history,
-      deep: false,
       tools: MEMORY_TOOLS,
       onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
       onEndTurn: () => (asked += 1, "[context] call the tool"),
@@ -644,7 +633,6 @@ describe("streamReply with tools", () => {
       await createAnthropic(cfg, client).streamReply({
         system: "sys",
         history,
-        deep: false,
         trailingContext: "[memory fact #1] x",
         tools: MEMORY_TOOLS,
         onToolCalls: (l) => ({ results: l.map(() => ({ content: "ok", status: "saved" as const })) }),
@@ -670,12 +658,11 @@ describe("streamReply with tools", () => {
     }
   });
 
-  it("uses the deep model's thinking fields with tools (Sonnet keeps between_tools)", async () => {
+  it("uses a Sonnet chat model's thinking fields with tools (Sonnet keeps between_tools)", async () => {
     const { client, requests } = fakeClient([{ text: ["Hi."] }]);
-    await createAnthropic({ ...gateway, modelDeep: "claude-sonnet-5-5" }, client).streamReply({
+    await createAnthropic({ ...gateway, modelFast: "claude-sonnet-5-5" }, client).streamReply({
       system: "s",
       history: [{ ...history[0]!, content: "hey" }],
-      deep: false,
       tools: MEMORY_TOOLS,
       handlers: handlers().handlers,
     });
@@ -697,9 +684,9 @@ describe("a turn with memory tools", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function turn(content: string, steps: Step[], opts: { agent?: string; modelDeep?: string; thread?: ReturnType<Db["createThread"]> } = {}) {
+  async function turn(content: string, steps: Step[], opts: { agent?: string; model?: string; thread?: ReturnType<Db["createThread"]> } = {}) {
     const fake = fakeClient(steps);
-    const turnCfg = opts.modelDeep ? { ...cfg, modelDeep: opts.modelDeep, modelFast: opts.modelDeep } : cfg;
+    const turnCfg = opts.model ? { ...cfg, modelFast: opts.model } : cfg;
     const runTurn = createTurnRunner({
       cfg: turnCfg,
       db,
@@ -997,14 +984,14 @@ describe("a turn with memory tools", () => {
     assert.deepEqual(db.memory.proposalsFrom([String(done.id)]).map((m) => m.id), [proposal.id]);
   });
 
-  it("on Sonnet 5.5's deep tier asks for tools first, and carries on when words were hidden", async () => {
+  it("on Sonnet 5.5 as the chat model asks for tools first, and carries on when words were hidden", async () => {
     const { shown, requests } = await turn(
       "remember I'm allergic to peanuts",
       [
         { text: ["mood neutral 0.3\n", "Um."], thinkingAfterText: true, tools: [{ name: "save_memory", input: { kind: "fact", content: "The owner is allergic to peanuts." } }] },
         { text: ["No peanuts. I'll watch for them."] },
       ],
-      { agent: "yuri", modelDeep: "claude-sonnet-5-5" },
+      { agent: "yuri", model: "claude-sonnet-5-5" },
     );
     assert.equal(requests.length, 2, "hidden words: she carries on instead of a quiet round");
     assert.match(JSON.stringify(requests[0]!.messages), /call it first, before you say anything/);

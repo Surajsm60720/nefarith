@@ -69,7 +69,7 @@ beforeEach(() => {
 });
 
 function client(apiKey = "") {
-  return createOpenAICompat({ provider: "ollama", baseUrl: base, apiKey, keyEnv: null, modelFast: "fast-model", modelDeep: "deep-model" });
+  return createOpenAICompat({ provider: "ollama", baseUrl: base, apiKey, keyEnv: null, modelFast: "fast-model" });
 }
 
 const history = [{ role: "user", content: "hey Nef", agent_id: null, created_at: null } as unknown as Message];
@@ -89,7 +89,7 @@ describe("openai-compatible chat", () => {
   it("streams text, sends the system prompt and tools, and reports usage", async () => {
     scripts.push({ chunks: [text("mood happy\n"), text("Hey"), text(" you."), finish("stop"), usage(120, 9)] });
     const { out, handlers } = collect();
-    await client("secret-test-key").streamReply({ system: "You are Nef.", history, deep: false, tools: HUB_TOOLS, handlers });
+    await client("secret-test-key").streamReply({ system: "You are Nef.", history, tools: HUB_TOOLS, handlers });
     assert.equal(out.error, null);
     assert.equal(out.text, "mood happy\nHey you.");
     assert.match(out.done?.text ?? "", /Hey you\.$/);
@@ -107,12 +107,12 @@ describe("openai-compatible chat", () => {
     assert.equal(JSON.stringify(sent.body).includes("cache_control"), false);
   });
 
-  it("uses the deep model on deep turns", async () => {
+  it("runs a full-thinking turn on the same one model", async () => {
     scripts.push({ chunks: [text("Mm."), finish("stop")] });
     const { out, handlers } = collect();
-    await client().streamReply({ system: "s", history, deep: true, handlers });
-    assert.equal(requests[0]!.body.model, "deep-model");
-    assert.equal(out.done?.model, "deep-model");
+    await client().streamReply({ system: "s", history, fullThinking: true, handlers });
+    assert.equal(requests[0]!.body.model, "fast-model");
+    assert.equal(out.done?.model, "fast-model");
   });
 
   it("puts a tool call split across deltas back together, runs it, and carries on", async () => {
@@ -131,7 +131,6 @@ describe("openai-compatible chat", () => {
     await client().streamReply({
       system: "s",
       history,
-      deep: false,
       tools: HUB_TOOLS,
       onToolCalls: (calls): ToolRound => {
         seen.push(...calls);
@@ -164,7 +163,6 @@ describe("openai-compatible chat", () => {
     await client().streamReply({
       system: "s",
       history,
-      deep: false,
       tools: HUB_TOOLS,
       onToolCalls: () => ({ results: [{ content: "set.", status: "saved" }], next: "stop" }),
       handlers,
@@ -188,7 +186,6 @@ describe("openai-compatible chat", () => {
     await client().streamReply({
       system: "s",
       history,
-      deep: false,
       tools: HUB_TOOLS,
       onEndTurn: (said) => {
         notes.push(said);
@@ -226,7 +223,6 @@ describe("openai-compatible chat", () => {
     await client().streamReply({
       system: "s",
       history,
-      deep: false,
       tools: HUB_TOOLS,
       onEndTurn: () => (notes += 1, null),
       onToolCalls: (calls) => (seen.push(...calls), { results: calls.map(() => ({ content: "opened.", status: "opened" as const })), next: "speak" as const }),
@@ -244,7 +240,7 @@ describe("openai-compatible chat", () => {
   it("strips <think> reasoning so it is never shown or spoken", async () => {
     scripts.push({ chunks: [text("<thi"), text("nk>The owner wants a hello. Keep it short.</th"), text("ink>\n\nmood happy\nHi"), text(" there."), finish("stop")] });
     const { out, handlers } = collect();
-    await client().streamReply({ system: "s", history, deep: false, handlers });
+    await client().streamReply({ system: "s", history, handlers });
     assert.equal(out.text, "mood happy\nHi there.");
     assert.equal(out.done?.text.includes("owner wants"), false);
   });
@@ -252,7 +248,7 @@ describe("openai-compatible chat", () => {
   it("surfaces an HTTP error through onError", async () => {
     scripts.push({ status: 404, body: JSON.stringify({ error: { message: 'model "nope" not found' } }) });
     const { out, handlers } = collect();
-    await client().streamReply({ system: "s", history, deep: false, handlers });
+    await client().streamReply({ system: "s", history, handlers });
     assert.equal(out.done, null);
     assert.match(out.error?.message ?? "", /ollama answered 404: model "nope" not found/);
   });
@@ -260,22 +256,22 @@ describe("openai-compatible chat", () => {
   it("never repeats a key a provider echoes back", async () => {
     scripts.push({ status: 401, body: JSON.stringify({ error: { message: "Incorrect API key provided: sk-test-****************abcd." } }) });
     scripts.push({ status: 500, body: JSON.stringify({ error: { message: "upstream failed for key sk-or-v1-abcdef123456" } }) });
-    const keyed = createOpenAICompat({ provider: "openai", baseUrl: base, apiKey: "sk-test-xyz", keyEnv: "OPENAI_API_KEY", modelFast: "m", modelDeep: "m" });
+    const keyed = createOpenAICompat({ provider: "openai", baseUrl: base, apiKey: "sk-test-xyz", keyEnv: "OPENAI_API_KEY", modelFast: "m" });
     for (const expected of ["openai answered 401: the key wasn't accepted (check OPENAI_API_KEY)", "openai answered 500: upstream failed for key [redacted]"]) {
       const { out, handlers } = collect();
-      await keyed.streamReply({ system: "s", history, deep: false, handlers });
+      await keyed.streamReply({ system: "s", history, handlers });
       assert.equal(out.error?.message, expected);
     }
   });
 
   it("reports a missing key without calling out", async () => {
-    const missing = createOpenAICompat({ provider: "openai", baseUrl: base, apiKey: "", keyEnv: "OPENAI_API_KEY", modelFast: "m", modelDeep: "m" });
+    const missing = createOpenAICompat({ provider: "openai", baseUrl: base, apiKey: "", keyEnv: "OPENAI_API_KEY", modelFast: "m" });
     const { out, handlers } = collect();
-    await missing.streamReply({ system: "s", history, deep: false, handlers });
+    await missing.streamReply({ system: "s", history, handlers });
     assert.equal(out.error?.message, "OPENAI_API_KEY is not set");
     assert.equal(requests.length, 0);
     assert.deepEqual(await missing.health(), { ok: false, detail: "OPENAI_API_KEY is not set" });
-    const ok = createOpenAICompat({ provider: "lmstudio", baseUrl: base, apiKey: "", keyEnv: null, modelFast: "fast-model", modelDeep: "fast-model" });
+    const ok = createOpenAICompat({ provider: "lmstudio", baseUrl: base, apiKey: "", keyEnv: null, modelFast: "fast-model" });
     assert.deepEqual(await ok.health(), { ok: true, detail: "reachable" });
     // Ollama with a window too small for her prompt says so: its OpenAI API cuts long prompts quietly.
     assert.match((await client().health()).detail, /context is 4096 tokens.*OLLAMA_CONTEXT_LENGTH=16384/);

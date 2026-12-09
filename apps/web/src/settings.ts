@@ -1,6 +1,6 @@
 /** Shared settings as the hub returns them (GET /api/settings, apps/hub/settings.ts). */
 export type SettingSource = "owner" | "env" | "default";
-export type ChatChoice = { provider: string; model?: string; deepModel?: string; baseUrl?: string };
+export type ChatChoice = { provider: string; model?: string; baseUrl?: string };
 export type HubSettings = {
   speech: { value: string; source: SettingSource };
   appearance: { value: string; source: SettingSource };

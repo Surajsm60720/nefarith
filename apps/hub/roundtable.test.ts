@@ -155,14 +155,14 @@ describe("a turn at the roundtable", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-roundtable-"));
   const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
   let db: Db;
-  /** Replies in order; each request's trailing context and whether it asked for the deep model. */
+  /** Replies in order; each request's trailing context and whether it asked for full thinking. */
   const replies: string[] = [];
-  const calls: { context: string; deep: boolean; speaker: string }[] = [];
+  const calls: { context: string; full: boolean; speaker: string }[] = [];
 
   const anthropic: ReturnType<typeof createAnthropic> = {
     health: async () => ({ ok: true, detail: "scripted" }),
     async streamReply(args) {
-      calls.push({ context: args.trailingContext ?? "", deep: Boolean(args.deep), speaker: args.speaker?.id ?? "" });
+      calls.push({ context: args.trailingContext ?? "", full: Boolean(args.fullThinking), speaker: args.speaker?.id ?? "" });
       const raw = replies.shift() ?? "mood happy 0.5\nSure.";
       args.handlers.onText(raw);
       const parsed = parseReply(raw);
@@ -226,7 +226,7 @@ describe("a turn at the roundtable", () => {
     // Each was told she's at the table; the later voice that she follows Nef, on the fast model.
     assert.match(calls[0]!.context, /You're at a roundtable/);
     assert.match(calls[1]!.context, /Nef just spoke/);
-    assert.equal(calls[1]!.deep, false);
+    assert.equal(calls[1]!.full, false);
   });
 
   it("never runs past the cap, however much they ask each other", async () => {

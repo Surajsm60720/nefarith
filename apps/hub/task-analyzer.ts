@@ -1,67 +1,49 @@
 /**
- * Picks the model tier for a companion on "auto" (Amethyst): the fast model
- * (Haiku) unless the owner's message is real, heavy work that needs the deep
- * one (Sonnet). Local rules only: no model call, no added latency.
+ * How much a companion on task reading (Amethyst) thinks before she answers.
+ * Every reply runs on the one chat model (Haiku 5.5 by default); since 9 Dec
+ * 2026 nothing switches to a bigger one. Local rules only: no model call, no
+ * added latency.
  *
  * Order, first match wins:
- *  1. The owner asks for the cheaper/faster or the best model in this message.
- *  2. The thread is a long session (the owner's toggle): deep.
- *  3. An earlier model ask: one meant for the whole chat ("from now on")
- *     holds until the owner asks otherwise; a one-off covers their next few
- *     messages, and a fresh clear task outranks a one-off cheap ask.
- *  4. This message (or the job another companion handed her) scores as work.
- *  5. A follow-up to a task she just answered on the deep model stays deep.
- *     Substantive ones (results, errors, the task's own words) always do;
- *     filler ("ok", "go on") does at most MAX_STICKY times in a row.
- *  6. Otherwise fast; with a little thinking when the message touches her
- *     lane, asks for writing or an explanation, or is a personal moment.
- *     Jokes never think: time to first words matters more (the hub's joke
- *     hint carries them; see turn-context.ts).
+ *  1. The owner asks for the best, a bigger or another model: she runs on one
+ *     model, says so plainly, and thinks fully about what they asked.
+ *  2. This message (or the job another companion handed her) scores as work:
+ *     full thinking.
+ *  3. Otherwise no thinking; a little when the message touches her lane, asks
+ *     for writing or an explanation, or is a personal moment. Jokes never
+ *     think: time to first words matters more (the hub's joke hint carries
+ *     them; see turn-context.ts).
+ *
+ * `modelAsk` is read for every companion (`asksForModel`), so whoever answers
+ * says plainly there is one model.
  */
-
-export type ModelTier = "fast" | "deep";
-
-export type RecentTurn = {
-  /** "owner" for the owner's messages, otherwise the companion's id. */
-  speaker: string;
-  text: string;
-  /** The tier the reply ran on; owner messages have none. */
-  tier?: ModelTier | null;
-};
 
 export type TaskAnalysisInput = {
   /** The owner's message this turn answers. */
   message: string;
-  /** Who is answering: stickiness follows her own previous replies. */
-  speakerId: string;
-  /** The thread before this message, oldest first. */
-  recent: RecentTurn[];
   /** How she came on stage; a summon reason from another companion can be a real job. */
   arrival?: { reason: string; calledByOwner?: boolean } | null;
-  longSession: boolean;
   locale: "en" | "jp";
 };
 
 export type TaskAnalysis = {
-  tier: ModelTier;
   /**
-   * "light": a fast reply that thinks a little first. Personal moments
-   * (Haiku without it took compliments as a cue to offer work and showed no
-   * jealousy) and anything that touches her lane or asks for writing.
+   * "full": real work, thought through on the one model. "light": a reply
+   * that thinks a little first. Personal moments (Haiku without it took
+   * compliments as a cue to offer work and showed no jealousy) and anything
+   * that touches her lane or asks for writing. None: casual chat.
    */
-  think?: "light";
+  think?: "light" | "full";
   /** Short and human: shown in the Logs panel. */
   reason: string;
-  /** The message's own work score (DEEP_AT or more reads as work). */
+  /** The message's own work score (WORK_AT or more reads as work). */
   score: number;
+  /** The owner asked for the best or another model in this message. */
+  modelAsk?: "best" | "cheap";
 };
 
-/** A message scoring this or more needs the deep model. */
-export const DEEP_AT = 3;
-/** Follow-ups in a row that may stay deep without fresh work signals. */
-export const MAX_STICKY = 3;
-/** How many of the owner's last messages a one-off model request covers. */
-const OVERRIDE_WINDOW = 4;
+/** A message scoring this or more is real work: full thinking. */
+export const WORK_AT = 3;
 
 /** Strong terms score 2, weak (everyday) ones 1; a symptom ("keeps failing with…") scores like a strong term. */
 type Weighted = { name: string; strong: RegExp; weak?: RegExp; symptom?: RegExp };
@@ -156,24 +138,6 @@ export function personalMoment(text: string): boolean {
 const LIGHT_ASK =
   /\b(quick(ly)?|don'?t need it perfect|rough(ly)?|ballpark|off the top of your head|tl;?dr|short answer|in a word|briefly)\b|ざっくり|簡単に|手短に|さっと|ちょっとだけ/i;
 
-/** Chat that ends a task thread: greetings, feelings, thanks. */
-const CHAT =
-  /\b(hi|hey|hello|morning|good ?night|night|bye|thanks|thank you|lol|haha+|love|cute|sweet|miss you|hugs?|tired|sad|happy|feel(ing)?|cry(ing)?|crush|kiss|great job|well done)\b|ありがとう|おやすみ|おはよう|好き|かわいい|疲れた|寂しい|嬉しい|悲しい|笑|ｗ/i;
-
-/** A short reply that keeps the task going ("ok and option 2?", "go on", "what about the cost?"). */
-const FOLLOW_UP =
-  /[?？]|^\s*(and|but|so|ok(ay)?|yes|yeah|yep|sure|right|then|wait|why|which|go ahead|do it)\b|\b(what about|how about|and if|what if|go on|continue|keep going|next( step)?|option \w+|step \w+|the (first|second|third|last|other) one|how much|how long)\b|続けて|それで|じゃあ|次は|他には|なんで|どうして|それって|^\s*で[、？?]|案|いくら|どれくらい|^\s*(うん|はい|いいよ|お願い)/i;
-
-/** A message reporting what happened when they tried it. */
-const REPORTS_RESULT =
-  /\b(i ran|ran it|i tried|tried it|it (printed|prints|says|said|shows|showed|returned|returns|gave|gives|threw|throws|failed|fails|worked|works|didn'?t work|doesn'?t work)|got (an? |some )?(error|warning|exception)s?|printed|warnings?|output|(error|exit) code)\b|実行した|やってみた|出た|出てきた|エラー(が|に)|警告/i;
-/** A question said without its question mark: voice transcripts drop it. */
-const SPOKEN_QUESTION = /^\s*(does|do|is|are|can|could|would|will|should|what|how|where|when|which|why)\b/i;
-
-/** Words that tie a short message to the task even with a "thanks" in it. */
-const TASK_CUE =
-  /\b(what about|how about|and if|what if|go on|continue|keep going|next step|option \w+|step \w+|how much|how long|the cost)\b|続けて|次は|案|いくら|どれくらい/i;
-
 /** A model ask names a model, or a model/brain/mode: "try the best ramen place" and "use the fast lane" don't count. */
 const ASK_VERB = String.raw`\b(use|using|switch(ing)? (to|back to)|go (back )?(with|to)|stick (to|with)|try|run (on|with)|answer (with|on))\s+(the\s+|a\s+|your\s+|my\s+)?`;
 const ASK_CHEAP = new RegExp(
@@ -181,13 +145,9 @@ const ASK_CHEAP = new RegExp(
   "i",
 );
 const ASK_BEST = new RegExp(
-  String.raw`${ASK_VERB}((best|smartest|strongest|biggest|big|deep|full[- ]power|top)\s+(model|brain|mode)|sonnet)\b|\bfull[- ]power mode\b|一番(いい|賢い|強い)モデル|(賢い|最強の|上位の)モデル|ソネット(で|を使|にして)`,
+  String.raw`${ASK_VERB}((best|smartest|strongest|biggest|big|bigger|better|deep|deeper|full[- ]power|top)\s+(model|brain|mode)|sonnet|opus)\b|\bfull[- ]power mode\b|一番(いい|賢い|強い)モデル|(賢い|最強の|上位の)モデル|(ソネット|オーパス)(で|を使|にして)`,
   "i",
 );
-
-/** The owner wants the model choice kept for the whole chat, not just a moment. */
-const ASK_PERSISTS =
-  /\b(from now on|for (this|the rest of (this|the)) (chat|conversation|session)|for the rest|for today|always|until i say otherwise)\b|ずっと|これからは|今後|この(チャット|会話)(は|では|の間)/i;
 
 /** Hub reasons that say how she was called, not what the job is. */
 const GENERIC_ARRIVAL = /^(called by name|asked together|owner cast strip|personality check)$/i;
@@ -196,16 +156,6 @@ const GENERIC_ARRIVAL = /^(called by name|asked together|owner cast strip|person
 function weightedLength(text: string): number {
   const cjk = text.match(/[぀-ヿ㐀-鿿]/g)?.length ?? 0;
   return text.length + cjk;
-}
-
-function modelAsk(text: string): ModelTier | null {
-  // "Use the cheaper one, not the best" — whichever is asked for last wins.
-  const cheap = text.search(ASK_CHEAP);
-  const best = text.search(ASK_BEST);
-  if (cheap < 0 && best < 0) return null;
-  if (cheap < 0) return "deep";
-  if (best < 0) return "fast";
-  return cheap > best ? "fast" : "deep";
 }
 
 export type MessageScore = {
@@ -266,135 +216,44 @@ export function scoreMessage(text: string, opts: { isTask?: boolean } = {}): Mes
   return { score, signals, domain: domains };
 }
 
-type OwnerTurn = { owner: string; replies: Array<{ speaker: string; tier: ModelTier | null; text: string }> };
-
-function ownerTurns(recent: RecentTurn[]): OwnerTurn[] {
-  const turns: OwnerTurn[] = [];
-  for (const entry of recent) {
-    if (entry.speaker === "owner") turns.push({ owner: entry.text, replies: [] });
-    else turns.at(-1)?.replies.push({ speaker: entry.speaker, tier: entry.tier ?? null, text: entry.text });
-  }
-  return turns;
-}
-
-const STOP_WORDS = new Set(
-  "about after again also because before could does doing done first from have here into just like make more need only other really should some than that their them then there these they thing think this those through want what when where which while will with would your yours okay yeah sure".split(" "),
-);
-
-/** Task words: longer English words, and runs of kanji, katakana or Latin letters in Japanese. */
-function taskWords(text: string): Set<string> {
-  const words = text.toLowerCase().match(/[a-z][a-z0-9_.-]{3,}|[\u30a0-\u30ff]{2,}|[\u4e00-\u9fff]{2,}/g) ?? [];
-  return new Set(words.filter((word) => !STOP_WORDS.has(word)));
-}
-
-/** Two or more task words in common, or one that's rare enough (a long or technical word). */
-function sharesTaskWords(message: string, reply: string): boolean {
-  if (!reply) return false;
-  const theirs = taskWords(reply);
-  const shared = [...taskWords(message)].filter((word) => theirs.has(word));
-  return shared.length >= 2 || shared.some((word) => word.length >= 8 || /[0-9_.-]|^[\u30a0-\u9fff]{3,}$/.test(word));
-}
-
-/** A follow-up that carries the task forward on its own: results, errors, or the task's own words. */
-function substantiveFollowUp(message: string, herReply: string): boolean {
-  if (weightedLength(message) > 600) return false;
-  return REPORTS_RESULT.test(message) || sharesTaskWords(message, herReply);
-}
-
-/** A short follow-up that keeps the task going without adding to it ("ok", "go on", "and option 2?"). */
-function fillerFollowUp(text: string): boolean {
-  if (weightedLength(text) > 160) return false;
-  if (TASK_CUE.test(text)) return true;
-  if (CHAT.test(text) || SOCIAL.test(text)) return false;
-  return FOLLOW_UP.test(text.trim()) || SPOKEN_QUESTION.test(text);
-}
-
-type Sticky = { herReply: string; fillers: number };
-
-/**
- * Her last reply, when it was a deep one, and how many filler follow-ups in a
- * row she has answered deep since the task started. The task starts at the
- * last message with fresh work signals, or else where her deep run began
- * (a job handed to her, a best-model ask): that turn never counts.
- */
-function stickyState(turns: OwnerTurn[], speakerId: string): Sticky | null {
-  const herLast = turns.at(-1)?.replies.find((reply) => reply.speaker === speakerId);
-  if (herLast?.tier !== "deep") return null;
-  let fillers = 0;
-  let i = turns.length - 1;
-  for (; i >= 0; i -= 1) {
-    const her = turns[i].replies.find((reply) => reply.speaker === speakerId);
-    if (her?.tier !== "deep") break;
-    if (scoreMessage(turns[i].owner).score >= DEEP_AT) return { herReply: herLast.text, fillers };
-    const before = i > 0 ? turns[i - 1].replies.find((reply) => reply.speaker === speakerId) : undefined;
-    const startsRun = before?.tier !== "deep";
-    if (startsRun) return { herReply: herLast.text, fillers };
-    if (!substantiveFollowUp(turns[i].owner, before?.text ?? "")) fillers += 1;
-  }
-  return { herReply: herLast.text, fillers };
-}
-
-/** The most recent model ask that still applies: whole-chat ones until the owner asks otherwise, one-offs for a few messages. */
-function standingAsk(turns: OwnerTurn[]): { tier: ModelTier; persists: boolean } | null {
-  for (let back = 0; back < turns.length; back += 1) {
-    const text = turns[turns.length - 1 - back].owner;
-    const tier = modelAsk(text);
-    if (!tier) continue;
-    const persists = ASK_PERSISTS.test(text);
-    // The newest ask decides; an expired one-off means nothing stands.
-    return persists || back < OVERRIDE_WINDOW ? { tier, persists } : null;
-  }
-  return null;
-}
-
 function why(signals: string[]): string {
   return signals.filter((signal) => signal.includes("+")).join(", ");
 }
 
+/**
+ * The owner asks for a model in this message: "best" for the best, a bigger one, Sonnet or Opus;
+ * "cheap" for the cheaper one or Haiku. Whichever is asked for last wins.
+ */
+export function asksForModel(text: string): "best" | "cheap" | null {
+  const cheap = text.search(ASK_CHEAP);
+  const best = text.search(ASK_BEST);
+  if (cheap < 0 && best < 0) return null;
+  if (cheap < 0) return "best";
+  if (best < 0) return "cheap";
+  return cheap > best ? "cheap" : "best";
+}
+
 export function analyzeTask(input: TaskAnalysisInput): TaskAnalysis {
-  const { message, speakerId, recent, arrival, longSession } = input;
+  const { message, arrival } = input;
   const own = scoreMessage(message);
 
-  const asked = modelAsk(message);
-  if (asked) {
-    return { tier: asked, reason: asked === "deep" ? "owner asked for the best model" : "owner asked for the cheaper model", score: own.score };
-  }
-  if (longSession) return { tier: "deep", reason: "long session", score: own.score };
+  const asked = asksForModel(message);
+  if (asked === "best") return { think: "full", reason: "asked for the best model: one model, thinking fully", score: own.score, modelAsk: "best" };
 
-  const turns = ownerTurns(recent);
-  const standing = standingAsk(turns);
-  // A fresh, clear task outranks a one-off "use the cheaper model"; a whole-chat one holds.
-  if (standing && !(standing.tier === "fast" && !standing.persists && own.score >= DEEP_AT)) {
-    const which = standing.tier === "deep" ? "the best model" : "the cheaper model";
-    return { tier: standing.tier, reason: `owner asked for ${which} ${standing.persists ? "for this chat" : "earlier"}`, score: own.score };
-  }
-
-  if (own.score >= DEEP_AT) return { tier: "deep", reason: `task: ${why(own.signals)}`, score: own.score };
+  if (own.score >= WORK_AT) return { think: "full", reason: `task: ${why(own.signals)}`, score: own.score, ...(asked ? { modelAsk: asked } : {}) };
 
   // Another companion handed her a job ("plan the Postgres move"): that is the task.
   if (arrival && !arrival.calledByOwner && !GENERIC_ARRIVAL.test(arrival.reason.trim())) {
     const job = scoreMessage(arrival.reason, { isTask: true });
-    if (job.score >= DEEP_AT) return { tier: "deep", reason: `handed a job: ${arrival.reason}`, score: Math.max(own.score, job.score) };
+    if (job.score >= WORK_AT) return { think: "full", reason: `handed a job: ${arrival.reason}`, score: Math.max(own.score, job.score) };
   }
 
-  const sticky = stickyState(turns, speakerId);
-  if (sticky) {
-    if (substantiveFollowUp(message, sticky.herReply) && !(CHAT.test(message) && weightedLength(message) < 40)) {
-      return { tier: "deep", reason: "follow-up to a deep task (results or the task's own words)", score: own.score };
-    }
-    if (fillerFollowUp(message)) {
-      if (sticky.fillers < MAX_STICKY) {
-        return { tier: "deep", reason: `follow-up to a deep task (${sticky.fillers + 1}/${MAX_STICKY})`, score: own.score };
-      }
-      return { tier: "fast", think: "light", reason: `follow-up, deep limit reached (${MAX_STICKY})`, score: own.score };
-    }
-  }
-
+  const ask = asked ? { modelAsk: asked } : {};
   const chat = own.signals.length ? `chat: ${own.signals.join(", ")}` : "chat";
-  if (personalMoment(message)) return { tier: "fast", think: "light", reason: `${chat} (personal moment, light thinking)`, score: own.score };
-  // Near her lane or asking for writing: Haiku, but never with thinking off.
+  if (personalMoment(message)) return { think: "light", reason: `${chat} (personal moment, light thinking)`, score: own.score, ...ask };
+  // Near her lane or asking for writing: never with thinking off.
   if (own.domain > 0 || WRITE_OR_EXPLAIN.test(message)) {
-    return { tier: "fast", think: "light", reason: `${chat} (light thinking)`, score: own.score };
+    return { think: "light", reason: `${chat} (light thinking)`, score: own.score, ...ask };
   }
-  return { tier: "fast", reason: chat, score: own.score };
+  return { reason: chat, score: own.score, ...ask };
 }

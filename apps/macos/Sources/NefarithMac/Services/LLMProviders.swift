@@ -75,13 +75,6 @@ enum LLMProvider: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var defaultDeepModel: String {
-        switch self {
-        case .anthropic: "claude-sonnet-5-5"
-        default: ""
-        }
-    }
-
     var keyPlaceholder: String {
         switch self {
         case .anthropic: "sk-ant-…"
@@ -109,8 +102,8 @@ enum LLMProvider: String, CaseIterable, Identifiable, Codable, Sendable {
 
 struct ProviderSettings: Codable, Equatable, Sendable {
     var baseURL: String = ""
+    /// The one model every reply runs on. (A `deepModel` saved before 9 Dec 2026 is ignored.)
     var fastModel: String = ""
-    var deepModel: String = ""
 }
 
 enum ConnectionResult: Equatable, Sendable {
@@ -123,7 +116,6 @@ enum ConnectionResult: Equatable, Sendable {
 struct ChatChoice: Codable, Equatable, Sendable {
     var provider: String
     var model: String?
-    var deepModel: String?
     var baseUrl: String?
 }
 
@@ -161,7 +153,6 @@ final class LLMConfig {
         var s = settings[p] ?? ProviderSettings()
         if s.baseURL.isEmpty { s.baseURL = p.defaultBaseURL }
         if s.fastModel.isEmpty { s.fastModel = p.defaultFastModel }
-        if s.deepModel.isEmpty { s.deepModel = p.defaultDeepModel }
         return s
     }
 
@@ -252,7 +243,6 @@ final class LLMConfig {
         if let s = settings[.anthropic] {
             if !s.baseURL.isEmpty { env["NEF_ANTHROPIC_BASE_URL"] = s.baseURL }
             if !s.fastModel.isEmpty { env["NEF_MODEL_FAST"] = s.fastModel }
-            if !s.deepModel.isEmpty { env["NEF_MODEL_DEEP"] = s.deepModel }
         }
         return env
     }
@@ -264,8 +254,7 @@ final class LLMConfig {
         let s = value(p)
         let model = s.fastModel.trimmingCharacters(in: .whitespaces)
         guard !model.isEmpty else { return .failure(.needsModel) }
-        let deep = s.deepModel.trimmingCharacters(in: .whitespaces)
-        var choice = ChatChoice(provider: p.rawValue, model: model, deepModel: deep.isEmpty || deep == model ? nil : deep)
+        var choice = ChatChoice(provider: p.rawValue, model: model)
         if p.hubAddressable {
             let owned = (settings[p]?.baseURL ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             if !owned.isEmpty { choice.baseUrl = owned }
@@ -296,7 +285,6 @@ final class LLMConfig {
         if p != .anthropic {
             var s = settings[p] ?? ProviderSettings()
             if let model = choice.model { s.fastModel = model }
-            s.deepModel = choice.deepModel ?? ""
             if p.hubAddressable { s.baseURL = choice.baseUrl ?? "" }
             if settings[p] != s { settings[p] = s }
         }

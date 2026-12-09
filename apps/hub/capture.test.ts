@@ -247,8 +247,8 @@ describe("what asks for a look", () => {
     assert.ok(visionCapable({ provider: "ollama", model: "qwen2.5vl:7b" }));
     assert.ok(visionCapable({ provider: "ollama", model: "gemma3:12b" }));
     assert.equal(visionCapable({ provider: "ollama", model: "qwen3:8b" }), false);
-    // Both tiers must see: a reply can run on either.
-    assert.equal(visionCapable({ provider: "openrouter", model: "anthropic/claude-haiku-5-5", deepModel: "deepseek/deepseek-r1" }), false);
+    // A deepModel from before 9 Dec 2026 is dropped when settings are read; only the one model counts.
+    assert.equal(visionCapable({ provider: "openrouter", model: "deepseek/deepseek-r1" }), false);
     assert.equal(visionCapable({ provider: "custom", model: "my-model", baseUrl: "http://studio.lan:8000/v1" }), false);
     // Text-only models, whatever the provider says.
     for (const choice of [
@@ -259,7 +259,6 @@ describe("what asks for a look", () => {
       { provider: "anthropic" as const, model: "claude-instant-1.2" },
       { provider: "ollama" as const, model: "gemma3:1b" },
       { provider: "ollama" as const, model: "qwen3.5:0.8b" },
-      { provider: "ollama" as const, model: "qwen2.5-vl:7b", deepModel: "qwen3.5:1.5b" },
     ]) {
       assert.equal(visionCapable(choice), false, JSON.stringify(choice));
     }

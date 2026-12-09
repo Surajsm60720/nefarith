@@ -11,8 +11,8 @@ export type Config = {
   port: number;
   anthropicApiKey: string;
   anthropicBaseUrl: string;
+  /** The one chat model every reply runs on. */
   modelFast: string;
-  modelDeep: string;
   /** Small model for display-only English glosses of Japanese lines. */
   modelGloss: string;
   elevenLabsApiKey: string;
@@ -51,7 +51,6 @@ export function loadConfig(): Config {
       process.env.ANTHROPIC_BASE_URL?.trim() ||
       "https://api.anthropic.com",
     modelFast: process.env.NEF_MODEL_FAST?.trim() || "claude-haiku-5-5",
-    modelDeep: process.env.NEF_MODEL_DEEP?.trim() || "claude-sonnet-5-5",
     modelGloss: process.env.NEF_MODEL_GLOSS?.trim() || "claude-haiku-5-5",
     elevenLabsApiKey: process.env.ELEVENLABS_API_KEY?.trim() ?? "",
     elevenLabsVoiceId: process.env.ELEVENLABS_VOICE_ID?.trim() ?? "",

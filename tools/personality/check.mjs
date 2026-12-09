@@ -498,7 +498,7 @@ function renderMarkdown(run, comparison) {
   out.push(`- Commit: ${run.commit}`);
   out.push(`- Gateway: ${run.gateway}`);
   if (run.promptFile) out.push(`- Prompts: \`${run.promptFile}\`${run.repeat > 1 ? ` × ${run.repeat} runs each` : ""}`);
-  out.push(`- Models: fast \`${run.models.fast}\`, deep \`${run.models.deep}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
+  out.push(`- Model: \`${run.models.fast}\`${run.judge ? `, judge \`${run.judge.model}\`` : ""}`);
   out.push(`- Seeded memories: ${run.memories.length} · Capella friendship: guarded (fresh database)`);
   out.push(`- Companion turns: ${run.totals.turns} · uncached tokens in ${run.totals.inputTokens} / out ${run.totals.outputTokens} · est. $${run.totals.usd.toFixed(4)}`);
   const all = run.companions.flatMap((c) => c.results);
@@ -616,7 +616,7 @@ async function main() {
     createdAt: new Date().toISOString(),
     commit: gitCommit(root),
     gateway: marksOwnCache(hub.cfg.anthropicBaseUrl) ? "direct (api.anthropic.com)" : "gateway (ANTHROPIC_BASE_URL)",
-    models: { fast: hub.cfg.modelFast, deep: hub.cfg.modelDeep },
+    models: { fast: hub.cfg.modelFast },
     memories: promptSet.memories ?? [],
     promptFile: relative(root, promptPath),
     repeat: args.repeat,

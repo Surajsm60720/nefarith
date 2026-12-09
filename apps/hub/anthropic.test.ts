@@ -4,18 +4,18 @@ import { planThinking } from "./anthropic.ts";
 
 describe("planThinking", () => {
   it("skips thinking for casual chat on fast agents", () => {
-    assert.deepEqual(planThinking({ deep: false, latestUserText: "hey how are you" }), { mode: "off" });
+    assert.deepEqual(planThinking({ latestUserText: "hey how are you" }), { mode: "off" });
   });
   it("thinks lightly when a fast agent gets real work", () => {
-    assert.deepEqual(planThinking({ deep: false, latestUserText: "fix this\n```ts\nx\n```" }), { mode: "light" });
-    assert.deepEqual(planThinking({ deep: false, latestUserText: "a".repeat(401) }), { mode: "light" });
+    assert.deepEqual(planThinking({ latestUserText: "fix this\n```ts\nx\n```" }), { mode: "light" });
+    assert.deepEqual(planThinking({ latestUserText: "a".repeat(401) }), { mode: "light" });
   });
   it("thinks lightly when asked to, even for chat", () => {
-    assert.deepEqual(planThinking({ deep: false, latestUserText: "you're amazing", light: true }), { mode: "light" });
-    assert.deepEqual(planThinking({ deep: true, latestUserText: "hi", light: true }), { mode: "full" });
+    assert.deepEqual(planThinking({ latestUserText: "you're amazing", light: true }), { mode: "light" });
+    assert.deepEqual(planThinking({ full: true, latestUserText: "hi", light: true }), { mode: "full" });
   });
-  it("thinks fully on deep agents and long sessions", () => {
-    assert.deepEqual(planThinking({ deep: true, latestUserText: "hi" }), { mode: "full" });
+  it("thinks fully when the task analyzer reads real work", () => {
+    assert.deepEqual(planThinking({ full: true, latestUserText: "hi" }), { mode: "full" });
   });
 });
 

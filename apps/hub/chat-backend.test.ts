@@ -12,12 +12,11 @@ describe("chat backend", () => {
       apiKey: "test-openai",
       keyEnv: "OPENAI_API_KEY",
       modelFast: "gpt-5.5",
-      modelDeep: "gpt-5.5",
     });
     assert.equal(compatTarget({ provider: "gemini", model: "g" }, env).baseUrl, "https://generativelanguage.googleapis.com/v1beta/openai");
     assert.equal(compatTarget({ provider: "openrouter", model: "o" }, {}).keyEnv, "OPENROUTER_API_KEY");
-    const ollama = compatTarget({ provider: "ollama", model: "qwen3:8b", deepModel: "qwen3:32b" }, env);
-    assert.deepEqual([ollama.baseUrl, ollama.apiKey, ollama.keyEnv, ollama.modelDeep], ["http://127.0.0.1:11434/v1", "", null, "qwen3:32b"]);
+    const ollama = compatTarget({ provider: "ollama", model: "qwen3:8b" }, env);
+    assert.deepEqual([ollama.baseUrl, ollama.apiKey, ollama.keyEnv, ollama.modelFast], ["http://127.0.0.1:11434/v1", "", null, "qwen3:8b"]);
     // An Ollama address given as just the server gets /v1.
     assert.equal(compatTarget({ provider: "ollama", model: "q", baseUrl: "http://studio.local:11434" }, env).baseUrl, "http://studio.local:11434/v1");
     assert.equal(compatTarget({ provider: "lmstudio", model: "q" }, env).baseUrl, "http://127.0.0.1:1234/v1");
@@ -31,17 +30,15 @@ describe("chat backend", () => {
     const cfg = { ...loadConfig(), anthropicApiKey: "" };
     const chat = createSwitchableChat(cfg, { provider: "anthropic" }, {});
     assert.equal(chat.provider, "anthropic");
-    assert.equal(chat.modelFor(false), cfg.modelFast);
-    assert.equal(chat.modelFor(true), cfg.modelDeep);
+    assert.equal(chat.modelFor(), cfg.modelFast);
     assert.deepEqual(await chat.health(), { ok: false, detail: "ANTHROPIC_API_KEY is not set" });
     chat.use({ provider: "openai", model: "gpt-5.5" });
     assert.equal(chat.provider, "openai");
-    assert.equal(chat.modelFor(true), "gpt-5.5");
-    assert.deepEqual(chat.describe(), { provider: "openai", model: "gpt-5.5", deepModel: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
+    assert.equal(chat.modelFor(), "gpt-5.5");
+    assert.deepEqual(chat.describe(), { provider: "openai", model: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
     assert.deepEqual(await chat.health(), { ok: false, detail: "OPENAI_API_KEY is not set" });
     chat.use({ provider: "anthropic", model: "claude-opus-5-5" });
-    assert.equal(chat.modelFor(false), "claude-opus-5-5");
-    assert.equal(chat.modelFor(true), cfg.modelDeep);
+    assert.equal(chat.modelFor(), "claude-opus-5-5");
   });
   it("sends the custom key only to the address pinned on the machine", () => {
     const env = { NEF_CUSTOM_LLM_KEY: "secret", NEF_CUSTOM_LLM_BASE_URL: "http://studio.local:8000/v1/" };

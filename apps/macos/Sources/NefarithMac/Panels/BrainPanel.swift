@@ -237,8 +237,7 @@ private struct ProviderDetail: View {
 
     @ViewBuilder
     private func modelRows(_ settings: ProviderSettings) -> some View {
-        modelRow("Everyday model", "Quick replies", \.fastModel, settings.fastModel)
-        modelRow("Deeper model", "Harder questions", \.deepModel, settings.deepModel)
+        modelRow("Model", "Every reply", \.fastModel, settings.fastModel)
     }
 
     private func modelRow(_ title: String, _ detail: String, _ key: WritableKeyPath<ProviderSettings, String>, _ current: String) -> some View {

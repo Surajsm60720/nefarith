@@ -52,44 +52,41 @@ export function compatTarget(choice: ChatChoice & { provider: CompatProvider }, 
     apiKey,
     keyEnv: spec.keyOptional ? null : spec.keyEnv,
     modelFast: model,
-    // One model for both tiers unless a deeper one is set.
-    modelDeep: choice.deepModel ?? model,
   };
 }
 
 export type ChatClient = ReturnType<typeof createAnthropic> & {
   /** Who answers ("anthropic", "ollama", …), for the usage log. */
   readonly provider?: string;
-  /** The model a reply on this tier runs on. */
-  modelFor?(deep: boolean): string;
+  /** The model every reply runs on. */
+  modelFor?(): string;
   /** Short calls (glosses, reminder wording) through the same backend. */
   translate?: Translate;
 };
 
 type Built = { client: ChatClient; describe: ChatDescription };
-export type ChatDescription = { provider: ChatProvider; model: string; deepModel: string; baseUrl: string | null };
+export type ChatDescription = { provider: ChatProvider; model: string; baseUrl: string | null };
 
 function build(cfg: Config, choice: ChatChoice, env: NodeJS.ProcessEnv, anthropicTranslate: () => Translate): Built {
   if (choice.provider === "anthropic") {
     // Same config object unless the owner picked other models, so what's sent stays byte-identical.
     const modelFast = choice.model ?? cfg.modelFast;
-    const modelDeep = choice.deepModel ?? cfg.modelDeep;
-    const tierCfg = modelFast === cfg.modelFast && modelDeep === cfg.modelDeep ? cfg : { ...cfg, modelFast, modelDeep };
+    const tierCfg = modelFast === cfg.modelFast ? cfg : { ...cfg, modelFast };
     const client = createAnthropic(tierCfg);
     return {
       client: {
         ...client,
         provider: "anthropic",
-        modelFor: (deep: boolean) => (deep ? tierCfg.modelDeep : tierCfg.modelFast),
+        modelFor: () => tierCfg.modelFast,
         translate: anthropicTranslate(),
       },
-      describe: { provider: "anthropic", model: modelFast, deepModel: modelDeep, baseUrl: null },
+      describe: { provider: "anthropic", model: modelFast, baseUrl: null },
     };
   }
   const target = compatTarget(choice as ChatChoice & { provider: CompatProvider }, env);
   return {
     client: createOpenAICompat(target),
-    describe: { provider: target.provider, model: target.modelFast, deepModel: target.modelDeep, baseUrl: target.baseUrl },
+    describe: { provider: target.provider, model: target.modelFast, baseUrl: target.baseUrl },
   };
 }
 
@@ -105,8 +102,8 @@ export function createSwitchableChat(cfg: Config, choice: ChatChoice, env: NodeJ
     get provider() {
       return current.client.provider ?? "anthropic";
     },
-    modelFor(deep: boolean) {
-      return current.client.modelFor?.(deep) ?? (deep ? cfg.modelDeep : cfg.modelFast);
+    modelFor() {
+      return current.client.modelFor?.() ?? cfg.modelFast;
     },
     /** Follows the active backend: Anthropic's translator, or the compat model. */
     translate,

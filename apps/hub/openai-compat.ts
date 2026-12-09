@@ -20,8 +20,8 @@ export type CompatTarget = {
   apiKey: string;
   /** The env variable the key comes from, for error messages. Null when none is needed. */
   keyEnv: string | null;
+  /** The one model every reply runs on. */
   modelFast: string;
-  modelDeep: string;
 };
 
 type StreamArgs = Parameters<ReturnType<typeof createAnthropic>["streamReply"]>[0];
@@ -206,7 +206,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
     ...(json ? { "content-type": "application/json" } : {}),
     ...(target.apiKey ? { authorization: `Bearer ${target.apiKey}` } : {}),
   });
-  const modelFor = (deep: boolean) => (deep ? target.modelDeep : target.modelFast);
+  const modelFor = () => target.modelFast;
 
   const translate: Translate = async ({ system, text, signal }) => {
     if (missingKey) throw new Error(missingKey);
@@ -275,7 +275,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
         args.handlers.onError(new Error(missingKey));
         return;
       }
-      const model = modelFor(args.deep);
+      const model = modelFor();
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const built = buildModelMessages(args.history, new Date(), zone, args.speaker);
       const messages: unknown[] = [

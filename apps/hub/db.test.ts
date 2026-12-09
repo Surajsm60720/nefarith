@@ -53,10 +53,6 @@ describe("db threads", () => {
     assert.equal(messages[1]?.agent_id, "nef");
     assert.match(messages[1]?.sentences ?? "", /"quiet"/);
 
-    const updated = db.setLongSession("t1", true, new Date().toISOString());
-    assert.equal(updated?.long_session, 1);
-    assert.equal(db.getThread("t1")?.long_session, 1);
-
     const handed = db.setActiveAgent("t1", "capella", new Date().toISOString());
     assert.equal(handed?.active_agent_id, "capella");
 

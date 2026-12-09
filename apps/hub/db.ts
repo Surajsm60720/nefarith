@@ -20,6 +20,7 @@ import type { UsageEventInput, UsageKind } from "./usage.ts";
 export type Thread = {
   id: string;
   title: string;
+  /** Unused since 9 Dec 2026 (it picked the deeper model); kept so older chats read the same. */
   long_session: number;
   active_agent_id: string;
   voice_locale: string;
@@ -295,14 +296,6 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
         )
         .get(unpriced, since) as { usd: number | null } | undefined;
       return Number(row?.usd ?? 0);
-    },
-
-    setLongSession(id: string, longSession: boolean, now: string): Thread | undefined {
-      const result = db
-        .prepare(`UPDATE threads SET long_session = ?, updated_at = ? WHERE id = ?`)
-        .run(longSession ? 1 : 0, now, id);
-      if (result.changes === 0) return undefined;
-      return this.getThread(id);
     },
 
     setVoiceLocale(id: string, voiceLocale: string, now: string): Thread | undefined {

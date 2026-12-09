@@ -12,7 +12,6 @@
  *   node --import tsx tools/personality/memory-check.mjs --compare tmp/memory-check-before.json tmp/memory-check-after.json
  *
  * Flags: --only nef,capella  --ids ask-fact,chat-joke  --repeat 2  --budget 0.4  --env <.env path>  --out <file.json>
- *        --deep (long-session threads: every reply on the deep model with full thinking)
  *
  * --root runs another checkout's hub code (its apps/hub and character files)
  * with this script, so a before/after pair measures the same scenarios. Data
@@ -29,7 +28,7 @@ import { memoryClaim } from "../../apps/hub/memory-tools.ts";
 const here = resolve(import.meta.dirname, "../..");
 
 function parseArgs(argv) {
-  const args = { root: here, label: "run", only: null, ids: null, repeat: 1, budget: 0.4, env: null, out: null, compare: null, deep: false };
+  const args = { root: here, label: "run", only: null, ids: null, repeat: 1, budget: 0.4, env: null, out: null, compare: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => argv[++i];
@@ -42,7 +41,6 @@ function parseArgs(argv) {
     else if (arg === "--env") args.env = next();
     else if (arg === "--out") args.out = next();
     else if (arg === "--compare") args.compare = [next(), next()];
-    else if (arg === "--deep") args.deep = true;
     else throw new Error(`Unknown flag: ${arg}`);
   }
   return args;
@@ -129,7 +127,6 @@ async function run(args) {
         for (const row of db.memory.list({ status: "archived", limit: 10000 })) db.memory.remove(row.id);
         for (const seed of scenario.seed ?? []) db.memory.add({ content: seed.content, kind: seed.kind, status: "active", origin: "owner", now });
         const thread = db.createThread(`mc-${agentId}-${scenario.id}-${rep}`, "Memory check", now, agentId);
-        if (args.deep) db.setLongSession(thread.id, true, now);
         let last = null;
         for (const [index, content] of scenario.turns.entries()) {
           const started = performance.now();

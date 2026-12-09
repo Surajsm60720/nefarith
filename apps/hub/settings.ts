@@ -53,15 +53,13 @@ const httpUrl = z
   .refine((value) => !new URL(value).username && !new URL(value).password, "must not carry credentials");
 
 /**
- * The chat backend: provider, the model for everyday replies, an optional
- * deeper one, and a server address for local or custom servers. Never a key:
+ * The chat backend: provider, the one model every reply runs on, and a server address for local or custom servers. Never a key:
  * keys come only from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, …).
  */
-export const chatChoice = z
+const chatChoiceShape = z
   .object({
     provider: z.enum(CHAT_PROVIDERS),
     model: modelId.optional(),
-    deepModel: modelId.optional(),
     baseUrl: httpUrl.optional(),
   })
   .strict()
@@ -76,7 +74,16 @@ export const chatChoice = z
       ctx.addIssue({ code: "custom", path: ["baseUrl"], message: "custom needs a server address" });
     }
   });
-export type ChatChoice = z.infer<typeof chatChoice>;
+/**
+ * A `deepModel` from before every reply ran on one model (9 Dec 2026) is dropped, not refused:
+ * a stored choice, or an older app sending one, keeps working on its one model.
+ */
+export const chatChoice = z.preprocess((value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !("deepModel" in value)) return value;
+  const { deepModel: _dropped, ...rest } = value as Record<string, unknown>;
+  return rest;
+}, chatChoiceShape);
+export type ChatChoice = z.infer<typeof chatChoiceShape>;
 
 export const settingsPatch = z
   .object({
@@ -112,18 +119,16 @@ export type Settings = {
 
 export type SettingsEnv = {
   speech?: string;
-  /** NEF_CHAT_PROVIDER, NEF_CHAT_MODEL, NEF_CHAT_DEEP_MODEL, NEF_CHAT_BASE_URL (a hub run from .env). */
+  /** NEF_CHAT_PROVIDER, NEF_CHAT_MODEL, NEF_CHAT_BASE_URL (a hub run from .env). */
   chatProvider?: string;
   chatModel?: string;
-  chatDeepModel?: string;
   chatBaseUrl?: string;
   /** NEF_BRIDGES=0 turns app and window control off for this hub, whatever any app set. */
   bridges?: string;
   /** NEF_CONNECTORS=0 turns every connector off for this hub, whatever any app set. */
   connectors?: string;
-  /** The Anthropic models the default chat uses (NEF_MODEL_FAST / NEF_MODEL_DEEP). */
+  /** The Anthropic model the default chat uses (NEF_MODEL_FAST). */
   modelFast?: string;
-  modelDeep?: string;
 };
 
 /** The chat settings a hub process starts with, from its environment. */
@@ -134,10 +139,8 @@ export function settingsEnvFrom(env: NodeJS.ProcessEnv): SettingsEnv {
     connectors: env.NEF_CONNECTORS,
     chatProvider: env.NEF_CHAT_PROVIDER,
     chatModel: env.NEF_CHAT_MODEL,
-    chatDeepModel: env.NEF_CHAT_DEEP_MODEL,
     chatBaseUrl: env.NEF_CHAT_BASE_URL,
     modelFast: env.NEF_MODEL_FAST,
-    modelDeep: env.NEF_MODEL_DEEP,
   };
 }
 
@@ -159,16 +162,15 @@ function resolveChat(owner: string | undefined, env: SettingsEnv): Resolved<Chat
   }
   const provider = env.chatProvider?.trim().toLowerCase();
   if (provider && provider !== "anthropic") {
-    const fields = { provider, model: env.chatModel?.trim(), deepModel: env.chatDeepModel?.trim(), baseUrl: env.chatBaseUrl?.trim() };
+    const fields = { provider, model: env.chatModel?.trim(), baseUrl: env.chatBaseUrl?.trim() };
     const choice = parseChat(Object.fromEntries(Object.entries(fields).filter(([, value]) => value)));
     if (choice) return { value: choice, source: "env" };
   }
-  // Anthropic with the configured tiers (config.ts), as the hub has always run.
+  // Anthropic on the configured model (config.ts).
   return {
     value: {
       provider: "anthropic",
       model: env.modelFast?.trim() || "claude-haiku-5-5",
-      deepModel: env.modelDeep?.trim() || "claude-sonnet-5-5",
     },
     source: provider === "anthropic" ? "env" : "default",
   };
