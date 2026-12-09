@@ -52,6 +52,11 @@ export declare class Talk extends HybridObject {
   sayReminder(threadId: string, messageId: string, agentId: string, line: string, reminderId: number, dueAt: string, replay: boolean): void
   /** Bring the phone's reminder notifications up to date with the hub (after a `reminders` change). */
   syncReminders(): void
+  /**
+   * Saves `text` as a file named `fileName` and opens the share sheet for it (Save to Files,
+   * AirDrop, Mail…). Resolves true when it was shared or saved, false when dismissed.
+   */
+  shareFile(fileName: string, text: string): Promise<boolean>
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

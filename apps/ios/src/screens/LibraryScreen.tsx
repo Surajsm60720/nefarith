@@ -3,7 +3,8 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import type { RootRoutes } from '../App'
 import { Callout, controlTint, Header, Page, Row, Section, SymbolTile, useOnStage, usePalette } from '../components/ui'
 import { hubJson } from '../hub'
-import { filterMemories, loadMemories, loadReminders, usd, useLive, type DailySummary, type Note } from '../library'
+import { filterMemories, loadMemories, loadReminders, loadUsageReport, useLive, type Note } from '../library'
+import { dayString, deviceTimeZone, money, rangeQuery, type UsageReport } from '../logsFormat'
 import { useApp } from '../state'
 import { hex } from '../theme'
 
@@ -23,7 +24,7 @@ type Overview = {
   memories: { kept: number; waiting: number }
   reminders: { next: { text: string; dueLocal: string } | null; due: number; wentOff: number }
   notes: number
-  today: DailySummary
+  today: UsageReport['totals']
 }
 
 async function loadOverview(): Promise<Overview> {
@@ -31,7 +32,8 @@ async function loadOverview(): Promise<Overview> {
     loadMemories(),
     loadReminders(),
     hubJson<{ notes: Note[]; total: number }>('/api/notes?limit=1'),
-    hubJson<{ summary: DailySummary }>('/api/usage/daily'),
+    // Today so far, in this phone's time zone: the same numbers as Logs over a custom range of today.
+    loadUsageReport(rangeQuery({ preset: 'custom', start: dayString(new Date()), end: dayString(new Date()) }, deviceTimeZone())),
   ])
   const next = reminders.pending[0] ?? null
   return {
@@ -42,7 +44,7 @@ async function loadOverview(): Promise<Overview> {
       wentOff: reminders.recent.filter((reminder) => reminder.status === 'fired').length,
     },
     notes: notes.total,
-    today: daily.summary,
+    today: daily.totals,
   }
 }
 
@@ -67,8 +69,8 @@ export function LibraryScreen() {
     : 'What they’ll remind you of'
   const today = overview?.today
   const logsDetail = today
-    ? [plural(today.llmTurns, 'reply', 'replies'), usd(today.estimatedLlmUsd), today.errors ? plural(today.errors, 'error', 'errors') : null].filter(Boolean).join(' · ') + ' today'
-    : 'Model, cost and reason for each reply'
+    ? [plural(today.replies, 'reply', 'replies'), money(today.cost.total), today.errors ? plural(today.errors, 'error', 'errors') : null].filter(Boolean).join(' · ') + ' today'
+    : 'What each reply cost, and why'
 
   return (
     <Page header={<Header symbol="books.vertical.fill" title="Library" subtitle="Kept on your Mac" tint={controlTint(her)} />}>

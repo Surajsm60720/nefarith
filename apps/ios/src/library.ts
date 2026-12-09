@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { HubError, hubFetch, hubJson } from './hub'
+import type { UsageEvent, UsageReport } from './logsFormat'
 import { useHubVersion, type HubEvent } from './sync'
 
 /**
@@ -165,81 +166,34 @@ export function noteParts(text: string): { title: string; rest: string } {
 
 // MARK: Logs
 
-export type UsageEvent = {
-  id: string
-  created_at: string
-  kind: string
-  thread_id: string | null
-  agent_id: string | null
-  provider: string | null
-  model: string | null
-  ok: number
-  latency_ms: number | null
-  ttft_ms: number | null
-  input_tokens: number | null
-  output_tokens: number | null
-  chars: number | null
-  detail: string | null
-  meta?: string | null
-  estimatedUsd?: number | null
-}
+export type LogFilter = 'all' | 'llm' | 'tts' | 'stt' | 'handoff' | 'error'
 
-export type DailySummary = {
-  llmTurns: number
-  ttsCalls: number
-  handoffs: number
-  errors: number
-  inputTokens: number
-  outputTokens: number
-  ttsChars: number
-  llmMsTotal: number
-  ttsMsTotal: number
-  estimatedLlmUsd: number
-}
-
-export type LogFilter = 'all' | 'llm' | 'tts' | 'handoff' | 'error'
-
+/** The event list's filters, as on the Mac. Errors are `kind=error`. */
 export const LOG_FILTERS: { value: LogFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'llm', label: 'Replies' },
   { value: 'tts', label: 'Voice' },
+  { value: 'stt', label: 'Hearing' },
   { value: 'handoff', label: 'Handoffs' },
   { value: 'error', label: 'Errors' },
 ]
 
-export async function loadLogs(filter: LogFilter) {
-  const query = filter === 'all' ? '?limit=120' : `?kind=${filter}&limit=120`
-  const [daily, list] = await Promise.all([
-    hubJson<{ day: string; summary: DailySummary }>('/api/usage/daily'),
-    hubJson<{ events: UsageEvent[] }>(`/api/usage/events${query}`),
-  ])
-  return { day: daily.day, summary: daily.summary, events: list.events }
+/** Events in a page of the list. */
+export const LOG_PAGE = 50
+
+/** Totals, breakdowns and the chart for a range (`query` from logsFormat `rangeQuery`). */
+export const loadUsageReport = (query: string) => hubJson<UsageReport>(`/api/usage/report?${query}`)
+
+/** One page of events in the range, newest first; `next` continues it. */
+export function loadUsageEvents(query: string, filter: LogFilter, before?: string | null) {
+  const parts = [query, `limit=${LOG_PAGE}`]
+  if (filter !== 'all') parts.push(`kind=${filter}`)
+  if (before) parts.push(`before=${encodeURIComponent(before)}`)
+  return hubJson<{ events: UsageEvent[]; next: string | null }>(`/api/usage/events?${parts.join('&')}`)
 }
 
-/** Why the reply went to that model ("deep: task: data +2"), as the Mac's Logs show it. */
-export function tierNote(meta: string | null | undefined): string | null {
-  if (!meta) return null
-  try {
-    const tier = (JSON.parse(meta) as { tier?: { tier?: string; reason?: string } }).tier
-    return tier?.tier ? `${tier.tier}: ${tier.reason ?? ''}`.trim().replace(/:$/, '') : null
-  } catch {
-    return null
-  }
-}
-
-/** What each memory or reminder call came to ("save_memory saved"). */
-export function toolsNote(meta: string | null | undefined): string | null {
-  if (!meta) return null
-  try {
-    const tools = (JSON.parse(meta) as { tools?: { name?: string; status?: string; why?: string }[] | null }).tools
-    if (!Array.isArray(tools) || !tools.length) return null
-    return tools.map((tool) => `${tool.name ?? '?'} ${tool.status ?? '?'}${tool.why ? ` (${tool.why})` : ''}`).join(', ')
-  } catch {
-    return null
-  }
-}
-
-export function usd(value: number | null | undefined, digits = 4): string | null {
-  if (value == null) return null
-  return value > 0 && value < 0.0001 ? '<$0.0001' : `$${value.toFixed(digits)}`
+/** The range as CSV, from the hub, as this phone. */
+export async function loadUsageCsv(query: string): Promise<string> {
+  const res = await hubFetch(`/api/usage/export.csv?${query}`)
+  return await res.text()
 }

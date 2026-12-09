@@ -78,6 +78,10 @@ final class HybridTalk: HybridTalkSpec {
         DispatchQueue.main.async { ReminderAlerts.sync() }
     }
 
+    func shareFile(fileName: String, text: String) throws -> any Promise<Bool> {
+        .async { await ShareSheet.share(fileName: fileName, text: text) }
+    }
+
     func actionButtonLastUsed() throws -> Double {
         UserDefaults.standard.double(forKey: "nef.actionButtonUsedAt") * 1000
     }
