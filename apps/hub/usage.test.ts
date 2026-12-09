@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { estimateLlmUsd, formatUsageLine, summarizeDaily } from "./usage.ts";
+import { estimateUsd, formatUsageLine, summarizeDaily } from "./usage.ts";
 
 describe("usage helpers", () => {
   it("estimates Haiku cost from token counts", () => {
-    const usd = estimateLlmUsd("claude-haiku-5-5", 8000, 500);
+    const usd = estimateUsd("claude-haiku-5-5", [{ input: 8000, output: 500, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }]);
     assert.ok(usd != null);
     assert.ok(Math.abs(usd! - 0.00105) < 0.00001);
   });

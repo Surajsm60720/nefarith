@@ -18,6 +18,10 @@ export type SpeechRender = {
   chars: number;
   wallMs: number;
   locale: VoiceLocale;
+  /** Seconds of audio rendered, in ms (null when the format doesn't say). */
+  audioMs: number | null;
+  /** The speech model that rendered it. */
+  engine: string | null;
 };
 
 export function createSpeechJobs(deps: {
@@ -58,6 +62,8 @@ export function createSpeechJobs(deps: {
           chars: result.chars,
           wallMs: result.wallMs,
           locale,
+          audioMs: result.audioMs ?? null,
+          engine: result.engine ?? null,
         });
         return result;
       },

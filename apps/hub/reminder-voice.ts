@@ -5,7 +5,7 @@ import { contentWords, overlaps } from "./memory-intent.ts";
 import { extractMoodLines } from "./mood-line.ts";
 import { dropToolCallText, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { localWhen, type ComposeReminder } from "./reminders.ts";
-import { estimateLlmUsd, type LogUsage } from "./usage.ts";
+import { estimateUsd, callRequest, tokenColumns, type LogUsage } from "./usage.ts";
 
 /*
  * A fired reminder in her own words (owner, 3 Dec: "it will be better if the
@@ -89,7 +89,7 @@ export function createReminderComposer(deps: {
     const controller = new AbortController();
     const started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const log = (fields: { ok: boolean; detail: string; model?: string; provider?: string; latencyMs: number; inputTokens?: number | null; outputTokens?: number | null; usd?: number | null; meta?: Record<string, unknown> }) =>
+    const log = (fields: { ok: boolean; detail: string; model?: string; provider?: string; latencyMs: number; inputTokens?: number | null; outputTokens?: number | null; columns?: ReturnType<typeof tokenColumns>; chars?: number | null; usd?: number | null; meta?: Record<string, unknown> }) =>
       deps.logUsage({
         kind: fields.ok ? "llm" : "error",
         thread_id: threadId,
@@ -102,7 +102,9 @@ export function createReminderComposer(deps: {
         ttft_ms: null,
         input_tokens: fields.inputTokens ?? null,
         output_tokens: fields.outputTokens ?? null,
-        chars: null,
+        ...fields.columns,
+        chars: fields.chars ?? null,
+        chars_in: reminder.text.length,
         detail: fields.detail,
         meta: JSON.stringify({ reminderId: reminder.id, purpose: "reminder line", estimatedUsd: fields.usd ?? null, late, ...fields.meta }),
       });
@@ -116,7 +118,8 @@ export function createReminderComposer(deps: {
           }, timeoutMs);
         }),
       ]);
-      const usd = estimateLlmUsd(result.model, result.inputTokens, result.outputTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens });
+      const request = callRequest(result);
+      const usd = estimateUsd(result.model, [request]);
       const line = cleanReminderLine(result.text, { agentId, text: reminder.text, locale });
       log({
         ok: true,
@@ -125,6 +128,8 @@ export function createReminderComposer(deps: {
         latencyMs: result.latencyMs,
         inputTokens: result.inputTokens,
         outputTokens: result.outputTokens,
+        columns: tokenColumns([request]),
+        chars: line?.length ?? null,
         usd,
         detail: `reminder line ${line ? `${line.length} chars` : "unusable, template used"}${usd != null ? ` ~$${usd.toFixed(5)}` : ""}`,
         meta: { fallback: line ? null : "unusable", raw: line ? undefined : result.text.slice(0, 200) },

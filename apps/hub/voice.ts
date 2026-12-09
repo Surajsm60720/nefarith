@@ -14,12 +14,46 @@ export type SpeechResult = {
   wallMs: number;
   voiceId: string;
   chars: number;
+  /** Length of the audio in ms, when the format says (WAV); null for MP3. */
+  audioMs?: number | null;
+  /** The speech model that rendered it ("qwen3-tts", "kokoro", an ElevenLabs model id). */
+  engine?: string;
 };
 
 /** Format details of a streamed clip, known once its first audio arrives. */
 export type StreamStart = { contentType: string; sampleRate: number | null };
 
-export type StreamResult = { wallMs: number; voiceId: string; chars: number };
+export type StreamResult = { wallMs: number; voiceId: string; chars: number; audioMs?: number | null; engine?: string };
+
+/** The speech model behind the voice server's `x-speech-engine` header. */
+export function engineName(used: string | null, asked: string): string {
+  const engine = used || asked;
+  return engine === "qwen" ? "qwen3-tts" : engine;
+}
+
+/** A WAV's length in ms from its header (`fmt ` byte rate, `data` size). Null when it isn't one. */
+export function wavDurationMs(audio: Buffer): number | null {
+  if (audio.length < 44 || audio.toString("ascii", 0, 4) !== "RIFF" || audio.toString("ascii", 8, 12) !== "WAVE") return null;
+  let byteRate = 0;
+  let offset = 12;
+  while (offset + 8 <= audio.length) {
+    const id = audio.toString("ascii", offset, offset + 4);
+    const size = audio.readUInt32LE(offset + 4);
+    if (id === "fmt " && offset + 16 <= audio.length) byteRate = audio.readUInt32LE(offset + 16);
+    if (id === "data") {
+      // A streamed WAV can say 0 or 0xFFFFFFFF here: take what's actually there.
+      const bytes = size && size !== 0xffffffff ? Math.min(size, audio.length - offset - 8) : audio.length - offset - 8;
+      return byteRate ? Math.round((bytes / byteRate) * 1000) : null;
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/** 16-bit mono PCM: bytes to ms at the stream's sample rate. */
+export function pcmDurationMs(bytes: number, sampleRate: number): number {
+  return Math.round((bytes / 2 / sampleRate) * 1000);
+}
 
 export type SpeechError = {
   status: number;
@@ -175,6 +209,8 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         wallMs,
         voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
         chars: input.length,
+        audioMs: wavDurationMs(audio),
+        engine: engineName(used, engine),
       };
     },
 
@@ -230,16 +266,21 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       const used = res.headers.get("x-speech-engine");
+      const sampleRate = Number(res.headers.get("x-sample-rate")) || 24000;
       onStart({
         contentType: res.headers.get("content-type") || "audio/pcm",
-        sampleRate: Number(res.headers.get("x-sample-rate")) || 24000,
+        sampleRate,
       });
       const reader = res.body.getReader();
+      let bytes = 0;
       try {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
-          if (value?.length) onChunk(Buffer.from(value));
+          if (value?.length) {
+            bytes += value.length;
+            onChunk(Buffer.from(value));
+          }
         }
       } catch (error) {
         if (signal?.aborted) throw stopped();
@@ -249,6 +290,8 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         wallMs: Math.round(performance.now() - started),
         voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
         chars: input.length,
+        audioMs: pcmDurationMs(bytes, sampleRate),
+        engine: engineName(used, engine),
       };
     },
   };
@@ -370,6 +413,8 @@ export function createVoice(cfg: Config) {
         wallMs,
         voiceId,
         chars: input.length,
+        audioMs: null,
+        engine: cfg.elevenLabsModelId,
       };
     },
 
@@ -389,7 +434,7 @@ export function createVoice(cfg: Config) {
       const result = await this.speak(text, voiceId, langCode, speed, segments, design, undefined, signal);
       onStart({ contentType: result.contentType, sampleRate: null });
       onChunk(result.audio);
-      return { wallMs: result.wallMs, voiceId: result.voiceId, chars: result.chars };
+      return { wallMs: result.wallMs, voiceId: result.voiceId, chars: result.chars, audioMs: result.audioMs, engine: result.engine };
     },
   };
 }

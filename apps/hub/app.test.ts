@@ -377,3 +377,69 @@ describe("chat backend setting", () => {
     assert.equal((await health()).chat.provider, "anthropic");
   });
 });
+
+describe("usage logs: report, pages and CSV for a range", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-usage-"));
+  const cfg = { ...loadConfig(), dataDir: dir, dbPath: join(dir, "test.sqlite"), anthropicApiKey: "" };
+  let db: Db;
+  let app: FastifyInstance;
+  const offVoice = { health: async () => ({ ok: false, detail: "off" }) } as unknown as ReturnType<typeof createSwitchableVoice>;
+  const row = (id: string, created_at: string, kind: string, extra: Record<string, unknown> = {}) =>
+    db.addUsageEvent({
+      id, created_at, kind: kind as "llm", thread_id: "t1", message_id: null, agent_id: "nef", provider: "anthropic", model: "claude-haiku-5-5",
+      ok: 1, latency_ms: 1000, ttft_ms: 500, input_tokens: 100, output_tokens: 50, chars: 10, detail: null, meta: null,
+      cache_read_tokens: 1000, cache_write_tokens: 200, cache_write_1h_tokens: 200, chars_in: 5, audio_ms: null, ...extra,
+    });
+
+  beforeAll(async () => {
+    db = openDb(cfg);
+    const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value, {});
+    app = await createApp({ cfg, db, anthropic: chat, voice: offVoice, speechCache: createSpeechCache(), agents: loadAgents(cfg.root) });
+    db.createThread("t1", "Morning", "2026-12-01T00:00:00.000Z", "nef");
+    for (let i = 0; i < 5; i += 1) row(`a${i}`, `2026-12-08T0${i}:00:00.000Z`, "llm");
+    row("old", "2026-11-01T00:00:00.000Z", "llm");
+    row("v1", "2026-12-08T05:00:00.000Z", "tts", { input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null, cache_write_1h_tokens: null, model: "qwen3-tts", audio_ms: 4000, meta: JSON.stringify({ billable: true }) });
+  });
+  afterAll(async () => {
+    await app.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const range = "from=2026-12-08T00:00:00.000Z&to=2026-12-09T00:00:00.000Z&tz=UTC";
+
+  it("reports only the range, with costs from the price table", async () => {
+    const res = await app.inject({ method: "GET", url: `/api/usage/report?${range}` });
+    assert.equal(res.statusCode, 200);
+    const report = res.json();
+    assert.equal(report.totals.calls, 5, "the November reply is outside the range");
+    const each = (100 * 0.1 + 1000 * 0.01 + 200 * 0.1 * 2 + 50 * 0.5) / 1e6;
+    assert.ok(Math.abs(report.totals.cost.total - 5 * each) < 1e-12, String(report.totals.cost.total));
+    assert.equal(report.totals.voice.audioMs, 4000);
+    assert.equal(report.byChat[0].label, "Morning");
+    assert.equal(report.prices.asOf.length, 10);
+  });
+
+  it("pages through events newest first, filters by kind, and carries each one's cost parts", async () => {
+    const first = (await app.inject({ method: "GET", url: `/api/usage/events?${range}&kind=llm&limit=2` })).json();
+    assert.deepEqual(first.events.map((e: { id: string }) => e.id), ["a4", "a3"]);
+    assert.ok(first.events[0].cost.cacheWrite > 0);
+    assert.equal(first.events[0].cacheTtl, "1h");
+    const second = (await app.inject({ method: "GET", url: `/api/usage/events?${range}&kind=llm&limit=2&before=${encodeURIComponent(first.next)}` })).json();
+    assert.deepEqual(second.events.map((e: { id: string }) => e.id), ["a2", "a1"]);
+    const both = (await app.inject({ method: "GET", url: `/api/usage/events?${range}&kind=llm,tts&limit=50` })).json();
+    assert.equal(both.events.length, 6);
+    assert.equal(both.next, null);
+    const anyTime = (await app.inject({ method: "GET", url: "/api/usage/events?limit=50" })).json();
+    assert.equal(anyTime.events.length, 7, "without a range: the newest events of any time, as older apps ask");
+    assert.equal((await app.inject({ method: "GET", url: "/api/usage/events?kind=nope" })).statusCode, 400);
+  });
+
+  it("exports the range as CSV", async () => {
+    const res = await app.inject({ method: "GET", url: `/api/usage/export.csv?${range}` });
+    assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers["content-type"]), /text\/csv/);
+    assert.match(String(res.headers["content-disposition"]), /nefarith-usage-2026-12-08-to-2026-12-09\.csv/);
+    assert.equal(res.body.trim().split("\r\n").length, 7, "header plus six events");
+  });
+});

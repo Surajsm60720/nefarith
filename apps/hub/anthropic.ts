@@ -5,6 +5,36 @@ import { parseReply } from "./emotion.ts";
 import type { SpokenSentence } from "./sentences.ts";
 import type { ToolCall, ToolDefinition, ToolRound } from "./memory-tools.ts";
 import { buildModelMessages, type TurnSpeaker } from "./turn.ts";
+import type { RequestTokens } from "./pricing.ts";
+
+/** Anthropic's `usage` block, as much of it as the hub reads. */
+type ApiUsage = {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+  cache_creation?: { ephemeral_5m_input_tokens?: number | null; ephemeral_1h_input_tokens?: number | null } | null;
+};
+
+/**
+ * One request's tokens, cache writes split by lifetime. When the API leaves out the split, the
+ * lifetime the hub's own markers use (5 minutes, `ownCache`) or the gateway's (1 hour) is assumed.
+ */
+export function requestTokens(used: ApiUsage, ownCache: boolean): RequestTokens & { ttlAssumed?: true } {
+  const written = used.cache_creation_input_tokens ?? 0;
+  const split = used.cache_creation;
+  const reported = split && (split.ephemeral_5m_input_tokens != null || split.ephemeral_1h_input_tokens != null);
+  const w5 = reported ? (split!.ephemeral_5m_input_tokens ?? 0) : ownCache ? written : 0;
+  const w1 = reported ? (split!.ephemeral_1h_input_tokens ?? 0) : ownCache ? 0 : written;
+  return {
+    input: used.input_tokens ?? 0,
+    output: used.output_tokens ?? 0,
+    cacheRead: used.cache_read_input_tokens ?? 0,
+    cacheWrite5m: w5,
+    cacheWrite1h: w1,
+    ...(written > 0 && !reported ? { ttlAssumed: true as const } : {}),
+  };
+}
 
 /** Tool rounds one reply may take before the hub stops answering tool calls. */
 export const MAX_TOOL_ROUNDS = 3;
@@ -81,6 +111,8 @@ export type StreamHandlers = {
     outputTokens: number | null;
     cacheReadTokens: number | null;
     cacheWriteTokens: number | null;
+    /** Each request's tokens (tool rounds and follow-ups are requests of their own). */
+    requests?: Array<RequestTokens & { ttlAssumed?: true }>;
     thinking: ThinkingPlan["mode"];
     /** Requests this reply took: 1 plus one per tool round and follow-up. */
     rounds?: number;
@@ -91,7 +123,7 @@ export type StreamHandlers = {
     /** Which request the first words came in (2 means she called a tool before saying anything). */
     firstTextRound?: number | null;
   }) => void;
-  onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null }) => void;
+  onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null; requests?: Array<RequestTokens & { ttlAssumed?: true }> }) => void;
 };
 
 /** A picture for one reply (capture.ts): JPEG as base64, and the line that says what it is. */
@@ -142,6 +174,8 @@ export type TranslateResult = {
   outputTokens: number | null;
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
+  /** The request's tokens with cache writes split by lifetime, for pricing (Anthropic only). */
+  request?: RequestTokens;
   /** "max_tokens" means the English was cut off. */
   stopReason?: string | null;
 };
@@ -178,12 +212,7 @@ export function createTranslator(cfg: Config): Translate {
     );
     const message = response as Anthropic.Message;
     if (message.stop_reason === "refusal") throw new Error("The model declined to translate this line");
-    const usage = message.usage as {
-      input_tokens?: number;
-      output_tokens?: number;
-      cache_read_input_tokens?: number | null;
-      cache_creation_input_tokens?: number | null;
-    };
+    const usage = message.usage as ApiUsage;
     return {
       text: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("").trim(),
       model: message.model || model,
@@ -192,6 +221,7 @@ export function createTranslator(cfg: Config): Translate {
       outputTokens: usage?.output_tokens ?? null,
       cacheReadTokens: usage?.cache_read_input_tokens ?? null,
       cacheWriteTokens: usage?.cache_creation_input_tokens ?? null,
+      ...(usage ? { request: requestTokens(usage, marksOwnCache(cfg.anthropicBaseUrl)) } : {}),
       stopReason: message.stop_reason ?? null,
     };
   };
@@ -297,6 +327,8 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       let ttftMs: number | null = null;
       const started = performance.now();
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, seen: false };
+      /** Every request this reply made, each priced on its own (pricing.ts): what Anthropic bills. */
+      const requests: Array<RequestTokens & { ttlAssumed?: true }> = [];
       let rounds = 0;
       let toolRounds = 0;
       let toolCalls = 0;
@@ -349,15 +381,9 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           });
 
           const final = await stream.finalMessage();
-          const used = final.usage as
-            | {
-                input_tokens?: number;
-                output_tokens?: number;
-                cache_read_input_tokens?: number | null;
-                cache_creation_input_tokens?: number | null;
-              }
-            | undefined;
+          const used = final.usage as ApiUsage | undefined;
           if (used) {
+            requests.push(requestTokens(used, ownCache));
             usage.seen = true;
             usage.input += used.input_tokens ?? 0;
             usage.output += used.output_tokens ?? 0;
@@ -450,6 +476,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           outputTokens: usage.seen ? usage.output : null,
           cacheReadTokens: usage.seen ? usage.cacheRead : null,
           cacheWriteTokens: usage.seen ? usage.cacheWrite : null,
+          requests,
           thinking: plan.mode,
           rounds,
           toolCalls,
@@ -462,6 +489,8 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           {
             latencyMs: Math.round(performance.now() - started),
             ttftMs,
+            // Requests that finished before the failure were billed all the same.
+            requests,
           },
         );
       }

@@ -162,6 +162,12 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
   ensureColumn(db, "threads", "title_set", "title_set INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "threads", "roundtable", "roundtable INTEGER NOT NULL DEFAULT 0");
+  // Usage detail for the cost study (9 Dec 2026): cache tokens, characters in, seconds of audio.
+  ensureColumn(db, "usage_events", "cache_read_tokens", "cache_read_tokens INTEGER");
+  ensureColumn(db, "usage_events", "cache_write_tokens", "cache_write_tokens INTEGER");
+  ensureColumn(db, "usage_events", "cache_write_1h_tokens", "cache_write_1h_tokens INTEGER");
+  ensureColumn(db, "usage_events", "chars_in", "chars_in INTEGER");
+  ensureColumn(db, "usage_events", "audio_ms", "audio_ms INTEGER");
   // Set when the owner deletes a chat; the row stays for the undo window, then is purged.
   ensureColumn(db, "threads", "deleted_at", "deleted_at TEXT");
   db.exec(`UPDATE threads SET active_agent_id = 'nef' WHERE active_agent_id IS NULL OR active_agent_id = ''`);
@@ -488,8 +494,9 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
       db.prepare(
         `INSERT INTO usage_events (
            id, created_at, kind, thread_id, message_id, agent_id, provider, model,
-           ok, latency_ms, ttft_ms, input_tokens, output_tokens, chars, detail, meta
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ok, latency_ms, ttft_ms, input_tokens, output_tokens, chars, detail, meta,
+           cache_read_tokens, cache_write_tokens, cache_write_1h_tokens, chars_in, audio_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         event.id,
         event.created_at,
@@ -507,7 +514,43 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
         event.chars,
         event.detail,
         event.meta,
+        event.cache_read_tokens ?? null,
+        event.cache_write_tokens ?? null,
+        event.cache_write_1h_tokens ?? null,
+        event.chars_in ?? null,
+        event.audio_ms ?? null,
       );
+    },
+
+    /**
+     * Every event from `from` up to (not including) `to`, oldest first: what a Logs range totals over.
+     * Capped well above a busy quarter, so a runaway can't take the hub down.
+     */
+    usageBetween(from: string, to: string, max = 250_000): UsageEvent[] {
+      return db
+        .prepare(`SELECT * FROM usage_events WHERE created_at >= ? AND created_at < ? ORDER BY created_at ASC LIMIT ?`)
+        .all(from, to, max) as UsageEvent[];
+    },
+
+    /**
+     * One page of events in a range, newest first: `before` (an event's created_at and id) continues
+     * from the end of the last page. `kinds` narrows to those kinds.
+     */
+    usagePage(args: { from: string; to: string; kinds?: readonly string[]; limit: number; before?: { created_at: string; id: string } | null }): UsageEvent[] {
+      const where = ["created_at >= ?", "created_at < ?"];
+      const params: (string | number)[] = [args.from, args.to];
+      if (args.kinds?.length) {
+        where.push(`kind IN (${args.kinds.map(() => "?").join(", ")})`);
+        params.push(...args.kinds);
+      }
+      if (args.before) {
+        where.push("(created_at < ? OR (created_at = ? AND id < ?))");
+        params.push(args.before.created_at, args.before.created_at, args.before.id);
+      }
+      params.push(Math.min(Math.max(args.limit, 1), 500));
+      return db
+        .prepare(`SELECT * FROM usage_events WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(...params) as UsageEvent[];
     },
 
     listUsageEvents(args: { limit?: number; kind?: UsageKind | null; since?: string | null } = {}): UsageEvent[] {

@@ -49,7 +49,8 @@ import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalN
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
 import type { CameraMode } from "./camera-mode.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
-import { estimateLlmUsd, type LogUsage } from "./usage.ts";
+import { compactRequests, estimateUsd, tokenColumns, type LogUsage } from "./usage.ts";
+import type { RequestTokens } from "./pricing.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
 export const LEAD_NAME_TAG =
@@ -221,6 +222,8 @@ type ReplyTiming = {
   outputTokens: number | null;
   cacheReadTokens?: number | null;
   cacheWriteTokens?: number | null;
+  /** Each request the reply made (tool rounds, follow-ups), with cache writes split by lifetime. */
+  requests?: Array<RequestTokens & { ttlAssumed?: true }>;
   thinking?: string;
   rounds?: number;
   toolCalls?: number;
@@ -375,6 +378,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       : thinkingFor({ speaker, content, arrival, voiceLocale });
     /** The model this reply runs on, from whichever backend is active: the same one for every reply. */
     const replyModel = () => anthropic.modelFor?.() ?? cfg.modelFast;
+    /**
+     * Requests billed before the one that's logged: a try that came back as only a mood line, or a
+     * failed try. They join the next usage event this turn logs, so nothing billed goes unlogged.
+     */
+    const carried: Array<RequestTokens & { ttlAssumed?: true }> = [];
+    /** The picture sent with this reply, if one was (camera or screen). */
+    let pictureSent: LookKind | null = null;
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
@@ -436,12 +446,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               message_id: null,
               agent_id: speaker.id,
               provider: cfg.speech,
-              model: clip.result?.voiceId ?? null,
+              model: clip.result?.engine ?? clip.result?.voiceId ?? null,
               latency_ms: clip.result?.wallMs ?? null,
               ttft_ms: null,
               input_tokens: null,
               output_tokens: null,
               chars: clip.text.length,
+              audio_ms: clip.result?.audioMs ?? null,
               detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${replyMood.mood} ${replyMood.intensity}`,
               meta: JSON.stringify({ speechId, live: true, billable: true }),
             }),
@@ -637,10 +648,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       for (const reminder of reminders.effects.cancelled) reminderLog("reminder cancelled", reminder);
       // The reply that told them reminders need the hub running has been given in full.
       if (!timing?.errorDetail?.startsWith("cut off")) reminders.markNoticeIfGiven();
-      const est = estimateLlmUsd(model, timing?.inputTokens, timing?.outputTokens, {
-        read: timing?.cacheReadTokens,
-        write: timing?.cacheWriteTokens,
-      });
+      const requests = [...carried.splice(0), ...(timing?.requests ?? [])];
+      const est = estimateUsd(model, requests);
+      const columns = tokenColumns(requests);
       logUsage({
         kind: timing?.ok === false ? "error" : "llm",
         thread_id: thread.id,
@@ -653,7 +663,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         ttft_ms: timing?.ttftMs ?? null,
         input_tokens: timing?.inputTokens ?? null,
         output_tokens: timing?.outputTokens ?? null,
+        ...columns,
         chars: cleanText.length,
+        chars_in: content.length,
         detail:
           timing?.errorDetail ||
           `${arrival ? "intro" : "reply"} ${cleanText.length} chars` +
@@ -668,8 +680,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           // The analyzer's call (how much she thought, and why); only task-reading companions have one worth showing.
           analysis: speaker.readsTasks || tier.modelAsk ? tier : null,
           thinking: timing?.thinking ?? null,
-          rounds: timing?.rounds ?? null,
+          rounds: requests.length || (timing?.rounds ?? null),
           toolCalls: timing?.toolCalls ?? null,
+          connectorCalls: toolLog.filter((entry) => connectorsBox.handles(entry.name)).length,
+          picture: pictureSent,
+          // Each request, priced on its own card (pricing.ts); one request needs only the columns.
+          ...(requests.length > 1 ? { requests: compactRequests(requests) } : {}),
+          ...(requests.some((request) => request.ttlAssumed) ? { cacheTtlAssumed: true } : {}),
           firstTextRound: timing?.firstTextRound ?? null,
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
           tools: toolLog.length ? toolLog : null,
@@ -678,8 +695,6 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           whisper: voice.whisper || null,
           // Her own name in her words (labels already taken out): third-person slips, measured.
           selfMentions: selfMentions(cleanText, selfNames(speaker.id)),
-          cacheReadTokens: timing?.cacheReadTokens ?? null,
-          cacheWriteTokens: timing?.cacheWriteTokens ?? null,
         }),
       });
       emit("done", {
@@ -1059,7 +1074,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** The picture the owner asked for, this reply only (capture.ts): never stored or logged. Dropped if they cancel first. */
     let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
     let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
-    const attempt = (retry: boolean) => anthropic.streamReply({
+    const attempt = (retry: boolean) => {
+      if (lookImage && input.look?.ok) pictureSent = input.look.kind;
+      return sendAttempt(retry);
+    };
+    const sendAttempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [
         trailing ?? "",
@@ -1238,8 +1257,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           finished = true;
           const rest = gate.finish();
           settleMood();
-          // Nothing but a mood line: no empty bubble, no empty speech.
+          // Nothing but a mood line: no empty bubble, no empty speech. Its tokens were billed: kept for the retry's log.
           if (!gate.raw().trim()) {
+            carried.push(...(extra.requests ?? []));
             onlyMood = true;
             return;
           }
@@ -1258,6 +1278,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               outputTokens,
               cacheReadTokens: extra.cacheReadTokens,
               cacheWriteTokens: extra.cacheWriteTokens,
+              requests: extra.requests,
               thinking: extra.thinking,
               rounds: extra.rounds,
               toolCalls: extra.toolCalls,
@@ -1270,6 +1291,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         onError: (error, timing) => {
           if (finished) return;
           finished = true;
+          // Requests that finished before the failure were billed: on the reply kept below when she'd spoken, else here.
+          const billed = gate.spoken() ? [] : [...carried.splice(0), ...(timing?.requests ?? [])];
+          const columns = tokenColumns(billed);
+          const est = estimateUsd(replyModel(), billed);
           logUsage({
             kind: "error",
             thread_id: thread.id,
@@ -1282,9 +1307,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             ttft_ms: timing?.ttftMs ?? null,
             input_tokens: null,
             output_tokens: null,
+            ...columns,
             chars: null,
+            chars_in: content.length,
             detail: error.message,
-            meta: null,
+            meta: billed.length ? JSON.stringify({ estimatedUsd: est, ...(billed.length > 1 ? { requests: compactRequests(billed) } : {}) }) : null,
           });
           // Cut off after she'd already spoken: keep what was said (and what it saved) as her reply.
           if (gate.spoken()) {
@@ -1303,6 +1330,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
                 ttftMs: timing?.ttftMs ?? null,
                 inputTokens: null,
                 outputTokens: null,
+                requests: timing?.requests,
                 ok: false,
                 errorDetail: `cut off: ${error.message}`,
               },

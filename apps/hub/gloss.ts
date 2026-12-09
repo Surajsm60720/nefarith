@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Translate, TranslateResult } from "./anthropic.ts";
 import type { Message } from "./db.ts";
 import { isMostlyJapanese } from "./turn-context.ts";
-import { estimateLlmUsd, type LogUsage } from "./usage.ts";
+import { estimateUsd, callRequest, tokenColumns, compactRequests, type LogUsage } from "./usage.ts";
 
 /**
  * English glosses for Japanese lines, for the owner to read under the line.
@@ -229,7 +229,8 @@ export function createGlosser(deps: {
     const output = sum((r) => r.outputTokens);
     const read = sum((r) => r.cacheReadTokens);
     const write = sum((r) => r.cacheWriteTokens);
-    const est = estimateLlmUsd(model, input, output, { read, write });
+    const requests = results.map(callRequest);
+    const est = estimateUsd(model, requests);
     logUsage({
       kind: "llm",
       thread_id: message.thread_id,
@@ -241,9 +242,11 @@ export function createGlosser(deps: {
       ttft_ms: null,
       input_tokens: input,
       output_tokens: output,
+      ...tokenColumns(requests),
       chars: message.content.length,
+      chars_in: message.content.length,
       detail: detail + (est != null ? ` ~$${est.toFixed(6)}` : ""),
-      meta: JSON.stringify({ gloss: true, calls: results.length, estimatedUsd: est, cacheReadTokens: read, cacheWriteTokens: write }),
+      meta: JSON.stringify({ gloss: true, purpose: "gloss", calls: results.length, estimatedUsd: est, cacheReadTokens: read, cacheWriteTokens: write, ...(requests.length > 1 ? { requests: compactRequests(requests) } : {}) }),
     });
   }
 

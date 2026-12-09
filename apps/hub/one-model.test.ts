@@ -185,6 +185,18 @@ describe("one model through the real turn path (Anthropic client stubbed): tough
     assert.equal(lastLogged(thread.id).analysis.think, "full");
   });
 
+  it("logs every billed request: a mood-only try's tokens join the retry's, with characters in and out", async () => {
+    script.push("mood neutral 0.3\n", "mood neutral 0.3\nThere we go.");
+    const thread = db.createThread("amy-retry", "New chat", new Date().toISOString(), "amethyst");
+    await say(thread.id, "hey you");
+    assert.equal(sent.length, 2, "the empty reply got one retry");
+    const event = db.listUsageEvents({ kind: "llm", limit: 50 }).find((e) => e.thread_id === thread.id)!;
+    assert.deepEqual([event.input_tokens, event.output_tokens, event.cache_read_tokens, event.cache_write_tokens], [20, 16, 0, 0]);
+    assert.equal(event.chars_in, "hey you".length);
+    assert.equal(event.chars, "There we go.".length);
+    assert.equal(JSON.parse(event.meta!).rounds, 2);
+  });
+
   it("no request in this block named Sonnet or Opus, and no logged reply ran on one", () => {
     all.push(...sent);
     assert.ok(all.length >= 20, `${all.length} requests`);

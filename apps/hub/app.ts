@@ -56,7 +56,8 @@ import type { ChatClient, ChatDescription } from "./chat-backend.ts";
 import type { ChatChoice } from "./settings.ts";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
-import { createUsageLog, estimateLlmUsd, summarizeDaily, type UsageKind } from "./usage.ts";
+import { createUsageLog, eventCost, summarizeDaily } from "./usage.ts";
+import { eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 
@@ -127,10 +128,36 @@ const speakBody = z.object({
   messageId: z.string().optional(),
   voiceLocale: z.enum(["en", "jp"]).optional(),
 });
-const usageQuery = z.object({
-  limit: z.coerce.number().int().min(1).max(500).optional(),
-  kind: z.enum(["llm", "tts", "handoff", "stt", "error", "info"]).optional(),
+const USAGE_KINDS = ["llm", "tts", "handoff", "stt", "error", "info"] as const;
+const isoTime = z.string().max(40).refine((value) => !Number.isNaN(Date.parse(value)), "must be a date and time");
+/** A Logs range: `from`/`to` (any ISO time; default the last 24 hours) and the viewer's time zone. */
+const usageRange = z.object({
+  from: isoTime.optional(),
+  to: isoTime.optional(),
+  tz: z.string().max(64).optional(),
 });
+const usageQuery = usageRange.extend({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  /** One kind, or several comma-separated ("llm,error"). */
+  kind: z
+    .string()
+    .max(80)
+    .optional()
+    .transform((value) => (value ? value.split(",").map((kind) => kind.trim()).filter(Boolean) : []))
+    .refine((kinds) => kinds.every((kind) => (USAGE_KINDS as readonly string[]).includes(kind)), "unknown kind"),
+  /** Continue after this event: "<created_at>|<id>" from the last row of the previous page. */
+  before: z.string().max(120).optional(),
+});
+/** The longest range the Logs ask for in one go: a little over a year. */
+const MAX_RANGE_MS = 400 * 86_400_000;
+
+function resolveRange(query: { from?: string; to?: string; tz?: string }, now = Date.now()) {
+  const to = query.to ? Date.parse(query.to) : now;
+  let from = query.from ? Date.parse(query.from) : to - 86_400_000;
+  if (from > to) from = to;
+  if (to - from > MAX_RANGE_MS) from = to - MAX_RANGE_MS;
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), timeZone: safeTimeZone(query.tz) };
+}
 
 type Deps = {
   cfg: Config;
@@ -210,14 +237,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         message_id: render.messageId,
         agent_id: render.agentId,
         provider: cfg.speech,
-        model: render.voiceId,
+        model: render.engine ?? render.voiceId,
         latency_ms: render.wallMs,
         ttft_ms: null,
         input_tokens: null,
         output_tokens: null,
         chars: render.chars,
+        audio_ms: render.audioMs,
         detail: `render voice=${render.voiceId} locale=${render.locale}`,
-        meta: JSON.stringify({ render: true, billable: true, locale: render.locale }),
+        meta: JSON.stringify({ render: true, billable: true, locale: render.locale, voice: render.voiceId }),
       }),
   });
   const { speechJob, prepareSpeech } = speech;
@@ -375,19 +403,65 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return { agents: listAgents(agents) };
   });
 
-  app.get("/api/usage/events", async (request) => {
+  /** Names the Logs show: a companion's display name, a chat's title (null once it's gone). */
+  const usageNames = {
+    agent: (id: string) => agents.get(id as AgentId)?.displayName ?? id,
+    chat: (id: string) => db.getThread(id)?.title ?? null,
+  };
+  /** An event as the Logs list it: its columns, its cost part by part, and what its meta says, read once here. */
+  const listedEvent = (event: ReturnType<typeof db.listUsageEvents>[number]) => {
+    const detail = eventDetail(event);
+    return { ...event, estimatedUsd: detail.cost?.total ?? null, ...detail };
+  };
+
+  /**
+   * One page of events in a range, newest first. Without `from`/`to` it lists the newest events of any
+   * time, as before (older apps ask that way). `kind` takes several ("llm,error").
+   */
+  app.get("/api/usage/events", async (request, reply) => {
     const parsed = usageQuery.safeParse(request.query ?? {});
-    const limit = parsed.success ? parsed.data.limit : 100;
-    const kind = (parsed.success ? parsed.data.kind : undefined) as UsageKind | undefined;
-    const events = db.listUsageEvents({ limit, kind: kind ?? null });
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "bad query" });
+    const { limit = 100, kind: kinds, before } = parsed.data;
+    const ranged = parsed.data.from || parsed.data.to;
+    const range = ranged ? resolveRange(parsed.data) : { from: "0000", to: "9999", timeZone: safeTimeZone(parsed.data.tz) };
+    const [beforeAt, beforeId] = before?.split("|") ?? [];
+    const events = db.usagePage({
+      from: range.from,
+      to: range.to,
+      kinds,
+      limit: limit + 1,
+      before: beforeAt && beforeId ? { created_at: beforeAt, id: beforeId } : null,
+    });
+    const page = events.slice(0, limit);
+    const last = page.at(-1);
     return {
-      events: events.map((event) => ({
-        ...event,
-        estimatedUsd: estimateLlmUsd(event.model, event.input_tokens, event.output_tokens),
-      })),
+      events: page.map(listedEvent),
+      next: events.length > limit && last ? `${last.created_at}|${last.id}` : null,
     };
   });
 
+  /** Totals, breakdowns and a chart series for a range: what the Logs show above the list. */
+  app.get("/api/usage/report", async (request, reply) => {
+    const parsed = usageRange.safeParse(request.query ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "bad query" });
+    const range = resolveRange(parsed.data);
+    return usageReport(db.usageBetween(range.from, range.to), range, usageNames);
+  });
+
+  /** Every event in a range as CSV, for the cost study. */
+  app.get("/api/usage/export.csv", async (request, reply) => {
+    const parsed = usageRange.safeParse(request.query ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "bad query" });
+    const range = resolveRange(parsed.data);
+    const name = `nefarith-usage-${range.from.slice(0, 10)}-to-${range.to.slice(0, 10)}.csv`;
+    return reply
+      .header("content-type", "text/csv; charset=utf-8")
+      .header("content-disposition", `attachment; filename="${name}"`)
+      .header("cache-control", "no-store")
+      .send(usageCsv(db.usageBetween(range.from, range.to), range.timeZone, usageNames));
+  });
+
+  /** Today's totals, as older apps ask for them. The Logs use /api/usage/report now. */
   app.get("/api/usage/daily", async () => {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -395,10 +469,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return {
       day: start.toISOString().slice(0, 10),
       summary: summarizeDaily(events),
-      events: events.slice(0, 80).map((event) => ({
-        ...event,
-        estimatedUsd: estimateLlmUsd(event.model, event.input_tokens, event.output_tokens),
-      })),
+      events: events.slice(0, 80).map((event) => ({ ...event, estimatedUsd: eventCost(event)?.total ?? null })),
     };
   });
 
@@ -996,7 +1067,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         message_id: message.id,
         agent_id: speaker.id,
         provider: cfg.speech,
-        model: spoken.voiceId,
+        model: spoken.engine ?? spoken.voiceId,
         latency_ms: spoken.wallMs,
         ttft_ms: null,
         input_tokens: null,
