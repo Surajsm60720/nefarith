@@ -101,6 +101,16 @@ export function customDays(choice: RangeChoice, now: number, timeZone: string): 
   return { start, end };
 }
 
+/** The longest range the hub reports in one go; it cuts a longer one to this many days before its end. */
+export const MAX_RANGE_DAYS = 400;
+
+/** The local days a range the hub reports on covers, the end day included. */
+export function rangeDays(range: { from: string; to: string }, timeZone: string): { start: string; end: string } {
+  const from = Date.parse(range.from);
+  const to = Date.parse(range.to);
+  return { start: dayKeyOf(from, timeZone), end: dayKeyOf(Math.max(from, to - 1), timeZone) };
+}
+
 /** Whether new events can still land in the range (it reaches the present). */
 export function rangeIsLive(range: { to: string }, now: number): boolean {
   return Date.parse(range.to) >= now - 60_000;
@@ -329,8 +339,16 @@ export function formatUsd(usd: number | null | undefined): string {
   const abs = Math.abs(usd);
   const sign = usd < 0 ? "-" : "";
   if (abs < 0.01) return `${sign}$${fourSig.format(abs)}`;
-  if (abs < 100) return `${sign}$${abs.toFixed(2)}`;
+  // Rounded to the cent first, so $99.996 reads "$100" like every amount from $100 up.
+  const cents = Math.round(abs * 100) / 100;
+  if (cents < 100) return `${sign}$${cents.toFixed(2)}`;
   return `${sign}$${grouped.format(Math.round(abs))}`;
+}
+
+/** Every token, with commas and no K or M: `1,234,567`, to match the Anthropic Console. */
+export function formatTokens(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "–";
+  return grouped.format(Math.round(value));
 }
 
 function compact(value: number, unit: number, suffix: string): string {
@@ -446,6 +464,47 @@ export function cacheLifetimeLabel(ttl: UsageEvent["cacheTtl"]): string | null {
   if (ttl === "1h") return "1 hour";
   if (ttl === "both") return "5 minutes and 1 hour";
   return null;
+}
+
+/** One line of the part-by-part cost: what the Anthropic Console lists, in its order. */
+export type CostPartRow = {
+  key: "input" | "cacheRead" | "cacheWrite" | "cacheWrite5m" | "cacheWrite1h" | "output";
+  name: string;
+  tokens: number;
+  /** Null when the call has no price. */
+  usd: number | null;
+  /** Both lifetimes inside one cache-write line, when their dollars aren't known apart. */
+  split?: { fiveMin: number; oneHour: number };
+};
+
+/**
+ * Tokens and dollars part by part. Cache writes of both lifetimes get a line each when the hub
+ * prices them apart (hubs from 9 Dec on); otherwise one line holds both, so no token is listed twice.
+ */
+export function costPartRows(tokens: TokenParts, cost: CostParts | null): CostPartRow[] {
+  const both = tokens.cacheWrite5m > 0 && tokens.cacheWrite1h > 0;
+  const apart = cost == null || (cost.cacheWrite5m != null && cost.cacheWrite1h != null);
+  const writes: CostPartRow[] =
+    both && apart
+      ? [
+          { key: "cacheWrite5m", name: "Cache write (5 min)", tokens: tokens.cacheWrite5m, usd: cost?.cacheWrite5m ?? null },
+          { key: "cacheWrite1h", name: "Cache write (1 h)", tokens: tokens.cacheWrite1h, usd: cost?.cacheWrite1h ?? null },
+        ]
+      : [
+          {
+            key: "cacheWrite",
+            name: both ? "Cache write" : tokens.cacheWrite1h ? "Cache write (1 h)" : tokens.cacheWrite5m ? "Cache write (5 min)" : "Cache write",
+            tokens: tokens.cacheWrite5m + tokens.cacheWrite1h,
+            usd: cost?.cacheWrite ?? null,
+            ...(both ? { split: { fiveMin: tokens.cacheWrite5m, oneHour: tokens.cacheWrite1h } } : {}),
+          },
+        ];
+  return [
+    { key: "input", name: "New input", tokens: tokens.input, usd: cost?.input ?? null },
+    { key: "cacheRead", name: "Cache read", tokens: tokens.cacheRead, usd: cost?.cacheRead ?? null },
+    ...writes,
+    { key: "output", name: "Output", tokens: tokens.output, usd: cost?.output ?? null },
+  ];
 }
 
 /** Nothing at all happened in the range: no calls, clips, handoffs or errors. */

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   addDays,
+  MAX_RANGE_DAYS,
   bucketLabel,
+  costPartRows,
+  rangeDays,
   bucketTitle,
   customDays,
   dayKeyOf,
@@ -12,6 +15,7 @@ import {
   formatDay,
   formatDuration,
   formatShare,
+  formatTokens,
   formatUsd,
   mergeNewEvents,
   modelName,
@@ -188,5 +192,66 @@ describe("events", () => {
     const merged = mergeNewEvents(current, [at("c", "2026-12-09T03:00:00Z"), at("b", "2026-12-09T02:00:00Z")]);
     expect(merged.added).toBe(1);
     expect(merged.events.map((event) => event.id)).toEqual(["c", "b", "a"]);
+  });
+});
+
+describe("money at the $100 line", () => {
+  it("rounds to the cent first, so just under $100 reads like $100", () => {
+    expect(formatUsd(99.996)).toBe("$100");
+    expect(formatUsd(99.995)).toBe("$100");
+    expect(formatUsd(99.9949)).toBe("$99.99");
+    expect(formatUsd(100)).toBe("$100");
+    expect(formatUsd(-99.996)).toBe("-$100");
+  });
+});
+
+describe("exact tokens", () => {
+  it("writes every token with commas", () => {
+    expect(formatTokens(1_234_567)).toBe("1,234,567");
+    expect(formatTokens(42)).toBe("42");
+    expect(formatTokens(null)).toBe("–");
+  });
+});
+
+describe("cost part by part", () => {
+  const tokens = { input: 100, output: 50, cacheRead: 1000, cacheWrite5m: 200, cacheWrite1h: 300 };
+  const cost = { input: 1, output: 2, cacheRead: 3, cacheWrite: 9, total: 15 };
+
+  it("gives each cache lifetime a line when the hub prices them apart", () => {
+    const rows = costPartRows(tokens, { ...cost, cacheWrite5m: 4, cacheWrite1h: 5 });
+    expect(rows.map((row) => [row.key, row.tokens, row.usd])).toEqual([
+      ["input", 100, 1],
+      ["cacheRead", 1000, 3],
+      ["cacheWrite5m", 200, 4],
+      ["cacheWrite1h", 300, 5],
+      ["output", 50, 2],
+    ]);
+  });
+
+  it("keeps both lifetimes on one line when an older hub doesn't split the dollars", () => {
+    const rows = costPartRows(tokens, cost);
+    const writes = rows.filter((row) => row.key.startsWith("cacheWrite"));
+    expect(writes).toEqual([{ key: "cacheWrite", name: "Cache write", tokens: 500, usd: 9, split: { fiveMin: 200, oneHour: 300 } }]);
+    expect(rows.reduce((sum, row) => sum + row.tokens, 0)).toBe(1650);
+  });
+
+  it("names the one lifetime used, and leaves dollars out with no price", () => {
+    const rows = costPartRows({ ...tokens, cacheWrite5m: 0 }, null);
+    expect(rows[2]).toEqual({ key: "cacheWrite", name: "Cache write (1 h)", tokens: 300, usd: null });
+  });
+});
+
+describe("the days a report covers", () => {
+  it("reads the hub's range back as local days, the end day included", () => {
+    const tz = "Asia/Kolkata";
+    const range = rangeFor({ preset: "custom", start: "2026-11-01", end: "2026-12-08" }, NOW, tz);
+    expect(rangeDays(range, tz)).toEqual({ start: "2026-11-01", end: "2026-12-08" });
+  });
+
+  it("shows where the hub cut a long range", () => {
+    const tz = "UTC";
+    const to = startOfDay("2026-12-09", tz);
+    const from = to - MAX_RANGE_DAYS * 86_400_000;
+    expect(rangeDays({ from: new Date(from).toISOString(), to: new Date(to).toISOString() }, tz)).toEqual({ start: "2025-11-04", end: "2026-12-08" });
   });
 });

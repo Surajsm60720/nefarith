@@ -592,3 +592,18 @@
   flex: 1 1 auto;
   padding: 0 6px;
 }
+
+/* The two cache lifetimes inside one line, when an older hub doesn't price them apart. */
+.logs-table-note {
+  display: block;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 500;
+}
+
+/* How long a clip took to make or transcribe: quieter than a cost. */
+.logs-row-cost.took {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}

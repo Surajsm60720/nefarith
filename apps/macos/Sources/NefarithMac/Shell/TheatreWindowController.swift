@@ -358,10 +358,20 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         panel.canCreateDirectories = true
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         if suggested.lowercased().hasSuffix(".csv") { panel.allowedContentTypes = [.commaSeparatedText] }
-        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let url = panel.url else { return completion(nil) }
+            // Only the one file being replaced goes, and only once the owner has said to replace it.
             if FileManager.default.fileExists(atPath: url.path) {
-                try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                do {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                } catch {
+                    completion(nil)
+                    self?.showDownloadProblem(
+                        "Couldn't replace \(url.lastPathComponent)",
+                        detail: "The old file couldn't be moved to the Trash, so nothing was saved. Pick another name or folder and try again."
+                    )
+                    return
+                }
             }
             completion(url)
         }
@@ -369,6 +379,25 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             panel.beginSheetModal(for: window) { response in MainActor.assumeIsolated { finish(response) } }
         } else {
             finish(panel.runModal())
+        }
+    }
+
+    /// Tells the owner a download didn't save: a sheet on the stage window when it's on screen.
+    fileprivate func showDownloadProblem(_ message: String, detail: String) {
+        // After the Save sheet has gone, so the two never clash.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = message
+                alert.informativeText = detail
+                alert.addButton(withTitle: "OK")
+                if let window = self?.window, window.isVisible, window.attachedSheet == nil {
+                    alert.beginSheetModal(for: window, completionHandler: nil)
+                } else {
+                    alert.runModal()
+                }
+            }
         }
     }
 
@@ -492,9 +521,31 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             decidePolicyFor response: WKNavigationResponse,
             decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
         ) {
-            let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
-            decisionHandler(disposition.lowercased().hasPrefix("attachment") ? .download : .allow)
+            let http = response.response as? HTTPURLResponse
+            let disposition = http?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+            let isFile = disposition.lowercased().hasPrefix("attachment") || Self.isExport(response.response.url)
+            // The hub's error (JSON) is never saved as the file, nor shown in place of the stage.
+            if isFile, let status = http?.statusCode, status >= 400 {
+                decisionHandler(.cancel)
+                MainActor.assumeIsolated { owner?.showDownloadProblem(Self.exportFailedTitle, detail: Self.hubProblem(status)) }
+                return
+            }
+            decisionHandler(isFile ? .download : .allow)
         }
+
+        static let exportFailedTitle = "The export didn't save"
+
+        static func hubProblem(_ status: Int) -> String {
+            "Nefarith couldn't make the file (\(status)). Check it's running, then try Export CSV again."
+        }
+
+        /// The Logs' CSV export, which a `download` link fetches without a response check of its own.
+        static func isExport(_ url: URL?) -> Bool {
+            url?.path.hasSuffix(".csv") == true
+        }
+
+        /// Downloads refused a destination (Save sheet closed, or a problem already shown).
+        private var refused = Set<ObjectIdentifier>()
 
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
             download.delegate = self
@@ -511,14 +562,34 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             suggestedFilename: String,
             completionHandler: @escaping @MainActor (URL?) -> Void
         ) {
+            // A download given no place to save has been cancelled or explained already: its failure stays quiet.
+            let id = ObjectIdentifier(download)
+            let completionHandler: @MainActor (URL?) -> Void = { [weak self] url in
+                if url == nil { self?.refused.insert(id) }
+                completionHandler(url)
+            }
             MainActor.assumeIsolated {
                 guard let owner else { return completionHandler(nil) }
+                // A download the page started from a link skips the navigation-response check: an error
+                // from the hub stops here instead of asking where to save it.
+                if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
+                    completionHandler(nil)
+                    owner.showDownloadProblem(Self.exportFailedTitle, detail: Self.hubProblem(status))
+                    return
+                }
                 owner.chooseDownloadDestination(suggestedFilename, completion: completionHandler)
             }
         }
 
         func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
             NSLog("Nefarith: download failed: \(error.localizedDescription)")
+            if refused.remove(ObjectIdentifier(download)) != nil { return }
+            // Cancelled is the owner closing the Save sheet, or a refusal above that has said why already.
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+            MainActor.assumeIsolated {
+                owner?.showDownloadProblem(Self.exportFailedTitle, detail: "\(error.localizedDescription) Try Export CSV again.")
+            }
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
