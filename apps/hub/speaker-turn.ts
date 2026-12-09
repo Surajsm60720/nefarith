@@ -354,6 +354,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const ownerIndex = history.findLastIndex((message) => message.role === "user" && message.content === content);
     /** Replies saved this round before hers: a speaker whose call failed left none. */
     const roundSoFar = ownerIndex >= 0 ? history.slice(ownerIndex + 1).filter((message) => message.role === "assistant").map((message) => message.content) : [];
+    /** The owner's characters count once per message: on the first reply to it, not again on each companion after. */
+    const ownerChars = roundSoFar.length ? null : content.length;
     const chimeIn = Boolean(arrival?.together && arrival.together.length > 1 && roundSoFar.length);
     const hints = chimeIn ? chimeInCare(care, content, roundSoFar) : { moment: care.moment, notes: care.notes };
     const whisper = whisperState(ownerTurns);
@@ -665,7 +667,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         output_tokens: timing?.outputTokens ?? null,
         ...columns,
         chars: cleanText.length,
-        chars_in: content.length,
+        chars_in: ownerChars,
         detail:
           timing?.errorDetail ||
           `${arrival ? "intro" : "reply"} ${cleanText.length} chars` +
@@ -1309,7 +1311,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             output_tokens: null,
             ...columns,
             chars: null,
-            chars_in: content.length,
+            chars_in: ownerChars,
             detail: error.message,
             meta: billed.length ? JSON.stringify({ estimatedUsd: est, ...(billed.length > 1 ? { requests: compactRequests(billed) } : {}) }) : null,
           });
@@ -1367,6 +1369,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       gate = createDirectiveGate({ moodFor: speaker.id });
       await attempt(true);
       if (onlyMood) {
+        // Both tries were billed: their tokens go on this event, so a hub line saved below has none left to count twice.
+        const billed = carried.splice(0);
+        const est = estimateUsd(replyModel(), billed);
         logUsage({
           kind: "error",
           thread_id: thread.id,
@@ -1379,9 +1384,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           ttft_ms: null,
           input_tokens: null,
           output_tokens: null,
+          ...tokenColumns(billed),
           chars: null,
+          chars_in: ownerChars,
           detail: "reply had only a mood line, twice",
-          meta: null,
+          meta: billed.length ? JSON.stringify({ estimatedUsd: est, rounds: billed.length, ...(billed.length > 1 ? { requests: compactRequests(billed) } : {}) }) : null,
         });
         if (saveHubLine("only a mood line, twice")) return turnAction;
         reportOrphans();

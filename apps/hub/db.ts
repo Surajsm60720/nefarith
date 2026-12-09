@@ -547,7 +547,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
         where.push("(created_at < ? OR (created_at = ? AND id < ?))");
         params.push(args.before.created_at, args.before.created_at, args.before.id);
       }
-      params.push(Math.min(Math.max(args.limit, 1), 500));
+      params.push(Math.min(Math.max(args.limit, 1), 501)); // 500 a page, plus one to tell whether there's another
       return db
         .prepare(`SELECT * FROM usage_events WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ?`)
         .all(...params) as UsageEvent[];

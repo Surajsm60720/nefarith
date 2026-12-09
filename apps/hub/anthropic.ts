@@ -342,6 +342,8 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       let firstTextRound: number | null = null;
       /** The quiet follow-up must make a call (`EndTurnNote.requireTool`). */
       let forceTool = false;
+      /** The request in flight: if it dies mid-stream, what it read in was billed all the same. */
+      const inFlight: { stream: { currentMessage?: { usage?: unknown } } | null } = { stream: null };
       try {
         for (;;) {
           rounds += 1;
@@ -366,6 +368,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
               : {}),
           } as Parameters<typeof client.messages.stream>[0], args.signal ? { signal: args.signal } : undefined);
 
+          inFlight.stream = stream;
           stream.on("text", (delta) => {
             if (!delta) return;
             if (silent) {
@@ -381,6 +384,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           });
 
           const final = await stream.finalMessage();
+          inFlight.stream = null;
           const used = final.usage as ApiUsage | undefined;
           if (used) {
             requests.push(requestTokens(used, ownCache));
@@ -484,6 +488,9 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           firstTextRound,
         });
       } catch (error) {
+        // Cut off mid-stream: the request's input and the words so far were still billed.
+        const partial = inFlight.stream?.currentMessage?.usage as ApiUsage | undefined;
+        if (partial) requests.push(requestTokens(partial, ownCache));
         args.handlers.onError(
           error instanceof Error ? error : new Error(String(error)),
           {

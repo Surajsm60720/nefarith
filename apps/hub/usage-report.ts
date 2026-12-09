@@ -182,6 +182,11 @@ function slots(range: UsageRange, granularity: "hour" | "day"): string[] {
     if (keys.at(-1) !== next) keys.push(next);
     if (keys.length > 2400) break;
   }
+  // The range rarely starts on the hour, so the hour or day holding its last moment needs adding.
+  if (end > start) {
+    const last = key(new Date(end - 1).toISOString(), range.timeZone);
+    if (keys.at(-1) !== last) keys.push(last);
+  }
   return keys;
 }
 
@@ -264,8 +269,9 @@ export function usageReport(
 
   for (const event of events) {
     const when = event.created_at;
+    const slotKey = granularity === "hour" ? hourKey(when, range.timeZone) : dayKey(when, range.timeZone);
     const touched: Bucket[] = [
-      bucket(series, granularity === "hour" ? hourKey(when, range.timeZone) : dayKey(when, range.timeZone), () => "?"),
+      bucket(series, slotKey, () => slotKey),
       bucket(byDay, dayKey(when, range.timeZone), () => dayKey(when, range.timeZone)),
       bucket(byMonth, monthKey(when, range.timeZone), () => monthKey(when, range.timeZone)),
     ];
@@ -412,7 +418,7 @@ function cell(value: unknown): string {
   if (value == null) return "";
   const text = typeof value === "number" ? (Number.isInteger(value) ? String(value) : value.toFixed(8).replace(/0+$/, "").replace(/\.$/, "")) : String(value);
   // Quote anything with a comma, quote or line break; a leading = + - @ can't start a formula in a spreadsheet.
-  const safe = /^[=+\-@]/.test(text) && typeof value !== "number" ? `'${text}` : text;
+  const safe = /^[=+\-@\t\r]/.test(text) && typeof value !== "number" ? `'${text}` : text;
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

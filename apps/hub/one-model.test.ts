@@ -197,6 +197,17 @@ describe("one model through the real turn path (Anthropic client stubbed): tough
     assert.equal(JSON.parse(event.meta!).rounds, 2);
   });
 
+  it("a reply that is only a mood line twice still logs both billed tries", async () => {
+    script.push("mood neutral 0.3\n", "mood happy 0.6\n");
+    const thread = db.createThread("amy-mood-twice", "New chat", new Date().toISOString(), "amethyst");
+    await say(thread.id, "hi");
+    const event = db.listUsageEvents({ kind: "error", limit: 50 }).find((e) => e.thread_id === thread.id)!;
+    assert.equal(event.detail, "reply had only a mood line, twice");
+    assert.ok((event.input_tokens ?? 0) > 0, "both tries' input is on the error");
+    assert.equal(JSON.parse(event.meta!).rounds, 2);
+    assert.equal(event.chars_in, 2);
+  });
+
   it("no request in this block named Sonnet or Opus, and no logged reply ran on one", () => {
     all.push(...sent);
     assert.ok(all.length >= 20, `${all.length} requests`);

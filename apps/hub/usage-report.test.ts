@@ -191,6 +191,18 @@ describe("the report for a range", () => {
     assert.equal(week.series.length, 7);
   });
 
+  it("a range that doesn't start on the hour still charts the hour holding its last moment", () => {
+    const day = usageReport(
+      [ev({ kind: "llm", created_at: "2026-12-09T09:30:00.000Z", ...tokenColumns([r2]) })],
+      { from: "2026-12-08T09:57:13.000Z", to: "2026-12-09T09:57:13.000Z", timeZone: "UTC" },
+      names,
+    );
+    assert.equal(day.series.length, 25);
+    assert.equal(day.series.at(-1)!.key, "2026-12-09T09");
+    assert.equal(day.series.at(-1)!.label, day.series.at(-1)!.key);
+    assert.equal(day.series.at(-1)!.calls, 1);
+  });
+
   it("exports every event as CSV with the same costs", () => {
     const csv = usageCsv(events, tz, names).trim().split("\r\n");
     assert.equal(csv.length, events.length + 1);
@@ -206,5 +218,7 @@ describe("the report for a range", () => {
   it("CSV cells can't start a spreadsheet formula and keep commas and quotes", () => {
     const csv = usageCsv([ev({ kind: "info", created_at: "2026-12-09T03:00:00.000Z", detail: '=HYPERLINK("x"), said "hi"' })], tz, names);
     assert.match(csv, /"'=HYPERLINK\(""x""\), said ""hi"""/);
+    const tab = usageCsv([ev({ kind: "info", created_at: "2026-12-09T03:00:00.000Z", detail: "\t=1+1" })], tz, names);
+    assert.match(tab, /'\t=1\+1/);
   });
 });

@@ -212,7 +212,7 @@ export function createGlosser(deps: {
         ttft_ms: null,
         input_tokens: null,
         output_tokens: null,
-        chars: message.content.length,
+        chars: null,
         detail: `gloss failed: ${detail}`,
         meta: JSON.stringify({ gloss: true }),
       });
@@ -243,7 +243,7 @@ export function createGlosser(deps: {
       input_tokens: input,
       output_tokens: output,
       ...tokenColumns(requests),
-      chars: message.content.length,
+      chars: results.reduce((total, r) => total + r.text.length, 0),
       chars_in: message.content.length,
       detail: detail + (est != null ? ` ~$${est.toFixed(6)}` : ""),
       meta: JSON.stringify({ gloss: true, purpose: "gloss", calls: results.length, estimatedUsd: est, cacheReadTokens: read, cacheWriteTokens: write, ...(requests.length > 1 ? { requests: compactRequests(requests) } : {}) }),
