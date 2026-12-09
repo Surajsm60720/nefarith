@@ -77,11 +77,13 @@ export function cleanReminderLine(raw: string, args: { agentId: string; text: st
 export function createReminderComposer(deps: {
   call: Translate;
   agents: Map<AgentId, AgentRecord>;
-  model: string;
+  /** The chat model, read at fire time so a model changed in Settings applies without a restart. */
+  model: string | (() => string);
   logUsage: LogUsage;
   timeoutMs?: number;
 }): ComposeReminder {
   const timeoutMs = deps.timeoutMs ?? REMINDER_LINE_TIMEOUT_MS;
+  const modelNow = () => (typeof deps.model === "function" ? deps.model() : deps.model);
   return async ({ reminder, agentId, late, nowMs, timeZone, locale, threadId }) => {
     const agent = deps.agents.get(agentId as AgentId);
     if (!agent) return null;
@@ -96,7 +98,7 @@ export function createReminderComposer(deps: {
         message_id: null,
         agent_id: agentId,
         provider: fields.provider ?? "anthropic",
-        model: fields.model ?? deps.model,
+        model: fields.model ?? modelNow(),
         ok: fields.ok,
         latency_ms: fields.latencyMs,
         ttft_ms: null,
@@ -110,7 +112,7 @@ export function createReminderComposer(deps: {
       });
     try {
       const result = await Promise.race([
-        deps.call({ system: prompt.system, text: prompt.text, maxTokens: MAX_TOKENS, model: deps.model, signal: controller.signal }),
+        deps.call({ system: prompt.system, text: prompt.text, maxTokens: MAX_TOKENS, model: modelNow(), signal: controller.signal }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             reject(new Error(`no words within ${timeoutMs} ms`));

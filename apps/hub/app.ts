@@ -586,7 +586,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     },
     onError: (error) => app.log.error(error, "reminder tick failed"),
     compose: deps.reminderWords
-      ? createReminderComposer({ call: deps.reminderWords, agents, model: cfg.modelFast, logUsage })
+      ? createReminderComposer({ call: deps.reminderWords, agents, model: () => anthropic.modelFor?.() ?? cfg.modelFast, logUsage })
       : undefined,
   });
   // How many memories wait for the owner's OK, pushed as a `memories` event when it changes (the
