@@ -1,0 +1,594 @@
+/*
+ * Logs: a month-long cost study in the drawer (LogsPanel.tsx). Designed for the drawer's
+ * ~370 px first; it never scrolls sideways. One loud thing: the cost figure. Everything
+ * else is plain rows on the panel, with the figures in tabular numbers.
+ */
+
+.logs-panel {
+  gap: 14px;
+  padding-right: 2px;
+  padding-bottom: 8px;
+}
+
+/* The panel scrolls; its sections keep their height rather than squeeze to fit. */
+.logs-panel > * {
+  flex-shrink: 0;
+}
+
+.logs-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.logs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.logs-heading {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.logs-subheading {
+  margin: 0 0 4px;
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.logs-aside {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.logs-nothing {
+  margin: 0;
+  padding: 18px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+/* ---------- Range: a segmented track like the drawer's tabs ---------- */
+
+.logs-seg {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.logs-seg-item {
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.logs-seg-item:hover {
+  color: var(--ink);
+}
+
+.logs-seg-item.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+.logs-seg-item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+@media (pointer: coarse) {
+  .logs-seg-item {
+    min-height: 40px;
+  }
+}
+
+.logs-custom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: -6px;
+}
+
+.logs-custom label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.logs-custom input {
+  min-width: 0;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-custom input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ---------- Summary ---------- */
+
+.logs-summary {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid color-mix(in srgb, var(--line) 80%, var(--surface));
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.logs-figure {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.logs-figure:nth-child(even) {
+  border-left: 1px solid color-mix(in srgb, var(--line) 70%, var(--surface));
+}
+
+.logs-figure:nth-child(n + 3) {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, var(--surface));
+}
+
+.logs-figure dt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.logs-figure dd {
+  margin: 0;
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.logs-figure-value {
+  color: var(--ink);
+  font-size: 1.15rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logs-figure.lead .logs-figure-value {
+  color: var(--teal-text);
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.logs-figure-unit {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.logs-figure-note {
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+
+/* ---------- Where the cost goes ---------- */
+
+.logs-parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.logs-part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 5.2rem 2.4rem;
+  column-gap: 10px;
+  row-gap: 4px;
+  align-items: baseline;
+  font-size: 0.78rem;
+}
+
+.logs-part-name {
+  display: grid;
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.logs-part-note {
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 500;
+}
+
+.logs-part > .logs-num {
+  text-align: right;
+  color: var(--muted);
+}
+
+.logs-part > .logs-part-usd {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.logs-part-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  overflow: hidden;
+}
+
+.logs-part-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--teal);
+}
+
+/* ---------- Chart ---------- */
+
+.logs-readout {
+  margin: 0;
+  min-height: 1.3em;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-readout strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.logs-chart {
+  display: grid;
+  gap: 4px;
+}
+
+.logs-chart-max {
+  justify-self: end;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1;
+}
+
+.logs-bars {
+  --gap: 2px;
+  position: relative;
+  height: 128px;
+  display: flex;
+  align-items: stretch;
+  gap: var(--gap);
+  border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
+  border-bottom: 1px solid var(--line);
+  border-radius: 2px;
+}
+
+.logs-bars:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* Each bar's column is its hover target, taller than the bar. */
+.logs-bar {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  cursor: default;
+}
+
+.logs-bar > span {
+  display: block;
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--teal) 78%, var(--surface));
+  transition: background-color 120ms ease;
+}
+
+.logs-bar:hover > span,
+.logs-bar.picked > span {
+  background: var(--teal-text);
+}
+
+.logs-bar.picked {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  border-radius: 3px 3px 0 0;
+}
+
+.logs-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Rows (Breakdown and events) ---------- */
+
+.logs-rows,
+.logs-events,
+.logs-engines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.logs-rows,
+.logs-events {
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+.logs-row,
+.logs-event {
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  min-width: 0;
+}
+
+.logs-row-head {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  row-gap: 1px;
+  align-items: baseline;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.logs-row-head:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+.logs-row-head:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.logs-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.logs-row-cost {
+  font-weight: 600;
+}
+
+.logs-row-meta {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-event-line {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.logs-event.bad .logs-row-name {
+  color: var(--danger);
+}
+
+.logs-engines {
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 0.78rem;
+}
+
+.logs-engines li {
+  display: grid;
+  gap: 1px;
+}
+
+.logs-engines .logs-row-meta {
+  grid-column: auto;
+}
+
+/* ---------- Opened rows ---------- */
+
+.logs-detail {
+  display: grid;
+  gap: 8px;
+  margin: 0 4px 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  min-width: 0;
+}
+
+.logs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-table th,
+.logs-table td {
+  padding: 3px 0;
+  text-align: right;
+  font-weight: 500;
+}
+
+.logs-table th[scope="row"],
+.logs-table thead th:first-child {
+  text-align: left;
+}
+
+.logs-table thead th {
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.logs-table td {
+  padding-left: 10px;
+  white-space: nowrap;
+}
+
+.logs-table tfoot th,
+.logs-table tfoot td {
+  border-top: 1px solid var(--line);
+  padding-top: 5px;
+  font-weight: 650;
+}
+
+/* ---------- Facts (name and value rows) ---------- */
+
+.logs-facts {
+  margin: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 0.75rem;
+}
+
+.logs-facts > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 42%) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.logs-facts dt {
+  color: var(--muted);
+}
+
+.logs-facts dd {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Voice beside hearing when there's room; one above the other in the drawer. */
+.logs-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+}
+
+/* ---------- More numbers ---------- */
+
+.logs-more-numbers > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  border-radius: 8px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.logs-more-numbers > summary::-webkit-details-marker {
+  display: none;
+}
+
+.logs-more-numbers > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 2px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 150ms ease;
+}
+
+.logs-more-numbers[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.logs-more-numbers > summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ---------- Actions ---------- */
+
+.logs-more,
+.logs-export {
+  align-self: flex-start;
+  text-decoration: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logs-bar > span,
+  .logs-more-numbers > summary::before {
+    transition: none;
+  }
+}
+
+/* Breakdown and event filters: the same track, each choice as wide as its word. */
+.logs-seg.fit {
+  display: flex;
+}
+
+.logs-seg.fit .logs-seg-item {
+  flex: 1 1 auto;
+  padding: 0 6px;
+}

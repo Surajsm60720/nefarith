@@ -2096,10 +2096,11 @@ export default function App() {
           onCastChanged={() => setCastTick((tick) => tick + 1)}
         />
       ) : (
-        <LogsPanel refreshKey={logsTick} />
+        <LogsPanel refreshKey={logsTick} open={railOpen} nameFor={nameFor} />
       ),
     // The callbacks use only state setters and refs, so they never go stale.
-    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick],
+    // railOpen only matters to the Logs (they stop polling while the drawer is shut).
+    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
   );
 
   return (

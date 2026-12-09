@@ -348,6 +348,30 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    // MARK: Downloads
+
+    /// A Save sheet for a file the page downloads (Logs › Export CSV). WKDownload won't write over a
+    /// file, so one the owner chose to replace is moved to the Trash first.
+    fileprivate func chooseDownloadDestination(_ suggested: String, completion: @escaping @MainActor (URL?) -> Void) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggested.isEmpty ? "download" : suggested
+        panel.canCreateDirectories = true
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        if suggested.lowercased().hasSuffix(".csv") { panel.allowedContentTypes = [.commaSeparatedText] }
+        let finish: @MainActor (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return completion(nil) }
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            }
+            completion(url)
+        }
+        if let window, window.isVisible {
+            panel.beginSheetModal(for: window) { response in MainActor.assumeIsolated { finish(response) } }
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
     // MARK: Swipes
 
     /// The drawer leaves to the left and the Script to the right, so each closes with a swipe that
@@ -412,7 +436,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// WebKit delegates; kept separate so the controller isn't retained by WebKit.
-    private final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+    private final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         weak var owner: TheatreWindowController?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -449,12 +473,52 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             decidePolicyFor action: WKNavigationAction,
             decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
         ) {
+            // A link the page marks `download` (the Logs' Export CSV) saves a file instead of leaving the page.
+            if action.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
             if let url = action.request.url, let host = url.host(), !Self.isLocal(host), url.scheme?.hasPrefix("http") == true {
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
                 return
             }
             decisionHandler(.allow)
+        }
+
+        /// A response the hub sends as an attachment (the usage CSV) is saved, never shown in place of the stage.
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor response: WKNavigationResponse,
+            decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void
+        ) {
+            let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
+            decisionHandler(disposition.lowercased().hasPrefix("attachment") ? .download : .allow)
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = self
+        }
+
+        /// Where to save it: the owner picks, in a Save sheet on the stage window.
+        func download(
+            _ download: WKDownload,
+            decideDestinationUsing response: URLResponse,
+            suggestedFilename: String,
+            completionHandler: @escaping @MainActor (URL?) -> Void
+        ) {
+            MainActor.assumeIsolated {
+                guard let owner else { return completionHandler(nil) }
+                owner.chooseDownloadDestination(suggestedFilename, completion: completionHandler)
+            }
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            NSLog("Nefarith: download failed: \(error.localizedDescription)")
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

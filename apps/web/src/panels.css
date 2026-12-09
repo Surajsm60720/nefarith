@@ -193,78 +193,7 @@
   line-height: 1.35;
 }
 
-.logs-summary {
-  margin: 0;
-  display: grid;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--teal) 6%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--line) 70%, var(--surface));
-}
-
-.logs-summary > div {
-  display: grid;
-  grid-template-columns: 4.2rem minmax(0, 1fr);
-  gap: 8px;
-  font-size: 0.78rem;
-}
-
-.logs-summary dt {
-  margin: 0;
-  color: var(--muted);
-  font-weight: 600;
-}
-
-.logs-summary dd {
-  margin: 0;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.logs-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.logs-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  flex: 1;
-  min-height: 140px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  -webkit-overflow-scrolling: touch;
-}
-
-.logs-item {
-  display: grid;
-  gap: 2px;
-  padding: 8px 9px;
-  border-radius: 10px;
-  background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--line) 65%, var(--surface));
-  font-size: 0.74rem;
-  line-height: 1.35;
-}
-
-.logs-item.bad {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
-}
-
-.logs-time {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.logs-body {
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
+/* The Logs' own rules live in logs.css. */
 
 .logs-empty,
 .logs-error {
@@ -1509,8 +1438,7 @@
 }
 
 /* Cards in a section: a little lift off the panel. */
-.memory-item,
-.logs-item {
+.memory-item {
   box-shadow: 0 1px 1px rgb(0 0 0 / 0.03);
 }
 

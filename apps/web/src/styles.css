@@ -1,4 +1,5 @@
 @import "./panels.css";
+@import "./logs.css";
 
 /*
  * The house is a small theatre: a night sky that runs under the title bar and
@@ -136,7 +137,6 @@ button {
 .script,
 .memory-panel,
 .logs-panel,
-.logs-list,
 .settings-panel,
 .chats-panel,
 .thread-list,
