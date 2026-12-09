@@ -39,13 +39,15 @@ One client codebase. Responsive layout must work on desktop and phone viewports 
 
 ## Cast and task lanes
 
-| Id | Name | Lane | Enters the stage when | Model tier |
+| Id | Name | Lane | Enters the stage when | Thinking |
 | --- | --- | --- | --- | --- |
-| `nef` | Nefarith (Nef) | Daily chat, routing, done-checks, risky-action confirms | Default; returns after specialists finish | `fast` |
-| `yuri` | Yuri | Careful review, multi-process help, soft handoffs | Plan needs a second look; another agent asks for care | `fast` or `deep` if reviewing a long plan |
-| `capella` | Capella (Ellie) | Concrete task execution; friendship thaw over repeated use | Owner has a defined job to finish | `fast` |
-| `amethyst` | Amethyst (Amy) | Hard / multi-step / high-stakes work | Job is deep, long, or must not fail casually | `auto`: Haiku for chat, Sonnet when the task analyzer (`apps/hub/task-analyzer.ts`) reads real work |
-| `sonora` | Sonora (Sunny) | Fast first pass, drafts, momentum, asking for help | Speed matters more than depth | `fast` |
+| `nef` | Nefarith (Nef) | Daily chat, routing, done-checks, risky-action confirms | Default; returns after specialists finish | off |
+| `yuri` | Yuri | Careful review, multi-process help, soft handoffs | Plan needs a second look; another agent asks for care | off |
+| `capella` | Capella (Ellie) | Concrete task execution; friendship thaw over repeated use | Owner has a defined job to finish | off |
+| `amethyst` | Amethyst (Amy) | Hard / multi-step / high-stakes work | Job is deep, long, or must not fail casually | read per reply by the task analyzer (`apps/hub/task-analyzer.ts`): full for real work, light or off for chat |
+| `sonora` | Sonora (Sunny) | Fast first pass, drafts, momentum, asking for help | Speed matters more than depth | off |
+
+Every companion runs on one model, Haiku 5.5 (9 Dec 2026): Sonnet and the deep tier are gone. Asked for a better or bigger model, she says plainly that she runs on Haiku 5.5 and there's no bigger one to switch to, then answers.
 
 Personality lives in `character/<id>.md`. Capability tags on the registry drive routing, not vibes alone.
 
@@ -136,7 +138,7 @@ Provider is a **slot**. v1 supports:
 | Provider | When |
 | --- | --- |
 | **Ollama (local)** | Default for cast / handoff / personality testing on this Mac |
-| **Anthropic** | When the owner enables cloud; Haiku = `fast`, Sonnet = `deep` / long-session; `auto` picks per reply |
+| **Anthropic** | When the owner enables cloud; every reply on Haiku 5.5 |
 
 **Local guidance for this 24GB Air (re-measure; don’t trust blog M4 numbers blindly):**
 
@@ -201,7 +203,7 @@ Canonical config (TypeScript module or `agents/registry.json` — pick one in th
 id, displayName, shortName,
 characterPath,           # character/<id>.md
 voice: { provider, voiceId, language },
-modelTier: fast | deep | auto,
+readsTasks: boolean,     # Amy: thinking chosen per reply
 capabilities: string[],  # routing tags
 personality summary      # one line for Nef’s router context
 ```
@@ -225,7 +227,7 @@ Keep existing thread + SSE message routes. Extend:
 
 ## UI composition (cast page)
 
-Shipped 29 Nov 2026 as a theatre: a night stage lit in the on-stage agent's colour (fades on handoff), a visual-novel dialogue box showing the line being spoken, five cast tokens (speaker glows), and the script (conversation) beside it on wide screens or below it on phones. Chats, Memory, Logs, and Long session live in a menu drawer. Each companion is her Live2D model; until it is built, she is a lettered sigil that reacts to mood and voice level.
+Shipped 29 Nov 2026 as a theatre: a night stage lit in the on-stage agent's colour (fades on handoff), a visual-novel dialogue box showing the line being spoken, five cast tokens (speaker glows), and the script (conversation) beside it on wide screens or below it on phones. Chats, Memory and Logs live in a menu drawer. Each companion is her Live2D model; until it is built, she is a lettered sigil that reacts to mood and voice level.
 
 Original v1 brief:
 

@@ -5,7 +5,7 @@ For product shape (five agents, handoffs, stage rules, usage meter), **`V1-ARCHI
 
 ## What this is
 
-A personal companion hub on a Mac. Five agents share one web client; the owner talks to whoever is on stage. Chat is Anthropic (Haiku fast / Sonnet deep). Speech is a slot: **Kokoro locally** for cast audition, **ElevenLabs** when opted in. Secrets stay in `.env` on this machine — never in git or chat.
+A personal companion hub on a Mac. Five agents share one web client; the owner talks to whoever is on stage. Chat is Anthropic, every reply on one model (Haiku 5.5). Speech is a slot: **Kokoro locally** for cast audition, **ElevenLabs** when opted in. Secrets stay in `.env` on this machine — never in git or chat.
 
 ## Current decisions
 
@@ -37,7 +37,7 @@ Copy `.env.example` → `.env`. Keys used today:
 | Name | Purpose |
 | --- | --- |
 | `ANTHROPIC_API_KEY` | Claude |
-| `NEF_MODEL_FAST` / `NEF_MODEL_DEEP` | Haiku / Sonnet ids |
+| `NEF_MODEL_FAST` | The one chat model (Haiku 5.5); `NEF_MODEL_DEEP` is no longer read |
 | `NEF_SPEECH` | `qwen` (default, falls back to Kokoro), `kokoro`, or `elevenlabs` |
 | `NEF_QWEN`, `NEF_QWEN_MODEL`, `NEF_QWEN_SEED`, `NEF_QWEN_TEMPERATURE` | Speech-server Qwen controls (`NEF_QWEN=0` disables) |
 | `NEF_ANTHROPIC_BASE_URL` | Optional gateway; falls back to `ANTHROPIC_BASE_URL` |
