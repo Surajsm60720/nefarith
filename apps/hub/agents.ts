@@ -9,24 +9,17 @@ export type AgentId = (typeof AGENT_IDS)[number];
 
 export type VoiceLocale = "en" | "jp";
 
-export type VoiceProfile = {
-  voiceId: string;
-  /** Kokoro lang_code: a=US English, b=British, j=Japanese. */
-  voiceLang: string;
-  /** Kokoro speaking rate. 1 is neutral. */
-  speed: number;
-};
+/** The speech server's language code: "j" for Japanese, "en" for English. */
+export type SpeechLang = "en" | "j";
 
 export type VoiceMood = "quiet" | "bright" | "concerned";
 
 /**
- * Her Japanese voice on the expressive engine, picked by ear on 10 Dec 2026 (tmp/jpvoice):
- * her Kokoro preset (`voices.jp`), or Irodori-TTS from a Japanese caption, made fresh on every
- * line ("caption") or cloned from one reference Irodori made from it ("clone").
+ * Her Japanese voice, picked by ear on 10 Dec 2026 (tmp/jpvoice): Irodori-TTS from a Japanese
+ * caption, made fresh on every line ("caption") or cloned from one reference Irodori made from
+ * it ("clone").
  */
-export type JapaneseVoice =
-  | { engine: "kokoro" }
-  | { engine: "irodori"; mode: "caption" | "clone"; caption: string };
+export type JapaneseVoice = { engine: "irodori"; mode: "caption" | "clone"; caption: string };
 
 /** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */
 export type VoiceDesign = {
@@ -34,8 +27,8 @@ export type VoiceDesign = {
   /** Median pitch the reference voice should land near; spreads the cast apart. */
   pitchHz: number;
   moods: Record<VoiceMood, string>;
-  /** Japanese replies use this instead of the Qwen clone (the voice server falls back to it when unavailable). */
-  ja?: JapaneseVoice;
+  /** Japanese replies are spoken in this voice (Irodori-TTS), never the Qwen clone. */
+  ja: JapaneseVoice;
 };
 
 /** What the companion says on stage while idle, by local time of day. */
@@ -57,7 +50,6 @@ export type AgentRecord = {
    * fully on real work. Every companion runs on the same one model.
    */
   readsTasks: boolean;
-  voices: Record<VoiceLocale, VoiceProfile>;
   design: VoiceDesign;
   idleLines: IdleLines;
   capabilities: string[];
@@ -77,14 +69,13 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     accent: "#0a5c5c",
     file: "nefarith.md",
     readsTasks: false,
-    voices: {
-      // Warm lead — slightly measured so she feels deliberate.
-      en: { voiceId: "af_heart", voiceLang: "a", speed: 0.94 },
-      jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 0.94 },
-    },
     design: {
       pitchHz: 195,
-      ja: { engine: "kokoro" },
+      ja: {
+        engine: "irodori",
+        mode: "caption",
+        caption: "二十代半ばの女性。低めで温かく、少しハスキーな声。落ち着いていて、ゆったりと、少しクールに話す。",
+      },
       base: "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. Relaxed, laid-back and dry, unhurried.",
       moods: {
         quiet: "Low and soft, half-murmured.",
@@ -110,11 +101,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     accent: "#5a4a7a",
     file: "yuri.md",
     readsTasks: false,
-    voices: {
-      // Mature British warmth — slower, careful older-sister lane.
-      en: { voiceId: "bf_emma", voiceLang: "b", speed: 0.86 },
-      jp: { voiceId: "jf_tebukuro", voiceLang: "j", speed: 0.86 },
-    },
     design: {
       pitchHz: 230,
       ja: {
@@ -147,11 +133,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     accent: "#8a3a4a",
     file: "capella.md",
     readsTasks: false,
-    voices: {
-      // Brisk tsundere edge — sky is the sharp young preset.
-      en: { voiceId: "af_sky", voiceLang: "a", speed: 1.14 },
-      jp: { voiceId: "jf_nezumi", voiceLang: "j", speed: 1.14 },
-    },
     design: {
       pitchHz: 270,
       ja: {
@@ -185,11 +166,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     file: "amethyst.md",
     // Thinks fully on real work, on the same model as everyone.
     readsTasks: true,
-    voices: {
-      // Soft, gentle delivery for the shy hard worker.
-      en: { voiceId: "af_river", voiceLang: "a", speed: 0.84 },
-      jp: { voiceId: "jf_gongitsune", voiceLang: "j", speed: 0.84 },
-    },
     design: {
       pitchHz: 245,
       ja: {
@@ -222,11 +198,6 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     accent: "#c47820",
     file: "sonora.md",
     readsTasks: false,
-    voices: {
-      // Bright and upbeat — aoede reads more playful than stock nova.
-      en: { voiceId: "af_aoede", voiceLang: "a", speed: 1.18 },
-      jp: { voiceId: "jf_alpha", voiceLang: "j", speed: 1.18 },
-    },
     design: {
       pitchHz: 393,
       ja: {
@@ -279,13 +250,14 @@ export function normalizeVoiceLocale(value: string | null | undefined): VoiceLoc
   return value === "jp" ? "jp" : "en";
 }
 
-export function voiceFor(agent: AgentRecord, locale: VoiceLocale): VoiceProfile {
-  return agent.voices[locale];
+/** The speech server's language for a reply spoken in this locale. */
+export function speechLang(locale: VoiceLocale): SpeechLang {
+  return locale === "jp" ? "j" : "en";
 }
 
-export function speechCacheKey(messageId: string, profile: VoiceProfile, engine = "kokoro"): string {
-  const base = `${messageId}:${profile.voiceId}:${profile.voiceLang}:${profile.speed}`;
-  return engine === "kokoro" ? base : `${base}:${engine}`;
+/** Cache key for a reply's audio: the message, its spoken language and the speech engine. */
+export function speechCacheKey(messageId: string, locale: VoiceLocale, engine: string): string {
+  return `${messageId}:${speechLang(locale)}:${engine}`;
 }
 
 /** Who the other companions are and what lands in each one's lane, from the speaker's point of view. */
@@ -485,7 +457,6 @@ export function loadAgents(root: string): Map<AgentId, AgentRecord> {
 export function listAgents(agents: Map<AgentId, AgentRecord>) {
   return AGENT_IDS.map((id) => {
     const agent = agents.get(id)!;
-    const en = agent.voices.en;
     return {
       id: agent.id,
       displayName: agent.displayName,
@@ -493,10 +464,6 @@ export function listAgents(agents: Map<AgentId, AgentRecord>) {
       defaultShortName: DEFAULT_SHORT_NAMES[agent.id],
       accent: agent.accent,
       readsTasks: agent.readsTasks,
-      voiceId: en.voiceId,
-      voiceLang: en.voiceLang,
-      voiceSpeed: en.speed,
-      voices: agent.voices,
       capabilities: agent.capabilities,
       summary: agent.summary,
     };

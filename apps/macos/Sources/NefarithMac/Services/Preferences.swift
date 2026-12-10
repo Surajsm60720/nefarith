@@ -35,7 +35,6 @@ final class Preferences {
         keepListening = defaults.object(forKey: Key.keepListening) as? Bool ?? true
         listenForWakePhrases = defaults.bool(forKey: Key.listenForWakePhrases)
         wakeOnlyOnPower = defaults.bool(forKey: Key.wakeOnlyOnPower)
-        voicePack = defaults.string(forKey: Key.voicePack).flatMap(VoicePack.init(rawValue:)) ?? .recommended
         capabilityToggles = Self.decode(defaults.data(forKey: Key.capabilityToggles)) ?? [:]
         // Steps were added to the tour: an owner midway through the older one resumes on the same step.
         setupStep = SetupStep.migrated(
@@ -112,7 +111,6 @@ final class Preferences {
     var companionShortcuts: [Companion: KeyShortcut] {
         didSet { defaults.set(Self.encode(companionShortcuts), forKey: Key.companionShortcuts) }
     }
-    var voicePack: VoicePack { didSet { defaults.set(voicePack.rawValue, forKey: Key.voicePack) } }
     /// Capabilities the owner switched off in the app even though macOS allows them.
     var capabilityToggles: [String: Bool] {
         didSet { defaults.set(Self.encode(capabilityToggles), forKey: Key.capabilityToggles) }
@@ -158,7 +156,6 @@ final class Preferences {
         static let keepListening = "keepListening"
         static let listenForWakePhrases = "listenForWakePhrases"
         static let wakeOnlyOnPower = "wakeOnlyOnPower"
-        static let voicePack = "voicePack"
         static let capabilityToggles = "capabilityToggles"
         /// Which tour `setupStep` counts in (`SetupStep.layout`); missing means the first, nine-step one.
         static let setupStepLayout = "setupStepLayout"
@@ -205,33 +202,6 @@ enum ReplyLanguage: String, CaseIterable, Identifiable, Sendable {
         case .jp: "New chats start in Japanese."
         }
     }
-}
-
-/// Which local speech models to install.
-enum VoicePack: String, CaseIterable, Identifiable, Sendable {
-    case recommended, light
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .recommended: "Expressive"
-        case .light: "Light"
-        }
-    }
-    var detail: String {
-        switch self {
-        case .recommended: "Voices designed for each companion, with moods. Best on 16 GB or more."
-        case .light: "Preset voices. Smaller and quicker to load."
-        }
-    }
-    var models: [VoiceModel] {
-        switch self {
-        case .recommended: [.kokoro, .qwenDesign, .qwenClone, .qwenASR]
-        case .light: [.kokoro, .qwenASR]
-        }
-    }
-    /// The hub's speech slot for this pack (NEF_SPEECH).
-    var speechSlot: String { self == .recommended ? "qwen" : "kokoro" }
-    var approxBytes: Int64 { models.reduce(0) { $0 + $1.approxBytes } }
 }
 
 import ServiceManagement

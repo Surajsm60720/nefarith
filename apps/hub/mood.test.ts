@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, it } from "vitest";
-import { loadAgents, requireAgent, systemPromptFor, voiceFor } from "./agents.ts";
+import { loadAgents, requireAgent, systemPromptFor } from "./agents.ts";
 import type { createAnthropic } from "./anthropic.ts";
 import { buildModelMessages } from "./turn.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
-import { deliveryFor, replyMoodOf, segmentsFor } from "./delivery.ts";
+import { deliveryFor, replyMoodOf } from "./delivery.ts";
 import { createLiveSpeech } from "./live-speech.ts";
 import { clampIntensity, legacyEmotion, MOODS, moodFor, settleMood } from "./mood.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -78,19 +78,7 @@ describe("delivery", () => {
     assert.ok(deliveryFor({ mood: "laughing", intensity: 0.9 }).tempo > 1);
   });
 
-  it("paces Kokoro segments by the reply's mood, and old replies by their sentence emotions", () => {
-    const capella = requireAgent(agents, "capella");
-    const profile = voiceFor(capella, "en");
-    const sentences = JSON.stringify([
-      { index: 0, emotion: "bright", text: "Hmph.", charStart: 0 },
-      { index: 1, emotion: "bright", text: "Fine.", charStart: 6 },
-    ]);
-    const whisper = segmentsFor(capella, "en", profile, "Hmph. Fine.", sentences, { mood: "whisper", intensity: 1 });
-    assert.equal(whisper.length, 1);
-    const tempo = deliveryFor({ mood: "whisper", intensity: 1 }, "capella").tempo;
-    assert.equal(whisper[0]?.speed, Math.round(profile.speed * tempo * 100) / 100);
-    const old = segmentsFor(capella, "en", profile, "Hmph. Fine.", sentences);
-    assert.ok((old[0]?.speed ?? 0) > profile.speed);
+  it("reads a reply's stored mood", () => {
     assert.deepEqual(replyMoodOf({ mood: "angry", mood_intensity: 0.4 }), { mood: "angry", intensity: 0.4 });
     assert.equal(replyMoodOf({ mood: null }), null);
     assert.equal(replyMoodOf({ mood: "bright" }), null);

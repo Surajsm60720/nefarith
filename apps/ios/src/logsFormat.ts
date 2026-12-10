@@ -433,6 +433,8 @@ export function speechEngine(event: Pick<UsageEvent, 'model' | 'provider'>): str
 /** An engine's name in words. */
 export function engineName(engine: string): string {
   if (engine === 'qwen3-tts') return 'Qwen3 TTS'
+  if (engine === 'irodori') return 'Irodori TTS'
+  // Clips from before 10 Dec 2026, when Kokoro was one of the voices.
   if (engine === 'kokoro') return 'Kokoro'
   return engine
 }

@@ -565,12 +565,11 @@ private struct AtAGlance: View {
     }
 
     private var voiceState: String {
-        let pack = model.prefs.voicePack.title
         switch model.services.voice {
-        case .running, .attached: return "\(pack) · Running"
-        case .starting: return "\(pack) · Starting"
-        case .failed: return "\(pack) · Off"
-        case .stopped: return "\(pack) · Stopped"
+        case .running, .attached: return "Running"
+        case .starting: return "Starting"
+        case .failed: return "Off"
+        case .stopped: return "Stopped"
         }
     }
 }
@@ -582,7 +581,6 @@ private struct VoicePane: View {
     let actions: AppDelegate
 
     var body: some View {
-        @Bindable var prefs = model.prefs
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             VoicesPanel()
             SpeechPanel()
@@ -597,14 +595,6 @@ private struct VoicePane: View {
                         .disabled(model.services.voice == .attached)
                         .help(model.services.voice == .attached ? "Started in Terminal; restart it there." : "")
                 }
-            }
-        }
-        .onChange(of: prefs.voicePack) {
-            // The pack decides which engine the hub speaks with (a shared setting, applied
-            // without restarting the hub) and whether the voice server loads Qwen.
-            Task {
-                try? await SharedSettings.update(["speech": prefs.voicePack.speechSlot])
-                await model.services.restartVoice(repo: model.repo)
             }
         }
     }

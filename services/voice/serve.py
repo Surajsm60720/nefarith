@@ -1,15 +1,17 @@
-"""Keep Kokoro (and, when available, Qwen3-TTS VoiceDesign) loaded and serve
-OpenAI-shaped speech for the Nefarith hub.
+"""Serve OpenAI-shaped speech for the Nefarith hub.
 
-Requests may carry `segments`: [{text, speed, instruct}]. Each segment is one
-mood run of a reply. Kokoro uses `speed`; Qwen uses `instruct`, a plain-language
-voice description plus mood. Segments are joined with a short pause.
+English replies are cloned by Qwen3-TTS from each companion's designed
+reference clip (VoiceDesign makes the clip once, when it is missing). Japanese
+replies are spoken by Irodori-TTS from her Japanese caption. Every request
+carries the companion's `design` ({key, description, pitchHz, ja}); without
+one there is no voice to speak in, and the request is refused.
+
+Requests may carry `segments`: [{text, instruct}], the reply's mood runs; the
+text of all runs is spoken as one reply.
 
 Requests may also carry `delivery`: {tempo, gain, pitch}, the reply's mood as
-pace, volume and a small pitch shift in semitones (dsp.py). Every engine takes
-the gain and pitch. Kokoro already speaks at the mood's pace (its segment
-speeds); the Qwen clone can't take a speed or a style instruction, so its
-audio is time-stretched to the tempo, pitch kept.
+pace, volume and a small pitch shift in semitones (dsp.py). Neither model takes
+a speed, so the audio is time-stretched to the tempo, pitch kept.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-# Versioned code lives here; HF cache + wav clips live under tmp/kokoro.
+# Versioned code lives here; the HF cache lives under tmp/kokoro (the folder's old name).
 CODE_ROOT = Path(__file__).resolve().parent
 # `python -I` leaves the script's folder off the path; the DSP lives beside it.
 if str(CODE_ROOT) not in sys.path:
@@ -87,69 +89,9 @@ from mlx_audio.utils import get_model_path  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))
-MODEL_ID = voice_model("kokoro").repo
-# Pinned revisions (models.py) keep a reinstall sounding the same.
-MODEL_REV = voice_model("kokoro").revision
 LIMIT = 4096
-DEFAULT_VOICE = "af_heart"
-DEFAULT_LANG = "a"
-DEFAULT_SPEED = 1.0
 
-# Cast map used by the listen page and e2e script.
-CAST = [
-    {
-        "id": "nef",
-        "name": "Nefarith",
-        "voice": "af_heart",
-        "lang": "a",
-        "speed": 0.94,
-        "line": "I'm here. Tell me what you need, and I'll keep us on track.",
-        "jp_voice": "jf_alpha",
-        "jp_line": "大丈夫。何が必要か教えて。私がまとめるから。",
-    },
-    {
-        "id": "yuri",
-        "name": "Yuri",
-        "voice": "bf_emma",
-        "lang": "b",
-        "speed": 0.86,
-        "line": "Let me look this over carefully before anyone rushes ahead.",
-        "jp_voice": "jf_tebukuro",
-        "jp_line": "急がなくていい。私が先にきちんと確認するわ。",
-    },
-    {
-        "id": "capella",
-        "name": "Capella",
-        "voice": "af_sky",
-        "lang": "a",
-        "speed": 1.14,
-        "line": "Fine. Give me the checklist and I'll finish it.",
-        "jp_voice": "jf_nezumi",
-        "jp_line": "べ、別にあんたのためじゃないけど。チェックリスト出して。",
-    },
-    {
-        "id": "amethyst",
-        "name": "Amethyst",
-        "voice": "af_river",
-        "lang": "a",
-        "speed": 0.84,
-        "line": "I can take the hard part. I won't let this slip.",
-        "jp_voice": "jf_gongitsune",
-        "jp_line": "難しいところ、私がやる。落とさないから。",
-    },
-    {
-        "id": "sonora",
-        "name": "Sonora",
-        "voice": "af_aoede",
-        "lang": "a",
-        "speed": 1.18,
-        "line": "Quick pass coming up — want me to draft something now?",
-        "jp_voice": "jf_alpha",
-        "jp_line": "さっと下書きするね！今やる？",
-    },
-]
-
-# Kokoro and Qwen3-TTS both speak at 24 kHz.
+# Qwen3-TTS speaks at 24 kHz; Irodori is resampled to it.
 SAMPLE_RATE = 24000
 # One lock for every model: MLX shares the GPU, and one model step at a time
 # keeps memory flat on a 24 GB Air. It is held per rendered chunk, never while
@@ -188,7 +130,6 @@ REF_SEEDS = [7, 11, 23, 42, 99, 123]
 QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
 # A fixed seed per render keeps a designed voice from drifting between lines.
 QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
-SEGMENT_GAP_S = 0.18
 # Japanese replies for the companions whose Japanese voice is Irodori (picked by ear,
 # 10 Dec 2026). It speaks at 48 kHz; its audio is resampled to SAMPLE_RATE.
 IRODORI_ID = voice_model("irodori").repo
@@ -197,7 +138,6 @@ IRODORI_RATE = 48000
 IRODORI_SEED = 7
 IRODORI_REF_TEXT = "うん、ちゃんと聞いてるよ。今日あったこと、ゆっくり話して。次にどうするか、一緒に考えよう。"
 TTS_REPOS = {
-    "kokoro": (MODEL_ID, MODEL_REV),
     "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
     "design": (QWEN_ID, QWEN_REV),
     "irodori": (IRODORI_ID, IRODORI_REV),
@@ -206,7 +146,7 @@ TTS_REPOS = {
 
 class TtsSlot:
     """At most one speech model in memory. Asking for another frees the one
-    held before loading it, so Kokoro, the Qwen clone, VoiceDesign and Irodori
+    held before loading it, so the Qwen clone, VoiceDesign and Irodori
     never sit in memory together (speech recognition is separate and stays loaded).
 
     Callers hold tts_lock (a reply, a design, startup), so a swap never lands
@@ -247,7 +187,6 @@ class TtsSlot:
 
 
 tts = TtsSlot()
-qwen_status = "off" if os.environ.get("NEF_QWEN", "1") == "0" else "loading"
 
 
 def downloaded(repo: str, rev: str | None) -> str:
@@ -259,28 +198,38 @@ def downloaded(repo: str, rev: str | None) -> str:
         return load_error(exc)
 
 
-kokoro_status = downloaded(MODEL_ID, MODEL_REV)
+# Whether the Qwen clone's files are on disk; the server is usable only when they are.
+qwen_files = downloaded(QWEN_CLONE_ID, QWEN_CLONE_REV)
+# loading, ready, missing or "failed: …" (the clone loads in the background at start).
+qwen_status = "loading" if qwen_files == "ready" else qwen_files
 irodori_status = downloaded(IRODORI_ID, IRODORI_REV)
-if kokoro_status != "ready":
-    print(f"Kokoro not available: {kokoro_status}", flush=True)
+if qwen_files != "ready":
+    print(f"Qwen3-TTS not available: {qwen_files}", flush=True)
+
+
+def refresh_downloads() -> None:
+    """Pick up a model downloaded while the server runs (Settings › Voice)."""
+    global qwen_files, qwen_status, irodori_status
+    if qwen_files != "ready":
+        qwen_files = downloaded(QWEN_CLONE_ID, QWEN_CLONE_REV)
+        if qwen_files == "ready" and qwen_status == "missing":
+            qwen_status = "ready"  # loads on the first reply
+    if irodori_status != "ready":
+        irodori_status = downloaded(IRODORI_ID, IRODORI_REV)
 
 
 def load_qwen() -> None:
-    """Load the clone model that speaks every reply, in place of whatever the
-    slot holds. VoiceDesign loads only when a new character voice must be
-    designed, then is released."""
+    """Load the clone model that speaks every English reply. VoiceDesign loads
+    only when a new character voice must be designed, then is released."""
     global qwen_status
     try:
-        get_model_path(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)  # download (first run) outside the locks
         with tts_lock:
             tts.get("qwen")
-            # Set before the lock is let go, or a reply waiting on it would
-            # take the Kokoro path and swap the clone straight back out.
             qwen_status = "ready"
         print(f"Qwen3-TTS ready (clone {QWEN_CLONE_ID})", flush=True)
-    except Exception as exc:  # noqa: BLE001 — Kokoro serves if Qwen can't load
+    except Exception as exc:  # noqa: BLE001 — reported in /health and on each request
         qwen_status = load_error(exc)
-        print(f"Qwen3-TTS unavailable, using Kokoro: {exc}", flush=True)
+        print(f"Qwen3-TTS unavailable: {exc}", flush=True)
 
 
 def designer():
@@ -297,13 +246,6 @@ def release_designer() -> None:
 
 if qwen_status == "loading":
     threading.Thread(target=load_qwen, daemon=True).start()
-elif kokoro_status == "ready":
-    with tts_lock:
-        try:
-            tts.get("kokoro")
-        except Exception as exc:  # noqa: BLE001
-            kokoro_status = load_error(exc)
-            print(f"Kokoro not loaded: {kokoro_status}", flush=True)
 
 # Speech-to-text for the owner's voice. Loads in the background like Qwen and
 # shares the model lock, so a transcription never runs on the GPU at the same
@@ -429,29 +371,6 @@ if stt_status == "loading":
     threading.Thread(target=load_stt, daemon=True).start()
 
 
-def clamp_speed(value: object) -> float:
-    try:
-        speed = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return DEFAULT_SPEED
-    return max(0.5, min(2.0, speed))
-
-
-def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED, guard: RenderGuard | None = None) -> np.ndarray:
-    gen = synth_chunks(text, voice, lang, speed)
-    chunks = list(guard.watch(gen) if guard else gen)
-    if not chunks:
-        raise RuntimeError("Kokoro produced no audio")
-    return np.concatenate(chunks)
-
-
-def synth_chunks(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED):
-    """Kokoro audio one model chunk at a time (about a sentence group each)."""
-    kokoro = tts.get("kokoro")
-    for result in locked(kokoro.generate(text=text, voice=voice, lang_code=lang, speed=speed)):
-        yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
-
-
 def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
     """Design (once) and return the reference clip for a character's voice.
 
@@ -565,40 +484,65 @@ def synth_clone(text: str, ref: Path, lang: str, guard: RenderGuard | None = Non
 STREAM_INTERVAL_S = float(os.environ.get("NEF_QWEN_STREAM_INTERVAL", "0.4"))
 
 
-def stream_audio(
-    segments: list[dict],
-    engine: str,
-    voice: str,
-    lang: str,
-    speed: float,
-    design: dict | None,
-    delivery: dict | None = None,
-    cancelled=None,
-):
+class SpeechRefused(Exception):
+    """A request this server can't speak: `status` is the HTTP answer."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+DOWNLOAD_HINT = "Download it in Settings › Voice, or run npm run voices:download."
+
+
+def japanese_voice(lang: str, design: dict | None) -> dict | None:
+    """Her Japanese voice for a Japanese reply: {"engine": "irodori", "caption",
+    "mode": "caption"|"clone"}. None for an English reply."""
+    if lang != "j":
+        return None
+    ja = design.get("ja") if design else None
+    if not isinstance(ja, dict) or ja.get("engine") != "irodori" or not str(ja.get("caption") or "").strip():
+        raise SpeechRefused(400, "This companion has no Japanese voice (design.ja with an Irodori caption).")
+    return ja
+
+
+def check_request(lang: str, design: dict | None) -> dict | None:
+    """Refuse what can't be spoken before any model work: no design (400), or
+    the model it needs isn't downloaded (503). Returns her Japanese voice for a
+    Japanese reply."""
+    if not design:
+        raise SpeechRefused(400, "A voice design is required: {key, description, pitchHz, ja}.")
+    refresh_downloads()
+    ja = japanese_voice(lang, design)
+    if ja is not None:
+        if irodori_status != "ready":
+            raise SpeechRefused(503, f"The Japanese voice (Irodori-TTS) isn't downloaded. {DOWNLOAD_HINT}")
+        return ja
+    if qwen_files != "ready":
+        raise SpeechRefused(503, f"The English voice (Qwen3-TTS) isn't downloaded. {DOWNLOAD_HINT}")
+    if qwen_status.startswith("failed"):
+        raise SpeechRefused(503, f"The English voice (Qwen3-TTS) didn't load: {qwen_status}")
+    return None
+
+
+def reply_text(segments: list[dict]) -> str:
+    text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
+    if not text:
+        raise SpeechRefused(400, "Nothing to say")
+    return text
+
+
+def stream_audio(segments: list[dict], lang: str, design: dict, delivery: dict | None = None, cancelled=None):
     """Yield float32 audio pieces as the model produces them, plus the engine used.
 
     Qwen streams roughly every STREAM_INTERVAL_S of audio, so playback can
-    start long before a clip finishes rendering. Kokoro yields per model chunk.
+    start long before a clip finishes rendering; Irodori yields per piece.
     The reply lock is held for the whole clip so replies never interleave; the
     model lock only while a chunk renders, never while it is shaped or sent.
     A render past its deadline, or whose client hung up, raises RenderCut.
     """
     with tts_lock:
-        yield from shape_stream(_stream_audio(segments, engine, voice, lang, speed, design, cancelled), delivery)
-
-
-def japanese_voice(engine: str, lang: str, design: dict | None) -> dict | None:
-    """Her Japanese voice when this is a Japanese reply on the expressive engine:
-    {"engine": "kokoro"} (her Kokoro preset) or {"engine": "irodori", "caption",
-    "mode": "caption"|"clone"}. None means the usual path."""
-    if engine != "qwen" or lang != "j" or not design or not isinstance(design.get("ja"), dict):
-        return None
-    ja = design["ja"]
-    if ja.get("engine") == "kokoro":
-        return ja
-    if ja.get("engine") == "irodori" and irodori_status == "ready" and str(ja.get("caption") or "").strip():
-        return ja
-    return None
+        yield from shape_stream(_stream_audio(segments, lang, design, cancelled), delivery)
 
 
 def irodori_reference(key: str, caption: str) -> Path:
@@ -642,62 +586,39 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
             yield tail
 
 
-def _stream_audio(
-    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
-):
-    ja = japanese_voice(engine, lang, design)
-    if ja and ja["engine"] == "irodori":
-        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
-        if not text:
-            raise RuntimeError("Nothing to say")
-        for samples in irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled)):  # type: ignore[union-attr]
+def _stream_audio(segments: list[dict], lang: str, design: dict, cancelled=None):
+    ja = japanese_voice(lang, design)
+    text = reply_text(segments)
+    key = str(design.get("key") or "voice")
+    if ja is not None:
+        for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled)):
             yield samples, "irodori"
         return
-    if engine == "qwen" and qwen_status == "ready" and design and not ja:
-        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
-        if not text:
-            raise RuntimeError("Nothing to say")
-        try:
-            target = float(design.get("pitchHz") or 0)
-        except (TypeError, ValueError):
-            target = 0.0
-        ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
-        guard = RenderGuard(text, cancelled)
-        for samples in clone_chunks(text, ref, lang, guard, STREAM_INTERVAL_S):
-            yield samples, "qwen"
-        return
-    gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
-    guard = RenderGuard(" ".join(str(seg.get("text") or "") for seg in segments), cancelled)
-    first = True
-    for segment in segments:
-        text = str(segment.get("text") or "").strip()[:LIMIT]
-        if not text:
-            continue
-        if not first:
-            yield gap, "kokoro"
-        first = False
-        produced = False
-        for chunk in guard.watch(synth_chunks(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed)))):
-            produced = True
-            yield chunk, "kokoro"
-        if not produced:
-            raise RuntimeError("Kokoro produced no audio")
+    for samples in clone_chunks(text, english_reference(design), lang, RenderGuard(text, cancelled), STREAM_INTERVAL_S):
+        yield samples, "qwen"
 
 
-def shaper_for(delivery: dict | None, used: str) -> Shaper:
-    """The delivery stage for a reply. Kokoro already speaks at the mood's pace
-    (its segment speeds), so it only takes pitch and gain from here."""
+def english_reference(design: dict) -> Path:
+    try:
+        target = float(design.get("pitchHz") or 0)
+    except (TypeError, ValueError):
+        target = 0.0
+    return reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
+
+
+def shaper_for(delivery: dict | None) -> Shaper:
+    """The delivery stage for a reply: mood pace, pitch and gain."""
     tempo, gain, semitones = clamp_delivery(delivery)
-    return Shaper(tempo if used in ("qwen", "irodori") else 1.0, semitones, gain, SAMPLE_RATE)
+    return Shaper(tempo, semitones, gain, SAMPLE_RATE)
 
 
 def shape_stream(pieces, delivery: dict | None):
     """Apply a reply's delivery to streamed (samples, engine) pieces."""
     shaper: Shaper | None = None
-    used = "kokoro"
+    used = "qwen"
     try:
         for samples, used in pieces:
-            shaper = shaper or shaper_for(delivery, used)
+            shaper = shaper or shaper_for(delivery)
             yield shaper.push(samples), used
         if shaper is not None:
             yield shaper.flush(), used
@@ -712,63 +633,25 @@ def pcm16(samples: np.ndarray) -> bytes:
 
 
 def synth_segments(
-    segments: list[dict],
-    engine: str,
-    voice: str,
-    lang: str,
-    speed: float,
-    design: dict | None = None,
-    delivery: dict | None = None,
-    cancelled=None,
+    segments: list[dict], lang: str, design: dict, delivery: dict | None = None, cancelled=None
 ) -> tuple[np.ndarray, str]:
-    """Render a reply. Returns audio and the engine used.
-
-    With a voice design and Qwen loaded, the text is cloned from that
-    character's reference in one pass. Otherwise Kokoro renders each mood run
-    at its own pace and the runs are joined.
-    """
+    """Render a whole reply. Returns audio and the engine used."""
     with tts_lock:
-        audio, used = _synth_segments(segments, engine, voice, lang, speed, design, cancelled)
+        audio, used = _synth_segments(segments, lang, design, cancelled)
     # Shaping runs after both locks are released.
-    shaper = shaper_for(delivery, used)
+    shaper = shaper_for(delivery)
     return np.concatenate([shaper.push(audio), shaper.flush()]), used
 
 
-def _synth_segments(
-    segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
-) -> tuple[np.ndarray, str]:
-    ja = japanese_voice(engine, lang, design)
-    if ja and ja["engine"] == "irodori":
-        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
-        if not text:
-            raise RuntimeError("Nothing to say")
-        chunks = list(irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled)))  # type: ignore[union-attr]
+def _synth_segments(segments: list[dict], lang: str, design: dict, cancelled=None) -> tuple[np.ndarray, str]:
+    ja = japanese_voice(lang, design)
+    text = reply_text(segments)
+    if ja is not None:
+        chunks = list(irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled)))
         if not chunks:
             raise RuntimeError("Irodori produced no audio")
         return np.concatenate(chunks), "irodori"
-    if engine == "qwen" and qwen_status == "ready" and design and not ja:
-        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
-        if not text:
-            raise RuntimeError("Nothing to say")
-        try:
-            target = float(design.get("pitchHz") or 0)
-        except (TypeError, ValueError):
-            target = 0.0
-        ref = reference_for(str(design.get("key") or "voice"), str(design.get("description") or ""), target)
-        return synth_clone(text, ref, lang, RenderGuard(text, cancelled)), "qwen"
-    # Kokoro: each mood run at its own pace, joined with a short pause.
-    gap = np.zeros(int(SAMPLE_RATE * SEGMENT_GAP_S), dtype=np.float32)
-    parts: list[np.ndarray] = []
-    guard = RenderGuard(" ".join(str(seg.get("text") or "") for seg in segments), cancelled)
-    for segment in segments:
-        text = str(segment.get("text") or "").strip()[:LIMIT]
-        if not text:
-            continue
-        parts.append(synth(text, voice=voice, lang=lang, speed=clamp_speed(segment.get("speed", speed)), guard=guard))
-        parts.append(gap)
-    if not parts:
-        raise RuntimeError("Nothing to say")
-    return np.concatenate(parts[:-1]), "kokoro"
+    return synth_clone(text, english_reference(design), lang, RenderGuard(text, cancelled)), "qwen"
 
 
 def wav_bytes(samples: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
@@ -804,9 +687,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return length
 
-    def _stream(self, segments, engine, voice, lang, speed, design, delivery=None) -> None:
+    def _stream(self, segments, lang, design, delivery=None) -> None:
         """Raw 16-bit mono PCM, sent in HTTP chunks as the model produces it."""
-        pieces = stream_audio(segments, engine, voice, lang, speed, design, delivery, self._client_gone)
+        pieces = stream_audio(segments, lang, design, delivery, self._client_gone)
         try:
             first, used = next(pieces)
         except StopIteration:
@@ -814,6 +697,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         except RenderCut as cut:
             self._cut(cut)
+            return
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
             return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
@@ -887,37 +773,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         if path in ("/health", "/v1/models"):
+            refresh_downloads()
             self._json(
                 200,
                 {
-                    "ok": kokoro_status == "ready",
-                    "kokoro": kokoro_status,
-                    # The one speech model in memory right now (kokoro, qwen, design or null).
+                    # Usable: the English voice's files are on disk (Japanese needs Irodori too).
+                    "ok": qwen_files == "ready" and not qwen_status.startswith("failed"),
+                    # The one speech model in memory right now (qwen, design, irodori or null).
                     "loaded": tts.key,
-                    "model": MODEL_ID,
+                    "model": QWEN_CLONE_ID,
                     "sample_rate": SAMPLE_RATE,
-                    "default_voice": DEFAULT_VOICE,
                     "qwen": qwen_status,
-                    "qwen_model": QWEN_ID,
+                    "qwen_model": QWEN_CLONE_ID,
                     "irodori": irodori_status,
+                    "irodori_model": IRODORI_ID,
                     "stt": stt_status,
                     "stt_model": STT_ID,
-                    "data": [{"id": MODEL_ID, "object": "model"}],
+                    "data": [{"id": QWEN_CLONE_ID, "object": "model"}],
                 },
             )
-            return
-        if path == "/voices":
-            self._json(200, {"default": DEFAULT_VOICE, "cast": CAST})
-            return
-        if path in ("/", "/index.html"):
-            self._send(200, (CODE_ROOT / "listen.html").read_bytes(), "text/html; charset=utf-8")
-            return
-        if path.startswith("/out/") and path.endswith(".wav"):
-            file = ROOT / "out" / Path(path).name
-            if not file.is_file():
-                self._json(404, {"error": "Clip not found"})
-                return
-            self._send(200, file.read_bytes(), "audio/wav")
             return
         self._json(404, {"error": "Not found"})
 
@@ -973,9 +847,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
-        if kokoro_status != "ready" and path != "/v1/audio/transcribe":
-            self._json(503, {"error": "The voices aren't downloaded. Download them in Settings › Voice, or run npm run voices:download.", "status": kokoro_status})
-            return
         if path == "/v1/audio/transcribe":
             self._transcribe()
             return
@@ -992,79 +863,50 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "Nothing to say"})
             return
 
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "Nothing to say"})
+            return
         text = str(payload.get("input") or payload.get("text") or "").strip()[:LIMIT]
-        voice = str(payload.get("voice") or DEFAULT_VOICE).strip()
-        lang = str(payload.get("lang_code") or payload.get("lang") or DEFAULT_LANG).strip() or DEFAULT_LANG
-        speed = clamp_speed(payload.get("speed", DEFAULT_SPEED))
+        # "j" is Japanese; anything else is English.
+        lang = "j" if str(payload.get("lang_code") or payload.get("lang") or "").strip() == "j" else "en"
         if not text:
             self._json(400, {"error": "Nothing to say"})
             return
 
-        engine = str(payload.get("engine") or "kokoro").strip()
         segments = payload.get("segments")
         if not isinstance(segments, list) or not segments:
-            segments = [{"text": text, "speed": speed}]
+            segments = [{"text": text}]
 
         design = payload.get("design") if isinstance(payload.get("design"), dict) else None
         delivery = payload.get("delivery") if isinstance(payload.get("delivery"), dict) else None
+        try:
+            check_request(lang, design)
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
+            return
         if path == "/v1/audio/stream":
-            self._stream(segments, engine, voice, lang, speed, design, delivery)
+            self._stream(segments, lang, design, delivery)
             return
 
         started = time.perf_counter()
         try:
-            audio, used = synth_segments(
-                segments, engine=engine, voice=voice, lang=lang, speed=speed, design=design, delivery=delivery,
-                cancelled=self._client_gone,
-            )
+            audio, used = synth_segments(segments, lang, design, delivery, cancelled=self._client_gone)  # type: ignore[arg-type]
             body = wav_bytes(audio)
         except RenderCut as cut:
             self._cut(cut)
+            return
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
             return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
             self._json(500, {"error": str(exc)})
             return
         wall_ms = str(round((time.perf_counter() - started) * 1000))
-        self._send(
-            200,
-            body,
-            "audio/wav",
-            {
-                "x-kokoro-ms": wall_ms,
-                "x-kokoro-voice": voice,
-                "x-kokoro-lang": lang,
-                "x-kokoro-speed": f"{speed:.2f}",
-                "x-speech-engine": used,
-            },
-        )
-
-
-def write_cast_clips() -> None:
-    with tts_lock:
-        _write_cast_clips()
-
-
-def _write_cast_clips() -> None:
-    out = ROOT / "out"
-    out.mkdir(parents=True, exist_ok=True)
-    for agent in CAST:
-        samples = synth(agent["line"], voice=agent["voice"], lang=agent["lang"], speed=float(agent["speed"]))
-        (out / f"{agent['id']}.wav").write_bytes(wav_bytes(samples))
-        print(f"wrote {agent['id']}.wav voice={agent['voice']} speed={agent['speed']}", flush=True)
-        jp_samples = synth(
-            agent["jp_line"],
-            voice=agent["jp_voice"],
-            lang="j",
-            speed=float(agent["speed"]),
-        )
-        (out / f"{agent['id']}-jp.wav").write_bytes(wav_bytes(jp_samples))
-        print(f"wrote {agent['id']}-jp.wav voice={agent['jp_voice']} speed={agent['speed']}", flush=True)
+        self._send(200, body, "audio/wav", {"x-speech-ms": wall_ms, "x-speech-lang": lang, "x-speech-engine": used})
 
 
 if __name__ == "__main__":
-    if kokoro_status == "ready" and os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
-        write_cast_clips()
     watch_parent()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Kokoro listen page on http://{HOST}:{PORT}", flush=True)
+    print(f"Voice server on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()

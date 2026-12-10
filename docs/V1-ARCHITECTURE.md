@@ -18,7 +18,7 @@ A private companion hub on this MacBook Air with a **cast of five agents**. The 
 - Native App Store macOS or iOS apps. The browser page is the product; a thin macOS menu-bar helper (global talk hotkey, permissions the browser can't get) is allowed — see [`docs/roadmap.md`](roadmap.md)
 - Five models loaded at once, or free-for-all group chat (the roundtable is bounded: at most three answers per message, one Live2D model at a time; see `docs/apps/ARCHITECTURE.md` › Roundtable)
 - Ripped or extracted meshes, textures, or audio from commercial games
-- Heavy local production TTS stacks beyond the current Kokoro audition server
+- Heavy local production TTS stacks beyond the current speech server (Qwen3-TTS for English, Irodori-TTS for Japanese, one model in memory at a time)
 - Full mail / Discord / Telegram / music / stage polish as a single first milestone — those stay on the BUILD-REFERENCE connector order after the cast loop works
 - Silent archival of every turn into long-term memory
 
@@ -161,10 +161,10 @@ Every turn logs: agent, provider, model, input tokens, output tokens, latency, s
 | --- | --- |
 | Slot | Per-agent voice. Replies speak live while they stream (Voice on/off toggle). Sentences are grouped into clips (first ~40 chars, then ~160); each clip streams raw PCM from the speech server as Qwen renders it (`/v1/audio/stream`, ~0.4s pieces) through the hub (`/api/speech/:id/:n`) to a gapless Web Audio scheduler (`apps/web/src/streamPlayer.ts`; native talk on Mac and iPhone uses TalkCore's `ReplyPlayer`). When rendering falls behind real time and the audio runs dry, both wait a growing lead (0.3 s, doubling, at most 2 s; the page also sizes it from the measured render rate) so the rest plays in long runs rather than gapping at every piece, and fade the edges by 6 ms so restarts don't click. Measured 29 Nov 2026: first voice 1.5-2s after send, zero silence over 152s of speech. Play replays the same clips. |
 | Locale | Thread `voice_locale` (`en` \| `jp`) plus the owner's own language: writing in Japanese gets a Japanese reply. A per-turn note next to the owner's message sets the language. The voice follows the reply text. |
-| Local TTS | Kokoro MLX server (`services/voice/`) — default for cast audition on this Mac. |
+| Local TTS | MLX speech server (`services/voice/`), the default: Qwen3-TTS clones each agent's English voice, Irodori-TTS speaks Japanese. No fallback voice; a missing model fails that reply's speech with a clear message. |
 | Cloud TTS | ElevenLabs when `NEF_SPEECH=elevenlabs` (opt-in). |
 | Mood | Decided from the owner's message, not from the reply's wording, at no added latency. Each reply opens with a hidden line `mood <id> <intensity>` (one of `neutral happy laughing tsundere flustered jealous angry heartbroken scared whisper`, 0–1; tsundere is Ellie's alone, mapped to flustered for the others in code). The stage rules teach it with the definitions and her temperament (cached); a per-turn line reminds her. The directive gate holds the line across chunks, never forwards it, and the hub sends the `mood` SSE event `{ agentId, mood, intensity }` the moment it's read, before any `delta`. At turn start a keyword read (`apps/hub/appraisal.ts`) sends a provisional `mood` event (`provisional: true`) so the face reacts at once; it is also the fallback when a reply has no usable mood line. Replies store `mood` / `mood_intensity`; her own past replies are replayed with their mood line. The old `emotion` field and sentence emotions follow the mood; `[emotion:…]` tags are stripped and drive nothing. Measured 1 Dec 2026: first words p50 0.9 s, against 2.2 s with a separate appraisal call. |
-| Mood in the voice | One delivery per reply, pace and volume only, so she always sounds like herself (`deliveryFor` in `apps/hub/delivery.ts`): a whisper is about 15% slower and 6 dB softer. Kokoro takes the pace as its speed. The Qwen Base clone takes no speed and no style instruction (mlx-audio ignores `instruct` on Base models; per-sentence VoiceDesign instructions changed the speaker mid-reply), so the speech server time-stretches its audio, pitch kept (streaming WSOLA in `serve.py`). |
+| Mood in the voice | One delivery per reply, pace and volume only, so she always sounds like herself (`deliveryFor` in `apps/hub/delivery.ts`): a whisper is about 15% slower and 6 dB softer. The Qwen Base clone (and Irodori) takes no speed and no style instruction (mlx-audio ignores `instruct` on Base models; per-sentence VoiceDesign instructions changed the speaker mid-reply), so the speech server time-stretches its audio, pitch kept (streaming WSOLA in `serve.py`). |
 | Voice identity | Each agent's description is designed once into `tmp/voices/<id>-<hash>.wav`, picked from six candidates by closest median pitch to `design.pitchHz` (never below 165 Hz), then every reply is cloned from it with Qwen3-TTS Base 0.6B 4-bit (25% faster than 8-bit, same voice match). VoiceDesign loads only to design a new reference, then is released, to keep memory low on the 24 GB Air. |
 | Qwen3-TTS | VoiceDesign 1.7B 6-bit via mlx-audio, measured 0.59 real-time factor on this Air. Descriptions and moods live in `agents.ts` (`design`). |
 
@@ -278,7 +278,7 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 ## Open owner choices (do not block coding)
 
 - Exact Ollama model tags after a short bake-off on this M3 Air
-- When to enable ElevenLabs paid tier vs staying on Kokoro
+- When to enable ElevenLabs paid tier vs staying on the local voices
 - Phone / Tailscale + `NEF_DEVICE_TOKEN` enforcement
 
 ---
@@ -297,5 +297,6 @@ Cloud Anthropic / paid ElevenLabs stay **opt-in** after meter + local feel check
 | 29 Nov 2026 | Persona notes hold character only; hub appends shared stage rules and cast roster |
 | 29 Nov 2026 | Thinking off for casual chat on fast agents, low effort for work-shaped messages, full for deep agents |
 | 29 Nov 2026 | Qwen3-TTS VoiceDesign is the default local voice, Kokoro the fallback |
+| 10 Dec 2026 | Kokoro removed: English is Qwen3-TTS only, Japanese is Irodori-TTS v4.1 only, no fallback and no Light voice set |
 | 2 Dec 2026 | 2D view: licensed Live2D model per companion, recoloured to her design, behind a cast-wide 3D / 2D switch; model files and Live2D runtime never committed |
 | 3 Dec 2026 | 3D removed: the stage is Live2D only. The VRM stage, three.js, the VRoid tools, and the 3D / 2D switch are gone; assets moved to `assets/live2d/`, served at `/live2d/`; a companion without a built model shows her sigil and a note |

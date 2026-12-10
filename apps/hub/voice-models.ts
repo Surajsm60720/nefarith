@@ -13,7 +13,7 @@ import type { VoiceDesignRef } from "./delivery.ts";
 
 export type VoiceModelItem = {
   key: string;
-  kind: "model" | "data";
+  kind: "model";
   title: string;
   role: string;
   repo: string | null;
@@ -21,7 +21,6 @@ export type VoiceModelItem = {
   reason: string | null;
   bytesDone: number;
   bytesTotal: number;
-  packs: string[];
   check: { ok: boolean; at: string; loaded?: boolean; reason?: string | null } | null;
 };
 
@@ -45,7 +44,7 @@ export type VoiceModelsReport =
     }
   | { available: false; reason: string; command: string; setup: string; checkedAt: string };
 
-export const DOWNLOAD_COMMAND = "npm run voices:download -- --pack expressive";
+export const DOWNLOAD_COMMAND = "npm run voices:download";
 export const SETUP_COMMAND = "python3.11 -m venv tmp/kokoro/venv && tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock";
 
 /** Runs the CLI and returns its stdout. Injected in tests. */
@@ -74,7 +73,7 @@ export function parseStatus(raw: string): Omit<Extract<VoiceModelsReport, { avai
   if (!data || !Array.isArray(data.items) || typeof data.root !== "string") throw new Error("Unexpected status output");
   const items = (data.items as Record<string, unknown>[]).map((item) => ({
     key: String(item.key),
-    kind: item.kind === "data" ? ("data" as const) : ("model" as const),
+    kind: "model" as const,
     title: String(item.title ?? item.key),
     role: String(item.role ?? ""),
     repo: typeof item.repo === "string" ? item.repo : null,
@@ -82,7 +81,6 @@ export function parseStatus(raw: string): Omit<Extract<VoiceModelsReport, { avai
     reason: typeof item.reason === "string" ? item.reason : null,
     bytesDone: Number(item.bytesDone) || 0,
     bytesTotal: Number(item.bytesTotal) || 0,
-    packs: Array.isArray(item.packs) ? item.packs.map(String) : [],
     check: item.check && typeof item.check === "object" ? (item.check as VoiceModelItem["check"]) : null,
   }));
   const refs = (data.references ?? {}) as Record<string, unknown>;

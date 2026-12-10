@@ -49,25 +49,25 @@ class FakeCache:
 FILES = {
     "config.json": (b"{}", "a" * 64),
     "model.safetensors": (b"w" * 1000, "b" * 64),
-    "voices/af.safetensors": (b"v" * 50, "c" * 64),
+    "speech_tokenizer/model.safetensors": (b"v" * 50, "c" * 64),
 }
 
 
 class CacheTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name) / "kokoro"
+        self.root = Path(self.tmp.name) / "voice-home"
         env = {
             "NEF_KOKORO_HOME": str(self.root),
-            "NEF_KOKORO_MODEL": "test/fake-kokoro",
-            "NEF_KOKORO_REVISION": REV,
+            "NEF_QWEN_CLONE_MODEL": "test/fake-clone",
+            "NEF_QWEN_CLONE_REVISION": REV,
         }
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
         for key in ("HF_HOME", "HF_HUB_CACHE"):
             os.environ.pop(key, None)
         models.configure_cache()
-        self.model = models.model("kokoro")
+        self.model = models.model("qwen-clone")
         self.cache = FakeCache(self.root, self.model.repo)
         self.manifest = {
             "models": {
@@ -126,10 +126,10 @@ class States(CacheTest):
 
     def test_deleted_file_is_reported(self) -> None:
         self.install()
-        (self.cache.folder / "snapshots" / REV / "voices" / "af.safetensors").unlink()
+        (self.cache.folder / "snapshots" / REV / "speech_tokenizer" / "model.safetensors").unlink()
         insp = self.inspect()
         self.assertEqual(insp.state, "partial")
-        self.assertEqual(models.describe_problem(self.model, insp), "Missing voices/af.safetensors.")
+        self.assertEqual(models.describe_problem(self.model, insp), "Missing speech_tokenizer/model.safetensors.")
 
     def test_unfinished_download_counts_its_bytes(self) -> None:
         self.install()
@@ -180,9 +180,9 @@ class Repair(CacheTest):
 class Pins(unittest.TestCase):
     def test_defaults_are_pinned(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
-            for key in ("NEF_KOKORO_MODEL", "NEF_KOKORO_REVISION", "NEF_QWEN_CLONE_MODEL", "NEF_QWEN_CLONE_REVISION"):
+            for key in ("NEF_IRODORI_MODEL", "NEF_IRODORI_REVISION", "NEF_QWEN_CLONE_MODEL", "NEF_QWEN_CLONE_REVISION"):
                 os.environ.pop(key, None)
-            self.assertEqual(models.model("kokoro").revision, "a71e4d38b236d968966a2002c4c895dbd12b1c3c")
+            self.assertEqual(models.model("irodori").revision, "76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f")
             self.assertEqual(models.model("qwen-clone").repo, "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit")
             self.assertEqual(models.model("qwen-clone").revision, "0d6bb6fe33f92d47a507e23b9148940e8366ab5b")
 
@@ -200,10 +200,17 @@ class Pins(unittest.TestCase):
             self.assertEqual(sum(f["size"] for f in bundled[m.default_repo]["files"].values()), m.approx_bytes, m.key)
             self.assertIn("config.json", bundled[m.default_repo]["files"])
 
-    def test_packs(self) -> None:
-        keys = lambda pack: [m.key for m in models.selected(pack, None)]  # noqa: E731
-        self.assertEqual(keys("light"), ["kokoro", "qwen-asr"])
-        self.assertEqual(keys("expressive"), ["kokoro", "qwen-design", "qwen-clone", "irodori", "qwen-asr"])
+    def test_one_set_of_models(self) -> None:
+        self.assertEqual([m.key for m in models.selected()], ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
+        self.assertEqual([m.key for m in models.selected(["irodori"])], ["irodori"])
+
+    def test_old_pack_names_are_still_accepted(self) -> None:
+        parsed = []
+        with mock.patch.object(models, "status", side_effect=lambda designs: parsed.append(designs) or {}), \
+                mock.patch.object(models, "print_status"):
+            for pack in ("light", "expressive", "all"):
+                self.assertEqual(models.main(["status", "--pack", pack, "--no-hub"]), 0)
+        self.assertEqual(parsed, [None, None, None])
 
     def test_allow_patterns_match_mlx_audio(self) -> None:
         try:
@@ -224,7 +231,7 @@ class References(unittest.TestCase):
 
     def test_exact_and_by_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "kokoro"
+            root = Path(tmp) / "voice-home"
             voices = root.parent / "voices"
             voices.mkdir(parents=True)
             designs = [{"key": "nef", "description": "warm", "pitchHz": 195}, {"key": "yuri", "description": "calm", "pitchHz": 230}]
@@ -245,14 +252,15 @@ class StatusShape(CacheTest):
     def test_status_json(self) -> None:
         self.install()
         models.save_manifest(self.root, self.manifest)
-        s = models.status("light")
+        s = models.status()
         json.dumps(s)
         self.assertEqual(s["root"], str(self.root))
-        kokoro = next(i for i in s["items"] if i["key"] == "kokoro")
-        self.assertEqual(kokoro["state"], "installed")
-        self.assertEqual(kokoro["repo"], "test/fake-kokoro")
+        self.assertEqual([i["key"] for i in s["items"]], ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
+        clone = next(i for i in s["items"] if i["key"] == "qwen-clone")
+        self.assertEqual(clone["state"], "installed")
+        self.assertEqual(clone["repo"], "test/fake-clone")
         for field in ("title", "role", "bytesDone", "bytesTotal", "path", "check", "pinned", "kind"):
-            self.assertIn(field, kokoro)
+            self.assertIn(field, clone)
         self.assertIn("references", s)
         self.assertIsNotNone(s["diskFree"])
 
@@ -260,12 +268,12 @@ class StatusShape(CacheTest):
         self.install()
         self.manifest["checks"][self.model.repo] = {"ok": True, "revision": REV, "at": "x", "loaded": True}
         models.save_manifest(self.root, self.manifest)
-        kokoro = next(i for i in models.status("light")["items"] if i["key"] == "kokoro")
-        self.assertTrue(kokoro["check"]["ok"])
+        clone = next(i for i in models.status()["items"] if i["key"] == "qwen-clone")
+        self.assertTrue(clone["check"]["ok"])
         self.manifest["checks"][self.model.repo]["revision"] = OTHER
         models.save_manifest(self.root, self.manifest)
-        kokoro = next(i for i in models.status("light")["items"] if i["key"] == "kokoro")
-        self.assertIsNone(kokoro["check"])
+        clone = next(i for i in models.status()["items"] if i["key"] == "qwen-clone")
+        self.assertIsNone(clone["check"])
 
 
 if __name__ == "__main__":

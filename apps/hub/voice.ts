@@ -16,7 +16,7 @@ export type SpeechResult = {
   chars: number;
   /** Length of the audio in ms, when the format says (WAV); null for MP3. */
   audioMs?: number | null;
-  /** The speech model that rendered it ("qwen3-tts", "kokoro", an ElevenLabs model id). */
+  /** The speech model that rendered it ("qwen3-tts", "irodori", an ElevenLabs model id). */
   engine?: string;
 };
 
@@ -94,52 +94,64 @@ function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([timeout, signal]) : timeout;
 }
 
-function kokoroUnreachable(error: unknown): SpeechError {
+function voiceServerUnreachable(error: unknown): SpeechError {
   const message = error instanceof Error ? error.message : String(error);
   if (/ECONNREFUSED|fetch failed|timed out|TimeoutError/i.test(message)) {
     return { status: 503, message: "Voice server isn't running (services/voice/serve.py)" };
   }
-  return { status: 502, message: `Kokoro unreachable: ${message}` };
+  return { status: 502, message: `Voice server unreachable: ${message}` };
 }
 
-/** The local speech server (services/voice/serve.py): Kokoro or Qwen3-TTS, one in memory at a time. */
-function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
+/** What the voice server reports at /health (services/voice/serve.py). */
+type ServerHealth = { ok?: boolean; qwen?: string; irodori?: string };
+
+/** The speech server's answer, read for its error message. */
+async function serverError(res: Response): Promise<SpeechError> {
+  const detail = await res.text().catch(() => "");
+  let message = `Voice server error (${res.status})`;
+  try {
+    const json = JSON.parse(detail) as { error?: string | { message?: string }; detail?: string };
+    if (typeof json.error === "string") message = json.error;
+    else if (json.error && typeof json.error === "object" && json.error.message) message = json.error.message;
+    else if (json.detail) message = json.detail;
+  } catch {
+    if (detail.trim()) message = detail.trim().slice(0, 300);
+  }
+  return { status: res.status >= 400 ? res.status : 502, message };
+}
+
+/** The voice id a local render reports: the engine's own voices. */
+function localVoiceId(used: string | null): string {
+  return !used || used === "qwen" ? "qwen-design" : used;
+}
+
+/**
+ * The local speech server (services/voice/serve.py): English from the Qwen3-TTS clone, Japanese
+ * from Irodori-TTS, one model in memory at a time. Every request carries the companion's design.
+ */
+function createLocalVoice(cfg: Config) {
   const base = cfg.kokoroUrl.replace(/\/$/, "");
-  const defaultVoice = "af_heart";
-  const defaultLang = "a";
 
   return {
     async health(): Promise<VoiceHealth> {
       try {
         const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
-        if (!res.ok) return { ok: false, detail: `Kokoro health ${res.status}` };
-        const body = (await res.json().catch(() => ({}))) as { qwen?: string; ok?: boolean; kokoro?: string };
+        if (!res.ok) return { ok: false, detail: `Voice server health ${res.status}` };
+        const body = (await res.json().catch(() => ({}))) as ServerHealth;
         // The server runs without models and says so (serve.py only uses downloaded models).
         if (body.ok === false) {
-          return { ok: false, detail: body.kokoro === "missing" ? "voices not downloaded" : `voices failed (${body.kokoro ?? "unknown"})` };
+          return { ok: false, detail: body.qwen === "missing" ? "voices not downloaded" : `voices failed (${body.qwen ?? "unknown"})` };
         }
-        if (engine === "qwen") {
-          return body.qwen === "ready"
-            ? { ok: true, detail: "ok (qwen3-tts voice design)" }
-            : { ok: true, detail: `ok (kokoro; qwen ${body.qwen ?? "not loaded"})` };
-        }
-        return { ok: true, detail: `ok (kokoro, ${cfg.kokoroModel})` };
+        const japanese = body.irodori === "ready" ? "" : `; Japanese voice ${body.irodori ?? "unknown"}`;
+        return { ok: true, detail: `ok (qwen3-tts ${body.qwen ?? "unknown"}${japanese})` };
       } catch (error) {
-        try {
-          const res = await fetch(`${base}/v1/models`, { signal: AbortSignal.timeout(2000) });
-          if (res.ok) return { ok: true, detail: `ok (kokoro, ${cfg.kokoroModel})` };
-          return { ok: false, detail: `Kokoro health ${res.status}` };
-        } catch (inner) {
-          return { ok: false, detail: kokoroUnreachable(inner).message };
-        }
+        return { ok: false, detail: voiceServerUnreachable(error).message };
       }
     },
 
     async speak(
       text: string,
-      voiceId = defaultVoice,
-      langCode = defaultLang,
-      speed = 1,
+      langCode = "en",
       segments?: SpeechSegment[],
       design?: VoiceDesignRef,
       delivery?: SpeechDelivery,
@@ -151,7 +163,6 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
           speech: { status: 400, message: "Nothing to say" } satisfies SpeechError,
         });
       }
-      const rate = Number.isFinite(speed) ? Math.min(2, Math.max(0.5, speed)) : 1;
       const started = performance.now();
       let res: Response;
       try {
@@ -159,40 +170,24 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
           method: "POST",
           headers: { "content-type": "application/json", accept: "audio/wav" },
           body: JSON.stringify({
-            model: cfg.kokoroModel,
             input,
-            voice: voiceId || defaultVoice,
-            lang_code: langCode || defaultLang,
-            speed: rate,
+            lang_code: langCode || "en",
             response_format: "wav",
-            engine,
             ...(segments?.length ? { segments } : {}),
-            ...(engine === "qwen" && design ? { design } : {}),
+            ...(design ? { design } : {}),
             ...(delivery ? { delivery } : {}),
           }),
-          // Qwen renders slower than Kokoro; long replies need the headroom.
-          // Aborting closes the connection, and the voice server stops rendering.
-          signal: requestSignal(engine === "qwen" ? 180_000 : 60_000, signal),
+          // Long replies need the headroom. Aborting closes the connection, and the voice server stops rendering.
+          signal: requestSignal(180_000, signal),
         });
       } catch (error) {
         if (signal?.aborted) throw stopped();
-        const mapped = kokoroUnreachable(error);
+        const mapped = voiceServerUnreachable(error);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       const wallMs = Math.round(performance.now() - started);
       if (!res.ok) {
-        const detail = await res.text().catch(() => "");
-        let message = `Kokoro error (${res.status})`;
-        try {
-          const json = JSON.parse(detail) as { error?: string | { message?: string }; detail?: string };
-          if (typeof json.error === "string") message = json.error;
-          else if (json.error && typeof json.error === "object" && json.error.message) {
-            message = json.error.message;
-          } else if (json.detail) message = json.detail;
-        } catch {
-          if (detail.trim()) message = detail.trim().slice(0, 300);
-        }
-        const mapped: SpeechError = { status: res.status >= 400 ? res.status : 502, message };
+        const mapped = await serverError(res);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       let audio: Buffer;
@@ -207,10 +202,10 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
         audio,
         contentType: res.headers.get("content-type") || "audio/wav",
         wallMs,
-        voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
+        voiceId: localVoiceId(used),
         chars: input.length,
         audioMs: wavDurationMs(audio),
-        engine: engineName(used, engine),
+        engine: engineName(used, "qwen"),
       };
     },
 
@@ -220,9 +215,7 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
      */
     async speakStream(
       text: string,
-      voiceId: string,
       langCode: string,
-      speed: number,
       segments: SpeechSegment[] | undefined,
       design: VoiceDesignRef | undefined,
       onStart: (start: StreamStart) => void,
@@ -243,26 +236,21 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            model: cfg.kokoroModel,
             input,
-            voice: voiceId || defaultVoice,
-            lang_code: langCode || defaultLang,
-            speed: Number.isFinite(speed) ? Math.min(2, Math.max(0.5, speed)) : 1,
-            engine,
+            lang_code: langCode || "en",
             ...(segments?.length ? { segments } : {}),
-            ...(engine === "qwen" && design ? { design } : {}),
+            ...(design ? { design } : {}),
             ...(delivery ? { delivery } : {}),
           }),
           signal: requestSignal(180_000, signal),
         });
       } catch (error) {
         if (signal?.aborted) throw stopped();
-        const mapped = kokoroUnreachable(error);
+        const mapped = voiceServerUnreachable(error);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       if (!res.ok || !res.body) {
-        const detail = await res.text().catch(() => "");
-        const mapped: SpeechError = { status: res.status >= 400 ? res.status : 502, message: detail.slice(0, 300) || `Voice error (${res.status})` };
+        const mapped = await serverError(res);
         throw Object.assign(new Error(mapped.message), { speech: mapped });
       }
       const used = res.headers.get("x-speech-engine");
@@ -288,17 +276,17 @@ function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
       }
       return {
         wallMs: Math.round(performance.now() - started),
-        voiceId: used === "qwen" ? "qwen-design" : voiceId || defaultVoice,
+        voiceId: localVoiceId(used),
         chars: input.length,
         audioMs: pcmDurationMs(bytes, sampleRate),
-        engine: engineName(used, engine),
+        engine: engineName(used, "qwen"),
       };
     },
   };
 }
 
 export function createVoice(cfg: Config) {
-  if (cfg.speech === "kokoro" || cfg.speech === "qwen") return createLocalVoice(cfg, cfg.speech);
+  if (cfg.speech === "qwen") return createLocalVoice(cfg);
 
   const base = cfg.elevenLabsBaseUrl.replace(/\/$/, "");
 
@@ -330,9 +318,7 @@ export function createVoice(cfg: Config) {
 
     async speak(
       text: string,
-      voiceId = cfg.elevenLabsVoiceId,
       _langCode?: string,
-      _speed?: number,
       _segments?: SpeechSegment[],
       _design?: VoiceDesignRef,
       _delivery?: SpeechDelivery,
@@ -352,6 +338,7 @@ export function createVoice(cfg: Config) {
           } satisfies SpeechError,
         });
       }
+      const voiceId = cfg.elevenLabsVoiceId;
       if (!voiceId) {
         throw Object.assign(new Error("ELEVENLABS_VOICE_ID is not set"), {
           speech: {
@@ -421,9 +408,7 @@ export function createVoice(cfg: Config) {
     /** ElevenLabs returns a whole MP3; hand it over as one piece. */
     async speakStream(
       text: string,
-      voiceId: string,
       langCode: string,
-      speed: number,
       segments: SpeechSegment[] | undefined,
       design: VoiceDesignRef | undefined,
       onStart: (start: StreamStart) => void,
@@ -431,7 +416,7 @@ export function createVoice(cfg: Config) {
       _delivery?: SpeechDelivery,
       signal?: AbortSignal,
     ): Promise<StreamResult> {
-      const result = await this.speak(text, voiceId, langCode, speed, segments, design, undefined, signal);
+      const result = await this.speak(text, langCode, segments, design, undefined, signal);
       onStart({ contentType: result.contentType, sampleRate: null });
       onChunk(result.audio);
       return { wallMs: result.wallMs, voiceId: result.voiceId, chars: result.chars, audioMs: result.audioMs, engine: result.engine };

@@ -10,16 +10,16 @@ const STATUS = {
   root: "/somewhere/tmp/kokoro",
   hubCache: "/somewhere/tmp/kokoro/hf-home/hub",
   diskFree: 5_000_000_000,
-  pack: "all",
   items: [
-    { key: "kokoro", kind: "model", title: "Kokoro voices", role: "Preset voices.", repo: "mlx-community/Kokoro-82M-bf16", state: "installed", reason: null, bytesDone: 355, bytesTotal: 355, packs: ["light", "expressive"], check: { ok: true, at: "2026-12-05T10:00:00Z", loaded: true } },
-    { key: "qwen-clone", kind: "model", title: "Expressive voices", role: "Replies.", repo: "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit", state: "partial", reason: "A download didn't finish (1 file).", bytesDone: 10, bytesTotal: 100, packs: ["expressive"], check: null },
-    { key: "unidic", kind: "data", title: "Japanese dictionary", role: "", repo: null, state: "weird", bytesDone: 0, bytesTotal: 8 },
+    { key: "irodori", kind: "model", title: "Japanese voices (Irodori-TTS)", role: "Japanese replies.", repo: "mlx-community/Irodori-TTS-v4.1-Small-MF-8bit", state: "installed", reason: null, bytesDone: 355, bytesTotal: 355, check: { ok: true, at: "2026-12-05T10:00:00Z", loaded: true } },
+    { key: "qwen-clone", kind: "model", title: "English voices (Qwen3-TTS)", role: "Replies.", repo: "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit", state: "partial", reason: "A download didn't finish (1 file).", bytesDone: 10, bytesTotal: 100, check: null },
+    { key: "qwen-asr", kind: "model", title: "Speech recognition", role: "", repo: null, state: "weird", bytesDone: 0, bytesTotal: 8 },
   ],
   references: { path: "/somewhere/tmp/voices", exact: true, present: 4, expected: 5, missing: ["yuri"], items: [] },
 };
 
-const designs = () => [{ key: "nef", description: "warm", pitchHz: 195 }];
+const ja = { engine: "irodori" as const, mode: "caption" as const, caption: "温かい声。" };
+const designs = () => [{ key: "nef", description: "warm", pitchHz: 195, ja }];
 
 describe("voice model status", () => {
   const dir = mkdtempSync(join(tmpdir(), "nef-voice-models-"));
@@ -56,7 +56,7 @@ describe("voice model status", () => {
     assert.equal(calls, 1, "one run for concurrent callers");
     assert.equal(a, b);
     assert.deepEqual(seen[0].args, ["-I", join(dir, "services/voice/models.py"), "status", "--json", "--no-hub", "--designs", "-"]);
-    assert.deepEqual(JSON.parse(seen[0].stdin), designs());
+    assert.deepEqual(JSON.parse(seen[0].stdin), [{ key: "nef", description: "warm", pitchHz: 195 }]);
     await models.get();
     assert.equal(calls, 1, "cached");
     clock = 2000;
@@ -83,8 +83,8 @@ describe("voice model status", () => {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.equal(body.available, true);
-    assert.equal(body.items[0].key, "kokoro");
-    assert.equal(body.command, "npm run voices:download -- --pack expressive");
+    assert.equal(body.items[0].key, "irodori");
+    assert.equal(body.command, "npm run voices:download");
     const d = await app.inject({ method: "GET", url: "/api/voice/designs" });
     assert.deepEqual(d.json(), { designs: designs() });
     await app.close();

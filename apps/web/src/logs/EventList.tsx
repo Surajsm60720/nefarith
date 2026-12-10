@@ -37,6 +37,8 @@ export function EventList({ events, ...rest }: RowProps & { events: UsageEvent[]
 function speechEngineOf(event: UsageEvent): string {
   const model = event.model ?? "";
   if (model.startsWith("qwen")) return "Qwen3 TTS";
+  if (model === "irodori") return "Irodori TTS";
+  // Clips from before 10 Dec 2026 (Kokoro, or a Kokoro voice id like "af_heart").
   if (model === "kokoro" || /^[a-z]{2}_[a-z]+$/.test(model)) return "Kokoro";
   return model || event.provider || "Voice";
 }

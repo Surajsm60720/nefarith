@@ -446,6 +446,8 @@ export function purposeLabel(key: string): string {
 /** A speech engine as the owner knows it. */
 export function engineName(key: string): string {
   if (key === "qwen3-tts") return "Qwen3 TTS";
+  if (key === "irodori") return "Irodori TTS";
+  // Clips from before 10 Dec 2026, when Kokoro was one of the voices.
   if (key === "kokoro") return "Kokoro";
   return key;
 }

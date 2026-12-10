@@ -9,6 +9,7 @@ import { createAnthropic } from "./anthropic.ts";
 import { createSwitchableChat } from "./chat-backend.ts";
 import { loadConfig } from "./config.ts";
 import { openDb, type Db } from "./db.ts";
+import type { VoiceDesignRef } from "./delivery.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createSwitchableVoice } from "./voice.ts";
 import type { FastifyInstance } from "fastify";
@@ -102,12 +103,16 @@ describe("fastify routes", () => {
 
   it("shares settings: a voice change applies without a restart, and other sites can't change it", async () => {
     const before = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string } };
-    const target = before.speech.value === "kokoro" ? "qwen" : "kokoro";
+    const target = before.speech.value === "elevenlabs" ? "qwen" : "elevenlabs";
     const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: target } });
     assert.equal(res.statusCode, 200);
     assert.deepEqual((res.json() as { changed: string[] }).changed, ["speech"]);
     assert.equal(cfg.speech, target);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: "loud" } })).statusCode, 400);
+    // An older app may still send the removed Kokoro engine: it means the local voices.
+    const old = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: "kokoro" } });
+    assert.equal(old.statusCode, 200);
+    assert.equal(cfg.speech, "qwen");
     const blocked = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: "qwen" }, headers: { origin: "https://evil.example.com" } });
     assert.equal(blocked.statusCode, 403);
     await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: null } });
@@ -236,16 +241,16 @@ describe("fastify routes", () => {
   });
 
   it("speaks with the message agent voice after the thread hands off", async () => {
-    const spoken: Array<{ voiceId?: string; lang?: string; speed?: number }> = [];
+    const spoken: Array<{ lang?: string; agent?: string; ja?: string }> = [];
     const mockVoice = {
       health: async () => ({ ok: true, detail: "mock" }),
-      speak: async (text: string, voiceId?: string, langCode?: string, speed?: number) => {
-        spoken.push({ voiceId, lang: langCode, speed });
+      speak: async (text: string, langCode?: string, _segments?: unknown, design?: VoiceDesignRef) => {
+        spoken.push({ lang: langCode, agent: design?.key, ...(langCode === "j" ? { ja: design?.ja.engine } : {}) });
         return {
           audio: Buffer.from("RIFFmock"),
           contentType: "audio/wav",
           wallMs: 42,
-          voiceId: voiceId || "missing",
+          voiceId: langCode === "j" ? "irodori" : "qwen-design",
           chars: text.length,
         };
       },
@@ -298,9 +303,9 @@ describe("fastify routes", () => {
       payload: { messageId },
     });
     assert.equal(res.statusCode, 200);
-    assert.equal(res.headers["x-nef-voice-id"], "af_sky");
+    assert.equal(res.headers["x-nef-voice-id"], "qwen-design");
     assert.equal(res.headers["x-nef-agent-id"], "capella");
-    assert.deepEqual(spoken.at(-1), { voiceId: "af_sky", lang: "a", speed: 1.14 });
+    assert.deepEqual(spoken.at(-1), { lang: "en", agent: "capella" });
 
     // The JP toggle never sends English text to a Japanese voice.
     const jpToggle = await mockApp.inject({
@@ -309,7 +314,7 @@ describe("fastify routes", () => {
       payload: { messageId, voiceLocale: "jp" },
     });
     assert.equal(jpToggle.statusCode, 200);
-    assert.equal(jpToggle.headers["x-nef-voice-id"], "af_sky");
+    assert.equal(jpToggle.headers["x-nef-voice-id"], "qwen-design");
     assert.equal(jpToggle.headers["x-nef-voice-locale"], "en");
 
     db.addMessage({
@@ -329,9 +334,9 @@ describe("fastify routes", () => {
       payload: { messageId: "msg-capella-jp" },
     });
     assert.equal(jp.statusCode, 200);
-    assert.equal(jp.headers["x-nef-voice-id"], "jf_nezumi");
+    assert.equal(jp.headers["x-nef-voice-id"], "irodori");
     assert.equal(jp.headers["x-nef-voice-locale"], "jp");
-    assert.deepEqual(spoken.at(-1), { voiceId: "jf_nezumi", lang: "j", speed: 1.14 });
+    assert.deepEqual(spoken.at(-1), { lang: "j", agent: "capella", ja: "irodori" });
 
     await mockApp.close();
   });

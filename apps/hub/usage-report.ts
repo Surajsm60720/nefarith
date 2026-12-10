@@ -64,7 +64,8 @@ const count = (value: unknown): number | null => (typeof value === "number" && N
 
 /**
  * The speech model behind a voice clip. Clips logged before 9 Dec 2026 kept the voice in `model`
- * ("qwen-design", Kokoro's "af_heart"): read back as the engine that has those voices.
+ * ("qwen-design", Kokoro's "af_heart"): read back as the engine that has those voices. Kokoro
+ * was removed on 10 Dec 2026; its old clips still read as "kokoro".
  */
 export function speechEngine(event: Pick<Event, "model" | "provider">): string {
   const model = event.model ?? "";

@@ -5,14 +5,18 @@ revision, where they live, and whether they are all there.
 serve.py reads the ids and the cache location from here, so the server, this
 CLI, the Mac app and the hub never disagree about what to download.
 
-  python services/voice/models.py status   [--pack light|expressive|all] [--json]
-  python services/voice/models.py download [--pack ...] [--model KEY] [--json]
-  python services/voice/models.py verify   [--pack ...] [--model KEY] [--load] [--offline] [--json]
+  python services/voice/models.py status   [--json]
+  python services/voice/models.py download [--model KEY] [--json]
+  python services/voice/models.py verify   [--model KEY] [--load] [--offline] [--json]
+
+There is one set of models. `--pack` (light, expressive, all) is still accepted
+from older callers and means that same set.
 
 Run it with the voice venv's Python (`npm run voices` finds it). `status` needs
 only the standard library, so any Python 3.9+ can answer it.
 
-Where things live: NEF_KOKORO_HOME, else <repo>/tmp/kokoro. Weights go to
+Where things live: NEF_KOKORO_HOME, else <repo>/tmp/kokoro (names kept from an
+earlier voice model, so existing downloads stay where they are). Weights go to
 <root>/hf-home/hub (HF_HOME / HF_HUB_CACHE when set). What each model should
 contain (file names, sizes, revision) is recorded at download time in
 <root>/voice-models.json, so `verify` works offline.
@@ -30,7 +34,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -42,7 +45,6 @@ from typing import Any, Callable, Dict, List, Optional
 CODE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = CODE_ROOT.parents[1]
 MANIFEST_NAME = "voice-models.json"
-LOCK_FILE = CODE_ROOT / "requirements.lock"
 # The pinned models' exact file lists and sizes, so status and verify know them
 # before anything is downloaded, without a network.
 MODELS_LOCK = CODE_ROOT / "models.lock.json"
@@ -63,6 +65,7 @@ ALLOW_PATTERNS = (
     "*.pth",
 )
 
+# Accepted for compatibility; every name means the one set of models.
 PACKS = ("light", "expressive", "all")
 # The companions whose Qwen voices are cloned from a saved reference.
 CAST_KEYS = ("nef", "yuri", "capella", "amethyst", "sonora")
@@ -80,7 +83,6 @@ class Model:
     default_revision: str
     repo_env: str
     revision_env: str
-    packs: tuple
     approx_bytes: int
 
     @property
@@ -97,18 +99,6 @@ class Model:
 
 MODELS = (
     Model(
-        key="kokoro",
-        title="Kokoro voices",
-        role="Each companion's preset voice in English and Japanese. The fallback when the others aren't ready.",
-        kind="tts",
-        default_repo="mlx-community/Kokoro-82M-bf16",
-        default_revision="a71e4d38b236d968966a2002c4c895dbd12b1c3c",
-        repo_env="NEF_KOKORO_MODEL",
-        revision_env="NEF_KOKORO_REVISION",
-        packs=("light", "expressive"),
-        approx_bytes=355_322_783,
-    ),
-    Model(
         key="qwen-design",
         title="Voice design (Qwen3-TTS)",
         role="Designs each companion's voice from her description. Needed only when a voice has to be made.",
@@ -117,31 +107,28 @@ MODELS = (
         default_revision="ffc6545dc9cb086950aa46c6cd3db490e6ece3e1",
         repo_env="NEF_QWEN_MODEL",
         revision_env="NEF_QWEN_REVISION",
-        packs=("expressive",),
         approx_bytes=2_696_097_224,
     ),
     Model(
         key="qwen-clone",
-        title="Expressive voices (Qwen3-TTS)",
-        role="Speaks every reply in her designed voice, with moods.",
+        title="English voices (Qwen3-TTS)",
+        role="Speaks every English reply in her designed voice, with moods.",
         kind="tts",
         default_repo="mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit",
         default_revision="0d6bb6fe33f92d47a507e23b9148940e8366ab5b",
         repo_env="NEF_QWEN_CLONE_MODEL",
         revision_env="NEF_QWEN_CLONE_REVISION",
-        packs=("expressive",),
         approx_bytes=1_711_326_079,
     ),
     Model(
         key="irodori",
         title="Japanese voices (Irodori-TTS)",
-        role="Speaks Japanese replies for the companions whose Japanese voice is Irodori.",
+        role="Speaks every Japanese reply, in each companion's Japanese voice.",
         kind="tts",
         default_repo="mlx-community/Irodori-TTS-v4.1-Small-MF-8bit",
         default_revision="76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f",
         repo_env="NEF_IRODORI_MODEL",
         revision_env="NEF_IRODORI_REVISION",
-        packs=("expressive",),
         approx_bytes=1_466_863_177,
     ),
     Model(
@@ -153,7 +140,6 @@ MODELS = (
         default_revision="89e96d92ba34aca20b3e29fb10cc284097d1219f",
         repo_env="NEF_STT_MODEL",
         revision_env="NEF_STT_REVISION",
-        packs=("light", "expressive"),
         approx_bytes=1_010_771_234,
     ),
 )
@@ -470,67 +456,14 @@ def describe_problem(m: Model, insp: Inspection) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# Support data the voices need inside the venv (not in the cache root)
-
-
-@dataclass(frozen=True)
-class Data:
-    key: str
-    title: str
-    role: str
-    packs: tuple
-    approx_bytes: int
-
-    def present(self) -> bool:
-        import importlib.util
-
-        try:
-            if self.key == "spacy-en":
-                return importlib.util.find_spec("en_core_web_sm") is not None
-            if self.key == "unidic":
-                spec = importlib.util.find_spec("unidic")
-                if spec is None or not spec.submodule_search_locations:
-                    return False
-                return any((Path(p) / "dicdir" / "mecabrc").is_file() for p in spec.submodule_search_locations)
-        except (ImportError, ValueError):
-            return False
-        return False
-
-    def install_command(self) -> List[str]:
-        if self.key == "spacy-en":
-            pin = next((line.strip() for line in _lock_lines() if line.lower().startswith("en_core_web_sm")), "")
-            return [sys.executable, "-m", "pip", "install", pin.split(" @ ", 1)[-1] if " @ " in pin else "en_core_web_sm"]
-        return [sys.executable, "-m", "unidic", "download"]
-
-
-def _lock_lines() -> List[str]:
-    try:
-        return LOCK_FILE.read_text("utf-8").splitlines()
-    except OSError:
-        return []
-
-
-DATA = (
-    Data("spacy-en", "English word data (spaCy)", "How Kokoro reads English words.", ("light", "expressive"), 13_000_000),
-    Data("unidic", "Japanese dictionary (UniDic)", "How Kokoro reads Japanese.", ("light", "expressive"), 800_000_000),
-)
-
-
-def in_pack(packs: tuple, pack: str) -> bool:
-    return pack == "all" or pack in packs
-
-
-# ---------------------------------------------------------------------------
 # status
 
 
-def status(pack: str = "all", designs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def status(designs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     root = configure_cache(create=False)  # looking never creates folders
     manifest = load_manifest(root)
     items = []
     for m in MODELS:
-        if not in_pack(m.packs, pack):
-            continue
         insp = inspect_model(m, manifest)
         check = manifest.get("checks", {}).get(m.repo)
         if not (isinstance(check, dict) and check.get("revision") == insp.revision and insp.state == "installed"):
@@ -544,7 +477,6 @@ def status(pack: str = "all", designs: Optional[List[Dict[str, Any]]] = None) ->
                 "repo": m.repo,
                 "revision": m.revision,
                 "pinned": m.revision is not None,
-                "packs": list(m.packs),
                 "state": insp.state,
                 "reason": describe_problem(m, insp),
                 "bytesDone": insp.bytes_done,
@@ -553,30 +485,6 @@ def status(pack: str = "all", designs: Optional[List[Dict[str, Any]]] = None) ->
                 "installedRevisions": insp.installed_revisions,
                 "path": str(model_folder(m)),
                 "check": check,
-            }
-        )
-    for d in DATA:
-        if not in_pack(d.packs, pack):
-            continue
-        ok = d.present()
-        items.append(
-            {
-                "key": d.key,
-                "kind": "data",
-                "title": d.title,
-                "role": d.role,
-                "repo": None,
-                "revision": None,
-                "pinned": False,
-                "packs": list(d.packs),
-                "state": "installed" if ok else "missing",
-                "reason": None if ok else "Not installed in the voice environment.",
-                "bytesDone": d.approx_bytes if ok else 0,
-                "bytesTotal": d.approx_bytes,
-                "sizeKnown": False,
-                "installedRevisions": [],
-                "path": sys.prefix,
-                "check": None,
             }
         )
     existing = root
@@ -593,7 +501,6 @@ def status(pack: str = "all", designs: Optional[List[Dict[str, Any]]] = None) ->
         "python": sys.executable,
         "venv": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
         "diskFree": free,
-        "pack": pack,
         "items": items,
         "references": references(root, designs),
     }
@@ -633,9 +540,7 @@ def load_test(m: Model, snapshot: Path) -> Dict[str, Any]:
 
             loaded = load_tts(Path(snapshot), **named)
             load_s = time.perf_counter() - started
-            if m.key == "kokoro":
-                gen = loaded.generate(text="Hi.", voice="af_heart", lang_code="a", speed=1.0)
-            elif hasattr(loaded, "generate_voice_design") and m.key == "qwen-design":
+            if hasattr(loaded, "generate_voice_design") and m.key == "qwen-design":
                 gen = loaded.generate_voice_design(text="Hi.", instruct="A calm young woman.", language="English", max_tokens=48)
             else:
                 gen = loaded.generate(text="Hi.", lang_code="english", max_tokens=48)
@@ -700,26 +605,20 @@ def verify_model(m: Model, root: Path, manifest: Dict[str, Any], load: bool = Fa
     return result
 
 
-def verify(pack: str = "all", keys: Optional[List[str]] = None, load: bool = False, offline: bool = False) -> Dict[str, Any]:
+def verify(keys: Optional[List[str]] = None, load: bool = False, offline: bool = False) -> Dict[str, Any]:
     root = configure_cache()
     manifest = load_manifest(root)
-    items = [verify_model(m, root, manifest, load=load, offline=offline) for m in selected(pack, keys)]
-    for d in DATA:
-        if in_pack(d.packs, pack) and not keys:
-            ok = d.present()
-            items.append({"key": d.key, "repo": None, "revision": None, "ok": ok, "state": "installed" if ok else "missing",
-                          "reason": None if ok else "Not installed in the voice environment.", "note": None,
-                          "sizeKnown": False, "bytesDone": 0, "bytesTotal": 0, "problems": [], "load": None})
+    items = [verify_model(m, root, manifest, load=load, offline=offline) for m in selected(keys)]
     return {"root": str(root), "ok": all(i["ok"] for i in items), "items": items}
 
 
-def selected(pack: str, keys: Optional[List[str]]) -> List[Model]:
+def selected(keys: Optional[List[str]] = None) -> List[Model]:
     if keys:
         unknown = [k for k in keys if k not in MODELS_BY_KEY]
         if unknown:
             raise SystemExit(f"Unknown model: {', '.join(unknown)}. Known: {', '.join(MODELS_BY_KEY)}")
         return [MODELS_BY_KEY[k] for k in keys]
-    return [m for m in MODELS if in_pack(m.packs, pack)]
+    return list(MODELS)
 
 
 # ---------------------------------------------------------------------------
@@ -866,22 +765,11 @@ def download_model(m: Model, root: Path, manifest: Dict[str, Any], emit: Emit) -
     return result
 
 
-def download_data(d: Data, emit: Emit, quiet: bool) -> Dict[str, Any]:
-    emit({"event": "progress", "model": d.key, "repo": None, "phase": "installing", "bytesDone": 0, "bytesTotal": d.approx_bytes})
-    out = subprocess.run(d.install_command(), stdout=subprocess.PIPE if quiet else None, stderr=subprocess.STDOUT if quiet else None, text=True)
-    ok = out.returncode == 0 and d.present()
-    emit({"event": "progress", "model": d.key, "repo": None, "phase": "done" if ok else "failed",
-          "bytesDone": d.approx_bytes if ok else 0, "bytesTotal": d.approx_bytes})
-    return {"key": d.key, "repo": None, "revision": None, "ok": ok, "state": "installed" if ok else "missing",
-            "reason": None if ok else f"Installing {d.title} failed.", "note": None, "sizeKnown": False,
-            "bytesDone": 0, "bytesTotal": 0, "problems": [], "load": None}
-
-
-def download(pack: str, keys: Optional[List[str]], emit: Emit, quiet: bool) -> Dict[str, Any]:
+def download(keys: Optional[List[str]], emit: Emit) -> Dict[str, Any]:
     root = configure_cache()
     manifest = load_manifest(root)
     items = []
-    for m in selected(pack, keys):
+    for m in selected(keys):
         try:
             items.append(download_model(m, root, manifest, emit))
         except Exception as exc:  # noqa: BLE001 — one model failing shouldn't stop the rest
@@ -890,10 +778,6 @@ def download(pack: str, keys: Optional[List[str]], emit: Emit, quiet: bool) -> D
             items.append({"key": m.key, "repo": m.repo, "revision": m.revision, "ok": False, "state": "missing",
                           "reason": f"Couldn't download: {reason}", "note": None, "sizeKnown": False,
                           "bytesDone": 0, "bytesTotal": 0, "problems": [], "load": None})
-    if not keys:
-        for d in DATA:
-            if in_pack(d.packs, pack) and not d.present():
-                items.append(download_data(d, emit, quiet))
     return {"root": str(root), "ok": all(i["ok"] for i in items), "items": items}
 
 
@@ -996,7 +880,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "download", "verify"):
         p = sub.add_parser(name)
-        p.add_argument("--pack", choices=PACKS, default="expressive" if name == "download" else "all")
+        p.add_argument("--pack", choices=PACKS, help=argparse.SUPPRESS)  # older callers; ignored
         p.add_argument("--json", action="store_true", help="machine-readable output")
         if name != "status":
             p.add_argument("--model", action="append", choices=list(MODELS_BY_KEY), help="only this model (repeatable)")
@@ -1010,11 +894,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "status":
-        s = status(args.pack, read_designs(args.designs, None if args.no_hub else args.hub))
+        s = status(read_designs(args.designs, None if args.no_hub else args.hub))
         print(json.dumps(s)) if args.json else print_status(s)
         return 0
     if args.command == "verify":
-        v = verify(args.pack, args.model, load=args.load, offline=args.offline)
+        v = verify(args.model, load=args.load, offline=args.offline)
         if args.json:
             print(json.dumps({"event": "result", **v}))
         else:
@@ -1022,7 +906,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if v["ok"] else 1
     emit = json_emitter if args.json else plain_emitter()
     try:
-        d = download(args.pack, args.model, emit, quiet=args.json)
+        d = download(args.model, emit)
     except ImportError as exc:
         print(f"The voice environment is missing a package ({exc.name}). Run this with the venv's Python.", file=sys.stderr)
         return 2

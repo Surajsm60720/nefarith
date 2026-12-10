@@ -1,4 +1,4 @@
-# Local Kokoro TTS for Nefarith (mlx).
+# Local speech for Nefarith (mlx): Qwen3-TTS, Irodori-TTS and Qwen3-ASR.
 mlx-audio[tts]
 misaki[en]
 misaki[ja]
@@ -9,9 +9,6 @@ espeakng-loader
 fugashi
 unidic
 pyopenjtalk
-
-# After install, download the UniDic MeCab dictionary once:
-#   ./venv/bin/python -m unidic download
 
 # Live2D recolour build (npm run live2d:rigs → tools/live2d/live2d_mesh_recolor.py)
 pillow

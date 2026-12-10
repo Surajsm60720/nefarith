@@ -26,7 +26,6 @@ import {
   listAgents,
   normalizeVoiceLocale,
   requireAgent,
-  voiceFor,
   type AgentId,
   type AgentRecord,
   type VoiceLocale,
@@ -1047,7 +1046,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     return {
       messageId: message.id,
       locale,
-      voiceId: job.profile.voiceId,
       ...speechCache.status(job.key),
     };
   });
@@ -1061,13 +1059,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const thread = db.getThread(message.thread_id);
     const locale = localeForThread(thread ?? { voice_locale: "en" });
     const agent = agentForMessage(message);
-    const profile = voiceFor(agent, locale);
     // Live clips already exist for replies spoken as they streamed.
     if (!liveSpeech.has(message.id)) prepareSpeech(message, agent, locale);
     return {
       messageId: message.id,
       locale,
-      voiceId: profile.voiceId,
       ...speechCache.status(speechJob(message, agent, locale).key),
     };
   });
@@ -1090,7 +1086,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         : localeForThread(thread);
     const speaker = agentForMessage(message);
     const job = speechJob(message, speaker, locale);
-    const profile = job.profile;
     try {
       const spoken = await speechCache.getOrSpeak(job.key, message.content, job.speak);
       logUsage({
@@ -1105,14 +1100,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         input_tokens: null,
         output_tokens: null,
         chars: spoken.chars,
-        detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${job.locale} speed=${profile.speed}`,
+        detail: `cache=${spoken.cache} voice=${spoken.voiceId} locale=${job.locale}`,
         // A playback record: the render itself was logged (billable) when it happened.
         meta: JSON.stringify({
           cache: spoken.cache,
           billable: false,
           contentType: spoken.contentType,
           locale: job.locale,
-          speed: profile.speed,
         }),
       });
       return reply
@@ -1122,7 +1116,6 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         .header("x-nef-voice-id", spoken.voiceId)
         .header("x-nef-agent-id", speaker.id)
         .header("x-nef-voice-locale", job.locale)
-        .header("x-nef-voice-speed", String(profile.speed))
         .header("x-nef-speech-cache", spoken.cache)
         .header("cache-control", "no-store")
         .send(spoken.audio);
@@ -1134,7 +1127,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         message_id: message.id,
         agent_id: speaker.id,
         provider: cfg.speech,
-        model: profile.voiceId,
+        model: cfg.speech === "qwen" ? "qwen3-tts" : cfg.elevenLabsModelId,
         ok: false,
         latency_ms: null,
         ttft_ms: null,
@@ -1142,7 +1135,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         output_tokens: null,
         chars: message.content.length,
         detail: mapped.message,
-        meta: JSON.stringify({ status: mapped.status, locale, speed: profile.speed }),
+        meta: JSON.stringify({ status: mapped.status, locale: job.locale }),
       });
       const status = [400, 502, 503, 500].includes(mapped.status) ? mapped.status : 502;
       return reply.code(status).send({ error: mapped.message });

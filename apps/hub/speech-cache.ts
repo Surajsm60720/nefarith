@@ -95,7 +95,7 @@ export function createSpeechCache() {
 
   /**
    * Drop the audio of these messages. Keys start with the message id
-   * (`<id>:<voice>:…`, see speechCacheKey), so every voice's copy goes.
+   * (`<id>:<lang>:…`, see speechCacheKey), so every copy goes.
    * Returns how many entries were dropped.
    */
   function forget(messageIds: Iterable<string>): number {

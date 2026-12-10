@@ -10,7 +10,11 @@ import { z } from "zod";
  * hub machine's .env, and reach the hub only as environment variables.
  */
 
-export const SPEECH_ENGINES = ["qwen", "kokoro", "elevenlabs"] as const;
+export const SPEECH_ENGINES = ["qwen", "elevenlabs"] as const;
+/** "kokoro" was a speech engine until 10 Dec 2026: a saved or sent "kokoro" means the local voices ("qwen") now. */
+function currentSpeech(value: unknown): unknown {
+  return typeof value === "string" && value.trim().toLowerCase() === "kokoro" ? "qwen" : value;
+}
 export const APPEARANCES = ["system", "light", "dark"] as const;
 /** "Let her control apps and windows" (open_app, control_window, arrange_windows and the hub's own command reading). */
 export const BRIDGE_STATES = ["on", "off"] as const;
@@ -87,7 +91,7 @@ export type ChatChoice = z.infer<typeof chatChoiceShape>;
 
 export const settingsPatch = z
   .object({
-    speech: z.enum(SPEECH_ENGINES).nullable(),
+    speech: z.preprocess(currentSpeech, z.enum(SPEECH_ENGINES).nullable()),
     appearance: z.enum(APPEARANCES).nullable(),
     chat: chatChoice.nullable(),
     /** Whether replies are spoken out loud by default. Each surface may still switch it for a while. */
@@ -182,7 +186,7 @@ function resolveChat(owner: string | undefined, env: SettingsEnv): Resolved<Chat
   };
 }
 
-// Qwen3-TTS is the default voice set (config.ts speechSlot), falling back to Kokoro in the same server.
+// The local voices (Qwen3-TTS and Irodori-TTS, config.ts speechSlot) are the default.
 const DEFAULTS = { speech: "qwen", appearance: "system" } as const;
 
 function pickBoolean(owner: string | undefined, fallback: boolean): Resolved<boolean> {
@@ -223,7 +227,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
   function resolve(): Settings {
     const set = owner();
     return {
-      speech: pick(SPEECH_ENGINES, set.speech, env.speech, DEFAULTS.speech),
+      speech: pick(SPEECH_ENGINES, currentSpeech(set.speech) as string | undefined, currentSpeech(env.speech) as string | undefined, DEFAULTS.speech),
       appearance: pick(APPEARANCES, set.appearance, undefined, DEFAULTS.appearance),
       chat: resolveChat(set.chat, env),
       speakReplies: pickBoolean(set.speakReplies, true),

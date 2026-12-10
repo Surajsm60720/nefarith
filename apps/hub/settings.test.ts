@@ -5,20 +5,29 @@ import { createSettingsStore, newThreadLocale, settingsEnvFrom, settingsPatch } 
 
 describe("shared settings", () => {
   it("resolve as owner > environment > default", () => {
-    const store = createSettingsStore(new DatabaseSync(":memory:"), { speech: "kokoro" });
-    assert.deepEqual(store.resolve().speech, { value: "kokoro", source: "env" });
+    const store = createSettingsStore(new DatabaseSync(":memory:"), { speech: "elevenlabs" });
+    assert.deepEqual(store.resolve().speech, { value: "elevenlabs", source: "env" });
     assert.deepEqual(store.resolve().appearance, { value: "system", source: "default" });
     assert.deepEqual(store.apply({ speech: "qwen", appearance: "dark" }), ["speech", "appearance"]);
     assert.deepEqual(store.resolve().speech, { value: "qwen", source: "owner" });
     // Setting the same value again changes nothing; null goes back to the environment.
     assert.deepEqual(store.apply({ speech: "qwen" }), []);
     assert.deepEqual(store.apply({ speech: null }), ["speech"]);
-    assert.deepEqual(store.resolve().speech, { value: "kokoro", source: "env" });
+    assert.deepEqual(store.resolve().speech, { value: "elevenlabs", source: "env" });
     assert.deepEqual(createSettingsStore(new DatabaseSync(":memory:"), {}).resolve().speech, { value: "qwen", source: "default" });
   });
 
+  it("read the removed Kokoro engine as the local voices, from the database, the environment or a patch", () => {
+    const db = new DatabaseSync(":memory:");
+    assert.deepEqual(createSettingsStore(db, { speech: "kokoro" }).resolve().speech, { value: "qwen", source: "env" });
+    const store = createSettingsStore(db, {});
+    db.prepare(`INSERT INTO settings (key, value, updated_at) VALUES ('speech', 'kokoro', '2026-12-01')`).run();
+    assert.deepEqual(store.resolve().speech, { value: "qwen", source: "owner" });
+    assert.deepEqual(settingsPatch.parse({ speech: "kokoro" }), { speech: "qwen" });
+  });
+
   it("accept only known keys and values: never keys or secrets", () => {
-    assert.ok(settingsPatch.safeParse({ speech: "kokoro" }).success);
+    assert.ok(settingsPatch.safeParse({ speech: "qwen" }).success);
     assert.equal(settingsPatch.safeParse({ speech: "loud" }).success, false);
     assert.equal(settingsPatch.safeParse({ anthropicApiKey: "sk-ant-x" }).success, false);
   });

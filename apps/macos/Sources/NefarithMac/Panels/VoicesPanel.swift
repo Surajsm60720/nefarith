@@ -1,27 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// Choose a voice set, see what's on this Mac, download, check and repair it. Used by
-/// setup and Settings → Voice. Everything comes from the voice CLI (`services/voice/models.py`).
+/// See which voice models are on this Mac, download, check and repair them. Used by setup
+/// and Settings → Voice. Everything comes from the voice CLI (`services/voice/models.py`).
 struct VoicesPanel: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var prefs = model.prefs
         let voices = model.voices
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            ChoiceList(options: VoicePack.allCases, selection: $prefs.voicePack, accessibilityLabel: { $0.title }) { pack, selected in
-                PackRow(pack: pack, selected: selected, ready: voices.isReady(pack), bytes: voices.downloadBytes(for: pack))
-            }
-
             SettingsCard(title: "What's included") {
-                ForEach(voices.items(for: prefs.voicePack)) { item in
+                ForEach(voices.items) { item in
                     VoiceFileRow(item: item, state: voices.rowState(item), busy: voices.phase.isBusy) {
-                        // A model can be fetched on its own; the venv data comes with the pack.
-                        download(keys: item.isModel ? [item.key] : nil)
+                        download(keys: [item.key])
                     }
                 }
-                if prefs.voicePack == .recommended, let refs = voices.status?.references {
+                if let refs = voices.status?.references {
                     ReferencesRow(refs: refs)
                 }
                 FolderRow(path: voices.status?.root, canCheck: voices.environmentReady && !voices.phase.isBusy) {
@@ -39,7 +33,6 @@ struct VoicesPanel: View {
     @ViewBuilder
     private var actionRow: some View {
         let voices = model.voices
-        let pack = model.prefs.voicePack
         HStack(spacing: Theme.Space.m) {
             switch voices.phase {
             case .creatingEnvironment:
@@ -59,14 +52,14 @@ struct VoicesPanel: View {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
                 Text(why).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .idle, .done:
-                if voices.isReady(pack) {
+                if voices.isReady {
                     StatusLabel(text: "Ready", tone: .ok)
                 }
             }
             Spacer()
             if voices.phase.isBusy {
                 Button("Cancel") { model.voices.cancel() }
-            } else if !voices.isReady(pack) {
+            } else if !voices.isReady {
                 Button(mainLabel) { download(keys: nil) }
                     .buttonStyle(.glassProminent)
                     .tint(model.onStage.controlTint)
@@ -80,8 +73,8 @@ struct VoicesPanel: View {
 
     private var mainLabel: String {
         let voices = model.voices
-        let states = voices.items(for: model.prefs.voicePack).map { voices.rowState($0) }
-        let bytes = ByteCountFormatter.string(fromByteCount: voices.downloadBytes(for: model.prefs.voicePack), countStyle: .file)
+        let states = voices.items.map { voices.rowState($0) }
+        let bytes = ByteCountFormatter.string(fromByteCount: voices.downloadBytes, countStyle: .file)
         if states.contains(where: { $0.action == "Repair" }) { return "Repair" }
         if states.contains(where: { $0.action == "Resume" }) { return "Resume (\(bytes) left)" }
         if states.contains(where: { $0.action == "Download" }) { return "Download \(bytes)" }
@@ -89,11 +82,10 @@ struct VoicesPanel: View {
     }
 
     private func download(keys: [String]?) {
-        let pack = model.prefs.voicePack
         let services = model.services
         let repo = model.repo
         Task {
-            await model.voices.install(pack: pack, keys: keys, repo: repo) {
+            await model.voices.install(keys: keys, repo: repo) {
                 await services.restartVoice(repo: repo)
                 if !services.voice.isUp { await services.startAll(repo: repo) }
             }
@@ -101,45 +93,12 @@ struct VoicesPanel: View {
     }
 
     private func check() {
-        let pack = model.prefs.voicePack
         let repo = model.repo
-        Task { await model.voices.check(pack: pack, repo: repo) }
+        Task { await model.voices.check(repo: repo) }
     }
 }
 
-/// One voice set in the choice list: name, what it's like, and what's left to download.
-private struct PackRow: View {
-    let pack: VoicePack
-    let selected: Bool
-    let ready: Bool
-    let bytes: Int64
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(pack.title).fontWeight(selected ? .semibold : .regular)
-                Text(pack.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: Theme.Space.m)
-            if ready {
-                Label("Installed", systemImage: "checkmark.circle.fill")
-                    .labelStyle(.titleAndIcon)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(ByteCountFormatter.string(fromByteCount: bytes > 0 ? bytes : pack.approxBytes, countStyle: .file))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-        }
-    }
-}
-
-/// A model (or data the voices need): what it does, its state and size, and the one action it needs.
+/// A model: what it does, its state and size, and the one action it needs.
 private struct VoiceFileRow: View {
     let item: VoiceItem
     let state: VoiceRowState

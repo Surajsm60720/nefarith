@@ -5,7 +5,7 @@ import Testing
 /// The app reads `services/voice/models.py`'s JSON; these keep the two in step.
 @Suite struct VoiceCLIParsing {
     static let statusJSON = """
-    {"root": "/r/tmp/kokoro", "hubCache": "/r/tmp/kokoro/hf-home/hub", "manifest": "/r/tmp/kokoro/voice-models.json", "python": "/r/tmp/kokoro/venv/bin/python", "venv": true, "diskFree": 142823292928, "pack": "all", "items": [{"key": "kokoro", "kind": "model", "title": "Kokoro voices", "role": "Preset voices.", "repo": "mlx-community/Kokoro-82M-bf16", "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c", "pinned": true, "packs": ["light", "expressive"], "state": "installed", "reason": null, "bytesDone": 355322783, "bytesTotal": 355322783, "sizeKnown": true, "installedRevisions": ["a71e4d38b236d968966a2002c4c895dbd12b1c3c"], "path": "/r/x", "check": {"at": "2026-12-05T01:52:57Z", "loaded": true, "ok": true, "reason": null, "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c", "seconds": 3.2}}, {"key": "qwen-clone", "kind": "model", "title": "Expressive voices (Qwen3-TTS)", "role": "Replies.", "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit", "revision": "0d6bb6fe33f92d47a507e23b9148940e8366ab5b", "pinned": true, "packs": ["expressive"], "state": "partial", "reason": "A download didn't finish (1 file).", "bytesDone": 28200000, "bytesTotal": 1711326079, "sizeKnown": true, "installedRevisions": [], "path": "/r/y", "check": null}, {"key": "unidic", "kind": "data", "title": "Japanese dictionary (UniDic)", "role": "How Kokoro reads Japanese.", "repo": null, "revision": null, "pinned": false, "packs": ["light", "expressive"], "state": "missing", "reason": "Not installed in the voice environment.", "bytesDone": 0, "bytesTotal": 800000000, "sizeKnown": false, "installedRevisions": [], "path": "/r/venv", "check": null}], "references": {"path": "/r/tmp/voices", "exact": true, "present": 4, "expected": 5, "missing": ["yuri"], "items": []}}
+    {"root": "/r/tmp/kokoro", "hubCache": "/r/tmp/kokoro/hf-home/hub", "manifest": "/r/tmp/kokoro/voice-models.json", "python": "/r/tmp/kokoro/venv/bin/python", "venv": true, "diskFree": 142823292928, "items": [{"key": "irodori", "kind": "model", "title": "Japanese voices (Irodori-TTS)", "role": "Japanese replies.", "repo": "mlx-community/Irodori-TTS-v4.1-Small-MF-8bit", "revision": "76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f", "pinned": true, "state": "installed", "reason": null, "bytesDone": 1466863177, "bytesTotal": 1466863177, "sizeKnown": true, "installedRevisions": ["76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f"], "path": "/r/x", "check": {"at": "2026-12-05T01:52:57Z", "loaded": true, "ok": true, "reason": null, "revision": "76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f", "seconds": 3.2}}, {"key": "qwen-clone", "kind": "model", "title": "English voices (Qwen3-TTS)", "role": "Replies.", "repo": "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit", "revision": "0d6bb6fe33f92d47a507e23b9148940e8366ab5b", "pinned": true, "state": "partial", "reason": "A download didn't finish (1 file).", "bytesDone": 28200000, "bytesTotal": 1711326079, "sizeKnown": true, "installedRevisions": [], "path": "/r/y", "check": null}, {"key": "qwen-asr", "kind": "model", "title": "Speech recognition (Qwen3-ASR)", "role": "Turns what you say into text.", "repo": "mlx-community/Qwen3-ASR-0.6B-8bit", "revision": "89e96d92ba34aca20b3e29fb10cc284097d1219f", "pinned": true, "state": "missing", "reason": "Not downloaded.", "bytesDone": 0, "bytesTotal": 1010771234, "sizeKnown": true, "installedRevisions": [], "path": "/r/z", "check": null}], "references": {"path": "/r/tmp/voices", "exact": true, "present": 4, "expected": 5, "missing": ["yuri"], "items": []}}
     """
 
     @Test func readsStatusAmongOtherOutput() throws {
@@ -13,24 +13,24 @@ import Testing
         let status = try #require(VoiceStatus.parse(output))
         #expect(status.root == "/r/tmp/kokoro")
         #expect(status.diskFree == 142_823_292_928)
-        #expect(status.items.map(\.key) == ["kokoro", "qwen-clone", "unidic"])
+        #expect(status.items.map(\.key) == ["irodori", "qwen-clone", "qwen-asr"])
         #expect(status.items[0].check?.loaded == true)
-        #expect(status.items[2].isModel == false)
+        #expect(status.items[2].state == "missing")
         #expect(status.references.missing == ["yuri"])
         #expect(VoiceStatus.parse("not json") == nil)
     }
 
     @Test func readsDownloadLines() {
-        let line = #"{"event": "progress", "model": "kokoro", "repo": "mlx-community/Kokoro-82M-bf16", "phase": "downloading", "bytesDone": 79236341, "bytesTotal": 355322783}"#
+        let line = #"{"event": "progress", "model": "irodori", "repo": "mlx-community/Irodori-TTS-v4.1-Small-MF-8bit", "phase": "downloading", "bytesDone": 327115152, "bytesTotal": 1466863177}"#
         guard case .progress(let p) = VoiceCLIEvent.parse(line) else { Issue.record("not progress"); return }
-        #expect(p.key == "kokoro" && p.done == 79_236_341 && p.total == 355_322_783 && p.isActive)
+        #expect(p.key == "irodori" && p.done == 327_115_152 && p.total == 1_466_863_177 && p.isActive)
         #expect(abs(p.fraction - 0.223) < 0.001)
 
-        let done = #"{"event": "progress", "model": "kokoro", "phase": "done", "bytesDone": 1, "bytesTotal": 1, "reason": null}"#
+        let done = #"{"event": "progress", "model": "irodori", "phase": "done", "bytesDone": 1, "bytesTotal": 1, "reason": null}"#
         guard case .progress(let d) = VoiceCLIEvent.parse(done) else { Issue.record("not progress"); return }
         #expect(!d.isActive)
 
-        let result = #"{"event": "result", "root": "/r", "ok": false, "items": [{"key": "kokoro", "repo": "x", "revision": "a", "ok": false, "state": "partial", "reason": "kokoro-v1_0.safetensors is 100 MB but should be 327 MB.", "note": null, "sizeKnown": true, "bytesDone": 1, "bytesTotal": 2, "problems": [], "load": {"ok": true, "seconds": 3.7, "loadSeconds": 0.3, "detail": "made 1.2 s of audio"}}]}"#
+        let result = #"{"event": "result", "root": "/r", "ok": false, "items": [{"key": "irodori", "repo": "x", "revision": "a", "ok": false, "state": "partial", "reason": "model.safetensors is 100 MB but should be 327 MB.", "note": null, "sizeKnown": true, "bytesDone": 1, "bytesTotal": 2, "problems": [], "load": {"ok": true, "seconds": 3.7, "loadSeconds": 0.3, "detail": "made 1.2 s of audio"}}]}"#
         guard case .result(let ok, let items) = VoiceCLIEvent.parse(result) else { Issue.record("not result"); return }
         #expect(!ok)
         #expect(items.first?.reason?.contains("327 MB") == true)
@@ -44,7 +44,7 @@ import Testing
 @Suite struct VoiceRowStates {
     func item(_ state: String, check: VoiceItem.Check? = nil, reason: String? = nil) -> VoiceItem {
         VoiceItem(key: "k", kind: "model", title: "T", role: "R", repo: "r", state: state, reason: reason,
-                  bytesDone: 10, bytesTotal: 100, packs: ["light"], check: check)
+                  bytesDone: 10, bytesTotal: 100, check: check)
     }
 
     @Test func mapsDiskStateToWhatTheRowSays() {
@@ -98,12 +98,10 @@ import Testing
         }
     }
 
-    @Test func expressiveIncludesTheCloningModel() {
-        #expect(VoicePack.recommended.models.contains(.qwenClone))
-        #expect(VoicePack.recommended.cliPack == "expressive")
-        #expect(VoicePack.light.cliPack == "light")
+    @Test func fallbackListsTheOneSetOfModels() {
         let fallback = VoiceStatus.fallback(repo: URL(fileURLWithPath: "/r"))
-        #expect(fallback.items.filter { $0.packs.contains("expressive") && $0.isModel }.count == 4)
+        #expect(fallback.items.map(\.key) == ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
+        #expect(fallback.items.allSatisfy { $0.isModel && $0.state == "missing" })
         #expect(fallback.root == "/r/tmp/kokoro")
     }
 }

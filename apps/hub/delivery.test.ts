@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { loadAgents, voiceFor } from "./agents.ts";
+import { loadAgents } from "./agents.ts";
 import { loadConfig } from "./config.ts";
 import { DELIVERY_TABLES, deliveryFor, deliveryTableName, designFor, segmentsFor } from "./delivery.ts";
 import { MOODS } from "./mood.ts";
@@ -9,7 +9,6 @@ import { createSpeechJobs } from "./speech-job.ts";
 describe("segmentsFor", () => {
   const agents = loadAgents(loadConfig().root);
   const capella = agents.get("capella")!;
-  const profile = voiceFor(capella, "en");
 
   it("groups sentences by mood and carries each mood to the voice", () => {
     const sentences = JSON.stringify([
@@ -17,16 +16,14 @@ describe("segmentsFor", () => {
       { index: 1, emotion: "default", text: "Fine.", charStart: 6 },
       { index: 2, emotion: "bright", text: "Thanks, though.", charStart: 12 },
     ]);
-    const segments = segmentsFor(capella, "en", profile, "Hmph. Fine. Thanks, though.", sentences);
+    const segments = segmentsFor(capella, "en", "Hmph. Fine. Thanks, though.", sentences);
     assert.equal(segments.length, 2);
     assert.equal(segments[0]?.text, "Hmph. Fine.");
-    assert.equal(segments[0]?.speed, profile.speed);
     assert.match(segments[1]?.instruct ?? "", /Flustered and pleased/);
-    assert.ok((segments[1]?.speed ?? 0) > profile.speed);
   });
 
   it("falls back to the whole message when no sentences are stored", () => {
-    const segments = segmentsFor(capella, "jp", voiceFor(capella, "jp"), "べ、別に。", null);
+    const segments = segmentsFor(capella, "jp", "べ、別に。", null);
     assert.equal(segments.length, 1);
     assert.match(segments[0]?.instruct ?? "", /Japanese/);
   });
@@ -136,19 +133,21 @@ describe("Japanese voices", () => {
       const ja = designFor(agents.get(id as never)!).ja;
       return ja?.engine === "irodori" ? ja.mode : ja?.engine;
     };
-    assert.equal(mode("nef"), "kokoro");
-    for (const id of ["yuri", "capella", "sonora"]) assert.equal(mode(id), "caption", id);
+    for (const id of ["nef", "yuri", "capella", "sonora"]) assert.equal(mode(id), "caption", id);
     assert.equal(mode("amethyst"), "clone");
   });
 
-  it("caches Japanese audio apart from before the change, and leaves English keys alone", () => {
+  it("caches Japanese audio by her Japanese voice, and English by her English design", () => {
     const jobs = createSpeechJobs({ cfg: { speech: "qwen" }, voice: {} as never, speechCache: {} as never });
     const yuri = agents.get("yuri")!;
     const msg = (content: string) => ({ id: "m1", content, sentences: null, mood: null, mood_intensity: null });
     const jp = jobs.speechJob(msg("急がなくていい。"), yuri, "jp").key;
     const en = jobs.speechJob(msg("Take your time."), yuri, "en").key;
-    const bare = { ...yuri, design: { ...yuri.design, ja: undefined } };
-    assert.notEqual(jobs.speechJob(msg("急がなくていい。"), bare, "jp").key, jp);
-    assert.equal(jobs.speechJob(msg("Take your time."), bare, "en").key, en);
+    const recaptioned = { ...yuri, design: { ...yuri.design, ja: { ...yuri.design.ja, caption: "落ち着いた声。" } } };
+    assert.notEqual(jobs.speechJob(msg("急がなくていい。"), recaptioned, "jp").key, jp);
+    assert.equal(jobs.speechJob(msg("Take your time."), recaptioned, "en").key, en);
+    const redesigned = { ...yuri, design: { ...yuri.design, base: "A calm voice." } };
+    assert.notEqual(jobs.speechJob(msg("Take your time."), redesigned, "en").key, en);
+    assert.equal(jobs.speechJob(msg("急がなくていい。"), redesigned, "jp").key, jp);
   });
 });

@@ -11,7 +11,8 @@ Run with the speech server's venv against a spare-port server (never 8792):
 Raw Qwen takes are rendered once with no delivery; every delivery variant is
 then applied with services/voice/dsp.py, the code the server runs, so a mood
 and neutral can be compared on the same take (the pure effect) and across
-takes (what the owner actually hears). Kokoro renders each pace natively.
+takes (what the owner actually hears). Japanese lines are spoken by Irodori
+(the server's Japanese voice); they sit under the same "qwen" rows here.
 Everything lands in tmp/voice-lab/ (gitignored).
 """
 
@@ -110,27 +111,21 @@ def wav_bytes(x: np.ndarray, rate: int = RATE) -> bytes:
     return buf.getvalue()
 
 
-def speech_request(agent: dict, sentence: dict, engine: str, speed: float | None = None, delivery: dict | None = None) -> dict:
-    locale = sentence["lang"]
-    voice = agent["voices"][locale]
+def speech_request(agent: dict, sentence: dict, delivery: dict | None = None) -> dict:
     body = {
         "input": sentence["text"],
-        "voice": voice["voiceId"],
-        "lang_code": voice["voiceLang"],
-        "speed": speed if speed is not None else voice["speed"],
+        "lang_code": "j" if sentence["lang"] == "jp" else "en",
         "response_format": "wav",
-        "engine": engine,
-        "segments": [{"text": sentence["text"], "speed": speed if speed is not None else voice["speed"], "instruct": ""}],
+        "segments": [{"text": sentence["text"], "instruct": ""}],
+        "design": agent["design"],
     }
-    if engine == "qwen":
-        body["design"] = agent["design"]
     if delivery:
         body["delivery"] = delivery
     return body
 
 
-def kokoro_speed(agent: dict, sentence: dict, tempo: float) -> float:
-    return round(agent["voices"][sentence["lang"]]["speed"] * tempo, 2)
+def expected_engine(body: dict) -> str:
+    return "irodori" if body["lang_code"] == "j" else "qwen"
 
 
 def transcribe(url: str, x: np.ndarray, lang: str) -> str:
@@ -145,16 +140,11 @@ def transcribe(url: str, x: np.ndarray, lang: str) -> str:
 
 def cmd_render(args) -> None:
     cast, sentences = load_cast(), load_sentences()
-    var = variants(cast)
     todo: list[tuple[Path, dict]] = []
     for agent in cast["cast"]:
         for s in sentences:
             for take in range(args.takes):
-                todo.append((RAW / "qwen" / agent["id"] / f"{s['id']}.t{take}.wav", speech_request(agent, s, "qwen")))
-            tempos = {round(v[m]["tempo"], 3) for name, v in var.items() if name != "tuned_agents" for m in v}
-            for tempo in sorted(tempos):
-                speed = kokoro_speed(agent, s, tempo)
-                todo.append((RAW / "kokoro" / agent["id"] / f"{s['id']}.s{speed:.2f}.wav", speech_request(agent, s, "kokoro", speed)))
+                todo.append((RAW / "qwen" / agent["id"] / f"{s['id']}.t{take}.wav", speech_request(agent, s)))
     todo = [(p, b) for p, b in todo if not p.exists()]
     print(f"{len(todo)} clips to render", flush=True)
     started = time.time()
@@ -165,8 +155,8 @@ def cmd_render(args) -> None:
             print(f"FAILED {path.relative_to(LAB)}: {exc}", flush=True)
             continue
         used = headers.get("x-speech-engine") or headers.get("X-Speech-Engine")
-        if used != body["engine"]:
-            raise SystemExit(f"{path}: asked for {body['engine']}, server used {used} (is Qwen loaded?)")
+        if used != expected_engine(body):
+            raise SystemExit(f"{path}: expected {expected_engine(body)}, server used {used}")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(audio)
         if i % 20 == 0 or i == len(todo):
@@ -269,21 +259,6 @@ def cmd_measure(args) -> None:
                         row = {**base, "engine": "qwen", "take": 0, "kind": "sweep", "tempo": 1.0, "pitch": p}
                         row["rt_lsd"] = metrics.lsd(x, shape(y, 1.0, -p, 1.0))
                         emit(f"qwen/{aid}/{s['id']}/t0/sweep/pitch{p}", row, y, True, s, aid)
-            # Kokoro: native pace, DSP pitch and gain (what the server does for Kokoro).
-            for name in names:
-                for mood in moods_for(aid):
-                    d = mood_delivery(var, name, mood, aid)
-                    path = RAW / "kokoro" / aid / f"{s['id']}.s{kokoro_speed(agent, s, d['tempo']):.2f}.wav"
-                    if not path.exists():
-                        continue
-                    y = shape(read_wav(path), 1.0, d["pitch"], d["gain"])
-                    key = f"kokoro/{aid}/{s['id']}/{name}/{mood}"
-                    if mood == "neutral":
-                        if name != "current":
-                            continue
-                        key = f"kokoro/{aid}/{s['id']}/neutral"
-                    stt = mood == "neutral" or name == "pitch"
-                    emit(key, {**base, "engine": "kokoro", "kind": "mood", "variant": name, "mood": mood, **d}, y, stt, s, aid)
         print(f"{aid} done {time.time() - started:.0f}s", flush=True)
     out.close()
 
@@ -329,7 +304,7 @@ def cmd_stream(args) -> None:
                 s = next(t for t in sentences if t["id"] == sid)
                 for mood in ("neutral", "heartbroken", "scared"):
                     d = mood_delivery(var, "pitch", mood, agent["id"])
-                    body = speech_request(agent, s, "qwen", delivery=d)
+                    body = speech_request(agent, s, delivery=d)
                     req = urllib.request.Request(f"{args.url}/v1/audio/stream", json.dumps(body).encode(), {"content-type": "application/json"})
                     sizes, chunks = [], []
                     with urllib.request.urlopen(req, timeout=300) as res:

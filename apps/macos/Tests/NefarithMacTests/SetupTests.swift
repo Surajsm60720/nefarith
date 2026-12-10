@@ -66,10 +66,8 @@ import Testing
 
 @Suite struct VoiceServerEnvironment {
     @Test func mostlyTypingTurnsSpeechRecognitionOff() {
-        #expect(AppModel.voiceEnvironment(pack: .recommended, speechRecognition: true) == [:])
-        #expect(AppModel.voiceEnvironment(pack: .light, speechRecognition: true) == ["NEF_QWEN": "0"])
-        #expect(AppModel.voiceEnvironment(pack: .recommended, speechRecognition: false) == ["NEF_STT": "0"])
-        #expect(AppModel.voiceEnvironment(pack: .light, speechRecognition: false) == ["NEF_QWEN": "0", "NEF_STT": "0"])
+        #expect(AppModel.voiceEnvironment(speechRecognition: true) == [:])
+        #expect(AppModel.voiceEnvironment(speechRecognition: false) == ["NEF_STT": "0"])
     }
 }
 

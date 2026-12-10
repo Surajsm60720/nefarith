@@ -8,7 +8,7 @@ import { DELIVERY_TABLES, designFor } from "../../apps/hub/delivery.ts";
 const agents = loadAgents(loadConfig().root);
 const cast = AGENT_IDS.map((id) => {
   const agent = agents.get(id)!;
-  return { id, name: agent.displayName, voices: agent.voices, design: designFor(agent) };
+  return { id, name: agent.displayName, design: designFor(agent) };
 });
 mkdirSync("tmp/voice-lab", { recursive: true });
 writeFileSync("tmp/voice-lab/cast.json", `${JSON.stringify({ cast, tables: DELIVERY_TABLES }, null, 2)}\n`);

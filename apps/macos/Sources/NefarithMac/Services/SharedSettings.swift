@@ -1,7 +1,7 @@
 import Foundation
 
 /// Settings the hub keeps for every surface (`GET/PATCH /api/settings`, apps/hub/settings.ts):
-/// the voice set, appearance and the chat backend. The Mac keeps a copy in its preferences so it works before
+/// appearance, the chat backend and the reply choices. The Mac keeps a copy in its preferences so it works before
 /// the hub is up; the hub's owner-set value is the truth once it is.
 struct HubSettings: Decodable, Sendable {
     struct Resolved: Decodable, Sendable {
@@ -92,15 +92,6 @@ enum SharedSettings {
         guard let hub = try? await fetch() else { return }
         let prefs = model.prefs
         var push: [String: String] = [:]
-        if hub.speech.ownerSet, let pack = VoicePack(speechSlot: hub.speech.value) {
-            if prefs.voicePack != pack {
-                prefs.voicePack = pack
-                // Changed on another surface: load or drop the expressive model to match.
-                await model.services.restartVoice(repo: model.repo)
-            }
-        } else {
-            push["speech"] = prefs.voicePack.speechSlot
-        }
         if hub.appearance.ownerSet, let mode = AppearanceMode(rawValue: hub.appearance.value) {
             if prefs.appearance != mode { prefs.appearance = mode }
         } else {
@@ -159,15 +150,5 @@ extension SharedSettings {
             default: false
             }
         })
-    }
-}
-
-extension VoicePack {
-    init?(speechSlot: String) {
-        switch speechSlot {
-        case "qwen": self = .recommended
-        case "kokoro": self = .light
-        default: return nil
-        }
     }
 }

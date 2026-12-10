@@ -1,30 +1,19 @@
-import type { AgentId, AgentRecord, JapaneseVoice, VoiceLocale, VoiceProfile } from "./agents.ts";
+import type { AgentId, AgentRecord, JapaneseVoice, VoiceLocale } from "./agents.ts";
 import { clampIntensity, isMood, type Mood, type ReplyMood } from "./mood.ts";
 import { isEmotion, type Emotion } from "./sentences.ts";
 
-/** One stretch of speech with its own delivery. The local speech server joins them. */
+/** One mood run of a reply. The local speech server speaks the runs as one reply. */
 export type SpeechSegment = {
   text: string;
-  /** Kokoro rate for this stretch. */
-  speed: number;
   /** Qwen3-TTS VoiceDesign instruction for this stretch. */
   instruct: string;
 };
 
-/** Kokoro can only change pace, so moods nudge the agent's base speed. */
-const KOKORO_MOOD_SPEED: Record<Emotion, number> = {
-  default: 1,
-  quiet: 0.92,
-  bright: 1.07,
-  concerned: 0.95,
-};
-
 /**
  * How a whole reply is delivered: `tempo` (pace, pitch kept), `gain` (volume)
- * and `pitch` (semitones, pace kept). Kokoro gets the tempo through each
- * segment's speed; the Qwen clone can't take a speed, so the speech server
- * time-stretches its audio instead. Pitch and gain are applied by the speech
- * server for both (services/voice/dsp.py). One mood per reply: the voice never
+ * and `pitch` (semitones, pace kept). Neither speech model takes a speed, so
+ * the speech server time-stretches the audio to the tempo, and applies pitch
+ * and gain too (services/voice/dsp.py). One mood per reply: the voice never
  * changes mid-reply.
  */
 export type SpeechDelivery = { tempo: number; gain: number; pitch: number };
@@ -132,11 +121,10 @@ export function replyMoodOf(message: { mood?: string | null; mood_intensity?: nu
 }
 
 /** Identifies a character's voice for the speech server's reference clip, and her Japanese voice. */
-export type VoiceDesignRef = { key: string; description: string; pitchHz: number; ja?: JapaneseVoice };
+export type VoiceDesignRef = { key: string; description: string; pitchHz: number; ja: JapaneseVoice };
 
 export function designFor(agent: AgentRecord): VoiceDesignRef {
-  const ref: VoiceDesignRef = { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz };
-  return agent.design.ja ? { ...ref, ja: agent.design.ja } : ref;
+  return { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz, ja: agent.design.ja };
 }
 
 export function instructFor(agent: AgentRecord, locale: VoiceLocale, emotion: Emotion): string {
@@ -164,17 +152,13 @@ function storedSentences(json: string | null | undefined): { text: string; emoti
 /**
  * Split a reply into mood runs. Consecutive sentences with the same mood stay
  * together so the voice keeps its flow; a mood change starts a new segment.
- * With a reply mood, every run takes its pace (Kokoro speed) from that mood.
  */
 export function segmentsFor(
   agent: AgentRecord,
   locale: VoiceLocale,
-  profile: VoiceProfile,
   content: string,
   sentencesJson?: string | null,
-  mood?: ReplyMood | null,
 ): SpeechSegment[] {
-  const tempo = mood ? deliveryFor(mood, agent.id).tempo : null;
   const sentences = storedSentences(sentencesJson);
   const runs = sentences.length ? sentences : [{ text: content.trim(), emotion: "default" as Emotion }];
   const merged: { text: string; emotion: Emotion }[] = [];
@@ -185,9 +169,5 @@ export function segmentsFor(
   }
   return merged
     .filter((run) => run.text)
-    .map((run) => ({
-      text: run.text,
-      speed: Math.round(profile.speed * (tempo ?? KOKORO_MOOD_SPEED[run.emotion]) * 100) / 100,
-      instruct: instructFor(agent, locale, run.emotion),
-    }));
+    .map((run) => ({ text: run.text, instruct: instructFor(agent, locale, run.emotion) }));
 }

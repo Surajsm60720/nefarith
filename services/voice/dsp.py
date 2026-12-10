@@ -15,7 +15,7 @@ import numpy as np
 SAMPLE_RATE = 24000
 # Shifts beyond this start to change who is speaking (formants move with pitch).
 MAX_SEMITONES = 3.0
-# Qwen peaks around 0.5 (0.8 at most) and Kokoro lower, so a mood may be up to
+# Qwen peaks around 0.5 (0.8 at most), so a mood may be up to
 # ~3 dB louder; the soft limiter bends the rare peak that would pass full scale.
 MAX_GAIN = 1.4
 

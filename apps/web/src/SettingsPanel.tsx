@@ -10,11 +10,8 @@ import {
   type VoiceFilesReport,
   LOOK_SWITCHES,
   REPLY_LANGUAGES,
-  VOICE_SETS,
   chatLabel,
-  packFor,
   referencesLine,
-  sourceNote,
   voiceFileLine,
 } from "./settings.ts";
 
@@ -96,11 +93,6 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
     void loadFiles();
   }, [loadFiles, refreshKey]);
 
-  async function choose(speech: string) {
-    if (!settings || saving || settings.speech.value === speech) return;
-    await save({ speech });
-  }
-
   async function chooseSpeakReplies(on: boolean) {
     if (!settings?.speakReplies || saving) return;
     // Already the house choice: nothing to save, but this page still follows it (its Voice switch may differ).
@@ -145,29 +137,6 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
           <p className="logs-sub">Shared by every device that opens this hub.</p>
         </div>
       </div>
-
-      <fieldset className="settings-group" disabled={!settings || saving}>
-        <legend className="settings-legend">Voices</legend>
-        <div className="settings-choices" role="radiogroup" aria-label="Voices">
-          {VOICE_SETS.map((set) => {
-            const selected = settings?.speech.value === set.id;
-            return (
-              <button
-                key={set.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`settings-choice${selected ? " active" : ""}`}
-                onClick={() => void choose(set.id)}
-              >
-                <span className="settings-choice-title">{set.title}</span>
-                <span className="settings-choice-body">{set.body}</span>
-              </button>
-            );
-          })}
-        </div>
-        {settings ? <p className="logs-note">{sourceNote(settings.speech.source)} Changes apply to the next line she says.</p> : null}
-      </fieldset>
 
       {settings?.speakReplies ? (
         <fieldset className="settings-group" disabled={saving}>
@@ -231,7 +200,6 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
       <VoiceFiles
         report={files}
         error={filesError}
-        pack={packFor(settings?.speech.value)}
         native={native}
         checking={checking}
         onCheck={() => void loadFiles(true)}
@@ -306,24 +274,22 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
   );
 }
 
-/** The voice files the selected set needs, as the voice CLI sees them on the hub's machine. */
+/** The voice files, as the voice CLI sees them on the hub's machine. */
 function VoiceFiles({
   report,
   error,
-  pack,
   native,
   checking,
   onCheck,
 }: {
   report: VoiceFilesReport | null;
   error: string;
-  pack: "expressive" | "light";
   native: boolean;
   checking: boolean;
   onCheck: () => void;
 }) {
-  const command = `npm run voices:download -- --pack ${pack}`;
-  const items = report?.available ? report.items.filter((item) => item.packs.includes(pack)) : [];
+  const command = "npm run voices:download";
+  const items = report?.available ? report.items : [];
   const lines = items.map((item) => ({ item, ...voiceFileLine(item) }));
   const allReady = report?.available === true && lines.every((line) => line.ok);
 
@@ -350,7 +316,7 @@ function VoiceFiles({
               </li>
             ))}
           </ul>
-          {pack === "expressive" ? <p className="logs-note">{referencesLine(report.references)}</p> : null}
+          <p className="logs-note">{referencesLine(report.references)}</p>
           {allReady ? null : native ? (
             <p className="logs-note">Download or repair them in the Mac app's Settings, under Voice.</p>
           ) : (

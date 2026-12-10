@@ -2,8 +2,8 @@
 
 Each reply has one mood. The speech server turns it into a `delivery`:
 `tempo` (pace, pitch kept), `gain` (volume) and, new here, `pitch` (semitones,
-pace kept). Kokoro takes the tempo as its speaking rate. Qwen's audio is
-time-stretched with WSOLA and pitch-shifted by resampling, both in
+pace kept). Neither voice model takes a speed, so the audio (Qwen3-TTS for
+English, Irodori-TTS for Japanese) is time-stretched with WSOLA and pitch-shifted by resampling, both in
 `services/voice/dsp.py`. This page covers how much of that you can hear, where
 it starts to sound processed, and the table that came out of it.
 
@@ -52,8 +52,7 @@ The rules behind the table:
   by more than Qwen's own take-to-take spread, and harmonicity rises. So the
   slow moods stay at 0.84 or faster and get their difference from volume and
   a little pitch instead.
-- **Loud moods may now be louder.** Qwen peaks around 0.5 (0.8 at most) and
-  Kokoro lower, so angry gets about +2 dB and laughing and happy about +1 dB.
+- **Loud moods may now be louder.** Qwen peaks around 0.5 (0.8 at most), so angry gets about +2 dB and laughing and happy about +1 dB.
   A stateless soft limiter (knee at 0.9) in `dsp.py` bends any peak that
   would otherwise clip. Before this, moods could only get quieter.
 - **Pitch stays within about ±1 semitone.** Larger shifts are clean as
@@ -68,7 +67,8 @@ times through the real speech server with no delivery, 280 takes in all. Each
 delivery table was then applied to every take with the server's own DSP code.
 That allows two comparisons: mood against neutral on the same take (the pure
 effect of the delivery) and against neutral from a different take (what you
-actually hear in use). Kokoro rendered each pace natively. In total there were
+actually hear in use). Kokoro, a voice at the time (removed 10 Dec 2026),
+rendered each pace natively. In total there were
 about 13,000 measured clips, including tempo and pitch sweeps.
 
 Measures (`tools/voice-lab/metrics.py`):
@@ -215,7 +215,7 @@ references) and `HF_HOME` at the model cache:
 
 ```sh
 node --import tsx tools/voice-lab/cast.mts        # cast + tables → tmp/voice-lab/cast.json
-$PY -I tools/voice-lab/lab.py render --url http://127.0.0.1:8797    # 280 Qwen takes + Kokoro paces (~25 min)
+$PY -I tools/voice-lab/lab.py render --url http://127.0.0.1:8797    # 280 takes (~25 min; Japanese lines by Irodori)
 $PY -I tools/voice-lab/lab.py measure --url http://127.0.0.1:8797   # metrics, STT, speaker ID (~1 h; resumes)
 $PY -I tools/voice-lab/lab.py stream --url http://127.0.0.1:8797    # chunk-boundary checks
 $PY -I tools/voice-lab/report.py                                    # tables → tmp/voice-lab/report.md

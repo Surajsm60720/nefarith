@@ -72,26 +72,23 @@ final class AppModel {
         speechPermission = SpeechPermission.state
     }
 
-    /// What the voice server starts with: the light pack skips the expressive model, and
-    /// "I'll mostly type" skips speech recognition.
-    nonisolated static func voiceEnvironment(pack: VoicePack, speechRecognition: Bool) -> [String: String] {
-        var env: [String: String] = [:]
-        if pack != .recommended { env["NEF_QWEN"] = "0" }
-        if !speechRecognition { env["NEF_STT"] = "0" }
-        return env
+    /// What the voice server starts with: "I'll mostly type" skips speech recognition.
+    nonisolated static func voiceEnvironment(speechRecognition: Bool) -> [String: String] {
+        speechRecognition ? [:] : ["NEF_STT": "0"]
     }
 
     init() {
         stageModel = StageModelControl(prefs: prefs)
         onStage = prefs.activeCompanion
         speechPermission = SpeechPermission.state
-        services.hubEnvironment = { [llm, prefs] in
+        services.hubEnvironment = { [llm] in
             var env = llm.hubEnvironment()
-            env["NEF_SPEECH"] = prefs.voicePack.speechSlot
+            // The Mac app speaks with its own local voices, whatever the hub's .env says.
+            env["NEF_SPEECH"] = "qwen"
             return env
         }
         services.voiceEnvironment = { [prefs] in
-            Self.voiceEnvironment(pack: prefs.voicePack, speechRecognition: prefs.speechRecognition)
+            Self.voiceEnvironment(speechRecognition: prefs.speechRecognition)
         }
     }
 }

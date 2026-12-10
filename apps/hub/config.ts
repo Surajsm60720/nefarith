@@ -19,9 +19,9 @@ export type Config = {
   elevenLabsVoiceId: string;
   elevenLabsModelId: string;
   elevenLabsBaseUrl: string;
-  speech: "kokoro" | "qwen" | "elevenlabs";
+  speech: "qwen" | "elevenlabs";
+  /** The local voice server (services/voice/serve.py); the name is from an earlier voice model. */
   kokoroUrl: string;
-  kokoroModel: string;
   characterPath: string;
   dataDir: string;
   dbPath: string;
@@ -33,8 +33,8 @@ export type Config = {
 
 function speechSlot(value: string | undefined): Config["speech"] {
   const slot = value?.trim();
-  if (slot === "elevenlabs" || slot === "kokoro") return slot;
-  // Qwen3-TTS runs in the same local server as Kokoro and falls back to it.
+  if (slot === "elevenlabs") return slot;
+  // The local voice server (Qwen3-TTS, Irodori-TTS). "kokoro", a removed engine, reads as it too.
   return "qwen";
 }
 
@@ -60,7 +60,6 @@ export function loadConfig(): Config {
       process.env.ELEVENLABS_BASE_URL?.trim() || "https://api.elevenlabs.io",
     speech: speechSlot(process.env.NEF_SPEECH),
     kokoroUrl: process.env.NEF_KOKORO_URL?.trim() || "http://127.0.0.1:8792",
-    kokoroModel: process.env.NEF_KOKORO_MODEL?.trim() || "mlx-community/Kokoro-82M-bf16",
     characterPath: resolve(root, "character/nefarith.md"),
     dataDir,
     dbPath: resolve(dataDir, "nefarith.sqlite"),

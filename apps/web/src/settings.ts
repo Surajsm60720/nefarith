@@ -104,29 +104,15 @@ export function chatLabel(choice: ChatChoice): string {
   return choice.model ? `${name} · ${choice.model}` : name;
 }
 
-/** The voice sets, named as the Mac app names them (VoicePack in apps/macos). */
-export const VOICE_SETS = [
-  { id: "qwen", title: "Expressive", body: "Voices designed for each companion, with moods. Best on 16 GB or more." },
-  { id: "kokoro", title: "Light", body: "Preset voices. Smaller and quicker to load." },
-] as const;
-
-/** Where the current value came from, in a few plain words. */
-export function sourceNote(source: SettingSource): string {
-  if (source === "owner") return "Your choice.";
-  if (source === "env") return "Set by the hub's .env until you choose here.";
-  return "The default until you choose.";
-}
-
 /** Which speech models are on the hub's machine (GET /api/voice/models, from services/voice/models.py). */
 export type VoiceFile = {
   key: string;
-  kind: "model" | "data";
+  kind: "model";
   title: string;
   state: "installed" | "partial" | "missing" | "different";
   reason: string | null;
   bytesDone: number;
   bytesTotal: number;
-  packs: string[];
   check: { ok: boolean; loaded?: boolean; reason?: string | null } | null;
 };
 export type VoiceFilesReport =
@@ -137,11 +123,6 @@ export type VoiceFilesReport =
       references: { present: number; expected: number; missing: string[]; exact: boolean };
     }
   | { available: false; reason: string; setup: string };
-
-/** The CLI's pack for a voice set: Expressive needs the Qwen models, Light doesn't. */
-export function packFor(speech: string | undefined): "expressive" | "light" {
-  return speech === "kokoro" ? "light" : "expressive";
-}
 
 export function formatBytes(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;

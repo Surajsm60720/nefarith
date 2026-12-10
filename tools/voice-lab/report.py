@@ -235,27 +235,6 @@ def main() -> None:
         sweep_rows.append([a] + cells)
     md.append(table(["companion", "raw"] + [f"{p:+g} st" for p in steps], sweep_rows))
 
-    # 5. Kokoro.
-    kk = [r for r in rows if r.get("engine") == "kokoro"]
-    if kk:
-        neutral = {(r["agent"], r["sentence"]): r for r in kk if r.get("mood") == "neutral"}
-        md.append("\n## 5. Kokoro (pace rendered natively, pitch and gain by the DSP)\n")
-        krows = []
-        for v in variants:
-            for m in ["happy", "laughing", "tsundere", "flustered", "jealous", "angry", "heartbroken", "scared", "whisper"]:
-                rs = [r for r in kk if r.get("variant") == v and r.get("mood") == m]
-                pairs = [(r, neutral[(r["agent"], r["sentence"])]) for r in rs if (r["agent"], r["sentence"]) in neutral]
-                pairs = [(r, n) for r, n in pairs if "f0_st" in r and "f0_st" in n]
-                if not pairs:
-                    continue
-                cer_pairs = [r["cer"] - n["cer"] for r, n in pairs if "cer" in r and "cer" in n]
-                krows.append([v, m, f"{100 * mean([r['dur'] / n['dur'] - 1 for r, n in pairs]):+.0f}%",
-                              fmt(mean([r["f0_st"] - n["f0_st"] for r, n in pairs])),
-                              fmt(mean([r["loud_db"] - n["loud_db"] for r, n in pairs]), 1),
-                              f"{100 * mean(cer_pairs):+.1f}" if len(cer_pairs) >= 20 else "–",
-                              fmt(mean([r.get("harmonicity", 0) - n.get("harmonicity", 0) for r, n in pairs]), 3)])
-        md.append(table(["table", "mood", "duration", "pitch (st)", "loud (dB)", "ΔCER pts", "Δharmonicity"], krows))
-
     (LAB / "report.md").write_text("\n".join(md) + "\n")
     (LAB / "summary.json").write_text(json.dumps(summary, indent=1))
     print("\n".join(md))

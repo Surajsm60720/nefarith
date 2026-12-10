@@ -4,33 +4,27 @@ import {
   loadAgents,
   parseHandoffDirective,
   speechCacheKey,
+  speechLang,
   systemPromptFor,
-  voiceFor,
 } from "./agents.ts";
 import { useShortNames } from "./cast-names.ts";
 import { loadConfig } from "./config.ts";
 import { normalizeMemoryKey } from "./memory-store.ts";
 
 describe("cast voices", () => {
-  it("assigns distinct EN and JP Kokoro profiles with speeds", () => {
+  it("gives every companion an English design and a Japanese Irodori voice", () => {
     const agents = loadAgents(loadConfig().root);
-    const enVoices = [...agents.values()].map((agent) => voiceFor(agent, "en").voiceId);
-    const jpVoices = [...agents.values()].map((agent) => voiceFor(agent, "jp").voiceId);
-    assert.equal(new Set(enVoices).size, enVoices.length);
-    assert.equal(agents.get("nef")?.voices.en.voiceId, "af_heart");
-    assert.equal(agents.get("yuri")?.voices.en.voiceId, "bf_emma");
-    assert.equal(agents.get("yuri")?.voices.en.voiceLang, "b");
-    assert.equal(agents.get("capella")?.voices.en.voiceId, "af_sky");
-    assert.equal(agents.get("amethyst")?.voices.en.voiceId, "af_river");
-    assert.equal(agents.get("sonora")?.voices.en.voiceId, "af_aoede");
-    assert.ok(jpVoices.every((voice) => voice.startsWith("jf_")));
-    assert.equal(agents.get("nef")?.voices.jp.voiceLang, "j");
-    assert.ok(voiceFor(agents.get("yuri")!, "en").speed < 1);
-    assert.ok(voiceFor(agents.get("sonora")!, "en").speed > 1);
-    assert.equal(
-      speechCacheKey("m1", voiceFor(agents.get("nef")!, "jp")),
-      "m1:jf_alpha:j:0.94",
-    );
+    const designs = [...agents.values()].map((agent) => agent.design);
+    assert.equal(new Set(designs.map((design) => design.base)).size, designs.length);
+    assert.equal(new Set(designs.map((design) => design.ja.caption)).size, designs.length);
+    assert.ok(designs.every((design) => design.ja.engine === "irodori"));
+  });
+
+  it("keys cached speech by message, spoken language and engine", () => {
+    assert.equal(speechLang("jp"), "j");
+    assert.equal(speechLang("en"), "en");
+    assert.equal(speechCacheKey("m1", "jp", "qwen"), "m1:j:qwen");
+    assert.equal(speechCacheKey("m1", "en", "elevenlabs"), "m1:en:elevenlabs");
   });
 
   it("adds a Japanese reply hint when locale is jp", () => {

@@ -26,9 +26,9 @@ describe("speech cost: each render logged once, plays from the cache never bille
     db = openDb(cfg);
     const voice = {
       health: async () => ({ ok: true, detail: "test" }),
-      speak: async (text: string, voiceId: string) => {
+      speak: async (text: string) => {
         renders += 1;
-        return { audio: Buffer.from("RIFF"), contentType: "audio/mpeg", wallMs: 5, voiceId, chars: text.length };
+        return { audio: Buffer.from("RIFF"), contentType: "audio/mpeg", wallMs: 5, voiceId: "test-voice", chars: text.length };
       },
     } as unknown as ReturnType<typeof createVoice>;
     app = await createApp({ cfg, db, anthropic: createAnthropic(cfg), voice, speechCache: createSpeechCache(), agents: loadAgents(cfg.root) });

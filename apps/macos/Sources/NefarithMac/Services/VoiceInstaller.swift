@@ -5,7 +5,6 @@ import Observation
 /// `services/voice/models.py`, which the voice server, the hub and `npm run voices` read too;
 /// this enum is only what the panel shows before there's a Python to ask.
 enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
-    case kokoro = "kokoro"
     case qwenDesign = "qwen-design"
     case qwenClone = "qwen-clone"
     case irodori = "irodori"
@@ -15,9 +14,8 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .kokoro: "Kokoro voices"
         case .qwenDesign: "Voice design (Qwen3-TTS)"
-        case .qwenClone: "Expressive voices (Qwen3-TTS)"
+        case .qwenClone: "English voices (Qwen3-TTS)"
         case .irodori: "Japanese voices (Irodori-TTS)"
         case .qwenASR: "Speech recognition (Qwen3-ASR)"
         }
@@ -25,10 +23,9 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
 
     var role: String {
         switch self {
-        case .kokoro: "Each companion's preset voice in English and Japanese. The fallback when the others aren't ready."
         case .qwenDesign: "Designs each companion's voice from her description. Needed only when a voice has to be made."
-        case .qwenClone: "Speaks every reply in her designed voice, with moods."
-        case .irodori: "Speaks Japanese replies for the companions whose Japanese voice is Irodori."
+        case .qwenClone: "Speaks every English reply in her designed voice, with moods."
+        case .irodori: "Speaks every Japanese reply, in each companion's Japanese voice."
         case .qwenASR: "Turns what you say into text, on this Mac."
         }
     }
@@ -36,7 +33,6 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
     /// The pinned download's size (services/voice/models.lock.json).
     var approxBytes: Int64 {
         switch self {
-        case .kokoro: 355_322_783
         case .qwenDesign: 2_696_097_224
         case .qwenClone: 1_711_326_079
         case .irodori: 1_466_863_177
@@ -47,7 +43,7 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
 
 // MARK: - What the CLI says
 
-/// One row of `models.py status --json`: a model, or data the voices need in the venv.
+/// One row of `models.py status --json`: one model.
 struct VoiceItem: Decodable, Identifiable, Equatable, Sendable {
     struct Check: Decodable, Equatable, Sendable {
         var ok: Bool
@@ -66,7 +62,6 @@ struct VoiceItem: Decodable, Identifiable, Equatable, Sendable {
     var reason: String?
     var bytesDone: Int64
     var bytesTotal: Int64
-    var packs: [String]
     var check: Check?
 
     var id: String { key }
@@ -100,15 +95,10 @@ struct VoiceStatus: Decodable, Equatable, Sendable {
     /// What to show before the voice environment exists: everything missing, at its known size.
     static func fallback(repo: URL) -> VoiceStatus {
         let root = repo.appending(path: "tmp/kokoro")
-        let packs: [VoiceModel: [String]] = [.kokoro: ["light", "expressive"], .qwenDesign: ["expressive"], .qwenClone: ["expressive"], .irodori: ["expressive"], .qwenASR: ["light", "expressive"]]
-        var items = VoiceModel.allCases.map {
+        let items = VoiceModel.allCases.map {
             VoiceItem(key: $0.rawValue, kind: "model", title: $0.title, role: $0.role, repo: nil, state: "missing", reason: nil,
-                      bytesDone: 0, bytesTotal: $0.approxBytes, packs: packs[$0] ?? [], check: nil)
+                      bytesDone: 0, bytesTotal: $0.approxBytes, check: nil)
         }
-        items.append(VoiceItem(key: "spacy-en", kind: "data", title: "English word data (spaCy)", role: "How Kokoro reads English words.",
-                               repo: nil, state: "missing", reason: nil, bytesDone: 0, bytesTotal: 13_000_000, packs: ["light", "expressive"], check: nil))
-        items.append(VoiceItem(key: "unidic", kind: "data", title: "Japanese dictionary (UniDic)", role: "How Kokoro reads Japanese.",
-                               repo: nil, state: "missing", reason: nil, bytesDone: 0, bytesTotal: 800_000_000, packs: ["light", "expressive"], check: nil))
         return VoiceStatus(root: root.path, hubCache: root.appending(path: "hf-home/hub").path, diskFree: nil, items: items,
                            references: VoiceReferences(path: repo.appending(path: "tmp/voices").path, exact: false, present: 0, expected: 5, missing: []))
     }
@@ -270,48 +260,46 @@ final class VoiceInstaller {
         status = VoiceStatus.parse(result.output) ?? status ?? VoiceStatus.fallback(repo: repo)
     }
 
-    func items(for pack: VoicePack) -> [VoiceItem] {
-        (status?.items ?? []).filter { $0.packs.contains(pack.cliPack) }
-    }
+    /// Every model the voices need (one set: English, Japanese and speech recognition).
+    var items: [VoiceItem] { status?.items ?? [] }
 
     func rowState(_ item: VoiceItem) -> VoiceRowState {
         VoiceRowState.of(item, progress: progress[item.key], checking: phase == .checking, lastCheck: lastCheck[item.key])
     }
 
-    func isReady(_ pack: VoicePack) -> Bool {
-        let items = items(for: pack)
-        return !items.isEmpty && environmentReady && items.allSatisfy { rowState($0).isReady }
+    var isReady: Bool {
+        !items.isEmpty && environmentReady && items.allSatisfy { rowState($0).isReady }
     }
 
-    /// Bytes still to fetch for the pack.
-    func downloadBytes(for pack: VoicePack) -> Int64 {
-        items(for: pack).filter { !rowState($0).isReady }.reduce(0) { $0 + max(0, $1.bytesTotal - $1.bytesDone) }
+    /// Bytes still to fetch.
+    var downloadBytes: Int64 {
+        items.filter { !rowState($0).isReady }.reduce(0) { $0 + max(0, $1.bytesTotal - $1.bytesDone) }
     }
 
     var rootURL: URL? { status.map { URL(fileURLWithPath: $0.root) } }
 
     // MARK: Doing
 
-    /// Set up the environment if needed, then download (or resume, or repair) what the pack
-    /// needs, or only `keys`. Restarts the voice server when anything changed.
-    func install(pack: VoicePack, keys: [String]? = nil, repo: URL?, restartVoice: @escaping () async -> Void) async {
+    /// Set up the environment if needed, then download (or resume, or repair) every model,
+    /// or only `keys`. Restarts the voice server when anything changed.
+    func install(keys: [String]? = nil, repo: URL?, restartVoice: @escaping () async -> Void) async {
         guard let repo else { phase = .failed("Couldn't find the Nefarith folder."); return }
         cancelled = false
         lastCheck = [:]
         let env = await Shell.loginEnvironment()
         guard await prepareEnvironment(repo: repo, env: env) else { return }
-        let before = items(for: pack).map(\.state)
+        let before = items.map(\.state)
 
         phase = .downloading
         progress = [:]
         var args = ["-I", Self.script(repo), "download", "--json"]
-        if let keys, !keys.isEmpty { keys.forEach { args += ["--model", $0] } } else { args += ["--pack", pack.cliPack] }
+        keys?.forEach { args += ["--model", $0] }
         let outcome = await runCLI(args, repo: repo, env: env)
         current = nil
         if cancelled { phase = .idle; await refresh(repo: repo); return }
         await refresh(repo: repo)
         progress = [:]
-        if items(for: pack).map(\.state) != before { await restartVoice() }
+        if items.map(\.state) != before { await restartVoice() }
 
         if let (ok, results) = outcome {
             for r in results where !r.ok { lastCheck[r.key] = r }
@@ -321,13 +309,13 @@ final class VoiceInstaller {
         }
     }
 
-    /// Check every file of the pack and load each model once (verify --load).
-    func check(pack: VoicePack, repo: URL?) async {
+    /// Check every file and load each model once (verify --load).
+    func check(repo: URL?) async {
         guard let repo, environmentReady else { return }
         cancelled = false
         phase = .checking
         let env = await Shell.loginEnvironment()
-        let outcome = await runCLI(["-I", Self.script(repo), "verify", "--json", "--load", "--pack", pack.cliPack], repo: repo, env: env)
+        let outcome = await runCLI(["-I", Self.script(repo), "verify", "--json", "--load"], repo: repo, env: env)
         if cancelled { phase = .idle; return }
         lastCheck = Dictionary((outcome?.items ?? []).map { ($0.key, $0) }, uniquingKeysWith: { $1 })
         await refresh(repo: repo)
@@ -450,9 +438,4 @@ private final class ResultBox: @unchecked Sendable {
     private var value: (ok: Bool, items: [VoiceCheckResult])?
     func set(_ v: (ok: Bool, items: [VoiceCheckResult])) { lock.lock(); value = v; lock.unlock() }
     func get() -> (ok: Bool, items: [VoiceCheckResult])? { lock.lock(); defer { lock.unlock() }; return value }
-}
-
-extension VoicePack {
-    /// The pack name `models.py` uses.
-    var cliPack: String { self == .recommended ? "expressive" : "light" }
 }

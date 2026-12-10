@@ -45,9 +45,9 @@ One of them is on stage at a time, as a 2D Live2D character (the models are boug
 - Reminders are said out loud by whoever set them, in her own words, with Done and Snooze under the line. With the window closed you hear her through a small pill at the top of the screen.
 - "Open Discord, Spotify and Octave and let me see them all" opens the three and tiles them. They can also minimise, maximise, snap windows to halves and quit apps; if something didn't work they say so. One switch in Settings turns all of that off.
 - On the Mac they can turn the volume up or down, dim the screen, light the keyboard, pause or skip a song in Music or Spotify and say what's playing. Music pauses while they talk and comes back after. A second switch turns that off too.
-- Voices (Qwen3-TTS, Kokoro) and speech recognition (Qwen3-ASR) run on your Mac with MLX. Chat goes to Claude. Chats, memories, notes and reminders sit in one SQLite file.
+- Voices (Qwen3-TTS for English, Irodori-TTS for Japanese) and speech recognition (Qwen3-ASR) run on your Mac with MLX. Chat goes to Claude. Chats, memories, notes and reminders sit in one SQLite file.
 
-The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.
+The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the voices) and a Claude API key.
 
 <table>
   <tr>
@@ -72,8 +72,8 @@ The Mac app adds a menu bar item, first-run setup, Settings, the listening pill 
 | Fastify hub (`apps/hub/`) | Threads, agents, Anthropic chat, speech prep, usage logs, SQLite |
 | Vite + React (`apps/web/`) | Stage, cast strip, chat, Logs; the client every platform loads |
 | Voice server (`services/voice/`) | Local Python speech server: TTS and transcription |
-| Qwen3-TTS VoiceDesign (local, default) | Each agent's voice from a written description, with per-sentence mood |
-| Kokoro (local fallback) | Per-agent EN/JP preset voices; pace varies by mood |
+| Qwen3-TTS (local) | Each agent's English voice, designed once from a written description, then cloned for every reply; mood sets pace, pitch and volume |
+| Irodori-TTS (local) | Each agent's Japanese voice, from a Japanese description |
 | Live2D (`assets/live2d/`) | The companions on stage — licensed 2D models you buy or download yourself |
 
 Product decisions live in [`docs/V1-ARCHITECTURE.md`](docs/V1-ARCHITECTURE.md). Build notes: [`docs/BUILD-REFERENCE.md`](docs/BUILD-REFERENCE.md). Working order: [`docs/roadmap.md`](docs/roadmap.md). Connections, one page per connector: [`docs/connectors/`](docs/connectors/README.md).
@@ -87,7 +87,7 @@ apps/
   macos/      Mac app (Swift): menu bar, setup, Settings, shortcuts; shows the web client
   ios/        planned: the web client converted with Nitro UI (README only)
 services/
-  voice/      local speech server (Python): Kokoro, Qwen3-TTS, Qwen3-ASR
+  voice/      local speech server (Python): Qwen3-TTS, Irodori-TTS, Qwen3-ASR
 tools/
   dev/        npm run dev launcher, voice end-to-end smoke
   icons/      web and macOS icons from the brand SVGs (npm run icons)
@@ -103,7 +103,7 @@ assets/       brand/ icon sources; live2d/ local models and runtime (gitignored)
 
 - Node **24+** (see `.nvmrc`)
 - Anthropic API key for chat
-- For local voices: Python 3.11+, Apple Silicon recommended (MLX Kokoro)
+- For local voices: Python 3.11+, Apple Silicon (MLX)
 
 ## Setup
 
@@ -125,8 +125,8 @@ Weights and the Python venv stay under `tmp/` (gitignored). Do not commit model 
 python3.11 -m venv tmp/kokoro/venv
 tmp/kokoro/venv/bin/pip install -U pip
 tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock
-npm run voices:download -- --pack expressive   # or --pack light
-NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python services/voice/serve.py
+npm run voices:download
+tmp/kokoro/venv/bin/python services/voice/serve.py
 ```
 
 Keep the server running in its own terminal. It listens on `http://127.0.0.1:8792`.
@@ -138,17 +138,19 @@ Keep the server running in its own terminal. It listens on `http://127.0.0.1:879
 | Command | What it does |
 | --- | --- |
 | `npm run voices` | What's downloaded, partly downloaded or missing, the folder, and disk space |
-| `npm run voices:download -- --pack expressive` | Downloads what the set needs (resumes, and repairs broken files). `--pack light` skips the Qwen models |
+| `npm run voices:download` | Downloads every model (resumes, and repairs broken files). `-- --model KEY` fetches one |
 | `npm run voices:verify` | Checks every file's size against the pinned list. Add `-- --load` to load each model once |
 
-| Set | Models |
+| Model | What it does |
 | --- | --- |
-| Light | Kokoro (`mlx-community/Kokoro-82M-bf16`, 355 MB), Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, 1.0 GB) |
-| Expressive | Light, plus Qwen3-TTS VoiceDesign (`…-1.7B-VoiceDesign-6bit`, 2.7 GB) and the cloning model (`…-0.6B-Base-4bit`, 1.7 GB) that speaks every reply |
+| Qwen3-TTS VoiceDesign (`…-1.7B-VoiceDesign-6bit`, 2.7 GB) | Makes each companion's English reference clip from her description, once |
+| Qwen3-TTS clone (`…-0.6B-Base-4bit`, 1.7 GB) | Speaks every English reply in her designed voice |
+| Irodori-TTS v4.1 (`mlx-community/Irodori-TTS-v4.1-Small-MF-8bit`, 1.5 GB) | Speaks every Japanese reply |
+| Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, 1.0 GB) | Turns what you say into text |
 
-Weights go to `tmp/kokoro/hf-home/hub` (or `$NEF_KOKORO_HOME/hf-home/hub`). Each companion's designed voice is saved in `tmp/voices/`; those aren't models, and nothing above deletes or remakes them. If one is missing, the server designs a new voice the first time she speaks, and she'll sound different; `npm run voices` says so. Overriding a model (`NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_STT_MODEL`, `NEF_KOKORO_MODEL`) drops its pin unless you also set the matching `*_REVISION`.
+Weights go to `tmp/kokoro/hf-home/hub` (or `$NEF_KOKORO_HOME/hf-home/hub`). Each companion's designed voice is saved in `tmp/voices/`; those aren't models, and nothing above deletes or remakes them. If one is missing, the server designs a new voice the first time she speaks, and she'll sound different; `npm run voices` says so. Overriding a model (`NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL`) drops its pin unless you also set the matching `*_REVISION`.
 
-Until Qwen is ready, or if `NEF_QWEN=0`, speech uses Kokoro. Set `NEF_SPEECH=kokoro` in `.env` to skip Qwen entirely.
+Every request carries the companion's voice design; without one the server answers 400. If the model a reply needs isn't downloaded (the Qwen clone for English, Irodori for Japanese), it answers 503 and says so; the text reply still shows. (`tmp/kokoro` and the `NEF_KOKORO_*` variables are names kept from an earlier voice model, so existing downloads stay where they are.)
 
 The server also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`, with Qwen3-ASR loading in the background; `/health` shows it under `stt`. Turn transcription off with `NEF_STT=0`.
 
@@ -207,14 +209,14 @@ npm start
 Everyday start, in two terminals:
 
 ```bash
-NEF_KOKORO_WRITE_CLIPS=0 tmp/kokoro/venv/bin/python services/voice/serve.py   # voices + transcription
-npm run dev                                                                    # hub + page
+tmp/kokoro/venv/bin/python services/voice/serve.py   # voices + transcription
+npm run dev                                          # hub + page
 ```
 
 | When | Run |
 | --- | --- |
 | After pulling changes | Restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. |
-| Voices missing or broken | `npm run voices`, then `npm run voices:download -- --pack expressive` |
+| Voices missing or broken | `npm run voices`, then `npm run voices:download` |
 | After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
 | A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |
 | `assets/live2d/vendor/` is missing (fresh clone) | `npm run live2d:fetch` |
@@ -242,19 +244,13 @@ npm run typecheck
 npm run build
 ```
 
-Cast TTS smoke (Kokoro must be running):
-
-```bash
-node --import tsx tools/dev/e2e-kokoro-cast.mjs
-```
-
 ## Repo hygiene
 
 | Keep out of git | Why |
 | --- | --- |
 | `.env` | API keys |
 | `data/` | Local SQLite |
-| `tmp/` | Kokoro venv, HF cache, wav clips |
+| `tmp/` | Voice venv, HF cache, saved voices |
 | `*.safetensors`, `*.gguf`, audio | Model weights and audio — place locally |
 | `assets/live2d/` | Live2D models, Cubism Core and framework, generated recolours — licences forbid redistribution |
 | `notes/**` | Private markdown (folder kept via `.gitkeep`) |

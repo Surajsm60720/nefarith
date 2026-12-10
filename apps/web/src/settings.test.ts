@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REPLY_LANGUAGES, VOICE_SETS, chatLabel, packFor, referencesLine, sourceNote, voiceFileLine, voiceOnAtLoad, parseVoiceOverride, parseSettingsEvent, type VoiceFile } from "./settings.ts";
+import { REPLY_LANGUAGES, chatLabel, referencesLine, voiceFileLine, voiceOnAtLoad, parseVoiceOverride, parseSettingsEvent, type VoiceFile } from "./settings.ts";
 
 describe("shared settings on the page", () => {
   it("opens with voice as this device's switch left it, until the house choice changes after it", () => {
@@ -36,18 +36,6 @@ describe("shared settings on the page", () => {
     expect(REPLY_LANGUAGES.map((language) => language.id)).toEqual(["auto", "en", "jp"]);
   });
 
-  it("names the voice sets the way the Mac app does, with the hub's engine ids", () => {
-    expect(VOICE_SETS.map((set) => [set.id, set.title])).toEqual([
-      ["qwen", "Expressive"],
-      ["kokoro", "Light"],
-    ]);
-  });
-
-  it("says where a value came from", () => {
-    expect(sourceNote("owner")).toBe("Your choice.");
-    expect(sourceNote("env")).toMatch(/\.env/);
-    expect(sourceNote("default")).toMatch(/default/);
-  });
   it("names the chat backend plainly", () => {
     expect(chatLabel({ provider: "anthropic" })).toBe("Claude (Anthropic)");
     expect(chatLabel({ provider: "ollama", model: "qwen3:8b" })).toBe("Ollama, on the hub's Mac · qwen3:8b");
@@ -57,7 +45,7 @@ describe("shared settings on the page", () => {
 
 describe("voice files on the hub's machine", () => {
   const file = (over: Partial<VoiceFile>): VoiceFile => ({
-    key: "k", kind: "model", title: "T", state: "installed", reason: null, bytesDone: 0, bytesTotal: 1_711_326_079, packs: ["expressive"], check: null, ...over,
+    key: "k", kind: "model", title: "T", state: "installed", reason: null, bytesDone: 0, bytesTotal: 1_711_326_079, check: null, ...over,
   });
 
   it("says each file's state the way the Mac app does", () => {
@@ -65,14 +53,8 @@ describe("voice files on the hub's machine", () => {
     expect(voiceFileLine(file({}))).toEqual({ text: "Installed · 1.7 GB", ok: true });
     expect(voiceFileLine(file({ check: { ok: false, reason: "Didn't load" } })).ok).toBe(false);
     expect(voiceFileLine(file({ state: "partial", bytesDone: 28_200_000 })).text).toBe("Partly downloaded · 28 MB of 1.7 GB");
-    expect(voiceFileLine(file({ state: "missing", bytesTotal: 355_322_783 })).text).toBe("Not downloaded · 355 MB");
+    expect(voiceFileLine(file({ state: "missing", bytesTotal: 1_466_863_177 })).text).toBe("Not downloaded · 1.5 GB");
     expect(voiceFileLine(file({ state: "different", reason: "Needs 0d6bb6f." })).text).toBe("Different version. Needs 0d6bb6f.");
-  });
-
-  it("maps the voice set to the download pack", () => {
-    expect(packFor("qwen")).toBe("expressive");
-    expect(packFor("kokoro")).toBe("light");
-    expect(packFor(undefined)).toBe("expressive");
   });
 
   it("warns plainly when a saved voice is missing", () => {

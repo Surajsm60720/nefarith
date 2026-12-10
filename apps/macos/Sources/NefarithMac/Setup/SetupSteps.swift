@@ -560,7 +560,7 @@ struct ReadyStep: View {
     private var voiceText: String {
         guard let h = model.services.voiceHealth else { return "Running" }
         if h.qwenReady && h.sttReady { return "Ready" }
-        if h.sttReady { return "Ready (expressive voices loading)" }
+        if h.sttReady { return "Listening ready, voices loading" }
         return "Loading models…"
     }
 }

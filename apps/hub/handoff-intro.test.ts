@@ -97,9 +97,7 @@ describe("summon intro", () => {
         health: async () => ({ ok: true, detail: "test" }),
         speakStream: async (
           text: string,
-          _voiceId: string,
           _lang: string,
-          _speed: number,
           _segments: unknown,
           _design: unknown,
           onStart: (start: { contentType: string; sampleRate: number | null }) => void,

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { speechCacheKey, voiceFor, type AgentRecord, type VoiceLocale } from "./agents.ts";
+import { speechCacheKey, speechLang, type AgentRecord, type VoiceLocale } from "./agents.ts";
 import type { Config } from "./config.ts";
 import type { Message } from "./db.ts";
 import { deliveryFor, deliveryTableName, designFor, replyMoodOf, segmentsFor } from "./delivery.ts";
@@ -41,19 +41,22 @@ export function createSpeechJobs(deps: {
    */
   function speechJob(message: SpeechMessage, agent: AgentRecord, _locale: VoiceLocale) {
     const locale: VoiceLocale = isMostlyJapanese(message.content) ? "jp" : "en";
-    const profile = voiceFor(agent, locale);
+    const lang = speechLang(locale);
     const mood = replyMoodOf(message);
-    const segments = segmentsFor(agent, locale, profile, message.content, message.sentences, mood);
+    const segments = segmentsFor(agent, locale, message.content, message.sentences);
     const delivery = mood ? deliveryFor(mood, agent.id) : undefined;
     // Switching mood tables (NEF_MOOD_DELIVERY) must not replay audio cached for the other one.
     const shaped = delivery ? `:${deliveryTableName()}:${delivery.tempo}/${delivery.gain}/${delivery.pitch}` : "";
+    // A changed voice description must not replay audio cached for the old one.
+    const voiceHash = createHash("sha1")
+      .update(locale === "jp" ? JSON.stringify(agent.design.ja) : `${agent.design.base}|${agent.design.pitchHz}`)
+      .digest("hex")
+      .slice(0, 8);
     return {
-      profile,
       locale,
-      // A changed voice description must not replay audio cached for the old one.
-      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}${locale === "jp" && agent.design.ja ? `|${JSON.stringify(agent.design.ja)}` : ""}`).digest("hex").slice(0, 8)}${shaped}`,
+      key: `${speechCacheKey(message.id, locale, cfg.speech)}:${voiceHash}${shaped}`,
       speak: async (input: string) => {
-        const result = await voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent), delivery);
+        const result = await voice.speak(input, lang, segments, designFor(agent), delivery);
         deps.onRender?.({
           messageId: message.id,
           threadId: message.thread_id ?? null,
@@ -75,9 +78,7 @@ export function createSpeechJobs(deps: {
       ) =>
         voice.speakStream(
           input,
-          profile.voiceId,
-          profile.voiceLang,
-          profile.speed,
+          lang,
           segments,
           designFor(agent),
           onStart,
