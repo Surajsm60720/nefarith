@@ -179,7 +179,7 @@ final class Services {
             return
         }
         voiceProcess = process
-        // Kokoro loads in a few seconds; Qwen and speech recognition keep loading in the background.
+        // The server answers health at once; its one speech model and speech recognition load in the background.
         for _ in 0..<90 {
             // A restart took over: leave the state to the newer start.
             guard attempt == voiceStart else { return }

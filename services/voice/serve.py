@@ -149,15 +149,8 @@ CAST = [
     },
 ]
 
-print(f"Loading {MODEL_ID}…", flush=True)
-try:
-    model = load_model(MODEL_ID, revision=MODEL_REV)
-    kokoro_status = "ready"
-except Exception as exc:  # not downloaded yet: serve health so the app can say so
-    model = None
-    kokoro_status = load_error(exc)
-    print(f"Kokoro not loaded: {kokoro_status}", flush=True)
-SAMPLE_RATE = int(getattr(model, "sample_rate", None) or 24000)
+# Kokoro and Qwen3-TTS both speak at 24 kHz.
+SAMPLE_RATE = 24000
 # One lock for every model: MLX shares the GPU, and one model step at a time
 # keeps memory flat on a 24 GB Air. It is held per rendered chunk, never while
 # writing to a client, so a transcription can slip in between chunks of a
@@ -175,8 +168,7 @@ def locked(gen):
     """Step a model generator one chunk at a time under the model lock
     (released before the chunk is shaped or sent; see render_guard.locked)."""
     return locked_by(gen, lock)
-if model is not None:
-    print(f"Kokoro ready rate={SAMPLE_RATE}", flush=True)
+
 
 QWEN_ID = voice_model("qwen-design").repo
 QWEN_REV = voice_model("qwen-design").revision
@@ -197,57 +189,112 @@ QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
 # A fixed seed per render keeps a designed voice from drifting between lines.
 QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
 SEGMENT_GAP_S = 0.18
-qwen = None
-qwen_clone = None
+TTS_REPOS = {
+    "kokoro": (MODEL_ID, MODEL_REV),
+    "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
+    "design": (QWEN_ID, QWEN_REV),
+}
+
+
+class TtsSlot:
+    """At most one speech model in memory. Asking for another frees the one
+    held before loading it, so Kokoro, the Qwen clone and VoiceDesign never sit
+    in memory together (speech recognition is separate and stays loaded).
+
+    Callers hold tts_lock (a reply, a design, startup), so a swap never lands
+    in the middle of someone else's reply."""
+
+    def __init__(self) -> None:
+        self.key: str | None = None
+        self.model = None
+
+    def get(self, key: str):
+        if self.key == key and self.model is not None:
+            return self.model
+        repo, rev = TTS_REPOS[key]
+        get_model_path(repo, revision=rev)  # a missing model fails here, before anything is freed
+        self.release()
+        started = time.perf_counter()
+        with lock:
+            self.model = load_model(repo, revision=rev)
+        self.key = key
+        rate = int(getattr(self.model, "sample_rate", SAMPLE_RATE) or SAMPLE_RATE)
+        if rate != SAMPLE_RATE:
+            print(f"warning: {repo} speaks at {rate} Hz, not {SAMPLE_RATE}", flush=True)
+        print(f"Speech model: {key} ({repo}) loaded in {time.perf_counter() - started:.1f}s", flush=True)
+        return self.model
+
+    def release(self) -> None:
+        if self.model is None:
+            return
+        import gc
+
+        import mlx.core as mx
+
+        held, self.model, self.key = self.key, None, None
+        gc.collect()
+        with lock:
+            mx.clear_cache()
+        print(f"Speech model: released {held}", flush=True)
+
+
+tts = TtsSlot()
 qwen_status = "off" if os.environ.get("NEF_QWEN", "1") == "0" else "loading"
 
 
-def load_qwen() -> None:
-    """Load the clone model that speaks every reply. VoiceDesign loads only when
-    a new character voice must be designed, then is released (it is ~2 GB and
-    the saved references make it unnecessary day to day)."""
-    global qwen_clone, qwen_status
+def downloaded(repo: str, rev: str | None) -> str:
+    """'ready' when a model's files are on disk (without loading it), else why not."""
     try:
-        get_model_path(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)  # download (first run) outside the lock
-        with lock:
-            clone = load_model(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)
-        qwen_clone = clone
-        qwen_status = "ready"
+        get_model_path(repo, revision=rev)
+        return "ready"
+    except Exception as exc:  # noqa: BLE001
+        return load_error(exc)
+
+
+kokoro_status = downloaded(MODEL_ID, MODEL_REV)
+if kokoro_status != "ready":
+    print(f"Kokoro not available: {kokoro_status}", flush=True)
+
+
+def load_qwen() -> None:
+    """Load the clone model that speaks every reply, in place of whatever the
+    slot holds. VoiceDesign loads only when a new character voice must be
+    designed, then is released."""
+    global qwen_status
+    try:
+        get_model_path(QWEN_CLONE_ID, revision=QWEN_CLONE_REV)  # download (first run) outside the locks
+        with tts_lock:
+            tts.get("qwen")
+            # Set before the lock is let go, or a reply waiting on it would
+            # take the Kokoro path and swap the clone straight back out.
+            qwen_status = "ready"
         print(f"Qwen3-TTS ready (clone {QWEN_CLONE_ID})", flush=True)
-    except Exception as exc:  # noqa: BLE001 — keep Kokoro serving if Qwen can't load
+    except Exception as exc:  # noqa: BLE001 — Kokoro serves if Qwen can't load
         qwen_status = load_error(exc)
         print(f"Qwen3-TTS unavailable, using Kokoro: {exc}", flush=True)
 
 
 def designer():
-    """Load VoiceDesign for a one-off reference design. Caller releases it."""
-    global qwen
-    if qwen is None:
-        print(f"Loading {QWEN_ID} to design a voice…", flush=True)
-        get_model_path(QWEN_ID, revision=QWEN_REV)
-        with lock:
-            if qwen is None:  # another request may have loaded it while we waited
-                qwen = load_model(QWEN_ID, revision=QWEN_REV)
-    return qwen
+    """Swap VoiceDesign in for a one-off reference design (caller holds
+    tts_lock). The next reply swaps the clone back."""
+    print(f"Loading {QWEN_ID} to design a voice…", flush=True)
+    return tts.get("design")
 
 
 def release_designer() -> None:
-    global qwen
-    if qwen is None:
-        return
-    import gc
-
-    import mlx.core as mx
-
-    qwen = None
-    gc.collect()
-    with lock:
-        mx.clear_cache()
-    print("Released VoiceDesign", flush=True)
+    if tts.key == "design":
+        tts.release()
 
 
 if qwen_status == "loading":
     threading.Thread(target=load_qwen, daemon=True).start()
+elif kokoro_status == "ready":
+    with tts_lock:
+        try:
+            tts.get("kokoro")
+        except Exception as exc:  # noqa: BLE001
+            kokoro_status = load_error(exc)
+            print(f"Kokoro not loaded: {kokoro_status}", flush=True)
 
 # Speech-to-text for the owner's voice. Loads in the background like Qwen and
 # shares the model lock, so a transcription never runs on the GPU at the same
@@ -391,7 +438,8 @@ def synth(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED, guard:
 
 def synth_chunks(text: str, voice: str, lang: str, speed: float = DEFAULT_SPEED):
     """Kokoro audio one model chunk at a time (about a sentence group each)."""
-    for result in locked(model.generate(text=text, voice=voice, lang_code=lang, speed=speed)):
+    kokoro = tts.get("kokoro")
+    for result in locked(kokoro.generate(text=text, voice=voice, lang_code=lang, speed=speed)):
         yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
 
@@ -453,9 +501,10 @@ def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s
     once more and the shorter take kept."""
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
     pieces = clone_pieces(text, PIECE_CHARS)
+    clone = tts.get("qwen")
 
     def render(piece: str, cap: int):
-        gen = qwen_clone.generate(  # type: ignore[union-attr]
+        gen = clone.generate(
             text=piece,
             ref_audio=str(ref),
             ref_text=REF_TEXT,
@@ -532,7 +581,7 @@ def stream_audio(
 def _stream_audio(
     segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ):
-    if engine == "qwen" and qwen_clone is not None and design:
+    if engine == "qwen" and qwen_status == "ready" and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
             raise RuntimeError("Nothing to say")
@@ -616,7 +665,7 @@ def synth_segments(
 def _synth_segments(
     segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ) -> tuple[np.ndarray, str]:
-    if engine == "qwen" and qwen_clone is not None and design:
+    if engine == "qwen" and qwen_status == "ready" and design:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
             raise RuntimeError("Nothing to say")
@@ -760,8 +809,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(
                 200,
                 {
-                    "ok": model is not None,
+                    "ok": kokoro_status == "ready",
                     "kokoro": kokoro_status,
+                    # The one speech model in memory right now (kokoro, qwen, design or null).
+                    "loaded": tts.key,
                     "model": MODEL_ID,
                     "sample_rate": SAMPLE_RATE,
                     "default_voice": DEFAULT_VOICE,
@@ -840,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
-        if model is None and path != "/v1/audio/transcribe":
+        if kokoro_status != "ready" and path != "/v1/audio/transcribe":
             self._json(503, {"error": "The voices aren't downloaded. Download them in Settings › Voice, or run npm run voices:download.", "status": kokoro_status})
             return
         if path == "/v1/audio/transcribe":
@@ -907,6 +958,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def write_cast_clips() -> None:
+    with tts_lock:
+        _write_cast_clips()
+
+
+def _write_cast_clips() -> None:
     out = ROOT / "out"
     out.mkdir(parents=True, exist_ok=True)
     for agent in CAST:
@@ -924,7 +980,7 @@ def write_cast_clips() -> None:
 
 
 if __name__ == "__main__":
-    if model is not None and os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
+    if kokoro_status == "ready" and os.environ.get("NEF_KOKORO_WRITE_CLIPS", "1") == "1":
         write_cast_clips()
     watch_parent()
     server = ThreadingHTTPServer((HOST, PORT), Handler)

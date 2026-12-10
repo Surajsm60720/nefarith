@@ -102,7 +102,7 @@ function kokoroUnreachable(error: unknown): SpeechError {
   return { status: 502, message: `Kokoro unreachable: ${message}` };
 }
 
-/** The local speech server (services/voice/serve.py) runs Kokoro and, when loaded, Qwen3-TTS. */
+/** The local speech server (services/voice/serve.py): Kokoro or Qwen3-TTS, one in memory at a time. */
 function createLocalVoice(cfg: Config, engine: "kokoro" | "qwen") {
   const base = cfg.kokoroUrl.replace(/\/$/, "");
   const defaultVoice = "af_heart";
