@@ -1,8 +1,9 @@
 import AppKit
 import Foundation
 
-/// The two players Nefarith can see and control. Browsers can't be: MediaRemote, which knows about
-/// every app's audio, is closed to apps like this one since macOS 15.4.
+/// The two players Nefarith can see and control by name. Browsers can't be: MediaRemote, which knows
+/// about every app's audio, is closed to apps like this one since macOS 15.4. While she talks, other
+/// apps making sound are paused with the play/pause key instead (`AudioSources`, `MediaKey`).
 enum MediaApp: String, CaseIterable, Sendable {
     case music, spotify
 
@@ -14,6 +15,10 @@ enum MediaApp: String, CaseIterable, Sendable {
 }
 
 enum PlayerState: String, Sendable { case playing, paused, stopped }
+
+extension Result {
+    var isSuccess: Bool { if case .success = self { true } else { false } }
+}
 
 /// One player's state, as it last said.
 struct Track: Equatable, Sendable {
@@ -143,6 +148,12 @@ enum MediaPlayers {
     }
 
     /// play, pause, next track, previous track: the same words in both apps.
+    /// Quits the app (a normal quit). Only for a player Nefarith's own key press opened.
+    static func quit(_ app: MediaApp) async -> Result<Void, Failure> {
+        guard app.isRunning else { return .failure(.notRunning) }
+        return await run("tell application id \"\(app.bundleID)\" to quit", app, ask: false).map { _ in () }
+    }
+
     static func send(_ verb: String, to app: MediaApp) async -> Result<Void, Failure> {
         guard ["play", "pause", "next track", "previous track"].contains(verb) else { return .failure(.failed("not a player command")) }
         guard app.isRunning else { return .failure(.notRunning) }
@@ -170,91 +181,9 @@ enum MediaPlayers {
     }
 }
 
-/// Pausing the music while she talks, and putting it back after (owner's plan): only what Nefarith
-/// paused, and not if the owner paused, played or changed anything meanwhile. Pure, so it's tested.
-struct TalkPause: Equatable {
-    enum Mode: String, CaseIterable, Sendable {
-        /// Pause Music or Spotify, play it again after.
-        case pause
-        /// Lower the player's own volume while she talks (not the Mac's: hers would drop too), put it back after.
-        case duck
-        case off
-    }
-
-    /// What to do now.
-    enum Step: Equatable {
-        case none
-        case pause(MediaApp)
-        case resume(MediaApp)
-        case duck(MediaApp, to: Double)
-        case restoreVolume(MediaApp, Double)
-    }
-
-    /// How low ducking goes: this share of the volume it found.
-    static let duckShare = 0.3
-
-    private(set) var paused: Track?
-    private(set) var ducked: (app: MediaApp, from: Double, to: Double)?
-    /// Something changed that wasn't us: leave it as the owner has it.
-    private(set) var ownerTouched = false
-
-    static func == (a: TalkPause, b: TalkPause) -> Bool {
-        a.paused == b.paused && a.ownerTouched == b.ownerTouched && a.ducked?.app == b.ducked?.app && a.ducked?.from == b.ducked?.from && a.ducked?.to == b.ducked?.to
-    }
-
-    init() {}
-
-    /// Her voice started. `playing`: what's playing now; `volume`: that player's own volume.
-    mutating func voiceStarted(mode: Mode, playing: Track?, volume: Double?) -> Step {
-        // Already paused or ducked for this talk (a second reply, or a voice after a pause in hands-free).
-        if paused != nil || ducked != nil { return .none }
-        ownerTouched = false
-        switch mode {
-        case .off: return .none
-        case .pause:
-            guard let playing, playing.state == .playing else { return .none }
-            paused = playing
-            return .pause(playing.app)
-        case .duck:
-            guard let playing, playing.state == .playing, let volume, volume > 0.1 else { return .none }
-            let to = max(0.05, (volume * Self.duckShare * 100).rounded() / 100)
-            ducked = (playing.app, volume, to)
-            return .duck(playing.app, to: to)
-        }
-    }
-
-    /// A player said something while she talked. Our own pause comes back as "paused" for the same
-    /// track; anything else (playing again, another track, the other app) was the owner.
-    mutating func playerSaid(_ track: Track) {
-        guard let paused else { return }
-        if track.app != paused.app { return ownerTouched = track.state == .playing ? true : ownerTouched }
-        if track.state == .playing || track.title != paused.title { ownerTouched = true }
-    }
-
-    /// The owner asked for a music or volume change themselves (a command, or her tool).
-    mutating func ownerActed() {
-        if paused != nil || ducked != nil { ownerTouched = true }
-    }
-
-    /// The talk is over. `current`: the paused app's state now; `volume`: the ducked player's volume now.
-    mutating func voiceEnded(current: Track?, volume: Double?) -> Step {
-        defer { self = TalkPause() }
-        if let paused {
-            guard !ownerTouched, let current, current.app == paused.app, current.state == .paused, current.title == paused.title else { return .none }
-            return .resume(paused.app)
-        }
-        if let ducked {
-            // Changed meanwhile (the owner turned it up, or the device changed): left alone.
-            guard !ownerTouched, let volume, abs(volume - ducked.to) < 0.02 else { return .none }
-            return .restoreVolume(ducked.app, ducked.from)
-        }
-        return .none
-    }
-}
-
 /// What's playing in Music and Spotify, from their own broadcasts (no permission needed), sent to the
-/// page as `nowPlaying` so she moves to it; the media ops of `control_system`; and the music paused
-/// (or the volume lowered) while she talks. Everything here stops with "Sound, screen and music" off.
+/// page as `nowPlaying` so she moves to it; the media ops of `control_system`; and whatever is
+/// playing paused (or Music's or Spotify's volume lowered) while she talks. Everything here stops with "Sound, screen and music" off.
 @MainActor
 final class MediaWatch {
     private let model: AppModel
@@ -297,6 +226,7 @@ final class MediaWatch {
         })
         observePresence()
         observeSwitch()
+        runSampler()
         Task { await self.probe() }
     }
 
@@ -321,7 +251,9 @@ final class MediaWatch {
     private func heard(_ track: Track) {
         tracks[track.app] = track
         lastApp = track.app
-        talk.playerSaid(track)
+        // While the play/pause key is being checked, a player starting or stopping is the key's doing
+        // (undone there), not the owner's.
+        if !pressingKey { talk.playerSaid(track) }
         publish()
     }
 
@@ -353,10 +285,12 @@ final class MediaWatch {
         withObservationTracking {
             _ = model.prefs.systemControls
             _ = model.prefs.systemControlsHubOff
+            _ = model.prefs.whileTalking
             _ = model.theatreReady
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.publish()
+                self?.runSampler()
                 self?.observeSwitch()
             }
         }
@@ -375,73 +309,157 @@ final class MediaWatch {
         }
     }
 
-    /// Her voice starts on `speaking`; the talk is over once she's been idle a moment (hands-free
-    /// listening in between keeps it paused, so the mic doesn't hear the music).
+    /// Her voice starts on `speaking`, and every start checks afresh what's playing. The talk is over
+    /// once she's been idle 1.5 s; hands-free listening or thinking in between keeps things paused (so
+    /// the mic doesn't hear the music), and cancels a pending end so the next idle starts its own.
     private func presenceChanged() {
-        let speaking = model.presence == .speaking
+        let presence = model.presence
+        let speaking = presence == .speaking
         defer { wasSpeaking = speaking }
-        if speaking {
+        if presence != .idle {
             endTalk?.cancel()
             endTalk = nil
-            if !wasSpeaking { voiceStarted() }
-        } else if model.presence == .idle, endTalk == nil {
+        }
+        if speaking, !wasSpeaking { voiceStarted() }
+        if presence == .idle, endTalk == nil {
             endTalk = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(1500))
                 guard !Task.isCancelled, let self, self.model.presence == .idle else { return }
                 self.endTalk = nil
-                await self.voiceEnded()
+                self.voiceEnded()
             }
         }
     }
 
     /// A music or volume change they asked for (a command, or her tool): what's paused for her voice now
-    /// stays as they left it, and the next reply leaves the music alone.
+    /// stays as they left it, and the reply that follows leaves the music alone.
     func ownerActed() {
         talk.ownerActed()
         leaveAloneUntil = Date.now.addingTimeInterval(30)
     }
 
-    /// Each start and end of her voice: a check that lands late (after she's finished) is dropped.
-    private var talkGeneration = 0
+    /// Apps the play/pause key didn't stop (an idle page's stream, an app that isn't macOS's "now
+    /// playing" one): not pressed for again until their sound stops on its own.
+    private var keyIgnored: Set<pid_t> = []
+    /// Apps whose press opened a player instead: never pressed for again while Nefarith runs.
+    private var keyUnreachable: Set<pid_t> = []
+    /// How long each other app's sound has run without a break, from `sampleSound` (once a second).
+    private var heardSince: [pid_t: (since: Date, samples: Int)] = [:]
+    private var sampler: Timer?
+    /// A play/pause press is being checked (`pressKey`).
+    private var pressingKey = false
+    /// Starts and ends run one after another, in order: an end never overtakes the pause it undoes.
+    private var work: Task<Void, Never>?
+
+    private func enqueue(_ job: @escaping @MainActor () async -> Void) {
+        let previous = work
+        work = Task { @MainActor in
+            await previous?.value
+            await job()
+        }
+    }
+
+    /// Samples which other apps make sound once a second while pausing is on, so a press needs steady
+    /// sound behind it (`KeyEvidence`), not a stream that just opened.
+    private func runSampler() {
+        let wanted = on && model.prefs.whileTalking != .off
+        if wanted, sampler == nil {
+            sampler = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.noteSound(AudioSources.now().sources) }
+            }
+        } else if !wanted {
+            sampler?.invalidate()
+            sampler = nil
+            heardSince = [:]
+        }
+    }
+
+    private func noteSound(_ sources: [AudioSource]) {
+        let now = Date.now
+        var next: [pid_t: (since: Date, samples: Int)] = [:]
+        for source in sources {
+            let heard = heardSince[source.appPID]
+            next[source.appPID] = (heard?.since ?? now, (heard?.samples ?? 0) + 1)
+        }
+        heardSince = next
+    }
 
     private func voiceStarted() {
-        talkGeneration += 1
-        let generation = talkGeneration
-        let mode = on && Date.now >= leaveAloneUntil ? model.prefs.whileTalking : .off
-        guard mode != .off, let heard = MediaApp.allCases.compactMap({ tracks[$0] }).first(where: { $0.state == .playing && $0.app.isRunning }) else { return }
-        Task {
-            // Asked fresh: what the broadcasts said may be stale (or not from the player at all). Only a
-            // player that says itself it's playing now is paused, so only that is played again after.
-            guard case .success(let fresh) = await MediaPlayers.state(heard.app, ask: true), fresh.state == .playing else { return }
-            let volume = mode == .duck ? await MediaPlayers.soundVolume(fresh.app) : nil
-            guard generation == self.talkGeneration else { return }
-            let step = self.talk.voiceStarted(mode: mode, playing: fresh, volume: volume)
-            // It didn't take (no permission, the app quit): nothing to put back after.
-            if await !self.carryOut(step), generation == self.talkGeneration { self.talk = TalkPause() }
-        }
+        let leaveAlone = Date.now < leaveAloneUntil
+        enqueue { [weak self] in await self?.pauseForHerVoice(leaveAlone: leaveAlone) }
     }
 
-    private func voiceEnded() async {
-        talkGeneration += 1
-        var current: Track?
-        if let paused = talk.paused {
-            // What it says now, not what we last heard: the owner may have quit it.
-            current = paused.app.isRunning ? (tracks[paused.app] ?? paused) : nil
-            if let latest = try? await MediaPlayers.state(paused.app, ask: false).get() { current = latest }
-        }
-        let volume: Double? = if let app = talk.ducked?.app { await MediaPlayers.soundVolume(app) } else { nil }
-        let step = talk.voiceEnded(current: current, volume: volume)
-        await carryOut(step)
+    private func voiceEnded() {
+        leaveAloneUntil = .distantPast
+        enqueue { [weak self] in await self?.putBackAfterHerVoice() }
     }
 
-    /// Carries out a step; false when it didn't happen.
-    @discardableResult
-    private func carryOut(_ step: TalkPause.Step) async -> Bool {
+    private func pauseForHerVoice(leaveAlone: Bool) async {
+        guard on else { return }
+        if leaveAlone { return NativeTalk.log("while she talks: skipped (you just asked for a music or volume change)") }
+        let mode = model.prefs.whileTalking
+        guard mode != .off else { return NativeTalk.log("while she talks: skipped (set to leave it)") }
+        let players = await playersNow(askIfPlaying: true)
+        var volumes: [MediaApp: Double] = [:]
+        if mode == .duck {
+            for track in players.values where track.state == .playing { volumes[track.app] = await MediaPlayers.soundVolume(track.app) }
+        }
+        let found = AudioSources.now()
+        keyIgnored.formIntersection(found.sources.map(\.appPID))
+        noteSound(found.sources)
+        let windowed = AudioSources.appsWithWindows()
+        let evidence = Dictionary(uniqueKeysWithValues: found.sources.map { source in
+            let heard = heardSince[source.appPID]
+            return (source.appPID, KeyEvidence(soundFor: heard.map { Date.now.timeIntervalSince($0.since) } ?? 0, samples: heard?.samples ?? 0, hasWindow: windowed.contains(source.appPID)))
+        })
+        for line in found.leftOut { NativeTalk.log("while she talks: skipped (\(line))") }
+        let steps = talk.voiceStarted(mode: mode, players: MediaApp.allCases.compactMap { players[$0] }, volumes: volumes, others: found.sources, evidence: evidence, keyIgnored: keyIgnored, unreachable: keyUnreachable)
+        for step in steps where await !carryOut(step, after: false) { talk.didntTake(step) }
+    }
+
+    private func putBackAfterHerVoice() async {
+        guard !talk.held.isEmpty else { return }
+        let players = await playersNow(askIfPlaying: false)
+        var volumes: [MediaApp: Double] = [:]
+        for held in talk.held {
+            if case .ducked(let app, _, _) = held.hold { volumes[app] = await MediaPlayers.soundVolume(app) }
+        }
+        let others = AudioSources.now().sources
+        let steps = talk.voiceEnded(players: players, volumes: volumes, others: others, running: { NSRunningApplication(processIdentifier: $0) != nil })
+        for step in steps { await carryOut(step, after: true) }
+    }
+
+    /// Music and Spotify as they say now (the broadcasts may be stale, or not from the player at all).
+    /// Only a player heard playing may show macOS's prompt; one the owner hasn't allowed is logged.
+    private func playersNow(askIfPlaying: Bool) async -> [MediaApp: Track] {
+        var result: [MediaApp: Track] = [:]
+        for app in MediaApp.allCases where app.isRunning {
+            let heardPlaying = tracks[app]?.state == .playing
+            switch await MediaPlayers.state(app, ask: askIfPlaying && heardPlaying) {
+            case .success(let track):
+                result[app] = track
+                tracks[app] = track
+            case .failure(.notAllowed):
+                if heardPlaying { NativeTalk.log("while she talks: skipped \(app.title) (macOS hasn't let Nefarith control it: Privacy & Security › Automation)") }
+            case .failure:
+                continue
+            }
+        }
+        publish()
+        return result
+    }
+
+    /// Carries out a step and logs it; false when it didn't happen.
+    private func carryOut(_ step: TalkPause.Step, after: Bool) async -> Bool {
+        let when = after ? "after she talked" : "while she talks"
         let result: Result<Void, MediaPlayers.Failure>
         switch step {
-        case .none: return true
+        case .skip(let why):
+            NativeTalk.log("\(when): skipped (\(why))")
+            return true
         case .pause(let app):
             result = await MediaPlayers.send("pause", to: app)
+            if case .success = result, let track = tracks[app] { tracks[app] = Track(app: app, state: .paused, title: track.title, artist: track.artist) }
             NativeTalk.log("while she talks: paused \(app.title)\(Self.why(result))")
         case .resume(let app):
             result = await MediaPlayers.send("play", to: app)
@@ -452,9 +470,74 @@ final class MediaWatch {
         case .restoreVolume(let app, let level):
             result = await MediaPlayers.setSoundVolume(app, level)
             NativeTalk.log("after she talked: \(app.title) back to \(SystemLevels.percent(level))\(Self.why(result))")
+        case .pressKey(let source, let instead):
+            return await pressKey(for: source, pausing: true, note: instead ? " (Lower volume can't reach one app's volume: paused instead)" : "")
+        case .pressKeyAgain(let source):
+            return await pressKey(for: source, pausing: false, note: "")
         }
         if case .failure = result { return false }
         return true
+    }
+
+    /// Presses play/pause for another app and checks within 1.5 s that it did what was meant: its sound
+    /// stopped (or, playing again, started) and nothing else started. Otherwise it's pressed once more to
+    /// undo whatever it did, unless it opened an app (pressing again would play that): then a player it
+    /// opened is paused if it started, and nothing more is pressed.
+    private func pressKey(for source: AudioSource, pausing: Bool, note: String) async -> Bool {
+        let when = pausing ? "while she talks" : "after she talked"
+        guard MediaKey.allowed else {
+            NativeTalk.log("\(when): skipped \(source.name) (the play/pause key needs Accessibility: Privacy & Security › Accessibility)")
+            return false
+        }
+        let before = Set(AudioSources.now().sources.map(\.appPID))
+        let appsBefore = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+        let playersBefore = Set(MediaApp.allCases.filter { tracks[$0]?.state == .playing })
+        pressingKey = true
+        defer { pressingKey = false }
+        guard MediaKey.pressPlayPause() else {
+            NativeTalk.log("\(when): skipped \(source.name) (the play/pause key couldn't be sent)")
+            return false
+        }
+        var started: [String] = []
+        for _ in 0..<15 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let now = AudioSources.now().sources
+            started = now.filter { !before.contains($0.appPID) && $0.appPID != source.appPID }.map(\.name)
+                + MediaApp.allCases.filter { tracks[$0]?.state == .playing && !playersBefore.contains($0) }.map(\.title)
+            let worked = now.contains { $0.appPID == source.appPID } != pausing
+            if worked, started.isEmpty {
+                NativeTalk.log(pausing ? "while she talks: paused \(source.name) with the play/pause key\(note)" : "after she talked: played \(source.name) again with the play/pause key")
+                return true
+            }
+            if !started.isEmpty { break }
+        }
+        if pausing { keyIgnored.insert(source.appPID) }
+        let launched = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !appsBefore.contains($0.processIdentifier) }
+        if !launched.isEmpty {
+            // It went to a player macOS opened for it: pressing again would play that. Never again for this app.
+            keyUnreachable.insert(source.appPID)
+            let names = launched.compactMap(\.localizedName).joined(separator: ", ")
+            NativeTalk.log("\(when): the play/pause key didn't reach \(source.name) and opened \(names); not pressed again, and not for \(source.name) again")
+            await quitOpened(launched)
+            return false
+        }
+        _ = MediaKey.pressPlayPause()
+        let what = started.isEmpty ? "" : "; \(started.joined(separator: ", ")) started instead"
+        NativeTalk.log("\(when): the play/pause key didn't \(pausing ? "stop" : "start") \(source.name)\(what); pressed again to undo")
+        return false
+    }
+
+    /// Music or Spotify that our press opened (it wasn't running just before): quit at once, so her
+    /// talking never leaves a player open, let alone playing. Only an app the press opened.
+    private func quitOpened(_ apps: [NSRunningApplication]) async {
+        for player in MediaApp.allCases {
+            guard let app = apps.first(where: { $0.bundleIdentifier == player.bundleID }) else { continue }
+            let result = await MediaPlayers.quit(player)
+            if case .failure = result { app.terminate() }
+            NativeTalk.log("while she talks: quit \(player.title), which the play/pause key opened\(Self.why(result))\(result.isSuccess ? "" : "; asked it to quit instead")")
+            tracks[player] = nil
+        }
+        publish()
     }
 
     nonisolated private static func why(_ result: Result<Void, MediaPlayers.Failure>) -> String {

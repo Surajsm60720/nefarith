@@ -59,54 +59,223 @@ import Testing
 
 @Suite struct PauseWhileSheTalks {
     let song = Track(app: .spotify, state: .playing, title: "Blue")
+    let pausedSong = Track(app: .spotify, state: .paused, title: "Blue")
+    let youtube = AudioSource(appPID: 501, bundleID: "com.kagi.kagimacOS", name: "Orion")
+    let vlc = AudioSource(appPID: 777, bundleID: "org.videolan.vlc", name: "VLC")
+    /// Both have played steadily for a while, each with a window: good evidence for the key.
+    let steady: [pid_t: KeyEvidence] = [501: KeyEvidence(soundFor: 5, samples: 5, hasWindow: true), 777: KeyEvidence(soundFor: 5, samples: 5, hasWindow: true)]
 
     @Test func pausesAndPlaysAgain() {
         var talk = TalkPause()
-        #expect(talk.voiceStarted(mode: .pause, playing: song, volume: nil) == .pause(.spotify))
-        // A second reply in the same talk pauses nothing more.
-        #expect(talk.voiceStarted(mode: .pause, playing: nil, volume: nil) == .none)
+        #expect(talk.voiceStarted(mode: .pause, players: [song]) == [.pause(.spotify)])
+        // A second reply with nothing playing pauses nothing more, and says why.
+        #expect(talk.voiceStarted(mode: .pause, players: [pausedSong]) == [.skip("nothing else playing; Spotify still paused")])
         // Our own pause comes back from Spotify: still ours.
-        talk.playerSaid(Track(app: .spotify, state: .paused, title: "Blue"))
-        #expect(talk.voiceEnded(current: Track(app: .spotify, state: .paused, title: "Blue"), volume: nil) == .resume(.spotify))
+        talk.playerSaid(pausedSong)
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [.resume(.spotify)])
         #expect(talk == TalkPause())
+    }
+
+    /// The owner's report (10 Dec): paused for the first reply, not for the second. Spotify played
+    /// again between replies (hands-free, so the talk never ended); the old record said "already
+    /// paused" and the second reply skipped. Every reply now pauses whatever is playing.
+    @Test func everyReplyPausesWhatsPlayingWhateverHappenedBefore() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [song]) == [.pause(.spotify)])
+        talk.playerSaid(pausedSong)
+        // Hands-free listening, then the owner (or Spotify) plays it again.
+        talk.playerSaid(song)
+        #expect(talk.voiceStarted(mode: .pause, players: [song]) == [.pause(.spotify)])
+        talk.playerSaid(pausedSong)
+        // It was playing when the second reply began: that pause is ours and is undone.
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [.resume(.spotify)])
+    }
+
+    @Test func manyRepliesInARowPauseOnceAndPlayOnce() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [song]) == [.pause(.spotify)])
+        talk.playerSaid(pausedSong)
+        for _ in 0..<3 {
+            #expect(talk.voiceStarted(mode: .pause, players: [pausedSong]) == [.skip("nothing else playing; Spotify still paused")])
+        }
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [.resume(.spotify)])
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [])
     }
 
     @Test func leavesItWhenTheOwnerChangedIt() {
         var talk = TalkPause()
-        _ = talk.voiceStarted(mode: .pause, playing: song, volume: nil)
-        talk.playerSaid(Track(app: .spotify, state: .playing, title: "Blue"))
-        #expect(talk.voiceEnded(current: Track(app: .spotify, state: .paused, title: "Blue"), volume: nil) == .none)
+        _ = talk.voiceStarted(mode: .pause, players: [song])
+        talk.playerSaid(song)
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [.skip("Spotify: left as you set it")])
 
-        _ = talk.voiceStarted(mode: .pause, playing: song, volume: nil)
+        _ = talk.voiceStarted(mode: .pause, players: [song])
         talk.playerSaid(Track(app: .spotify, state: .paused, title: "Another song"))
-        #expect(talk.voiceEnded(current: Track(app: .spotify, state: .paused, title: "Another song"), volume: nil) == .none)
+        #expect(talk.voiceEnded(players: [.spotify: Track(app: .spotify, state: .paused, title: "Another song")]) == [.skip("Spotify: left as you set it")])
 
-        _ = talk.voiceStarted(mode: .pause, playing: song, volume: nil)
+        _ = talk.voiceStarted(mode: .pause, players: [song])
         talk.ownerActed()
-        #expect(talk.voiceEnded(current: Track(app: .spotify, state: .paused, title: "Blue"), volume: nil) == .none)
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong]) == [.skip("Spotify: left as you set it")])
 
         // Quit meanwhile: nothing to play again.
-        _ = talk.voiceStarted(mode: .pause, playing: song, volume: nil)
-        #expect(talk.voiceEnded(current: nil, volume: nil) == .none)
+        _ = talk.voiceStarted(mode: .pause, players: [song])
+        #expect(talk.voiceEnded(players: [:]) == [.skip("Spotify: closed")])
+
+        // Music started meanwhile: Spotify doesn't come back on top of it.
+        _ = talk.voiceStarted(mode: .pause, players: [song])
+        talk.playerSaid(Track(app: .music, state: .playing, title: "Other"))
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong, .music: Track(app: .music, state: .playing, title: "Other")]) == [.skip("Spotify: left as you set it")])
     }
 
     @Test func touchesNothingWhenNothingPlaysOrItsOff() {
         var talk = TalkPause()
-        #expect(talk.voiceStarted(mode: .pause, playing: nil, volume: nil) == .none)
-        #expect(talk.voiceStarted(mode: .pause, playing: Track(app: .music, state: .paused), volume: nil) == .none)
-        #expect(talk.voiceStarted(mode: .off, playing: song, volume: 0.8) == .none)
-        #expect(talk.voiceEnded(current: nil, volume: nil) == .none)
+        #expect(talk.voiceStarted(mode: .pause, players: []) == [.skip("nothing playing")])
+        #expect(talk.voiceStarted(mode: .pause, players: [Track(app: .music, state: .paused)]) == [.skip("nothing playing")])
+        #expect(talk.voiceStarted(mode: .off, players: [song], others: [youtube]) == [.skip("set to leave it")])
+        #expect(talk.voiceEnded(players: [:]) == [])
     }
 
     @Test func lowersThePlayersVolumeAndPutsItBack() {
         var talk = TalkPause()
-        #expect(talk.voiceStarted(mode: .duck, playing: song, volume: 0.8) == .duck(.spotify, to: 0.24))
-        #expect(talk.voiceEnded(current: nil, volume: 0.24) == .restoreVolume(.spotify, 0.8))
+        #expect(talk.voiceStarted(mode: .duck, players: [song], volumes: [.spotify: 0.8]) == [.duck(.spotify, to: 0.24)])
+        // Next reply, still lowered: left.
+        #expect(talk.voiceStarted(mode: .duck, players: [song], volumes: [.spotify: 0.24]) == [.skip("Spotify: still lowered")])
+        #expect(talk.voiceEnded(players: [.spotify: song], volumes: [.spotify: 0.24]) == [.restoreVolume(.spotify, 0.8)])
         // Turned up meanwhile: left where the owner put it.
-        _ = talk.voiceStarted(mode: .duck, playing: song, volume: 0.8)
-        #expect(talk.voiceEnded(current: nil, volume: 0.6) == .none)
+        _ = talk.voiceStarted(mode: .duck, players: [song], volumes: [.spotify: 0.8])
+        #expect(talk.voiceEnded(players: [.spotify: song], volumes: [.spotify: 0.6]) == [.skip("Spotify: volume changed meanwhile")])
         // Already quiet: nothing to lower.
-        #expect(talk.voiceStarted(mode: .duck, playing: song, volume: 0.05) == .none)
+        #expect(talk.voiceStarted(mode: .duck, players: [song], volumes: [.spotify: 0.05]) == [.skip("Spotify: already quiet")])
+    }
+
+    @Test func pausesAnyOtherAppWithTheKey() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady) == [.pressKey(youtube, instead: false)])
+        // Silent now (the key worked), still silent after: pressed again to play it.
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: []) == [.skip("nothing else playing; Orion still paused")])
+        #expect(talk.voiceEnded(players: [:], others: []) == [.pressKeyAgain(youtube)])
+    }
+
+    @Test func lowerVolumeFallsBackToPauseForOtherApps() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .duck, players: [], others: [youtube], evidence: steady) == [.pressKey(youtube, instead: true)])
+    }
+
+    @Test func otherAppsComeBackOnlyIfStillSilentAndNothingElsePlays() {
+        var talk = TalkPause()
+        _ = talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady)
+        // Playing again already (the owner pressed play): no key, which would pause it.
+        #expect(talk.voiceEnded(players: [:], others: [youtube]) == [.skip("Orion: playing again already")])
+
+        _ = talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady)
+        #expect(talk.voiceEnded(players: [:], others: [vlc]) == [.skip("Orion: VLC playing now")])
+
+        _ = talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady)
+        #expect(talk.voiceEnded(players: [:], others: [], running: { _ in false }) == [.skip("Orion: closed")])
+    }
+
+    @Test func theKeyReachesOneAppAndSkipsOnesItMissedBefore() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube, vlc], evidence: steady) == [
+            .pressKey(youtube, instead: false),
+            .skip("VLC: the play/pause key reaches one app at a time"),
+        ])
+        _ = talk.voiceEnded(players: [:])
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube, vlc], evidence: steady, keyIgnored: [youtube.appPID]) == [
+            .skip("Orion: the play/pause key didn't stop it before"),
+            .pressKey(vlc, instead: false),
+        ])
+    }
+
+    @Test func aPressThatDidntTakeLeavesNothingToUndo() {
+        var talk = TalkPause()
+        let step = TalkPause.Step.pressKey(youtube, instead: false)
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady) == [step])
+        talk.didntTake(step)
+        #expect(talk.held.isEmpty)
+        // Still making sound after (it was never ours): it doesn't count as the owner's.
+        _ = talk.voiceStarted(mode: .pause, players: [song], others: [youtube], evidence: steady, keyIgnored: [youtube.appPID])
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong], others: [youtube]) == [.resume(.spotify)])
+    }
+
+    @Test func spotifyAndABrowserTogether() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [song], others: [youtube], evidence: steady) == [.pause(.spotify), .pressKey(youtube, instead: false)])
+        // The key goes first after: it reaches the app last playing, which Spotify would become.
+        #expect(talk.voiceEnded(players: [.spotify: pausedSong], others: []) == [.pressKeyAgain(youtube), .resume(.spotify)])
+    }
+
+    // The owner's rule: her talking never starts music. The key goes to macOS's "now playing" app,
+    // which can be Music or Spotify, so it's pressed only on good evidence.
+
+    @Test func anOpenStreamIsntEnoughToPressTheKey() {
+        var talk = TalkPause()
+        // Just opened (one sample), or under 2 s: may not be playing.
+        for evidence in [KeyEvidence(soundFor: 0, samples: 1, hasWindow: true), KeyEvidence(soundFor: 1.5, samples: 2, hasWindow: true)] {
+            #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: [501: evidence]) == [.skip("Orion has an open audio stream but may not be playing")])
+        }
+        // Steady, but no window of its own (a background or helper-only stream).
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: [501: KeyEvidence(soundFor: 9, samples: 9, hasWindow: false)]) == [.skip("Orion has an open audio stream but may not be playing")])
+        // Never sampled.
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube]) == [.skip("Orion has an open audio stream but may not be playing")])
+        #expect(talk.held.isEmpty)
+        // Steady for 2 s across two samples, with a window: pressed.
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: [501: KeyEvidence(soundFor: 2, samples: 2, hasWindow: true)]) == [.pressKey(youtube, instead: false)])
+    }
+
+    @Test func aPausedPlayerWouldTakeTheKey() {
+        var talk = TalkPause()
+        let weak: [pid_t: KeyEvidence] = [501: KeyEvidence(soundFor: 1, samples: 1, hasWindow: true)]
+        // Spotify open and paused, Orion's stream not proven: the key would start Spotify.
+        #expect(talk.voiceStarted(mode: .pause, players: [pausedSong], others: [youtube], evidence: weak) == [
+            .skip("Orion may not be playing, and the key would go to Spotify (open, not playing)"),
+        ])
+        #expect(talk.held.isEmpty)
+        // Strong evidence for Orion: it's the one playing, so it's what the key reaches.
+        #expect(talk.voiceStarted(mode: .pause, players: [pausedSong], others: [youtube], evidence: steady) == [.pressKey(youtube, instead: false)])
+    }
+
+    @Test func anAppWhosePressOpenedAPlayerIsNeverPressedForAgain() {
+        var talk = TalkPause()
+        #expect(talk.voiceStarted(mode: .pause, players: [], others: [youtube], evidence: steady, unreachable: [youtube.appPID]) == [
+            .skip("Orion: the play/pause key opened a player instead before"),
+        ])
+        #expect(talk.held.isEmpty)
+        #expect(KeyPolicy.skipReason(youtube, evidence: steady[501], ignored: true, unreachable: true, openPlayers: [.music]) == "Orion: the play/pause key opened a player instead before")
+        #expect(KeyPolicy.skipReason(youtube, evidence: steady[501], ignored: false, unreachable: false, openPlayers: [.music]) == nil)
+    }
+}
+
+@Suite struct SoundFromOtherApps {
+    func process(_ pid: pid_t, app: pid_t, _ bundle: String?, _ name: String?, regular: Bool = true, exe: String = "app", output: Bool = true, input: Bool = false) -> AudioSources.Process {
+        AudioSources.Process(pid: pid, appPID: app, appBundleID: bundle, appName: name, appIsRegular: regular, executable: exe, output: output, input: input)
+    }
+
+    @Test func findsBrowsersAndPlayersButNotNefarithOrTheSystem() {
+        let picked = AudioSources.pick([
+            process(10, app: 9, "com.kagi.kagimacOS", "Orion", exe: "com.apple.WebKit.GPU.Orion"),
+            process(11, app: 9, "com.kagi.kagimacOS", "Orion", exe: "com.apple.WebKit.Networking"),
+            process(20, app: 1, "com.nefarith.mac", "Nefarith", exe: "com.apple.WebKit.GPU"),
+            process(21, app: 21, nil, nil, regular: false, exe: "python3.12"),
+            process(22, app: 1, "com.nefarith.mac", "Nefarith", exe: "python3"),
+            process(30, app: 30, "com.spotify.client", "Spotify"),
+            process(40, app: 40, nil, nil, regular: false, exe: "systemsoundserverd"),
+            process(50, app: 50, "org.videolan.vlc", "VLC", output: false),
+            process(60, app: 60, "com.apple.TV", "TV"),
+        ], ownPID: 1)
+        #expect(picked.sources == [
+            AudioSource(appPID: 9, bundleID: "com.kagi.kagimacOS", name: "Orion"),
+            AudioSource(appPID: 60, bundleID: "com.apple.TV", name: "TV"),
+        ])
+        #expect(picked.leftOut.isEmpty)
+    }
+
+    @Test func leavesCallsAlone() {
+        let picked = AudioSources.pick([
+            process(10, app: 10, "us.zoom.xos", "zoom.us"),
+            process(11, app: 10, "us.zoom.xos", "zoom.us", output: false, input: true),
+        ], ownPID: 1)
+        #expect(picked.sources.isEmpty)
+        #expect(picked.leftOut == ["zoom.us is using the mic too (a call?)"])
     }
 }
 
@@ -180,6 +349,13 @@ struct LiveSystem {
         let outcome = await FocusShortcuts.run(on: true)
         print("live focus: \(outcome)")
         #expect(outcome.status == "unsupported" || outcome.status == "done")
+    }
+
+    @Test func listsAppsMakingSound() {
+        for process in AudioSources.processes() where process.output || process.input {
+            print("live audio: pid \(process.pid) \(process.executable) for \(process.appName ?? "?") (\(process.appBundleID ?? "-")) output \(process.output) input \(process.input)")
+        }
+        print("live sources: \(AudioSources.now())")
     }
 
     @Test func outputIsDescribed() {

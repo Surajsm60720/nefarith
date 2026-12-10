@@ -14,8 +14,8 @@ import Foundation
 ///   external display's brightness isn't reachable this way, and she says so.
 /// - Keyboard backlight: CoreBrightness's `KeyboardBrightnessClient` (private, loaded at run time).
 /// - Music and Spotify: AppleScript (`MediaPlayers`). macOS asks the owner once per app (Automation).
-///   Browser audio and video can't be seen or paused: MediaRemote is closed to apps like this one
-///   since macOS 15.4.
+///   Her media ops can't see or reach browser audio and video: MediaRemote is closed to apps like this
+///   one since macOS 15.4. Only the pause while she talks reaches other apps (`AudioSources`, `MediaKey`).
 /// - Do Not Disturb: no public switch. She runs a shortcut the owner made once (`FocusShortcuts`).
 struct SystemCommand: Equatable, Sendable {
     enum Op: String, CaseIterable, Sendable {

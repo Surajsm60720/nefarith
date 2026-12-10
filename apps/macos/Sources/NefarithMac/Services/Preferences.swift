@@ -72,7 +72,7 @@ final class Preferences {
     var systemControls: Bool { didSet { defaults.set(systemControls, forKey: Key.systemControls) } }
     /// The hub was started with NEF_SYSTEM_CONTROLS=0. Not kept; learned on each reconcile.
     var systemControlsHubOff = false
-    /// While she talks: pause Music or Spotify, lower the volume, or leave it (`MediaWatch`).
+    /// While she talks: pause what's playing, lower Music's or Spotify's volume, or leave it (`MediaWatch`).
     var whileTalking: TalkPause.Mode { didSet { defaults.set(whileTalking.rawValue, forKey: Key.whileTalking) } }
     /// Tell the stage and her when headphones go on or off (`AudioOutputWatch`).
     var noticeHeadphones: Bool { didSet { defaults.set(noticeHeadphones, forKey: Key.noticeHeadphones) } }

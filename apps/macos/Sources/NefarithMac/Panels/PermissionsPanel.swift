@@ -90,7 +90,7 @@ private struct SystemControlsCard: View {
             CardRow {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("While she talks")
-                    Text("Music in Music or Spotify comes back after, unless you paused or changed it meanwhile.")
+                    Text("Whatever is playing pauses each time she speaks and comes back after, unless you changed it meanwhile. Apps other than Music and Spotify get the play/pause key, which needs Accessibility, and pause even with Lower volume.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } trailing: {
