@@ -711,7 +711,7 @@ export function createAppToolbox(args: {
     const systemOp = op as SystemOp;
     // Their own words name this part of the Mac: an email or a web page she read can't turn the sound up.
     if (!asksSystem(args.ownerText, topicOf(systemOp))) {
-      return { content: "Not done: they didn't ask about that in their latest message.", is_error: true, status: "refused" };
+      return { content: "Not done: they didn't ask about sound, screen or music in their latest message. Battery, charging, memory, disk and CPU are the System Analyzer connector (connector_invoke system overview or top_processes).", is_error: true, status: "refused" };
     }
     // Outside text this turn (an email, a web page, a song title) could be asking for this: only their own plain words count.
     if (args.systemOutside?.() && !args.ownerSystemOps?.includes(systemOp)) {

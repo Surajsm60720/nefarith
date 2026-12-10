@@ -131,7 +131,7 @@ export const SYSTEM_TOOL_NAMES: readonly string[] = ["control_system"];
 export const SYSTEM_TOOL: ToolDefinition = {
   name: "control_system",
   description:
-    "Sound, screen and music on their Mac, when they ask: what's playing (now_playing), play, pause, next or previous for Music or Spotify, the volume (set, up, down, mute, unmute), the screen's brightness, the keyboard backlight, and Do Not Disturb (focus_on, focus_off). Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says what happened, and for now_playing what's on; say only that.",
+    "Sound, screen and music on their Mac, when they ask: what's playing (now_playing), play, pause, next or previous for Music or Spotify, the volume (set, up, down, mute, unmute), the screen's brightness, the keyboard backlight, and Do Not Disturb (focus_on, focus_off). Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says what happened, and for now_playing what's on; say only that. Not for battery, charging, memory, disk or CPU: those are the System Analyzer connector (connector_invoke system overview or top_processes).",
   input_schema: {
     type: "object",
     properties: {
