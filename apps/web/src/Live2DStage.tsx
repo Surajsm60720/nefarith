@@ -179,9 +179,12 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
           const entry = models.get(who.id);
           const rig = rigFor(entry?.rig);
           if (!entry || !rig) throw new Error(`404: no 2D model for ${who.displayName}`);
+          // The stage went away (model turned off, a rebuild) while the list loaded: load nothing into a dead context.
+          if (disposed || loadingId !== who.id) return null;
           return Live2DModel.load(gl, entry.url, rig);
         })
         .then((loaded) => {
+          if (!loaded) return;
           if (disposed || loadingId !== who.id) {
             loaded.release();
             return;

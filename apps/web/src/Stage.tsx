@@ -1,10 +1,11 @@
-import { lazy, Suspense, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { CastAgent } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
 import { PresenceMark } from "./PresenceMark.tsx";
 import { glowFor, type PresencePhase } from "./presenceMark.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
 import { postNative } from "./nativeBridge.ts";
+import { GROOVE_BEAT_HZ } from "./motion.ts";
 import { hiddenNote, useStageModel } from "./stageModel.ts";
 import { StageSigil } from "./StageSigil.tsx";
 import { isMostlyJapanese } from "./text.ts";
@@ -72,6 +73,52 @@ type Props = {
 };
 
 
+/** The window is in front and the page can be seen: music moves the stage only then. */
+function useInFront(): boolean {
+  const read = () => typeof document !== "undefined" && !document.hidden && document.hasFocus();
+  const [front, setFront] = useState(read);
+  useEffect(() => {
+    const sync = () => setFront(read());
+    window.addEventListener("focus", sync);
+    window.addEventListener("blur", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      window.removeEventListener("blur", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  return front;
+}
+
+/**
+ * With the model off, her mark centres in the free space between the cast strip and the
+ * dialogue: the stage's `--top-h` and `--front-h` follow their sizes, only while it's off.
+ */
+function useFreeSpace(stage: RefObject<HTMLElement | null>, front: RefObject<HTMLElement | null>, on: boolean) {
+  useEffect(() => {
+    const el = stage.current;
+    const below = front.current;
+    if (!on || !el || !below) return;
+    const cast = el.querySelector<HTMLElement>(".cast");
+    const sync = () => {
+      const box = el.getBoundingClientRect();
+      el.style.setProperty("--front-h", `${Math.max(0, box.bottom - below.getBoundingClientRect().top)}px`);
+      el.style.setProperty("--top-h", `${cast ? Math.max(0, cast.getBoundingClientRect().bottom - box.top) : 0}px`);
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    observer.observe(below);
+    if (cast) observer.observe(cast);
+    sync();
+    return () => {
+      observer.disconnect();
+      el.style.removeProperty("--front-h");
+      el.style.removeProperty("--top-h");
+    };
+  }, [stage, front, on]);
+}
+
 export function Stage({
   agent,
   cast,
@@ -104,17 +151,26 @@ export function Stage({
   const model = useStageModel();
   const modelOff = figure === "2d" && !model.show;
   const note = hiddenNote(model);
+  const inFront = useInFront();
+  const ownStage = useRef<HTMLElement | null>(null);
+  const frontRef = useRef<HTMLDivElement>(null);
+  useFreeSpace(ownStage, frontRef, modelOff);
+  const setStage = (el: HTMLElement | null) => {
+    ownStage.current = el;
+    if (stageRef) (stageRef as { current: HTMLElement | null }).current = el;
+  };
 
   return (
     <section
-      ref={stageRef}
+      ref={setStage}
       className="stage"
       data-state={state}
       data-emotion={presence.emotion}
       data-phase={phase}
       data-table={table ? "" : undefined}
       data-model={modelOff ? "off" : undefined}
-      data-music={model.music || undefined}
+      data-music={(model.music && inFront) || undefined}
+      style={{ ["--beat" as string]: `${(1 / GROOVE_BEAT_HZ).toFixed(3)}s` }}
       aria-label={table ? "Stage, everyone at the table" : "Stage"}
     >
       <div className="spotlight" aria-hidden="true" />
@@ -138,7 +194,7 @@ export function Stage({
         </StageBoundary>
       </div>
 
-      <div className="stage-front">
+      <div className="stage-front" ref={frontRef}>
         {notes}
         {cameraOn ? (
           <div className="camera-cue">
@@ -162,8 +218,8 @@ export function Stage({
           </p>
         ) : null}
         {modelOff && note ? (
-          <p className="model-cue" role="status">
-            {note}
+          <p className="model-cue">
+            <span role="status">{note}</span>
             <button type="button" className="model-cue-show" aria-label="Show her model anyway" onClick={() => postNative({ type: "stageModel", show: true })}>
               Show
             </button>

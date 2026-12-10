@@ -162,6 +162,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     /// ones it has said, so she never says one twice (`hostSaysReminder` in nativeBridge.ts).
     func syncReminderFlags(force: Bool = false) {
         let offStage = !stageVisible
+        // Load sampling for no-model mode runs only while the stage can be seen.
+        model.stageModel.stageOnScreen = !offStage
         guard force || offStage != sentOffStage else { return }
         sentOffStage = offStage
         // A page loading or reloading reads them before its first event: no window for a replay

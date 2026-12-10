@@ -88,4 +88,23 @@ struct StageModelTests {
         #expect(HerModelStatus.line(busy: .busy, autoHide: true, showAnyway: false)?.text == "Hidden now while your Mac is busy")
         #expect(HerModelStatus.line(busy: .busy, autoHide: true, showAnyway: true)?.text == "Showing anyway while your Mac is busy")
     }
+
+    @MainActor @Test func samplesOnlyWhileTheStageIsOnScreenAndAutoHideIsOn() {
+        let suite = "StageModelTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = Preferences(defaults: defaults)
+        let control = StageModelControl(prefs: prefs)
+        #expect(!control.isSampling)
+        control.stageOnScreen = true
+        #expect(control.isSampling)
+        control.stageOnScreen = false
+        #expect(!control.isSampling)
+        control.stageOnScreen = true
+        prefs.showModel = false
+        // Observation hands the change over asynchronously: the owner's off stops it via sync().
+        control.stageOnScreen = false
+        control.stageOnScreen = true
+        #expect(!control.isSampling)
+    }
 }

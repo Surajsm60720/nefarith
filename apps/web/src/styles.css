@@ -646,9 +646,14 @@ html[data-native="macos"] .topbar {
 
 /* Her model off (Mac app): her mark stands in and stays still between lines, so the stage costs
    next to nothing. It still lights with her voice (--amp) and takes her mood. */
+/* Her mark centres in the free space between the cast strip and the dialogue (Stage.tsx useFreeSpace). */
+.stage[data-model="off"] .figure {
+  top: calc(var(--top-h, 0px) + 12px);
+  bottom: calc(var(--front-h, 0px) + 12px);
+}
+
 .stage[data-model="off"] .sigil {
-  /* Smaller than the loading sigil, so it clears the cast strip and the line above her words. */
-  --size: min(56cqh, 60cqw, 300px);
+  --size: min(92cqh, 92cqw, 300px);
   animation: none;
 }
 
@@ -660,9 +665,9 @@ html[data-native="macos"] .topbar {
     0 0 70px color-mix(in oklab, var(--glow) 70%, transparent);
 }
 
-/* Music playing on the Mac: with no model to sway, her outer ring keeps a soft beat. */
+/* Music playing on the Mac, window in front: with no model to sway, her outer ring keeps the groove's beat. */
 .stage[data-model="off"][data-music] .sigil-ring.outer {
-  animation: ring-beat 1.2s ease-in-out infinite;
+  animation: ring-beat var(--beat, 0.6s) ease-in-out infinite;
 }
 
 @keyframes ring-beat {

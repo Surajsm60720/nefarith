@@ -170,8 +170,9 @@ struct MachineLoadReader {
 }
 
 /// Settings › Appearance › Show her model, and hiding it by itself while the Mac is busy. Samples
-/// load every 5 s, only while auto-hide can act (model on, auto-hide on). The theatre sends
-/// `decision` to the page whenever it changes.
+/// load every 5 s, only while auto-hide can act (model on, auto-hide on) and the stage is on screen,
+/// and at once when Low Power Mode or the thermal state changes. The theatre sends `decision` to
+/// the page whenever it changes.
 @MainActor
 @Observable
 final class StageModelControl {
@@ -181,20 +182,40 @@ final class StageModelControl {
     private(set) var busy: BusyReason?
     /// "Show anyway" for this busy spell; cleared when the Mac calms down.
     var showAnyway = false
+    /// The stage window is on screen and loaded (the theatre keeps this up to date). Sampling
+    /// pauses while it isn't: nobody sees the model then, and WebKit stops drawing it anyway.
+    var stageOnScreen = false {
+        didSet { if stageOnScreen != oldValue { sync() } }
+    }
 
     @ObservationIgnored private let prefs: Preferences
     @ObservationIgnored private var governor = BusyGovernor()
     @ObservationIgnored private var reader = MachineLoadReader()
     @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var sampling = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init(prefs: Preferences) {
         self.prefs = prefs
         followPrefs()
+        // Low Power Mode and heat hide the model at once, not on the next tick.
+        let center = NotificationCenter.default
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.loop != nil else { return }
+                    await self.sample()
+                }
+            })
+        }
     }
 
     var decision: StageModelDecision {
         StageModelRules.decide(showModel: prefs.showModel, autoHide: prefs.autoHideModel, busy: busy, showAnyway: showAnyway)
     }
+
+    /// Load is being sampled now.
+    var isSampling: Bool { loop != nil }
 
     /// The model is hidden because the Mac is busy (not the owner's choice).
     var autoHidden: Bool { decision.reason == "load" }
@@ -213,27 +234,40 @@ final class StageModelControl {
     }
 
     private func sync() {
-        if prefs.showModel && prefs.autoHideModel {
-            guard loop == nil else { return }
-            loop = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    self?.sample()
-                    try? await Task.sleep(for: Self.interval)
-                }
-            }
-        } else {
-            loop?.cancel()
-            loop = nil
+        guard prefs.showModel && prefs.autoHideModel else {
+            stop()
             governor = BusyGovernor()
-            reader = MachineLoadReader()
             busy = nil
             showAnyway = false
+            return
+        }
+        // Paused while the stage is out of sight; what was decided stays until it's back.
+        guard stageOnScreen else { return stop() }
+        guard loop == nil else { return }
+        reader = MachineLoadReader()
+        loop = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                await self?.sample()
+                try? await Task.sleep(for: Self.interval)
+            }
         }
     }
 
-    private func sample() {
+    private func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    private func sample() async {
+        guard !sampling else { return }
+        sampling = true
+        defer { sampling = false }
+        let cpu = reader.cpu()
+        // The IOKit registry walk stays off the main thread.
+        let gpu = await Task.detached(priority: .utility) { MachineLoadReader.gpu() }.value
+        guard loop != nil else { return }
         let info = ProcessInfo.processInfo
-        let sample = LoadSample(cpu: reader.cpu(), gpu: MachineLoadReader.gpu(), thermal: info.thermalState, lowPower: info.isLowPowerModeEnabled)
+        let sample = LoadSample(cpu: cpu, gpu: gpu, thermal: info.thermalState, lowPower: info.isLowPowerModeEnabled)
         let next = governor.update(sample, at: Date())
         if next != busy { busy = next }
         if next == nil, showAnyway { showAnyway = false }
