@@ -36,7 +36,8 @@ export type SystemDeps = {
   processes?: (signal: AbortSignal) => Promise<string>;
 };
 
-export type TopProcess = { name: string; pid: number; cpuPercent: number; memoryMB: number };
+/** `partOfMacOS`: the program lives in macOS's own folders (/System, /usr, /sbin, /bin) and is Apple's. */
+export type TopProcess = { name: string; pid: number; cpuPercent: number; memoryMB: number; partOfMacOS?: true };
 /** `byMemory` comes too when no `by` was asked for: she often calls it without params, for either question. */
 export type TopProcesses = { by: "cpu" | "memory"; processes: TopProcess[]; byMemory?: TopProcess[] };
 
@@ -82,8 +83,15 @@ export function usedMemoryBytes(output: string | null): number | null {
   return (Math.max(0, anonymous - purgeable) + wired + compressed) * pageSize;
 }
 
-/** Every process: pid, CPU %, resident memory (KB), and its executable's name (-c), with no headers. Fixed arguments, no shell. */
-const PS_ARGS = ["-Ac", "-o", "pid=,pcpu=,rss=,comm="] as const;
+/**
+ * Every process: pid, CPU %, resident memory (KB), and its executable's path, with no headers. The path
+ * (not just the name) tells macOS's own services from other programs. Fixed arguments, no shell.
+ */
+const PS_ARGS = ["-A", "-o", "pid=,pcpu=,rss=,comm="] as const;
+
+/** macOS's own folders: anything run from here is part of macOS (/usr/local is not). */
+const MACOS_PATH = /^\/(System|sbin|bin)\/|^\/usr\/(?!local\/)/;
+const MACOS_NAMES = new Set(["kernel_task", "launchd"]);
 
 function ps(signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -105,9 +113,11 @@ export function parseProcesses(output: string): TopProcess[] {
     const pid = Number(match[1]);
     const cpu = Number(match[2]!.replace(",", "."));
     const rssKB = Number(match[3]);
-    const name = match[4]!.replace(/[\u0000-\u001f\u007f\p{Cf}]/gu, "").trim().slice(0, 80);
+    const path = match[4]!.replace(/[\u0000-\u001f\u007f\p{Cf}]/gu, "").trim();
+    const name = (path.split("/").pop() ?? "").trim().slice(0, 80);
     if (!Number.isSafeInteger(pid) || !Number.isFinite(cpu) || !Number.isFinite(rssKB) || !name) continue;
-    out.push({ name, pid, cpuPercent: round1(cpu), memoryMB: round1(rssKB / 1024) });
+    const ofMacOS = MACOS_PATH.test(path) || (!path.includes("/") && MACOS_NAMES.has(name));
+    out.push({ name, pid, cpuPercent: round1(cpu), memoryMB: round1(rssKB / 1024), ...(ofMacOS ? { partOfMacOS: true as const } : {}) });
   }
   return out;
 }
@@ -213,7 +223,7 @@ export function createSystemConnector(deps: SystemDeps = realDeps): ConnectorAda
           id: "top_processes",
           tier: "read",
           description:
-            'The busiest processes right now, with their CPU and memory use. Inputs: by ("cpu" or "memory"), limit (1–15).',
+            'The busiest processes right now, with their CPU and memory use (a snapshot; a short spike can look large). partOfMacOS marks Apple\'s own system services: say they belong to macOS, never that they look suspicious. Inputs: by ("cpu" or "memory"), limit (1–15).',
           input: topProcessesInput,
         },
       ],

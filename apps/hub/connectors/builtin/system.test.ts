@@ -19,12 +19,12 @@ const fake = (battery: string | null | Error): SystemDeps => ({
 const signal = new AbortController().signal;
 const ctxOf = (): AdapterContext => ({ config: {}, secret: () => undefined, secretFor: () => undefined, accounts: [], account: "default", signal });
 
-/** Real `ps -Ac -o pid=,pcpu=,rss=,comm=` shapes, plus lines it must skip. */
+/** Real `ps -A -o pid=,pcpu=,rss=,comm=` shapes (full paths), plus lines it must skip. */
 const PS_FIXTURE = [
   "    1   0.8  23120 launchd",
-  "  412  12,5 204800 Safari",
-  "  990  45.0 1048576 Google Chrome Helper (Renderer)",
-  "  991   3.2 3145728 WindowServer",
+  "  412  12,5 204800 /Applications/Safari.app/Contents/MacOS/Safari",
+  "  990  45.0 1048576 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)",
+  "  991   3.2 3145728 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
   "  992   0.0     16 zsh",
   "garbage line",
   "  993   abc  100 broken",
@@ -66,12 +66,25 @@ describe("System Analyzer connector", () => {
     assert.equal(parseProcesses(`  5 1.0 10 ${"x".repeat(300)}`)[0]!.name.length, 80);
   });
 
+  it("marks macOS's own services by where they live, not by name", () => {
+    const parsed = parseProcesses(
+      ["90735 87.0 20480 /usr/libexec/frauddefensed", "  77  1.0 2048 /usr/local/bin/frauddefensed", "  78  1.0 2048 /Users/me/bin/WindowServer", "   1  0.8 23120 /sbin/launchd", "   0  9.0 1024 kernel_task"].join("\n"),
+    );
+    assert.deepEqual(parsed.map((entry) => [entry.name, entry.partOfMacOS ?? false]), [
+      ["frauddefensed", true],
+      ["frauddefensed", false],
+      ["WindowServer", false],
+      ["launchd", true],
+      ["kernel_task", true],
+    ]);
+  });
+
   it("ranks the busiest processes by CPU or memory", () => {
     assert.deepEqual(topProcesses(PS_FIXTURE).processes.map((entry) => entry.name).slice(0, 3), ["Google Chrome Helper (Renderer)", "Safari", "namewithhidden"]);
     const byMemory = topProcesses(PS_FIXTURE, "memory", 2);
     assert.equal(byMemory.by, "memory");
     assert.deepEqual(byMemory.processes, [
-      { name: "WindowServer", pid: 991, cpuPercent: 3.2, memoryMB: 3072 },
+      { name: "WindowServer", pid: 991, cpuPercent: 3.2, memoryMB: 3072, partOfMacOS: true },
       { name: "Google Chrome Helper (Renderer)", pid: 990, cpuPercent: 45, memoryMB: 1024 },
     ]);
     assert.equal(topProcesses(PS_FIXTURE, "cpu", 8).processes.length, 6);
