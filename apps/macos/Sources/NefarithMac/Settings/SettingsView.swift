@@ -648,6 +648,8 @@ private struct AppearancePane: View {
                 ReplyBoxRow(glass: $prefs.replyBoxGlass, companion: model.prefs.activeCompanion)
             }
 
+            HerModelCard()
+
             SettingsCard(title: "While she's with you", footer: "Animations stop when Reduce Motion is on in System Settings → Accessibility.") {
                 CardRow {
                     VStack(alignment: .leading, spacing: 1) {
@@ -670,6 +672,61 @@ private struct AppearancePane: View {
             SettingsCard(title: "How they show what they're doing") {
                 ListeningGallery()
             }
+        }
+    }
+}
+
+/// Settings › Appearance › Her model: show the 2D model or her mark, and hide it by itself while
+/// the Mac is busy (StageModel.swift). Says when it's hidden now, with a way to show it anyway.
+private struct HerModelCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        let control = model.stageModel
+        let status = HerModelStatus.line(busy: control.busy, autoHide: prefs.showModel && prefs.autoHideModel, showAnyway: control.showAnyway)
+        SettingsCard(title: "Her model", footer: "Her words, name and mood stay either way.") {
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Show her model")
+                    Text("Off, her mark takes her place and the stage uses far less power.").font(.caption).foregroundStyle(.secondary)
+                }
+            } trailing: {
+                Toggle("Show her model", isOn: $prefs.showModel).labelsHidden().toggleStyle(.flow)
+            }
+            CardRow(divider: status != nil) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hide it while your Mac is busy")
+                    Text("When your Mac is working hard, running hot or in Low Power Mode. It comes back once things calm down.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } trailing: {
+                Toggle("Hide it while your Mac is busy", isOn: $prefs.autoHideModel).labelsHidden().toggleStyle(.flow)
+            }
+            .disabled(!prefs.showModel)
+            if let status {
+                CardRow(divider: false) {
+                    Label(status.text, systemImage: control.showAnyway ? "eye" : "eye.slash")
+                        .foregroundStyle(.secondary)
+                } trailing: {
+                    Button(control.showAnyway ? "Hide" : "Show Anyway") { control.showAnyway.toggle() }
+                }
+            }
+        }
+    }
+}
+
+/// The status line under Settings › Appearance › Her model while the Mac is busy, or nil.
+enum HerModelStatus {
+    struct Line: Equatable { let text: String }
+
+    static func line(busy: BusyReason?, autoHide: Bool, showAnyway: Bool) -> Line? {
+        guard autoHide, let busy else { return nil }
+        if showAnyway { return Line(text: "Showing anyway while your Mac is busy") }
+        switch busy {
+        case .busy: return Line(text: "Hidden now while your Mac is busy")
+        case .hot: return Line(text: "Hidden now while your Mac cools down")
+        case .lowPower: return Line(text: "Hidden now: Low Power Mode is on")
         }
     }
 }

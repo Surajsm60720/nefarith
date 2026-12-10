@@ -25,8 +25,12 @@ export const MAC_RESULT_STATUSES = [
   "needs_accessibility",
   /** Asked to quit, still running a few seconds later. */
   "still_running",
-  /** "Let her control apps and windows" is off in the Mac's Settings. */
+  /** "Let her control apps and windows" (or "Sound, screen and music") is off in the Mac's Settings. */
   "off",
+  /** macOS hasn't allowed it: Automation for Music or Spotify (`detail` says which). */
+  "needs_permission",
+  /** This Mac can't: no built-in display, no keyboard backlight, no such shortcut made yet (`detail` says). */
+  "unsupported",
   "failed",
 ] as const;
 export type MacResultStatus = (typeof MAC_RESULT_STATUSES)[number];

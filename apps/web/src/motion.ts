@@ -64,3 +64,22 @@ export function nextBlinkIn(every: number, random: () => number = Math.random): 
 export function approach(current: number, target: number, ratePerSecond: number, dt: number): number {
   return current + (target - current) * (1 - Math.exp(-ratePerSecond * dt));
 }
+
+/** The beat she moves to while music plays: we don't hear the track, so one easy tempo (~100 bpm). */
+export const GROOVE_BEAT_HZ = 100 / 60;
+
+/**
+ * Swaying and bobbing to music: a bob on every beat (sin², so it eases through the bottom),
+ * a side-to-side sway over two beats, and a small head tilt with it. `amount` (0..1) is eased
+ * in and out by the stage, so starting or stopping never snaps; `energy` is her character's.
+ */
+export function musicGroove(t: number, amount: number, energy: number): { sway: number; hop: number; tilt: number } {
+  if (amount <= 0) return { sway: 0, hop: 0, tilt: 0 };
+  const scale = amount * Math.min(1.3, Math.max(0.5, energy));
+  const beat = Math.PI * GROOVE_BEAT_HZ * t;
+  return {
+    sway: Math.sin(beat) * 0.55 * scale,
+    hop: Math.sin(beat) ** 2 * 0.4 * scale,
+    tilt: Math.sin(beat) * 0.03 * scale,
+  };
+}

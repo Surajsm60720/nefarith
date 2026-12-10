@@ -108,6 +108,7 @@ enum SharedSettings {
         }
         if !push.isEmpty { try? await update(push) }
         await reconcileControlApps(model)
+        await reconcileSystemControls(model)
         await reconcileLooks(model)
         await reconcileHouse(hub, prefs)
         // The chat backend: adopt one picked on another surface; otherwise send this Mac's,
@@ -154,6 +155,7 @@ extension SharedSettings {
             case "speakReplies": (sent[key] as? Bool) == prefs.speakReplies
             case "replyLanguage": (sent[key] as? String) == prefs.replyLanguage?.rawValue
             case "bridges": (sent[key] as? String) == (prefs.controlApps ? "on" : "off")
+            case "systemControls": (sent[key] as? String) == (prefs.systemControls ? "on" : "off")
             default: false
             }
         })

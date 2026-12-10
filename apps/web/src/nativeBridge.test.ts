@@ -33,6 +33,15 @@ describe("native bridge", () => {
     expect(macMessage({ type: "open", view: "memory" })).toBeNull();
   });
 
+  it("passes a sound, screen or music action on, checked", () => {
+    const id = "0b6f6a3e-6d8e-4b0a-9a51-3c2d8f2f7a10";
+    expect(macMessage({ type: "system", op: "volume_set", level: 30, id })).toEqual({ type: "system", op: "volume_set", level: 30, id });
+    expect(macMessage({ type: "system", op: "pause" })).toEqual({ type: "system", op: "pause" });
+    expect(macMessage({ type: "system", op: "volume_set" })).toBeNull();
+    expect(macMessage({ type: "system", op: "volume_set", level: 300 })).toBeNull();
+    expect(macMessage({ type: "system", op: "shell" })).toBeNull();
+  });
+
   it("passes a window change on, checked", () => {
     expect(windowToChange({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" })).toEqual({ type: "window", op: "move", target: "app", app: "TextEdit", arrangement: "left" });
     expect(windowToChange({ type: "window", op: "close", target: "front" })).toEqual({ type: "window", op: "close", target: "front" });

@@ -44,6 +44,7 @@ One of them is on stage at a time, as a 2D Live2D character (the models are boug
 - "Remember that I hate early meetings" is saved for all five. When one of them wants to remember something on her own, it waits for your OK, and you can edit or forget anything in the Memory tab.
 - Reminders are said out loud by whoever set them, in her own words, with Done and Snooze under the line. With the window closed you hear her through a small pill at the top of the screen.
 - "Open Discord, Spotify and Octave and let me see them all" opens the three and tiles them. They can also minimise, maximise, snap windows to halves and quit apps; if something didn't work they say so. One switch in Settings turns all of that off.
+- On the Mac they can turn the volume up or down, dim the screen, light the keyboard, pause or skip a song in Music or Spotify and say what's playing. Music pauses while they talk and comes back after. A second switch turns that off too.
 - Voices (Qwen3-TTS, Kokoro) and speech recognition (Qwen3-ASR) run on your Mac with MLX. Chat goes to Claude. Chats, memories, notes and reminders sit in one SQLite file.
 
 The Mac app adds a menu bar item, first-run setup, Settings, the listening pill and the shortcuts. The same stage also runs in a browser. You need an Apple Silicon Mac (16 GB recommended for the expressive voices) and a Claude API key.

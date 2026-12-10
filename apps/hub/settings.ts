@@ -94,6 +94,8 @@ export const settingsPatch = z
     speakReplies: z.boolean().nullable(),
     replyLanguage: z.enum(REPLY_LANGUAGES).nullable(),
     bridges: z.enum(BRIDGE_STATES).nullable(),
+    /** "Sound, screen and music" (system-controls.ts): the volume, brightness, music and Do Not Disturb on the Mac. */
+    systemControls: z.enum(BRIDGE_STATES).nullable(),
     connectors: z.enum(CONNECTOR_STATES).nullable(),
     lookScreen: z.enum(LOOK_STATES).nullable(),
     lookCamera: z.enum(LOOK_STATES).nullable(),
@@ -112,6 +114,7 @@ export type Settings = {
   speakReplies: Resolved<boolean>;
   replyLanguage: Resolved<ReplyLanguage>;
   bridges: Resolved<(typeof BRIDGE_STATES)[number]>;
+  systemControls: Resolved<(typeof BRIDGE_STATES)[number]>;
   connectors: Resolved<(typeof CONNECTOR_STATES)[number]>;
   lookScreen: Resolved<(typeof LOOK_STATES)[number]>;
   lookCamera: Resolved<(typeof LOOK_STATES)[number]>;
@@ -125,6 +128,8 @@ export type SettingsEnv = {
   chatBaseUrl?: string;
   /** NEF_BRIDGES=0 turns app and window control off for this hub, whatever any app set. */
   bridges?: string;
+  /** NEF_SYSTEM_CONTROLS=0 turns sound, screen and music control off for this hub, whatever any app set. */
+  systemControls?: string;
   /** NEF_CONNECTORS=0 turns every connector off for this hub, whatever any app set. */
   connectors?: string;
   /** The Anthropic model the default chat uses (NEF_MODEL_FAST). */
@@ -136,6 +141,7 @@ export function settingsEnvFrom(env: NodeJS.ProcessEnv): SettingsEnv {
   return {
     speech: env.NEF_SPEECH,
     bridges: env.NEF_BRIDGES,
+    systemControls: env.NEF_SYSTEM_CONTROLS,
     connectors: env.NEF_CONNECTORS,
     chatProvider: env.NEF_CHAT_PROVIDER,
     chatModel: env.NEF_CHAT_MODEL,
@@ -223,6 +229,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       speakReplies: pickBoolean(set.speakReplies, true),
       replyLanguage: pick(REPLY_LANGUAGES, set.replyLanguage, undefined, "auto"),
       bridges: resolveBridges(set.bridges, env.bridges),
+      systemControls: resolveBridges(set.systemControls, env.systemControls),
       connectors: resolveBridges(set.connectors, env.connectors),
       lookScreen: pick(LOOK_STATES, set.lookScreen, undefined, "off"),
       lookCamera: pick(LOOK_STATES, set.lookCamera, undefined, "off"),

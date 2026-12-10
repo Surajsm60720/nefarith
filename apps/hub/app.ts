@@ -6,6 +6,7 @@ import { useWakePhrases, wakePhrasesFrom } from "./address.ts";
 import { shortNameOf, shortNamesFrom, useShortNames } from "./cast-names.ts";
 import { clientKind, windowControlFrom } from "./app-actions.ts";
 import { macResultBody, macResults, reportsResultsFrom } from "./mac-results.ts";
+import { AUDIO_OUTPUT_KINDS, audioOutputs, musicState } from "./system-controls.ts";
 import { macReplyBody, macRequests } from "./mac-requests.ts";
 import { fromNativeClient } from "./connectors/routes.ts";
 import { registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
@@ -302,6 +303,11 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if ((parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on") && !native) {
       return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
     }
+    // Sound, screen and music (system-controls.ts) acts only on the Mac: only its own Settings turn it on (or clear it back to
+    // the default, which is on); anyone may turn it off.
+    if (parsed.data.systemControls !== undefined && parsed.data.systemControls !== "off" && !native) {
+      return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
+    }
     const changed = db.settings.apply(parsed.data);
     // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
     // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
@@ -334,8 +340,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     designs: voiceDesigns,
   });
 
+  // Only the Mac app (local, `x-nef-client: macos`, no Origin) posts under /api/mac/: a page gets 403.
+  const onlyTheMac = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Only the Mac app answers these." });
+  };
   // The Mac app says what came of an app or window action it was sent (mac-results.ts); the turn is waiting.
-  app.post("/api/mac/results", async (request, reply) => {
+  app.post("/api/mac/results", { onRequest: onlyTheMac }, async (request, reply) => {
     const parsed = macResultBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "id and status required" });
     return { waiting: macResults.report(parsed.data) };
@@ -345,9 +355,24 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // Apple Calendar). Only the Mac app sends these; a page gets 403.
   // A screen or camera picture (capture.ts) comes back this way, so it takes a bigger body than the 1 MB default.
   // Refused before the body is read: a page can't make the hub parse 4 MB to hear no.
-  const onlyTheMac = async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!fromNativeClient(request)) return reply.code(403).send({ error: "Only the Mac app answers these." });
-  };
+  // The Mac's sound went to headphones or back to the speakers (system-controls.ts): her next reply may mention it once.
+  // Only the Mac app sends it, and only with "Notice headphones" on there.
+  const audioOutputBody = z.object({ name: z.string().trim().min(1).max(80), kind: z.enum(AUDIO_OUTPUT_KINDS), headphones: z.boolean() }).strict();
+  app.post("/api/mac/audio-output", { onRequest: onlyTheMac }, async (request, reply) => {
+    const parsed = audioOutputBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "name, kind and headphones required" });
+    audioOutputs.set(parsed.data);
+    return { ok: true };
+  });
+
+  // Whether music is playing on the Mac (MediaWatch.swift): bare "next one", "it's too loud" are read only while it is.
+  app.post("/api/mac/now-playing", { onRequest: onlyTheMac }, async (request, reply) => {
+    const parsed = z.object({ playing: z.boolean() }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "playing required" });
+    musicState.set(parsed.data.playing);
+    return { ok: true };
+  });
+
   app.post("/api/mac/replies", { bodyLimit: 4 * 1024 * 1024, onRequest: onlyTheMac }, async (request, reply) => {
     const parsed = macReplyBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "id and ok required" });

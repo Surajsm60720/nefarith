@@ -20,10 +20,15 @@ final class Preferences {
         showListeningHUD = defaults.object(forKey: Key.showListeningHUD) as? Bool ?? true
         superviseServices = defaults.object(forKey: Key.superviseServices) as? Bool ?? true
         controlApps = defaults.object(forKey: Key.controlApps) as? Bool ?? true
+        systemControls = defaults.object(forKey: Key.systemControls) as? Bool ?? true
+        whileTalking = defaults.string(forKey: Key.whileTalking).flatMap(TalkPause.Mode.init(rawValue:)) ?? .pause
+        noticeHeadphones = defaults.object(forKey: Key.noticeHeadphones) as? Bool ?? true
         lookScreen = defaults.bool(forKey: Key.lookScreen)
         lookCamera = defaults.bool(forKey: Key.lookCamera)
         appearance = defaults.string(forKey: Key.appearance).flatMap(AppearanceMode.init(rawValue:)) ?? .system
         replyBoxGlass = Self.clampedGlass(defaults.object(forKey: Key.replyBoxGlass) as? Double ?? Self.replyBoxGlassDefault)
+        showModel = defaults.object(forKey: Key.showModel) as? Bool ?? true
+        autoHideModel = defaults.object(forKey: Key.autoHideModel) as? Bool ?? true
         talkShortcut = Self.decode(defaults.data(forKey: Key.talkShortcut)) ?? .defaultTalk
         companionShortcuts = Self.decode(defaults.data(forKey: Key.companionShortcuts)) ?? [:]
         talkShortcutEnabled = defaults.object(forKey: Key.talkShortcutEnabled) as? Bool ?? true
@@ -62,6 +67,15 @@ final class Preferences {
     /// The hub was started with NEF_BRIDGES=0: app and window control is off there whatever is chosen here.
     /// Not kept; learned on each reconcile.
     var controlAppsHubOff = false
+    /// "Sound, screen and music": the volume, brightness, keyboard light, Music and Spotify, Do Not
+    /// Disturb, and what's playing. Mirrored to the hub (`systemControls`); only this app turns it on.
+    var systemControls: Bool { didSet { defaults.set(systemControls, forKey: Key.systemControls) } }
+    /// The hub was started with NEF_SYSTEM_CONTROLS=0. Not kept; learned on each reconcile.
+    var systemControlsHubOff = false
+    /// While she talks: pause Music or Spotify, lower the volume, or leave it (`MediaWatch`).
+    var whileTalking: TalkPause.Mode { didSet { defaults.set(whileTalking.rawValue, forKey: Key.whileTalking) } }
+    /// Tell the stage and her when headphones go on or off (`AudioOutputWatch`).
+    var noticeHeadphones: Bool { didSet { defaults.set(noticeHeadphones, forKey: Key.noticeHeadphones) } }
     /// "Look at your screen when you ask" (Settings › Permissions). Off until the owner turns it on here;
     /// mirrored to the hub (`lookScreen`), which only this app may turn on. A picture needs both on.
     var lookScreen: Bool { didSet { defaults.set(lookScreen, forKey: Key.lookScreen) } }
@@ -71,6 +85,12 @@ final class Preferences {
     /// How solid the night glass behind her replies on the stage is (0...1). Mac only: the page
     /// reads it as `--dialogue-glass` (`TheatreWindowController.replyBoxScript`).
     var replyBoxGlass: Double { didSet { defaults.set(replyBoxGlass, forKey: Key.replyBoxGlass) } }
+
+    /// Settings › Appearance › Show her model. Off: her mark stands in on the stage and the 2D model
+    /// isn't drawn at all (`StageModelControl`, `apps/web/src/stageModel.ts`). Mac only.
+    var showModel: Bool { didSet { defaults.set(showModel, forKey: Key.showModel) } }
+    /// Hide the model by itself while the Mac is busy, hot or in Low Power Mode (`BusyGovernor`).
+    var autoHideModel: Bool { didSet { defaults.set(autoHideModel, forKey: Key.autoHideModel) } }
 
     /// The web page's own value (`.dialogue` in apps/web/src/styles.css).
     nonisolated static let replyBoxGlassDefault = 0.6
@@ -123,10 +143,15 @@ final class Preferences {
         static let showListeningHUD = "showListeningHUD"
         static let superviseServices = "superviseServices"
         static let controlApps = "controlApps"
+        static let systemControls = "systemControls"
+        static let whileTalking = "whileTalking"
+        static let noticeHeadphones = "noticeHeadphones"
         static let lookScreen = "lookScreen"
         static let lookCamera = "lookCamera"
         static let appearance = "appearance"
         static let replyBoxGlass = "replyBoxGlass"
+        static let showModel = "showModel"
+        static let autoHideModel = "autoHideModel"
         static let talkShortcut = "talkShortcut"
         static let talkShortcutEnabled = "talkShortcutEnabled"
         static let companionShortcuts = "companionShortcuts"

@@ -4,6 +4,8 @@ import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
 import { PresenceMark } from "./PresenceMark.tsx";
 import { glowFor, type PresencePhase } from "./presenceMark.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
+import { postNative } from "./nativeBridge.ts";
+import { hiddenNote, useStageModel } from "./stageModel.ts";
 import { StageSigil } from "./StageSigil.tsx";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
@@ -97,6 +99,11 @@ export function Stage({
   const state = presence.state === "sample" ? "idle" : presence.state;
   // "wait" holds the stage empty for the one availability probe; "missing" shows her sigil and a note.
   const figure = figureFor(agent?.id, useLive2DCast());
+  // Mac app only: her model can be off (Settings) or hidden while the Mac is busy. Then it isn't
+  // drawn at all (Live2DStage unmounts and frees its GL context) and her mark stands in.
+  const model = useStageModel();
+  const modelOff = figure === "2d" && !model.show;
+  const note = hiddenNote(model);
 
   return (
     <section
@@ -106,12 +113,16 @@ export function Stage({
       data-emotion={presence.emotion}
       data-phase={phase}
       data-table={table ? "" : undefined}
+      data-model={modelOff ? "off" : undefined}
+      data-music={model.music || undefined}
       aria-label={table ? "Stage, everyone at the table" : "Stage"}
     >
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
         <StageBoundary resetKey={agent?.id}>
-          {agent && figure === "2d" ? (
+          {agent && modelOff ? (
+            <StageSigil agent={agent} />
+          ) : agent && figure === "2d" ? (
             <Suspense fallback={<StageSigil agent={agent} />}>
               <Live2DStage
                 agent={agent}
@@ -148,6 +159,14 @@ export function Stage({
           <p className="look-cue" role="status">
             <span className="look-dot" aria-hidden="true" />
             {looking === "screen" ? "Looking at your screen" : "Looking at you through the camera"}
+          </p>
+        ) : null}
+        {modelOff && note ? (
+          <p className="model-cue" role="status">
+            {note}
+            <button type="button" className="model-cue-show" aria-label="Show her model anyway" onClick={() => postNative({ type: "stageModel", show: true })}>
+              Show
+            </button>
           </p>
         ) : null}
         {heard ? (

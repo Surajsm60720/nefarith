@@ -1,6 +1,7 @@
 import { describeAction, installedApps, RAIL_VIEWS, type AppActionEvent, type ClientKind, type MacAction } from "./app-actions.ts";
 import { appOf, commandAction, parseMacCommands, type RecentTarget } from "./mac-commands.ts";
 import { macResults, type MacResult } from "./mac-results.ts";
+import { aboutMusic, musicState } from "./system-controls.ts";
 import type { MacCommandDone } from "./speaker-turn.ts";
 import { randomUUID } from "node:crypto";
 import { AGENT_IDS, normalizeVoiceLocale, requireAgent, type AgentRecord, type HandoffAction } from "./agents.ts";
@@ -358,10 +359,14 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const recent = fresh(recentApps.get(thread.id));
     // "Let her control apps and windows" off (Settings › Permissions, or NEF_BRIDGES=0): nothing is read as a command.
     const bridges = db.settings.resolve().bridges.value === "on";
+    // "Sound, screen and music" off (Settings › Permissions, or NEF_SYSTEM_CONTROLS=0): no volume, music or brightness command is read.
+    const systemControls = db.settings.resolve().systemControls.value === "on";
     const recentGroup = fresh(recentGroups.get(thread.id))?.apps;
     // 5 Dec: "the latter option" answered her offer of two layouts.
     const offer = existing.filter((message) => message.role === "assistant").at(-1)?.content;
-    let commands = bridges ? parseMacCommands(content, apps(), { recent: recent?.target, recentGroup, offer }) : [];
+    // Bare "next one", "resume", "it's too loud" count only while the Mac says music is playing, or right after a turn about it.
+    const music = musicState.playing() || aboutMusic(fresh(lastActions.get(thread.id))?.actions ?? []);
+    let commands = bridges || systemControls ? parseMacCommands(content, bridges ? apps() : [], { recent: recent?.target, recentGroup, offer, system: systemControls, music }) : [];
     // 4 Dec: "Can you do it again then?" ran nothing, and she said "Safari's open again".
     const repeated = commands.some((command) => command.kind === "repeat") ? (fresh(lastActions.get(thread.id))?.actions ?? []) : [];
     if (commands.some((command) => command.kind === "repeat") && !repeated.length) commands = [];
@@ -464,6 +469,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         apps,
         recentMac: Boolean(recent),
         bridges,
+        systemControls,
+        music,
         macResults: results,
         thread,
         content,

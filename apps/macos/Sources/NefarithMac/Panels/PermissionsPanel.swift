@@ -21,6 +21,7 @@ struct PermissionsPanel: View {
             }
             if showSwitches {
                 ControlAppsCard()
+                SystemControlsCard()
                 LookCard()
             }
         }
@@ -53,6 +54,67 @@ private struct ControlAppsCard: View {
                 .labelsHidden()
                 .toggleStyle(.flow)
                 .disabled(hubOff)
+            }
+        }
+    }
+}
+
+/// Sound, screen and music on this Mac: one switch for all of it, then how her voice treats the music
+/// and whether headphones are noticed. Only this app can turn the first on (the hub refuses a phone).
+private struct SystemControlsCard: View {
+    @Environment(AppModel.self) private var model
+    private var hubOff: Bool { model.prefs.systemControlsHubOff }
+    private var on: Bool { model.prefs.systemControls && !hubOff }
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        SettingsCard(
+            title: "Sound, screen and music",
+            footer: "Music and Spotify: macOS asks once to let Nefarith control each. Music or video in a browser can't be seen or paused. Do Not Disturb has no switch apps can use: make two shortcuts in the Shortcuts app named “\(FocusShortcuts.on)” and “\(FocusShortcuts.off)”, each one “Set Focus” action, and she runs them."
+        ) {
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Let her change sound, screen and music")
+                    Text(hubOff ? "Turned off for this hub." : "The volume, brightness, the keyboard light, Music and Spotify, Do Not Disturb, and what's playing, when you ask.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                Toggle(
+                    "Let her change sound, screen and music",
+                    isOn: Binding(get: { on }, set: { SharedSettings.setSystemControls($0, model: model) })
+                )
+                .labelsHidden()
+                .toggleStyle(.flow)
+                .disabled(hubOff)
+            }
+            CardRow {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("While she talks")
+                    Text("Music in Music or Spotify comes back after, unless you paused or changed it meanwhile.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                GlassSegments(options: TalkPause.Mode.allCases, selection: $prefs.whileTalking, label: { mode in
+                    switch mode {
+                    case .pause: "Pause music"
+                    case .duck: "Lower volume"
+                    case .off: "Leave it"
+                    }
+                })
+                .frame(width: 290)
+                .disabled(!on)
+            }
+            CardRow(divider: false) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Notice headphones")
+                    Text("The stage shows it, and she may mention it once when you next talk. She never speaks up just for that.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                Toggle("Notice headphones", isOn: $prefs.noticeHeadphones)
+                    .labelsHidden()
+                    .toggleStyle(.flow)
+                    .disabled(!on)
             }
         }
     }

@@ -9,9 +9,10 @@ import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } f
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
-import { approach, blinkWeight, nextBlinkIn, profileFor } from "./motion.ts";
+import { approach, blinkWeight, musicGroove, nextBlinkIn, profileFor } from "./motion.ts";
 import type { StageStatus, VoiceFrame } from "./Stage.tsx";
 import { StageSigil } from "./StageSigil.tsx";
+import { musicPlaying } from "./stageModel.ts";
 import { stageMoodAge, stageMoodFor } from "./stageMood.ts";
 import type { Visemes } from "./visemes.ts";
 
@@ -234,6 +235,10 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
     let breath = 0;
     let last = performance.now();
     let t = 0;
+    // Music on the Mac: how much she's moving to it (eased 0..1), and whether the window is in front.
+    let groove = 0;
+    let inFront = true;
+    let frontCheckAt = 0;
 
     function syncMood(now: number, emotionNow: string) {
       if (!shownId) return;
@@ -317,6 +322,14 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
         mood.visemeScale,
       );
 
+      // Music playing on the Mac, with this window in front: she sways and bobs to it, less while she talks.
+      if (t >= frontCheckAt) {
+        frontCheckAt = t + 0.5;
+        inFront = !document.hidden && document.hasFocus();
+      }
+      groove = approach(groove, !still && inFront && musicPlaying() ? (speaking ? 0.4 : 1) : 0, 1.2, dt);
+      const music = musicGroove(t, groove, profile.energy);
+
       // The viewer: straight out of the screen unless a tracker says otherwise.
       const viewer = viewerAngles(gazeTarget());
       const laugh = still ? 0 : body.bounce * mood.laugh;
@@ -326,14 +339,17 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
         headYaw: look.headYaw + viewer.yaw * 0.4,
         headPitch: look.headPitch + viewer.pitch * 0.4,
         chin: smooth("chin", profile.chin + body.chin + head.chin + (state === "thinking" ? 0.06 : 0), 3, dt),
-        tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt),
+        tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt) + music.tilt,
         turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt),
         lean: smooth("lean", body.lean, 3, dt),
         breathe: Math.sin(breath) * Math.min(1, energy + (still ? 0.3 : 0)),
-        sway: Math.sin(t * 0.6 * speed) * energy,
+        sway: Math.sin(t * 0.6 * speed) * energy + music.sway,
         // The laugh bounce is sin², not |sin|, so it eases through the bottom instead of a hard kink.
         // Speech lifts her a little with the voice, smoothed so the raw level never jitters the head.
-        hop: laugh * Math.sin(t * Math.PI * 4.6) ** 2 + smooth("talkHop", speaking && !devTalkRef.current ? level * 0.3 * energy : 0, 6, dt),
+        hop:
+          laugh * Math.sin(t * Math.PI * 4.6) ** 2 +
+          smooth("talkHop", speaking && !devTalkRef.current ? level * 0.3 * energy : 0, 6, dt) +
+          music.hop,
         startle: still ? 0 : body.startle,
       };
 

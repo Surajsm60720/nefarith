@@ -61,6 +61,45 @@ describe("fastify routes", () => {
     await assert.rejects(macRequests.ask("calendar", "status", {}), (error: unknown) => error instanceof MacUnavailable);
   });
 
+  it("takes results and whether music plays only from the Mac app", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const page = { "x-nef-client": "macos", origin: "http://127.0.0.1:5173" };
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/results", payload: { id, status: "done" }, headers: page })).statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/results", payload: { id, status: "done" } })).statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/results", payload: { id, status: "done" }, headers: { "x-nef-client": "macos" } })).statusCode, 200);
+    const { musicState } = await import("./system-controls.ts");
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/now-playing", payload: { playing: true }, headers: page })).statusCode, 403);
+    assert.equal(musicState.playing(), false);
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/now-playing", payload: { playing: true }, headers: { "x-nef-client": "macos" } })).statusCode, 200);
+    assert.equal(musicState.playing(), true);
+    musicState.set(false);
+  });
+
+  it("takes the Mac's headphones only from the Mac app", async () => {
+    const { audioOutputs } = await import("./system-controls.ts");
+    const payload = { name: "AirPods Pro", kind: "airpods", headphones: true };
+    const page = await app.inject({ method: "POST", url: "/api/mac/audio-output", payload, headers: { "x-nef-client": "macos", origin: "http://127.0.0.1:5173" } });
+    assert.equal(page.statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: "/api/mac/audio-output", payload: { ...payload, kind: "toaster" }, headers: { "x-nef-client": "macos" } })).statusCode, 400);
+    const mac = await app.inject({ method: "POST", url: "/api/mac/audio-output", payload, headers: { "x-nef-client": "macos" } });
+    assert.equal(mac.statusCode, 200);
+    assert.deepEqual(audioOutputs.current(), payload);
+    audioOutputs.take();
+  });
+
+  it("turns sound, screen and music on only from the Mac app; anyone may turn it off", async () => {
+    const page = await app.inject({ method: "PATCH", url: "/api/settings", payload: { systemControls: "on" } });
+    assert.equal(page.statusCode, 403);
+    // Clearing it falls back to the default, on: the same as turning it on.
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { systemControls: null } })).statusCode, 403);
+    const off = await app.inject({ method: "PATCH", url: "/api/settings", payload: { systemControls: "off" } });
+    assert.equal(off.statusCode, 200);
+    assert.equal((off.json() as { settings: { systemControls: { value: string } } }).settings.systemControls.value, "off");
+    const mac = await app.inject({ method: "PATCH", url: "/api/settings", payload: { systemControls: "on" }, headers: { "x-nef-client": "macos" } });
+    assert.equal(mac.statusCode, 200);
+    assert.equal((mac.json() as { settings: { systemControls: { value: string } } }).settings.systemControls.value, "on");
+  });
+
   it("shares settings: a voice change applies without a restart, and other sites can't change it", async () => {
     const before = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string } };
     const target = before.speech.value === "kokoro" ? "qwen" : "kokoro";

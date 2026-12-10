@@ -14,6 +14,8 @@ final class AppModel {
     let voices = VoiceInstaller()
     let profile = OwnerProfile()
     let connectors = ConnectorsModel()
+    /// Her 2D model on the stage: on, off, or hidden while the Mac is busy (StageModel.swift).
+    let stageModel: StageModelControl
 
     /// What she's doing, from the theatre (listening) and the hub (thinking, speaking).
     var presence: PresencePhase = .idle
@@ -80,6 +82,7 @@ final class AppModel {
     }
 
     init() {
+        stageModel = StageModelControl(prefs: prefs)
         onStage = prefs.activeCompanion
         speechPermission = SpeechPermission.state
         services.hubEnvironment = { [llm, prefs] in

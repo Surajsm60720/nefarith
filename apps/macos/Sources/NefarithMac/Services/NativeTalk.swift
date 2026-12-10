@@ -748,6 +748,7 @@ final class NativeTalk {
     }
 
     private func perform(_ data: [String: Any]) async -> MacReport {
+        if data["type"] as? String == "system" { return await performSystem(data) }
         // "Let her control apps and windows" off in Settings › Permissions.
         guard model.prefs.controlApps else {
             Self.log("mac action: off in Settings")
@@ -781,6 +782,23 @@ final class NativeTalk {
         }
     }
 
+    /// Music, Spotify and what's playing (`MediaWatch`): set by the app delegate.
+    var mediaWatch: MediaWatch?
+
+    /// Sound, screen and music (`SystemControls`): its own switch, "Sound, screen and music".
+    private func performSystem(_ data: [String: Any]) async -> MacReport {
+        guard model.prefs.systemControls, !model.prefs.systemControlsHubOff else {
+            Self.log("system: off in Settings")
+            return MacReport(status: "off", detail: "Sound, screen and music is off in Settings › Permissions")
+        }
+        guard let command = SystemCommand(data) else { return MacReport(status: "failed", detail: "not a sound, screen or music change") }
+        // A volume change they asked for: what's lowered for her voice stays as they set it.
+        if [.volumeSet, .volumeUp, .volumeDown, .mute, .unmute].contains(command.op) { mediaWatch?.ownerActed() }
+        let outcome = await SystemControls.perform(command, media: mediaWatch)
+        Self.log("system \(command.op.rawValue): \(outcome.status)\(outcome.detail.map { " (\($0))" } ?? "")")
+        return MacReport(status: outcome.status, detail: outcome.detail)
+    }
+
     /// A window change's outcome, for the hub.
     nonisolated static func report(for outcome: WindowControl.Outcome, _ command: WindowCommand) -> MacReport {
         switch outcome {
@@ -809,6 +827,8 @@ final class NativeTalk {
             var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/results"), timeoutInterval: 4)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            // The hub takes results only from the Mac app.
+            request.setValue("macos", forHTTPHeaderField: "x-nef-client")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             _ = try? await URLSession.shared.data(for: request)
         }

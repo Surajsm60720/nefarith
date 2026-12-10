@@ -298,7 +298,7 @@ export function turnContext(args: {
     } else if (args.macCommand.needsAccessibility) {
       lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
     } else if (done) {
-      lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call open_app, control_window or arrange_windows for it again.${args.macCommand.caveat ?? ""}`);
+      lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call a tool again for what's listed here; if their message also asked for something on their Mac that isn't listed, make that call now.${args.macCommand.caveat ?? ""}`);
     }
     // 5 Dec: she said "Calculator's on the right half now." when the Mac had found no Calculator.
     if (carriedOut && args.macCommand.failed) {

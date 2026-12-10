@@ -13,6 +13,10 @@
  *                                    "memory waiting for your OK": memory.waiting (Memory, Needs OK)
  *   { type: "swipe", target, amount, end? }  a two-finger swipe closing the drawer or the Script (swipe.ts)
  *   { type: "cameraError", message }  the camera button's "keep the camera on" didn't go through: why (cameraMode.ts)
+ *   { type: "stageModel", show, reason, why? }  show her 2D model, or her mark in its place (stageModel.ts)
+ *   { type: "nowPlaying", playing, … }  music on the Mac: she sways to it (stageModel.ts)
+ *   { type: "audioOutput", name, kind, headphones }  the Mac's sound moved to headphones or back (AudioOutputWatch.swift),
+ *                                        only with "Notice headphones" on; kind: speakers | headphones | bluetooth | airpods | display | usb | other
  *
  * Page → native: `window.webkit.messageHandlers.nefarith.postMessage(message)`
  *   { type: "ready" }
@@ -26,6 +30,8 @@
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
+ *   { type: "system", op, level? }       sound, screen or music on the Mac (control_system, or a command the hub read:
+ *                                        apps/hub/system-controls.ts): the Mac does it and reports back
  *   { type: "clipboard", text }          a draft she made (the hub's clipboard action): the Mac puts it on the clipboard
  *   { type: "turn" }                     the owner sent a message from the page: the Mac takes a screen or
  *                                        camera picture the hub asks for only soon after one (MacCapture.swift)
@@ -33,6 +39,7 @@
  *                                        something that scrolls sideways (swipe.ts)
  *   { type: "cameraMode", on }           the stage's camera button: the Mac app asks the hub to start (or end)
  *                                        camera mode, which only it may start (apps/hub/camera-mode.ts)
+ *   { type: "stageModel", show: true }   the stage's Show: show her model anyway while the Mac is busy
  *
  * Turn requests from inside the app carry `x-nef-client: macos` (clientHeaders), so the hub
  * knows which screens open_view can reach. A turn's `action` event ({ type: "open", view })
@@ -68,9 +75,16 @@ export type NativeMessage =
   | { type: "clipboard"; text: string }
   | { type: "turn" }
   | { type: "cameraMode"; on: boolean }
+  | { type: "stageModel"; show: true }
   | ({ type: "swipes" } & SwipeState)
   | ArrangeMessage
-  | WindowMessage;
+  | WindowMessage
+  | SystemMessage;
+
+/** Sound, screen or music on the Mac (apps/hub/system-controls.ts). `level`: 0–100, for the *_set ops. */
+export type SystemMessage = { type: "system"; op: string; level?: number; id?: string };
+
+const SYSTEM_OPS = ["now_playing", "play", "pause", "next", "previous", "volume_set", "volume_up", "volume_down", "mute", "unmute", "brightness_set", "brightness_up", "brightness_down", "keyboard_set", "keyboard_up", "keyboard_down", "focus_on", "focus_off"];
 
 /** Several apps' windows tiled on the Mac's screen (no apps: the windows on screen now). */
 export type ArrangeMessage = { type: "arrange"; apps: string[]; layout?: string; id?: string };
@@ -102,6 +116,8 @@ declare global {
       remindersOffStage?: boolean;
       /** Reminders the host has said or shown itself, as `${id}@${firedAt}`. */
       saidReminders?: string[];
+      /** Whether her 2D model is shown, as the host last said (stageModel.ts). */
+      stageModel?: { show: boolean; reason?: string; why?: string };
     };
     webkit?: { messageHandlers?: { nefarith?: Handler } };
   }
@@ -276,6 +292,12 @@ export function macMessage(action: unknown): NativeMessage | null {
     const apps = a.apps.map((app) => appToOpen({ type: "open_app", name: app })).filter((app): app is string => Boolean(app)).slice(0, 6);
     if (apps.length !== a.apps.length) return null;
     return { type: "arrange", apps, ...(typeof a.layout === "string" && ARRANGE_LAYOUTS.includes(a.layout) ? { layout: a.layout } : {}), ...actionId(a.id) };
+  }
+  if (a.type === "system") {
+    if (typeof a.op !== "string" || !SYSTEM_OPS.includes(a.op)) return null;
+    const level = typeof a.level === "number" && Number.isInteger(a.level) && a.level >= 0 && a.level <= 100 ? { level: a.level } : {};
+    if (a.op.endsWith("_set") && !("level" in level)) return null;
+    return { type: "system", op: a.op, ...level, ...actionId(a.id) };
   }
   const change = windowToChange(action);
   return change ? { ...change, ...actionId(a.id) } : null;

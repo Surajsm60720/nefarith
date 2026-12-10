@@ -644,6 +644,78 @@ html[data-native="macos"] .topbar {
   animation: none;
 }
 
+/* Her model off (Mac app): her mark stands in and stays still between lines, so the stage costs
+   next to nothing. It still lights with her voice (--amp) and takes her mood. */
+.stage[data-model="off"] .sigil {
+  /* Smaller than the loading sigil, so it clears the cast strip and the line above her words. */
+  --size: min(56cqh, 60cqw, 300px);
+  animation: none;
+}
+
+/* A blur that grows with her voice repaints the letter every frame: with no model the glow holds
+   steady and the voice moves only the rings and the letter (transforms, which cost next to nothing). */
+.stage[data-model="off"] .sigil-letter {
+  text-shadow:
+    0 0 22px var(--glow),
+    0 0 70px color-mix(in oklab, var(--glow) 70%, transparent);
+}
+
+/* Music playing on the Mac: with no model to sway, her outer ring keeps a soft beat. */
+.stage[data-model="off"][data-music] .sigil-ring.outer {
+  animation: ring-beat 1.2s ease-in-out infinite;
+}
+
+@keyframes ring-beat {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* Hidden by itself while the Mac is busy: a quiet pill above her line, with a way to bring her back. */
+.model-cue {
+  margin: 0;
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--night-3) 60%, transparent);
+  border: 1px solid var(--hairline);
+  color: var(--moon-dim);
+  font-size: 0.8rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+
+.model-cue-show {
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--moon);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.model-cue-show:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.model-cue-show:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 2px;
+}
+
 @keyframes breathe {
   0%,
   100% {

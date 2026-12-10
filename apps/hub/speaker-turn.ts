@@ -11,7 +11,8 @@ import {
   type VoiceLocale,
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
-import { appsNamed } from "./mac-commands.ts";
+import { appsNamed, parseMacCommands } from "./mac-commands.ts";
+import { asksSystem, audioOutputs, claimsSystemChange, SYSTEM_OFF, SYSTEM_TOOL_NAMES } from "./system-controls.ts";
 import type { MacOutcome, MacResult, MacResults } from "./mac-results.ts";
 import type { MacRequests } from "./mac-requests.ts";
 import { hidesWordsBetweenTools, type LookAttachment } from "./anthropic.ts";
@@ -109,8 +110,27 @@ export type SpeakerTurnDeps = {
 /** What the hub read as plain Mac commands this turn, and (when the Mac reports) what came of each. */
 export type MacCommandDone = { actions: MacAction[]; missing?: string[]; carriedOut: boolean; windowControl?: boolean; outcomes?: MacOutcome[] };
 
-/** Her tools with "Let her control apps and windows" off: the Mac ones are gone (open_view stays). */
-const HUB_TOOLS_NO_MAC = Object.freeze(HUB_TOOLS.filter((tool) => !MAC_TOOL_NAMES.includes(tool.name)));
+/**
+ * Her tools with "Let her control apps and windows" off (the app and window ones are gone; open_view stays)
+ * and with "Sound, screen and music" off (control_system is gone). Four fixed lists, so each stays a cached prefix.
+ */
+const TOOL_SETS = new Map(
+  [true, false].flatMap((bridges) =>
+    [true, false].map((system) => [
+      `${bridges}/${system}`,
+      Object.freeze(HUB_TOOLS.filter((tool) => (bridges || !MAC_TOOL_NAMES.includes(tool.name)) && (system || !SYSTEM_TOOL_NAMES.includes(tool.name)))),
+    ] as const),
+  ),
+);
+export function toolsFor(bridges: boolean, systemControls: boolean) {
+  return TOOL_SETS.get(`${bridges}/${systemControls}`)!;
+}
+
+/** "turned the volume down: now 40%", "checked what's playing: Spotify, …": a sound, screen or music action with what the Mac said of it. */
+function describeOutcome(outcome: MacOutcome): string {
+  const detail = outcome.action.type === "system" && outcome.result?.status === "done" ? outcome.result.detail : undefined;
+  return detail ? `${describeAction(outcome.action)} (${detail})` : describeAction(outcome.action);
+}
 
 /** Her context's account of the hub's own commands: done, didn't happen (and why), or not confirmed. */
 export function macReport(command: MacCommandDone): { done?: string; failed?: string; partial?: string; unconfirmed?: string } {
@@ -122,8 +142,8 @@ export function macReport(command: MacCommandDone): { done?: string; failed?: st
   const partial = command.outcomes.filter((outcome) => outcome.result?.status === "partial");
   const unconfirmed = command.outcomes.filter((outcome) => !outcome.result);
   return {
-    done: join(done.map((outcome) => describeAction(outcome.action))),
-    failed: failed.length ? failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result)}`).join("; ") : undefined,
+    done: join(done.map(describeOutcome)),
+    failed: failed.length ? failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result, outcome.action)}`).join("; ") : undefined,
     partial: partial.length ? partial.map((outcome) => `${describeAction(outcome.action)} (${outcome.result?.detail ?? "some of it didn't work"})`).join("; ") : undefined,
     unconfirmed: unconfirmed.length ? unconfirmed.map((outcome) => describeAction(outcome.action)).join("; ") : undefined,
   };
@@ -137,19 +157,23 @@ export function toolResultReport(outcomes: MacOutcome[]): { content: string; sta
   const failed = outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done" && outcome.result.status !== "partial");
   const partial = outcomes.filter((outcome) => outcome.result?.status === "partial");
   const waiting = outcomes.filter((outcome) => !outcome.result);
-  if (!failed.length && !partial.length && !waiting.length) return null;
+  // A sound, screen or music action's own words ("Spotify: …, playing", "volume now 40%") are what she says.
+  const told = outcomes.some((outcome) => outcome.action.type === "system" && outcome.result?.status === "done" && outcome.result.detail);
+  if (!failed.length && !partial.length && !waiting.length && !told) return null;
   const lines: string[] = [];
   const done = outcomes.filter((outcome) => outcome.result?.status === "done");
-  if (done.length) lines.push(`Done on their Mac: ${done.map((outcome) => describeAction(outcome.action)).join("; ")}.`);
-  if (failed.length) lines.push(`Not done on their Mac: ${failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result)}`).join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`);
+  if (done.length) lines.push(`Done on their Mac: ${done.map(describeOutcome).join("; ")}.`);
+  if (failed.length) lines.push(`Not done on their Mac: ${failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result, outcome.action)}`).join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`);
   if (partial.length) lines.push(`Partly done on their Mac: ${partial.map((outcome) => `${describeAction(outcome.action)}: ${outcome.result?.detail ?? "some of it didn't work"}`).join("; ")}. Say plainly what worked and what didn't.`);
   if (waiting.length) lines.push(`Asked their Mac for it, but it hasn't confirmed yet: ${waiting.map((outcome) => describeAction(outcome.action)).join("; ")}. Say you've asked for it; don't say it's done, and don't say it didn't work.`);
   return { content: lines.join(" "), status: failed.length || partial.length ? "unavailable" : "opened" };
 }
 
 /** Why an action didn't happen, in her context's words. */
-export function resultWords(result: MacResult | null): string {
+export function resultWords(result: MacResult | null, action?: MacAction): string {
   if (!result) return "the Mac didn't confirm it in time";
+  // Sound, screen and music: the Mac's own words say why ("nothing is playing in Music or Spotify"), not a window's.
+  if (action?.type === "system" && result.detail && result.status !== "done" && result.status !== "partial") return result.detail;
   const detail = result.detail ? ` (${result.detail})` : "";
   switch (result.status) {
     case "done": return "done";
@@ -158,7 +182,9 @@ export function resultWords(result: MacResult | null): string {
     case "not_found": return `nothing to act on: not running, or no window${detail}`;
     case "needs_accessibility": return "their Mac hasn't allowed Nefarith to control other apps' windows (Accessibility)";
     case "still_running": return `it's still open, probably asking to save something${detail}`;
-    case "off": return "app and window control is turned off in Nefarith's Settings › Permissions";
+    case "off": return "it's turned off in Nefarith's Settings › Permissions";
+    case "needs_permission": return `their Mac hasn't allowed Nefarith to do that yet${detail}`;
+    case "unsupported": return `this Mac can't do that${detail}`;
     case "failed": return `it failed${detail}`;
   }
 }
@@ -193,6 +219,10 @@ export type SpeakerTurnInput = {
   macCommand?: MacCommandDone;
   /** "Let her control apps and windows" is on (settings.ts `bridges`); off, she has no Mac tools. Default on. */
   bridges?: boolean;
+  /** "Sound, screen and music" is on (settings.ts `systemControls`); off, she has no control_system. Default on. */
+  systemControls?: boolean;
+  /** Music is playing on the Mac, or this chat was just about it (run-turn.ts): bare "next one" reads as a command. */
+  music?: boolean;
   /** Set when the Mac reports what came of each action: her app tools wait for it before she goes on. */
   macResults?: MacResults;
   /** The apps installed on the Mac (`installedApps`; tests pass their own). */
@@ -897,10 +927,18 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const windowAsked = bridges && !macCommand && onMac && ((asksWindowControl(content) && windowTalk) || (asksToOpen(content) && appNamed) || asksArrange(content));
     /** Off in Settings, and they asked for something on their Mac: she says where to turn it on. */
     const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
+    const systemControls = input.systemControls !== false;
+    /** A plain sound, screen or music command, with that switch off: she says where to turn it on. */
+    const systemOffAsked = !systemControls && onMac && parseMacCommands(content, [], { system: true }).length > 0;
+    /** About the sound, the screen, the music or Do Not Disturb, in the Mac app, and the hub read no command: hers to do. */
+    const systemTalk = systemControls && onMac && !macCommand && asksSystem(content);
     /** Each app or window action her tools send, with the Mac's answer to come (mac-results.ts). */
     const sentToMac: { action: MacAction; result: Promise<MacResult | null>; settled: boolean }[] = [];
     /** Naming an app, she answers by doing it first: no words before the call (thinking-off models). */
     const forceToolFirst = windowAsked && appNamed;
+    /** A song title came back from now_playing this turn: outside text, like a connector read. */
+    let songTitleSeen = Boolean(macCommand?.outcomes?.some((outcome) => outcome.action.type === "system" && outcome.action.op === "now_playing" && outcome.result?.detail));
+    const ownerSystemOps = parseMacCommands(content, [], { system: true, music: input.music }).flatMap((command) => (command.kind === "system" ? [command.op] : []));
     const appBox = createAppToolbox({
       ownerText: content,
       client: input.client ?? "web",
@@ -918,6 +956,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       apps: input.apps,
       windowControl: input.macCommand?.windowControl,
       bridges,
+      systemControls,
+      systemOutside: () => songTitleSeen || outsideText() !== null,
+      ownerSystemOps,
+      reportsResults: Boolean(input.macResults) && onMac,
     });
     const trailing = turnContext({
       speakerId: speaker.id,
@@ -947,7 +989,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       doneThisTurn: doneBefore,
       joining: joining ? content : undefined,
       windowAsked,
-      bridgesOff: bridgesOffAsked ? BRIDGES_OFF : undefined,
+      bridgesOff: bridgesOffAsked ? BRIDGES_OFF : systemOffAsked ? SYSTEM_OFF : undefined,
       macCommand: macCommand
         ? {
             ...macReport(macCommand),
@@ -1076,6 +1118,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** The picture the owner asked for, this reply only (capture.ts): never stored or logged. Dropped if they cancel first. */
     let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
     let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
+    /** They put headphones on (or took them off) a few minutes ago: one line, once, for whoever answers first. */
+    const audioLine = audioOutputs.take() ?? "";
     const attempt = (retry: boolean) => {
       if (lookImage && input.look?.ok) pictureSent = input.look.kind;
       return sendAttempt(retry);
@@ -1086,6 +1130,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         trailing ?? "",
         toolsFirst,
         lookNoteLine,
+        audioLine,
         modelAskNote(tier.modelAsk, replyModel()),
         retry ? "[context] Your last try had only the mood line and no words. Write the mood line, then your reply." : "",
       ]
@@ -1098,7 +1143,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       image: lookImage,
       // Only a reply carrying a picture is called off when they hang up: the picture mustn't arrive after they cancelled.
       signal: lookImage ? input.signal : undefined,
-      tools: bridges ? HUB_TOOLS : HUB_TOOLS_NO_MAC,
+      tools: toolsFor(bridges, systemControls),
       forceToolFirst: forceToolFirst && !retry,
       onToolCalls: async (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
@@ -1110,7 +1155,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             sentBefore.push(sentToMac.length);
             return appBox.handles(call.name)
               ? // A turn that saw a picture opens and moves nothing on her word: only commands the hub read from their message ran.
-                lookedThisTurn && MAC_TOOL_NAMES.includes(call.name)
+                lookedThisTurn && (MAC_TOOL_NAMES.includes(call.name) || SYSTEM_TOOL_NAMES.includes(call.name))
                 ? Promise.resolve(lookTaintOutcome(LOOK_APP_REFUSAL))
                 : appBox.apply(call)
               : remindersBox.handles(call.name)
@@ -1128,6 +1173,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             const sent = sentToMac.slice(sentBefore[index], sentBefore[index + 1] ?? sentToMac.length);
             if (!sent.length) return;
             const settled = await Promise.all(sent.map((item) => item.result));
+            if (sent.some((item, at) => item.action.type === "system" && item.action.op === "now_playing" && settled[at]?.detail)) songTitleSeen = true;
             const report = toolResultReport(sent.map((item, at) => ({ action: item.action, result: settled[at] ?? null })));
             if (report) results[index] = report;
           }),
@@ -1185,6 +1231,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           lookupPass = true;
           emitStep(reader.flush());
           return { note: LOOKUP_NOTE, requireTool: true as const };
+        }
+        // "Turned it down." / "Paused it." with no call: nothing changed on the Mac. One forced pass to make the call.
+        if (systemTalk && appBox.calls() === 0 && claimsSystemChange(saidSoFar)) {
+          emitStep(reader.flush());
+          return { note: OPEN_NOTE, requireTool: true as const };
         }
         if (windowAsked && appBox.calls() === 0) {
           // (Off in Settings: no Mac tools, so no pass; her context says where to turn it on.)

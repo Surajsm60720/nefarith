@@ -1,4 +1,5 @@
 import { appNicknames, matchApp, viewNamed, type ArrangeLayout, type MacAction, type WindowArrangement, type WindowOp } from "./app-actions.ts";
+import { readSystem, type SystemOp } from "./system-controls.ts";
 
 /**
  * Clear commands for apps and windows on the Mac, read straight from the
@@ -78,7 +79,9 @@ export type MacCommand =
   | { kind: "repeat" }
   /** Tile these apps' windows; none: the windows on screen now. */
   | { kind: "arrange"; apps: string[]; layout?: ArrangeLayout }
-  | { kind: "window"; op: WindowOp; target: CommandTarget; arrangement?: WindowArrangement; width?: number; height?: number };
+  | { kind: "window"; op: WindowOp; target: CommandTarget; arrangement?: WindowArrangement; width?: number; height?: number }
+  /** Sound, screen and music (system-controls.ts): "turn it down", "pause the music", "what's playing?". */
+  | { kind: "system"; op: SystemOp; level?: number };
 
 /**
  * The window in front (the frontmost app that isn't Nefarith: the pill never takes focus).
@@ -292,7 +295,8 @@ const RULES: Rule[] = [
  * action in this chat was about, for "it" when the message names no app before it.
  */
 export function parseMacCommands(text: string, apps: string[], options: MacCommandOptions = {}): MacCommand[] {
-  if (!apps.length) return [];
+  // With no apps known (or app control off), only sound, screen and music commands can be read.
+  if (!apps.length) return options.system ? systemOnly(text, options.music) : [];
   const recent = options.recent ?? (options.recentApp ? { app: options.recentApp } : undefined);
   const context: Context = { mentions: appMentions(text, apps), text: text.toLowerCase().replace(/[’]/g, "'"), recent, at: 0 };
   const commands: MacCommand[] = [];
@@ -310,6 +314,12 @@ export function parseMacCommands(text: string, apps: string[], options: MacComma
       const core = commandCore(raw);
       if (!core) continue;
       context.at = at;
+      const system = options.system ? readSystem(core, { music: options.music }) : null;
+      if (system) {
+        commands.push({ kind: "system", op: system.op, ...(system.level != null ? { level: system.level } : {}) });
+        previous = null;
+        continue;
+      }
       // "…and arrange them so I can see them all": the rest of the sentence is the arrangement.
       const rest = text.slice(at, sentence.at + sentence.raw.length);
       if (arrangeClause(core, rest, apps)) {
@@ -339,6 +349,10 @@ export function parseMacCommands(text: string, apps: string[], options: MacComma
 }
 
 export type MacCommandOptions = {
+  /** "Sound, screen and music" is on: read those commands too (system-controls.ts). */
+  system?: boolean;
+  /** Music is playing on the Mac, or this chat was just about it: bare "next one", "resume", "it's too loud" count. */
+  music?: boolean;
   recentApp?: string;
   recent?: RecentTarget;
   /** The apps of the last turn in this chat that acted on apps: "arrange them" means these. */
@@ -346,6 +360,18 @@ export type MacCommandOptions = {
   /** Her reply just before this message: "the latter option" picks from the layouts it offered. */
   offer?: string;
 };
+
+/** Only the sound, screen and music commands in a message, clause by clause. */
+function systemOnly(text: string, music = false): MacCommand[] {
+  const out: MacCommand[] = [];
+  for (const sentence of pieces(text, /(?<=[.!?。])\s+|\n+/gu, 0)) {
+    for (const { raw } of pieces(sentence.raw, /\s*,\s*(?:and then|and|then)?\s*|\s+(?:and then|and|then)\s+/giu, sentence.at)) {
+      const system = readSystem(commandCore(raw), { music });
+      if (system) out.push({ kind: "system", op: system.op, ...(system.level != null ? { level: system.level } : {}) });
+    }
+  }
+  return out;
+}
 
 /** Text split by `re`, each piece with where it starts in the whole message. */
 function pieces(text: string, re: RegExp, base: number): { raw: string; at: number }[] {
@@ -473,7 +499,7 @@ export function parseMacCommand(text: string, apps: string[], options: MacComman
 
 /** The app a command or action is about, for "it" next time. */
 export function appOf(action: MacAction): string | undefined {
-  if (action.type === "arrange") return undefined;
+  if (action.type === "arrange" || action.type === "system") return undefined;
   return action.type === "open_app" ? action.name : action.target === "app" ? action.app : undefined;
 }
 
@@ -481,6 +507,7 @@ export function appOf(action: MacAction): string | undefined {
 export function commandAction(command: MacCommand): MacAction | null {
   if (command.kind === "missing_app" || command.kind === "repeat") return null;
   if (command.kind === "arrange") return { type: "arrange", apps: command.apps, ...(command.layout ? { layout: command.layout } : {}) };
+  if (command.kind === "system") return { type: "system", op: command.op, ...(command.level != null ? { level: command.level } : {}) };
   if (command.kind === "open_app") return { type: "open_app", name: command.name };
   const { op, target: who, arrangement, width, height } = command;
   return {

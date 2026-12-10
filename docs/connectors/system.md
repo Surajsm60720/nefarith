@@ -28,6 +28,8 @@ Checks your disk storage, memory, battery and what's using your Mac: the Mac the
 
 Every answer comes from one read, made when you ask. The numbers above are examples.
 
+System Analyzer only reads. Changing things on the Mac (the volume, the screen's brightness, the keyboard light, Music and Spotify, Do Not Disturb) isn't a connector: it's "Sound, screen and music" in Settings › Permissions, described in [the architecture notes](../apps/ARCHITECTURE.md).
+
 ## What it reads
 
 ### `overview`

@@ -117,6 +117,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         showPlaceholder(true)
         observeServices()
         observeReplyBox()
+        observeStageModel()
         setUpSwipes()
     }
 
@@ -126,6 +127,16 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
         loadIfReady()
+    }
+
+    /// Called each time the page says it's ready (a load or reload): state it should hear at once.
+    var onPageReady: (() -> Void)?
+
+    /// A host → page message that's only worth sending as it is now (`nowPlaying`, `audioOutput`):
+    /// dropped while the page loads, never queued; `onPageReady` sends the current one instead.
+    func sendNow(json: String) {
+        guard model.theatreReady else { return }
+        webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('nefarith:native', { detail: \(json) }))", completionHandler: nil)
     }
 
     func send(_ command: TheatreCommand) {
@@ -184,7 +195,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         contentController.removeAllUserScripts()
         contentController.addUserScript(WKUserScript(
             source: Self.nativeScript(version: version, ax: AXIsProcessTrusted(), offStage: !stageVisible, said: saidReminders)
-                + "\n" + Self.replyBoxScript(model.prefs.replyBoxGlass),
+                + "\n" + Self.replyBoxScript(model.prefs.replyBoxGlass)
+                + "\n" + Self.stageModelScript(model.stageModel.decision),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
 
@@ -212,6 +224,30 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
                 self.installNativeScript()
                 self.webView.evaluateJavaScript(Self.replyBoxScript(self.model.prefs.replyBoxGlass), completionHandler: nil)
                 self.observeReplyBox()
+            }
+        }
+    }
+
+    /// Her 2D model shown or not (Settings › Appearance, or hidden while the Mac is busy): kept on
+    /// `__NEFARITH_NATIVE__.stageModel` for a page that loads later, and sent as a `stageModel` event.
+    nonisolated static func stageModelScript(_ decision: StageModelDecision) -> String {
+        """
+        (function () { var m = \(decision.json); if (window.__NEFARITH_NATIVE__) window.__NEFARITH_NATIVE__.stageModel = m; window.dispatchEvent(new CustomEvent("nefarith:native", { detail: m })); })();
+        """
+    }
+
+    /// Tells the page each time the model's state changes.
+    private func observeStageModel() {
+        withObservationTracking {
+            _ = model.stageModel.decision
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.installNativeScript()
+                if self.model.theatreReady {
+                    self.webView.evaluateJavaScript(Self.stageModelScript(self.model.stageModel.decision), completionHandler: nil)
+                }
+                self.observeStageModel()
             }
         }
     }
@@ -292,6 +328,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             let queued = pending
             pending.removeAll()
             queued.forEach(send)
+            onPageReady?()
         case "presence" where model.nativeTalking, "level" where model.nativeTalking:
             // A native talk owns presence until it ends; the hidden page reports stale state.
             break
@@ -332,10 +369,13 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor [weak self] in
                 if let problem = await CameraModeClient.set(on, reason: on ? nil : .owner) { self?.send(.cameraError(problem)) }
             }
-        case "openApp", "window", "arrange":
+        case "openApp", "window", "arrange", "system":
             // An app opened, a window changed, or several arranged on the Mac (open_app, control_window,
             // arrange_windows, or a command the hub read): only names come in; the result goes back to the hub.
             actions.windowCommand(message)
+        case "stageModel":
+            // The stage's Show, under her mark while the Mac is busy: show her model anyway.
+            if message["show"] as? Bool == true, model.stageModel.autoHidden { model.stageModel.showAnyway = true }
         case "thread":
             if let id = message["id"] as? String, !id.isEmpty { model.openThreadID = id }
         case "stage":

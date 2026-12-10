@@ -23,6 +23,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         talk.pageHasFocus = { [weak self] in self?.theatre?.isFrontAndKey == true }
         return talk
     }()
+    /// What's playing in Music and Spotify, sent to the stage; the music paused while she talks.
+    private lazy var mediaWatch: MediaWatch = {
+        let watch = MediaWatch(model: model)
+        watch.sendToPage = { [weak self] now in self?.theatre?.sendNow(json: now.json) }
+        return watch
+    }()
+    /// Headphones on or off: the stage hears it, and the hub so her next reply may mention it.
+    private lazy var audioOutputWatch: AudioOutputWatch = {
+        let watch = AudioOutputWatch(model: model)
+        watch.sendToPage = { [weak self] output in self?.theatre?.sendNow(json: output.json) }
+        return watch
+    }()
     private lazy var wake = WakeListener(model: model)
     private lazy var macPresence = MacPresence(model: model)
     private lazy var hubEvents = HubEvents(model: model)
@@ -61,6 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerShortcuts()
         observePreferences()
         macPresence.start()
+        nativeTalk.mediaWatch = mediaWatch
+        mediaWatch.start()
+        audioOutputWatch.start()
         startWakePhrases()
         startHubEvents()
         Task { await model.llm.detectInherited(repo: model.repo) }
@@ -172,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard model.prefs.setupCompleted else { showSetup(); return }
         if theatre == nil {
             theatre = TheatreWindowController(model: model, actions: self)
+            theatre?.onPageReady = { [weak self] in self?.mediaWatch.pageReady() }
         }
         applyDockPolicy(windowOpen: true)
         theatre?.present()

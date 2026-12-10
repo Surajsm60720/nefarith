@@ -634,6 +634,54 @@ describe("a companion who comes in partway (4 Dec)", () => {
       assert.match(context, /Done just now, as they asked: the house opened TextEdit on their Mac/);
       assert.match(context, /It did NOT work on their Mac: moved TextEdit's window to the right half of the screen: nothing to act on[^\n]*TextEdit has no window/);
     });
+    it("reads a sound or music command, waits for the Mac, and tells her what's playing", async () => {
+      db.createThread("ms1", "New chat", new Date().toISOString(), "nef");
+      macAnswer = (action) => (action.type === "system" && action.op === "now_playing" ? { status: "done", detail: "Spotify: “Blue” by Joni Mitchell, playing" } : { status: "done", detail: "now 40%" });
+      const { events, context } = await say("ms1", "what's playing? and turn it down a bit", "mood happy 0.3\nJoni, and quieter now.", "macos", { reportsResults: true });
+      macAnswer = null;
+      const actions = events.filter((e) => e.event === "action").map((e) => e.data as Record<string, unknown>);
+      assert.ok(actions.every((action) => typeof action.id === "string"));
+      assert.deepEqual(actions.map(strip), [{ type: "system", op: "now_playing" }, { type: "system", op: "volume_down" }]);
+      assert.match(context, /checked what's playing \(Spotify: “Blue” by Joni Mitchell, playing\), then turned the volume down \(now 40%\)/);
+    });
+    it("a sound command that didn't work says why", async () => {
+      db.createThread("ms2", "New chat", new Date().toISOString(), "nef");
+      macAnswer = () => ({ status: "unsupported", detail: "make a shortcut named “Nefarith Focus On” in Shortcuts first" });
+      const { context } = await say("ms2", "turn on do not disturb", "mood neutral 0.3\nNot yet.", "macos", { reportsResults: true });
+      macAnswer = null;
+      assert.match(context, /It did NOT work on their Mac: turned on Do Not Disturb: make a shortcut named “Nefarith Focus On”/);
+    });
+    it("reads a bare \"next one\" only while the Mac says music is playing", async () => {
+      const { musicState } = await import("./system-controls.ts");
+      db.createThread("ms5", "New chat", new Date().toISOString(), "nef");
+      const quiet = await say("ms5", "next one please", "mood neutral 0.3\nSure.", "macos");
+      assert.equal(quiet.events.filter((e) => e.event === "action").length, 0);
+      musicState.set(true);
+      try {
+        db.createThread("ms6", "New chat", new Date().toISOString(), "nef");
+        const playing = await say("ms6", "next one please", "mood happy 0.3\nSkipped.", "macos");
+        assert.deepEqual(playing.events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "system", op: "next" }]);
+      } finally {
+        musicState.set(false);
+      }
+    });
+    it("from a browser a sound command isn't sent, and she says it's on the Mac", async () => {
+      db.createThread("ms3", "New chat", new Date().toISOString(), "nef");
+      const { events, context } = await say("ms3", "pause the music", "mood neutral 0.3\nThat's on the Mac.", "web");
+      assert.equal(events.filter((e) => e.event === "action").length, 0);
+      assert.match(context, /works only in the Nefarith Mac app/);
+    });
+    it("with \"Sound, screen and music\" off nothing is read, and she says where to turn it on", async () => {
+      db.createThread("ms4", "New chat", new Date().toISOString(), "nef");
+      db.settings.apply({ systemControls: "off" });
+      try {
+        const { events, context } = await say("ms4", "volume to 30", "mood neutral 0.3\nIt's off.", "macos");
+        assert.equal(events.filter((e) => e.event === "action").length, 0);
+        assert.match(context, /Sound, screen and music/);
+      } finally {
+        db.settings.apply({ systemControls: null });
+      }
+    });
     it("a partly done arrange is said as partly done, not as a failure", async () => {
       db.createThread("m1b", "New chat", new Date().toISOString(), "nef");
       macAnswer = () => ({ status: "partial", detail: "Notes: placed, but it can't shrink to fit its space, so it overlaps a neighbour" });

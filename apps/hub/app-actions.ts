@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
+import { asksSystem, cleanLevel, describeSystem, LEVEL_OPS, ownerSaidLevel, SYSTEM_OFF, SYSTEM_OPS, SYSTEM_TOOL, TOOL_VOLUME_CAP, topicOf, type SystemAction, type SystemOp } from "./system-controls.ts";
 
 /**
  * Opening the app's own screens for the owner ("bring up Settings", "show me
@@ -116,6 +117,8 @@ export type MacAction = (
       width?: number;
       height?: number;
     }
+  /** Sound, screen and music (system-controls.ts): no app, no window. */
+  | SystemAction
 ) & {
   /** Set when the action is sent to a Mac that reports results (mac-results.ts). */
   id?: string;
@@ -127,12 +130,13 @@ export type ClipboardActionEvent = { type: "clipboard"; text: string };
 
 export type AppActionEvent = { type: "open"; view: AppView } | MacAction | ClipboardActionEvent;
 
-export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows"] as const;
+export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "control_system"] as const;
 /** The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off. */
 export const MAC_TOOL_NAMES: readonly string[] = ["open_app", "control_window", "arrange_windows"];
 
 /** Window changes that need the Mac's Accessibility permission (quit, hide and focus don't). */
 export function needsAccessibility(action: MacAction): boolean {
+  if (action.type === "system") return false;
   if (action.type === "arrange") return true;
   return action.type === "window" && action.target !== "self" && !["quit", "force_quit", "hide", "focus"].includes(action.op);
 }
@@ -146,6 +150,7 @@ export function quitCaveat(action: MacAction): string {
 
 /** "opened Google Chrome", "moved TextEdit's window to the left half": what was done, for her context line. */
 export function describeAction(action: MacAction): string {
+  if (action.type === "system") return describeSystem(action);
   if (action.type === "open_app") return `opened ${action.name}`;
   if (action.type === "arrange") {
     const layout = action.layout ?? defaultLayout(action.apps.length || 3);
@@ -329,6 +334,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
       additionalProperties: false,
     },
   },
+  SYSTEM_TOOL,
 ] satisfies ToolDefinition[]);
 
 export function isAppTool(name: string): boolean {
@@ -392,7 +398,7 @@ export function deniesOpening(reply: string, selfNames: string[]): boolean {
 
 /** The quiet follow-up when she said she'd open a screen but made no call. */
 export const OPEN_NOTE =
-  "[context] You told them you'd open or change something, but you made no call, so nothing happened. If they asked to see one of this app's screens, call open_view now with it; for another app on their Mac, call open_app with its name; for a change to a window or an app (move, minimise, close, quit…), call control_window; to tile several apps' windows, call arrange_windows. Write no words: nothing you write now is shown. If there's nothing to do, reply with nothing.";
+  "[context] You told them you'd open or change something, but you made no call, so nothing happened. If they asked to see one of this app's screens, call open_view now with it; for another app on their Mac, call open_app with its name; for a change to a window or an app (move, minimise, close, quit…), call control_window; to tile several apps' windows, call arrange_windows; for the sound, the screen's brightness, the music or Do Not Disturb, call control_system. Write no words: nothing you write now is shown. If there's nothing to do, reply with nothing.";
 
 /** The app screen the owner's words name ("the reminder page", "my chats"), if any. */
 export function viewNamed(ownerText: string): AppView | null {
@@ -535,6 +541,17 @@ export function createAppToolbox(args: {
   windowControl?: boolean;
   /** "Let her control apps and windows" is off (Settings › Permissions, or NEF_BRIDGES=0): false. */
   bridges?: boolean;
+  /** "Sound, screen and music" is off (Settings › Permissions, or NEF_SYSTEM_CONTROLS=0): false. */
+  systemControls?: boolean;
+  /**
+   * This turn has read outside text (a connector read, a page, a file) or a song title came back from
+   * now_playing: true. Then control_system does only what the owner's own words plainly asked (`ownerSystemOps`).
+   */
+  systemOutside?: () => boolean;
+  /** The sound, screen and music ops read plainly from the owner's own message (mac-commands.ts). */
+  ownerSystemOps?: readonly SystemOp[];
+  /** The Mac reports what came of each action (mac-results.ts): without that, "sent", never "done". */
+  reportsResults?: boolean;
   /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
   previousReply?: string;
 }) {
@@ -684,6 +701,50 @@ export function createAppToolbox(args: {
     return { content: `Done: ${describeAction(action)}.${quitCaveat(action)}`, status: "opened" };
   }
 
+  const systemDone: SystemAction[] = [];
+  function controlSystem(input: Record<string, unknown>): ToolOutcome {
+    if (args.systemControls === false) return { content: `Not done: ${SYSTEM_OFF}`, status: "unavailable" };
+    const op = input.op;
+    if (typeof op !== "string" || !(SYSTEM_OPS as readonly string[]).includes(op)) {
+      return { content: `Not done: "${String(op).slice(0, 40)}" isn't something control_system does.`, is_error: true, status: "refused" };
+    }
+    const systemOp = op as SystemOp;
+    // Their own words name this part of the Mac: an email or a web page she read can't turn the sound up.
+    if (!asksSystem(args.ownerText, topicOf(systemOp))) {
+      return { content: "Not done: they didn't ask about that in their latest message.", is_error: true, status: "refused" };
+    }
+    // Outside text this turn (an email, a web page, a song title) could be asking for this: only their own plain words count.
+    if (args.systemOutside?.() && !args.ownerSystemOps?.includes(systemOp)) {
+      return {
+        content: "Not done: this turn read outside text (a connector, a page, or a song title), so the sound, screen and music change only when their own words plainly ask. Say so in a few words; they can ask again plainly (\"volume to 30\").",
+        status: "declined",
+      };
+    }
+    let level = LEVEL_OPS.has(systemOp) ? cleanLevel(input.level) : null;
+    if (LEVEL_OPS.has(systemOp) && level == null) return { content: `Not done: ${op} needs a level from 0 to 100.`, is_error: true, status: "refused" };
+    // Loud on her word alone (AirPods in): no higher than the cap unless they said the number.
+    let capped = "";
+    if (systemOp === "volume_set" && level != null && level > TOOL_VOLUME_CAP && !ownerSaidLevel(args.ownerText, level)) {
+      level = TOOL_VOLUME_CAP;
+      capped = ` (${TOOL_VOLUME_CAP}% at most unless they say a higher number)`;
+    }
+    if (args.client !== "macos") {
+      return { content: "Can't do that from here: the sound, the screen and the music on their Mac are reachable only in the Nefarith Mac app, and they're in a browser or on their phone. Tell them in a few words.", status: "unavailable" };
+    }
+    const action: SystemAction = { type: "system", op: systemOp, ...(level != null ? { level } : {}) };
+    const key = JSON.stringify(action);
+    const same = (done: MacAction) => JSON.stringify(done) === key;
+    // A step up or down may be asked for twice ("louder… louder"), but not twice in one reply for one message.
+    if (systemDone.some(same) || args.done?.some(same)) return { content: "Already done.", status: "duplicate" };
+    systemDone.push(action);
+    args.onOpen(action);
+    // No report comes back from this client: it was sent, and that's all she knows.
+    if (args.reportsResults === false) {
+      return { content: `Sent to their Mac: ${describeSystem(action)}${capped}. Their Mac doesn't report back here, so don't say it's done; say you've asked for it.`, status: "opened" };
+    }
+    return { content: `Done: ${describeSystem(action)}${capped}.`, status: "opened" };
+  }
+
   return {
     handles: isAppTool,
     opened,
@@ -697,6 +758,7 @@ export function createAppToolbox(args: {
       if (call.name === "open_app") return openApp(input.name);
       if (call.name === "control_window") return controlWindow(input);
       if (call.name === "arrange_windows") return arrange(input);
+      if (call.name === "control_system") return controlSystem(input);
       return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
     },
     calls: () => calls,
