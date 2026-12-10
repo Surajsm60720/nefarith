@@ -11,7 +11,11 @@ enum MediaApp: String, CaseIterable, Sendable {
     var title: String { self == .music ? "Music" : "Spotify" }
     /// Each app's own broadcast when a track starts, pauses or changes. No permission needed to hear it.
     var notification: String { self == .music ? "com.apple.Music.playerInfo" : "com.spotify.client.PlaybackStateChanged" }
-    var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
+    /// Open, as Launch Services or the workspace's list sees it (either; one can lag the other).
+    var isRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+            || NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
+    }
 }
 
 enum PlayerState: String, Sendable { case playing, paused, stopped }
@@ -41,6 +45,13 @@ struct Track: Equatable, Sendable {
         self.state = state
         self.title = title
         self.artist = artist
+    }
+
+    /// The same state with the name and artist filled in from `heard` (the player's broadcast) where
+    /// AppleScript gave none: it can't always name a streamed track.
+    func filling(from heard: Track?) -> Track {
+        guard let heard, heard.app == app, title == nil else { return self }
+        return Track(app: app, state: state, title: heard.title, artist: artist ?? heard.artist)
     }
 
     /// "Spotify: “Blue” by Joni Mitchell, playing".
@@ -110,8 +121,10 @@ enum MediaPlayers {
     }
 
     /// The app's state now. Never launches it: a player that isn't open is `notRunning`.
-    static func state(_ app: MediaApp, ask: Bool) async -> Result<Track, Failure> {
-        guard app.isRunning else { return .failure(.notRunning) }
+    /// `assumeRunning`: the caller has its own word that it's open; Apple Events still check first
+    /// (`permission` says `notRunning` for an app that isn't), so nothing is launched.
+    static func state(_ app: MediaApp, ask: Bool, assumeRunning: Bool = false) async -> Result<Track, Failure> {
+        guard assumeRunning || app.isRunning else { return .failure(.notRunning) }
         let script = """
         tell application id "\(app.bundleID)"
             set s to player state as text
@@ -154,9 +167,9 @@ enum MediaPlayers {
         return await run("tell application id \"\(app.bundleID)\" to quit", app, ask: false).map { _ in () }
     }
 
-    static func send(_ verb: String, to app: MediaApp) async -> Result<Void, Failure> {
+    static func send(_ verb: String, to app: MediaApp, assumeRunning: Bool = false) async -> Result<Void, Failure> {
         guard ["play", "pause", "next track", "previous track"].contains(verb) else { return .failure(.failed("not a player command")) }
-        guard app.isRunning else { return .failure(.notRunning) }
+        guard assumeRunning || app.isRunning else { return .failure(.notRunning) }
         return await run("tell application id \"\(app.bundleID)\" to \(verb)", app, ask: true).map { _ in () }
     }
 
@@ -224,6 +237,7 @@ final class MediaWatch {
                 self.publish()
             }
         })
+        observeFront()
         observePresence()
         observeSwitch()
         runSampler()
@@ -253,7 +267,7 @@ final class MediaWatch {
         lastApp = track.app
         // While the play/pause key is being checked, a player starting or stopping is the key's doing
         // (undone there), not the owner's.
-        if !pressingKey { talk.playerSaid(track) }
+        if !pressingKey { talk.playerSaid(track, at: .now) }
         publish()
     }
 
@@ -338,6 +352,29 @@ final class MediaWatch {
         leaveAloneUntil = Date.now.addingTimeInterval(30)
     }
 
+    /// When each app was last in front (`KeyEvidence.frontAgo`): a browser's sound counts only if the
+    /// owner had it in front lately.
+    private var lastInFront: [pid_t: Date] = [:]
+    private var frontPID: pid_t?
+
+    private func observeFront() {
+        frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let previous = self.frontPID { self.lastInFront[previous] = .now }
+                self.frontPID = pid
+            }
+        })
+    }
+
+    /// Seconds since `pid` was in front; 0 in front now; nil not seen in front.
+    private func frontAgo(_ pid: pid_t) -> TimeInterval? {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return 0 }
+        return lastInFront[pid].map { Date.now.timeIntervalSince($0) }
+    }
+
     /// Apps the play/pause key didn't stop (an idle page's stream, an app that isn't macOS's "now
     /// playing" one): not pressed for again until their sound stops on its own.
     private var keyIgnored: Set<pid_t> = []
@@ -410,7 +447,10 @@ final class MediaWatch {
         let windowed = AudioSources.appsWithWindows()
         let evidence = Dictionary(uniqueKeysWithValues: found.sources.map { source in
             let heard = heardSince[source.appPID]
-            return (source.appPID, KeyEvidence(soundFor: heard.map { Date.now.timeIntervalSince($0.since) } ?? 0, samples: heard?.samples ?? 0, hasWindow: windowed.contains(source.appPID)))
+            return (source.appPID, KeyEvidence(
+                soundFor: heard.map { Date.now.timeIntervalSince($0.since) } ?? 0, samples: heard?.samples ?? 0, hasWindow: windowed.contains(source.appPID),
+                isBrowser: KeyPolicy.isBrowser(source.bundleID), frontAgo: frontAgo(source.appPID)
+            ))
         })
         for line in found.leftOut { NativeTalk.log("while she talks: skipped (\(line))") }
         let steps = talk.voiceStarted(mode: mode, players: MediaApp.allCases.compactMap { players[$0] }, volumes: volumes, others: found.sources, evidence: evidence, keyIgnored: keyIgnored, unreachable: keyUnreachable)
@@ -436,7 +476,8 @@ final class MediaWatch {
         for app in MediaApp.allCases where app.isRunning {
             let heardPlaying = tracks[app]?.state == .playing
             switch await MediaPlayers.state(app, ask: askIfPlaying && heardPlaying) {
-            case .success(let track):
+            case .success(let fresh):
+                let track = fresh.filling(from: tracks[app])
                 result[app] = track
                 tracks[app] = track
             case .failure(.notAllowed):
@@ -458,13 +499,17 @@ final class MediaWatch {
             NativeTalk.log("\(when): skipped (\(why))")
             return true
         case .pause(let app):
+            talk.weActed(on: app, at: .now)
             result = await MediaPlayers.send("pause", to: app)
+            talk.weActed(on: app, at: .now)
             if case .success = result, let track = tracks[app] { tracks[app] = Track(app: app, state: .paused, title: track.title, artist: track.artist) }
             NativeTalk.log("while she talks: paused \(app.title)\(Self.why(result))")
         case .resume(let app):
+            talk.weActed(on: app, at: .now)
             result = await MediaPlayers.send("play", to: app)
             NativeTalk.log("after she talked: played \(app.title) again\(Self.why(result))")
         case .duck(let app, let level):
+            talk.weActed(on: app, at: .now)
             result = await MediaPlayers.setSoundVolume(app, level)
             NativeTalk.log("while she talks: \(app.title) down to \(SystemLevels.percent(level))\(Self.why(result))")
         case .restoreVolume(let app, let level):
@@ -493,7 +538,12 @@ final class MediaWatch {
         let appsBefore = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         let playersBefore = Set(MediaApp.allCases.filter { tracks[$0]?.state == .playing })
         pressingKey = true
-        defer { pressingKey = false }
+        // Whatever a player says just after a press (or its undo) is the key's doing, not the owner's.
+        talk.weActed(on: nil, at: .now)
+        defer {
+            pressingKey = false
+            talk.weActed(on: nil, at: .now)
+        }
         guard MediaKey.pressPlayPause() else {
             NativeTalk.log("\(when): skipped \(source.name) (the play/pause key couldn't be sent)")
             return false
@@ -550,38 +600,30 @@ final class MediaWatch {
     /// now_playing, play, pause, next, previous, for the hub (`SystemControls.perform`).
     func perform(_ op: SystemCommand.Op) async -> SystemOutcome {
         if op != .nowPlaying { ownerActed() }
-        let running = MediaApp.allCases.filter(\.isRunning)
-        guard !running.isEmpty else {
-            return op == .nowPlaying
-                ? .done("nothing is playing in Music or Spotify (neither is open; music or video in a browser can't be seen)")
-                : SystemOutcome(status: "not_found", detail: "neither Music nor Spotify is open")
+        // Open: as macOS lists it, or heard from and not quit since (the list and the broadcasts can
+        // disagree for a moment; 10 Dec "neither is open" with Music open and paused). Apple Events
+        // decide for good: one that can't find the app says so (`notRunning`), never launching it.
+        var running: [MediaApp] = []
+        for app in MediaApp.allCases {
+            if app.isRunning { running.append(app); continue }
+            guard tracks[app] != nil else { continue }
+            if case .failure(.notRunning) = await Task.detached(operation: { MediaPlayers.permission(app, ask: false) }).value { continue }
+            running.append(app)
         }
-        // What's playing: what the players last said, asked fresh when there's nothing to go on.
-        var known: [Track] = []
-        var needsAllowing: MediaApp?
+        // What's playing: asked fresh (the broadcasts may be stale), names filled in from them.
+        var answers: [MediaApp: Result<Track, MediaPlayers.Failure>] = [:]
         for app in running {
-            if let track = tracks[app] {
-                known.append(track)
-                continue
-            }
-            switch await MediaPlayers.state(app, ask: true) {
-            case .success(let track):
-                tracks[app] = track
-                known.append(track)
-            case .failure(.notAllowed):
-                needsAllowing = app
-            case .failure:
-                continue
-            }
+            let answer = await MediaPlayers.state(app, ask: true, assumeRunning: true).map { $0.filling(from: tracks[app]) }
+            if case .success(let track) = answer { tracks[app] = track }
+            answers[app] = answer
         }
         publish()
+        let read = MediaAnswers.read(running: running, answers: answers, heard: tracks)
+        if op == .nowPlaying { return MediaAnswers.nowPlaying(read) }
+        if read.noneOpen, read.needsAllowing == nil { return SystemOutcome(status: "not_found", detail: "neither Music nor Spotify is open") }
+        let known = read.known
+        let needsAllowing = read.needsAllowing
         let playing = known.first { $0.state == .playing }
-        if op == .nowPlaying {
-            if let playing { return .done(playing.words) }
-            if let needsAllowing { return Self.notAllowed(needsAllowing) }
-            if let paused = known.first(where: { $0.state == .paused }) { return .done("nothing is playing; \(paused.words)") }
-            return .done("nothing is playing in Music or Spotify (music or video in a browser can't be seen)")
-        }
         if let playing, op == .play { return .done("\(playing.words) already") }
         // Which player: the one playing; for play, next or previous with nothing playing, one with a track
         // paused (the one last heard from first). Never an idle player: play doesn't start one from nothing.
@@ -597,12 +639,13 @@ final class MediaWatch {
         case .next: "next track"
         default: "previous track"
         }
-        switch await MediaPlayers.send(verb, to: target) {
+        switch await MediaPlayers.send(verb, to: target, assumeRunning: true) {
         case .success:
             lastApp = target
             // The app's own broadcast follows; ask it now so the answer names the track.
             try? await Task.sleep(for: .milliseconds(400))
-            if let track = try? await MediaPlayers.state(target, ask: false).get() {
+            if let fresh = try? await MediaPlayers.state(target, ask: false, assumeRunning: true).get() {
+                let track = fresh.filling(from: tracks[target])
                 tracks[target] = track
                 publish()
                 return .done(track.words)
@@ -618,6 +661,57 @@ final class MediaWatch {
     }
 
     nonisolated static func notAllowed(_ app: MediaApp) -> SystemOutcome {
+        MediaAnswers.notAllowed(app)
+    }
+}
+
+/// What Music and Spotify answered, turned into her tool's words. Pure, so it's tested.
+enum MediaAnswers {
+    struct Read: Equatable {
+        /// Players open, as they answered (or, without permission, as they last said).
+        var known: [Track]
+        /// Open, but macOS hasn't let Nefarith control it.
+        var needsAllowing: MediaApp?
+        /// Neither app is open.
+        var noneOpen: Bool
+    }
+
+    /// `running`: the players found open; `answers`: what AppleScript said for each; `heard`: their
+    /// last broadcasts (no permission needed), used when AppleScript isn't allowed.
+    static func read(running: [MediaApp], answers: [MediaApp: Result<Track, MediaPlayers.Failure>], heard: [MediaApp: Track]) -> Read {
+        var known: [Track] = []
+        var needsAllowing: MediaApp?
+        var open = 0
+        for app in running {
+            switch answers[app] {
+            case .success(let track)?:
+                open += 1
+                known.append(track)
+            case .failure(.notAllowed)?:
+                open += 1
+                if needsAllowing == nil { needsAllowing = app }
+                if let track = heard[app] { known.append(track) }
+            case .failure(.notRunning)?:
+                continue
+            case .failure?, nil:
+                open += 1
+                if let track = heard[app] { known.append(track) }
+            }
+        }
+        return Read(known: known, needsAllowing: needsAllowing, noneOpen: open == 0)
+    }
+
+    /// The `now_playing` answer: what's playing; else what's paused, by name; else needs_permission
+    /// when a player is open but not allowed; "neither is open" only when neither is.
+    static func nowPlaying(_ read: Read) -> SystemOutcome {
+        if let playing = read.known.first(where: { $0.state == .playing }) { return .done(playing.words) }
+        if let paused = read.known.first(where: { $0.state == .paused }) { return .done("nothing is playing; \(paused.words)") }
+        if let app = read.needsAllowing { return notAllowed(app) }
+        if read.noneOpen { return .done("nothing is playing in Music or Spotify (neither is open; music or video in a browser can't be seen)") }
+        return .done("nothing is playing in Music or Spotify (music or video in a browser can't be seen)")
+    }
+
+    static func notAllowed(_ app: MediaApp) -> SystemOutcome {
         SystemOutcome(status: "needs_permission", detail: "macOS hasn't let Nefarith control \(app.title); they can allow it in System Settings › Privacy & Security › Automation › Nefarith")
     }
 }

@@ -12,7 +12,7 @@ import {
 } from "./agents.ts";
 import { addressedAgents } from "./address.ts";
 import { appsNamed, parseMacCommands } from "./mac-commands.ts";
-import { asksSystem, audioOutputs, claimsSystemChange, SYSTEM_OFF, SYSTEM_TOOL_NAMES } from "./system-controls.ts";
+import { asksAudioOutput, asksSystem, asksSystemNow, audioOutputs, claimsSystemChange, NOW_PLAYING_TELL, SYSTEM_OFF, SYSTEM_TOOL_NAMES } from "./system-controls.ts";
 import type { MacOutcome, MacResult, MacResults } from "./mac-results.ts";
 import type { MacRequests } from "./mac-requests.ts";
 import { hidesWordsBetweenTools, type LookAttachment } from "./anthropic.ts";
@@ -153,7 +153,7 @@ export function macReport(command: MacCommandDone): { done?: string; failed?: st
  * Her tool's result once the Mac has answered: null when all of it was done. Not done says so; partly
  * done says what didn't; no answer yet (an arrange may land seconds later) is asked for, not confirmed.
  */
-export function toolResultReport(outcomes: MacOutcome[]): { content: string; status: "unavailable" | "opened" } | null {
+export function toolResultReport(outcomes: MacOutcome[]): { content: string; status: "unavailable" | "opened" | "found" } | null {
   const failed = outcomes.filter((outcome) => outcome.result && outcome.result.status !== "done" && outcome.result.status !== "partial");
   const partial = outcomes.filter((outcome) => outcome.result?.status === "partial");
   const waiting = outcomes.filter((outcome) => !outcome.result);
@@ -163,11 +163,20 @@ export function toolResultReport(outcomes: MacOutcome[]): { content: string; sta
   const lines: string[] = [];
   const done = outcomes.filter((outcome) => outcome.result?.status === "done");
   if (done.length) lines.push(`Done on their Mac: ${done.map(describeOutcome).join("; ")}.`);
+  // 10 Dec: "nothing is playing" came back and she said "I can't tell from the screen". It's live: it outranks an earlier look.
+  if (nowPlayingDone(outcomes)) lines.push(NOW_PLAYING_TELL);
   if (failed.length) lines.push(`Not done on their Mac: ${failed.map((outcome) => `${describeAction(outcome.action)}: ${resultWords(outcome.result, outcome.action)}`).join("; ")}. Tell them plainly in a few words that it didn't work; don't say it's done or that you'll do it.`);
   if (partial.length) lines.push(`Partly done on their Mac: ${partial.map((outcome) => `${describeAction(outcome.action)}: ${outcome.result?.detail ?? "some of it didn't work"}`).join("; ")}. Say plainly what worked and what didn't.`);
-  if (waiting.length) lines.push(`Asked their Mac for it, but it hasn't confirmed yet: ${waiting.map((outcome) => describeAction(outcome.action)).join("; ")}. Say you've asked for it; don't say it's done, and don't say it didn't work.`);
-  return { content: lines.join(" "), status: failed.length || partial.length ? "unavailable" : "opened" };
+  if (waiting.length) lines.push(`Asked their Mac for it, but it hasn't confirmed yet: ${waiting.map((outcome) => describeAction(outcome.action)).join("; ")}. Say you've asked for it; don't say it's done, don't say it didn't work, and don't promise to tell them later: no answer comes back to you after this.`);
+  // What's playing (or the new level) is something they should hear: she goes on and says it, even after "Let me check."
+  return { content: lines.join(" "), status: failed.length || partial.length ? "unavailable" : told ? "found" : "opened" };
 }
+
+/** A now_playing the Mac answered, with its words. */
+export function nowPlayingDone(outcomes: readonly MacOutcome[]): boolean {
+  return outcomes.some((outcome) => outcome.action.type === "system" && outcome.action.op === "now_playing" && outcome.result?.status === "done" && Boolean(outcome.result.detail));
+}
+
 
 /** Why an action didn't happen, in her context's words. */
 export function resultWords(result: MacResult | null, action?: MacAction): string {
@@ -929,13 +938,15 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
     const systemControls = input.systemControls !== false;
     /** A plain sound, screen or music command, with that switch off: she says where to turn it on. */
-    const systemOffAsked = !systemControls && onMac && parseMacCommands(content, [], { system: true }).length > 0;
+    const systemOffAsked = !systemControls && onMac && (parseMacCommands(content, [], { system: true }).length > 0 || asksSystemNow(content));
     /** About the sound, the screen, the music or Do Not Disturb, in the Mac app, and the hub read no command: hers to do. */
     const systemTalk = systemControls && onMac && !macCommand && asksSystem(content);
     /** Each app or window action her tools send, with the Mac's answer to come (mac-results.ts). */
     const sentToMac: { action: MacAction; result: Promise<MacResult | null>; settled: boolean }[] = [];
     /** Naming an app, she answers by doing it first: no words before the call (thinking-off models). */
-    const forceToolFirst = windowAsked && appNamed;
+    /** A clear music or volume ask the hub couldn't read as a command: she answers with control_system first (10 Dec: "I can't play media from here"). */
+    const systemAsked = systemTalk && asksSystemNow(content);
+    const forceToolFirst = (windowAsked && appNamed) || systemAsked;
     /** A song title came back from now_playing this turn: outside text, like a connector read. */
     let songTitleSeen = Boolean(macCommand?.outcomes?.some((outcome) => outcome.action.type === "system" && outcome.action.op === "now_playing" && outcome.result?.detail));
     const ownerSystemOps = parseMacCommands(content, [], { system: true, music: input.music }).flatMap((command) => (command.kind === "system" ? [command.op] : []));
@@ -989,6 +1000,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       doneThisTurn: doneBefore,
       joining: joining ? content : undefined,
       windowAsked,
+      systemAsked,
       bridgesOff: bridgesOffAsked ? BRIDGES_OFF : systemOffAsked ? SYSTEM_OFF : undefined,
       macCommand: macCommand
         ? {
@@ -997,6 +1009,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             // Reported back: a quit that went is gone, one that didn't is in `failed`.
             caveat: macCommand.outcomes ? undefined : macCommand.actions.map(quitCaveat).find(Boolean),
             carriedOut: macCommand.carriedOut,
+            nowPlaying: Boolean(macCommand.outcomes && nowPlayingDone(macCommand.outcomes)),
             needsAccessibility:
               !macCommand.outcomes && macCommand.carriedOut && macCommand.windowControl === false && macCommand.actions.some(needsAccessibility),
           }
@@ -1119,7 +1132,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
     let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
     /** They put headphones on (or took them off) a few minutes ago: one line, once, for whoever answers first. */
-    const audioLine = audioOutputs.take() ?? "";
+    const audioNews = audioOutputs.take() ?? "";
+    // "Do I have my AirPods on?": where the sound goes, as the Mac last said (10 Dec: "I don't have anything that reads your audio output").
+    const audioLine = asksAudioOutput(content) ? `[context] They're asking about their Mac's sound output. From the hub: ${audioOutputs.answer()}` : audioNews;
     const attempt = (retry: boolean) => {
       if (lookImage && input.look?.ok) pictureSent = input.look.kind;
       return sendAttempt(retry);

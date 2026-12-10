@@ -17,7 +17,7 @@ import { readSystem, type SystemOp } from "./system-controls.ts";
 
 const CAST = "nef|nefarith|yuri|ellie|capella|amy|amethyst|sunny|sonora";
 const LEAD = [
-  /^(?:hey|hi|hello|ok(?:ay)?|so|um+|uh+|er+|ah+|right|alright|well|now|and|also|then|oh|yeah|yes)\b[\s,.!]*/,
+  /^(?:hey|hi|hello|ok(?:ay)?|so|um+|uh+|er+|ah+|right|alright|well|now|and|also|then|oh|yeah|yes|anyway|anyways|like)\b[\s,.!]*/,
   /^(?:once again|one more time|once more)\b[\s,]+(?=\S)/,
   new RegExp(String.raw`^(?:${CAST})\b[\s,.!]*`),
   /^(?:can|could|would|will) you(?: please)?(?: (?:go ahead and|just|quickly|maybe))?\s+/,
@@ -26,7 +26,7 @@ const LEAD = [
   /^(?:go ahead and|just|quickly)\s+/,
   /^(?:try (?:to|and)|please try to|maybe)\s+/,
 ];
-const TRAIL = /[\s,]*(?:for me|please|now|then|right now|real quick|quickly|thanks|thank you|if you can|if you could|if you don't mind|for a second|for a sec)\s*$/;
+const TRAIL = /[\s,]*\b(?:for me|please|now|then|right now|real quick|quickly|thanks|thank you|if you can|if you could|if you don't mind|for a second|for a sec)\s*$/;
 
 /** "try opening Discord" → "open Discord": the verb after "try", as a command. */
 const GERUNDS: Record<string, string> = {
@@ -35,6 +35,7 @@ const GERUNDS: Record<string, string> = {
   moving: "move", putting: "put", snapping: "snap", restoring: "restore", switching: "switch", bringing: "bring",
   making: "make", centring: "centre", centering: "center", resizing: "resize", getting: "get", firing: "fire",
   loading: "load", booting: "boot", running: "run", showing: "show", focusing: "focus", shrinking: "shrink",
+  playing: "play", pausing: "pause", resuming: "resume", skipping: "skip", muting: "mute", unmuting: "unmute",
 };
 const TRY_GERUND = new RegExp(String.raw`^(?:try(?:ing)?|attempt)\s+(?:(force)[\s-]+)?(${Object.keys(GERUNDS).join("|")})\b`);
 
@@ -43,6 +44,10 @@ export function commandCore(sentence: string): string {
   let text = sentence
     .toLowerCase()
     .replace(/[’]/g, "'")
+    .replace(/[?!.。]+$/u, "")
+    .trim()
+    // 10 Dec: I asked, "Could you play the music or pause the music?" — their own ask, quoted.
+    .replace(/^["“”'‘]+|["“”'’]+$/gu, "")
     .replace(/[?!.。]+$/u, "")
     .trim();
   for (let changed = true; changed; ) {
@@ -296,7 +301,7 @@ const RULES: Rule[] = [
  */
 export function parseMacCommands(text: string, apps: string[], options: MacCommandOptions = {}): MacCommand[] {
   // With no apps known (or app control off), only sound, screen and music commands can be read.
-  if (!apps.length) return options.system ? systemOnly(text, options.music) : [];
+  if (!apps.length) return options.system ? systemOnly(text, options.music, options.playing) : [];
   const recent = options.recent ?? (options.recentApp ? { app: options.recentApp } : undefined);
   const context: Context = { mentions: appMentions(text, apps), text: text.toLowerCase().replace(/[’]/g, "'"), recent, at: 0 };
   const commands: MacCommand[] = [];
@@ -314,7 +319,7 @@ export function parseMacCommands(text: string, apps: string[], options: MacComma
       const core = commandCore(raw);
       if (!core) continue;
       context.at = at;
-      const system = options.system ? readSystem(core, { music: options.music }) : null;
+      const system = options.system ? readSystem(core, { music: options.music, playing: options.playing }) : null;
       if (system) {
         commands.push({ kind: "system", op: system.op, ...(system.level != null ? { level: system.level } : {}) });
         previous = null;
@@ -353,6 +358,8 @@ export type MacCommandOptions = {
   system?: boolean;
   /** Music is playing on the Mac, or this chat was just about it: bare "next one", "resume", "it's too loud" count. */
   music?: boolean;
+  /** The Mac last said music is playing: "play or pause the music" pauses it, else plays. */
+  playing?: boolean;
   recentApp?: string;
   recent?: RecentTarget;
   /** The apps of the last turn in this chat that acted on apps: "arrange them" means these. */
@@ -362,11 +369,11 @@ export type MacCommandOptions = {
 };
 
 /** Only the sound, screen and music commands in a message, clause by clause. */
-function systemOnly(text: string, music = false): MacCommand[] {
+function systemOnly(text: string, music = false, playing = false): MacCommand[] {
   const out: MacCommand[] = [];
   for (const sentence of pieces(text, /(?<=[.!?。])\s+|\n+/gu, 0)) {
     for (const { raw } of pieces(sentence.raw, /\s*,\s*(?:and then|and|then)?\s*|\s+(?:and then|and|then)\s+/giu, sentence.at)) {
-      const system = readSystem(commandCore(raw), { music });
+      const system = readSystem(commandCore(raw), { music, playing });
       if (system) out.push({ kind: "system", op: system.op, ...(system.level != null ? { level: system.level } : {}) });
     }
   }

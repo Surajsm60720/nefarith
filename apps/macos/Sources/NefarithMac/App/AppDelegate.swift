@@ -187,7 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard model.prefs.setupCompleted else { showSetup(); return }
         if theatre == nil {
             theatre = TheatreWindowController(model: model, actions: self)
-            theatre?.onPageReady = { [weak self] in self?.mediaWatch.pageReady() }
+            theatre?.onPageReady = { [weak self] in
+                self?.mediaWatch.pageReady()
+                self?.audioOutputWatch.pageReady()
+            }
         }
         applyDockPolicy(windowOpen: true)
         theatre?.present()

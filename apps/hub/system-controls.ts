@@ -38,6 +38,13 @@ export const SYSTEM_OPS = [
 ] as const;
 export type SystemOp = (typeof SYSTEM_OPS)[number];
 
+/**
+ * Her tool's ops: the Mac's, and `audio_output`, which the hub answers itself from what the Mac last
+ * posted (/api/mac/audio-output): read-only, never sent to the Mac.
+ */
+export const SYSTEM_TOOL_OPS = [...SYSTEM_OPS, "audio_output"] as const;
+export type SystemToolOp = (typeof SYSTEM_TOOL_OPS)[number];
+
 /** Ops that take a level, 0–100. */
 export const LEVEL_OPS: ReadonlySet<SystemOp> = new Set<SystemOp>(["volume_set", "brightness_set", "keyboard_set"]);
 
@@ -45,9 +52,10 @@ export const LEVEL_OPS: ReadonlySet<SystemOp> = new Set<SystemOp>(["volume_set",
 export type SystemAction = { type: "system"; op: SystemOp; level?: number };
 
 /** What the owner's words must be about for her to call each op (her tool's consent check). */
-export type SystemTopic = "media" | "volume" | "brightness" | "keyboard" | "focus";
+export type SystemTopic = "media" | "volume" | "brightness" | "keyboard" | "focus" | "audio";
 
-export function topicOf(op: SystemOp): SystemTopic {
+export function topicOf(op: SystemToolOp): SystemTopic {
+  if (op === "audio_output") return "audio";
   if (op === "now_playing" || op === "play" || op === "pause" || op === "next" || op === "previous") return "media";
   if (op.startsWith("volume") || op === "mute" || op === "unmute") return "volume";
   if (op.startsWith("brightness")) return "brightness";
@@ -69,11 +77,14 @@ export const FOCUS_SHORTCUTS = { on: "Nefarith Focus On", off: "Nefarith Focus O
  * outside text she read can't ride on them.
  */
 const TOPIC_WORDS: Record<SystemTopic, RegExp> = {
-  media: /\b(?:music|songs?|tracks?|spotify|apple music|album|playlist|podcast|tunes)\b|\bwhat(?:'s| is| am i) (?:playing|listening to)\b|\bwho (?:sings|is singing)\b|\b(?:pause|resume|unpause) (?:it|that|this|the music|playback)\b/i,
+  // 10 Dec: "can you try playing the last media that was playing?" wasn't about the music.
+  media: /\b(?:music|songs?|tracks?|media|spotify|apple music|album|playlist|podcast|tunes)\b|\bwhat(?:'s| is| am i) (?:playing|listening to)\b|\bwho (?:sings|is singing)\b|\b(?:pause|resume|unpause) (?:it|that|this|the music|playback)\b|\bwhat(?:ever)? (?:was|i was) (?:just )?(?:playing|listening to)\b|\bplay (?:or|\/) pause\b|\bpause (?:or|\/) play\b/i,
   volume: /\b(?:volume|louder|quieter|softer|too (?:loud|quiet)|mute|unmute|muted)\b|\bturn (?:it|that) (?:up|down)\b/i,
   brightness: /\b(?:brightness|brighter|brighten|dimmer)\b|\bdim (?:the |my )?(?:screen|display)\b|\b(?:screen|display) (?:is )?(?:too )?(?:dark|bright|darker)\b/i,
   keyboard: /\bkeyboard (?:back ?)?lights?\b|\bbacklight\b|\bkeyboard brightness\b/i,
   focus: /\b(?:do not disturb|dnd|focus mode)\b|\b(?:turn|switch) (?:on|off) (?:my )?focus\b|\bfocus (?:on|off)$/i,
+  // Where the sound goes: "do I have my AirPods on?", "is it on the speakers?".
+  audio: /\b(?:air ?pods|headphones?|earphones?|earbuds?|headsets?|beats|speakers?|audio output|sound output|bluetooth audio)\b/i,
 };
 
 /** The owner's message is about this part of the Mac: she may call control_system for it. */
@@ -81,6 +92,30 @@ export function asksSystem(ownerText: string, topic?: SystemTopic): boolean {
   const text = ownerText.replace(/[’]/g, "'");
   if (topic) return TOPIC_WORDS[topic].test(text);
   return Object.values(TOPIC_WORDS).some((re) => re.test(text));
+}
+
+/** A request or a question to her, not a remark: "can you…", "please…", "…?", "pause the music". */
+const ASK_SHAPE = /\?|\b(?:can|could|would|will) you\b|\b(?:please|try|do you know|tell me|check)\b|^(?:[\w'’]+[\s,]+){0,3}?(?:play|pause|resume|unpause|skip|stop|mute|unmute|turn|set)\b/i;
+/** Something control_system does about the music or the volume, not just a song being talked about. */
+const ACT_WORDS = /\b(?:play(?:ing)?|pause|resume|unpause|skip|next|previous|stop|mute|unmute|louder|quieter|volume|put on|(?:which|what) (?:song|track|music))\b|\b(?:get|start)\b[^.?!]{0,30}\b(?:going|on|up)\b/i;
+/** Asks for something else done with music: "sing me a song", "recommend some music". */
+const NOT_THE_MAC = /\b(?:sing|singing|write|compose|recommend|suggest|make (?:me )?a playlist|favou?rite)\b/i;
+
+/**
+ * Their message asks her to do or check something with the music or the volume on the Mac now
+ * ("can you try playing the last media that was playing?", "play or pause the music", "which song is
+ * playing?"): she answers by calling control_system first. 10 Dec: three such asks got "I can't play
+ * media from here" and no call.
+ */
+export function asksSystemNow(ownerText: string): boolean {
+  const text = ownerText.replace(/[’]/g, "'");
+  return (asksSystem(text, "media") || asksSystem(text, "volume")) && ACT_WORDS.test(text) && ASK_SHAPE.test(text) && !NOT_THE_MAC.test(text);
+}
+
+/** "Do I have my AirPods on?", "is the sound on the speakers?": a question about where the Mac's sound goes. */
+export function asksAudioOutput(ownerText: string): boolean {
+  const text = ownerText.replace(/[’]/g, "'");
+  return asksSystem(text, "audio") && /\?|\b(?:do|does|am|are|is|can|could) (?:you|i|it|my)\b|\b(?:tell me|which|what)\b/i.test(text);
 }
 
 /** "turned the volume down to 40%", "checked what's playing": what was done, for her context line. */
@@ -131,17 +166,21 @@ export const SYSTEM_TOOL_NAMES: readonly string[] = ["control_system"];
 export const SYSTEM_TOOL: ToolDefinition = {
   name: "control_system",
   description:
-    "Sound, screen and music on their Mac, when they ask: what's playing (now_playing), play, pause, next or previous for Music or Spotify, the volume (set, up, down, mute, unmute), the screen's brightness, the keyboard backlight, and Do Not Disturb (focus_on, focus_off). Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says what happened, and for now_playing what's on; say only that. Not for battery, charging, memory, disk or CPU: those are the System Analyzer connector (connector_invoke system overview or top_processes).",
+    "Sound, screen and music on their Mac, when they ask: what's playing (now_playing), play, pause, next or previous for Music or Spotify (play resumes whatever was playing last), the volume (set, up, down, mute, unmute), the screen's brightness, the keyboard backlight, and Do Not Disturb (focus_on, focus_off); audio_output says where their Mac's sound goes now (AirPods, headphones, speakers), without changing anything. Anyone can do this; no summon. Works only in the Nefarith Mac app. The result says what happened, and for now_playing what's on; say only that. Not for battery, charging, memory, disk or CPU: those are the System Analyzer connector (connector_invoke system overview or top_processes).",
   input_schema: {
     type: "object",
     properties: {
-      op: { type: "string", enum: [...SYSTEM_OPS] },
+      op: { type: "string", enum: [...SYSTEM_TOOL_OPS] },
       level: { type: "integer", minimum: 0, maximum: 100, description: "For volume_set, brightness_set and keyboard_set: the percentage (0 is off)." },
     },
     required: ["op"],
     additionalProperties: false,
   },
 };
+
+/** How she passes on what the Mac said is playing (her tool's result, or the hub's own now_playing). */
+export const NOW_PLAYING_TELL =
+  "That's what's playing on their Mac right now, straight from it: tell them that in a few words (if nothing is playing, say nothing is playing). It's live, so it outranks anything you saw on their screen earlier; don't talk about the screen.";
 
 /** What she says when sound, screen and music control is off. */
 export const SYSTEM_OFF =
@@ -175,17 +214,19 @@ const SCREEN = String.raw`(?:the\s+|my\s+)?(?:screen|display)`;
 const KEYBOARD = String.raw`(?:the\s+|my\s+)?keyboard(?:\s+(?:backlight|back\s+light|light|lights|brightness|lighting))?|(?:the\s+)?(?:keyboard\s+)?backlight`;
 const FOCUS = String.raw`(?:do\s+not\s+disturb|dnd|focus(?:\s+mode)?)`;
 const A_BIT = String.raw`(?:\s+(?:a\s+)?(?:bit|little|touch|tad|notch|little bit|lot|bunch)(?:\s+more)?)?`;
-const MUSIC = String.raw`(?:the\s+|my\s+|this\s+)?(?:music|song|track|playback|spotify|apple\s+music|podcast|tunes?)`;
+const MUSIC = String.raw`(?:the\s+|my\s+|this\s+)?(?:music|song|track|media|playback|spotify|apple\s+music|podcast|tunes?)`;
+/** "the last media that was playing", "what I was listening to": whatever played last. */
+const LAST_PLAYED = String.raw`(?:(?:the\s+)?(?:last|previous)\s+(?:media|music|song|track|thing|one|audio)\s+(?:that\s+|which\s+|i\s+)?(?:was\s+|i\s+was\s+|i\s+had\s+)?(?:playing|listening\s+to|on)(?:\s+(?:before|earlier|last))?|what(?:ever)?\s+(?:was|i\s+was)\s+(?:just\s+)?(?:playing|listening\s+to|on)(?:\s+(?:before|earlier|last))?)`;
 
 /**
  * `music`: only read when the Mac last said music is playing, or this chat's last turn was about the
  * music (`ReadContext.music`). These are the bare forms ("next one", "resume", "it's too loud") that
  * mean something else in everyday talk.
  */
-type SystemRule = { re: RegExp; build: (m: RegExpMatchArray) => SystemAction | null; music?: boolean };
+type SystemRule = { re: RegExp; build: (m: RegExpMatchArray, context: ReadContext) => SystemAction | null; music?: boolean };
 
-/** What reading a clause may lean on. */
-export type ReadContext = { music?: boolean };
+/** What reading a clause may lean on. `playing`: the Mac last said music is playing (for "play or pause"). */
+export type ReadContext = { music?: boolean; playing?: boolean };
 const op = (o: SystemOp) => (): SystemAction => ({ type: "system", op: o });
 const leveled = (o: SystemOp, group = 1) => (m: RegExpMatchArray): SystemAction | null => {
   const level = levelOf(m[group] ?? "");
@@ -195,6 +236,11 @@ const upDown = (up: SystemOp, down: SystemOp, group = 1) => (m: RegExpMatchArray
 
 const SYSTEM_RULES: SystemRule[] = [
   // What's playing: "what's playing?", "what song is this?", "who sings this?".
+  // 10 Dec: "Nef, uh, do you know which song is playing right now?" went to her, and she answered from an old look at the screen.
+  {
+    re: /^(?:(?:do|did)\s+you\s+know\s+|(?:can|could)\s+you\s+(?:tell|check)\s+(?:me\s+)?|tell\s+me\s+|check\s+)?(?:what|which)\s+(?:song|track|music)(?:'s|\s+is)?\s+(?:playing|on)(?:\s+(?:right\s+)?now)?$|^(?:do\s+you\s+know\s+|(?:can|could)\s+you\s+(?:tell|check)\s+(?:me\s+)?)what(?:'s|\s+is)\s+playing(?:\s+(?:right\s+)?now)?$/,
+    build: op("now_playing"),
+  },
   {
     re: /^(?:(?:tell me\s+)?what(?:'s| is)\s+(?:playing|this song|that song|the song|this track|this music|on spotify|playing on spotify)(?:\s+(?:right\s+)?now)?|what\s+(?:song|track|music)\s+(?:is\s+)?(?:this|that|playing|on)(?:\s+(?:right\s+)?now)?|what\s+(?:song|track)(?:'s| is)\s+(?:this|that|playing|on)(?:\s+(?:right\s+)?now)?|what\s+am\s+i\s+listening\s+to(?:\s+(?:right\s+)?now)?|who(?:'s| is)\s+(?:singing|playing)\s+(?:this|that)(?:\s+song)?|who\s+sings\s+(?:this|that)(?:\s+song)?|what(?:'s| is)\s+the\s+name\s+of\s+(?:this|that)\s+(?:song|track)|is\s+(?:anything|something|music)\s+playing)$/,
     build: op("now_playing"),
@@ -204,6 +250,13 @@ const SYSTEM_RULES: SystemRule[] = [
   { re: /^pause(?:\s+(?:it|that|this))?(?:\s+for\s+(?:a\s+)?(?:bit|sec|second|moment|minute))?$/, build: op("pause"), music: true },
   { re: new RegExp(String.raw`^(?:resume|unpause|restart|continue)\s+${MUSIC}$|^(?:play|start|put)\s+(?:the\s+)?(?:music|song)\s+(?:again|back on)$|^(?:play|put on)\s+(?:some\s+|the\s+)?music$`), build: op("play") },
   { re: /^(?:resume|unpause)(?:\s+(?:it|that|playing|playback))?$|^(?:keep|carry on|continue)\s+playing$/, build: op("play"), music: true },
+  // 10 Dec: "can you try playing the last media that was playing?" and "resume what was playing": play picks up whatever played last.
+  { re: new RegExp(String.raw`^(?:play|resume|unpause|put\s+on|start|restart)\s+(?:again\s+)?${LAST_PLAYED}(?:\s+again)?$`), build: op("play") },
+  // 10 Dec: "Could you play the music or pause the music?": one or the other, by what the Mac last said.
+  {
+    re: new RegExp(String.raw`^(?:play\s+(?:${MUSIC}\s+)?or\s+pause|pause\s+(?:${MUSIC}\s+)?or\s+play|play\s*/\s*pause)(?:\s+${MUSIC})?(?:\s+or\s+(?:something|whatever))?$`),
+    build: (_m, context) => ({ type: "system", op: context.playing ? "pause" : "play" }),
+  },
   { re: /^(?:(?:play|go to|skip to)\s+(?:the\s+)?)?next\s+(?:song|track)$|^skip\s+(?:this|that|the)\s+(?:song|track)$|^skip\s+(?:song|track)$/, build: op("next") },
   { re: /^(?:(?:play|go to|skip to)\s+(?:the\s+)?)?next(?:\s+one)?$|^skip(?:\s+(?:it|this|that))?(?:\s+one)?$/, build: op("next"), music: true },
   { re: /^(?:(?:play|go to|go back to)\s+(?:the\s+)?)?(?:previous|last)\s+(?:song|track)(?:\s+again)?$|^(?:go\s+)?back\s+(?:a|one)\s+(?:song|track)$/, build: op("previous") },
@@ -247,7 +300,7 @@ export function readSystem(core: string, context: ReadContext = {}): SystemActio
     if (rule.music && !context.music) continue;
     const m = text.match(rule.re);
     if (!m) continue;
-    const action = rule.build(m);
+    const action = rule.build(m, context);
     if (action) return action;
   }
   return null;
@@ -272,11 +325,26 @@ export function createAudioOutputState(freshMs = AUDIO_OUTPUT_FRESH_MS) {
     /** The Mac's output now. A repeat of the same device isn't news. */
     set(output: AudioOutput, now = Date.now()): void {
       if (current && current.name === output.name && current.kind === output.kind) return;
-      // Back to the speakers before she ever said anything: nothing to mention.
-      const told = !output.headphones && Boolean(current && !current.told);
+      // The first value since the hub started is where things already stand (the Mac posts it at launch and
+      // when its page loads), not a switch: nothing to mention. Back to the speakers before she ever said
+      // anything about a switch: nothing either.
+      const told = !current || (!output.headphones && !current.told);
       current = { ...output, at: now, told };
     },
     current: (): AudioOutput | null => (current ? { name: current.name, kind: current.kind, headphones: current.headphones } : null),
+    /**
+     * Where the sound goes, as the Mac last said, for her answer to "do I have my AirPods on?" (control_system
+     * audio_output, or the line on a message that asks). Leaves the once-only mention (`take`) alone.
+     */
+    answer(now = Date.now()): string {
+      if (!current) {
+        return "their Mac hasn't said where its sound goes since the hub started (it reports that only with \"Notice headphones\" on in the Nefarith Mac app's Settings). Say you can't tell right now, and why, in a few words; don't guess.";
+      }
+      const ago = Math.round((now - current.at) / 60_000);
+      const since = ago < 1 ? "just now" : ago < 90 ? `${ago} min ago` : `${Math.round(ago / 60)} h ago`;
+      const where = current.headphones ? `${current.name} (headphones)` : `${current.name} (not headphones)`;
+      return `their Mac's sound goes to ${where}: the Mac said so when it last changed, ${since}, and it tells the hub each time it changes. Answer from that, in a few words.`;
+    },
     /** Her context line about a fresh switch, once; null when there's nothing new. */
     take(now = Date.now()): string | null {
       if (!current || current.told || now - current.at > freshMs) return null;

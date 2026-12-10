@@ -34,10 +34,26 @@ final class AudioOutputWatch {
 
     func start() {
         last = Self.current()
+        // The hub keeps only what it's told: it hears the output as it is now at launch, not only on a change.
+        announce()
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.changed() }
         }
+    }
+
+    /// The page just loaded: it and the hub hear the output as it is now. The hub takes a repeat of
+    /// the same output as no news, so this never adds a mention on its own.
+    func pageReady() {
+        announce()
+    }
+
+    private func announce() {
+        guard let now = Self.current() else { return }
+        let prefs = model.prefs
+        guard prefs.systemControls, !prefs.systemControlsHubOff else { return }
+        if prefs.noticeHeadphones, model.theatreReady { sendToPage?(now) }
+        Task.detached { await Self.tellHub(now) }
     }
 
     private func changed() {
@@ -113,7 +129,8 @@ final class AudioOutputWatch {
         return value
     }
 
-    /// `POST /api/mac/audio-output` (apps/hub/system-controls.ts). Best effort.
+    /// `POST /api/mac/audio-output` (apps/hub/system-controls.ts). Best effort. Sent on a change, and
+    /// at launch and page-ready with the output as it is, so the hub always has a current value.
     nonisolated private static func tellHub(_ output: Output) async {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/audio-output"), timeoutInterval: 4)
         request.httpMethod = "POST"

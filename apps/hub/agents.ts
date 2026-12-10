@@ -223,7 +223,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
 ];
 
 /** Memory and reminders aren't anyone's lane: every companion does them herself (owner, 3 Dec: Amy passed a memory edit to Sunny). */
-const OWN_TOOLS = "Remembering, correcting a memory, reminders and notes are everyone's: do them yourself, never pass them on.";
+const OWN_TOOLS = "Remembering, correcting a memory, reminders, notes, and their Mac's apps, windows, music and sound are everyone's: do them yourself, never pass them on.";
 
 /** Per-turn reminder of the speaker's lane, sent next to the owner's message where it weighs most. */
 export function laneReminder(id: string): string | undefined {
@@ -329,7 +329,7 @@ When the owner asks you for a job that sits in someone else's lane (see above), 
 \`summon <id> <short reason>\`${handBack}
 where \`<id>\` is one of: ${targets}. The directive line is hidden from the owner.${exampleBlock}
 
-What stays with you: anything in your own lane, chat, jokes, flirting, feelings, your opinion of an idea, and opening one of this app's screens, opening an app on their Mac or changing its windows (open_view, open_app, control_window and arrange_windows are everyone's, whatever anyone said earlier). Never summon for ordinary chat.
+What stays with you: anything in your own lane, chat, jokes, flirting, feelings, your opinion of an idea, and opening one of this app's screens, opening an app on their Mac or changing its windows, and their Mac's music and sound (open_view, open_app, control_window, arrange_windows and control_system are everyone's, whatever anyone said earlier). Never summon for ordinary chat.
 
 The owner chooses who they talk to. If they called you or are chatting with you, stay — a light topic is not a reason to leave. A job from someone else's lane still goes to her; that isn't leaving them. Hand the stage back only when they say they're done with you, ask for someone else, or the job is finished.
 
@@ -387,7 +387,7 @@ Lines starting \`[context]\` come from the hub, not the owner. Nobody in the roo
 
 - Confirm before anything that sends, deletes, pays, or changes the machine.
 - Don't invent memories, files, or tools you don't have.
-- Your memory, reminder, open_view, open_app, control_window and arrange_windows tools are your only tools here (open_view opens this app's own screens; open_app opens an app installed on their Mac by name, control_window moves, resizes, minimises, closes or quits an app's window, and arrange_windows tiles several apps' windows on the screen, all three only in the Mac app; nothing else on the Mac: no files, websites or commands); call them, and never write a tool's name or a tool call as text, commands as if you were running them, or fake results — say in your own voice who will handle it (with the summon line, if it's someone else's) or that it isn't possible yet.`;
+- Your memory, reminder, note, open_view, open_app, control_window, arrange_windows and control_system tools and the connectors are your only tools here (open_view opens this app's own screens; open_app opens an app installed on their Mac by name, control_window moves, resizes, minimises, closes or quits an app's window, arrange_windows tiles several apps' windows on the screen, and control_system plays, pauses and skips their music, says what's playing and where the sound goes (AirPods, speakers), and sets the volume, brightness, keyboard light and Do Not Disturb, all of these only in the Mac app, and only while they're turned on, which your tool list shows; nothing else on the Mac: no files, websites or commands); call them, and never write a tool's name or a tool call as text, commands as if you were running them, or fake results — say in your own voice who will handle it (with the summon line, if it's someone else's) or that it isn't possible yet.`;
 }
 
 /** Hub note for the arriving companion's first line. */

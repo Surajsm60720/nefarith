@@ -366,7 +366,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const offer = existing.filter((message) => message.role === "assistant").at(-1)?.content;
     // Bare "next one", "resume", "it's too loud" count only while the Mac says music is playing, or right after a turn about it.
     const music = musicState.playing() || aboutMusic(fresh(lastActions.get(thread.id))?.actions ?? []);
-    let commands = bridges || systemControls ? parseMacCommands(content, bridges ? apps() : [], { recent: recent?.target, recentGroup, offer, system: systemControls, music }) : [];
+    let commands = bridges || systemControls ? parseMacCommands(content, bridges ? apps() : [], { recent: recent?.target, recentGroup, offer, system: systemControls, music, playing: musicState.playing() }) : [];
     // 4 Dec: "Can you do it again then?" ran nothing, and she said "Safari's open again".
     const repeated = commands.some((command) => command.kind === "repeat") ? (fresh(lastActions.get(thread.id))?.actions ?? []) : [];
     if (commands.some((command) => command.kind === "repeat") && !repeated.length) commands = [];

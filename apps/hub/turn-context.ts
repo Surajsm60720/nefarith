@@ -4,6 +4,7 @@ import type { Memory, NoteChunk } from "./memory-store.ts";
 import { clockLine, firedContextLine, reminderContextLine, type Reminder } from "./reminders.ts";
 import type { Note } from "./note-store.ts";
 import { noteLine } from "./note-tools.ts";
+import { NOW_PLAYING_TELL } from "./system-controls.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -210,11 +211,13 @@ export function turnContext(args: {
    * An app or window command the hub read from their message and carried out itself ("opened Google Chrome"),
    * or couldn't (a browser). `needsAccessibility`: it needs the Mac's Accessibility permission, which isn't given.
    */
-  macCommand?: { done?: string; failed?: string; partial?: string; unconfirmed?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string };
+  macCommand?: { done?: string; failed?: string; partial?: string; unconfirmed?: string; missing?: string[]; carriedOut: boolean; needsAccessibility?: boolean; caveat?: string; nowPlaying?: boolean };
   /** "Let her control apps and windows" is off and they asked for something on their Mac: what to tell them. */
   bridgesOff?: string;
   /** In the Mac app, they asked for something done to an app or window the hub couldn't read as a plain command. */
   windowAsked?: boolean;
+  /** In the Mac app, a clear music or volume ask the hub couldn't read as a plain command (system-controls.ts `asksSystemNow`). */
+  systemAsked?: boolean;
   /** Her own reply before this called the owner by a cast name ("thank you, Nefarith"): she's told not to again. */
   calledOwnerByCastName?: boolean;
   /** What speakers before her this turn already did to memory and reminders ("changed \"…\" to \"…\""). */
@@ -299,6 +302,7 @@ export function turnContext(args: {
       lines.push(`[context] They asked for this on their Mac (${done}), but their Mac hasn't allowed Nefarith to control other apps' windows yet. Say in a few words that they need to allow Accessibility for Nefarith; a notice with a button to it is showing. Don't say it's done.`);
     } else if (done) {
       lines.push(`[context] Done just now, as they asked: the house ${done} on their Mac. Acknowledge it in a few words in your own voice, as something you just did (not as if it had been done before they asked). Never say you can't do it: anything said earlier in this chat about not opening apps or windows is out of date. Don't call a tool again for what's listed here; if their message also asked for something on their Mac that isn't listed, make that call now.${args.macCommand.caveat ?? ""}`);
+      if (args.macCommand.nowPlaying) lines.push(`[context] ${NOW_PLAYING_TELL}`);
     }
     // 5 Dec: she said "Calculator's on the right half now." when the Mac had found no Calculator.
     if (carriedOut && args.macCommand.failed) {
@@ -308,12 +312,16 @@ export function turnContext(args: {
       lines.push(`[context] Partly done on their Mac: ${args.macCommand.partial}. Say plainly what happened and what didn't, in a few words: it did happen, so don't call it a failure, and don't describe it as anything else.`);
     }
     if (carriedOut && args.macCommand.unconfirmed) {
-      lines.push(`[context] The Mac hasn't confirmed these yet: ${args.macCommand.unconfirmed}. Say you've asked for it; don't say it's done.`);
+      lines.push(`[context] The Mac hasn't confirmed these yet: ${args.macCommand.unconfirmed}. Say you've asked for it; don't say it's done, and don't promise to tell them later: no answer comes back to you after this.`);
     }
   }
   if (args.bridgesOff) lines.push(`[context] They asked for something on their Mac, but ${args.bridgesOff}`);
   if (args.windowAsked) {
     lines.push("[context] They're asking for something done to an app or a window on their Mac. Call control_window for it now (open_app to open one, arrange_windows to tile several): you can, whatever was said earlier in this chat. Don't offer or ask first, and never say you'll do it later: do it now or say you can't.");
+  }
+  if (args.systemAsked) {
+    // 10 Dec: "can you try playing the last media that was playing?" got "None of my connectors cover Apple Music".
+    lines.push("[context] They're asking about the music or the sound on their Mac. control_system does it: now_playing for what's on, play (resumes whatever played last), pause, next, previous, the volume. Call it now, then say what its result says. Never say you can't, that no connector covers it, or that you can't send media keys: anything said earlier in this chat about not reaching their music is out of date.");
   }
   if (args.browserScreens) {
     lines.push("[context] They're in a web browser, not the Mac app. Settings here holds only the voices; the chat model, keys, shortcuts, permissions, the guide and setup are only in the Nefarith Mac app: for those say that in a few words rather than offering to open them, and don't list what else you can open. Opening another app on their Mac (Chrome, Notes…) works only in the Mac app too: for that, don't say you're opening it; just say so in a few words.");

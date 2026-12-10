@@ -67,8 +67,26 @@ struct TalkPause: Equatable {
     /// Apps making sound when her voice started that weren't paused (an idle page's stream, one the key
     /// can't reach): not the owner's doing, so they don't stop anything coming back.
     private(set) var background: Set<pid_t> = []
+    /// Until when a player's broadcasts are the echo of something Nefarith did (its own pause or play,
+    /// or a play/pause key press, which reaches whichever player macOS picks): never the owner's doing.
+    private(set) var oursUntil: [MediaApp: Date] = [:]
+    /// How long after its own command or key press a player's broadcasts count as Nefarith's.
+    static let echoFor: TimeInterval = 4
 
     init() {}
+
+    /// Nefarith is about to send `app` a command, or (nil) press the play/pause key, which may reach
+    /// either player: what they say for the next few seconds is that, not the owner.
+    mutating func weActed(on app: MediaApp?, at now: Date = .now) {
+        for player in app.map({ [$0] }) ?? MediaApp.allCases { oursUntil[player] = now.addingTimeInterval(Self.echoFor) }
+    }
+
+    /// The same track, as far as anyone can tell: AppleScript can't always name a streamed track
+    /// (nil), while the broadcast does, and a missing name isn't a change.
+    static func sameTrack(_ a: Track, _ b: Track) -> Bool {
+        guard let first = a.title, let second = b.title else { return true }
+        return first == second
+    }
 
     /// Her voice started. `players`: Music and Spotify as they say now; `volumes`: their own volume
     /// (for ducking); `others`: other apps making sound, with `evidence` that each is really playing;
@@ -106,10 +124,13 @@ struct TalkPause: Equatable {
         // The key reaches one app (the one macOS last saw play), so one other app at a time.
         var keyed = false
         background.formUnion(others.map(\.appPID))
+        // Music or Spotify playing, or paused or lowered by Nefarith in this talk: macOS's "now playing"
+        // app is that player, so the key would reach it and undo our own pause (10 Dec: it started Music).
+        let busyPlayer = players.first { $0.state == .playing }?.app ?? held.compactMap(\.hold.player).first
         // Music or Spotify open but not playing: the key would most likely go to them and start them.
         let openPlayers = players.filter { $0.state != .playing }.map(\.app)
         for source in others {
-            if let why = KeyPolicy.skipReason(source, evidence: evidence[source.appPID], ignored: keyIgnored.contains(source.appPID), unreachable: unreachable.contains(source.appPID), openPlayers: openPlayers) {
+            if let why = KeyPolicy.skipReason(source, evidence: evidence[source.appPID], ignored: keyIgnored.contains(source.appPID), unreachable: unreachable.contains(source.appPID), openPlayers: openPlayers, busyPlayer: busyPlayer) {
                 steps.append(.skip(why))
                 continue
             }
@@ -142,12 +163,14 @@ struct TalkPause: Equatable {
     }
 
     /// A player said something while she talked. Our own pause comes back as "paused" for the same
-    /// track; anything else (playing again, another track, the other player starting) was the owner.
-    mutating func playerSaid(_ track: Track) {
+    /// track; anything else (playing again, another track, the other player starting) was the owner,
+    /// unless it's the echo of something Nefarith just did (`weActed`).
+    mutating func playerSaid(_ track: Track, at now: Date = .now) {
+        if let until = oursUntil[track.app], now < until { return }
         for index in held.indices {
             switch held[index].hold {
             case .paused(let paused) where paused.app == track.app:
-                if track.state == .playing || track.title != paused.title { held[index].ownerTouched = true }
+                if track.state == .playing || !Self.sameTrack(track, paused) { held[index].ownerTouched = true }
             case .ducked(let app, _, _) where app == track.app:
                 if track.state != .playing { held[index].ownerTouched = true }
             default:
@@ -184,7 +207,7 @@ struct TalkPause: Equatable {
             case .paused(let paused):
                 guard let current = players[paused.app] else { steps.append(.skip("\(name): closed")); continue }
                 guard current.state == .paused else { steps.append(.skip("\(name): \(current.state.rawValue) now")); continue }
-                guard current.title == paused.title else { steps.append(.skip("\(name): another track now")); continue }
+                guard Self.sameTrack(current, paused) else { steps.append(.skip("\(name): another track now")); continue }
                 if !foreign.isEmpty { steps.append(.skip("\(name): \(foreign.joined(separator: ", ")) playing now")); continue }
                 steps.append(.resume(paused.app))
             case .ducked(let app, let from, let to):
@@ -209,9 +232,17 @@ struct KeyEvidence: Equatable, Sendable {
     var samples: Int
     /// A regular app with a window of its own (not a stream from a helper or a background agent).
     var hasWindow: Bool
+    /// A web browser: a page can hold a silent audio stream open for as long as it's open.
+    var isBrowser = false
+    /// Seconds since the app was last in front (0: in front now); nil: not seen in front since Nefarith started.
+    var frontAgo: TimeInterval? = nil
 
     /// Steady sound for 2 s across two samples, from an app with a window.
     var strong: Bool { soundFor >= KeyPolicy.steadyFor && samples >= 2 && hasWindow }
+
+    /// A browser counts only if the owner had it in front in the last minute: one left open in the
+    /// background with a page's idle stream isn't playing anything they're watching.
+    var browserInUse: Bool { !isBrowser || (frontAgo.map { $0 <= KeyPolicy.browserFrontWithin } ?? false) }
 }
 
 /// When the play/pause key may be pressed for an app. The key goes to macOS's "now playing" app,
@@ -219,11 +250,29 @@ struct KeyEvidence: Equatable, Sendable {
 /// Spotify instead. Her talking must never start music, so the key is pressed only on good evidence.
 enum KeyPolicy {
     static let steadyFor: TimeInterval = 2
+    /// A browser must have been in front this recently for its sound to count.
+    static let browserFrontWithin: TimeInterval = 60
 
-    /// Why not to press for `source`, or nil to press. Pure, so it's tested.
-    static func skipReason(_ source: AudioSource, evidence: KeyEvidence?, ignored: Bool, unreachable: Bool, openPlayers: [MediaApp]) -> String? {
+    /// Web browsers by bundle id (their sound is often an idle page's stream).
+    static let browsers: Set<String> = [
+        "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.kagi.kagimacOS", "com.kagi.kagimacOS.RC",
+        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "org.chromium.Chromium",
+        "company.thebrowser.Browser", "company.thebrowser.dia", "com.brave.Browser", "com.microsoft.edgemac",
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly", "app.zen-browser.zen",
+        "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "com.openai.atlas", "ai.perplexity.comet", "org.torproject.torbrowser",
+    ]
+
+    static func isBrowser(_ bundleID: String?) -> Bool { bundleID.map(browsers.contains) ?? false }
+
+    /// Why not to press for `source`, or nil to press. Pure, so it's tested. `busyPlayer`: Music or
+    /// Spotify playing, or paused or lowered by Nefarith in this talk (the key would reach it).
+    static func skipReason(_ source: AudioSource, evidence: KeyEvidence?, ignored: Bool, unreachable: Bool, openPlayers: [MediaApp], busyPlayer: MediaApp? = nil) -> String? {
+        if let busyPlayer { return "\(source.name): the play/pause key would go to \(busyPlayer.title), not to it" }
         if unreachable { return "\(source.name): the play/pause key opened a player instead before" }
         if ignored { return "\(source.name): the play/pause key didn't stop it before" }
+        if let evidence, evidence.strong, !evidence.browserInUse {
+            return "\(source.name): a browser's audio stream, and it hasn't been in front in the last minute (an idle page keeps one open)"
+        }
         if evidence?.strong == true { return nil }
         if let player = openPlayers.first { return "\(source.name) may not be playing, and the key would go to \(player.title) (open, not playing)" }
         return "\(source.name) has an open audio stream but may not be playing"

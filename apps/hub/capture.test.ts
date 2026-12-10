@@ -37,6 +37,15 @@ describe("what asks for a look", () => {
     }
   });
 
+  it("reads the 10 Dec live ask that took no picture, and its kin", () => {
+    for (const text of ["I can't tell what's going on on my screen, can you look?", "Can you tell me what's going on on my screen right now?", "what's going on on my screen", "what's happening on my screen?", "Hey Nef, what's up on my screen?", "what do I have open on my screen?", "describe my screen", "what's showing on the screen right now?"]) {
+      assert.equal(captureAsked(text), "screen", text);
+    }
+    for (const text of ["what's going on with my screen time?", "what's happening on the screen at the cinema tonight?", "don't tell me what's going on on my screen", "what's going on on my screen name?"]) {
+      assert.equal(captureAsked(text), null, text);
+    }
+  });
+
   it("reads the 8 Dec live asks that took no picture", () => {
     for (const text of ["Ah, are you able to access my screen right now?", "can you access my screen", "could you see what's on my screen?"]) assert.equal(captureAsked(text), "screen", text);
     for (const text of ["Hey Nef, can you see how I look right now?", "are you able to see me right now?", "look at me through the camera"]) assert.equal(captureAsked(text), "camera", text);
@@ -45,7 +54,10 @@ describe("what asks for a look", () => {
   it("tells her what she can do when a message is about seeing but took no picture", () => {
     const on = { lookScreen: { value: "on", source: "owner" }, lookCamera: { value: "on", source: "owner" } } as const;
     const off = { lookScreen: { value: "off", source: "default" }, lookCamera: { value: "off", source: "default" } } as const;
-    assert.match(lookHint("can you even use the camera?", on), /how do I look\?.*keep the camera on/);
+    assert.match(lookHint("can you even use the camera?", on), /their screen or them through the camera.*Keep the camera on/);
+    // 10 Dec: she told the owner "Ask me in plain words, like "what's on my screen?"".
+    assert.doesNotMatch(lookHint("is my screen too bright?", on), /plain words,|like "what's on my screen/);
+    assert.match(lookHint("is my screen too bright?", on), /never tell them how to word it/);
     assert.match(lookHint("do you have a camera?", off), /Settings › Permissions › Screen and camera/);
     assert.equal(lookHint("what's on my screen?", on), "", "a plain ask takes a picture instead");
     assert.equal(lookHint("what's the weather?", on), "");

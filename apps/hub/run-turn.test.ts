@@ -644,6 +644,43 @@ describe("a companion who comes in partway (4 Dec)", () => {
       assert.deepEqual(actions.map(strip), [{ type: "system", op: "now_playing" }, { type: "system", op: "volume_down" }]);
       assert.match(context, /checked what's playing \(Spotify: “Blue” by Joni Mitchell, playing\), then turned the volume down \(now 40%\)/);
     });
+    // 10 Dec, hands-free with Nef: the owner's own words, which got "I can't play media from here" and no call.
+    it("sends the 10 Dec music asks to the Mac itself, and says nothing playing plainly", async () => {
+      db.createThread("ms10", "New chat", new Date().toISOString(), "nef");
+      macAnswer = (action) => (action.type === "system" && action.op === "now_playing" ? { status: "done", detail: "nothing is playing in Music or Spotify (neither is open)" } : { status: "not_found", detail: "nothing is playing or paused in Music or Spotify" });
+      try {
+        const song = await say("ms10", "Nef, uh, do you know which song is playing right now?", "mood neutral 0.3\nNothing's playing.", "macos", { reportsResults: true });
+        assert.deepEqual(song.events.filter((e) => e.event === "action").map((e) => strip(e.data)), [{ type: "system", op: "now_playing" }]);
+        assert.match(song.context, /checked what's playing \(nothing is playing in Music or Spotify/);
+        assert.match(song.context, /if nothing is playing, say nothing is playing[^\n]*don't talk about the screen/);
+        const last = await say("ms10", "Anyways, can you try playing the last media that was playing? Like, can you try to do so.", "mood neutral 0.3\nNothing to resume.", "macos", { reportsResults: true });
+        assert.deepEqual(last.events.filter((e) => e.event === "action").map((e) => strip(e.data)), [{ type: "system", op: "play" }]);
+        assert.match(last.context, /It did NOT work on their Mac: pressed play: nothing is playing or paused in Music or Spotify/);
+        const quoted = await say("ms10", "I asked, \"Could you play the music or pause the music?\"", "mood neutral 0.3\nTried.", "macos", { reportsResults: true });
+        assert.deepEqual(quoted.events.filter((e) => e.event === "action").map((e) => strip(e.data)), [{ type: "system", op: "play" }]);
+      } finally {
+        macAnswer = null;
+      }
+    });
+    it("a music ask the hub can't read starts with her tool, and she's told it works", async () => {
+      db.createThread("ms11", "New chat", new Date().toISOString(), "nef");
+      const before = firstForced.length;
+      const { events, context } = await say("ms11", "could you maybe get some music going on Spotify for me?", "mood neutral 0.3\nOn it.", "macos");
+      assert.equal(events.filter((e) => e.event === "action").length, 0, "no plain command");
+      assert.equal(firstForced.length, before + 1);
+      assert.equal(firstForced.at(-1), true);
+      assert.match(context, /control_system does it[^\n]*Never say you can't, that no connector covers it/);
+    });
+    it("answers \"do I have my AirPods on?\" from the Mac's last word, and leaves chat alone", async () => {
+      const { audioOutputs } = await import("./system-controls.ts");
+      audioOutputs.set({ name: "AirPods Pro", kind: "airpods", headphones: true });
+      audioOutputs.take();
+      db.createThread("ms12", "New chat", new Date().toISOString(), "nef");
+      const asked = await say("ms12", "Do you recognize that I have my earphones on, like my AirPods?", "mood happy 0.3\nYep, AirPods.", "macos");
+      assert.match(asked.context, /They're asking about their Mac's sound output\. From the hub: their Mac's sound goes to AirPods Pro \(headphones\)/);
+      const chat = await say("ms12", "thanks", "mood happy 0.3\nAnytime.", "macos");
+      assert.doesNotMatch(chat.context, /sound output/);
+    });
     it("a sound command that didn't work says why", async () => {
       db.createThread("ms2", "New chat", new Date().toISOString(), "nef");
       macAnswer = () => ({ status: "unsupported", detail: "make a shortcut named “Nefarith Focus On” in Shortcuts first" });

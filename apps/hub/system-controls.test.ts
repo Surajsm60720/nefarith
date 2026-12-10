@@ -5,7 +5,8 @@ import { appOf, commandAction, parseMacCommands } from "./mac-commands.ts";
 import { macResultBody } from "./mac-results.ts";
 import { macReport, resultWords, toolResultReport, toolsFor } from "./speaker-turn.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
-import { aboutMusic, asksSystem, claimsSystemChange, createAudioOutputState, createMusicState, ownerSaidLevel, readSystem, SYSTEM_OPS, SYSTEM_TOOL, type SystemAction } from "./system-controls.ts";
+import { turnContext } from "./turn-context.ts";
+import { aboutMusic, asksAudioOutput, asksSystem, asksSystemNow, claimsSystemChange, createAudioOutputState, createMusicState, ownerSaidLevel, readSystem, SYSTEM_OPS, SYSTEM_TOOL, type SystemAction } from "./system-controls.ts";
 
 const apps = ["Google Chrome", "Safari", "Notes", "Music", "TextEdit", "Spotify", "Orion"];
 const parse = (text: string, system = true, music = false) => parseMacCommands(text, apps, { system, music }).flatMap((command) => commandAction(command) ?? []);
@@ -58,6 +59,15 @@ describe("reading sound, screen and music commands from the owner's words", () =
     ["Turn on do not disturb", sys("focus_on")],
     ["turn DND off", sys("focus_off")],
     ["put me on do not disturb", sys("focus_on")],
+    // 10 Dec, the owner's own words in a hands-free chat with Nef.
+    ["Nef, uh, do you know which song is playing right now?", sys("now_playing")],
+    ["can you tell me what's playing?", sys("now_playing")],
+    ["Anyways, can you try playing the last media that was playing? Like, can you try to do so.", sys("play")],
+    ["resume what was playing before", sys("play")],
+    ["play whatever I was listening to", sys("play")],
+    ["pause the media", sys("pause")],
+    ["I asked, \"Could you play the music or pause the music?\"", sys("play")],
+    ["play or pause the music", sys("play")],
   ];
   for (const [text, action] of fires) {
     it(`fires: ${text}`, () => assert.deepEqual(parse(text), [action]));
@@ -100,6 +110,9 @@ describe("reading sound, screen and music commands from the owner's words", () =
     "turn it up to 11",
     "put it down",
     "make it up to her",
+    "Any possible music?",
+    "play the last game I was playing",
+    "I don't know which song I like",
   ];
   for (const text of never) {
     it(`never fires: ${text}`, () => assert.deepEqual(parse(text), []));
@@ -121,6 +134,16 @@ describe("reading sound, screen and music commands from the owner's words", () =
       assert.deepEqual(parse(text, true, false), []);
     });
   }
+
+  it("plays or pauses by what the Mac last said, for \"play the music or pause the music\"", () => {
+    const read = (playing: boolean) => parseMacCommands("Could you play the music or pause the music?", [], { system: true, playing }).flatMap((command) => commandAction(command) ?? []);
+    assert.deepEqual(read(true), [sys("pause")]);
+    assert.deepEqual(read(false), [sys("play")]);
+  });
+
+  it("keeps \"play the last song\" a step back", () => {
+    assert.deepEqual(parse("play the last song"), [sys("previous")]);
+  });
 
   it("runs every clause: \"Mute the computer and then turn the screen brighter\"", () => {
     assert.deepEqual(parse("Mute the computer and then turn the screen brighter"), [sys("mute"), sys("brightness_up")]);
@@ -151,6 +174,28 @@ describe("reading sound, screen and music commands from the owner's words", () =
   });
 });
 
+describe("a clear music ask she answers with control_system first", () => {
+  it("reads the 10 Dec asks, and leaves chat about music alone", () => {
+    for (const text of ["Anyways, can you try playing the last media that was playing?", "I asked, \"Could you play the music or pause the music?\"", "Nef, uh, do you know which song is playing right now?", "can you turn the volume down?", "could you skip this track"]) {
+      assert.ok(asksSystemNow(text), text);
+    }
+    for (const text of ["I love this song", "Any possible music?", "can you sing me a song?", "can you recommend some music?", "the music was loud at the party", "what's your favourite song?"]) {
+      assert.ok(!asksSystemNow(text), text);
+    }
+  });
+
+  it("tells her the tool does it, and that earlier denials are out of date", () => {
+    const context = turnContext({ speakerId: "nef", memories: [], notes: [], systemAsked: true })!;
+    assert.match(context, /control_system does it/);
+    assert.match(context, /Never say you can't, that no connector covers it, or that you can't send media keys/);
+  });
+
+  it("knows a question about the headphones", () => {
+    for (const text of ["Do you recognize that I have my earphones on, like my AirPods?", "do I have my AirPods in?", "is the sound on the speakers?"]) assert.ok(asksAudioOutput(text), text);
+    for (const text of ["I bought new headphones", "my AirPods died"]) assert.ok(!asksAudioOutput(text), text);
+  });
+});
+
 describe("control_system, her tool", () => {
   const call = (input: unknown) => ({ id: `toolu_${Math.random()}`, name: "control_system", input });
   function box(ownerText: string, options: { client?: "macos" | "web"; systemControls?: boolean } = {}) {
@@ -162,7 +207,7 @@ describe("control_system, her tool", () => {
   it("is one closed tool, sent with the app tools", () => {
     assert.equal(APP_TOOLS.at(-1), SYSTEM_TOOL);
     assert.equal(SYSTEM_TOOL.input_schema.additionalProperties, false);
-    assert.deepEqual((SYSTEM_TOOL.input_schema.properties.op as { enum: string[] }).enum, [...SYSTEM_OPS]);
+    assert.deepEqual((SYSTEM_TOOL.input_schema.properties.op as { enum: string[] }).enum, [...SYSTEM_OPS, "audio_output"]);
     assert.deepEqual(SYSTEM_TOOL.input_schema.required, ["op"]);
   });
 
@@ -193,6 +238,18 @@ describe("control_system, her tool", () => {
     assert.equal(box("this song is great, who is it?").tools.apply(call({ op: "focus_on" })).status, "refused");
     assert.equal(box("this song is great, who is it?").tools.apply(call({ op: "now_playing" })).status, "opened");
     assert.deepEqual(events, []);
+  });
+
+  it("answers audio_output from the hub, sending nothing to the Mac, from any client", () => {
+    const events: AppActionEvent[] = [];
+    const tools = createAppToolbox({ ownerText: "do I have my AirPods on?", client: "web", onOpen: (event) => events.push(event), apps: () => apps, audioOutput: () => "their Mac's sound goes to AirPods Pro (headphones)" });
+    const outcome = tools.apply(call({ op: "audio_output" }));
+    assert.equal(outcome.status, "found");
+    assert.match(outcome.content, /AirPods Pro/);
+    assert.deepEqual(events, []);
+    // Off is off.
+    const off = createAppToolbox({ ownerText: "do I have my AirPods on?", client: "macos", onOpen: () => {}, systemControls: false, audioOutput: () => "x" });
+    assert.equal(off.apply(call({ op: "audio_output" })).status, "unavailable");
   });
 
   it("checks the op and the level", () => {
@@ -304,11 +361,19 @@ describe("what the Mac reports for them", () => {
     const playing = toolResultReport([{ action: sys("now_playing"), result: { id, status: "done", detail: "Spotify: “Blue” by Joni Mitchell, playing" } }]);
     assert.ok(playing);
     assert.match(playing.content, /Joni Mitchell/);
-    assert.equal(playing.status, "opened");
+    assert.equal(playing.status, "found", "she goes on and says it");
+    assert.match(playing.content, /outranks anything you saw on their screen/);
     // A plain done with nothing to add needs no report.
     assert.equal(toolResultReport([{ action: sys("mute"), result: { id, status: "done" } }]), null);
     const report = macReport({ actions: [sys("volume_down")], carriedOut: true, outcomes: [{ action: sys("volume_down"), result: { id, status: "done", detail: "now 40%" } }] });
     assert.equal(report.done, "turned the volume down (now 40%)");
+    // 10 Dec: "nothing is playing" came back and she said "I can't tell from the screen".
+    const nothing = toolResultReport([{ action: sys("now_playing"), result: { id, status: "done", detail: "nothing is playing in Music or Spotify (neither is open)" } }]);
+    assert.equal(nothing!.status, "found");
+    assert.match(nothing!.content, /nothing is playing in Music or Spotify.*if nothing is playing, say nothing is playing/);
+    const hubRead = turnContext({ speakerId: "nef", memories: [], notes: [], macCommand: { ...macReport({ actions: [sys("now_playing")], carriedOut: true, outcomes: [{ action: sys("now_playing"), result: { id, status: "done", detail: "nothing is playing" } }] }), carriedOut: true, nowPlaying: true } })!;
+    assert.match(hubRead, /checked what's playing \(nothing is playing\)/);
+    assert.match(hubRead, /outranks anything you saw on their screen earlier/);
     const failed = toolResultReport([{ action: sys("focus_on"), result: { id, status: "unsupported", detail: "make a shortcut named “Nefarith Focus On”" } }]);
     assert.match(failed!.content, /Not done/);
     assert.match(failed!.content, /Nefarith Focus On/);
@@ -319,6 +384,7 @@ describe("headphones", () => {
   it("is mentioned once, while it's news", () => {
     const state = createAudioOutputState(60_000);
     assert.equal(state.take(0), null);
+    state.set({ name: "MacBook Air Speakers", kind: "speakers", headphones: false }, 500);
     state.set({ name: "AirPods Pro", kind: "airpods", headphones: true }, 1000);
     assert.match(state.take(2000)!, /AirPods Pro/);
     assert.equal(state.take(3000), null);
@@ -330,8 +396,32 @@ describe("headphones", () => {
     assert.equal(state.take(100_000), null);
   });
 
+  it("takes the first value since the hub started as where things stand, not news (the Mac posts it at launch)", () => {
+    const state = createAudioOutputState(60_000);
+    state.set({ name: "AirPods Pro", kind: "airpods", headphones: true }, 0);
+    assert.equal(state.take(1000), null);
+    assert.deepEqual(state.current(), { name: "AirPods Pro", kind: "airpods", headphones: true });
+    // The launch post again, or the page-ready one: the same value, still nothing.
+    state.set({ name: "AirPods Pro", kind: "airpods", headphones: true }, 2000);
+    assert.equal(state.take(3000), null);
+    // A later change that differs is news, once.
+    state.set({ name: "MacBook Air Speakers", kind: "speakers", headphones: false }, 4000);
+    assert.match(state.take(5000)!, /back to MacBook Air Speakers/);
+    assert.equal(state.take(6000), null);
+  });
+
+  it("answers where the sound goes from the latest value, without using up the mention", () => {
+    const state = createAudioOutputState(60_000);
+    assert.match(state.answer(0), /hasn't said where its sound goes.*Notice headphones/);
+    state.set({ name: "MacBook Air Speakers", kind: "speakers", headphones: false }, 0);
+    state.set({ name: "AirPods Pro", kind: "airpods", headphones: true }, 60_000);
+    assert.match(state.answer(60_000 + 5 * 60_000), /AirPods Pro \(headphones\).*5 min ago/);
+    assert.match(state.take(60_000 + 1000)!, /put on AirPods Pro/, "the once-only mention is still there");
+  });
+
   it("says nothing of a flap she never mentioned", () => {
     const state = createAudioOutputState(60_000);
+    state.set({ name: "MacBook Air Speakers", kind: "speakers", headphones: false }, 0);
     state.set({ name: "AirPods", kind: "airpods", headphones: true }, 0);
     state.set({ name: "MacBook Air Speakers", kind: "speakers", headphones: false }, 500);
     assert.equal(state.take(1000), null);

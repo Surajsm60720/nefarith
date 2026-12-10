@@ -49,7 +49,7 @@ export const LOOK_MAX_BASE64 = 3_000_000;
 // ---- What asks ----------------------------------------------------------------------------------
 
 /** "don't look at my screen", "I can't see my screen", 「見ないで」, 「見てない」: never a capture. */
-const EN_NOT = /\b(?:don['’]?t|do not|never|stop|no need to|without|not|can['’]?t|cannot|won['’]?t)\s+(?:[\w'’]+\s+){0,3}?(?:look|see|check|read|watch|peek)/i;
+const EN_NOT = /\b(?:don['’]?t|do not|never|stop|no need to|without|not|can['’]?t|cannot|won['’]?t)\s+(?:[\w'’]+\s+){0,3}?(?:look|see|check|read|watch|peek)|\b(?:don['’]?t|do not|never|no need to)\s+(?:[\w'’]+\s+){0,2}?(?:tell|describe)\b/i;
 const JP_NOT = /見ないで|みないで|見なくて|みなくて|見るな|見ちゃだめ|見ちゃダメ|見てない|みてない|見てた|みてた|見てて|みてて|見てる|みてる/;
 
 /** The phrase ends its sentence: punctuation or the end of the message comes next. */
@@ -64,6 +64,10 @@ const en = (source: string) => new RegExp(source, "i");
 
 const EN_SCREEN = [
   en(String.raw`\bwhat(?:'s|’s| is|s)\s+on\s+${ON_SCREEN}`),
+  // 10 Dec live chat: "Can you tell me what's going on on my screen right now?" took no picture.
+  en(String.raw`\bwhat(?:'s|’s| is|s)\s+(?:going\s+on|happening|up|showing|open|playing)\s+on\s+${ON_SCREEN}`),
+  en(String.raw`\bwhat\s+(?:do\s+i\s+have|have\s+i\s+got|i\s+have|i(?:'ve|’ve)\s+got)\s+(?:open\s+)?on\s+${ON_SCREEN}`),
+  en(String.raw`\b(?:describe|explain)\s+(?:what(?:'s|’s| is)\s+on\s+)?${ON_SCREEN}`),
   en(String.raw`\b(?:look|glance|peek)\s+at\s+${ON_SCREEN}`),
   en(String.raw`\b(?:take|have)\s+a\s+(?:look|peek|glance)\s+at\s+${ON_SCREEN}`),
   en(String.raw`\b(?:can|could|would|will)\s+you\s+(?:see|read|check)\s+${ON_SCREEN}`),
@@ -361,9 +365,10 @@ export function lookHint(text: string, settings: Pick<Settings, "lookScreen" | "
   if (!on.length) {
     return "[context] If they mean you looking at their screen or at them: you can, once they turn it on in the Mac app under Settings › Permissions › Screen and camera. Say that plainly; don't say you have no camera or can't ever see.";
   }
-  const asks = on.map((kind) => (kind === "screen" ? `"what's on my screen?"` : `"how do I look?"`)).join(" or ");
-  const camera = on.includes("camera") ? ` They can also say "keep the camera on" for a while.` : "";
-  return `[context] No picture came with this message. If they want you to look, you can: they ask from the Mac in plain words, like ${asks}, and the hub shows you one picture.${camera} Say that briefly; don't say you have no camera or can't see, and don't describe anything.`;
+  // 10 Dec: "Ask me in plain words, like "what's on my screen?"": never coach them on wording. A look happens when they ask.
+  const what = on.map((kind) => (kind === "screen" ? "their screen" : "them through the camera")).join(" or ");
+  const camera = on.includes("camera") ? ` "Keep the camera on" keeps it on for a while.` : "";
+  return `[context] No picture came with this message: you haven't looked this time. You can look at ${what} from the Mac app whenever they ask you to, one picture at a time.${camera} If they wanted you to look, say in a few words that you didn't look just then and that you will if they ask again; never tell them how to word it, never say "plain words", and don't say you have no camera or can't see. Don't describe anything.`;
 }
 
 // ---- Which models can see ------------------------------------------------------------------------

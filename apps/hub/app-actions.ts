@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
-import { asksSystem, cleanLevel, describeSystem, LEVEL_OPS, ownerSaidLevel, SYSTEM_OFF, SYSTEM_OPS, SYSTEM_TOOL, TOOL_VOLUME_CAP, topicOf, type SystemAction, type SystemOp } from "./system-controls.ts";
+import { asksSystem, audioOutputs, cleanLevel, describeSystem, LEVEL_OPS, ownerSaidLevel, SYSTEM_OFF, SYSTEM_TOOL, SYSTEM_TOOL_OPS, TOOL_VOLUME_CAP, topicOf, type SystemAction, type SystemOp } from "./system-controls.ts";
 
 /**
  * Opening the app's own screens for the owner ("bring up Settings", "show me
@@ -554,6 +554,8 @@ export function createAppToolbox(args: {
   reportsResults?: boolean;
   /** Her reply just before the owner's message: a short answer to her offer to open something counts as asking. */
   previousReply?: string;
+  /** Where the Mac's sound goes, as it last said (system-controls.ts `audioOutputs.answer`); tests pass their own. */
+  audioOutput?: () => string;
 }) {
   const asked = asksToOpen(args.ownerText) || answersOpenOffer(args.ownerText, args.previousReply);
   const opened: AppView[] = [];
@@ -705,9 +707,11 @@ export function createAppToolbox(args: {
   function controlSystem(input: Record<string, unknown>): ToolOutcome {
     if (args.systemControls === false) return { content: `Not done: ${SYSTEM_OFF}`, status: "unavailable" };
     const op = input.op;
-    if (typeof op !== "string" || !(SYSTEM_OPS as readonly string[]).includes(op)) {
+    if (typeof op !== "string" || !(SYSTEM_TOOL_OPS as readonly string[]).includes(op)) {
       return { content: `Not done: "${String(op).slice(0, 40)}" isn't something control_system does.`, is_error: true, status: "refused" };
     }
+    // Read-only, answered here from what the Mac last posted: nothing is sent to it, so no consent check.
+    if (op === "audio_output") return { content: `From the hub: ${(args.audioOutput ?? (() => audioOutputs.answer()))()}`, status: "found" };
     const systemOp = op as SystemOp;
     // Their own words name this part of the Mac: an email or a web page she read can't turn the sound up.
     if (!asksSystem(args.ownerText, topicOf(systemOp))) {

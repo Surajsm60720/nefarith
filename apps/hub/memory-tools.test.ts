@@ -818,7 +818,7 @@ describe("a turn with memory tools", () => {
 
   it("anyone corrects a memory: the prompt never lets her pass it on", () => {
     assert.match(systemPromptFor(agents.get("amethyst")!, "en", agents), /Never hand a memory ask \(or a reminder\) to someone else/);
-    assert.match(laneReminder("amethyst")!, /correcting a memory, reminders and notes are everyone's/);
+    assert.match(laneReminder("amethyst")!, /correcting a memory, reminders, notes, and their Mac's apps, windows, music and sound are everyone's/);
   });
 
   it("a yes to her question about changing a note lets the correction through (owner, 3 Dec)", async () => {
