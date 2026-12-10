@@ -19,12 +19,23 @@ export type VoiceProfile = {
 
 export type VoiceMood = "quiet" | "bright" | "concerned";
 
+/**
+ * Her Japanese voice on the expressive engine, picked by ear on 10 Dec 2026 (tmp/jpvoice):
+ * her Kokoro preset (`voices.jp`), or Irodori-TTS from a Japanese caption, made fresh on every
+ * line ("caption") or cloned from one reference Irodori made from it ("clone").
+ */
+export type JapaneseVoice =
+  | { engine: "kokoro" }
+  | { engine: "irodori"; mode: "caption" | "clone"; caption: string };
+
 /** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */
 export type VoiceDesign = {
   base: string;
   /** Median pitch the reference voice should land near; spreads the cast apart. */
   pitchHz: number;
   moods: Record<VoiceMood, string>;
+  /** Japanese replies use this instead of the Qwen clone (the voice server falls back to it when unavailable). */
+  ja?: JapaneseVoice;
 };
 
 /** What the companion says on stage while idle, by local time of day. */
@@ -73,6 +84,7 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     design: {
       pitchHz: 195,
+      ja: { engine: "kokoro" },
       base: "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. Relaxed, laid-back and dry, unhurried.",
       moods: {
         quiet: "Low and soft, half-murmured.",
@@ -105,6 +117,11 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     design: {
       pitchHz: 230,
+      ja: {
+        engine: "irodori",
+        mode: "caption",
+        caption: "三十歳前後の女性。澄んだ明るい上品な声。落ち着いていて、はきはきと丁寧に、優しく安心させるように話す。",
+      },
       base: "A woman around thirty with a clear, bright, elegant voice and a crisp, precise British accent. Composed and articulate, gentle and reassuring.",
       moods: {
         quiet: "Very gentle and soothing, close to a whisper.",
@@ -137,6 +154,11 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     design: {
       pitchHz: 270,
+      ja: {
+        engine: "irodori",
+        mode: "caption",
+        caption: "十九歳くらいの若い女性。明るく少し鼻にかかった、張りのある鋭い声。早口でそっけなく、少しいらいらした様子で話す。",
+      },
       base: "A young woman around nineteen with a bright, nasal, tense voice with a sharp edge. Fast, clipped and impatient, a little irritated.",
       moods: {
         quiet: "Quieter and embarrassed, mumbling a little.",
@@ -170,6 +192,11 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     design: {
       pitchHz: 245,
+      ja: {
+        engine: "irodori",
+        mode: "clone",
+        caption: "二十歳くらいの内気な女性。小さくとても柔らかい、息まじりのささやくような声。ゆっくり、ためらいがちに、優しく話す。",
+      },
       base: "A shy young woman around twenty with a small, very soft, breathy voice, almost whispering. Slow, hesitant, gentle and kind.",
       moods: {
         quiet: "Very soft and timid, hesitant.",
@@ -202,6 +229,11 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
     },
     design: {
       pitchHz: 393,
+      ja: {
+        engine: "irodori",
+        mode: "caption",
+        caption: "十八歳くらいの明るい女の子。とても高く軽やかな、歌うような声。元気で弾むように、笑顔で楽しそうに話す。",
+      },
       base: "A cheerful girl around eighteen with a very high-pitched, light, sing-song voice. Bouncy, playful and quick, giggly, smiling while she talks.",
       moods: {
         quiet: "Softer and kinder, slowing down.",

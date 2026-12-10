@@ -376,6 +376,35 @@
     }
    },
    "revision": "ffc6545dc9cb086950aa46c6cd3db490e6ece3e1"
+  },
+  "mlx-community/Irodori-TTS-v4.1-Small-MF-8bit": {
+   "revision": "76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f",
+   "files": {
+    "config.json": {
+     "size": 5382,
+     "blob": "daf451efca24d01603a22245a379467630da21f8"
+    },
+    "dacvae/config.json": {
+     "size": 300,
+     "blob": "6a03d232a4f5e6146d2a6370764dbfe50f72ed81"
+    },
+    "dacvae/model.safetensors": {
+     "size": 429504222,
+     "blob": "7366646af3d250ec0162c2b2717a64f7dbd5b8bfaebbf9ed69ad79db4944b8b9"
+    },
+    "model.safetensors": {
+     "size": 1030634110,
+     "blob": "0f399266214856bd7e90768bba033793053f28088ec0fdc8c3f5516342d8e9c7"
+    },
+    "tokenizer/tokenizer.json": {
+     "size": 6718495,
+     "blob": "1b9a8b7e5e8d37174e6b9e9655cdbd0c9b456af7"
+    },
+    "tokenizer/tokenizer_config.json": {
+     "size": 668,
+     "blob": "e59d0be2a7fd2bc7f7b85136e46c65a41c1c3634"
+    }
+   }
   }
  }
 }

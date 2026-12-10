@@ -51,7 +51,7 @@ export function createSpeechJobs(deps: {
       profile,
       locale,
       // A changed voice description must not replay audio cached for the old one.
-      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}`).digest("hex").slice(0, 8)}${shaped}`,
+      key: `${speechCacheKey(message.id, profile, cfg.speech)}:${createHash("sha1").update(`${agent.design.base}|${agent.design.pitchHz}${locale === "jp" && agent.design.ja ? `|${JSON.stringify(agent.design.ja)}` : ""}`).digest("hex").slice(0, 8)}${shaped}`,
       speak: async (input: string) => {
         const result = await voice.speak(input, profile.voiceId, profile.voiceLang, profile.speed, segments, designFor(agent), delivery);
         deps.onRender?.({

@@ -8,6 +8,7 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
     case kokoro = "kokoro"
     case qwenDesign = "qwen-design"
     case qwenClone = "qwen-clone"
+    case irodori = "irodori"
     case qwenASR = "qwen-asr"
 
     var id: String { rawValue }
@@ -17,6 +18,7 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .kokoro: "Kokoro voices"
         case .qwenDesign: "Voice design (Qwen3-TTS)"
         case .qwenClone: "Expressive voices (Qwen3-TTS)"
+        case .irodori: "Japanese voices (Irodori-TTS)"
         case .qwenASR: "Speech recognition (Qwen3-ASR)"
         }
     }
@@ -26,6 +28,7 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .kokoro: "Each companion's preset voice in English and Japanese. The fallback when the others aren't ready."
         case .qwenDesign: "Designs each companion's voice from her description. Needed only when a voice has to be made."
         case .qwenClone: "Speaks every reply in her designed voice, with moods."
+        case .irodori: "Speaks Japanese replies for the companions whose Japanese voice is Irodori."
         case .qwenASR: "Turns what you say into text, on this Mac."
         }
     }
@@ -36,6 +39,7 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .kokoro: 355_322_783
         case .qwenDesign: 2_696_097_224
         case .qwenClone: 1_711_326_079
+        case .irodori: 1_466_863_177
         case .qwenASR: 1_010_771_234
         }
     }
@@ -96,7 +100,7 @@ struct VoiceStatus: Decodable, Equatable, Sendable {
     /// What to show before the voice environment exists: everything missing, at its known size.
     static func fallback(repo: URL) -> VoiceStatus {
         let root = repo.appending(path: "tmp/kokoro")
-        let packs: [VoiceModel: [String]] = [.kokoro: ["light", "expressive"], .qwenDesign: ["expressive"], .qwenClone: ["expressive"], .qwenASR: ["light", "expressive"]]
+        let packs: [VoiceModel: [String]] = [.kokoro: ["light", "expressive"], .qwenDesign: ["expressive"], .qwenClone: ["expressive"], .irodori: ["expressive"], .qwenASR: ["light", "expressive"]]
         var items = VoiceModel.allCases.map {
             VoiceItem(key: $0.rawValue, kind: "model", title: $0.title, role: $0.role, repo: nil, state: "missing", reason: nil,
                       bytesDone: 0, bytesTotal: $0.approxBytes, packs: packs[$0] ?? [], check: nil)

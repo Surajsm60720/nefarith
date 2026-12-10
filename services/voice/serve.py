@@ -189,17 +189,25 @@ QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
 # A fixed seed per render keeps a designed voice from drifting between lines.
 QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
 SEGMENT_GAP_S = 0.18
+# Japanese replies for the companions whose Japanese voice is Irodori (picked by ear,
+# 10 Dec 2026). It speaks at 48 kHz; its audio is resampled to SAMPLE_RATE.
+IRODORI_ID = voice_model("irodori").repo
+IRODORI_REV = voice_model("irodori").revision
+IRODORI_RATE = 48000
+IRODORI_SEED = 7
+IRODORI_REF_TEXT = "うん、ちゃんと聞いてるよ。今日あったこと、ゆっくり話して。次にどうするか、一緒に考えよう。"
 TTS_REPOS = {
     "kokoro": (MODEL_ID, MODEL_REV),
     "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
     "design": (QWEN_ID, QWEN_REV),
+    "irodori": (IRODORI_ID, IRODORI_REV),
 }
 
 
 class TtsSlot:
     """At most one speech model in memory. Asking for another frees the one
-    held before loading it, so Kokoro, the Qwen clone and VoiceDesign never sit
-    in memory together (speech recognition is separate and stays loaded).
+    held before loading it, so Kokoro, the Qwen clone, VoiceDesign and Irodori
+    never sit in memory together (speech recognition is separate and stays loaded).
 
     Callers hold tts_lock (a reply, a design, startup), so a swap never lands
     in the middle of someone else's reply."""
@@ -219,7 +227,7 @@ class TtsSlot:
             self.model = load_model(repo, revision=rev)
         self.key = key
         rate = int(getattr(self.model, "sample_rate", SAMPLE_RATE) or SAMPLE_RATE)
-        if rate != SAMPLE_RATE:
+        if rate != (IRODORI_RATE if key == "irodori" else SAMPLE_RATE):
             print(f"warning: {repo} speaks at {rate} Hz, not {SAMPLE_RATE}", flush=True)
         print(f"Speech model: {key} ({repo}) loaded in {time.perf_counter() - started:.1f}s", flush=True)
         return self.model
@@ -252,6 +260,7 @@ def downloaded(repo: str, rev: str | None) -> str:
 
 
 kokoro_status = downloaded(MODEL_ID, MODEL_REV)
+irodori_status = downloaded(IRODORI_ID, IRODORI_REV)
 if kokoro_status != "ready":
     print(f"Kokoro not available: {kokoro_status}", flush=True)
 
@@ -578,10 +587,73 @@ def stream_audio(
         yield from shape_stream(_stream_audio(segments, engine, voice, lang, speed, design, cancelled), delivery)
 
 
+def japanese_voice(engine: str, lang: str, design: dict | None) -> dict | None:
+    """Her Japanese voice when this is a Japanese reply on the expressive engine:
+    {"engine": "kokoro"} (her Kokoro preset) or {"engine": "irodori", "caption",
+    "mode": "caption"|"clone"}. None means the usual path."""
+    if engine != "qwen" or lang != "j" or not design or not isinstance(design.get("ja"), dict):
+        return None
+    ja = design["ja"]
+    if ja.get("engine") == "kokoro":
+        return ja
+    if ja.get("engine") == "irodori" and irodori_status == "ready" and str(ja.get("caption") or "").strip():
+        return ja
+    return None
+
+
+def irodori_reference(key: str, caption: str) -> Path:
+    """Make (once) and return the Japanese reference a cloned Irodori voice speaks from."""
+    path = VOICES_DIR / reference_name(f"{key}-ja", caption)
+    if path.is_file():
+        return path
+    VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    model = tts.get("irodori")
+    with lock:
+        audio = np.concatenate([
+            np.asarray(r.audio, dtype=np.float32).reshape(-1)
+            for r in model.generate(text=IRODORI_REF_TEXT, caption=caption, seed=IRODORI_SEED)
+        ])
+    path.write_bytes(wav_bytes(audio, IRODORI_RATE))
+    print(f"voice {path.stem}: made a Japanese reference", flush=True)
+    return path
+
+
+def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
+    """Irodori audio piece by piece (it renders a piece whole), resampled to SAMPLE_RATE."""
+    from scipy.signal import resample_poly
+
+    caption = str(ja.get("caption") or "").strip()
+    ref = irodori_reference(key, caption) if ja.get("mode") == "clone" else None
+    model = tts.get("irodori")
+    gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
+    pieces = clone_pieces(text, PIECE_CHARS)
+    for index, piece in enumerate(pieces):
+        if index:
+            yield gap
+        voice = {"ref_audio": str(ref)} if ref else {"caption": caption}
+        edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
+        for result in guard.watch(locked(model.generate(text=piece, seed=IRODORI_SEED, **voice))):
+            audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+            samples = edges.push(resample_poly(audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
+            if samples.size:
+                yield samples
+        tail = edges.flush()
+        if tail.size:
+            yield tail
+
+
 def _stream_audio(
     segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ):
-    if engine == "qwen" and qwen_status == "ready" and design:
+    ja = japanese_voice(engine, lang, design)
+    if ja and ja["engine"] == "irodori":
+        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
+        if not text:
+            raise RuntimeError("Nothing to say")
+        for samples in irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled)):  # type: ignore[union-attr]
+            yield samples, "irodori"
+        return
+    if engine == "qwen" and qwen_status == "ready" and design and not ja:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
             raise RuntimeError("Nothing to say")
@@ -616,7 +688,7 @@ def shaper_for(delivery: dict | None, used: str) -> Shaper:
     """The delivery stage for a reply. Kokoro already speaks at the mood's pace
     (its segment speeds), so it only takes pitch and gain from here."""
     tempo, gain, semitones = clamp_delivery(delivery)
-    return Shaper(tempo if used == "qwen" else 1.0, semitones, gain, SAMPLE_RATE)
+    return Shaper(tempo if used in ("qwen", "irodori") else 1.0, semitones, gain, SAMPLE_RATE)
 
 
 def shape_stream(pieces, delivery: dict | None):
@@ -665,7 +737,16 @@ def synth_segments(
 def _synth_segments(
     segments: list[dict], engine: str, voice: str, lang: str, speed: float, design: dict | None, cancelled=None
 ) -> tuple[np.ndarray, str]:
-    if engine == "qwen" and qwen_status == "ready" and design:
+    ja = japanese_voice(engine, lang, design)
+    if ja and ja["engine"] == "irodori":
+        text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
+        if not text:
+            raise RuntimeError("Nothing to say")
+        chunks = list(irodori_chunks(text, str(design.get("key") or "voice"), ja, RenderGuard(text, cancelled)))  # type: ignore[union-attr]
+        if not chunks:
+            raise RuntimeError("Irodori produced no audio")
+        return np.concatenate(chunks), "irodori"
+    if engine == "qwen" and qwen_status == "ready" and design and not ja:
         text = " ".join(str(seg.get("text") or "").strip() for seg in segments).strip()[:LIMIT]
         if not text:
             raise RuntimeError("Nothing to say")
@@ -690,13 +771,13 @@ def _synth_segments(
     return np.concatenate(parts[:-1]), "kokoro"
 
 
-def wav_bytes(samples: np.ndarray) -> bytes:
+def wav_bytes(samples: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
     pcm = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
-        handle.setframerate(SAMPLE_RATE)
+        handle.setframerate(rate)
         handle.writeframes(pcm)
     return buf.getvalue()
 
@@ -818,6 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                     "default_voice": DEFAULT_VOICE,
                     "qwen": qwen_status,
                     "qwen_model": QWEN_ID,
+                    "irodori": irodori_status,
                     "stt": stt_status,
                     "stt_model": STT_ID,
                     "data": [{"id": MODEL_ID, "object": "model"}],

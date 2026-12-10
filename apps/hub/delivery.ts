@@ -1,4 +1,4 @@
-import type { AgentId, AgentRecord, VoiceLocale, VoiceProfile } from "./agents.ts";
+import type { AgentId, AgentRecord, JapaneseVoice, VoiceLocale, VoiceProfile } from "./agents.ts";
 import { clampIntensity, isMood, type Mood, type ReplyMood } from "./mood.ts";
 import { isEmotion, type Emotion } from "./sentences.ts";
 
@@ -131,11 +131,12 @@ export function replyMoodOf(message: { mood?: string | null; mood_intensity?: nu
   return isMood(message.mood) ? { mood: message.mood, intensity: clampIntensity(message.mood_intensity ?? 0.5) } : null;
 }
 
-/** Identifies a character's voice for the speech server's reference clip. */
-export type VoiceDesignRef = { key: string; description: string; pitchHz: number };
+/** Identifies a character's voice for the speech server's reference clip, and her Japanese voice. */
+export type VoiceDesignRef = { key: string; description: string; pitchHz: number; ja?: JapaneseVoice };
 
 export function designFor(agent: AgentRecord): VoiceDesignRef {
-  return { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz };
+  const ref: VoiceDesignRef = { key: agent.id, description: agent.design.base, pitchHz: agent.design.pitchHz };
+  return agent.design.ja ? { ...ref, ja: agent.design.ja } : ref;
 }
 
 export function instructFor(agent: AgentRecord, locale: VoiceLocale, emotion: Emotion): string {

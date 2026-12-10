@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { loadAgents, voiceFor } from "./agents.ts";
 import { loadConfig } from "./config.ts";
-import { DELIVERY_TABLES, deliveryFor, deliveryTableName, segmentsFor } from "./delivery.ts";
+import { DELIVERY_TABLES, deliveryFor, deliveryTableName, designFor, segmentsFor } from "./delivery.ts";
 import { MOODS } from "./mood.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 
@@ -125,5 +125,30 @@ describe("mood delivery tables", () => {
     }
     assert.ok(deliveryFor({ mood: "angry", intensity: 0.9 }, "capella", "tuned").gain > 1);
     assert.equal(deliveryFor({ mood: "happy", intensity: 1 }, "sonora", "tuned").gain, 1);
+  });
+});
+
+describe("Japanese voices", () => {
+  const agents = loadAgents(loadConfig().root);
+
+  it("sends each companion's picked Japanese voice with her design", () => {
+    const mode = (id: string) => {
+      const ja = designFor(agents.get(id as never)!).ja;
+      return ja?.engine === "irodori" ? ja.mode : ja?.engine;
+    };
+    assert.equal(mode("nef"), "kokoro");
+    for (const id of ["yuri", "capella", "sonora"]) assert.equal(mode(id), "caption", id);
+    assert.equal(mode("amethyst"), "clone");
+  });
+
+  it("caches Japanese audio apart from before the change, and leaves English keys alone", () => {
+    const jobs = createSpeechJobs({ cfg: { speech: "qwen" }, voice: {} as never, speechCache: {} as never });
+    const yuri = agents.get("yuri")!;
+    const msg = (content: string) => ({ id: "m1", content, sentences: null, mood: null, mood_intensity: null });
+    const jp = jobs.speechJob(msg("急がなくていい。"), yuri, "jp").key;
+    const en = jobs.speechJob(msg("Take your time."), yuri, "en").key;
+    const bare = { ...yuri, design: { ...yuri.design, ja: undefined } };
+    assert.notEqual(jobs.speechJob(msg("急がなくていい。"), bare, "jp").key, jp);
+    assert.equal(jobs.speechJob(msg("Take your time."), bare, "en").key, en);
   });
 });

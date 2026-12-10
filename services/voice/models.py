@@ -133,6 +133,18 @@ MODELS = (
         approx_bytes=1_711_326_079,
     ),
     Model(
+        key="irodori",
+        title="Japanese voices (Irodori-TTS)",
+        role="Speaks Japanese replies for the companions whose Japanese voice is Irodori.",
+        kind="tts",
+        default_repo="mlx-community/Irodori-TTS-v4.1-Small-MF-8bit",
+        default_revision="76e6b18f9889e4cf50d90f7df91d9b6f56e23c3f",
+        repo_env="NEF_IRODORI_MODEL",
+        revision_env="NEF_IRODORI_REVISION",
+        packs=("expressive",),
+        approx_bytes=1_466_863_177,
+    ),
+    Model(
         key="qwen-asr",
         title="Speech recognition (Qwen3-ASR)",
         role="Turns what you say into text, on this machine.",

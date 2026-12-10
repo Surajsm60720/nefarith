@@ -203,7 +203,7 @@ class Pins(unittest.TestCase):
     def test_packs(self) -> None:
         keys = lambda pack: [m.key for m in models.selected(pack, None)]  # noqa: E731
         self.assertEqual(keys("light"), ["kokoro", "qwen-asr"])
-        self.assertEqual(keys("expressive"), ["kokoro", "qwen-design", "qwen-clone", "qwen-asr"])
+        self.assertEqual(keys("expressive"), ["kokoro", "qwen-design", "qwen-clone", "irodori", "qwen-asr"])
 
     def test_allow_patterns_match_mlx_audio(self) -> None:
         try:
