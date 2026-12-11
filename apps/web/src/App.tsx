@@ -30,7 +30,6 @@ import { MemoryPanel } from "./MemoryPanel.tsx";
 import {
   addFiredChip,
   chipsFrom,
-  chipsWhileLocked,
   createEventChannel,
   createSeenTracker,
   createSpeechLine,
@@ -72,10 +71,7 @@ import { useTalk } from "./useTalk.ts";
 import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
-import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, talkOverOn, type InterruptPayload } from "./bargeIn.ts";
-import { isLocked, lockSignature, pageLock, readLock, stageLockChanged } from "./lock.ts";
-import { LockedPanel, LockPill, useLock, type LockedWhat } from "./LockedPanel.tsx";
-import { UnlockSheet } from "./UnlockSheet.tsx";
+import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
@@ -152,12 +148,6 @@ function readSentences(message: { sentences?: unknown }): PacedSentence[] {
 }
 
 export default function App() {
-  /** "Lock memories and reminders": this page's session, as the hub last said (lock.ts). */
-  const lockStore = pageLock();
-  const lockView = useLock(lockStore);
-  const locked = isLocked(lockView.lock);
-  /** Who she heard, when it isn't the owner (the listen stream's `voice`): shown under the stage. */
-  const [voiceWho, setVoiceWho] = useState<string | null>(null);
   /** She's turned down: the owner may be talking over her. */
   const [ducked, setDucked] = useState(false);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -586,19 +576,7 @@ export default function App() {
   }, [messages]);
 
   async function openThread(id: string, gone = false) {
-    let data;
-    try {
-      data = await api(`/api/threads/${id}`);
-    } catch (error) {
-      if ((error as { status?: number }).status !== 423) throw error;
-      // A chat with private things in it, and this device is locked: no words, no name.
-      if (gone || activeIdRef.current !== id) return;
-      setTitle("Locked chat");
-      setRoundtable(false);
-      setMessages([]);
-      setGlosses({});
-      return;
-    }
+    const data = await api(`/api/threads/${id}`);
     if (gone) return;
     setTitle(data.thread.title);
     setRoundtable(Boolean(data.thread.roundtable));
@@ -869,17 +847,6 @@ export default function App() {
           if (eventName === "heard") {
             // Nothing said: "unheard" follows and no turn runs.
             if (payload.text) onHeard?.();
-          } else if (eventName === "lock") {
-            // The unlock words, said as a turn: no turn runs, the lock says how it went.
-            const state = readLock(payload);
-            if (state) lockStore.set(state);
-            const verdict = (payload as unknown as { voiceUnlock?: unknown }).voiceUnlock;
-            if (verdict === "unlocked") setStatusText("Unlocked.");
-            else if (verdict === "not-owner") setStatusText("That didn't sound like you. Use your passcode.", true);
-          } else if (eventName === "voice") {
-            // Who she thinks is talking: a name under the stage when it isn't the owner.
-            const who = payload as unknown as { identity?: unknown; name?: unknown };
-            setVoiceWho(who.identity === "guest" && typeof who.name === "string" ? who.name : who.identity === "unknown" ? "Someone else" : null);
           } else if (eventName === "unheard") {
             outcome = "silence";
           } else if (eventName === "user") {
@@ -1022,7 +989,6 @@ export default function App() {
     voiceHereRef.current = true;
     setDraft("");
     setTypingPause(false);
-    setVoiceWho(null);
     setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
     // Inside the Mac app: a screen or camera picture is taken only soon after a message the app sent.
@@ -1688,12 +1654,6 @@ export default function App() {
         (error as { reason?: string }).reason ?? null,
         error instanceof Error ? error.message : "",
       );
-      // Locked on this device: unlock, then it goes through.
-      if (failure.status === 423) {
-        setFiredChips((current) => patchFired(current, chip.reminderId, { busy: false, error: undefined }));
-        if (await lockStore.requestUnlock("Unlock to change your reminders.")) await settleReminder({ ...chip, busy: false }, action);
-        return;
-      }
       // Gone or deleted elsewhere: nothing left to do here.
       if (failure.status === 404 || failure.reason === "cancelled") {
         setFiredChips((current) => withoutFired(current, chip.reminderId));
@@ -1732,85 +1692,9 @@ export default function App() {
   }, [railOpen]);
 
   const nativeLevel = useMemo(() => levelThrottle((value) => postNative({ type: "level", value })), []);
-  /** A Locked chat from the list: unlock, then open it. */
-  async function openLockedChat(id: string) {
-    if (!(await lockStore.requestUnlock("Unlock to open this chat."))) return;
-    stopAllSpeech();
-    await refreshChats().catch(() => undefined);
-    await selectThread(id);
-  }
-
-  // The lock as the hub has it for this page: at the start, and whenever the page comes back into view.
-  useEffect(() => {
-    void lockStore.refresh();
-    const back = () => {
-      if (document.visibilityState === "visible") void lockStore.refresh();
-    };
-    document.addEventListener("visibilitychange", back);
-    return () => document.removeEventListener("visibilitychange", back);
-  }, [lockStore]);
-
-  // Unlocked: what couldn't be shown loads now (the drawer's tabs, the chats and the open chat's words).
-  useEffect(() => {
-    if (!lockView.unlocks) return;
-    setMemoryTick((tick) => tick + 1);
-    setNotesTick((tick) => tick + 1);
-    setRemindersTick((tick) => tick + 1);
-    setLogsTick((tick) => tick + 1);
-    setSettingsTick((tick) => tick + 1);
-    setConnectorsTick((tick) => tick + 1);
-    void reloadThreads().catch(() => undefined);
-  }, [lockView.unlocks]);
-
-  // Locked (now, by the idle timeout, or from another device's "Lock now"): the open chat's words go from the screen,
-  // reminder chips lose theirs, and Settings' connections reload without account names.
-  const lockedOnce = useRef(false);
-  const reloadAfterTurn = useRef(false);
-  useEffect(() => {
-    if (!locked) {
-      reloadAfterTurn.current = false;
-      return;
-    }
-    setFiredChips((current) => chipsWhileLocked(current, voiceLocale));
-    setReminderChips((current) => chipsWhileLocked(current, voiceLocale));
-    setConnectorsTick((tick) => tick + 1);
-    if (!lockedOnce.current) {
-      lockedOnce.current = true;
-      // At the start, the first load already asked for the chat as this session may see it.
-      if (!activeIdRef.current || !threads.length) return;
-    }
-    if (turnBusy()) {
-      // Mid-turn: the words go now, and the chat is read again (as the lock lets it) once the turn ends.
-      setMessages([]);
-      reloadAfterTurn.current = true;
-      return;
-    }
-    void reloadThreads().catch(() => undefined);
-  }, [locked]);
-  useEffect(() => {
-    if (streaming || !locked || !reloadAfterTurn.current) return;
-    reloadAfterTurn.current = false;
-    void reloadThreads().catch(() => undefined);
-  }, [streaming, locked]);
-
-  // In the Mac app: the stage unlocked or locked itself (its sheet, a spoken phrase, Lock now, the idle timeout).
-  // The app reads the lock again, so its own screens follow. A change the app told the page about isn't sent back.
-  const lockSeen = useRef<string | null>(null);
-  const hostLock = useRef<string | null>(null);
-  useEffect(() => {
-    if (nativePlatform() !== "macos") return;
-    const now = lockSignature(lockView.lock);
-    const before = lockSeen.current;
-    lockSeen.current = now;
-    if (stageLockChanged(before, now, hostLock.current)) postNative({ type: "lockChanged" });
-    if (now === hostLock.current) hostLock.current = null;
-  }, [lockView.lock]);
-
-  /** What was playing and what of it was heard, for the next message; null while locked (she's only stopped here). */
+  /** What was playing and what of it was heard, for the next message. */
   function interruptNow(): InterruptPayload | null {
-    const payload = interruptPayload({ queued: [...liveIds.current], playing: playingIdRef.current, heard: heardClips.current });
-    // Locked, the hub turns an interruption of a private chat away (423): it isn't sent.
-    return isLocked(lockStore.get().lock) ? null : payload;
+    return interruptPayload({ queued: [...liveIds.current], playing: playingIdRef.current, heard: heardClips.current });
   }
 
   /** The owner cut in (talking over her, a tap, or Space): what was cut off, then stop her and let the answering stream go. */
@@ -1842,9 +1726,10 @@ export default function App() {
     submit: sendVoice,
     speaking,
     cutOff,
-    // In the Mac app talking is native (it has its own barge-in): the page never listens over her there.
+    // In a browser, this browser's switch. In the Mac app's main window the page plays her voice, so only the
+    // page can hear the owner cut in: the app's own switch decides (its `talkOver` command, on until told).
     talkOver: {
-      enabled: () => !nativePlatform() && talkOverOn(),
+      enabled: () => talkOverEnabled(Boolean(nativePlatform())),
       duck: (on) => {
         playerRef.current?.duck(on ? DUCK_LEVEL : 1);
         setDucked(on);
@@ -1910,14 +1795,9 @@ export default function App() {
       // The camera button's "keep the camera on" didn't go through: the hub's own reason.
       setCameraBusy(false);
       setStatusText(command.message, true);
-    } else if (command.type === "lock") {
-      // Unlocked or locked in the Mac app: the stage's cookie follows its session, so read it again.
-      hostLock.current = lockSignature({ on: command.on, unlocked: command.unlocked });
-      const current = lockStore.get().lock;
-      if (current) lockStore.set({ ...current, on: command.on, unlocked: command.unlocked });
-      void lockStore.refresh().finally(() => {
-        hostLock.current = null;
-      });
+    } else if (command.type === "talkOver") {
+      // The Mac app's "Talk over her" switch: on load and whenever it changes.
+      setHostTalkOver(command.on);
     } else if (command.type === "swipe") {
       swipeDriver(command);
     } else if (command.type === "refresh") {
@@ -2131,7 +2011,7 @@ export default function App() {
   // A reminder she's saying isn't an answer to their last line: no "You …" above it.
   const heard =
     lastUser && !sayingReminderId && !visitingShown && (lastLine?.role === "user" || answering)
-      ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice", who: lastUser.source === "voice" ? voiceWho : null }
+      ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
       : null;
   const nameFor = (id: string) => displayNameFor(manifest, id);
   const anchored = new Set(lines.map((line) => line.id));
@@ -2246,12 +2126,9 @@ export default function App() {
    * The open drawer tab. Memoised on what it shows, so a streamed token or a page
    * re-render doesn't re-render the panel (Memory, Logs…) behind it.
    */
-  const lockedTab = locked && (railTab === "memory" || railTab === "notes" || railTab === "reminders" || railTab === "logs");
   const drawerPanel = useMemo(
     () =>
-      lockedTab ? (
-        <LockedPanel what={railTab as LockedWhat} onUnlock={() => void lockStore.requestUnlock("")} />
-      ) : railTab === "memory" ? (
+      railTab === "memory" ? (
         <MemoryPanel
           refreshKey={memoryTick}
           nameFor={nameFor}
@@ -2286,7 +2163,7 @@ export default function App() {
       ),
     // The callbacks use only state setters and refs, so they never go stale.
     // railOpen only matters to the Logs (they stop polling while the drawer is shut).
-    [railTab, lockedTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
+    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
   );
 
   return (
@@ -2314,7 +2191,6 @@ export default function App() {
           {title}
         </p>
         <HeadphonesSign />
-        <LockPill lock={lockView.lock} onUnlock={() => void lockStore.requestUnlock("")} onLock={() => void lockStore.lockNow()} />
         <div className="topbar-controls">
           {roundtable ? (
             <button type="button" className="pill leave-table" disabled={busyNow} onClick={() => void leaveTable()}>
@@ -2561,10 +2437,6 @@ export default function App() {
               marked={markedChats}
               busy={busyNow}
               onOpen={(id) => {
-                if (threads.find((chat) => chat.id === id)?.locked) {
-                  void openLockedChat(id);
-                  return;
-                }
                 stopAllSpeech();
                 void selectThread(id);
               }}
@@ -2683,11 +2555,6 @@ export default function App() {
           ) : null}
         </div>
       </main>
-
-      <UnlockSheet
-        native={nativePlatform() === "macos"}
-        onNativeUnlock={nativePlatform() === "macos" ? () => postNative({ type: "unlock" }) : undefined}
-      />
     </div>
   );
 }

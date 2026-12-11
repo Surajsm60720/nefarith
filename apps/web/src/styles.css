@@ -81,8 +81,7 @@
 /* Dark mode: the panels become raised night glass, so they belong to the stage. */
 @media (prefers-color-scheme: dark) {
   .menu,
-  .script-panel,
-  .unlock-sheet {
+  .script-panel {
     --paper: #1b1825;
     --paper-2: #282435;
     --surface: #23202e;

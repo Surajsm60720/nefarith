@@ -11,8 +11,6 @@ export type ChatSummary = {
   /** The newest message, or when the chat was made if it has none. */
   last_active_at?: string;
   message_count?: number;
-  /** The lock is on and this device is locked: a chat with private things in it, listed without its name. */
-  locked?: boolean;
 };
 
 const DAY_MS = 86_400_000;

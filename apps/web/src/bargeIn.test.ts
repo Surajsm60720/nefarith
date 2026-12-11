@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, it } from "vitest";
-import { bridgedSpeechMs, createBargeIn, headphonesIn, interruptHeader, interruptPayload, type BargeInEvent } from "./bargeIn.ts";
+import { afterEach, describe, it } from "vitest";
+import { bridgedSpeechMs, createBargeIn, headphonesIn, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type BargeInEvent } from "./bargeIn.ts";
+import { parseCommand } from "./nativeBridge.ts";
 
 const FRAME = 20;
 
@@ -128,5 +129,41 @@ describe("the talk-over default", () => {
     assert.equal(headphonesIn(["External Headphones"]), true);
     assert.equal(headphonesIn(["MacBook Pro Speakers"]), false);
     assert.equal(headphonesIn([""]), false);
+  });
+});
+
+describe("talking over her inside the Mac app", () => {
+  const stored = (value: string | null) => {
+    (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => value, setItem: () => undefined };
+  };
+  afterEach(() => {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+    setHostTalkOver(true);
+  });
+
+  it("reads the app's talkOver command", () => {
+    assert.deepEqual(parseCommand({ type: "talkOver", on: false }), { type: "talkOver", on: false });
+    assert.deepEqual(parseCommand({ type: "talkOver", on: true }), { type: "talkOver", on: true });
+    assert.equal(parseCommand({ type: "talkOver" }), null);
+    assert.equal(parseCommand({ type: "talkOver", on: "yes" }), null);
+  });
+
+  it("is on until the app says otherwise, then follows the last thing it said", () => {
+    stored(null);
+    assert.equal(talkOverEnabled(true), true);
+    setHostTalkOver(false);
+    assert.equal(talkOverEnabled(true), false);
+    setHostTalkOver(true);
+    assert.equal(talkOverEnabled(true), true);
+  });
+
+  it("ignores the browser's own choice in the app, and the app's in a browser", () => {
+    stored("off");
+    assert.equal(talkOverEnabled(true), true);
+    assert.equal(talkOverEnabled(false), false);
+    stored("on");
+    setHostTalkOver(false);
+    assert.equal(talkOverEnabled(true), false);
+    assert.equal(talkOverEnabled(false), true);
   });
 });

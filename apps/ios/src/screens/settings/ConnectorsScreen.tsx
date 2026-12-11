@@ -3,8 +3,6 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
 import { Callout, Row, Section, SymbolTile, Toggle, usePalette } from '../../components/ui'
-import { LockedNotice } from './LockedNotice'
-import { HubError } from '../../hub'
 import { RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { CONNECTOR_TILE, ConnectorIcon, QUIET_TILE } from './ConnectorIcon'
@@ -38,7 +36,6 @@ export function ConnectorsScreen() {
       await list.reload()
     } catch (error) {
       list.set(before)
-      if (error instanceof HubError && error.locked) return navigation.push('Unlock', { mode: 'unlock', note: 'Unlock to change connectors.' })
       setProblem(messageOf(error))
     }
   }
@@ -62,7 +59,6 @@ export function ConnectorsScreen() {
 
   return (
     <SubPage>
-      {list.state.value.locked ? <LockedNotice /> : null}
       <Section
         footer={forced ? 'Turned off where the hub runs (NEF_CONNECTORS=0).' : 'Each one stays off until you turn it on. Tokens and sign-ins stay on your Mac.'}
       >

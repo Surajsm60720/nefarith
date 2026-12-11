@@ -38,8 +38,6 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>To scan the pairing code shown on your Mac.</string>
-	<key>NSFaceIDUsageDescription</key>
-	<string>To unlock your memories, reminders and chats with Face ID instead of typing your passcode.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nefarith talks to the Mac or home server it runs on over your network.</string>
 	<key>NSMicrophoneUsageDescription</key>

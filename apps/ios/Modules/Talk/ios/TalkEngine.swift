@@ -313,27 +313,22 @@ final class TalkEngine {
         turnSpeechIds = []
         spokenTurn = true
         set(.sending)
-        // While locked, a chat with private things in it refuses an interruption (423): she was
-        // stopped here, and the message goes without it.
-        let interrupted = LockMirror.hidesPrivate ? nil : pendingInterrupt
+        let interrupted = pendingInterrupt
         pendingInterrupt = nil
         let path = "/api/threads/\(threadId)/listen"
         // The mic for talking over her opens now, so it's ready by her first word.
         prepareTalkOver()
-        runTurn(spoken: true, build: { hub in
+        runTurn(spoken: true) { hub in
             var request = try await HubHTTP.request(hub, path, method: "POST", body: wav, contentType: "audio/wav")
             if let interrupted { request.setValue(interrupted.header, forHTTPHeaderField: "x-nef-interrupted") }
             return request
-        }, retry: interrupted == nil ? nil : { hub in
-            // Locked since the screens last looked: the same words, without the interruption.
-            try await HubHTTP.request(hub, path, method: "POST", body: wav, contentType: "audio/wav")
-        })
+        }
     }
 
     // MARK: Typed
 
     func send(threadId: String, text: String, speak: Bool) {
-        let interrupted = threadId == self.threadId && !LockMirror.hidesPrivate ? interruptNow() : nil
+        let interrupted = threadId == self.threadId ? interruptNow() : nil
         cutOff()
         handsFree = false
         spokenTurn = false
@@ -360,13 +355,10 @@ final class TalkEngine {
         var message: [String: Any] = ["content": text, "speak": speak]
         if let interrupted { message["interrupted"] = ["speechIds": interrupted.speechIds, "heardText": interrupted.heardText] }
         let body = try? JSONSerialization.data(withJSONObject: message)
-        let plain = try? JSONSerialization.data(withJSONObject: ["content": text, "speak": speak])
         let path = "/api/threads/\(threadId)/messages"
-        runTurn(spoken: speak, build: { hub in
+        runTurn(spoken: speak) { hub in
             try await HubHTTP.request(hub, path, method: "POST", body: body, contentType: "application/json")
-        }, retry: interrupted == nil ? nil : { hub in
-            try await HubHTTP.request(hub, path, method: "POST", body: plain, contentType: "application/json")
-        })
+        }
     }
 
     // MARK: A turn
@@ -375,12 +367,11 @@ final class TalkEngine {
 
     private typealias Build = (StoredHub) async throws -> URLRequest
 
-    /// `retry`: the request again without the interruption, for a 423 (locked since the screens looked).
-    private func runTurn(spoken: Bool, build: @escaping Build, retry: Build? = nil) {
+    private func runTurn(spoken: Bool, _ build: @escaping Build) {
         let token = gen
         turnTask = Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.readTurn(token: token, spoken: spoken, build, retry: retry)
+            let outcome = await self.readTurn(token: token, spoken: spoken, build)
             // Her voice finishes before the turn counts as over. Each reply's clips are queued as
             // they arrive, so the next companion's first clip is fetched while this one still plays.
             await self.speechChain?.value
@@ -390,26 +381,18 @@ final class TalkEngine {
         }
     }
 
-    private func readTurn(token: Int, spoken: Bool, _ build: Build, retry: Build? = nil) async -> Outcome {
+    private func readTurn(token: Int, spoken: Bool, _ build: Build) async -> Outcome {
         guard let hub = HubStore.load() else {
             notice("notPaired", "Pair with your Mac first")
             return .failed
         }
         do {
-            var (bytes, response) = try await HubHTTP.bytes(try await build(hub))
+            let (bytes, response) = try await HubHTTP.bytes(try await build(hub))
             guard token == gen else { return .failed }
-            if response.statusCode == 423, let retry {
-                TalkDiagnostics.log("interrupted refused while locked: sending without it")
-                bytes.task.cancel()
-                LockMirror.unlocked = false
-                (bytes, response) = try await HubHTTP.bytes(try await retry(hub))
-                guard token == gen else { return .failed }
-            }
             guard response.statusCode == 200 else {
                 let message = await HubHTTP.message(bytes)
                 switch response.statusCode {
                 case 401: notice("unauthorized", "This iPhone was removed on the Mac. Pair it again.")
-                case 423: notice("locked", "Unlock to do that")
                 case 409: notice("busy", "She's still answering")
                 case 503: notice("voicesStarting", message.isEmpty ? "Voices are still starting" : message)
                 default: notice("failed", message.isEmpty ? "Something went wrong" : message)

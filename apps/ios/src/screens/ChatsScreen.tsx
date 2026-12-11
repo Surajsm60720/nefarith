@@ -3,11 +3,9 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Keyboard, Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Empty, SearchField } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Dot, Emblem, Header, Icon, Page, relativeTime, Row, useOnStage, usePalette } from '../components/ui'
+import { Button, Callout, Card, controlTint, Dot, Emblem, Header, Page, relativeTime, Row, useOnStage, usePalette } from '../components/ui'
 import { HubError, hubJson } from '../hub'
 import { agentFor, newThread, useApp } from '../state'
-import { LockedMark } from '../components/Locked'
-import { useLocked } from '../lock'
 import { useHubVersion } from '../sync'
 import { hex, space, withAlpha } from '../theme'
 
@@ -25,8 +23,6 @@ export type ThreadRow = {
   message_count: number
   /** 1 for a roundtable: all five answer together. */
   roundtable?: number
-  /** The lock is on and it has private things in it: listed as "Locked chat", opening it needs an unlock. */
-  locked?: boolean
 }
 
 type SearchResult = {
@@ -53,7 +49,6 @@ export function ChatsScreen() {
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState<Search>({ kind: 'idle' })
   const asked = useRef(0)
-  const locked = useLocked()
 
   const refresh = useCallback(async () => {
     try {
@@ -88,9 +83,8 @@ export function ChatsScreen() {
     return () => clearTimeout(timer)
   }, [trimmed, live])
 
-  const open = (thread: { id: string; title: string; locked?: boolean }, messageId?: string) => {
+  const open = (thread: { id: string; title: string }, messageId?: string) => {
     void Keyboard.dismiss()
-    if (thread.locked) return navigation.push('Unlock', { mode: 'unlock', note: 'Unlock to open this chat.' })
     navigation.push('Chat', { threadId: thread.id, title: thread.title || 'Chat', ...(messageId ? { messageId } : {}) })
   }
 
@@ -120,10 +114,9 @@ export function ChatsScreen() {
         />
       }
     >
-      {/* Search reads what was said: not while the lock is on. */}
-      {load.kind === 'ready' && count > 0 && !locked ? <SearchField placeholder="Search chats" onChange={setQuery} /> : null}
+      {load.kind === 'ready' && count > 0 ? <SearchField placeholder="Search chats" onChange={setQuery} /> : null}
 
-      {trimmed && !locked ? (
+      {trimmed ? (
         <SearchResults search={search} onOpen={open} />
       ) : load.kind === 'loading' ? (
         <Card>
@@ -147,10 +140,10 @@ export function ChatsScreen() {
             return (
               <Row
                 key={thread.id}
-                icon={thread.locked ? <LockedEmblem /> : <Emblem agent={agent} size={36} />}
-                title={thread.locked ? 'Locked chat' : thread.title || 'New chat'}
-                detail={thread.locked ? when || undefined : `${thread.roundtable ? 'Roundtable' : agent.displayName} · ${when}`}
-                right={here ? <Badge text="Talking here" color={hex(palette.dark ? agent.glow : agent.accent)} /> : thread.locked ? <LockedMark /> : undefined}
+                icon={<Emblem agent={agent} size={36} />}
+                title={thread.title || 'New chat'}
+                detail={`${thread.roundtable ? 'Roundtable' : agent.displayName} · ${when}`}
+                right={here ? <Badge text="Talking here" color={hex(palette.dark ? agent.glow : agent.accent)} /> : undefined}
                 chevron
                 onPress={() => open(thread)}
                 last={index === count - 1}
@@ -205,16 +198,6 @@ function SearchResults({ search, onOpen }: { search: Search; onOpen: (thread: { 
           )
         })}
       </Card>
-    </View>
-  )
-}
-
-/** A locked chat's sign in place of whoever it was with. */
-function LockedEmblem() {
-  const palette = usePalette()
-  return (
-    <View layout={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center' }} style={{ cornerRadius: 18, background: withAlpha(palette.secondary, 0.18) }}>
-      <Icon name="lock.fill" size={15} color={palette.secondary} />
     </View>
   )
 }

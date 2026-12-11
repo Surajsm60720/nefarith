@@ -214,3 +214,22 @@ export function setTalkOver(on: boolean) {
     // Remembering is a convenience: it's back to the guess next visit.
   }
 }
+
+// ---------- Inside the Mac app ----------
+
+/** The Mac app's own "Talk over her" switch, as its last `talkOver` command said; on until told (the Mac's default). */
+let hostTalkOver = true;
+
+/** The Mac app said its switch changed (nativeBridge.ts `talkOver`). */
+export function setHostTalkOver(on: boolean) {
+  hostTalkOver = on;
+}
+
+/**
+ * Whether the page listens over her now. Inside a native host the host's switch decides (when the owner
+ * talks through the main window, the page plays her voice, so only the page can hear them cut in);
+ * in a browser, this browser's own setting.
+ */
+export function talkOverEnabled(native: boolean): boolean {
+  return native ? hostTalkOver : talkOverOn();
+}

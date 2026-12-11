@@ -15,8 +15,8 @@
  *   { type: "cameraError", message }  the camera button's "keep the camera on" didn't go through: why (cameraMode.ts)
  *   { type: "stageModel", show, reason, why? }  show her 2D model, or her mark in its place (stageModel.ts)
  *   { type: "nowPlaying", playing, … }  music on the Mac: she sways to it (stageModel.ts)
- *   { type: "lock", on, unlocked }   "Lock memories and reminders" changed in the app (unlocked, locked, turned on or off):
- *                                        the stage reads GET /api/lock again (its cookie follows the app's session)
+ *   { type: "talkOver", on }         "Talk over her to interrupt" in the app's Settings, sent on load and on each change:
+ *                                        whether the page listens over her voice in conversation mode (bargeIn.ts)
  *   { type: "audioOutput", name, kind, headphones }  the Mac's sound moved to headphones or back (AudioOutputWatch.swift),
  *                                        only with "Notice headphones" on; kind: speakers | headphones | bluetooth | airpods | display | usb | other
  *
@@ -29,9 +29,6 @@
  *   { type: "drag" }                     mouse down on empty top bar: move the window
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
  *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
- *   { type: "unlock" }                   the stage's unlock sheet asked for the Mac's own unlock window (Touch ID)
- *   { type: "lockChanged" }              the stage unlocked or locked itself (its sheet, a spoken phrase, Lock now,
- *                                        the idle timeout): the Mac app reads GET /api/lock again
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
@@ -65,7 +62,7 @@ export type NativeCommand =
   | { type: "roundtable" }
   | { type: "open"; view: "memory" | "memory.waiting" | "notes" | "reminders" | "logs" | "chats" }
   | { type: "cameraError"; message: string }
-  | { type: "lock"; on: boolean; unlocked: boolean }
+  | { type: "talkOver"; on: boolean }
   | SwipeCommand;
 
 export type NativeMessage =
@@ -77,8 +74,6 @@ export type NativeMessage =
   | { type: "drag" }
   | { type: "zoom" }
   | { type: "open"; view: string }
-  | { type: "unlock" }
-  | { type: "lockChanged" }
   | { type: "openApp"; name: string; id?: string }
   | { type: "clipboard"; text: string }
   | { type: "turn" }
@@ -179,7 +174,7 @@ export function parseCommand(detail: unknown): NativeCommand | null {
     return { type: "open", view: d.view };
   }
   if (d.type === "cameraError" && typeof d.message === "string" && d.message) return { type: "cameraError", message: d.message.slice(0, 300) };
-  if (d.type === "lock" && typeof d.on === "boolean" && typeof d.unlocked === "boolean") return { type: "lock", on: d.on, unlocked: d.unlocked };
+  if (d.type === "talkOver" && typeof d.on === "boolean") return { type: "talkOver", on: d.on };
   if (d.type === "swipe") return parseSwipe(d);
   return null;
 }
@@ -258,7 +253,7 @@ export function clientHeaders(): Record<string, string> {
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
 export type ViewTarget =
-  | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "logs" | "settings"; section?: "connections" | "your-voice" }
+  | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "logs" | "settings"; section?: "connections" }
   | { kind: "script"; view: "chats" }
   | { kind: "native"; view: string };
 
@@ -269,7 +264,6 @@ export function viewTarget(view: unknown): ViewTarget | null {
     if (nativePlatform()) return { kind: "native", view };
     // In a browser, the page's own Settings holds what every surface shares (the voices, the connections).
     if (view === "settings.connectors") return { kind: "rail", tab: "settings", section: "connections" };
-    if (view === "settings.yourVoice") return { kind: "rail", tab: "settings", section: "your-voice" };
     return view === "settings" || view === "settings.voice" ? { kind: "rail", tab: "settings" } : null;
   }
   return null;

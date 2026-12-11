@@ -142,13 +142,6 @@ public enum ReminderAlerts {
             return
         }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        if response.statusCode == 423 {
-            // Locked: the list's words are private. What's scheduled already keeps its times, without its words.
-            LockMirror.on = true
-            LockMirror.unlocked = false
-            await redactScheduled()
-            return
-        }
         if response.statusCode == 401, json?["reason"] as? String == "unpaired" {
             // The Mac unlinked this phone: none of its reminders should ring here any more.
             TalkDiagnostics.log("reminders: unlinked, clearing")
@@ -160,14 +153,7 @@ public enum ReminderAlerts {
             return
         }
         let lists = ((json["pending"] as? [[String: Any]]) ?? []) + ((json["recent"] as? [[String: Any]]) ?? [])
-        // While the lock is on, nothing with words goes on the lock screen (even unlocked here: the
-        // phone's own lock screen is for anyone holding it). Scheduled without them.
-        let hide = LockMirror.on
-        let reminders = lists.compactMap(ReminderSchedule.Item.init(json:)).map { item in
-            var item = item
-            if hide { item.text = "" }
-            return item
-        }
+        let reminders = lists.compactMap(ReminderSchedule.Item.init(json:))
         let center = UNUserNotificationCenter.current()
         if reminders.contains(where: { $0.status == "pending" }), await !allowed(center) {
             TalkDiagnostics.log("reminders: notifications not allowed")
@@ -189,7 +175,6 @@ public enum ReminderAlerts {
                 TalkDiagnostics.log("reminders: couldn't schedule \(item.id): \(error.localizedDescription)")
             }
         }
-        if hide { await redactScheduled() }
         let scheduled = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(ReminderSchedule.prefix) }
         TalkDiagnostics.log("reminders: \(plan.add.count) scheduled, \(plan.remove.count) dropped, \(plan.clearDelivered.count) cleared; \(scheduled.count) waiting on the phone (ring=\(ring))")
         // Tell the hub what this phone rings for itself, so the Mac doesn't say those too. Only
@@ -218,19 +203,14 @@ public enum ReminderAlerts {
 
     private static let names = ["nef": "Nefarith", "yuri": "Yuri", "capella": "Capella", "amethyst": "Amethyst", "sonora": "Sonora"]
 
-    /// What a notification says while the lock is on: that there's a reminder, not what it is (the
-    /// hub's own words for a locked device).
-    static let lockedLine = "You have a reminder."
-
     /// `hubDueAt`: the reminder's time on the hub, when this rings at another (a Snooze tapped here).
     @MainActor private static func content(_ item: ReminderSchedule.Item, ring: Bool, hubDueAt: String? = nil) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        let hide = LockMirror.on || item.text.isEmpty
-        content.title = hide ? "Reminder" : item.agentId.flatMap { names[$0] } ?? "Reminder"
-        content.body = hide ? lockedLine : item.text
+        content.title = item.agentId.flatMap { names[$0] } ?? "Reminder"
+        content.body = item.text
         content.categoryIdentifier = category
         content.threadIdentifier = "reminders"
-        content.userInfo = ["id": item.id, "dueAt": item.dueAt, "hubDueAt": hubDueAt ?? item.dueAt, "text": hide ? "" : item.text, "ring": ring, "agentId": item.agentId ?? ""]
+        content.userInfo = ["id": item.id, "dueAt": item.dueAt, "hubDueAt": hubDueAt ?? item.dueAt, "text": item.text, "ring": ring, "agentId": item.agentId ?? ""]
         if ring {
             content.sound = .default
             content.interruptionLevel = .active
@@ -239,33 +219,6 @@ public enum ReminderAlerts {
             content.interruptionLevel = .passive
         }
         return content
-    }
-
-    /// The lock is on: every reminder notification waiting on the phone is put back at the same
-    /// time without its words, and delivered ones that show words are cleared (they rang already;
-    /// the list in the app has them once unlocked).
-    @MainActor static func redactScheduled() async {
-        let center = UNUserNotificationCenter.current()
-        for request in await center.pendingNotificationRequests() where request.identifier.hasPrefix(ReminderSchedule.prefix) {
-            let info = request.content.userInfo
-            guard !((info["text"] as? String) ?? "").isEmpty || request.content.body != lockedLine,
-                  let id = info["id"] as? Int, let dueAt = info["dueAt"] as? String,
-                  let next = (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate() ?? (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() else { continue }
-            let item = ReminderSchedule.Item(id: id, text: "", dueAt: dueAt, status: "pending", agentId: (info["agentId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, next.timeIntervalSinceNow), repeats: false)
-            let ring = info["ring"] as? Bool ?? self.ring
-            try? await center.add(UNNotificationRequest(identifier: request.identifier, content: content(item, ring: ring, hubDueAt: info["hubDueAt"] as? String), trigger: trigger))
-        }
-        let shown = await center.deliveredNotifications().filter {
-            $0.request.identifier.hasPrefix(ReminderSchedule.prefix) && $0.request.content.body != lockedLine
-        }
-        if !shown.isEmpty { center.removeDeliveredNotifications(withIdentifiers: shown.map(\.request.identifier)) }
-    }
-
-    /// The screens saw the lock change (`talk.setLockState`): what's scheduled follows at once.
-    @MainActor static func lockChanged() {
-        if LockMirror.on { Task { @MainActor in await redactScheduled() } }
-        sync()
     }
 
     @MainActor private static func clearAll() async {
@@ -377,7 +330,6 @@ public enum ReminderAlerts {
             let until = kind == .snooze ? ISO8601DateFormatter().string(from: now.addingTimeInterval(Double(ReminderAlerts.snoozeMinutes) * 60)) : nil
             let action = PendingReminderAction(id: shown.id, kind: kind, dueAt: shown.hubDueAt, until: until, at: now)
             let agentId = (content.userInfo["agentId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            // Its words as the hub gave them ("" while the lock hid them), never the locked line.
             await ReminderAlerts.act(action, text: content.userInfo["text"] as? String ?? content.body, agentId: agentId)
         }
     }

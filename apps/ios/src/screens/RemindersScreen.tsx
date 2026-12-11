@@ -4,8 +4,6 @@ import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
 import { Button, Callout, Card, controlTint, Footnote, Icon, Row, Section, SymbolTile, useOnStage, usePalette } from '../components/ui'
-import { LockedCard } from '../components/Locked'
-import { useLocked } from '../lock'
 import { loadReminders, localInput, messageOf, reminders as api, useLive, type Reminder } from '../library'
 import { agentFor } from '../state'
 import { hex, space } from '../theme'
@@ -21,7 +19,6 @@ export function RemindersScreen() {
   const palette = usePalette()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const { load, reload } = useLive(loadReminders, ['reminders', 'reminder'])
-  const locked = useLocked() || (load.kind === 'failed' && load.locked === true)
   const [busy, setBusy] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [now, setNow] = useState(Date.now())
@@ -43,14 +40,6 @@ export function RemindersScreen() {
     } finally {
       setBusy(null)
     }
-  }
-
-  if (locked) {
-    return (
-      <StackPage>
-        <LockedCard text="Your reminders are hidden while the lock is on. They still go off, as “You have a reminder.”" />
-      </StackPage>
-    )
   }
 
   if (load.kind !== 'ready') {

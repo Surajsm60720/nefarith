@@ -11,13 +11,11 @@ import { useHubVersion, type HubEvent } from './sync'
 
 // MARK: Loading with live refresh
 
-/** `locked`: the hub's lock hides it (423); shown as locked, never with the last list kept. */
-export type Load<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string; locked?: boolean }
+export type Load<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string }
 
 /**
  * Loads `fetcher` now, again when one of `events` arrives (or the stream comes back), and on
- * `reload()`. A refetch keeps the last list on screen; a failure only replaces it if there was none,
- * except the lock: once it hides the list, nothing of it stays on screen.
+ * `reload()`. A refetch keeps the last list on screen; a failure only replaces it if there was none.
  */
 export function useLive<T>(fetcher: () => Promise<T>, events: string[], filter?: (event: HubEvent) => boolean): { load: Load<T>; reload: () => Promise<void>; set: (value: T) => void } {
   const [load, setLoad] = useState<Load<T>>({ kind: 'loading' })
@@ -27,7 +25,6 @@ export function useLive<T>(fetcher: () => Promise<T>, events: string[], filter?:
       const value = await fetcher()
       setLoad({ kind: 'ready', value })
     } catch (error) {
-      if (error instanceof HubError && error.locked) return setLoad({ kind: 'failed', message: error.message, locked: true })
       setLoad((current) => (current.kind === 'ready' ? current : { kind: 'failed', message: messageOf(error, 'Couldn’t load this.') }))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   addFiredChip,
-  chipsWhileLocked,
   backoffMs,
   chipLabel,
   chipText,
@@ -495,27 +494,5 @@ describe("when a nudge counts as seen", () => {
     t.seen.tick([], true, 100);
     t.seen.tick([4], true, 3000);
     expect(t.posted).toEqual([]);
-  });
-});
-
-describe("chipsWhileLocked", () => {
-  const fired = { key: "fired-1", kind: "fired" as const, afterId: "m1", reminderId: 1, text: "Call the dentist", dueLocal: "" };
-  const set = { key: "set-2", kind: "set" as const, afterId: "m2", reminderId: 2, text: "Pay rent", dueLocal: "Fri 9:00" };
-
-  it("keeps Done and Snooze but not the words, and drops the notes under replies", () => {
-    const out = chipsWhileLocked([fired, set]);
-    expect(out).toEqual([{ ...fired, text: "You have a reminder.", locked: true }]);
-    expect(JSON.stringify(out)).not.toContain("dentist");
-    expect(JSON.stringify(out)).not.toContain("rent");
-  });
-
-  it("says it in Japanese when she speaks Japanese", () => {
-    expect(chipsWhileLocked([fired], "jp")[0].text).toBe("リマインダーがあります。");
-  });
-
-  it("leaves chips that already hide their words as they are", () => {
-    const locked = { ...fired, text: "You have a reminder.", locked: true };
-    const chips = [locked];
-    expect(chipsWhileLocked(chips)).toBe(chips);
   });
 });

@@ -65,8 +65,7 @@ type Props = {
   cameraLabel?: string;
   onCameraOff?: () => void;
   /** What the owner just said, shown above her line while she answers. */
-  /** `who`: she took the voice for someone else (a guest's name, or "Someone else"). */
-  heard?: { text: string; gloss?: string; spoken: boolean; who?: string | null } | null;
+  heard?: { text: string; gloss?: string; spoken: boolean } | null;
   /** Memory notes from this turn, above the dialogue box. */
   notes?: ReactNode;
   /** Small actions under her line (Done and Snooze for a reminder she just said). */
@@ -228,7 +227,7 @@ export function Stage({
         ) : null}
         {heard ? (
           <p className="heard">
-            <span className="heard-label">{heard.who ? `${heard.who} said` : heard.spoken ? "You said" : "You"}</span>
+            <span className="heard-label">{heard.spoken ? "You said" : "You"}</span>
             <span className="heard-text" lang={isMostlyJapanese(heard.text) ? "ja" : undefined}>
               {heard.text}
             </span>

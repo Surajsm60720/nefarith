@@ -97,47 +97,7 @@ final class HybridTalk: HybridTalkSpec {
         return link
     }
 
-    // MARK: Voices and the lock
-
-    func recordClip(maxSeconds: Double, onLevel: any Callback<(Double), Void>) throws -> any Promise<RecordedClip> {
-        .async {
-            let clip = try await ClipRecorder.shared.record(maxSeconds: max(1, min(maxSeconds, 12))) { level in
-                onLevel.callAndForget(level)
-            }
-            return RecordedClip(path: clip.path, seconds: clip.seconds, heard: clip.heard)
-        }
-    }
-
-    func finishClip() throws {
-        DispatchQueue.main.async { ClipRecorder.shared.finish() }
-    }
-
-    func cancelClip() throws {
-        DispatchQueue.main.async { ClipRecorder.shared.cancel() }
-    }
-
-    func postClip(path: String, route: String, method: String, headersJson: String) throws -> any Promise<HubReply> {
-        // Only the hub's own routes, never another address.
-        guard route.hasPrefix("/api/") else { throw ClipRecorder.Failure.busy }
-        let headers = (try? JSONSerialization.jsonObject(with: Data(headersJson.utf8))) as? [String: String] ?? [:]
-        return .async {
-            let (status, body) = await ClipRecorder.post(path: path, route: route, method: method, headers: headers)
-            return HubReply(status: Double(status), body: body)
-        }
-    }
-
-    func discardClip(path: String) throws {
-        ClipRecorder.discard(path: path)
-    }
-
-    func setLockState(on: Bool, unlocked: Bool) throws {
-        DispatchQueue.main.async {
-            let changed = LockMirror.on != on || LockMirror.unlocked != unlocked
-            LockMirror.on = on
-            LockMirror.unlocked = unlocked
-            if changed { ReminderAlerts.lockChanged() }
-        }
-    }
+    // MARK: Talking over her
 
     func talkOverPrefs() throws -> TalkOverPrefs {
         TalkOverPrefs(on: TalkOverSettings.on, speaker: TalkOverSettings.speaker, bluetooth: TalkOverSettings.bluetooth)
@@ -147,31 +107,6 @@ final class HybridTalk: HybridTalkSpec {
         TalkOverSettings.on = prefs.on
         TalkOverSettings.speaker = prefs.speaker
         TalkOverSettings.bluetooth = prefs.bluetooth
-    }
-
-    func biometry() throws -> String {
-        BiometricPasscode.kind()
-    }
-
-    func hasBiometricPasscode() throws -> Bool {
-        guard let hub = HubStore.load() else { return false }
-        return BiometricPasscode.has(account: hub.id)
-    }
-
-    func saveBiometricPasscode(passcode: String) throws -> Bool {
-        guard let hub = HubStore.load(), passcode.count >= 4, passcode.count <= 8, passcode.allSatisfy(\.isASCII), passcode.allSatisfy(\.isNumber) else { return false }
-        return BiometricPasscode.save(passcode, account: hub.id)
-    }
-
-    func biometricPasscode(reason: String) throws -> any Promise<String> {
-        guard let hub = HubStore.load() else { return .async { "" } }
-        let account = hub.id
-        return .async { await BiometricPasscode.read(account: account, reason: reason) ?? "" }
-    }
-
-    func forgetBiometricPasscode() throws {
-        guard let hub = HubStore.load() else { return }
-        BiometricPasscode.forget(account: hub.id)
     }
 
     func audioRoute() throws -> AudioRoute {

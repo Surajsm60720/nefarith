@@ -14,11 +14,6 @@ import { ConnectorScreen } from './screens/settings/ConnectorScreen'
 import { ConnectorsScreen } from './screens/settings/ConnectorsScreen'
 import { LanguageScreen } from './screens/settings/LanguageScreen'
 import { NicknamesScreen } from './screens/settings/NicknamesScreen'
-import { EnrolScreen } from './screens/settings/EnrolScreen'
-import { YourVoiceScreen } from './screens/settings/YourVoiceScreen'
-import { UnlockScreen, unlockTitle, type UnlockMode } from './screens/UnlockScreen'
-import { refreshLock } from './lock'
-import type { EnrolWho } from './lockWords'
 import type { MemoryFilter, MemoryKind } from './library'
 import { refreshConnection, useApp } from './state'
 import { reconnectNow, startSync, stopSync } from './sync'
@@ -39,11 +34,6 @@ export type RootRoutes = {
   Nicknames: undefined
   Connectors: undefined
   Connector: { id: string; title: string }
-  YourVoice: undefined
-  /** Reading lines to set up a voice. */
-  Enrol: { who: EnrolWho }
-  /** The unlock sheet, or the passcode for a lock setting. `note` replaces its line. */
-  Unlock: { mode: UnlockMode; note?: string }
 }
 
 const Root = createStackNavigator<RootRoutes>()
@@ -80,10 +70,7 @@ export function App() {
     return () => stopSync()
   }, [paired])
   useEffect(() => {
-    if (online) {
-      reconnectNow()
-      void refreshLock()
-    }
+    if (online) reconnectNow()
   }, [online])
 
   if (!paired) return <PairScreen />
@@ -104,17 +91,6 @@ export function App() {
         <Root.Screen name="Nicknames" component={NicknamesScreen} options={{ title: 'Nicknames' }} />
         <Root.Screen name="Connectors" component={ConnectorsScreen} options={{ title: 'Connections' }} />
         <Root.Screen name="Connector" component={ConnectorScreen} options={({ route }) => ({ title: route.params.title })} />
-        <Root.Screen name="YourVoice" component={YourVoiceScreen} options={{ title: 'Your Voice' }} />
-        <Root.Screen
-          name="Enrol"
-          component={EnrolScreen}
-          options={({ route }) => ({ title: route.params.who.kind === 'guest' ? 'Add a Voice' : 'Your Voice', presentation: 'modal', sheetGrabberVisible: true })}
-        />
-        <Root.Screen
-          name="Unlock"
-          component={UnlockScreen}
-          options={({ route }) => ({ title: unlockTitle(route.params.mode), presentation: 'modal', sheetGrabberVisible: true })}
-        />
       </Root.Navigator>
     </NavigationContainer>
   )

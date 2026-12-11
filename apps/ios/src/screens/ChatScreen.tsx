@@ -3,7 +3,6 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { createListDataSource, List, Text, useSafeAreaInsets, View, type ListRenderers } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
-import { LockedCard } from '../components/Locked'
 import { Backdrop, Button, Callout, controlTint, Dot, Emblem, Icon, usePalette, useTap } from '../components/ui'
 import { HubError, hubJson } from '../hub'
 import { agentFor, setThread, useApp } from '../state'
@@ -29,7 +28,7 @@ type ThreadDetail = { thread: { id: string; title: string; active_agent_id: stri
 
 type Rows = { message: { message: Message; showName: boolean; found: boolean } }
 
-type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { kind: 'failed'; message: string; gone: boolean; locked?: boolean }
+type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { kind: 'failed'; message: string; gone: boolean }
 
 /** The newest this many messages are shown; older ones stay on the Mac. */
 const SHOWN = 300
@@ -115,11 +114,6 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
       }
       setLoad({ kind: 'ready', detail })
     } catch (error) {
-      // Locked: nothing of it stays on screen.
-      if (error instanceof HubError && error.locked) {
-        lastKey.current = null
-        return setLoad({ kind: 'failed', gone: false, locked: true, message: error.message })
-      }
       const gone = error instanceof HubError && error.status === 404
       setLoad((previous) =>
         previous.kind === 'ready' && !gone
@@ -169,8 +163,6 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
             <Text fontSize={15} color={palette.secondary} textAlign="center" iosRenderer="label">
               Loading…
             </Text>
-          ) : load.kind === 'failed' && load.locked ? (
-            <LockedCard text="This chat has your private things in it. She can still talk with anyone here, in a new chat." />
           ) : load.kind === 'failed' ? (
             <View layout={{ gap: space.m }}>
               <Callout symbol={load.gone ? 'trash' : 'wifi.exclamationmark'} text={load.message} color={load.gone ? palette.secondary : palette.warn} />

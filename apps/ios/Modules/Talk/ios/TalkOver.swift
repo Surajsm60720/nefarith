@@ -50,27 +50,6 @@ enum TalkOverSettings {
     }
 }
 
-/// The lock as the screens last saw it (`GET /api/lock`). While it's on and this phone isn't
-/// unlocked, an interruption isn't sent with the next message (the hub answers 423 for a chat
-/// with private things in it), and reminder notifications carry no words.
-enum LockMirror {
-    private static let onKey = "nef.lock.on"
-    private static let unlockedKey = "nef.lock.unlocked"
-
-    static var on: Bool {
-        get { UserDefaults.standard.bool(forKey: onKey) }
-        set { UserDefaults.standard.set(newValue, forKey: onKey) }
-    }
-
-    static var unlocked: Bool {
-        get { UserDefaults.standard.bool(forKey: unlockedKey) }
-        set { UserDefaults.standard.set(newValue, forKey: unlockedKey) }
-    }
-
-    /// Private things are hidden from this phone right now.
-    static var hidesPrivate: Bool { on && !unlocked }
-}
-
 /// One chunk of mic audio at 16 kHz mono, stamped with when it was captured (host seconds).
 struct MicChunk: Sendable {
     var samples: [Float]

@@ -3,7 +3,6 @@ import { MMKV } from 'nitro-mmkv'
 import { checkConnection, currentHub, hubJson, type Connection } from './hub'
 import { stageAgentFor } from './components/stage/stageHold'
 import { talk } from './talk'
-import { refreshLock } from './lock'
 
 /**
  * The app's state, in one small store the screens read with `useApp`. The voice comes from
@@ -239,16 +238,6 @@ talk.addOnEventListener((name, data) => {
     case 'ended':
       voiceOver()
       setVoice({ phase: 'idle', conversing: false })
-      break
-    case 'lock':
-      // The unlock words were said as an ordinary turn: unlocked, or not the owner's voice.
-      void refreshLock()
-      setVoice({
-        notice:
-          payload.voiceUnlock === 'unlocked'
-            ? { kind: 'unlocked', text: 'Unlocked', at: Date.now() }
-            : { kind: 'locked', text: 'That didn’t sound like you. Use your passcode.', at: Date.now() },
-      })
       break
     case 'link':
       if (linkHandlers.size) {

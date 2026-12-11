@@ -205,14 +205,6 @@ export function reconnectNow() {
   void connect()
 }
 
-/**
- * An event from this phone itself, to the same listeners (`lock`: unlocked or locked here, so
- * every screen refetches what it can now see).
- */
-export function emitLocal(name: string, data: unknown = null) {
-  emit({ name, data })
-}
-
 /** Called for each event the hub sends. Returns the unsubscribe. */
 export function onHubEvent(listener: Listener): () => void {
   listeners.add(listener)

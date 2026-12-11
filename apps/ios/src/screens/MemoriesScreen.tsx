@@ -4,8 +4,6 @@ import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Chips, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
 import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, SymbolTile, useOnStage, usePalette, useTap } from '../components/ui'
-import { LockedCard } from '../components/Locked'
-import { useLocked } from '../lock'
 import { filterMemories, kindLabel, kindSymbol, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, useLive, type Memory, type MemoryFilter, type MemoryKind } from '../library'
 import { agentFor } from '../state'
 import { hex, space } from '../theme'
@@ -38,7 +36,6 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
   const [busy, setBusy] = useState<number | null>(null)
   const [error, setError] = useState('')
   const { load, reload } = useLive(loadMemories, ['memory', 'memories'])
-  const locked = useLocked() || (load.kind === 'failed' && load.locked === true)
 
   const all = load.kind === 'ready' ? load.value : []
   const shown = filterMemories(all, filter)
@@ -55,14 +52,6 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
     } finally {
       setBusy(null)
     }
-  }
-
-  if (locked) {
-    return (
-      <StackPage>
-        <LockedCard text="Your memories are hidden while the lock is on. She can still chat with anyone here." />
-      </StackPage>
-    )
   }
 
   return (

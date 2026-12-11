@@ -10,8 +10,7 @@ import { refreshConnection, setSpeakReplies, unlink, useApp } from '../state'
 import { talk } from '../talk'
 import { hex, space } from '../theme'
 import { languageTitle, useHubResource, type CastMember, type ConnectorList, type SharedSettings } from './settings/shared'
-import { useLock } from '../lock'
-import { isLocked } from '../lockWords'
+import { TalkOverSection } from './settings/TalkOverSection'
 
 /**
  * The phone's settings: which Mac it talks to and how well, talking, the reply language and
@@ -31,7 +30,6 @@ const TILE = {
   connector: hex('#30B0C7'),
   language: hex('#0A84FF'),
   names: hex('#BF5AF2'),
-  voice: hex('#FF375F'),
 }
 
 export function SettingsScreen() {
@@ -48,7 +46,6 @@ export function SettingsScreen() {
   const cast = useHubResource<{ agents: CastMember[] }>('/api/agents', ['names'])
   const list = useHubResource<ConnectorList>('/api/connectors', ['connectors', 'settings'])
   const actionUsed = useActionButtonLastUsed()
-  const lock = useLock()
 
   const check = async () => {
     setChecking(true)
@@ -157,6 +154,8 @@ export function SettingsScreen() {
         />
       </Section>
 
+      <TalkOverSection />
+
       <Section header="Shared with your Mac" footer="Changes here show on your Mac and the web, and theirs show here.">
         <Row
           icon={<SymbolTile name="character.bubble.fill" color={TILE.language} />}
@@ -171,23 +170,6 @@ export function SettingsScreen() {
           detail={names ?? (online ? 'Loading…' : 'Shown when your Mac is reachable')}
           chevron
           onPress={online ? () => navigation.push('Nicknames') : undefined}
-        />
-        <Row
-          icon={<SymbolTile name="person.wave.2.fill" color={TILE.voice} />}
-          title="Your voice"
-          detail={
-            !online
-              ? 'Shown when your Mac is reachable'
-              : !lock
-                ? 'Knowing your voice, and the lock'
-                : !lock.on
-                  ? 'Lock is off'
-                  : isLocked(lock)
-                    ? 'Locked'
-                    : 'Unlocked on this iPhone'
-          }
-          chevron
-          onPress={online ? () => navigation.push('YourVoice') : undefined}
         />
         <Row
           icon={<SymbolTile name="powerplug.fill" color={TILE.connector} />}

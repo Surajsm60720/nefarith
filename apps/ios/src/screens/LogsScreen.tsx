@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MMKV } from 'nitro-mmkv'
 import { Text, View } from 'nitro-ui-renderer'
 import { Empty, StackPage } from '../components/library-ui'
-import { LockedCard } from '../components/Locked'
-import { useLocked } from '../lock'
 import { Button, Callout, Card, controlTint, Footnote, Icon, useOnStage, usePalette, useTap } from '../components/ui'
 import { loadUsageCsv, loadUsageReport, messageOf } from '../library'
 import {
@@ -125,21 +123,6 @@ export function LogsScreen() {
   const busy = state.kind === 'loading' || (state.kind === 'ready' && state.stale)
   const refresh = () => setRefreshes((n) => n + 1)
   const report = state.kind === 'ready' ? state.report : null
-  // Unlocked again: look again (the last look was refused).
-  const locked = useLocked()
-  const wasLocked = useRef(locked)
-  useEffect(() => {
-    if (wasLocked.current && !locked) setRefreshes((n) => n + 1)
-    wasLocked.current = locked
-  }, [locked])
-
-  if (locked) {
-    return (
-      <StackPage>
-        <LockedCard text="Your logs are hidden while the lock is on." />
-      </StackPage>
-    )
-  }
 
   return (
     <StackPage>

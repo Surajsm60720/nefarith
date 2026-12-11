@@ -19,23 +19,9 @@ export class HubError extends Error {
     message: string,
     readonly status: number,
     readonly reason?: string,
-    /** The rest of the hub's error body (`triesLeft`, `retryAfter`). */
-    readonly data: Record<string, unknown> = {},
   ) {
     super(message)
   }
-
-  /** The lock is on and this phone isn't unlocked (or a change needs the passcode again). */
-  get locked(): boolean {
-    return this.status === 423
-  }
-}
-
-/** Told about every 423, so the lock's state (lock.ts) follows without a request of its own. */
-let onLocked: ((reason: string) => void) | null = null
-
-export function setLockedHandler(handler: (reason: string) => void) {
-  onLocked = handler
 }
 
 type HubResponse = Awaited<ReturnType<typeof fetch>>
@@ -117,21 +103,14 @@ export async function hubFetch(path: string, init: { method?: Method; body?: unk
   if (!res.ok) {
     let message = ''
     let reason: string | undefined
-    let data: Record<string, unknown> = {}
     try {
       const body = (await res.json()) as Record<string, unknown> | null
-      data = body ?? {}
       message = typeof body?.error === 'string' ? body.error : ''
       reason = typeof body?.reason === 'string' ? body.reason : undefined
     } catch {
       // not JSON
     }
-    if (res.status === 423) {
-      onLocked?.(reason ?? 'locked')
-      // The hub's 423 says "locked" as its error: put it in the owner's words.
-      if (message === 'locked' || !message) message = reason === 'passcode-needed' ? 'Enter your passcode to do that.' : 'Locked. Unlock first.'
-    }
-    throw new HubError(message || `The hub said ${res.status}`, res.status, reason, data)
+    throw new HubError(message || `The hub said ${res.status}`, res.status, reason)
   }
   return res
 }
