@@ -136,6 +136,12 @@ IRODORI_ID = voice_model("irodori").repo
 IRODORI_REV = voice_model("irodori").revision
 IRODORI_RATE = 48000
 IRODORI_SEED = 7
+# A caption voice is made fresh for every piece, so its pitch wanders with the words. With a
+# target ("pitchHz" in her Japanese voice), a piece outside target ± IRODORI_BAND_HZ is rendered
+# again with the next seed (at most IRODORI_RETRIES more) and the closest take is kept: steadier
+# without pitch-shifting, which makes Irodori sound robotic.
+IRODORI_BAND_HZ = float(os.environ.get("NEF_IRODORI_BAND_HZ", "15"))
+IRODORI_RETRY_SEEDS = (11, 23)
 IRODORI_REF_TEXT = "うん、ちゃんと聞いてるよ。今日あったこと、ゆっくり話して。次にどうするか、一緒に考えよう。"
 TTS_REPOS = {
     "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
@@ -562,6 +568,27 @@ def irodori_reference(key: str, caption: str) -> Path:
     return path
 
 
+def steady_take(model, piece: str, voice: dict, target: float, guard: RenderGuard) -> np.ndarray:
+    """One piece, re-rendered with other seeds while its pitch is outside the band; the closest take."""
+    best: tuple[float, np.ndarray] | None = None
+    for attempt, seed in enumerate((IRODORI_SEED, *IRODORI_RETRY_SEEDS)):
+        # Retries never risk the reply's deadline: past half of it, the closest take so far stands.
+        if attempt and guard.clock() - guard.started > guard.deadline_s / 2:
+            break
+        parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in guard.watch(locked(model.generate(text=piece, seed=seed, **voice)))]
+        audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+        f0 = median_f0(audio, IRODORI_RATE) if audio.size else 0.0
+        miss = abs(f0 - target) if f0 else float("inf")
+        if attempt:
+            print(f"irodori: seed {seed} {f0:.0f} Hz (target {target:.0f})", flush=True)
+        if best is None or miss < best[0]:
+            best = (miss, audio)
+        if miss <= IRODORI_BAND_HZ:
+            break
+    assert best is not None
+    return best[1]
+
+
 def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
     """Irodori audio piece by piece (it renders a piece whole), resampled to SAMPLE_RATE."""
     from scipy.signal import resample_poly
@@ -569,6 +596,7 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
     caption = str(ja.get("caption") or "").strip()
     ref = irodori_reference(key, caption) if ja.get("mode") == "clone" else None
     model = tts.get("irodori")
+    target = float(ja.get("pitchHz") or 0)
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
     pieces = clone_pieces(text, PIECE_CHARS)
     for index, piece in enumerate(pieces):
@@ -576,11 +604,17 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
             yield gap
         voice = {"ref_audio": str(ref)} if ref else {"caption": caption}
         edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
-        for result in guard.watch(locked(model.generate(text=piece, seed=IRODORI_SEED, **voice))):
-            audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+        if target and not ref:
+            audio = steady_take(model, piece, voice, target, guard)
             samples = edges.push(resample_poly(audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
             if samples.size:
                 yield samples
+        else:
+            for result in guard.watch(locked(model.generate(text=piece, seed=IRODORI_SEED, **voice))):
+                audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+                samples = edges.push(resample_poly(audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
+                if samples.size:
+                    yield samples
         tail = edges.flush()
         if tail.size:
             yield tail

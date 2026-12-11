@@ -19,7 +19,8 @@ export type VoiceMood = "quiet" | "bright" | "concerned";
  * caption, made fresh on every line ("caption") or cloned from one reference Irodori made from
  * it ("clone").
  */
-export type JapaneseVoice = { engine: "irodori"; mode: "caption" | "clone"; caption: string };
+/** `pitchHz`: with a caption voice, pieces far from it are rendered again with another seed (serve.py steady_take). */
+export type JapaneseVoice = { engine: "irodori"; mode: "caption" | "clone"; caption: string; pitchHz?: number };
 
 /** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */
 export type VoiceDesign = {
@@ -74,7 +75,10 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       ja: {
         engine: "irodori",
         mode: "caption",
-        caption: "二十代半ばの女性。低めで温かく、少しハスキーな声。落ち着いていて、ゆったりと、少しクールに話す。",
+        // Not husky or unhurried: with those she drifted toward an older woman (owner, 11 Dec). Picked by ear.
+        caption: "二十代半ばの女性。低めで落ち着いた、温かく澄んだ若々しい声。少しクールに、自然なテンポで話す。",
+        // Brighter, but kept below ~245 Hz, where Irodori starts to sound robotic.
+        pitchHz: 228,
       },
       base: "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. Relaxed, laid-back and dry, unhurried.",
       moods: {
