@@ -163,6 +163,8 @@ final class MacCapture {
                 let picture: Picture
                 if request.kind == .screen {
                     picture = try await Self.screen(maxEdge: request.maxEdge, ownPID: ProcessInfo.processInfo.processIdentifier)
+                    // Taken: the edge of that screen lights up in her colour, so the owner sees it was looked at.
+                    LookGlow.play(on: picture.displayID, tint: NSColor(hex: model.onStage.glowHex))
                 } else if let fromLive {
                     let ready = liveReady
                     picture = try await Self.within(CaptureRules.cameraSeconds) {
@@ -226,6 +228,8 @@ final class MacCapture {
         var jpeg: Data
         var width: Int
         var height: Int
+        /// The display a screen picture came from (0 for the camera).
+        var displayID: CGDirectDisplayID = 0
     }
 
     struct CaptureFailure: Error {}
@@ -249,7 +253,9 @@ final class MacCapture {
         config.showsCursor = false
         config.capturesAudio = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        return try picture(from: image, maxEdge: maxEdge)
+        var taken = try picture(from: image, maxEdge: maxEdge)
+        taken.displayID = display.displayID
+        return taken
     }
 
     // MARK: Camera

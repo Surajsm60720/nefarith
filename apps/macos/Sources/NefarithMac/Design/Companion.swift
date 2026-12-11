@@ -51,13 +51,15 @@ enum Companion: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 
     /// A lighter tone of the accent that reads on the night stage and in dark mode.
-    var glow: Color {
+    var glow: Color { Color(hex: glowHex) }
+
+    var glowHex: UInt32 {
         switch self {
-        case .nef: Color(hex: 0x6FC7C1)
-        case .yuri: Color(hex: 0xB9A6E3)
-        case .capella: Color(hex: 0xF0899B)
-        case .amethyst: Color(hex: 0x9C8CF0)
-        case .sonora: Color(hex: 0xFFC163)
+        case .nef: 0x6FC7C1
+        case .yuri: 0xB9A6E3
+        case .capella: 0xF0899B
+        case .amethyst: 0x9C8CF0
+        case .sonora: 0xFFC163
         }
     }
 
@@ -83,6 +85,17 @@ extension Color {
             green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255,
             opacity: opacity
+        )
+    }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        self.init(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha
         )
     }
 }
