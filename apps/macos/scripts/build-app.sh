@@ -14,6 +14,9 @@ REPO="${PKG:h:h}"
 CONFIG=release
 [[ "${1:-}" == "--debug" ]] && CONFIG=debug
 
+# The stage page the hub serves (dist/web): rebuilt every time, so the app never shows a stale page.
+(cd "$REPO" && npm run -s build)
+
 cd "$PKG"
 swift build -c "$CONFIG" --product Nefarith
 BIN="$(swift build -c "$CONFIG" --show-bin-path)/Nefarith"
