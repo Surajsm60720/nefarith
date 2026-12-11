@@ -159,6 +159,24 @@ describe("the lock, after the security review", () => {
     assert.equal((await app.inject({ method: "POST", url: "/api/speech/stop", payload: { ids: ["x"] } })).statusCode, 200);
   });
 
+  it("while locked, the Mac app can put back tokens for a connector that's on, but can't sign in anew", async () => {
+    await macWithPasscode();
+    const listed = (await app.inject({ method: "GET", url: "/api/connectors", headers: mac })).json() as ConnectorsView;
+    let enabled: string | null = null;
+    for (const connector of listed.connectors.filter((entry) => entry.accounts.length === 0)) {
+      const res = await app.inject({ method: "PATCH", url: `/api/connectors/${connector.id}`, headers: mac, payload: { enabled: true } });
+      if (res.statusCode === 200) { enabled = connector.id; break; }
+    }
+    assert.ok(enabled, "some connector could be turned on");
+    assert.equal((await app.inject({ method: "POST", url: "/api/lock/lock", headers: mac })).statusCode, 200);
+    // The restore after a hub start: not refused for the lock (whatever the token itself makes of it).
+    const restore = await app.inject({ method: "PUT", url: `/api/connectors/${enabled}/secrets`, headers: mac, payload: { token: "kept-token" } });
+    assert.notEqual(restore.statusCode, 423, restore.body);
+    // A new sign-in, or a page, is still the lock's.
+    assert.equal((await app.inject({ method: "PUT", url: `/api/connectors/${enabled}/accounts/new/secrets`, headers: mac, payload: { token: "x" } })).statusCode, 423);
+    assert.equal((await app.inject({ method: "PUT", url: `/api/connectors/${enabled}/secrets`, payload: { token: "x" } })).statusCode, 423);
+  });
+
   it("another chat backend, or more connector access, needs the passcode fresh even when unlocked", async () => {
     // Touch ID: unlocked, but not a fresh passcode.
     await app.inject({ method: "POST", url: "/api/lock/lock", headers: mac });

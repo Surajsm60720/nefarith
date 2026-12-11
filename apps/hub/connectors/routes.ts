@@ -166,10 +166,17 @@ export function registerConnectorRoutes(
 
   /** Tokens for one account. `new` (or an account not seen before) is a sign-in: the hub asks the service whose it is. */
   async function putSecrets(request: FastifyRequest, reply: FastifyReply, account: string, legacy = false) {
-    if (!fromNativeClient(request)) return nativeOnly(reply);
     const id = idOf(request);
-    if (!connectors.has(id)) return notFound(reply);
-    if (!freshPasscodeOk(request)) return passcodeNeeded(reply);
+    // The Mac app puts its kept tokens back after the hub starts (it holds them in the Keychain). With the
+    // lock on that must still work, or every connector goes dark until an unlock: tokens for a connector
+    // that's already on, for an account it already had (or its one implicit account), are a restore, not
+    // a new sign-in. Anything else needs the passcode fresh.
+    const view = connectors.view(id);
+    const restore = fromNativeClient(request) && !!view?.enabled && (account === "default" ? view.accounts.length === 0 : view.accounts.some((known) => known.account === account));
+    if (!restore && !privateOk(request)) return reply.code(423).send({ error: "locked" });
+    if (!fromNativeClient(request)) return nativeOnly(reply);
+    if (!view) return notFound(reply);
+    if (!restore && !freshPasscodeOk(request)) return passcodeNeeded(reply);
     // A file's tokens name the install they were kept for: one for an earlier copy under this id isn't taken.
     const install = connectors.installOf(id);
     if (install !== null && installQuery(request) !== install) {

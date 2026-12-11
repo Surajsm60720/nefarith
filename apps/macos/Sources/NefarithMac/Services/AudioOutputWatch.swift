@@ -132,10 +132,9 @@ final class AudioOutputWatch {
     /// `POST /api/mac/audio-output` (apps/hub/system-controls.ts). Best effort. Sent on a change, and
     /// at launch and page-ready with the output as it is, so the hub always has a current value.
     nonisolated private static func tellHub(_ output: Output) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/audio-output"), timeoutInterval: 4)
+        var request = URLRequest.hub("api/mac/audio-output", timeout: 4)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["name": output.name, "kind": output.kind.rawValue, "headphones": output.headphones])
         _ = try? await URLSession.shared.data(for: request)
     }

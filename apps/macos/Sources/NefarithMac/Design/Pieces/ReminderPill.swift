@@ -24,6 +24,10 @@ struct QuickAdd: View {
     let companion: Companion
     /// The hub is up; saving needs it.
     let available: Bool
+    /// "Lock memories and reminders" is on and this Mac isn't unlocked: nothing can be added.
+    var locked = false
+    /// Opens the unlock window.
+    var onUnlock: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if DEBUG
@@ -36,6 +40,8 @@ struct QuickAdd: View {
     @State private var when: QuickAddTime.Preset.ID?
     @State private var status: StatusMorph.State = .idle
     @State private var message: String?
+    /// The last save met the lock.
+    @State private var hitLock = false
     /// The owner is picking a time of their own instead of one of the usual ones.
     @State private var picking = false
     @State private var custom = QuickAddTime.suggested(now: .now)
@@ -75,6 +81,11 @@ struct QuickAdd: View {
 
     private var pill: some View {
         Button {
+            // Locked: the pill opens the unlock window instead.
+            if locked && available {
+                onUnlock()
+                return
+            }
             open = true
             fieldFocused = true
         } label: {
@@ -82,10 +93,12 @@ struct QuickAdd: View {
                 if status == .success {
                     StatusMorph(state: .success, size: 16, success: companion.glow, ink: Theme.night)
                 } else {
-                    Image(systemName: "plus").font(.system(size: 12, weight: .bold)).frame(width: 16)
+                    Image(systemName: locked && available ? "lock.fill" : "plus").font(.system(size: 12, weight: .bold)).frame(width: 16)
                 }
                 if let message, status == .success {
                     MorphText(text: message)
+                } else if locked && available {
+                    Text("Locked. Unlock to add reminders and notes")
                 } else {
                     Text(available ? "Add a reminder or note" : "Reminders open once Nefarith is ready")
                 }
@@ -173,10 +186,24 @@ struct QuickAdd: View {
                 }
             }
             if let message, status == .failure {
-                Label(message, systemImage: "exclamationmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                if hitLock {
+                    // Calm: nothing went wrong, it's locked. Unlock, then send again.
+                    HStack(spacing: 8) {
+                        Label(message, systemImage: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("Unlock…", action: onUnlock)
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                    }
                     .transition(.opacity)
+                } else {
+                    Label(message, systemImage: "exclamationmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .transition(.opacity)
+                }
             }
         }
     }
@@ -281,6 +308,7 @@ struct QuickAdd: View {
         }
         status = .loading
         message = nil
+        hitLock = false
         let kind = kind
         let companion = companion
         Task { @MainActor in
@@ -300,7 +328,14 @@ struct QuickAdd: View {
                 // The confirmation stays on the folded pill for a moment, then the pill is itself again.
                 try? await Task.sleep(for: .seconds(3))
                 if status == .success { status = .idle; message = nil }
+            } catch let failure as HubClient.Failure where failure.locked {
+                // Locked since the menu opened: unlock, then add it again.
+                hitLock = true
+                status = .failure
+                message = "Locked. Unlock, then add it again."
+                onUnlock()
             } catch {
+                hitLock = false
                 status = .failure
                 message = error.localizedDescription
                 try? await Task.sleep(for: .seconds(1.6))

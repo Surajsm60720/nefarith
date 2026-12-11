@@ -14,6 +14,8 @@ final class AppModel {
     let voices = VoiceInstaller()
     let profile = OwnerProfile()
     let connectors = ConnectorsModel()
+    /// "Lock memories and reminders" and the voices the hub knows (PrivacyLock.swift).
+    let lock = PrivacyLock()
     /// Her 2D model on the stage: on, off, or hidden while the Mac is busy (StageModel.swift).
     let stageModel: StageModelControl
 

@@ -82,10 +82,9 @@ enum CameraModeClient {
     /// Nil when the hub took it; otherwise the reason, in words for the owner.
     @discardableResult
     nonisolated static func set(_ on: Bool, reason: CameraModeEnd? = nil) async -> String? {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/camera-mode"), timeoutInterval: 4)
+        var request = URLRequest.hub("api/camera-mode", timeout: 4)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try? JSONSerialization.data(withJSONObject: CameraModeRules.body(on: on, reason: reason))
         guard let (data, response) = try? await URLSession.shared.data(for: request) else { return "Can't reach the hub." }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

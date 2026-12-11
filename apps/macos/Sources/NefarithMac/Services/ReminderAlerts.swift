@@ -193,6 +193,13 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
                 NativeTalk.log("reminder \(reminder.key): still busy, left to the notification")
                 return
             }
+            // Locked: the hub sent no words and won't render her line for this chat (423), so only
+            // the generic line shows; nothing is read from the reminder's message.
+            guard !reminder.locked else {
+                self.talk.showLockedReminder(line: reminder.line, companion: reminder.companion)
+                NativeTalk.log("reminder \(reminder.key): locked, shown without words")
+                return
+            }
             let said = await self.talk.sayReminder(line: reminder.line, companion: reminder.companion, thread: reminder.threadId, message: reminder.messageId)
             NativeTalk.log("reminder \(reminder.key): \(said ? "said" : "not said")")
         }
@@ -237,8 +244,10 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     /// Reminders that went off and nobody has marked done or snoozed, as `id@firedAt`.
     nonisolated private static func stillWaiting() async -> Set<String>? {
-        let request = URLRequest(url: Services.hubURL.appending(path: "api/reminders"), timeoutInterval: 5)
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
+        let request = URLRequest.hub("api/reminders", timeout: 5)
+        // Locked (423): unknown, like an unreachable hub.
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let recent = body["recent"] as? [[String: Any]] ?? []
         return Set(recent.compactMap { item in
@@ -339,7 +348,7 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
     /// A tap on Done or Snooze may be what launched the app: the hub is still starting, so it
     /// tries again for about 30 s (1, 2, 4, 8, 15 s apart).
     nonisolated private static func post(_ path: String, body: [String: Any]) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 5)
+        var request = URLRequest.hub(path, timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -349,6 +358,7 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
             status = ((try? await URLSession.shared.data(for: request))?.1 as? HTTPURLResponse)?.statusCode ?? 0
             if !retries(status) { break }
         }
+        if status == 423 { HubClient.sawLocked() }
         NativeTalk.log("reminder: \(path) → \(status)")
     }
 

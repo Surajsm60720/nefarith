@@ -47,7 +47,7 @@ extension SharedSettings {
     /// `lookTo`), for the Permissions footer.
     @MainActor @discardableResult
     static func reconcileLooks(_ model: AppModel) async -> LookDestination? {
-        let request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
+        let request = URLRequest.hub("api/settings", timeout: 4)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let shared = try? JSONDecoder().decode(Looks.self, from: data) else { return nil }
@@ -65,10 +65,9 @@ extension SharedSettings {
 
     /// PATCH /api/settings as the Mac app: the hub takes "on" for these only this way.
     private static func sendAsMac(_ patch: [String: String]) async throws {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
+        var request = URLRequest.hub("api/settings", timeout: 4)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try JSONSerialization.data(withJSONObject: patch)
         let (_, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

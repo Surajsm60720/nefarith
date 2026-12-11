@@ -118,12 +118,34 @@ final class NativeTalk {
     /// The seq of this Mac's own last claim: a `speaker` event from before it is stale.
     private var claimSeq = 0
 
+    // Talking over her (TalkOver.swift).
+    /// How talk-over works this turn: off, headphones, or the speakers with voice processing.
+    private(set) var talkOverMode: TalkOverMode = .off
+    /// The mic open while she speaks (and, on the speakers, for the whole session).
+    private var duplex: DuplexMic?
+    private var duplexPump: Task<Void, Never>?
+    /// The listening turn reads the talk-over mic rather than its own.
+    private var listeningOnDuplex = false
+    private var detector = TalkOverDetector()
+    private let levels = PlaybackLevels()
+    private var recentMic = RecentMic()
+    /// Mic samples waiting to make a whole 10 ms frame, and when the first was captured.
+    private var frameBuffer: [Float] = []
+    private var frameAt: Double = 0
+    /// Her clips as they were queued this turn, with their words: what was heard when she's cut off.
+    private var clipMarks: [ClipMark] = []
+    /// Goes with the owner's next clip (`x-nef-interrupted`): what she was saying when they cut in.
+    private var pendingInterrupt: InterruptPayload?
+    private var volumeRamp: Task<Void, Never>?
+
     private enum Source {
         case mic
         case file(URL)
         /// Debug: quiet, for a hands-free session's test to end in.
         case silence
         case wake(WakeHandoff)
+        /// The talk-over mic, starting with what was already said (when the owner talked over her).
+        case duplex([Float])
     }
 
     nonisolated static let testWAVs: [URL] = {
@@ -155,9 +177,8 @@ final class NativeTalk {
     /// Pressing talk here makes this Mac the speaker at once, before anything is said.
     /// Returns the claim's seq.
     nonisolated private static func claimSpeaker() async -> Int? {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/speaker"), timeoutInterval: 5)
+        var request = URLRequest.hub("api/speaker", timeout: 5)
         request.httpMethod = "POST"
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return (json["seq"] as? NSNumber)?.intValue
@@ -175,7 +196,8 @@ final class NativeTalk {
             stopListening()
         case .thinking: cancel()
         case .speaking:
-            // Cut in: she stops and the same session listens.
+            // Cut in: she stops and the same session listens; the hub hears what was played.
+            pendingInterrupt = interruptNow()
             bargeIn()
             talkTrigger = "push"
             if let companion {
@@ -198,6 +220,8 @@ final class NativeTalk {
         if phase != .idle { Self.log("cancelled while \(phase)") }
         let ids = speechIds
         reset()
+        closeTalkOver()
+        pendingInterrupt = nil
         if !ids.isEmpty { Task { await Self.stopSpeech(ids, reason: reason) } }
         set(.idle)
         clearNotice()
@@ -213,6 +237,8 @@ final class NativeTalk {
 
     private func start(addressing companion: Companion?, wake handoff: WakeHandoff? = nil) {
         reset()
+        closeTalkOver()
+        pendingInterrupt = nil
         voiceHere = true
         Task { [weak self] in
             if let seq = await Self.claimSpeaker() { self?.claimSeq = max(self?.claimSeq ?? 0, seq) }
@@ -265,7 +291,7 @@ final class NativeTalk {
             let index = loop.turn - 1
             beginListening(gen: gen, source: index < Self.testTurns ? .file(Self.testWAVs[min(index, Self.testWAVs.count - 1)]) : .silence)
         } else {
-            beginListening(gen: gen, source: .mic)
+            beginListening(gen: gen, source: duplex != nil ? .duplex([]) : .mic)
         }
     }
 
@@ -305,6 +331,10 @@ final class NativeTalk {
             continuation.finish()
             wake = handoff
             stream = handoff.stream
+        case .duplex:
+            // The talk-over mic's pump hands chunks to `take` while this turn listens.
+            continuation.finish()
+            listeningOnDuplex = true
         case .mic:
             chunks = continuation
             let mic = MicCapture()
@@ -330,6 +360,17 @@ final class NativeTalk {
                 offset += step
             }
             guard phase == .listening, gen == generation else { return }
+        }
+        if case .duplex(let prefill) = source {
+            // What they said over her, from just before they started.
+            Self.log(String(format: "listening on the talk-over mic (%.1fs already heard)", Double(prefill.count) / Double(WAV.sampleRate)))
+            let step = WAV.sampleRate / 10
+            var offset = 0
+            while offset < prefill.count, phase == .listening, gen == generation {
+                take(Array(prefill[offset..<min(offset + step, prefill.count)]))
+                offset += step
+            }
+            return
         }
         work = Task { [weak self] in
             for await chunk in stream {
@@ -404,6 +445,7 @@ final class NativeTalk {
     private func endCapture() {
         capture?.stop()
         capture = nil
+        listeningOnDuplex = false
         feeder?.cancel()
         feeder = nil
         chunks?.finish()
@@ -437,13 +479,19 @@ final class NativeTalk {
             // A screen or camera picture is taken only soon after a message sent from here (MacCapture).
             model.turnSentAt = Date()
             let trigger = talkTrigger
-            var response = try await Self.listen(thread: thread, wav: wav, trigger: trigger)
+            // While locked the hub refuses an interrupt on a private chat (423): she just stops here.
+            let interrupted = model.lock.state.hidesPrivate ? nil : pendingInterrupt
+            pendingInterrupt = nil
+            // The talk-over mic opens while she thinks: on the speakers, voice processing settles
+            // (it restarts the engine about a second in) before her voice starts.
+            prepareTalkOver()
+            var response = try await Self.listen(thread: thread, wav: wav, trigger: trigger, interrupted: interrupted)
             if case .busy = response.failure {
                 // The last turn may still be closing; one more go after a moment.
                 try await Task.sleep(for: .milliseconds(1500))
                 guard gen == generation else { return }
                 model.turnSentAt = Date()
-                response = try await Self.listen(thread: thread, wav: wav, trigger: trigger)
+                response = try await Self.listen(thread: thread, wav: wav, trigger: trigger, interrupted: interrupted)
             }
             if let failure = response.failure {
                 Self.log("listen refused: \(failure)")
@@ -467,7 +515,7 @@ final class NativeTalk {
 
     private func readTurn(_ bytes: URLSession.AsyncBytes, gen: Int) async throws {
         let (replies, queue) = AsyncStream<(id: String, companion: Companion?)>.makeStream()
-        let player = ReplyPlayer()
+        let player = makePlayer()
         self.player = player
         clock = PlaybackClock()
         let playback = Task { [weak self] in
@@ -501,6 +549,11 @@ final class NativeTalk {
                     return
                 case "user":
                     tookTurn = true
+                case "voice":
+                    Self.log("voice: \(data["identity"] as? String ?? "?")\(data["carried"] as? Bool == true ? " (carried)" : "")")
+                case "lock":
+                    // The unlock words, said as a turn: no turn runs.
+                    lockEvent(data)
                 case "agent":
                     let agent = (data["id"] as? String).flatMap(Companion.init(rawValue:))
                     if let agent { lastAgent = agent }
@@ -561,8 +614,7 @@ final class NativeTalk {
         var clips = ClipPrefetch<ClipResponse>(
             enabled: Self.prefetch,
             fetch: { index in
-                var request = URLRequest(url: Services.hubURL.appending(path: "api/speech/\(id)/\(index)"), timeoutInterval: 60)
-                request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+                var request = URLRequest.hub("api/speech/\(id)/\(index)", timeout: 60)
                 do {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     return ClipResponse(bytes, response as? HTTPURLResponse)
@@ -588,6 +640,7 @@ final class NativeTalk {
                 return
             }
             clips.prefetch(index)
+            clipMarks.append(ClipMark(speechId: id, index: index - 1, text: HeaderText.decode(http?.value(forHTTPHeaderField: "x-nef-clip-text")) ?? "", startsAt: nil))
             do {
                 let type = http?.value(forHTTPHeaderField: "content-type") ?? ""
                 if type.hasPrefix("audio/pcm") {
@@ -633,6 +686,7 @@ final class NativeTalk {
         set(.speaking)
         let now = CACurrentMediaTime()
         let start = clock.queue(seconds: seconds, now: now + delay)
+        if let last = clipMarks.indices.last, clipMarks[last].startsAt == nil { clipMarks[last].startsAt = start }
         guard let companion = cue else { return }
         cue = nil
         let wait = start - now
@@ -656,9 +710,11 @@ final class NativeTalk {
     /// A turn is over: listen again, or end the session, as the loop says.
     private func turnEnded(gen: Int, _ outcome: ConversationLoop.Outcome) {
         guard gen == generation else { return }
-        player?.stop()
+        player?.release()
         player = nil
         speechIds.removeAll()
+        // With headphones the mic is open only while she speaks; on the speakers it stays for the session.
+        if talkOverMode != .speakers { closeTalkOver() }
         switch loop.after(outcome) {
         case .listen:
             Self.log("hands-free: listening again (turn \(loop.turn + 1))")
@@ -671,6 +727,9 @@ final class NativeTalk {
     /// Back to idle, with a word in the pill if there's one to say.
     private func endSession(_ ending: ConversationLoop.Ending? = nil) {
         reset()
+        // Voice processing goes off before the wake listener takes the mic back.
+        closeTalkOver()
+        pendingInterrupt = nil
         set(.idle)
         switch ending {
         case .notice(let notice)?: show(notice)
@@ -687,9 +746,14 @@ final class NativeTalk {
         endCapture()
         work?.cancel()
         work = nil
-        player?.stop()
+        player?.release()
         player = nil
         speechIds.removeAll()
+        clipMarks.removeAll()
+        volumeRamp?.cancel()
+        volumeRamp = nil
+        detector = TalkOverDetector(tuning: Self.tuning(talkOverMode))
+        frameBuffer.removeAll(keepingCapacity: true)
     }
 
     // MARK: State
@@ -703,7 +767,8 @@ final class NativeTalk {
         case .idle: .idle
         case .listening: .listening
         case .thinking: .thinking
-        case .speaking: .speaking
+        // Ducked while the owner talks over her: she's listening, though her voice still plays.
+        case .speaking: detector.ducked && !detector.cut ? .listening : .speaking
         }
         if next != .listening { model.micLevel = 0 }
         updateEscape()
@@ -824,11 +889,10 @@ final class NativeTalk {
         if let detail = report.detail { body["detail"] = String(detail.prefix(400)) }
         log("mac result \(report.status)\(report.detail.map { ": \($0)" } ?? "")")
         Task.detached {
-            var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/results"), timeoutInterval: 4)
+            var request = URLRequest.hub("api/mac/results", timeout: 4)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            // The hub takes results only from the Mac app.
-            request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+            // The hub takes results only from the Mac app (`.hub` marks it so).
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             _ = try? await URLSession.shared.data(for: request)
         }
@@ -870,11 +934,11 @@ final class NativeTalk {
     }
 
     /// A calm line for the pill (`model.talkNote`), not a problem to fix; clears itself.
-    private func note(_ text: String) {
+    private func note(_ text: String, seconds: Double = 2.5) {
         model.talkNote = text
         noteTask?.cancel()
         noteTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self, self.model.talkNote == text else { return }
             self.model.talkNote = nil
         }
@@ -909,11 +973,11 @@ final class NativeTalk {
     /// The chat the page has open, if it still exists; else the newest chat (what the page opens
     /// by default), or a new one if there are none.
     private static func currentThread(preferring open: String?) async throws -> String {
-        let (data, _) = try await URLSession.shared.data(for: URLRequest(url: Services.hubURL.appending(path: "api/threads"), timeoutInterval: 5))
+        let (data, _) = try await URLSession.shared.data(for: URLRequest.hub("api/threads", timeout: 5))
         let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["threads"] as? [[String: Any]] ?? []
         if let open, list.contains(where: { $0["id"] as? String == open }) { return open }
         if let id = list.first?["id"] as? String { return id }
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/threads"), timeoutInterval: 5)
+        var request = URLRequest.hub("api/threads", timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
@@ -925,18 +989,18 @@ final class NativeTalk {
 
     /// A per-companion shortcut: she takes the chat before the clip goes in.
     private static func handOff(thread: String, to companion: Companion) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/threads/\(thread)/handoff"), timeoutInterval: 5)
+        var request = URLRequest.hub("api/threads/\(thread)/handoff", timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["agentId": companion.rawValue, "reason": "owner shortcut"])
         _ = try? await URLSession.shared.data(for: request)
     }
 
-    private static func listen(thread: String, wav: Data, trigger: String) async throws -> ListenResponse {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/threads/\(thread)/listen"), timeoutInterval: 120)
-        request.httpMethod = "POST"
+    private static func listen(thread: String, wav: Data, trigger: String, interrupted: InterruptPayload? = nil) async throws -> ListenResponse {
+        var request = URLRequest.hub("api/threads/\(thread)/listen", timeout: 120, method: "POST")
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        // The owner talked over her: which replies were playing and what they heard of them (apps/hub/interrupt.ts).
+        if let interrupted { request.setValue(interrupted.header, forHTTPHeaderField: "x-nef-interrupted") }
         // Each app or window action's result comes back to the hub (runMacAction): it waits for them.
         request.setValue("1", forHTTPHeaderField: "x-nef-results")
         // Whether she may change other apps' windows: the hub tells her if she can't.
@@ -952,6 +1016,10 @@ final class NativeTalk {
         for try await byte in bytes { body.append(byte) }
         let reason = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["reason"] as? String
         log("listen \(status) \(reason ?? String(decoding: body.prefix(200), as: UTF8.self))")
+        if status == 423, interrupted != nil {
+            // Locked since the turn began: send the clip as a plain new turn.
+            return try await listen(thread: thread, wav: wav, trigger: trigger)
+        }
         let notice: TalkNotice = switch (status, reason) {
         case (409, _): .busy
         case (503, "loading"?): .voicesStarting
@@ -966,7 +1034,7 @@ final class NativeTalk {
     /// `reason` "reply" when the owner is answering; none means they cut her off (Escape), which
     /// also drops a change she was reading back.
     nonisolated private static func stopSpeech(_ ids: [String], reason: String? = nil) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/speech/stop"), timeoutInterval: 5)
+        var request = URLRequest.hub("api/speech/stop", timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["ids": ids]
@@ -1010,6 +1078,171 @@ final class NativeTalk {
     }
 }
 
+// MARK: - Talking over her
+
+extension NativeTalk {
+    /// The detector's settings for a mode: with headphones her voice can't reach the mic, so her
+    /// level isn't part of the test.
+    nonisolated static func tuning(_ mode: TalkOverMode) -> TalkOverDetector.Tuning {
+        var tuning = TalkOverDetector.Tuning()
+        if mode != .speakers { tuning.overPlaybackDb = nil }
+        return tuning
+    }
+
+    /// What she was saying right now, for the hub: the replies playing or queued and the words heard.
+    func interruptNow() -> InterruptPayload? {
+        InterruptPayload.build(marks: clipMarks, speechIds: speechIds, now: CACurrentMediaTime())
+    }
+
+    /// Decides how talk-over works for the reply on its way, and opens its mic if it needs one.
+    func prepareTalkOver() {
+        let prefs = model.prefs
+        let mode = TalkOverMode.choose(
+            enabled: prefs.talkOver, speakersToo: prefs.talkOverSpeakers,
+            headphones: AudioOutputWatch.current()?.headphones,
+            voiceOn: prefs.speakReplies != false, testing: !Self.testWAVs.isEmpty)
+        if mode != talkOverMode || (duplex.map { $0.voiceProcessing != mode.voiceProcessing } ?? false) { closeTalkOver() }
+        talkOverMode = mode
+        detector = TalkOverDetector(tuning: Self.tuning(mode))
+        guard mode != .off, duplex == nil else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            talkOverMode = .off
+            return
+        }
+        let mic = DuplexMic(voiceProcessing: mode.voiceProcessing)
+        do {
+            let stream = try mic.start()
+            mic.onRestart = { [weak self] in self?.player?.engineRestarted() }
+            duplex = mic
+            recentMic.clear()
+            frameBuffer.removeAll(keepingCapacity: true)
+            duplexPump = Task { [weak self] in
+                for await chunk in stream {
+                    guard let self else { return }
+                    self.duplexChunk(chunk)
+                }
+            }
+            Self.log("talk-over: mic open (\(mode))")
+        } catch {
+            Self.log("talk-over: the mic didn't open: \(error.localizedDescription)")
+            talkOverMode = .off
+        }
+    }
+
+    /// Closes the talk-over mic (and turns voice processing off).
+    func closeTalkOver() {
+        duplexPump?.cancel()
+        duplexPump = nil
+        listeningOnDuplex = false
+        if let duplex {
+            self.duplex = nil
+            duplex.stop()
+            Self.log("talk-over: mic closed")
+        }
+        recentMic.clear()
+        frameBuffer.removeAll(keepingCapacity: true)
+    }
+
+    /// The player for this turn's replies: through the talk-over engine on the speakers (so the echo
+    /// canceller hears her), with her level read off as it plays.
+    func makePlayer() -> ReplyPlayer {
+        let made: ReplyPlayer
+        if talkOverMode == .speakers, let duplex, duplex.voiceProcessing {
+            made = ReplyPlayer(sharing: duplex.engine)
+        } else {
+            made = ReplyPlayer()
+        }
+        clipMarks.removeAll()
+        detector = TalkOverDetector(tuning: Self.tuning(talkOverMode))
+        if talkOverMode == .speakers {
+            levels.clear()
+            made.onOutput(DuplexMic.levelTap(levels))
+        }
+        return made
+    }
+
+    /// One chunk from the talk-over mic: the listening turn's audio, or the detector's while she speaks.
+    func duplexChunk(_ chunk: MicChunk) {
+        if phase == .listening, listeningOnDuplex {
+            take(chunk.samples)
+            return
+        }
+        recentMic.push(chunk.samples)
+        guard phase == .speaking, talkOverMode != .off, !detector.cut else {
+            frameBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        if frameBuffer.isEmpty { frameAt = chunk.at }
+        frameBuffer.append(contentsOf: chunk.samples)
+        let size = TalkOverDetector.frameSamples
+        let rate = Double(WAV.sampleRate)
+        var offset = 0
+        while frameBuffer.count - offset >= size {
+            let frame = frameBuffer[offset..<(offset + size)]
+            let at = frameAt + Double(offset) / rate
+            let her = talkOverMode == .speakers ? levels.held(at: at) : -120
+            switch detector.push(micDb: TalkOverDetector.db(frame), playbackDb: her) {
+            case .duck?: duck(true)
+            case .restore?: duck(false)
+            case .cut?:
+                frameBuffer.removeAll(keepingCapacity: true)
+                talkedOver(chunkSeconds: Double(chunk.samples.count) / rate)
+                return
+            case nil: break
+            }
+            offset += size
+        }
+        frameBuffer.removeFirst(offset)
+        frameAt += Double(offset) / rate
+    }
+
+    /// The owner started talking over her: she drops to 40% and the pill shows she's listening.
+    /// Quiet again for half a second: back to full.
+    private func duck(_ on: Bool) {
+        Self.log(on ? "talk-over: duck" : "talk-over: back to full")
+        rampVolume(to: on ? Self.duckVolume : 1)
+        model.presence = on ? .listening : .speaking
+    }
+
+    nonisolated static let duckVolume: Float = 0.4
+
+    /// About 90 ms, so the change doesn't click.
+    private func rampVolume(to target: Float) {
+        volumeRamp?.cancel()
+        guard let player else { return }
+        let from = player.volume
+        volumeRamp = Task { [weak self] in
+            for step in 1...6 {
+                try? await Task.sleep(for: .milliseconds(15))
+                guard !Task.isCancelled, let self, self.player === player else { return }
+                player.volume = from + (target - from) * Float(step) / 6
+            }
+        }
+    }
+
+    /// They kept talking: she stops, the rest of her reply is called off, and what they're saying
+    /// becomes the next turn, from just before they started.
+    private func talkedOver(chunkSeconds: Double) {
+        let payload = interruptNow()
+        // From before the duck: everything since they started, plus the pre-roll.
+        let prefill = recentMic.tail(detector.spokenMs / 1000 + RecentMic.preRollSeconds + chunkSeconds)
+        Self.log(String(format: "talk-over: cut her off (%d repl%@, heard %d characters)",
+                        payload?.speechIds.count ?? 0, payload?.speechIds.count == 1 ? "y" : "ies", payload?.heardText.count ?? 0))
+        bargeIn()
+        pendingInterrupt = payload
+        talkTrigger = "handsfree"
+        beginTurn(gen: generation, source: .duplex(prefill))
+    }
+
+    /// The listen stream's `lock` event: the unlock words were said as a turn.
+    func lockEvent(_ data: [String: Any]) {
+        let result = data["voiceUnlock"] as? String
+        Self.log("lock: \(result ?? "?")")
+        Task { await model.lock.refresh() }
+        note(result == "unlocked" ? "Unlocked" : "That didn't sound like you. Use your passcode.")
+    }
+}
+
 // MARK: - Reminders with the window closed
 
 extension NativeTalk {
@@ -1029,7 +1262,7 @@ extension NativeTalk {
         guard gen == generation, phase == .idle else { return false }
         let player = ReplyPlayer()
         guard player.scheduleFile(clip.data, fileExtension: clip.fileExtension) else {
-            player.stop()
+            player.release()
             return false
         }
         self.player = player
@@ -1040,22 +1273,30 @@ extension NativeTalk {
         await player.drain()
         if model.reminderCaption == line { model.reminderCaption = nil }
         guard gen == generation else { return false }
-        player.stop()
+        player.release()
         self.player = nil
         set(.idle)
         return true
     }
 
+    /// A reminder that went off while this Mac is locked: the hub's generic line in the pill, with her
+    /// on stage. Her voice can't say it: the hub renders only the reminder's own message, which is private.
+    func showLockedReminder(line: String, companion: Companion) {
+        guard phase == .idle else { return }
+        model.onStage = companion
+        note(line, seconds: 5)
+    }
+
     /// Her reminder line, rendered by the hub as the page would get it.
     nonisolated private static func reminderAudio(thread: String, message: String) async -> (data: Data, fileExtension: String)? {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/threads/\(thread)/speak"), timeoutInterval: 60)
+        var request = URLRequest.hub("api/threads/\(thread)/speak", timeout: 60)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["messageId": message])
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let http = response as? HTTPURLResponse
+            if http?.statusCode == 423 { HubClient.sawLocked() }
             guard http?.statusCode == 200, !data.isEmpty else {
                 log("reminder: no audio (\(http?.statusCode ?? 0))")
                 return nil

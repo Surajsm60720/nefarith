@@ -217,3 +217,35 @@ describe("locked reminders", () => {
     assert.equal(lockedReminder({ text: "x", line: "y" }, "jp").line, "リマインダーがあります。");
   });
 });
+
+describe("the lock guard's idle clock", () => {
+  it("counts the owner using the app, not the Mac's background traffic", async () => {
+    const { default: Fastify } = await import("fastify");
+    const { registerLockGuard } = await import("./voice-lock-routes.ts");
+    let clock = 0;
+    const lock = createLock({ store: createLockStore(new DatabaseSync(":memory:")), now: () => clock });
+    lock.setOn(true);
+    const app = Fastify();
+    registerLockGuard(app, { lock });
+    app.post("/api/mac/now-playing", async () => ({ ok: true }));
+    app.get("/api/memories", async () => ({ memories: [] }));
+    await app.ready();
+    const asMac = { "x-nef-client": "macos" };
+    lock.unlock(mac, "passcode");
+    const key = mac.key;
+    // Background pushes every minute for longer than the idle time: still locks.
+    for (let minute = 1; minute <= DEFAULT_IDLE_MINUTES + 1; minute++) {
+      clock = minute * 60_000;
+      await app.inject({ method: "POST", url: "/api/mac/now-playing", headers: asMac, payload: {} });
+    }
+    assert.equal(lock.isUnlocked(key), false);
+    // Real use keeps it open.
+    lock.unlock(mac, "passcode");
+    for (let minute = 1; minute <= DEFAULT_IDLE_MINUTES + 1; minute++) {
+      clock += 60_000;
+      assert.equal((await app.inject({ method: "GET", url: "/api/memories", headers: asMac })).statusCode, 200);
+    }
+    assert.equal(lock.isUnlocked(key), true);
+    await app.close();
+  });
+});

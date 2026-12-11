@@ -39,7 +39,7 @@ extension SharedSettings {
 
     @MainActor
     static func reconcileControlApps(_ model: AppModel) async {
-        let request = URLRequest(url: Services.hubURL.appending(path: "api/settings"), timeoutInterval: 4)
+        let request = URLRequest.hub("api/settings", timeout: 4)
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let shared = (try? JSONDecoder().decode(Bridges.self, from: data))?.bridges else { return }
         let prefs = model.prefs

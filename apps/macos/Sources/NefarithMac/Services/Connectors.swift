@@ -659,7 +659,7 @@ extension ConnectorsModel {
 /// The hub's connector routes over HTTP.
 struct LiveConnectorHub: ConnectorHub {
     func list() async throws -> ConnectorList {
-        let request = URLRequest(url: Services.hubURL.appending(path: "api/connectors"), timeoutInterval: 4)
+        let request = URLRequest.hub("api/connectors", timeout: 4)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't list its connectors.") }
         return try JSONDecoder().decode(ConnectorList.self, from: data)
@@ -667,7 +667,8 @@ struct LiveConnectorHub: ConnectorHub {
 
     func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws {
         let body: [String: Any] = values.mapValues { $0.map { $0 as Any } ?? NSNull() }
-        try await send("PUT", "api/connectors/\(id)/secrets", body, query: install.map { [URLQueryItem(name: "install", value: $0)] } ?? [])
+        // Also sent on its own whenever the hub starts (tokens live in its memory): never asks to unlock.
+        try await send("PUT", "api/connectors/\(id)/secrets", body, query: install.map { [URLQueryItem(name: "install", value: $0)] } ?? [], askToUnlock: false)
     }
 
     func setEnabled(_ id: String, _ on: Bool) async throws {
@@ -732,10 +733,9 @@ struct LiveConnectorHub: ConnectorHub {
 
     func check(_ id: String) async throws -> ConnectorCheck {
         // A check can wait on the service for up to 10 s.
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/connectors/\(id)/check"), timeoutInterval: 15)
+        var request = URLRequest.hub("api/connectors/\(id)/check", timeout: 15)
         request.httpMethod = "POST"
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await LockGate.data(for: request, reason: "check it")
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't check it.") }
         return try JSONDecoder().decode(ConnectorCheck.self, from: data)
     }
@@ -743,7 +743,10 @@ struct LiveConnectorHub: ConnectorHub {
     /// The secrets route, and config on a connector with a token, take only the native client:
     /// `x-nef-client: macos` and no Origin (URLSession adds none).
     @discardableResult
-    private func send(_ method: String, _ path: String, _ body: [String: Any]?, timeout: TimeInterval = 5, query: [URLQueryItem] = []) async throws -> Data {
+    ///
+    /// While the lock is on, owner changes are 423: the owner is asked to unlock (for the passcode
+    /// itself when it gives her more access) and it goes again (`LockGate`).
+    private func send(_ method: String, _ path: String, _ body: [String: Any]?, timeout: TimeInterval = 5, query: [URLQueryItem] = [], askToUnlock: Bool = true) async throws -> Data {
         let url = Services.hubURL.appending(path: path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: timeout)
         request.httpMethod = method
@@ -752,8 +755,14 @@ struct LiveConnectorHub: ConnectorHub {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = askToUnlock
+            ? try await LockGate.data(for: request, reason: "change connections")
+            : try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 423 {
+            let refusal = HubRefusal.from(status: status, data: data)
+            throw HubClient.Failure(message: refusal.reason == "passcode-needed" ? "Enter your passcode, then try again." : "Locked. Unlock, then try again.", locked: true)
+        }
         guard (200..<300).contains(status) else {
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             // A manifest file's problems come as a list: one per line.

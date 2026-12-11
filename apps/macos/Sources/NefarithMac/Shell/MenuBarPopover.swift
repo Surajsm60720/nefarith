@@ -199,7 +199,9 @@ private struct PopoverContent: View {
                 level: model.micLevel,
                 shortcut: model.prefs.talkShortcutEnabled ? model.prefs.talkShortcut.displayString : nil,
                 onTalk: { actions.talk() })
-            QuickAdd(companion: companion, available: model.services.hub.isUp)
+            QuickAdd(companion: companion, available: model.services.hub.isUp,
+                     locked: model.lock.hidesPrivate,
+                     onUnlock: { model.lock.presentUnlock("Unlock to add reminders and notes.") })
             if let waiting = MemoryBadge.text(model.memoriesWaiting) {
                 waitingMemories(waiting)
             }

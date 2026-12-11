@@ -287,10 +287,9 @@ final class MediaWatch {
 
     /// `POST /api/mac/now-playing`. Best effort; sent again on the next change.
     nonisolated private static func tellHub(playing: Bool) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/now-playing"), timeoutInterval: 4)
+        var request = URLRequest.hub("api/mac/now-playing", timeout: 4)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["playing": playing])
         _ = try? await URLSession.shared.data(for: request)
     }

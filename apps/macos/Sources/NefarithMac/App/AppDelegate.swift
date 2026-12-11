@@ -36,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return watch
     }()
     private lazy var wake = WakeListener(model: model)
+    /// Touch ID, the passcode or the phrase, when something the lock hides is wanted.
+    private lazy var unlockWindow = UnlockWindowController(model: model)
     private lazy var macPresence = MacPresence(model: model)
     private lazy var hubEvents = HubEvents(model: model)
     /// Reminders with the stage out of sight: she says them, and a quiet notification keeps them.
@@ -78,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audioOutputWatch.start()
         startWakePhrases()
         startHubEvents()
+        startLock()
         Task { await model.llm.detectInherited(repo: model.repo) }
 
         if model.prefs.setupCompleted {
@@ -190,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             theatre?.onPageReady = { [weak self] in
                 self?.mediaWatch.pageReady()
                 self?.audioOutputWatch.pageReady()
+                if let self, self.model.lock.loaded { self.theatre?.sendNow(json: LockBridge.json(self.model.lock.state)) }
             }
         }
         applyDockPolicy(windowOpen: true)
@@ -344,6 +348,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bindings.append((shortcut, { [weak self] in self?.talk(to: companion) }))
         }
         model.refusedShortcuts = HotKeyCenter.shared.register(bindings)
+    }
+
+    // MARK: The lock
+
+    /// "Lock memories and reminders": the unlock window, the stage told when it changes, and the
+    /// state read again whenever the hub comes up or a call meets the lock.
+    private func startLock() {
+        let lock = model.lock
+        PrivacyLock.current = lock
+        lock.showUnlock = { [weak self] reason, passcodeOnly, done in
+            guard let self else { return done(false) }
+            self.unlockWindow.show(reason: reason, passcodeOnly: passcodeOnly, done: done)
+        }
+        lock.onChange = { [weak self] state in
+            self?.theatre?.sendNow(json: LockBridge.json(state))
+        }
+        NotificationCenter.default.addObserver(forName: .nefarithLocked, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { lock.sawLocked() }
+        }
+        observeHubForLock()
+    }
+
+    private func observeHubForLock() {
+        withObservationTracking {
+            _ = model.services.hub.isUp
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeHubForLock() }
+        }
+        if model.services.hub.isUp {
+            Task { await model.lock.refreshVoices() }
+        }
     }
 
     // MARK: Wake phrases

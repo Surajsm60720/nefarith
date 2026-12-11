@@ -34,6 +34,8 @@ final class Preferences {
         talkShortcutEnabled = defaults.object(forKey: Key.talkShortcutEnabled) as? Bool ?? true
         keepListening = defaults.object(forKey: Key.keepListening) as? Bool ?? true
         listenForWakePhrases = defaults.bool(forKey: Key.listenForWakePhrases)
+        talkOver = defaults.object(forKey: Key.talkOver) as? Bool ?? true
+        talkOverSpeakers = defaults.object(forKey: Key.talkOverSpeakers) as? Bool ?? true
         wakeOnlyOnPower = defaults.bool(forKey: Key.wakeOnlyOnPower)
         capabilityToggles = Self.decode(defaults.data(forKey: Key.capabilityToggles)) ?? [:]
         // Steps were added to the tour: an owner midway through the older one resumes on the same step.
@@ -104,6 +106,11 @@ final class Preferences {
     var talkShortcutEnabled: Bool { didSet { defaults.set(talkShortcutEnabled, forKey: Key.talkShortcutEnabled) } }
     /// Hands-free: after she answers with the window closed, listen again (the web's conversation mode).
     var keepListening: Bool { didSet { defaults.set(keepListening, forKey: Key.keepListening) } }
+    /// "Talk over her to interrupt": while she speaks the mic stays open, and talking cuts her off
+    /// (TalkOver.swift). With headphones it needs nothing else.
+    var talkOver: Bool { didSet { defaults.set(talkOver, forKey: Key.talkOver) } }
+    /// Talk-over on the Mac's own speakers too, with Apple's voice processing cancelling her echo.
+    var talkOverSpeakers: Bool { didSet { defaults.set(talkOverSpeakers, forKey: Key.talkOverSpeakers) } }
     /// Keep the mic open for "Hey Yuri" and the like. Off until the owner turns it on.
     var listenForWakePhrases: Bool { didSet { defaults.set(listenForWakePhrases, forKey: Key.listenForWakePhrases) } }
     /// Wake phrases pause on battery: the open mic keeps macOS's audio service busy.
@@ -155,6 +162,8 @@ final class Preferences {
         static let companionShortcuts = "companionShortcuts"
         static let keepListening = "keepListening"
         static let listenForWakePhrases = "listenForWakePhrases"
+        static let talkOver = "talkOver"
+        static let talkOverSpeakers = "talkOverSpeakers"
         static let wakeOnlyOnPower = "wakeOnlyOnPower"
         static let capabilityToggles = "capabilityToggles"
         /// Which tour `setupStep` counts in (`SetupStep.layout`); missing means the first, nine-step one.

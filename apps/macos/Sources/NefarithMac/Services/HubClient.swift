@@ -5,18 +5,31 @@ import Observation
 enum HubClient {
     struct Failure: Error, LocalizedError {
         let message: String
+        /// The lock is on and this Mac isn't unlocked (423).
+        var locked = false
         var errorDescription: String? { message }
+
+        static let locked = Failure(message: "Locked. Unlock to make changes.", locked: true)
+    }
+
+    /// A private route answered 423: tells the app (the lock's state, the unlock window) and
+    /// returns the failure to throw.
+    @discardableResult
+    nonisolated static func sawLocked() -> Failure {
+        Task { @MainActor in NotificationCenter.default.post(name: .nefarithLocked, object: nil) }
+        return .locked
     }
 
     /// Save an owner-set preference memory (`name`, `birthday`, `wake.<id>`). Single-valued
     /// keys replace their old value, so saving again never duplicates.
     static func savePreference(key: String, content: String) async throws {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/memories"), timeoutInterval: 5)
+        var request = URLRequest.hub("api/memories", timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["kind": "preference", "key": key, "content": content])
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 423 { throw sawLocked() }
         guard (200..<300).contains(status) else {
             let body = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw Failure(message: body ?? "The hub couldn't save that (\(status)).")
@@ -26,16 +39,19 @@ enum HubClient {
     /// Archive the active memory under a single-valued key (a wake phrase the owner cleared),
     /// so it stops counting. Nothing under the key is fine.
     static func archivePreference(key: String) async throws {
-        let (data, _) = try await URLSession.shared.data(for: URLRequest(url: Services.hubURL.appending(path: "api/memories"), timeoutInterval: 5))
+        let (data, listed) = try await URLSession.shared.data(for: URLRequest.hub("api/memories", timeout: 5))
+        // Locked: nothing can be read, so nothing counts as archived yet.
+        if (listed as? HTTPURLResponse)?.statusCode == 423 { throw sawLocked() }
         let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["memories"] as? [[String: Any]] ?? []
         for memory in list where memory["key"] as? String == key && (memory["status"] as? String ?? "active") == "active" {
             guard let id = memory["id"] as? Int else { continue }
-            var request = URLRequest(url: Services.hubURL.appending(path: "api/memories/\(id)"), timeoutInterval: 5)
+            var request = URLRequest.hub("api/memories/\(id)", timeout: 5)
             request.httpMethod = "PATCH"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: ["status": "archived"])
             let (_, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 423 { throw sawLocked() }
             guard (200..<300).contains(status) else { throw Failure(message: "The hub couldn't remove that phrase (\(status)).") }
         }
     }
@@ -43,8 +59,9 @@ enum HubClient {
     /// The owner's active preference memories that have a key, as (key, content); nil when the
     /// hub can't be reached.
     static func activePreferences() async -> [(key: String, content: String)]? {
-        let url = Services.hubURL.appending(path: "api/memories")
-        guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 5)),
+        // Locked (423): nil, like an unreachable hub, so what's known is kept.
+        guard let (data, response) = try? await URLSession.shared.data(for: URLRequest.hub("api/memories", timeout: 5)),
+              (response as? HTTPURLResponse)?.statusCode == 200,
               let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["memories"] as? [[String: Any]] else { return nil }
         return list.compactMap { memory in
             guard let key = memory["key"] as? String, let content = memory["content"] as? String,
@@ -74,7 +91,7 @@ enum HubClient {
     }
 
     private static func post(_ path: String, _ body: [String: Any]) async throws {
-        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 5)
+        var request = URLRequest.hub(path, timeout: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -85,11 +102,17 @@ enum HubClient {
             throw Failure(message: "Can't reach the hub")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 423 { throw sawLocked() }
         guard (200..<300).contains(status) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw Failure(message: message ?? "The hub couldn't save that (\(status)).")
         }
     }
+}
+
+extension Notification.Name {
+    /// A native call met the lock (423): the lock's state refreshes.
+    static let nefarithLocked = Notification.Name("nefarithLocked")
 }
 
 // MARK: - Linked phones (Settings › iPhone)
@@ -126,7 +149,7 @@ extension HubClient {
     }
 
     private static func send<T: Decodable>(_ path: String, method: String, body: [String: Any]?, fallback: String) async throws -> T {
-        var request = URLRequest(url: Services.hubURL.appending(path: path), timeoutInterval: 8)
+        var request = URLRequest.hub(path, timeout: 8)
         request.httpMethod = method
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let body {
@@ -135,11 +158,13 @@ extension HubClient {
         }
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // Linking phones is the owner's: locked, it asks to unlock and goes again.
+            (data, response) = try await LockGate.data(for: request, reason: "change linked phones")
         } catch {
             throw Failure(message: "Can't reach the hub")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 423 { throw Failure(message: "Locked. Unlock to change linked phones.", locked: true) }
         guard (200..<300).contains(status) else {
             let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
             throw Failure(message: message ?? "\(fallback) (\(status)).")

@@ -55,6 +55,8 @@ export function isPrivateRoute(route: string | undefined): boolean {
  */
 export function isOwnerWrite(method: string, route: string | undefined): boolean {
   if (!route || method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+  // Tokens decide for themselves (connectors/routes.ts): the Mac app's restore after a hub start goes through.
+  if (method === "PUT" && (route === "/api/connectors/:id/secrets" || route === "/api/connectors/:id/accounts/:account/secrets")) return false;
   if (route === "/api/connectors" || route.startsWith("/api/connectors/")) return true;
   return ["/api/mac/files/folders", "/api/friendship/reset", "/api/devices/pairing", "/api/devices/access", "/api/devices/:id"].includes(route);
 }
@@ -75,6 +77,21 @@ export function sessionOf(lock: Lock, request: FastifyRequest): Session {
 }
 
 /**
+ * The Mac's own background traffic: what's playing, the sound output, a turn's results, the event stream,
+ * health. None of it is the owner using the app, so it never keeps an unlocked session from timing out.
+ */
+const BACKGROUND_ROUTES = new Set([
+  "POST /api/mac/now-playing",
+  "POST /api/mac/audio-output",
+  "POST /api/mac/results",
+  "POST /api/mac/replies",
+  "GET /api/events",
+  "GET /api/health",
+  "PUT /api/connectors/:id/secrets",
+  "PUT /api/connectors/:id/accounts/:account/secrets",
+]);
+
+/**
  * Who is asking, on every request, and 423 {error: "locked"} for private routes while locked.
  * A request from an unlocked session keeps it unlocked for another idle period.
  * Register after device auth (device-routes.ts), so a device's token is known.
@@ -85,7 +102,7 @@ export function registerLockGuard(app: FastifyInstance, deps: { lock: Lock }) {
   app.addHook("onRequest", async (request, reply) => {
     const session = lock.session(request);
     request.lockSession = session;
-    if (lock.isUnlocked(session.key)) lock.touch(session.key);
+    if (lock.isUnlocked(session.key) && !BACKGROUND_ROUTES.has(`${request.method} ${request.routeOptions.url}`)) lock.touch(session.key);
     if (!lock.on() || lock.privateOk(session.key)) return;
     if (isPrivateRoute(request.routeOptions.url) || isOwnerWrite(request.method, request.routeOptions.url)) return reply.code(423).send(LOCKED);
   });

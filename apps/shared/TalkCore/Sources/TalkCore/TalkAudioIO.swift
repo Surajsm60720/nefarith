@@ -93,7 +93,10 @@ public final class MicCapture: @unchecked Sendable {
 /// and fades in so the restart doesn't click.
 @MainActor
 public final class ReplyPlayer {
-    private let engine = AVAudioEngine()
+    private let engine: AVAudioEngine
+    /// False when the engine is someone else's (the Mac's talk-over engine, which also holds the
+    /// mic): this player then starts it if needed but never stops it.
+    private let ownsEngine: Bool
     private let node = AVAudioPlayerNode()
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     private var started = false
@@ -111,8 +114,37 @@ public final class ReplyPlayer {
     public var underruns: Int { rebuffer.underruns }
 
     public init() {
+        engine = AVAudioEngine()
+        ownsEngine = true
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+
+    /// Plays through `engine`, which the caller owns and keeps running (its mic may be open).
+    public init(sharing engine: AVAudioEngine) {
+        self.engine = engine
+        ownsEngine = false
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+    }
+
+    /// Her loudness, 0...1: lowered while the owner talks over her.
+    public var volume: Float {
+        get { node.volume }
+        set { node.volume = newValue }
+    }
+
+    /// Done with a shared engine: stops and takes the player's node out of it.
+    public func release() {
+        stop()
+        onOutput(nil)
+        if !ownsEngine { engine.detach(node) }
+    }
+
+    /// The shared engine stopped and started again (a configuration change): carry on playing.
+    public func engineRestarted() {
+        guard started, engine.isRunning else { return }
+        node.play()
     }
 
     /// 16-bit little-endian mono at `rate`. True once something is scheduled.
@@ -156,7 +188,7 @@ public final class ReplyPlayer {
         guard buffer.frameLength > 0 else { return false }
         if !started {
             do {
-                try engine.start()
+                if !engine.isRunning { try engine.start() }
             } catch {
                 TalkLog.write("playback failed: \(error.localizedDescription)")
                 return false
@@ -208,7 +240,7 @@ public final class ReplyPlayer {
     public func stop() {
         if started {
             node.stop()
-            engine.stop()
+            if ownsEngine { engine.stop() }
             started = false
         }
         outstanding = 0

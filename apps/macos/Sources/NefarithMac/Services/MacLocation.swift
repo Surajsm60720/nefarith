@@ -155,10 +155,9 @@ final class MacLocation: NSObject, CLLocationManagerDelegate {
 /// drops late replies.
 enum MacReplies {
     nonisolated static func post(_ body: Data) async {
-        var request = URLRequest(url: Services.hubURL.appending(path: "api/mac/replies"), timeoutInterval: 4)
+        var request = URLRequest.hub("api/mac/replies", timeout: 4)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
         request.httpBody = body
         _ = try? await URLSession.shared.data(for: request)
     }
