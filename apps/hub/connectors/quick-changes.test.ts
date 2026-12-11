@@ -411,10 +411,11 @@ describe("what one message asks, and what names a change", () => {
     }
     assert.equal(confirmAnswer("yes add it", ["add"]), "yes");
     assert.equal(confirmAnswer("yes put them back", ["undo"]), "yes");
-    // Only for the kind waiting, and never a bare verb, another target, a but or a no.
+    // Only for the kind waiting, and never another target, a but or a no. The change said again on its own
+    // agrees to it (owner, 11 Dec: "add them", "add both" are a yes).
     assert.equal(confirmAnswer("yes delete them"), null);
     assert.equal(confirmAnswer("yes delete them", ["add"]), null);
-    assert.equal(confirmAnswer("delete them", ["delete"]), null);
+    assert.equal(confirmAnswer("delete them", ["delete"]), "yes");
     assert.equal(confirmAnswer("yes delete the other one", ["delete"]), null);
     assert.equal(confirmAnswer("yes but delete them tomorrow", ["delete"]), "no");
     assert.equal(confirmAnswer("no, delete them", ["delete"]), "no");

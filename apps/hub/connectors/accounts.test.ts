@@ -1047,7 +1047,9 @@ describe("connector consent words", () => {
     assert.deepEqual(offeredKinds("Want me to draft a reply?"), ["draft"]);
     assert.deepEqual(offeredKinds("You're free at one. Shall I add it to your calendar?"), ["add"]);
     assert.deepEqual(offeredKinds("追加しようか？"), ["add"]);
-    assert.deepEqual(offeredKinds("Add “Lunch”, Mon 7 Dec 13:00–14:00. Shall I go ahead?"), []);
+    // "Shall I go ahead?" after the hub's read-back offers what it reads back (11 Dec: nine yeses to it asked for nothing).
+    assert.deepEqual(offeredKinds("Add “Lunch”, Mon 7 Dec 13:00–14:00. Shall I go ahead?"), ["add"]);
+    assert.deepEqual(offeredKinds("It's sunny. Shall I go ahead?"), []);
     assert.equal(asksForChange("yes please", "Want me to draft a reply?"), true);
     assert.equal(asksForChange("yes please", "Want me to draft a reply?", "delete"), false);
     assert.equal(asksForChange("yes please", "It was sunny today."), false);

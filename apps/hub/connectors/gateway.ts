@@ -7,7 +7,8 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, mentionsFiles, quickWhy, requestedKinds, STANDING_MS } from "./consent.ts";
+import { confirmAnswer, mentionsFiles, quickWhy, requestedKinds, saysReadBack, STANDING_MS } from "./consent.ts";
+import { createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
 import { redactText, TIMED_OUT_ERROR, type ConnectorStore } from "./store.ts";
@@ -558,6 +559,8 @@ export function createConnectors(deps: {
   const ranIds = new Map<string, { threadId: string | null; at: number }>();
   /** Replies and speech the owner stopped: nothing new is queued from them. */
   const stoppedIds = new Map<string, number>();
+  /** Changes she has read back in each chat, past their pending entry: asks counted, the owner's yes kept (held.ts). */
+  const held = createHeldChanges(now);
   /** Accounts whose tokens stopped working, and since when (ms). Gone when fresh tokens arrive. */
   const refreshSince = new Map<string, number>();
   const accountSlot = (id: string, account: string) => `${id}\u0000${account}`;
@@ -1308,6 +1311,9 @@ export function createConnectors(deps: {
       return queue(checked.call, caller, summary, "draft", { why: `this turn read ${read ?? "outside data"}, so a draft is read back first` });
     }
 
+    // Text anyone could write that reached this turn before this call (its own look-up below doesn't count:
+    // her params were set before it): a change held from earlier then waits for a read-back as usual.
+    const readBefore = textRead(caller);
     // A change to something already there is looked up first: the read-back says what it really touches.
     let call = checked.call;
     let prepared: Prepared | null = null;
@@ -1336,10 +1342,24 @@ export function createConnectors(deps: {
     // At most five changes from one reply, run or waiting.
     dropPending(expired);
     if (replyCount(caller) >= MAX_GROUP) return refuse(REFUSALS.groupFull);
+    // The same change she read back before (its fields fixed, say), after their yes to it, or after she has
+    // asked about it MAX_ASKS times: it runs now, with no read-back again (owner, 11 Dec).
+    const heldCall: HeldCall = { connector: adapter.manifest.id, action: action.id, kind, title: heldTitle(summary, call.data, target?.title) };
+    const known = held.find(caller.threadId ?? null, caller.agent ?? null, heldCall);
+    if (known?.doneBy && known.doneBy === (caller.ownerMessage ?? null)) {
+      quietly(() => store.logCall({ connector: adapter.manifest.id, action: action.id, params: call.data, ok: false, error: "Already done this turn.", ms: null, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account) }));
+      return { ok: true, content: REFUSALS.alreadyDone, kind: "read" };
+    }
+    const settled = known && !known.doneBy && !readBefore ? heldVerdict(known, caller) : null;
+    if (known && settled) {
+      const outcome = await runNow(call, caller, summary, prepared?.before, undefined, settled);
+      if (outcome.ok || outcome.maybe) held.done(known, caller.ownerMessage ?? null);
+      return outcome;
+    }
     // "Ask me first" off: a change they asked for, naming its event, runs now.
     const quick = quickBlock(call, kind, target, prepared, caller);
     if (quick === null) return runNow(call, caller, summary, prepared?.before);
-    return queue(call, caller, summary, kind, { before: prepared?.before, why: quick || undefined });
+    return queue(call, caller, summary, kind, { before: prepared?.before, why: quick || undefined, title: heldCall.title });
   }
 
   /**
@@ -1452,8 +1472,22 @@ export function createConnectors(deps: {
     });
   }
 
-  /** "Ask me first" off: runs it now, keeps how to undo it, and says what ran. */
-  async function runNow(call: Checked, caller: Caller, summary: string, before?: unknown, undoRows?: number[]): Promise<InvokeOutcome> {
+  /**
+   * Why a held change runs now with no read-back: "approved" when the owner said yes to it (this call makes
+   * it again, its fields fixed), "capped" when she has asked about it MAX_ASKS times already and they've
+   * asked for it again (the gate before this checked that their words ask for this kind). Null: read back.
+   */
+  function heldVerdict(entry: HeldChange, caller: Caller): "approved" | "capped" | null {
+    if (entry.approvedBy && entry.approvedBy === caller.ownerMessage) return "approved";
+    if (entry.askedIn.size >= MAX_ASKS && caller.ownerMessage) return "capped";
+    return null;
+  }
+
+  /**
+   * Runs it now, keeps how to undo it, and says what ran: "Ask me first" off (`quick`), or a change the
+   * owner already said yes to (`approved`), or one she has asked about too many times (`capped`).
+   */
+  async function runNow(call: Checked, caller: Caller, summary: string, before?: unknown, undoRows?: number[], mode: "quick" | "approved" | "capped" = "quick"): Promise<InvokeOutcome> {
     const { adapter, action, account } = call;
     // Checked again right before it runs: a stop can land while an earlier change in this reply ran.
     if (stopped(caller)) {
@@ -1491,6 +1525,15 @@ export function createConnectors(deps: {
     }
     const said = readBackText(summary);
     const ran: RanChange = { summary: said, connector: adapter.manifest.id, action: action.id, outcome };
+    if (mode !== "quick") {
+      const because = mode === "approved" ? "they already said yes to this change" : `you've asked them about this change ${MAX_ASKS} times and they asked for it again`;
+      const head = outcome.ok
+        ? `Done now, with no read-back (${because}): ${said} Tell them what ran in a few words; don't ask for a yes again. If it was wrong, they can say "undo".`
+        : outcome.maybe
+          ? `Sent now (${because}), and it may or may not have gone through: ${said} Say so; they should check before trying again.`
+          : `Tried now (${because}), and it didn't go through: ${said} If you can fix what it says, call it again with the fix: their yes still stands, so it runs without asking.`;
+      return { ...outcome, content: `${head}\n${outcome.content}`, ran: [ran] };
+    }
     const head = outcome.ok
       ? undoRows
         ? `Put back now, with no read-back (Ask me first is off for ${adapter.manifest.name}): ${said}`
@@ -1506,7 +1549,7 @@ export function createConnectors(deps: {
    * coffee on Google and Apple Calendar) wait and run together; a newer reply's change replaces the whole
    * older group. `why`: Ask me first is off, but this one waits anyway (said to her).
    */
-  function queue(call: Checked, caller: Caller, summary: string, kind: ChangeKind, extra: { before?: unknown; undoRows?: number[]; why?: string } = {}): InvokeOutcome {
+  function queue(call: Checked, caller: Caller, summary: string, kind: ChangeKind, extra: { before?: unknown; undoRows?: number[]; why?: string; title?: string } = {}): InvokeOutcome {
     const { adapter, action, account } = call;
     const refuse = (content: string): InvokeOutcome => {
       quietly(() =>
@@ -1554,6 +1597,8 @@ export function createConnectors(deps: {
     const record = groups.get(key) ?? { at: now(), members: [] };
     record.members.push({ id, summary });
     groups.set(key, record);
+    // One more ask about this change (the same one made again counts toward MAX_ASKS).
+    held.asked(threadId, caller.agent ?? null, { connector: adapter.manifest.id, action: action.id, kind, title: extra.title ?? heldTitle(summary, call.data) }, summary, caller.replyMessage ?? null);
     quietly(() =>
       store.logCall({
         connector: adapter.manifest.id,
@@ -1691,6 +1736,12 @@ export function createConnectors(deps: {
       const outcome = await runAnswered(item, caller, kinds);
       if (outcome.ok) ranIds.set(item.id, { threadId: item.threadId, at: now() });
       outcomes.push(outcome);
+      // The change she held: settled once it ran (or may have). When their yes ran it and the service turned it
+      // down, the yes stands for the same change with its fields fixed (owner, 11 Dec).
+      const kept = held.find(item.threadId, item.agent, { connector: item.connector, action: item.action, kind: item.kind, title: heldTitle(item.summary, item.params) });
+      if (!kept) continue;
+      if (outcome.ok || outcome.maybe) held.done(kept, caller.ownerMessage ?? null);
+      else if (item.answer?.rightAfter && confirmAnswer(item.answer.text, kinds) === "yes") held.approve(kept, item.answer.message);
     }
     const ran: RanChange[] = group.map((item, index) => ({ summary: readBackText(item.summary), connector: item.connector, action: item.action, outcome: outcomes[index]! }));
     const droppedSummaries = dropped.map((member) => readBackText(member.summary));
@@ -2166,8 +2217,10 @@ export function createConnectors(deps: {
      * answer, a yes only when the message just before it (`lastReply`) was her read-back; one that
      * already had its answer (they moved on without a confirm) is cancelled.
      */
-    ownerSaid(threadId: string | null, message: string, text: string, lastReply: LastReply = null): void {
+    ownerSaid(threadId: string | null, message: string, text: string, lastReply: LastReply = null, replyText?: string, speaker?: string | null): void {
       dropPending(expired);
+      // Her held changes hear it too: a yes to one stands for it made again, a no ends them (held.ts).
+      quietly(() => held.ownerSaid(threadId, message, text, lastReply, replyText, speaker));
       for (const entry of [...pending.values()]) {
         if (entry.threadId !== threadId || entry.during === message) continue;
         if (!entry.answer) {
@@ -2180,6 +2233,11 @@ export function createConnectors(deps: {
           auditDropped(entry, "Cancelled: they moved on.");
         }
       }
+    },
+
+    /** The kinds of change she has read back in this chat that haven't run: a yes to her asks for them. */
+    heldKinds(threadId: string | null, agent: string | null): ChangeKind[] {
+      return held.kinds(threadId, agent);
     },
 
     /**
@@ -2229,16 +2287,32 @@ export function createConnectors(deps: {
 
     /**
      * The owner stopped speech (POST /api/speech/stop, by speech or message id): a change whose read-back
-     * was in that reply, still unanswered, may not have been heard, so it's cancelled.
+     * was in that reply, still unanswered, may not have been heard, so it's cancelled. With `heard` (they
+     * talked over her with a message): one whose read-back is still in what was kept of her reply waits for
+     * that message as its answer. `markOnly`: only remember the stop, for now.
      */
-    speechStopped(ids: readonly string[]): number {
+    speechStopped(ids: readonly string[], opts: { heard?: (replyMessage: string) => string | null; markOnly?: boolean } = {}): number {
       const stopped = new Set(ids);
       // Remembered a while: a change her stopped reply still tries to queue is refused.
       for (const id of stopped) if (id) stoppedIds.set(id, now());
+      // Talked over: what they heard isn't known until her reply is cut back (app.ts takeThread asks again then).
+      if (opts.markOnly) return 0;
       let cancelled = 0;
       for (const entry of [...pending.values()]) {
         if (entry.answer) continue;
         if (!(entry.replyMessage && stopped.has(entry.replyMessage)) && !(entry.replySpeech && stopped.has(entry.replySpeech))) continue;
+        // They talked over her with their answer (11 Dec: "yes go ahead" while she was still reading the change
+        // back cancelled it, four times running): what of her reply they kept still has the read-back, so the
+        // message they sent answers it like any other.
+        if (opts.heard && entry.replyMessage) {
+          let kept: string | null = null;
+          try {
+            kept = opts.heard(entry.replyMessage);
+          } catch {
+            kept = null;
+          }
+          if (kept && saysReadBack(kept, readBackText(entry.summary))) continue;
+        }
         pending.delete(entry.id);
         auditDropped(entry, "Stopped before the read-back was heard.");
         cancelled += 1;

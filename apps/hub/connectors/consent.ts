@@ -1,3 +1,4 @@
+import { customShortNames, DEFAULT_SHORT_NAMES, FULL_NAMES } from "../cast-names.ts";
 import type { ChangeKind, ChangeTarget, WriteKind } from "./types.ts";
 
 /**
@@ -36,6 +37,12 @@ export function mentionsFiles(words: readonly string[]): boolean {
   return words.some((text) => EN_FILEISH.test(text) || JP_FILEISH.test(text));
 }
 
+/**
+ * What "create", "put" or "make" adds to: "create two events for today" (11 Dec: the plural wasn't heard,
+ * so the first clear request was refused), "put it in LifeOS".
+ */
+const PLACE_WORDS = String.raw`calendars?|diary|schedule|events?|meetings?|appointments?|life\s?os|(?:live\s?)?streams?`;
+
 /** Each kind's verbs, right where a request puts them (after the lead). */
 const EN_VERBS: Record<ChangeKind, RegExp> = {
   draft: new RegExp(
@@ -43,7 +50,7 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
     "i",
   ),
   add: new RegExp(
-    String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:calendar|diary|schedule|event|meeting|appointment)\b)|(?:append|put|create|make|start|write|save|jot(?:\s+down)?)\b(?=.*(?:${FILE_WORDS})))`,
+    String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:${PLACE_WORDS})\b)|(?:append|put|create|make|start|write|save|jot(?:\s+down)?)\b(?=.*(?:${FILE_WORDS})))`,
     "iu",
   ),
   edit: new RegExp(
@@ -64,7 +71,7 @@ const EN_VERBS: Record<ChangeKind, RegExp> = {
 
 /** The add verbs without the file ones: what an add asks of anything but Files. */
 const EN_ADD_NO_FILES = new RegExp(
-  String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:calendar|diary|schedule|event|meeting|appointment)\b))`,
+  String.raw`^${EN_LEAD}(?:(?:add|schedule|book|pencil\s+in|block\s+(?:off|out))\b|(?:put|create|make|set\s+up|stick|plan)\b(?=.*\b(?:${PLACE_WORDS})\b))`,
   "iu",
 );
 
@@ -75,7 +82,7 @@ const EN_ADD_NO_FILES = new RegExp(
  */
 const EN_EVENTISH = new RegExp(
   [
-    String.raw`\b(?:calendar|diary|schedule|agenda|events?|meetings?|appointments?|appt|calls?|lunch|dinner|breakfast|brunch|coffee|drinks|standup|stand-up|sync|1:1|one-on-one|session|class|lesson|reservation|party|dentist|doctor|checkup|check-up|meetup|meet-up|hangout|interview|flight|trip|gym|workout|birthday|anniversary|deadline|demo|catch-?up|haircut|practice|concert|webinar|presentation|holiday|vacation|shift|booking|invite)(?:e?s)?\b`,
+    String.raw`\b(?:calendar|diary|schedule|agenda|events?|meetings?|appointments?|appt|calls?|lunch|dinner|breakfast|brunch|coffee|drinks|standup|stand-up|sync|1:1|one-on-one|session|class|lesson|reservation|party|dentist|doctor|checkup|check-up|meetup|meet-up|hangout|interview|flight|trip|gym|workout|birthday|anniversary|deadline|demo|catch-?up|haircut|practice|concert|webinar|presentation|holiday|vacation|shift|booking|invite|life\s?os|(?:live\s?)?stream)(?:e?s)?\b`,
     String.raw`\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|weekend|next\s+(?:week|month)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b`,
     String.raw`\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\b\d{1,2}:\d{2}\b|\b(?:at|to|from|until|till|by)\s+\d{1,2}\b|\b\d{1,2}(?:st|nd|rd|th)\b|o'clock`,
     String.raw`[“"][^”"]{1,200}[”"]`,
@@ -215,13 +222,37 @@ function offerClauses(reply: string): { text: string; kind: ChangeKind }[] {
       }
       continue;
     }
-    const offer = EN_OFFER.exec(sentence);
+    const offer = EN_OFFER.exec(sentence) ?? EN_SAY_YES.exec(sentence);
     if (!offer) continue;
     const rest = offer[1]!.replace(/[?.!]+\s*$/, "");
+    let named = false;
     for (const clause of clauses(rest)) {
       const kind = OFFERABLE.find((item) => EN_VERBS[item].test(clause));
-      if (kind) found.push({ text: clause, kind });
+      if (kind) {
+        found.push({ text: clause, kind });
+        named = true;
+      }
     }
+    // "Should I go ahead with both?" after the hub's own read-back ("Add “X”, Fri 11 Dec 16:30…"): the
+    // read-back says which kind (11 Dec: nine yeses to that question asked for nothing).
+    if (!named) for (const readBack of readBackOffers(reply)) found.push(readBack);
+  }
+  return found;
+}
+
+/** Her reply ends on "Say yes and I'll send them" (11 Dec): an offer of what follows. */
+const EN_SAY_YES = /\b(?:say|tell\s+me)\s+(?:["“]?yes[^.!?]{0,40}?["”]?)\s+and\s+i['’]?ll\s+(.+)$/i;
+/** The hub's read-back shape, "Add “X”, …" / "Delete “X” …" / "Change “X” …", and the kind it reads back. */
+const READ_BACK_KIND: [RegExp, ChangeKind][] = [
+  [/^\s*(?:[-•*]\s*)?(?:\d+\s+changes:\s*)?Add\s+["“][^"”\n]{1,240}["”]/, "add"],
+  [/^\s*(?:[-•*]\s*)?(?:\d+\s+changes:\s*)?Delete\s+(?:every\s+repeat\s+of\s+)?["“][^"”\n]{1,240}["”]/, "delete"],
+  [/^\s*(?:[-•*]\s*)?(?:\d+\s+changes:\s*)?Change\s+["“][^"”\n]{1,240}["”]/, "edit"],
+];
+function readBackOffers(reply: string): { text: string; kind: ChangeKind }[] {
+  const found: { text: string; kind: ChangeKind }[] = [];
+  for (const sentence of reply.split(/\n+|(?<=[.!?])\s+(?=[A-Z])/)) {
+    const hit = READ_BACK_KIND.find(([pattern]) => pattern.test(sentence));
+    if (hit) found.push({ text: sentence.trim(), kind: hit[1] });
   }
   return found;
 }
@@ -236,10 +267,14 @@ const EN_YES_WORDS = new Set([
   "yes", "yeah", "yep", "yup", "yea", "ya", "sure", "ok", "okay", "alright", "absolutely", "definitely", "certainly", "please", "pls",
   "do", "it", "go", "ahead", "for", "that's", "thats", "fine", "good", "great", "perfect", "correct", "right", "sounds", "confirm", "confirmed",
   "thanks", "thank", "you", "yes,", "now", "just", "send", "add", "make", "that", "one", "looks", "all", "set", "proceed", "thing", "save",
+  "on", "of", "course", "let's", "lets",
 ]);
 /** At least one of these must be there: "that one" alone isn't a yes. */
 const EN_YES_CORE = new Set(["yes", "yeah", "yep", "yup", "yea", "ya", "sure", "ok", "okay", "alright", "absolutely", "definitely", "certainly", "confirm", "confirmed", "proceed", "perfect", "correct"]);
-const EN_YES_PHRASES = ["go ahead", "do it", "go for it", "sounds good", "looks good", "that's right", "thats right", "send it", "add it", "save it", "sure thing"];
+const EN_YES_PHRASES = [
+  "go ahead", "do it", "go for it", "sounds good", "looks good", "that's right", "thats right", "send it", "add it", "save it", "sure thing",
+  "please do", "yes please", "go on", "do that", "let's do it", "lets do it", "of course",
+];
 /** Soft words that are a yes alone ("ok", "sure") but, with thanks, close the subject ("ok thanks", "sure, thanks"). */
 const EN_SOFT_YES = new Set(["ok", "okay", "sure", "alright"]);
 const EN_NO = /\b(?:no|nope|nah|not|don't|dont|do not|never|stop|cancel|wait|hold on|hang on|but|instead|change|actually|rather|except|only if|unless|later|maybe|hmm+|wrong)\b/i;
@@ -265,13 +300,37 @@ const words = (text: string) =>
  */
 const EN_REPEAT_VERBS: Record<ChangeKind, string> = {
   draft: String.raw`draft|write|send`,
-  add: String.raw`add|put|book|schedule|create`,
-  edit: String.raw`move|reschedule|update|rename|edit|shift|change`,
+  add: String.raw`add|put|book|schedule|create|send`,
+  edit: String.raw`move|reschedule|update|rename|edit|shift|change|send`,
   delete: String.raw`delete|remove|cancel|clear|erase|scrap|trash`,
   undo: String.raw`undo|revert|put\s+(?:it|them)\s+back`,
 };
 const EN_NEEDS_OBJECT = /^(?:cancel|clear|change)$/i;
-const EN_OBJECT = String.raw`(?:it|them|that|those|both(?:\s+of\s+them)?|all(?:\s+of\s+them|\s+(?:two|three|four|five))?|them\s+all|them\s+both|the\s+(?:two|three|four|five|\d)(?:\s+(?:of\s+them|events?|changes?|ones|deletes|adds|moves))?|the\s+(?:event|events|change|changes|deletes?|adds?))`;
+const EN_OBJECT = String.raw`(?:it|them|that|those|these|both(?:\s+of\s+them)?|all(?:\s+of\s+them|\s+(?:two|three|four|five))?|them\s+all|them\s+both|(?:these|those)\s+(?:two|three|four|five)|(?:both|all)\s+(?:events?|changes?)|the\s+(?:two|three|four|five|\d)(?:\s+(?:of\s+them|events?|changes?|ones|deletes|adds|moves))?|the\s+(?:event|events|change|changes|deletes?|adds?))`;
+
+/**
+ * Words that only say where a yes goes or how many it covers, never what changes (11 Dec: "YES GO AHEAD
+ * WITH BOTH NEF!!!", "please go ahead with both of them", "Yes, add both to LifeOS" were all cancelled as no
+ * clear yes): "with both of them", "for the same", "to LifeOS", "on my calendar", "in the app".
+ */
+const EN_COUNT = String.raw`(?:both|all|each)(?:\s+of\s+(?:them|these|those|the\s+(?:events?|changes?)))?|them(?:\s+(?:both|all))?|(?:these|those)\s+(?:two|three|four|five)|those|these|the\s+same|the\s+(?:two|three|four|five)(?:\s+of\s+them)?|(?:two|three|four|five)\s+of\s+them`;
+const EN_PLACE = String.raw`(?:(?:my|the|your|both|our)\s+)?(?:life\s?os|google\s+calendars?|apple\s+calendars?|calendars?|gmail|github|anilist|my\s?anime\s?list|files?|drafts?|inbox|app)`;
+const EN_TARGETS = new RegExp(String.raw`\b(?:with|for|to|in|into|on|onto)\s+(?:${EN_COUNT}|${EN_PLACE})\b(?:\s+(?:too|as\s+well))?`, "gi");
+/** Her names, said to her: "yes go ahead Nef". */
+function castNames(): string[] {
+  const names = new Set<string>([...Object.values(FULL_NAMES), ...Object.values(DEFAULT_SHORT_NAMES)]);
+  for (const entry of customShortNames()) if (entry.name.trim().length >= 2) names.add(entry.name.trim());
+  return [...names];
+}
+function withoutNames(text: string): string {
+  const names = castNames().map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!names.length) return text;
+  return text.replace(new RegExp(String.raw`(?<![\p{L}\p{N}])(?:${names.join("|")})(?![\p{L}\p{N}])`, "giu"), " ");
+}
+/** The text without her name and the words that only name the count or the place ("with both", "to LifeOS"). */
+function withoutAddress(text: string): string {
+  return withoutNames(text).replace(EN_TARGETS, " ").replace(/\s+([,.!])/g, "$1").replace(/\s+/g, " ").trim();
+}
 const JP_REPEAT_VERBS: Record<ChangeKind, string> = {
   draft: "下書きして|送って",
   add: "入れて|いれて|追加して|登録して|入れといて",
@@ -290,41 +349,92 @@ function withoutRepeat(text: string, kinds: readonly ChangeKind[]): string {
   }
   let out = text;
   for (const kind of kinds) {
-    const pattern = new RegExp(String.raw`(?:\band\s+)?\b(${EN_REPEAT_VERBS[kind]})\b(\s+${EN_OBJECT}\b)?(?:\s+(?:now|too|as\s+well))?`, "gi");
+    // The verb with what it's about ("add them"), or alone at the end of its clause ("yes, add"); never a
+    // verb with something else after it ("…want me to add dinner too").
+    const pattern = new RegExp(String.raw`(?:\band\s+)?\b(${EN_REPEAT_VERBS[kind]})\b(?:(\s+${EN_OBJECT}\b)|(?=\s*(?:$|[,.!;]|please\b|now\b)))(?:\s+(?:now|too|as\s+well))?`, "gi");
     out = out.replace(pattern, (match, verb: string, object: string | undefined) => (EN_NEEDS_OBJECT.test(verb) && !object ? match : " "));
   }
   return out.replace(/\s+/g, " ").trim();
 }
 
 /**
- * "yes" only for a clear, unchanged yes ("yes", "do it", "go ahead", 「はい」, 「お願い」), or one that says
- * the waiting change again with a pronoun ("yes delete them", when `kinds` has delete).
- * "no" for a refusal, a wait or a change; null for anything else (unclear, a question, a new topic).
- * Both "no" and null cancel a pending change.
+ * "yes" for any affirmative answer that neither changes nor refuses the change waiting (owner, 11 Dec): "yes",
+ * "go ahead", "please do", 「はい」, 「お願い」, the waiting change said again ("add them", "yes delete
+ * them", when `kinds` has it), with her name, the count or the place ("YES GO AHEAD WITH BOTH NEF!!!", "Yes,
+ * add both to LifeOS"), or a yes with something beside it that changes nothing ("Yes, and give me the
+ * confirmation…"). "no" for a refusal, a wait or a change ("yes but at 6"); null for anything else (unclear,
+ * a question, a new topic). Both "no" and null cancel a pending change.
  */
 export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): "yes" | "no" | null {
   const given = text.trim();
   if (!given) return null;
   // "Yes?" asks back.
   if (/[?？]\s*$/.test(given)) return null;
-  const trimmed = withoutRepeat(given, kinds);
-  // The verb alone ("delete them") repeats the ask; it isn't a yes.
-  if (!trimmed || (trimmed !== given && !/[\p{L}\p{N}]/u.test(trimmed))) return null;
   if (hasJapanese(given)) {
+    const trimmed = withoutRepeat(withoutNames(given), kinds);
     const compact = trimmed.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
     if (JP_NO.test(compact)) return "no";
+    // The change said again on its own (「追加して」 to her 「追加しようか？」) agrees to it.
+    if (!compact) return trimmed !== given ? "yes" : null;
     // はいはい is brushing off, not agreeing.
     if (/^(?:はい){2,}/.test(compact)) return null;
     if (compact.length <= 16 && JP_YES.test(compact)) return "yes";
     return null;
   }
+  const addressed = withoutAddress(given);
+  const trimmed = withoutRepeat(addressed, kinds);
+  // The change said again on its own ("add them", "delete both") agrees to it.
+  if (!/[\p{L}\p{N}]/u.test(trimmed)) return trimmed !== addressed ? "yes" : null;
   if (EN_NO.test(trimmed.replace(/[’]/g, "'"))) return "no";
   const plain = enYes(trimmed);
   if (plain !== null) return plain;
   // "Yep, go ahead and let me know if you need anything else. I'm happy to give it." (8 Dec: cancelled as
   // "no clear yes"): a strong yes first, then only an offer of more details or thanks.
   const head = withoutPleasantries(trimmed);
-  return head !== null && strongYes(head) ? enYes(head) : null;
+  if (head !== null && strongYes(head) && enYes(head) === "yes") return "yes";
+  return yesWithAside(trimmed);
+}
+
+/**
+ * A yes that opens the message, then words that change nothing about it: "Yes, and give me the confirmation
+ * for the same, so I can look in the app" (11 Dec). Null when anything after it could carry a change or a
+ * condition: a time, a day, a number, a name, a quote, a verb of change, a detail of an event, an "if".
+ */
+const ASIDE_MAX_WORDS = 40;
+const ASIDE_CHANGE = new RegExp(
+  [
+    // A verb of change, in any form: another change, or this one changed.
+    String.raw`\b(?:add|put|book|schedule|create|make|set|move|reschedule|change|rename|retitle|edit|update|shift|push|bump|postpone|delay|extend|shorten|delete|remove|cancel|clear|scrap|erase|trash|draft|write|send|undo|revert|swap|replace|call|name|switch|drop)(?:s|es|ed|d|ing)?\b`,
+    // A detail of an event, or something other than what was read back.
+    String.raw`\b(?:title|titled|named|called|time|date|day|place|location|venue|address|notes?|description|guests?|invites?|attendees?|category|type|duration|minutes?|mins?|hours?|hrs?|instead|rather|different|another|other|new|earlier|later|longer|shorter|first|only|unless|until|till|before|after|ask|tell|check|wait|hold|except|without)\b`,
+    // A condition: "if it's free" (not "see if the notification pops up").
+    String.raw`(?<!\b(?:see|know|check|tell\s+me)\s)\bif\b`,
+    // A number, a time or a day.
+    String.raw`\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|noon|midnight|morning|afternoon|evening|tonight|today|tomorrow|weekend|week|month|o'?clock|am|pm|a\.m|p\.m)\b`,
+    String.raw`\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b`,
+    // A quote, or an address.
+    String.raw`["“”'‘’]\S|@|https?:`,
+  ].join("|"),
+  "iu",
+);
+/** The words carry a detail of a change: a time, a day, a number, a name in quotes, a verb of change ("make it 11"). */
+export function carriesChange(text: string): boolean {
+  return ASIDE_CHANGE.test(text);
+}
+function yesWithAside(text: string): "yes" | null {
+  if (/[?？]/.test(text)) return null;
+  const parts = sentences(text).flatMap((sentence) => clauses(sentence.replace(/[.!…]+$/u, "")));
+  if (parts.length < 2) return null;
+  const head = parts[0]!;
+  if (!strongYes(head) || enYes(head) !== "yes") return null;
+  const rest = parts.slice(1).join(" ");
+  if (words(rest).length > ASIDE_MAX_WORDS) return null;
+  if (/ (?:yeah|yes|sure) right | oh sure | you sure /.test(` ${words(text).join(" ")} `)) return null;
+  if (ASIDE_CHANGE.test(rest)) return null;
+  // A name or a place said with a capital ("yes, with Sam"), unless the whole message is in capitals.
+  const shouted = text === text.toUpperCase();
+  if (!shouted && /(?<!^|[.!?]\s)(?<![\p{L}'])(?!I\b|I')\p{Lu}/u.test(rest.trim())) return null;
+  return "yes";
 }
 
 /*
@@ -456,7 +566,8 @@ const EN_DECLINE = new RegExp(
     String.raw`\bi'?ll\s+(?:do\s+it\s+myself|handle\s+it|do\s+it|sort\s+it(?:\s+out)?)\b`,
     String.raw`\b(?:cancel|drop|skip|leave)\s+(?:it|that|this)(?:\s+(?:then|please|for\s+now))?\s*(?:[.!,]|$)`,
     String.raw`\b(?:don't|dont|do\s+not)\s+(?:bother|do\s+(?:it|that)|add|schedule|book|change|move|edit|delete|remove|cancel|draft|send|make)\b`,
-    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:want|need)\s+(?:it|that|to)\b`,
+    // Not "I don't want it to be on Google Calendar, I want it in LifeOS" (11 Dec): that moves it, it doesn't end it.
+    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:want|need)\s+(?:it|that|to)\b(?!\s+(?:to\s+be\s+)?(?:on|in|at|into|onto|under|as|for)\b)`,
     String.raw`\bno\s+need\b`,
     String.raw`\bnot\s+any\s*more\b`,
     String.raw`\blet's\s+not\b`,
@@ -966,4 +1077,46 @@ export function readBackCount(reply: string, summary: string): number {
 /** Her reply has the hub's read-back in it, word for word and whole. */
 export function saysReadBack(reply: string, summary: string): boolean {
   return readBackCount(reply, summary) > 0;
+}
+
+/** Small words that say nothing about which event: "at 4:30 p.m.", "on the". */
+const TITLE_FILLER = new Set(["at", "on", "in", "of", "to", "for", "a", "an", "am", "pm"]);
+
+/**
+ * The words that tell one change's event from another: digits ("4.0", "4:30") and words of two letters or more,
+ * without generic ones ("today", "event", "add"). "Add “4.0 live stream at 4:30 p.m. today”" → 4.0, live, stream, 4:30.
+ */
+export function titleWords(text: string): Set<string> {
+  const found = text
+    .toLowerCase()
+    .normalize("NFKC")
+    .replace(/[’‘]/g, "'")
+    .match(/\d+(?:[.:]\d+)*|[\p{L}][\p{L}']+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+/gu);
+  return new Set((found ?? []).map((word) => word.replace(/'s$/, "")).filter((word) => !GENERIC.has(word) && !TITLE_FILLER.has(word)));
+}
+
+/**
+ * Two titles name the same event, near enough (owner, 11 Dec: a call made again with its fields fixed is the
+ * same change): the same words, one's words all in the other's (at least two of them), or most words shared.
+ * “4.0 live stream at 4:30 p.m. today” and “4.0 Wuthering Waves live stream at 4:30 p.m.” are; “4.0 … at 4:30”
+ * and “4.8 … at 5” aren't.
+ */
+export function sameTitle(a: string, b: string): boolean {
+  const one = titleWords(a);
+  const two = titleWords(b);
+  if (!one.size || !two.size) return a.trim().toLowerCase() === b.trim().toLowerCase() && Boolean(a.trim());
+  const shared = [...one].filter((word) => two.has(word)).length;
+  const small = Math.min(one.size, two.size);
+  const union = one.size + two.size - shared;
+  if (shared === small && small >= Math.min(2, Math.max(one.size, two.size))) return true;
+  return shared / union >= 0.5;
+}
+
+/** Most of a title's words are in this text: her reply names the change. */
+export function mentionsTitle(title: string, text: string): boolean {
+  const own = titleWords(title);
+  if (!own.size) return false;
+  const said = titleWords(text);
+  const shared = [...own].filter((word) => said.has(word)).length;
+  return shared >= Math.max(1, Math.ceil(own.size * 0.6));
 }

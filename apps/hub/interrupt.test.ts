@@ -245,6 +245,30 @@ describe("interrupting her over HTTP", () => {
     assert.ok(!/evil@example\.com/.test(next.trailing + next.history.join("\n")));
   });
 
+  it("talking over her read-back answers it: the change is kept until her reply is cut back, then checked against what was kept (11 Dec)", async () => {
+    const id = await newThread();
+    script.push({ words: "mood calm 0.4\nYour stream is at half past four. Anything else?" });
+    await say(id, "when's the stream?");
+    const reply = lastReply(id);
+    const calls: { ids: readonly string[]; markOnly?: boolean; kept?: string | null }[] = [];
+    const real = db.connectors.speechStopped;
+    db.connectors.speechStopped = (ids, opts = {}) => {
+      calls.push({ ids, markOnly: opts.markOnly, kept: opts.heard ? opts.heard(reply.id) : undefined });
+      return 0;
+    };
+    try {
+      await say(id, "no thanks", { speechIds: [reply.id], heardText: "Your stream is at half past four. Any" });
+    } finally {
+      db.connectors.speechStopped = real;
+    }
+    // First only the stop is remembered (nothing is cancelled before the reply is cut back); then what was kept
+    // of her reply, read-back and all, decides.
+    assert.deepEqual(calls, [
+      { ids: [reply.id], markOnly: true, kept: undefined },
+      { ids: [reply.id], markOnly: undefined, kept: `Your stream is at half past four.${CUT_MARK}` },
+    ]);
+  });
+
   it("a full reply heard in full, written a little differently, stays exactly as it was", async () => {
     const id = await newThread();
     script.push({ words: "mood happy 0.5\nSure — it's 3 o'clock! Then we'll go to the park, and after that, lunch." });

@@ -279,8 +279,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
     // Stop the voice first: the server is free for what comes next even while the turn winds down.
     liveSpeech.stop(interrupt.speechIds);
+    // Nothing more is queued from the reply they talked over; what it read back waits until it's cut back.
     try {
-      db.connectors.speechStopped(interrupt.speechIds);
+      db.connectors.speechStopped(interrupt.speechIds, { markOnly: true });
     } catch {
       // Stopping the voice comes first either way.
     }
@@ -288,6 +289,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!release) return null;
     try {
       const applied = applyInterrupt({ db, liveSpeech, forgetAudio: (ids) => speechCache.forget(ids) }, threadId, interrupt);
+      // Talking over her is how they answer her (11 Dec: four yeses said over her read-back each cancelled it):
+      // a change whose read-back is still in what was kept of her reply takes this message as its answer.
+      try {
+        db.connectors.speechStopped(interrupt.speechIds, { heard: (id) => db.getMessage(id)?.content ?? null });
+      } catch {
+        // A change that can't be checked just waits for its answer or its expiry.
+      }
       return { release, interrupted: applied ? interruptedNote(applied.heard) : undefined };
     } catch (error) {
       release();

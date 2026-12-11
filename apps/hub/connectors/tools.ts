@@ -1,6 +1,7 @@
 import type { ToolCall, ToolDefinition, ToolOutcome } from "../memory-tools.ts";
 import { CLOCK_SKEW_MS, confirmAnswer, declines, isPlainQuestion, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
+import type { ChangeKind } from "./types.ts";
 
 /**
  * Her four connector tools. They sit in HUB_TOOLS once, after the app tools,
@@ -111,7 +112,17 @@ export function createConnectorToolbox(args: {
         arrivedFrom: args.arrivedFrom ?? null,
       })
     : { kinds: [], words: [] };
-  const ownerAsks = request.kinds;
+  // A yes to her, while changes she read back earlier are held (11 Dec: "Yes, add them" after the read-back
+  // and a field error asked for nothing): it asks for those kinds again. What runs is still checked in the gateway.
+  let heldKinds: ChangeKind[] = [];
+  try {
+    heldKinds = args.ownerText ? args.connectors.heldKinds(args.threadId, args.agentId) : [];
+  } catch {
+    heldKinds = [];
+  }
+  const yesToHeld = heldKinds.length > 0 && confirmAnswer(args.ownerText ?? "", heldKinds) === "yes";
+  const ownerAsks = yesToHeld ? [...new Set([...request.kinds, ...heldKinds])] : request.kinds;
+  if (yesToHeld && !request.words.length) request.words = [args.ownerText!];
   const caller: Caller = {
     threadId: args.threadId,
     agent: args.agentId,
@@ -135,7 +146,7 @@ export function createConnectorToolbox(args: {
   // The owner's message answers a change she read back before it (or, once answered, moves past it).
   if (args.ownerMessage && args.ownerText !== undefined) {
     try {
-      args.connectors.ownerSaid(args.threadId, args.ownerMessage, args.ownerText, args.lastReply ?? null);
+      args.connectors.ownerSaid(args.threadId, args.ownerMessage, args.ownerText, args.lastReply ?? null, args.previousReply, args.agentId);
     } catch {
       // A pending change that can't be matched just waits for its expiry.
     }
