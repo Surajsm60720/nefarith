@@ -552,20 +552,33 @@ def stream_audio(segments: list[dict], lang: str, design: dict, delivery: dict |
         yield from shape_stream(_stream_audio(segments, lang, design, cancelled), delivery)
 
 
-def irodori_reference(key: str, caption: str) -> Path:
-    """Make (once) and return the Japanese reference a cloned Irodori voice speaks from."""
-    path = VOICES_DIR / reference_name(f"{key}-ja", caption)
+def irodori_reference(key: str, caption: str, target_hz: float = 0.0) -> Path:
+    """Make (once) and return the Japanese reference a cloned Irodori voice speaks from.
+
+    With a target pitch, each of REF_SEEDS is tried and the take nearest the target is kept, so every
+    sentence after speaks in one voice at that pitch (a caption voice is made fresh per sentence and
+    wanders). Without one, seed IRODORI_SEED, as before (its file name is unchanged)."""
+    path = VOICES_DIR / reference_name(f"{key}-ja", caption, target_hz)
     if path.is_file():
         return path
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
     model = tts.get("irodori")
-    with lock:
-        audio = np.concatenate([
-            np.asarray(r.audio, dtype=np.float32).reshape(-1)
-            for r in model.generate(text=IRODORI_REF_TEXT, caption=caption, seed=IRODORI_SEED)
-        ])
-    path.write_bytes(wav_bytes(audio, IRODORI_RATE))
-    print(f"voice {path.stem}: made a Japanese reference", flush=True)
+    best: tuple[float, float, np.ndarray] | None = None  # (miss, f0, audio)
+    for seed in REF_SEEDS if target_hz else (IRODORI_SEED,):
+        with lock:
+            audio = np.concatenate([
+                np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                for r in model.generate(text=IRODORI_REF_TEXT, caption=caption, seed=seed)
+            ])
+        f0 = median_f0(audio, IRODORI_RATE)
+        miss = abs(f0 - target_hz) if target_hz else 0.0
+        if target_hz:
+            print(f"voice {key}-ja: seed {seed} median pitch {f0:.0f} Hz", flush=True)
+        if best is None or miss < best[0]:
+            best = (miss, f0, audio)
+    assert best is not None
+    path.write_bytes(wav_bytes(best[2], IRODORI_RATE))
+    print(f"voice {path.stem}: made a Japanese reference ({best[1]:.0f} Hz)", flush=True)
     return path
 
 
@@ -595,9 +608,9 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
     from scipy.signal import resample_poly
 
     caption = str(ja.get("caption") or "").strip()
-    ref = irodori_reference(key, caption) if ja.get("mode") == "clone" else None
-    model = tts.get("irodori")
     target = float(ja.get("pitchHz") or 0)
+    ref = irodori_reference(key, caption, target) if ja.get("mode") == "clone" else None
+    model = tts.get("irodori")
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
     pieces = clone_pieces(text, PIECE_CHARS)
     for index, piece in enumerate(pieces):

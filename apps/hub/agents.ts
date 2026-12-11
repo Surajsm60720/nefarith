@@ -74,7 +74,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
       pitchHz: 195,
       ja: {
         engine: "irodori",
-        mode: "caption",
+        // One voice, made once near pitchHz and reused: a caption voice is new every sentence, and it shifted.
+        mode: "clone",
         // Not husky or unhurried: with those she drifted toward an older woman (owner, 11 Dec). Picked by ear.
         caption: "二十代半ばの女性。低めで落ち着いた、温かく澄んだ若々しい声。少しクールに、自然なテンポで話す。",
         // Near her English voice (~186-207 Hz): from ~230 Hz up she sounds older again, and robotic (owner, 11 Dec).

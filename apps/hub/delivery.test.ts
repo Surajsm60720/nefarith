@@ -133,8 +133,8 @@ describe("Japanese voices", () => {
       const ja = designFor(agents.get(id as never)!).ja;
       return ja?.engine === "irodori" ? ja.mode : ja?.engine;
     };
-    for (const id of ["nef", "yuri", "capella", "sonora"]) assert.equal(mode(id), "caption", id);
-    assert.equal(mode("amethyst"), "clone");
+    for (const id of ["yuri", "capella", "sonora"]) assert.equal(mode(id), "caption", id);
+    for (const id of ["nef", "amethyst"]) assert.equal(mode(id), "clone", id);
   });
 
   it("caches Japanese audio by her Japanese voice, and English by her English design", () => {
