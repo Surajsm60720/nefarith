@@ -70,6 +70,7 @@ import { isMostlyJapanese } from "./text.ts";
 import { useTalk } from "./useTalk.ts";
 import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
+import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
@@ -2127,6 +2128,7 @@ export default function App() {
         <p className="chat-title" title={title}>
           {title}
         </p>
+        <HeadphonesSign />
         <div className="topbar-controls">
           {roundtable ? (
             <button type="button" className="pill leave-table" disabled={busyNow} onClick={() => void leaveTable()}>

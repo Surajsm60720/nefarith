@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { Image, Text, View } from 'nitro-ui-renderer'
+import type { AudioRoute } from 'app-talk'
 import type { Agent, Notice } from '../../state'
 import type { Connection } from '../../hub'
 import { hex, night, space } from '../../theme'
@@ -37,6 +38,26 @@ export function ConnectionPill({ connection, onPairAgain }: { connection: Connec
       <View layout={{ width: 8, height: 8 }} style={{ background: color, cornerRadius: 4 }} />
       <Text fontSize={13} fontWeight="medium" color={unauthorized ? amber : night.moon} numberOfLines={1} iosRenderer="core-text">
         {label}
+      </Text>
+    </LiquidGlassView>
+  )
+}
+
+/**
+ * A quiet sign beside the connection pill while the phone's sound goes to AirPods or other
+ * headphones. Not a button; VoiceOver hears the device's name.
+ */
+export function HeadphonesSign({ route }: { route: AudioRoute }) {
+  if (route.kind === 'none') return null
+  const airpods = route.kind === 'airpods'
+  const icon = symbol(airpods ? 'airpods' : 'headphones')
+  const name = route.name || (airpods ? 'AirPods' : 'Headphones')
+  return (
+    <LiquidGlassView colorScheme="dark" style={{ cornerRadius: 15 }} layout={{ width: 30, height: 30, justifyContent: 'center', alignItems: 'center' }}>
+      {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 16, height: 16 }} style={{ tintColor: night.moonDim }} /> : null}
+      {/* NitroUI has no accessibility props: a transparent label carries the name for VoiceOver. */}
+      <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+        {`${name} connected`}
       </Text>
     </LiquidGlassView>
   )

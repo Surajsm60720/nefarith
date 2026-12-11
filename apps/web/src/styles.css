@@ -1251,6 +1251,42 @@ html[data-native="macos"] .topbar {
   color: var(--moon);
 }
 
+/* Headphones sign, just left of the controls: a status, not a button, so no capsule of its own.
+   Fades in and out; with reduced motion it just appears. */
+.headphones-sign {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 32px;
+  margin-right: -6px;
+  color: var(--moon-dim);
+  opacity: 1;
+  transition: opacity 180ms ease, display 180ms allow-discrete;
+}
+
+@starting-style {
+  .headphones-sign {
+    opacity: 0;
+  }
+}
+
+.headphones-sign[hidden] {
+  display: none;
+  opacity: 0;
+}
+
+.headphones-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .headphones-sign {
+    transition: none;
+  }
+}
+
 /* English under a Japanese line. */
 .gloss {
   margin: 4px 0 0;

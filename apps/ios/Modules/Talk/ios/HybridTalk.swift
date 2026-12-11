@@ -97,6 +97,22 @@ final class HybridTalk: HybridTalkSpec {
         return link
     }
 
+    func audioRoute() throws -> AudioRoute {
+        AudioRouteWatch.current()
+    }
+
+    func addOnAudioRouteListener(listener: any Callback<(AudioRoute), Void>) throws -> ListenerSubscription {
+        let box = IDBox()
+        DispatchQueue.main.async {
+            box.id = AudioRouteWatch.add { route in listener.callAndForget(route) }
+        }
+        return ListenerSubscription(remove: .native {
+            DispatchQueue.main.async {
+                if let id = box.id { AudioRouteWatch.remove(id) }
+            }
+        })
+    }
+
     func addOnEventListener(listener: any Callback<(String, String), Void>) throws -> ListenerSubscription {
         let box = IDBox()
         DispatchQueue.main.async {

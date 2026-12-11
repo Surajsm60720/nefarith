@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TapGestureRecognizer } from 'nitro-ui-renderer'
 import { ImageFactory, type Image } from 'nitro-ui-renderer/hybrids'
-import type { StageActivity, StageMood } from 'app-talk'
+import type { AudioRoute, StageActivity, StageMood } from 'app-talk'
 import type { Phase } from '../../state'
 import { talk } from '../../talk'
 
@@ -69,4 +69,33 @@ export function useStageMood(): StageMood | null {
     return () => subscription.remove()
   }, [])
   return mood
+}
+
+/**
+ * Where the phone's sound goes (AirPods, other headphones, or neither), kept current: read on
+ * mount and each time the app comes back to the front, and followed on every route change.
+ */
+export function useAudioRoute(): AudioRoute {
+  const [route, setRoute] = useState<AudioRoute>(() => readRoute())
+  useEffect(() => {
+    const same = (next: AudioRoute) => setRoute((now) => (now.kind === next.kind && now.name === next.name ? now : next))
+    same(readRoute())
+    const routes = talk.addOnAudioRouteListener(same)
+    const app = talk.addOnEventListener((name, data) => {
+      if (name === 'app' && data.includes('"active"')) same(readRoute())
+    })
+    return () => {
+      routes.remove()
+      app.remove()
+    }
+  }, [])
+  return route
+}
+
+function readRoute(): AudioRoute {
+  try {
+    return talk.audioRoute()
+  } catch {
+    return { kind: 'none', name: '' }
+  }
 }

@@ -1,4 +1,5 @@
 import { iOS, type HybridObject } from 'nitro-core'
+import type { AudioRoute } from './AudioRoute'
 import type { HubLink } from './HubLink'
 import type { ListenerSubscription } from './ListenerSubscription'
 import type { MicPermission } from './MicPermission'
@@ -57,6 +58,10 @@ export declare class Talk extends HybridObject {
    * AirDrop, Mail…). Resolves true when it was shared or saved, false when dismissed.
    */
   shareFile(fileName: string, text: string): Promise<boolean>
+  /** Where the phone's sound goes now, for the stage's headphones sign. */
+  audioRoute(): AudioRoute
+  /** Called on the JS thread each time the sound moves (headphones in or out, AirPods on or off). */
+  addOnAudioRouteListener(listener: (route: AudioRoute) => void): ListenerSubscription
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

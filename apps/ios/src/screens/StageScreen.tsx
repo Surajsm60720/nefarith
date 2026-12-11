@@ -1,8 +1,8 @@
 import { useCallback, useState } from 'react'
 import { Stage, type StageStatus } from 'app-talk'
 import { Text, useKeyboardInset, useSafeAreaInsets, View } from 'nitro-ui-renderer'
-import { CastMarks, ConnectionPill, NoticeBanner } from '../components/stage/StageChrome'
-import { activityFor, useStageMood } from '../components/stage/stageBits'
+import { CastMarks, ConnectionPill, HeadphonesSign, NoticeBanner } from '../components/stage/StageChrome'
+import { activityFor, useAudioRoute, useStageMood } from '../components/stage/stageBits'
 import { TalkBar } from '../components/stage/TalkBar'
 import { agentFor, dismissNotice, sendTyped, startTalking, stopTalking, summon, unlink, useApp } from '../state'
 import { talk } from '../talk'
@@ -22,6 +22,7 @@ export function StageScreen() {
   const threadId = useApp((s) => s.threadId)
   const voice = useApp((s) => s.voice)
   const mood = useStageMood()
+  const audioRoute = useAudioRoute()
   const [stageStatus, setStageStatus] = useState<StageStatus | null>(null)
 
   const agent = agentFor(activeId)
@@ -78,7 +79,10 @@ export function StageScreen() {
               {agent.displayName}
             </Text>
           </View>
-          <ConnectionPill connection={connection} onPairAgain={unlink} />
+          <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 0 }}>
+            <HeadphonesSign route={audioRoute} />
+            <ConnectionPill connection={connection} onPairAgain={unlink} />
+          </View>
         </View>
 
         <View layout={{ marginTop: space.m }}>
