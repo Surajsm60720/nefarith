@@ -140,8 +140,9 @@ IRODORI_SEED = 7
 # target ("pitchHz" in her Japanese voice), a piece outside target ± IRODORI_BAND_HZ is rendered
 # again with the next seed (at most IRODORI_RETRIES more) and the closest take is kept: steadier
 # without pitch-shifting, which makes Irodori sound robotic.
-IRODORI_BAND_HZ = float(os.environ.get("NEF_IRODORI_BAND_HZ", "15"))
-IRODORI_RETRY_SEEDS = (11, 23)
+IRODORI_BAND_HZ = float(os.environ.get("NEF_IRODORI_BAND_HZ", "12"))
+# In this order: seed 11 lands nearest a low target most often (5 of 8 lines near 212 Hz, against 2 for seed 7).
+IRODORI_STEADY_SEEDS = (11, IRODORI_SEED, 23)
 IRODORI_REF_TEXT = "うん、ちゃんと聞いてるよ。今日あったこと、ゆっくり話して。次にどうするか、一緒に考えよう。"
 TTS_REPOS = {
     "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
@@ -571,7 +572,7 @@ def irodori_reference(key: str, caption: str) -> Path:
 def steady_take(model, piece: str, voice: dict, target: float, guard: RenderGuard) -> np.ndarray:
     """One piece, re-rendered with other seeds while its pitch is outside the band; the closest take."""
     best: tuple[float, np.ndarray] | None = None
-    for attempt, seed in enumerate((IRODORI_SEED, *IRODORI_RETRY_SEEDS)):
+    for attempt, seed in enumerate(IRODORI_STEADY_SEEDS):
         # Retries never risk the reply's deadline: past half of it, the closest take so far stands.
         if attempt and guard.clock() - guard.started > guard.deadline_s / 2:
             break

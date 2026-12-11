@@ -77,8 +77,8 @@ const DEFINITIONS: Array<Omit<AgentRecord, "note" | "characterPath"> & { file: s
         mode: "caption",
         // Not husky or unhurried: with those she drifted toward an older woman (owner, 11 Dec). Picked by ear.
         caption: "二十代半ばの女性。低めで落ち着いた、温かく澄んだ若々しい声。少しクールに、自然なテンポで話す。",
-        // Brighter, but kept below ~245 Hz, where Irodori starts to sound robotic.
-        pitchHz: 228,
+        // Near her English voice (~186-207 Hz): from ~230 Hz up she sounds older again, and robotic (owner, 11 Dec).
+        pitchHz: 212,
       },
       base: "A young woman in her mid-twenties with a low, warm, slightly husky feminine voice and an American accent. Relaxed, laid-back and dry, unhurried.",
       moods: {
