@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
-    case general, chat, voice, yourVoice, shortcuts, permissions, connectors, phones, appearance, services, setup
+    case general, chat, voice, shortcuts, permissions, connectors, phones, appearance, services, setup
 
     var id: String { rawValue }
 
@@ -11,7 +11,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: "General"
         case .chat: "Chat Model"
         case .voice: "Voice"
-        case .yourVoice: "Your Voice & Lock"
         case .shortcuts: "Shortcuts"
         case .permissions: "Permissions"
         case .connectors: "Connections"
@@ -27,7 +26,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: "gearshape.fill"
         case .chat: "bubble.left.and.text.bubble.right.fill"
         case .voice: "waveform"
-        case .yourVoice: "person.wave.2.fill"
         case .shortcuts: "command"
         case .permissions: "hand.raised.fill"
         case .connectors: "cable.connector"
@@ -44,7 +42,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: "Who you are, who greets you, and how Nefarith starts."
         case .chat: "The model the companions think with."
         case .voice: "How they sound, and how they hear you."
-        case .yourVoice: "She knows it's you, and keeps your things to you."
         case .shortcuts: "Keys, phrases, and the names you call them."
         case .permissions: "What Nefarith may use on this Mac."
         case .connectors: "Services they can use, and the accounts you sign in with."
@@ -62,7 +59,6 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general: Color(hex: 0x76718A)
         case .chat: Color(hex: 0x5D5AE0)
         case .voice: Color(hex: 0xDC5579)
-        case .yourVoice: Color(hex: 0x4E8F6E)
         case .shortcuts: Color(hex: 0x3A80E2)
         case .permissions: Color(hex: 0xE5852C)
         case .connectors: Color(hex: 0xC99A1E)
@@ -186,7 +182,6 @@ struct SettingsView: View {
         case .general: GeneralPane(actions: actions)
         case .chat: BrainPanel()
         case .voice: VoicePane(actions: actions)
-        case .yourVoice: YourVoicePane()
         case .shortcuts: ShortcutsPanel()
         case .permissions: PermissionsPanel(showSwitches: true)
         case .connectors: ConnectorsPane()
@@ -580,6 +575,38 @@ private struct AtAGlance: View {
 }
 
 // MARK: - Voice
+
+/// "Talk over her to interrupt", in Settings › Voice.
+struct TalkOverCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        SettingsCard(
+            title: "Talking over her",
+            footer: "With headphones the mic can't hear her. On the Mac's speakers, Apple's echo cancelling keeps her own voice from stopping her, and may lower other apps' sound a little while she talks. If she stops on her own, turn speakers off."
+        ) {
+            CardRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Talk over her to interrupt")
+                    Text("Start talking while she speaks: she goes quiet, listens, and answers what you said.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } trailing: {
+                Toggle("Talk over her to interrupt", isOn: $prefs.talkOver).labelsHidden().toggleStyle(.flow)
+            }
+            CardRow(divider: false) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("On the Mac's speakers too")
+                    Text("Without headphones.").font(.caption).foregroundStyle(.secondary)
+                }
+            } trailing: {
+                Toggle("On the Mac's speakers too", isOn: $prefs.talkOverSpeakers).labelsHidden().toggleStyle(.flow)
+                    .disabled(!prefs.talkOver)
+            }
+        }
+    }
+}
 
 private struct VoicePane: View {
     @Environment(AppModel.self) private var model

@@ -479,8 +479,7 @@ final class NativeTalk {
             // A screen or camera picture is taken only soon after a message sent from here (MacCapture).
             model.turnSentAt = Date()
             let trigger = talkTrigger
-            // While locked the hub refuses an interrupt on a private chat (423): she just stops here.
-            let interrupted = model.lock.state.hidesPrivate ? nil : pendingInterrupt
+            let interrupted = pendingInterrupt
             pendingInterrupt = nil
             // The talk-over mic opens while she thinks: on the speakers, voice processing settles
             // (it restarts the engine about a second in) before her voice starts.
@@ -549,11 +548,6 @@ final class NativeTalk {
                     return
                 case "user":
                     tookTurn = true
-                case "voice":
-                    Self.log("voice: \(data["identity"] as? String ?? "?")\(data["carried"] as? Bool == true ? " (carried)" : "")")
-                case "lock":
-                    // The unlock words, said as a turn: no turn runs.
-                    lockEvent(data)
                 case "agent":
                     let agent = (data["id"] as? String).flatMap(Companion.init(rawValue:))
                     if let agent { lastAgent = agent }
@@ -1016,10 +1010,6 @@ final class NativeTalk {
         for try await byte in bytes { body.append(byte) }
         let reason = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["reason"] as? String
         log("listen \(status) \(reason ?? String(decoding: body.prefix(200), as: UTF8.self))")
-        if status == 423, interrupted != nil {
-            // Locked since the turn began: send the clip as a plain new turn.
-            return try await listen(thread: thread, wav: wav, trigger: trigger)
-        }
         let notice: TalkNotice = switch (status, reason) {
         case (409, _): .busy
         case (503, "loading"?): .voicesStarting
@@ -1233,14 +1223,6 @@ extension NativeTalk {
         talkTrigger = "handsfree"
         beginTurn(gen: generation, source: .duplex(prefill))
     }
-
-    /// The listen stream's `lock` event: the unlock words were said as a turn.
-    func lockEvent(_ data: [String: Any]) {
-        let result = data["voiceUnlock"] as? String
-        Self.log("lock: \(result ?? "?")")
-        Task { await model.lock.refresh() }
-        note(result == "unlocked" ? "Unlocked" : "That didn't sound like you. Use your passcode.")
-    }
 }
 
 // MARK: - Reminders with the window closed
@@ -1279,14 +1261,6 @@ extension NativeTalk {
         return true
     }
 
-    /// A reminder that went off while this Mac is locked and couldn't be said: the hub's generic line in
-    /// the pill, with her on stage. (Said out loud, it's the same generic line: the hub never voices the words.)
-    func showLockedReminder(line: String, companion: Companion) {
-        guard phase == .idle else { return }
-        model.onStage = companion
-        note(line, seconds: 5)
-    }
-
     /// Her reminder line, rendered by the hub as the page would get it.
     nonisolated private static func reminderAudio(thread: String, message: String) async -> (data: Data, fileExtension: String)? {
         var request = URLRequest.hub("api/threads/\(thread)/speak", timeout: 60)
@@ -1296,7 +1270,6 @@ extension NativeTalk {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let http = response as? HTTPURLResponse
-            if http?.statusCode == 423 { HubClient.sawLocked() }
             guard http?.statusCode == 200, !data.isEmpty else {
                 log("reminder: no audio (\(http?.statusCode ?? 0))")
                 return nil

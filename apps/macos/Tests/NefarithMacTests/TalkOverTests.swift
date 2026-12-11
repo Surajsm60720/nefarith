@@ -154,6 +154,19 @@ import Testing
         #expect(M.speakers.voiceProcessing && !M.headphones.voiceProcessing)
     }
 
+    @Test func theMainWindowsPageFollowsTheSameRule() throws {
+        typealias M = TalkOverMode
+        #expect(M.pageAllows(enabled: true, speakersToo: false, headphones: true))
+        #expect(!M.pageAllows(enabled: true, speakersToo: false, headphones: false))
+        #expect(M.pageAllows(enabled: true, speakersToo: true, headphones: false))
+        #expect(M.pageAllows(enabled: true, speakersToo: true, headphones: nil))
+        #expect(!M.pageAllows(enabled: false, speakersToo: true, headphones: true))
+        let command = try #require(JSONSerialization.jsonObject(with: Data(M.pageCommand(on: true).utf8)) as? [String: Any])
+        #expect(command["type"] as? String == "talkOver")
+        #expect(command["on"] as? Bool == true)
+        #expect(M.pageCommand(on: false) == #"{"type":"talkOver","on":false}"#)
+    }
+
     @Test func recentMicKeepsTheTail() {
         var mic = RecentMic(seconds: 1)
         mic.push(Array(repeating: 1, count: 16_000))

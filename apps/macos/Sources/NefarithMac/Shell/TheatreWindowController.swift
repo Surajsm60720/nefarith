@@ -354,13 +354,6 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "open":
             // A companion opened one of the app's own screens (the hub's open_view tool).
             if let view = message["view"] as? String { actions.openView(view) }
-        case "unlock":
-            // The stage's unlock sheet asked for the Mac's own way in: Touch ID, the passcode, the phrase.
-            model.lock.showUnlock(nil, false) { _ in }
-        case "lockChanged":
-            // The stage unlocked or locked itself (the hub ties its session to this app's): read it again,
-            // so the menu bar and Settings follow.
-            Task { @MainActor [weak self] in await self?.model.lock.refresh() }
         case "clipboard":
             // A draft she made (the hub's clipboard action, passed on by the page): text only.
             actions.copyToClipboard(message)

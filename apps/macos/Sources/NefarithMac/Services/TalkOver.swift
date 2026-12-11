@@ -23,6 +23,18 @@ enum TalkOverMode: Equatable, Sendable {
     }
 
     var voiceProcessing: Bool { self == .speakers }
+
+    /// Whether the main window's page may let the owner talk over her (the page's own detector, when
+    /// they talk through the window's mic): the rule `choose` uses, without voices or testing, which
+    /// the page knows for itself.
+    nonisolated static func pageAllows(enabled: Bool, speakersToo: Bool, headphones: Bool?) -> Bool {
+        choose(enabled: enabled, speakersToo: speakersToo, headphones: headphones, voiceOn: true, testing: false) != .off
+    }
+
+    /// The page's native command: `{"type":"talkOver","on":…}`.
+    nonisolated static func pageCommand(on: Bool) -> String {
+        #"{"type":"talkOver","on":\#(on)}"#
+    }
 }
 
 // MARK: - The detector

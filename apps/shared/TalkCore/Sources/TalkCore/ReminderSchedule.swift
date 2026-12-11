@@ -168,11 +168,10 @@ public struct PendingReminderAction: Codable, Equatable, Sendable {
         return body
     }
 
-    /// After a hub answer: keep it for later only when the hub couldn't be reached or failed, or
-    /// the lock is on (423: sent again once unlocked, within the day a tap is kept).
+    /// After a hub answer: keep it for later only when the hub couldn't be reached or failed.
     /// A refusal (stale, not found) means the reminder moved on: drop it.
     public static func keep(afterStatus status: Int) -> Bool {
-        status == 0 || status == 423 || status >= 500
+        status == 0 || status >= 500
     }
 }
 

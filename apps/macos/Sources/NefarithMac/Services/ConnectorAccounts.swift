@@ -307,7 +307,7 @@ final class ConnectorAccounts {
             if flows[connector.id] == nil {
                 for listed in connector.accounts where listed.account != ConnectorTokens.defaultAccount {
                     guard !store.has(ConnectorTokens.account(connector.id, key, account: listed.account)) else { continue }
-                    try? await hub.deleteAccount(connector.id, listed.account, askToUnlock: false)
+                    try? await hub.deleteAccount(connector.id, listed.account)
                 }
             }
             for account in storedAccounts(connector) {
@@ -319,7 +319,7 @@ final class ConnectorAccounts {
                 guard let access = store.token(ConnectorTokens.account(connector.id, key, account: account)) else { continue }
                 var values: [String: String?] = [key: access]
                 if let expires { values[Self.expiresKey] = ConnectorTime.iso(expires) }
-                _ = try? await hub.putAccountSecrets(connector.id, account, values, askToUnlock: false)
+                _ = try? await hub.putAccountSecrets(connector.id, account, values)
                 schedule(connector.id, account, key: key, expiresAt: expires)
             }
         }
@@ -406,8 +406,7 @@ final class ConnectorAccounts {
         }
         var values: [String: String?] = [key: tokens.access]
         if let expires = tokens.expiresAt { values[Self.expiresKey] = ConnectorTime.iso(expires) }
-        // A refresh runs on a timer or at the hub's request, never at the owner's: no unlock window.
-        _ = try? await hub.putAccountSecrets(connector.id, account, values, askToUnlock: false)
+        _ = try? await hub.putAccountSecrets(connector.id, account, values)
         guard current() else { return false }
         if signInAgain.contains(tag) { return false }
         schedule(connector.id, account, key: key, expiresAt: tokens.expiresAt)

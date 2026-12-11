@@ -24,6 +24,8 @@ final class AudioOutputWatch {
     private var last: Output?
     private var settle: Task<Void, Never>?
     var sendToPage: ((Output) -> Void)?
+    /// Every settled change of output, whatever "Notice headphones" says (talking over her follows it).
+    var onChange: ((Output) -> Void)?
 
     /// How long a new output must stay before it counts (Bluetooth often connects twice).
     static let settleDelay: Duration = .seconds(2)
@@ -63,6 +65,7 @@ final class AudioOutputWatch {
             guard !Task.isCancelled, let self, let now = Self.current(), now != self.last else { return }
             self.last = now
             NativeTalk.log("sound output: \(now.kind.rawValue)\(now.headphones ? " (headphones)" : "")")
+            self.onChange?(now)
             let prefs = self.model.prefs
             guard prefs.systemControls, !prefs.systemControlsHubOff, prefs.noticeHeadphones else { return }
             if self.model.theatreReady { self.sendToPage?(now) }

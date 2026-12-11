@@ -193,11 +193,8 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
                 NativeTalk.log("reminder \(reminder.key): still busy, left to the notification")
                 return
             }
-            // Locked: the hub sent no words, and for this message renders only the generic line
-            // ("You have a reminder."), so that's what she says. If even that fails, it still shows.
             let said = await self.talk.sayReminder(line: reminder.line, companion: reminder.companion, thread: reminder.threadId, message: reminder.messageId)
-            if !said && reminder.locked { self.talk.showLockedReminder(line: reminder.line, companion: reminder.companion) }
-            NativeTalk.log("reminder \(reminder.key): \(said ? "said" : "not said")\(reminder.locked ? " (locked: the generic line)" : "")")
+            NativeTalk.log("reminder \(reminder.key): \(said ? "said" : "not said")")
         }
     }
 
@@ -241,7 +238,6 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
     /// Reminders that went off and nobody has marked done or snoozed, as `id@firedAt`.
     nonisolated private static func stillWaiting() async -> Set<String>? {
         let request = URLRequest.hub("api/reminders", timeout: 5)
-        // Locked (423): unknown, like an unreachable hub.
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -354,7 +350,6 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
             status = ((try? await URLSession.shared.data(for: request))?.1 as? HTTPURLResponse)?.statusCode ?? 0
             if !retries(status) { break }
         }
-        if status == 423 { HubClient.sawLocked() }
         NativeTalk.log("reminder: \(path) → \(status)")
     }
 

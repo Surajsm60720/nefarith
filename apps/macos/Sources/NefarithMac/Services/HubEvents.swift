@@ -18,8 +18,6 @@ struct FiredReminder: Equatable, Sendable {
     /// This Mac says it out loud (the hub's `speakHere`). False: the iPhone the owner used last
     /// says it, so the Mac only shows it. An older hub doesn't say: true.
     var speakHere: Bool
-    /// Fired while this Mac is locked: no words, just `line` ("You have a reminder.").
-    var locked: Bool
 
     var key: String { "\(id)@\(firedAt)" }
     var companion: Companion { Companion(rawValue: agentId) ?? .nef }
@@ -29,7 +27,7 @@ struct FiredReminder: Equatable, Sendable {
         return f.date(from: firedAt) ?? ISO8601DateFormatter().date(from: firedAt)
     }
 
-    init(id: Int, text: String, line: String, agentId: String, threadId: String, messageId: String, firedAt: String, late: Bool = false, replay: Bool = false, speakHere: Bool = true, locked: Bool = false) {
+    init(id: Int, text: String, line: String, agentId: String, threadId: String, messageId: String, firedAt: String, late: Bool = false, replay: Bool = false, speakHere: Bool = true) {
         self.id = id
         self.text = text
         self.line = line
@@ -40,7 +38,6 @@ struct FiredReminder: Equatable, Sendable {
         self.late = late
         self.replay = replay
         self.speakHere = speakHere
-        self.locked = locked
     }
 
     init?(json: [String: Any]) {
@@ -53,8 +50,7 @@ struct FiredReminder: Equatable, Sendable {
             id: id, text: json["text"] as? String ?? "", line: line, agentId: json["agentId"] as? String ?? "nef",
             threadId: thread, messageId: message, firedAt: firedAt,
             late: json["late"] as? Bool ?? false, replay: json["replay"] as? Bool ?? false,
-            speakHere: json["speakHere"] as? Bool ?? true,
-            locked: json["locked"] as? Bool ?? false)
+            speakHere: json["speakHere"] as? Bool ?? true)
     }
 }
 

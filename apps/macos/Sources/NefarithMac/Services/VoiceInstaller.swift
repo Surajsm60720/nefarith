@@ -9,7 +9,6 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
     case qwenClone = "qwen-clone"
     case irodori = "irodori"
     case qwenASR = "qwen-asr"
-    case speaker = "speaker"
 
     var id: String { rawValue }
 
@@ -19,7 +18,6 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .qwenClone: "English voices (Qwen3-TTS)"
         case .irodori: "Japanese voices (Irodori-TTS)"
         case .qwenASR: "Speech recognition (Qwen3-ASR)"
-        case .speaker: "Voice recognition (CAM++)"
         }
     }
 
@@ -29,7 +27,6 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .qwenClone: "Speaks every English reply in her designed voice, with moods."
         case .irodori: "Speaks every Japanese reply, in each companion's Japanese voice."
         case .qwenASR: "Turns what you say into text, on this Mac."
-        case .speaker: "Tells your voice from other people's, once you've enrolled it."
         }
     }
 
@@ -40,7 +37,6 @@ enum VoiceModel: String, CaseIterable, Identifiable, Sendable {
         case .qwenClone: 1_711_326_079
         case .irodori: 1_466_863_177
         case .qwenASR: 1_010_771_234
-        case .speaker: 28_045_227
         }
     }
 }

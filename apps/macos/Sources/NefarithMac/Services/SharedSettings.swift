@@ -60,7 +60,7 @@ enum SharedSettings {
     static func queue(_ key: String, _ value: Any, model: AppModel) {
         model.prefs.unsentSettings.insert(key)
         Task { @MainActor in
-            guard (try? await send(try JSONSerialization.data(withJSONObject: [key: value]), askToUnlock: true)) != nil else { return }
+            guard (try? await send(try JSONSerialization.data(withJSONObject: [key: value]))) != nil else { return }
             // Only if nothing newer was chosen meanwhile.
             model.prefs.unsentSettings.subtract(sentAndCurrent([key: value], model.prefs))
         }
@@ -68,23 +68,18 @@ enum SharedSettings {
 
     /// The chat backend every surface uses. Keys never go here: they reach the hub as
     /// environment when this app starts it.
-    /// `askToUnlock`: the owner chose it just now, so a lock in the way asks for the passcode (another
-    /// chat backend needs it fresh while the lock is on) and sends it again.
-    static func updateChat(_ choice: ChatChoice, askToUnlock: Bool = true) async throws {
-        try await send(try JSONEncoder().encode(["chat": choice]), askToUnlock: askToUnlock)
+    static func updateChat(_ choice: ChatChoice) async throws {
+        try await send(try JSONEncoder().encode(["chat": choice]))
     }
 
-    private static func send(_ body: Data, askToUnlock: Bool = false) async throws {
+    private static func send(_ body: Data) async throws {
         var request = URLRequest.hub("api/settings", timeout: 4)
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // `.hub` marks it as the Mac app: a chat backend picked anywhere else turns the screen and camera switches off.
         request.httpBody = body
-        let (_, response) = askToUnlock
-            ? try await LockGate.data(for: request, reason: "change that setting")
-            : try await URLSession.shared.data(for: request)
+        let (_, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 423 { throw HubClient.Failure(message: "Locked. Unlock to change that setting.", locked: true) }
         guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that setting (\(status)).") }
     }
 
@@ -111,7 +106,7 @@ enum SharedSettings {
         if let chat = hub.chat, chat.ownerSet {
             model.llm.adopt(chat.value)
         } else if hub.chat != nil, model.llm.active != .anthropic, case .success(let mine) = model.llm.hubChoice(model.llm.active) {
-            try? await updateChat(mine, askToUnlock: false)
+            try? await updateChat(mine)
         }
     }
 }

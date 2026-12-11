@@ -100,7 +100,7 @@ import Testing
 
     @Test func fallbackListsTheOneSetOfModels() {
         let fallback = VoiceStatus.fallback(repo: URL(fileURLWithPath: "/r"))
-        #expect(fallback.items.map(\.key) == ["qwen-design", "qwen-clone", "irodori", "qwen-asr", "speaker"])
+        #expect(fallback.items.map(\.key) == ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
         #expect(fallback.items.allSatisfy { $0.isModel && $0.state == "missing" })
         #expect(fallback.root == "/r/tmp/kokoro")
     }
