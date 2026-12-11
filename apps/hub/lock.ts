@@ -441,7 +441,11 @@ export type Lock = ReturnType<typeof createLock>;
  * `line` ("You have a reminder."); notifications show it too. The full event comes once unlocked
  * (GET /api/reminders).
  */
+/** What a reminder says while locked: that there is one, nothing more. */
+export function lockedReminderLine(lang: "en" | "jp" = "en"): string {
+  return lang === "jp" ? "リマインダーがあります。" : "You have a reminder.";
+}
+
 export function lockedReminder<T extends object>(event: T, lang: "en" | "jp" = "en"): T {
-  const line = lang === "jp" ? "リマインダーがあります。" : "You have a reminder.";
-  return { ...event, text: "", line, locked: true };
+  return { ...event, text: "", line: lockedReminderLine(lang), locked: true };
 }

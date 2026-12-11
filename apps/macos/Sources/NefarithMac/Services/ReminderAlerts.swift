@@ -193,15 +193,11 @@ final class ReminderAlerts: NSObject, UNUserNotificationCenterDelegate {
                 NativeTalk.log("reminder \(reminder.key): still busy, left to the notification")
                 return
             }
-            // Locked: the hub sent no words and won't render her line for this chat (423), so only
-            // the generic line shows; nothing is read from the reminder's message.
-            guard !reminder.locked else {
-                self.talk.showLockedReminder(line: reminder.line, companion: reminder.companion)
-                NativeTalk.log("reminder \(reminder.key): locked, shown without words")
-                return
-            }
+            // Locked: the hub sent no words, and for this message renders only the generic line
+            // ("You have a reminder."), so that's what she says. If even that fails, it still shows.
             let said = await self.talk.sayReminder(line: reminder.line, companion: reminder.companion, thread: reminder.threadId, message: reminder.messageId)
-            NativeTalk.log("reminder \(reminder.key): \(said ? "said" : "not said")")
+            if !said && reminder.locked { self.talk.showLockedReminder(line: reminder.line, companion: reminder.companion) }
+            NativeTalk.log("reminder \(reminder.key): \(said ? "said" : "not said")\(reminder.locked ? " (locked: the generic line)" : "")")
         }
     }
 

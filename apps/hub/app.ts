@@ -60,7 +60,7 @@ import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usag
 import { dayKey, eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
-import { createLock, lockedReminder } from "./lock.ts";
+import { createLock, lockedReminder, lockedReminderLine } from "./lock.ts";
 import { createEmbedder, createIdentityTracker, type Embedder } from "./voice-id.ts";
 import { createVoiceTurns, freshPasscodeOk, LOCKED, PASSCODE_NEEDED, registerLockGuard, registerVoiceLockRoutes, sessionOf } from "./voice-lock-routes.ts";
 import { applyInterrupt, interruptedNote, interruptSchema, type Interrupt } from "./interrupt.ts";
@@ -1201,16 +1201,22 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!message || message.thread_id !== thread.id || message.role !== "assistant") {
       return reply.code(404).send({ error: "No assistant reply to say yet" });
     }
-    if (lockedMessage(request, message)) return reply.code(423).send(LOCKED);
-
     const locale =
       parsed.success && parsed.data.voiceLocale && isVoiceLocale(parsed.data.voiceLocale)
         ? parsed.data.voiceLocale
         : localeForThread(thread);
     const speaker = agentForMessage(message);
-    const job = speechJob(message, speaker, locale);
+    let said: typeof message = message;
+    if (lockedMessage(request, message)) {
+      // A reminder going off while locked is still said out loud, in her voice, but only as the
+      // generic line the locked event carries ("You have a reminder."): never the reminder's words.
+      if (!db.reminders.forMessage(message.id)) return reply.code(423).send(LOCKED);
+      const line = lockedReminderLine(locale === "jp" ? "jp" : "en");
+      said = { ...message, id: `locked-reminder:${locale}`, content: line, sentences: null, mood: null, mood_intensity: null };
+    }
+    const job = speechJob(said, speaker, locale);
     try {
-      const spoken = await speechCache.getOrSpeak(job.key, message.content, job.speak);
+      const spoken = await speechCache.getOrSpeak(job.key, said.content, job.speak);
       logUsage({
         kind: "tts",
         thread_id: thread.id,

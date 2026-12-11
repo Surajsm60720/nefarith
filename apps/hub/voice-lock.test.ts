@@ -343,6 +343,14 @@ describe("voices, the lock and guest mode", () => {
     fireDueReminders({ db, now: new Date() });
     const replay = await read();
     assert.equal(replay?.text, "");
+    // Said out loud while locked: her voice gets only the generic line, so the speak route doesn't
+    // refuse a reminder's message (here the voice server is absent, so it fails further on); any
+    // other private reply in that chat stays 423.
+    const fired = db.reminders.get(reminder.id)!;
+    assert.ok(fired.message_id && fired.thread_id);
+    const spoken = await app.inject({ method: "POST", url: `/api/threads/${fired.thread_id}/speak`, payload: { messageId: fired.message_id } });
+    assert.notEqual(spoken.statusCode, 423, spoken.body);
+    assert.ok(!spoken.body.includes("blue pills"));
   });
 
   it("unlocks by voice only with this device's fresh phrase and the owner's voice", async () => {

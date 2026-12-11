@@ -1279,8 +1279,8 @@ extension NativeTalk {
         return true
     }
 
-    /// A reminder that went off while this Mac is locked: the hub's generic line in the pill, with her
-    /// on stage. Her voice can't say it: the hub renders only the reminder's own message, which is private.
+    /// A reminder that went off while this Mac is locked and couldn't be said: the hub's generic line in
+    /// the pill, with her on stage. (Said out loud, it's the same generic line: the hub never voices the words.)
     func showLockedReminder(line: String, companion: Companion) {
         guard phase == .idle else { return }
         model.onStage = companion
