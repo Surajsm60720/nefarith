@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { openMic } from "./mic.ts";
+import type { InterruptPayload } from "./bargeIn.ts";
 import type { SubmitResult } from "./talk.ts";
 import { TalkController } from "./talk-controller.ts";
 
@@ -14,8 +15,14 @@ type Options = {
   typing: boolean;
   /** Runs inside the owner's tap or key press: stop her speech, unlock sound for the reply. */
   beforeListen: () => void;
-  /** Send the clip; call `heard` once the words are back. */
-  submit: (clip: Blob, heard: () => void, signal: AbortSignal) => Promise<SubmitResult>;
+  /** Her voice is playing now: in conversation mode the owner can talk over it (when `talkOver` says so). */
+  speaking?: boolean;
+  /** Send the clip; call `heard` once the words are back. `interrupted`: what she was cut off from. */
+  submit: (clip: Blob, heard: () => void, signal: AbortSignal, held?: boolean, interrupted?: InterruptPayload | null) => Promise<SubmitResult>;
+  /** Stop her and say what was cut off (see TalkDeps.cutOff). */
+  cutOff?: () => InterruptPayload | null;
+  /** Talking over her: whether it's on here, turning her down, and her voice's loudness. */
+  talkOver?: { enabled: () => boolean; duck: (on: boolean) => void; outputLevel: () => number };
   /** Gets `--mic-level` (0..1) while listening, for the meter. */
   levelRef: RefObject<HTMLElement | null>;
   /** The same level as a number, for a native host's listening animation. */
@@ -48,8 +55,14 @@ export function useTalk(options: Options) {
     () =>
       new TalkController({
         openMic,
-        submit: (clip, heard, signal) => opts.current.submit(clip, heard, signal),
+        submit: (clip, heard, signal, held, interrupted) => opts.current.submit(clip, heard, signal, held, interrupted),
         beforeListen: () => opts.current.beforeListen(),
+        cutOff: () => opts.current.cutOff?.() ?? null,
+        bargeIn: {
+          enabled: () => opts.current.talkOver?.enabled() ?? false,
+          duck: (on) => opts.current.talkOver?.duck(on),
+          outputLevel: () => opts.current.talkOver?.outputLevel() ?? 0,
+        },
         meter: (level) => {
           const shown = Math.min(1, level * 8);
           opts.current.levelRef.current?.style.setProperty("--mic-level", shown.toFixed(3));
@@ -65,8 +78,9 @@ export function useTalk(options: Options) {
       busy: options.busy,
       paused: options.paused,
       typing: options.typing,
+      speaking: options.speaking ?? false,
     });
-  }, [controller, options.canTalk, options.busy, options.paused, options.typing]);
+  }, [controller, options.canTalk, options.busy, options.paused, options.typing, options.speaking]);
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {

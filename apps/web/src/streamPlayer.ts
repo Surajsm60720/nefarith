@@ -48,6 +48,8 @@ export class StreamPlayer {
   private readonly analyser: AnalyserNode;
   /** All speech passes through here, for the fades at gaps. */
   private readonly gain: GainNode;
+  /** Her volume as a whole: turned down while the owner may be talking over her. After the analyser, so lip sync doesn't change. */
+  private readonly volume: GainNode;
   private readonly levels: Uint8Array<ArrayBuffer>;
   private readonly wave: Float32Array<ArrayBuffer>;
   private readonly sources = new Set<AudioBufferSourceNode>();
@@ -68,7 +70,9 @@ export class StreamPlayer {
     this.analyser.fftSize = 2048;
     this.levels = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
     this.wave = new Float32Array(new ArrayBuffer(this.analyser.fftSize * 4));
-    this.analyser.connect(ctx.destination);
+    this.volume = ctx.createGain();
+    this.volume.connect(ctx.destination);
+    this.analyser.connect(this.volume);
     this.gain = ctx.createGain();
     this.gain.connect(this.analyser);
   }
@@ -251,6 +255,16 @@ export class StreamPlayer {
     }
   }
 
+  /** Turn her down to `level` (0..1) or back to full, over a moment so it doesn't click. */
+  duck(level: number) {
+    if (this.stopped) return;
+    const now = this.ctx.currentTime;
+    const param = this.volume.gain;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(Math.min(1, Math.max(0, level)), now + 0.08);
+  }
+
   /** Stop now: silence everything scheduled and abandon downloads. */
   stop() {
     if (this.stopped) return;
@@ -267,6 +281,7 @@ export class StreamPlayer {
     this.sources.clear();
     this.gain.disconnect();
     this.analyser.disconnect();
+    this.volume.disconnect();
   }
 }
 

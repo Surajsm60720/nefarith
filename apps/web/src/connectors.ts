@@ -123,7 +123,8 @@ export type Connector = {
 
 export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
 
-export type ConnectorList = { master: ConnectorMaster; connectors: Connector[] };
+/** `locked`: the lock is on and this device is locked, so accounts, addresses, folders and errors come back empty. */
+export type ConnectorList = { master: ConnectorMaster; connectors: Connector[]; locked?: boolean };
 
 export type CheckResult = { ok: true; detail: string } | { ok: false; error: string };
 
@@ -292,7 +293,7 @@ export function readConnectorList(body: unknown): ConnectorList {
     enabled: m ? m.enabled !== false : true,
     source: m?.source === "setting" || m?.source === "env" ? m.source : "default",
   };
-  return { master, connectors: list(b.connectors).flatMap((c) => readConnector(c) ?? []) };
+  return { master, connectors: list(b.connectors).flatMap((c) => readConnector(c) ?? []), ...(b.locked === true ? { locked: true } : {}) };
 }
 
 export function readCheck(body: unknown): CheckResult {

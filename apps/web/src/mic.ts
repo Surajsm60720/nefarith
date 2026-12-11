@@ -135,12 +135,25 @@ export class MicSession {
     this.nodes.push(node);
   }
 
-  /** Start recording. `onChunk` gets each chunk's loudness and length in ms. */
-  begin(onChunk: OnChunk) {
+  /**
+   * Start recording. `onChunk` gets each chunk's loudness and length in ms. With `keepMs`, only the last
+   * that much is kept (watching for the owner to talk over her); `continueWith` then keeps the rest.
+   */
+  begin(onChunk: OnChunk, options: { keepMs?: number } = {}) {
     this.chunks = [];
     this.samples = 0;
+    this.keepSamples = options.keepMs ? Math.ceil((options.keepMs / 1000) * this.ctx.sampleRate) : null;
     this.onChunk = onChunk;
   }
+
+  /** Keep recording everything from here, with what the rolling window holds as its start. */
+  continueWith(onChunk: OnChunk) {
+    if (this.closed) return;
+    this.keepSamples = null;
+    this.onChunk = onChunk;
+  }
+
+  private keepSamples: number | null = null;
 
   private take(chunk: Float32Array) {
     const onChunk = this.onChunk;
@@ -149,6 +162,9 @@ export class MicSession {
     if (this.samples < this.ctx.sampleRate * MAX_CLIP_SECONDS) {
       this.chunks.push(chunk);
       this.samples += chunk.length;
+    }
+    if (this.keepSamples !== null) {
+      while (this.chunks.length > 1 && this.samples - this.chunks[0]!.length >= this.keepSamples) this.samples -= this.chunks.shift()!.length;
     }
     onChunk(rms(chunk), (chunk.length / this.ctx.sampleRate) * 1000);
   }
@@ -165,6 +181,7 @@ export class MicSession {
   /** Stop recording and throw it away. The mic stays open. */
   drop() {
     this.onChunk = null;
+    this.keepSamples = null;
     this.chunks = [];
     this.samples = 0;
   }

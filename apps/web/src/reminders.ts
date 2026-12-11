@@ -57,6 +57,8 @@ export type ReminderEvent = {
    * `speakHere`). False: another device (the iPhone) says it, so this one only shows it.
    */
   speakHere: boolean;
+  /** This device is locked: `text` is empty and `line` only says there's a reminder. */
+  locked?: boolean;
 };
 
 const MINUTE = 60_000;
@@ -127,6 +129,7 @@ export function parseReminderEvent(data: unknown): ReminderEvent | null {
     replay: e.replay === true,
     // An older hub doesn't say: every app speaks, as before.
     speakHere: e.speakHere !== false,
+    ...(e.locked === true ? { locked: true } : {}),
   };
 }
 
@@ -410,8 +413,10 @@ export function firedChip(event: ReminderEvent): ReminderChip {
     kind: "fired",
     afterId: event.messageId,
     reminderId: event.id,
-    text: event.text,
+    // Locked: only that there is one ("You have a reminder."), never what it says.
+    text: event.locked ? event.line : event.text,
     dueLocal: "",
+    ...(event.locked ? { locked: true } : {}),
   };
 }
 
@@ -487,6 +492,8 @@ export type ReminderChip = {
   busy?: boolean;
   /** Fired: why Done or Snooze didn't go through. */
   error?: string;
+  /** Fired while this device was locked: `text` is the line that says there's one, nothing more. */
+  locked?: boolean;
 };
 
 /** Chips from a turn's `done` event: what it set and what it cancelled. */
@@ -513,13 +520,13 @@ export function mergeChips(current: ReminderChip[], incoming: ReminderChip[]): R
 
 /** "Reminder set · today 6:00 pm" / "Reminder cancelled · call mum" / "Reminder · drink water". */
 export function chipText(chip: ReminderChip): string {
-  if (chip.kind === "fired") return `Reminder · ${chip.text}`;
+  if (chip.kind === "fired") return chip.locked ? chip.text : `Reminder · ${chip.text}`;
   return chip.kind === "set" ? `Reminder set · ${shortWhen(chip.dueLocal)}` : `Reminder cancelled · ${chip.text}`;
 }
 
 /** The chip's full name for screen readers. */
 export function chipLabel(chip: ReminderChip): string {
-  if (chip.kind === "fired") return `Reminder: ${chip.text}`;
+  if (chip.kind === "fired") return chip.locked ? chip.text : `Reminder: ${chip.text}`;
   return chip.kind === "set"
     ? `Reminder set: ${chip.text}, ${chip.dueLocal}. Open Reminders.`
     : `Reminder cancelled: ${chip.text}. Open Reminders.`;

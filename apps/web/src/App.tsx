@@ -71,6 +71,10 @@ import { useTalk } from "./useTalk.ts";
 import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
+import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, talkOverOn, type InterruptPayload } from "./bargeIn.ts";
+import { isLocked, pageLock, readLock } from "./lock.ts";
+import { LockedPanel, LockPill, useLock, type LockedWhat } from "./LockedPanel.tsx";
+import { UnlockSheet } from "./UnlockSheet.tsx";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 
 type Role = "user" | "assistant";
@@ -147,6 +151,14 @@ function readSentences(message: { sentences?: unknown }): PacedSentence[] {
 }
 
 export default function App() {
+  /** "Lock memories and reminders": this page's session, as the hub last said (lock.ts). */
+  const lockStore = pageLock();
+  const lockView = useLock(lockStore);
+  const locked = isLocked(lockView.lock);
+  /** Who she heard, when it isn't the owner (the listen stream's `voice`): shown under the stage. */
+  const [voiceWho, setVoiceWho] = useState<string | null>(null);
+  /** She's turned down: the owner may be talking over her. */
+  const [ducked, setDucked] = useState(false);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeId, setActiveId] = useState<string | null>(() => localStorage.getItem("nef.activeThread"));
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -341,6 +353,11 @@ export default function App() {
   /** Live speech ids queued or playing since the last stop; the hub stops their renders on interrupt. */
   const liveIds = useRef(new Set<string>());
   const playerRef = useRef<StreamPlayer | null>(null);
+  /** The live reply sounding right now, and the words of each of its clips that have started: what an interruption says was heard. */
+  const playingIdRef = useRef<string | null>(null);
+  const heardClips = useRef(new Map<string, string[]>());
+  /** Bumped when the owner talks over her mid-reply: the stream that was answering no longer drives the page. */
+  const turnSeq = useRef(0);
   const sampleToken = useRef(0);
   const activeIdRef = useRef(activeId);
   const statusRef = useRef("");
@@ -568,7 +585,19 @@ export default function App() {
   }, [messages]);
 
   async function openThread(id: string, gone = false) {
-    const data = await api(`/api/threads/${id}`);
+    let data;
+    try {
+      data = await api(`/api/threads/${id}`);
+    } catch (error) {
+      if ((error as { status?: number }).status !== 423) throw error;
+      // A chat with private things in it, and this device is locked: no words, no name.
+      if (gone || activeIdRef.current !== id) return;
+      setTitle("Locked chat");
+      setRoundtable(false);
+      setMessages([]);
+      setGlosses({});
+      return;
+    }
     if (gone) return;
     setTitle(data.thread.title);
     setRoundtable(Boolean(data.thread.roundtable));
@@ -749,6 +778,7 @@ export default function App() {
     { speakAlways = false, onHeard }: { speakAlways?: boolean; onHeard?: () => void } = {},
   ): Promise<"replied" | "silence"> {
     if (!res.body) throw new Error("The hub sent no reply");
+    const seq = turnSeq.current;
     turnVoiceRef.current = false;
     let raw = "";
     let liveSentences: PacedSentence[] = [];
@@ -815,6 +845,12 @@ export default function App() {
             void reader.cancel().catch(() => undefined);
             return outcome;
           }
+          // The owner talked over her: the hub calls this turn off, and the next one takes over.
+          if (turnSeq.current !== seq) {
+            void reader.cancel().catch(() => undefined);
+            setMessages((current) => current.filter((message) => message.id !== "live"));
+            return outcome;
+          }
           let eventName = "message";
           let dataLine = "";
           for (const line of chunk.split("\n")) {
@@ -832,6 +868,17 @@ export default function App() {
           if (eventName === "heard") {
             // Nothing said: "unheard" follows and no turn runs.
             if (payload.text) onHeard?.();
+          } else if (eventName === "lock") {
+            // The unlock words, said as a turn: no turn runs, the lock says how it went.
+            const state = readLock(payload);
+            if (state) lockStore.set(state);
+            const verdict = (payload as unknown as { voiceUnlock?: unknown }).voiceUnlock;
+            if (verdict === "unlocked") setStatusText("Unlocked.");
+            else if (verdict === "not-owner") setStatusText("That didn't sound like you. Use your passcode.", true);
+          } else if (eventName === "voice") {
+            // Who she thinks is talking: a name under the stage when it isn't the owner.
+            const who = payload as unknown as { identity?: unknown; name?: unknown };
+            setVoiceWho(who.identity === "guest" && typeof who.name === "string" ? who.name : who.identity === "unknown" ? "Someone else" : null);
           } else if (eventName === "unheard") {
             outcome = "silence";
           } else if (eventName === "user") {
@@ -959,6 +1006,8 @@ export default function App() {
     const content = draft.trim();
     if (!activeId || turnBusy() || !content) return;
     stopSample();
+    // Typed while she was still speaking: she's told what was heard of it.
+    const interrupted = speaking || speechPending ? interruptNow() : null;
     stopAllSpeech("reply");
     talk.dismissNotice();
     if (voiceOn) {
@@ -972,6 +1021,7 @@ export default function App() {
     voiceHereRef.current = true;
     setDraft("");
     setTypingPause(false);
+    setVoiceWho(null);
     setStatusText("");
     showPresence({ state: "thinking", emotion: "default", line: "Thinking…", amp: 0 });
     // Inside the Mac app: a screen or camera picture is taken only soon after a message the app sent.
@@ -980,7 +1030,7 @@ export default function App() {
       const res = await fetch(`/api/threads/${activeId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json", ...clientHeaders() },
-        body: JSON.stringify({ content, speak: voiceOn }),
+        body: JSON.stringify(interrupted ? { content, speak: voiceOn, interrupted } : { content, speak: voiceOn }),
       });
       if (!res.ok || !res.body) {
         const body = await res.json().catch(() => ({}));
@@ -1022,7 +1072,7 @@ export default function App() {
    * The owner spoke: send the recording, and once the words come back run it
    * as their message. Replies are spoken whether or not Voice is on.
    */
-  async function sendVoice(clip: Blob, heard: () => void, signal: AbortSignal, held = false): Promise<SubmitResult> {
+  async function sendVoice(clip: Blob, heard: () => void, signal: AbortSignal, held = false, interrupted: InterruptPayload | null = null): Promise<SubmitResult> {
     const threadId = activeIdRef.current;
     if (!threadId) return { reason: "gone", message: "No chat open" };
     voiceHereRef.current = true;
@@ -1036,7 +1086,12 @@ export default function App() {
         method: "POST",
         // Held Space for this one message, or hands-free: the hub logs it with a look, and a hands-free yes to
         // "Want me to turn the camera on?" counts only right after she asks (apps/hub/run-turn.ts).
-        headers: { "content-type": "audio/wav", "x-nef-trigger": held ? "push" : "handsfree", ...clientHeaders() },
+        headers: {
+          "content-type": "audio/wav",
+          "x-nef-trigger": held ? "push" : "handsfree",
+          ...(interrupted ? { "x-nef-interrupted": interruptHeader(interrupted) } : {}),
+          ...clientHeaders(),
+        },
         body: clip,
         signal,
       });
@@ -1173,6 +1228,9 @@ export default function App() {
     }
     playerRef.current?.stop();
     playerRef.current = null;
+    playingIdRef.current = null;
+    heardClips.current.clear();
+    setDucked(false);
     setCaption("");
     setReplayingId(null);
     speechQueue.current = Promise.resolve();
@@ -1221,6 +1279,8 @@ export default function App() {
             if (token !== speechToken.current) return;
             mood = meta.emotion;
             setCaption(meta.text);
+            playingIdRef.current = id;
+            heardClips.current.set(id, [...(heardClips.current.get(id) ?? []), meta.text]);
             if (!lit) {
               lit = true;
               setSpeaking(true);
@@ -1238,6 +1298,7 @@ export default function App() {
     } finally {
       cancelAnimationFrame(frame);
     }
+    if (playingIdRef.current === id) playingIdRef.current = null;
     if (token === speechToken.current && played) {
       setCaption("");
       showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
@@ -1626,6 +1687,12 @@ export default function App() {
         (error as { reason?: string }).reason ?? null,
         error instanceof Error ? error.message : "",
       );
+      // Locked on this device: unlock, then it goes through.
+      if (failure.status === 423) {
+        setFiredChips((current) => patchFired(current, chip.reminderId, { busy: false, error: undefined }));
+        if (await lockStore.requestUnlock("Unlock to change your reminders.")) await settleReminder({ ...chip, busy: false }, action);
+        return;
+      }
       // Gone or deleted elsewhere: nothing left to do here.
       if (failure.status === 404 || failure.reason === "cancelled") {
         setFiredChips((current) => withoutFired(current, chip.reminderId));
@@ -1664,6 +1731,69 @@ export default function App() {
   }, [railOpen]);
 
   const nativeLevel = useMemo(() => levelThrottle((value) => postNative({ type: "level", value })), []);
+  /** A Locked chat from the list: unlock, then open it. */
+  async function openLockedChat(id: string) {
+    if (!(await lockStore.requestUnlock("Unlock to open this chat."))) return;
+    stopAllSpeech();
+    await refreshChats().catch(() => undefined);
+    await selectThread(id);
+  }
+
+  // The lock as the hub has it for this page: at the start, and whenever the page comes back into view.
+  useEffect(() => {
+    void lockStore.refresh();
+    const back = () => {
+      if (document.visibilityState === "visible") void lockStore.refresh();
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, [lockStore]);
+
+  // Unlocked: what couldn't be shown loads now (the drawer's tabs, the chats and the open chat's words).
+  useEffect(() => {
+    if (!lockView.unlocks) return;
+    setMemoryTick((tick) => tick + 1);
+    setNotesTick((tick) => tick + 1);
+    setRemindersTick((tick) => tick + 1);
+    setLogsTick((tick) => tick + 1);
+    setSettingsTick((tick) => tick + 1);
+    setConnectorsTick((tick) => tick + 1);
+    void reloadThreads().catch(() => undefined);
+  }, [lockView.unlocks]);
+
+  // Locked (now, by the idle timeout, or from another device's "Lock now"): the open chat's words go from the screen.
+  const lockedOnce = useRef(false);
+  useEffect(() => {
+    if (!locked) return;
+    if (!lockedOnce.current) {
+      lockedOnce.current = true;
+      // At the start, the first load already asked for the chat as this session may see it.
+      if (!activeIdRef.current || !threads.length) return;
+    }
+    if (turnBusy()) return;
+    void reloadThreads().catch(() => undefined);
+  }, [locked]);
+
+  /** What was playing and what of it was heard, for the next message; null while locked (she's only stopped here). */
+  function interruptNow(): InterruptPayload | null {
+    const payload = interruptPayload({ queued: [...liveIds.current], playing: playingIdRef.current, heard: heardClips.current });
+    // Locked, the hub turns an interruption of a private chat away (423): it isn't sent.
+    return isLocked(lockStore.get().lock) ? null : payload;
+  }
+
+  /** The owner cut in (talking over her, a tap, or Space): what was cut off, then stop her and let the answering stream go. */
+  function cutOff(): InterruptPayload | null {
+    const payload = interruptNow();
+    if (streaming) turnSeq.current += 1;
+    stopAllSpeech();
+    return payload;
+  }
+
+  // Whether this browser names headphones among its outputs (for the talk-over default).
+  useEffect(() => {
+    if (!nativePlatform()) void guessHeadphones();
+  }, []);
+
   const talk = useTalk({
     canTalk: Boolean(activeId) && !streaming,
     busy: streaming || speaking || speechPending || nudgeSpeaking,
@@ -1678,6 +1808,18 @@ export default function App() {
       void unlockAudio().catch(() => undefined);
     },
     submit: sendVoice,
+    speaking,
+    cutOff,
+    // In the Mac app talking is native (it has its own barge-in): the page never listens over her there.
+    talkOver: {
+      enabled: () => !nativePlatform() && talkOverOn(),
+      duck: (on) => {
+        playerRef.current?.duck(on ? DUCK_LEVEL : 1);
+        setDucked(on);
+      },
+      // The analyser's level is RMS x4 (for lip sync); the detector wants the RMS.
+      outputLevel: () => (playerRef.current?.level() ?? 0) / 4,
+    },
     levelRef: micRef,
     onLevel: nativeLevel,
   });
@@ -1736,6 +1878,11 @@ export default function App() {
       // The camera button's "keep the camera on" didn't go through: the hub's own reason.
       setCameraBusy(false);
       setStatusText(command.message, true);
+    } else if (command.type === "lock") {
+      // Unlocked or locked in the Mac app: the stage's cookie follows its session, so read it again.
+      const current = lockStore.get().lock;
+      if (current) lockStore.set({ ...current, on: command.on, unlocked: command.unlocked });
+      void lockStore.refresh();
     } else if (command.type === "swipe") {
       swipeDriver(command);
     } else if (command.type === "refresh") {
@@ -1949,7 +2096,7 @@ export default function App() {
   // A reminder she's saying isn't an answer to their last line: no "You …" above it.
   const heard =
     lastUser && !sayingReminderId && !visitingShown && (lastLine?.role === "user" || answering)
-      ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice" }
+      ? { text: lastUser.content, gloss: glosses[lastUser.id], spoken: lastUser.source === "voice", who: lastUser.source === "voice" ? voiceWho : null }
       : null;
   const nameFor = (id: string) => displayNameFor(manifest, id);
   const anchored = new Set(lines.map((line) => line.id));
@@ -2064,9 +2211,12 @@ export default function App() {
    * The open drawer tab. Memoised on what it shows, so a streamed token or a page
    * re-render doesn't re-render the panel (Memory, Logs…) behind it.
    */
+  const lockedTab = locked && (railTab === "memory" || railTab === "notes" || railTab === "reminders" || railTab === "logs");
   const drawerPanel = useMemo(
     () =>
-      railTab === "memory" ? (
+      lockedTab ? (
+        <LockedPanel what={railTab as LockedWhat} onUnlock={() => void lockStore.requestUnlock("")} />
+      ) : railTab === "memory" ? (
         <MemoryPanel
           refreshKey={memoryTick}
           nameFor={nameFor}
@@ -2101,12 +2251,12 @@ export default function App() {
       ),
     // The callbacks use only state setters and refs, so they never go stale.
     // railOpen only matters to the Logs (they stop polling while the drawer is shut).
-    [railTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
+    [railTab, lockedTab, memoryTick, manifest, memoryFilter, notesTick, activeId, notesChange, remindersTick, connectorsTick, connectionsShown, settingsTick, logsTick, railTab === "logs" && railOpen],
   );
 
   return (
     <div
-      className={`house${railOpen ? " menu-open" : ""}`}
+      className={`house${railOpen ? " menu-open" : ""}${ducked ? " ducked" : ""}`}
       style={{
         ["--accent" as string]: stageAgent?.accent ?? "#0a5c5c",
         ["--stage-glow" as string]: glowFor(stageAgent?.id, stageAgent?.accent ?? "#0a5c5c"),
@@ -2129,6 +2279,7 @@ export default function App() {
           {title}
         </p>
         <HeadphonesSign />
+        <LockPill lock={lockView.lock} onUnlock={() => void lockStore.requestUnlock("")} onLock={() => void lockStore.lockNow()} />
         <div className="topbar-controls">
           {roundtable ? (
             <button type="button" className="pill leave-table" disabled={busyNow} onClick={() => void leaveTable()}>
@@ -2375,6 +2526,10 @@ export default function App() {
               marked={markedChats}
               busy={busyNow}
               onOpen={(id) => {
+                if (threads.find((chat) => chat.id === id)?.locked) {
+                  void openLockedChat(id);
+                  return;
+                }
                 stopAllSpeech();
                 void selectThread(id);
               }}
@@ -2493,6 +2648,11 @@ export default function App() {
           ) : null}
         </div>
       </main>
+
+      <UnlockSheet
+        native={nativePlatform() === "macos"}
+        onNativeUnlock={nativePlatform() === "macos" ? () => postNative({ type: "unlock" }) : undefined}
+      />
     </div>
   );
 }

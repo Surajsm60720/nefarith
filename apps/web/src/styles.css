@@ -1,5 +1,6 @@
 @import "./panels.css";
 @import "./logs.css";
+@import "./voice.css";
 
 /*
  * The house is a small theatre: a night sky that runs under the title bar and
@@ -80,7 +81,8 @@
 /* Dark mode: the panels become raised night glass, so they belong to the stage. */
 @media (prefers-color-scheme: dark) {
   .menu,
-  .script-panel {
+  .script-panel,
+  .unlock-sheet {
     --paper: #1b1825;
     --paper-2: #282435;
     --surface: #23202e;

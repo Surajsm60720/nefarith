@@ -28,7 +28,7 @@ struct VoiceEnrolment: Equatable {
         "Hi. Could you tell me what the weather's like today?",
         "はじめまして。今日はちょっと遊びに来ました。",
         "I'm just visiting. What were you two talking about?",
-        "静かな音楽をかけて。メールを書いてるから。",
+        "お邪魔しています。何の話をしていたんですか？",
     ]
     /// More lines for a voice already set up: two English, two Japanese, not the first ones read.
     nonisolated static let moreLines = [

@@ -483,6 +483,12 @@ export function ConnectorsView({
         <p className="logs-note">Services the companions can use. Each stays off until you turn it on. Signing in, allowing changes and adding connectors from a file happen in the Mac app.</p>
       </div>
 
+      {list?.locked ? (
+        <p className="logs-note connector-locked" role="status">
+          Locked on this device: accounts, addresses and folders are hidden, and nothing can be changed until you unlock.
+        </p>
+      ) : null}
+
       {master && !master.enabled ? (
         <div className="connector-master" role="status">
           <p className="connector-master-title">Connectors are turned off.</p>

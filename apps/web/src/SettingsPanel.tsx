@@ -3,6 +3,7 @@ import type { CastAgent } from "./cast.ts";
 import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
 import { PhonesPanel } from "./PhonesPanel.tsx";
 import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
+import { YourVoicePanel } from "./YourVoicePanel.tsx";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 import {
   type HubSettings,
@@ -196,6 +197,8 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
           {error}
         </p>
       ) : null}
+
+      <YourVoicePanel native={native} />
 
       <VoiceFiles
         report={files}

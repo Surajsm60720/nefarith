@@ -1,5 +1,6 @@
 import { MicError } from "./mic.ts";
 import type { SubmitResult, TalkMode, TalkNotice, TalkPhase } from "./talk.ts";
+import { createBargeIn, WATCH_KEEP_MS, type BargeIn, type InterruptPayload } from "./bargeIn.ts";
 import { createVad, type Vad } from "./vad.ts";
 import { MAX_CLIP_SECONDS } from "./wav.ts";
 
@@ -12,7 +13,9 @@ export const REOPEN_MS = 350;
 export type Mic = {
   readonly closed: boolean;
   readonly seconds: number;
-  begin(onChunk: (level: number, ms: number) => void): void;
+  begin(onChunk: (level: number, ms: number) => void, options?: { keepMs?: number }): void;
+  /** Keep recording from what a rolling `begin({keepMs})` holds (talking over her). */
+  continueWith?(onChunk: (level: number, ms: number) => void): void;
   finish(): Blob;
   drop(): void;
   close(): void;
@@ -27,6 +30,8 @@ export type TalkState = {
   conversation: boolean;
   /** Conversation mode is holding the mic open (its light is on). */
   micHeld: boolean;
+  /** She's turned down: the owner may be talking over her. */
+  ducked: boolean;
 };
 
 /** What the page says about itself; the controller decides when the mic may open. */
@@ -43,17 +48,36 @@ export type TalkContext = {
   visible: boolean;
   /** The owner is typing a message: conversation mode stops listening until it's sent or cleared. */
   typing: boolean;
+  /** Her voice is playing right now (not just thinking), so the owner can talk over it. */
+  speaking?: boolean;
 };
 
 export type TalkDeps = {
   openMic: () => Promise<Mic>;
-  /** Send the clip; call `heard` once the words are back. Abort `signal` to call it off. `held`: said while holding Space. */
-  submit: (clip: Blob, heard: () => void, signal: AbortSignal, held?: boolean) => Promise<SubmitResult>;
+  /**
+   * Send the clip; call `heard` once the words are back. Abort `signal` to call it off. `held`: said while holding Space.
+   * `interrupted`: she was cut off for this (what was playing, and what of it was heard).
+   */
+  submit: (clip: Blob, heard: () => void, signal: AbortSignal, held?: boolean, interrupted?: InterruptPayload | null) => Promise<SubmitResult>;
   /** Runs inside the owner's tap or key press: stop her speech, unlock sound for the reply. */
   beforeListen: () => void;
   /** Input level 0..1 while listening, for the meter. */
   meter: (level: number) => void;
   createVad?: () => Vad;
+  /**
+   * Stop her at once and say what was cut off, for the next message (null: nothing was playing, or it
+   * mustn't be sent). Runs before `beforeListen` when the owner cuts in.
+   */
+  cutOff?: () => InterruptPayload | null;
+  /** Talking over her: off unless given and enabled. */
+  bargeIn?: {
+    enabled: () => boolean;
+    /** Turn her down (true) or back up. */
+    duck: (on: boolean) => void;
+    /** Her voice's loudness going out (RMS 0..1), so her own echo isn't taken for the owner. */
+    outputLevel: () => number;
+    create?: () => BargeIn;
+  };
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (id: unknown) => void;
 };
@@ -73,8 +97,9 @@ export class TalkController {
     notice: null,
     conversation: false,
     micHeld: false,
+    ducked: false,
   };
-  private ctx: TalkContext = { canTalk: false, busy: false, paused: false, visible: true, typing: false };
+  private ctx: TalkContext = { canTalk: false, busy: false, paused: false, visible: true, typing: false, speaking: false };
   private readonly listeners = new Set<() => void>();
   /** The mic recording right now. */
   private capture: Mic | null = null;
@@ -85,6 +110,11 @@ export class TalkController {
   private holding = false;
   private sending: AbortController | null = null;
   private reopenTimer: unknown = null;
+  /** Watching for the owner to talk over her: the held mic, in a rolling window. */
+  private watching: Mic | null = null;
+  private watchGen = 0;
+  /** What the next message says she was cut off from. */
+  private interrupt: InterruptPayload | null = null;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (id: unknown) => void;
 
@@ -149,6 +179,7 @@ export class TalkController {
       return;
     }
     if (action === "interrupt") {
+      this.interrupt = this.deps.cutOff?.() ?? null;
       this.deps.beforeListen(); // stops her speech, inside the tap
       this.clearReopen();
       void this.start("conversation");
@@ -174,6 +205,7 @@ export class TalkController {
     if (this.holding || this.state.conversation) return;
     if (this.state.phase !== "idle" || !this.ctx.canTalk || this.ctx.paused) return;
     this.holding = true;
+    if (this.ctx.busy) this.interrupt = this.deps.cutOff?.() ?? null;
     this.deps.beforeListen();
     void this.start("hold");
   }
@@ -213,6 +245,7 @@ export class TalkController {
     // now: inside the click, stop any speech (cutting in, like a tap while
     // she speaks) and unlock sound for the reply.
     const cutIn = this.ctx.busy && this.ctx.canTalk;
+    if (cutIn) this.interrupt = this.deps.cutOff?.() ?? null;
     if (!this.ctx.busy || cutIn) this.deps.beforeListen();
     this.set({ notice: null, conversation: true, mode: "conversation" });
     if (this.state.phase === "idle" && (this.mayListen() || (cutIn && !this.ctx.paused && !this.ctx.typing))) {
@@ -232,6 +265,7 @@ export class TalkController {
   }
 
   dispose() {
+    this.stopWatch();
     this.gen += 1;
     this.sending?.abort();
     this.sending = null;
@@ -251,6 +285,10 @@ export class TalkController {
   private set(patch: Partial<TalkState>) {
     this.state = { ...this.state, ...patch, micHeld: this.session !== null };
     this.sync();
+    this.emit();
+  }
+
+  private emit() {
     for (const listener of this.listeners) listener();
   }
 
@@ -275,6 +313,86 @@ export class TalkController {
         void this.start("conversation");
       }, REOPEN_MS);
     }
+    this.updateWatch();
+  }
+
+  // ---- talking over her ----
+
+  /** Conversation mode's mic is held, nothing is being recorded, and her voice is playing: listen for the owner. */
+  private shouldWatch(): boolean {
+    const bargeIn = this.deps.bargeIn;
+    const session = this.session;
+    const { conversation, phase, transcribing } = this.state;
+    if (!bargeIn || !session || session.closed || this.capture) return false;
+    if (!conversation || transcribing || (phase !== "idle" && phase !== "sending")) return false;
+    const { speaking, paused, visible, typing } = this.ctx;
+    return Boolean(speaking) && !paused && visible && !typing && bargeIn.enabled();
+  }
+
+  private updateWatch() {
+    if (this.shouldWatch()) {
+      if (!this.watching) this.startWatch();
+    } else if (this.watching) {
+      this.stopWatch();
+    }
+  }
+
+  private startWatch() {
+    const bargeIn = this.deps.bargeIn!;
+    const mic = this.session!;
+    const gen = ++this.watchGen;
+    const detector = (bargeIn.create ?? createBargeIn)();
+    this.watching = mic;
+    mic.begin(
+      (level, ms) => {
+        if (gen !== this.watchGen) return;
+        const event = detector.push(level, ms, bargeIn.outputLevel());
+        if (event === "duck") {
+          bargeIn.duck(true);
+          this.state = { ...this.state, ducked: true };
+          this.emit();
+        } else if (event === "restore") {
+          bargeIn.duck(false);
+          this.state = { ...this.state, ducked: false };
+          this.emit();
+        } else if (event === "cut") {
+          this.cutIn(mic);
+        }
+      },
+      { keepMs: WATCH_KEEP_MS },
+    );
+  }
+
+  /** Stop watching (she finished, or something else needs the mic). She goes back to full volume. */
+  private stopWatch() {
+    const mic = this.watching;
+    if (!mic) return;
+    this.watching = null;
+    this.watchGen += 1;
+    if (mic !== this.capture) mic.drop();
+    if (this.state.ducked) {
+      this.deps.bargeIn?.duck(false);
+      this.state = { ...this.state, ducked: false };
+      this.emit();
+    }
+  }
+
+  /** The owner is talking over her: stop her, and record what they say from a moment before they started. */
+  private cutIn(mic: Mic) {
+    this.watching = null;
+    this.watchGen += 1;
+    this.interrupt = this.deps.cutOff?.() ?? null;
+    this.state = { ...this.state, ducked: false };
+    // A reply still streaming in is let go: its outcome no longer decides anything here.
+    this.sending = null;
+    this.clearReopen();
+    const gen = ++this.gen;
+    const vad = (this.deps.createVad ?? createVad)();
+    const onChunk = this.chunkHandler(gen, vad);
+    if (mic.continueWith) mic.continueWith(onChunk);
+    else mic.begin(onChunk);
+    this.capture = mic;
+    this.set({ mode: "conversation", phase: "listening", transcribing: false, notice: null });
   }
 
   private clearTimers() {
@@ -291,6 +409,7 @@ export class TalkController {
   private closeSession() {
     const session = this.session;
     if (!session) return;
+    if (this.watching === session) this.stopWatch();
     this.session = null;
     if (this.capture === session) {
       this.capture = null;
@@ -313,14 +432,9 @@ export class TalkController {
     this.setConversation(false);
   }
 
-  private async start(mode: TalkMode) {
-    if (this.state.phase !== "idle") return;
-    const gen = ++this.gen;
-    // "Didn't catch that" stays up while conversation mode listens again.
-    const keep = mode === "conversation" && this.state.notice === "silence";
-    this.set({ mode, phase: "opening", notice: keep ? "silence" : null });
-    const vad = (this.deps.createVad ?? createVad)();
-    const onChunk = (level: number, ms: number) => {
+  /** What each recorded chunk does while listening: the meter, and ending on a pause in conversation mode. */
+  private chunkHandler(gen: number, vad: Vad) {
+    return (level: number, ms: number) => {
       if (gen !== this.gen) return;
       this.deps.meter(level);
       const event = vad.push(level, ms);
@@ -335,6 +449,17 @@ export class TalkController {
         this.set({ notice: "quiet" });
       }
     };
+  }
+
+  private async start(mode: TalkMode) {
+    if (this.state.phase !== "idle") return;
+    this.stopWatch();
+    const gen = ++this.gen;
+    // "Didn't catch that" stays up while conversation mode listens again.
+    const keep = mode === "conversation" && this.state.notice === "silence";
+    this.set({ mode, phase: "opening", notice: keep ? "silence" : null });
+    const vad = (this.deps.createVad ?? createVad)();
+    const onChunk = this.chunkHandler(gen, vad);
     try {
       // Conversation mode's open mic serves a tap or hold too.
       let mic = this.session && !this.session.closed ? this.session : null;
@@ -360,6 +485,7 @@ export class TalkController {
   /** Stop listening and throw the recording away. */
   private cancel() {
     this.gen += 1;
+    this.interrupt = null;
     const capture = this.capture;
     this.capture = null;
     if (capture) {
@@ -398,12 +524,15 @@ export class TalkController {
     const clip = capture.finish();
     this.release(capture);
     if (short) {
+      this.interrupt = null;
       this.set({ phase: "idle", notice: "too-short" });
       return;
     }
     const sending = new AbortController();
     this.sending = sending;
     const held = this.state.mode === "hold";
+    const interrupted = this.interrupt;
+    this.interrupt = null;
     this.set({ phase: "sending", transcribing: true });
     let result: SubmitResult;
     try {
@@ -414,6 +543,7 @@ export class TalkController {
         },
         sending.signal,
         held,
+        interrupted,
       );
     } catch (error) {
       result = sending.signal.aborted

@@ -19,6 +19,7 @@ import {
 } from "./chats.ts";
 import type { DeleteOutcome, DeleteRequest, RestoreOutcome } from "./chatActions.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
+import { LockGlyph } from "./LockedPanel.tsx";
 
 type Props = {
   chats: ChatSummary[];
@@ -305,7 +306,7 @@ export function ChatsPanel({
     });
   }
 
-  const selectable = chats.filter((chat) => chat.id !== busyId);
+  const selectable = chats.filter((chat) => chat.id !== busyId && !chat.locked);
   const allPicked = selectable.length > 0 && selectable.every((chat) => selected.has(chat.id));
   const pruneCount = going.size;
   const pruneHasOpen = activeId != null && going.has(activeId);
@@ -416,7 +417,7 @@ export function ChatsPanel({
                     ref={register(chat.id)}
                     type="checkbox"
                     checked={checked}
-                    disabled={locked}
+                    disabled={locked || chat.locked}
                     onChange={(event) => toggle(chat.id, event.target.checked)}
                   />
                   <span className="thread-text">
@@ -464,8 +465,16 @@ export function ChatsPanel({
                 aria-current={active || undefined}
                 onClick={() => onOpen(chat.id)}
                 disabled={busy && !active}
+                aria-label={chat.locked ? `Locked chat${meta ? `, ${meta}` : ""}. Unlock to open it.` : undefined}
               >
-                <span className="thread-title">{chat.title}</span>
+                {chat.locked ? (
+                  <span className="thread-title thread-locked">
+                    <LockGlyph />
+                    Locked chat
+                  </span>
+                ) : (
+                  <span className="thread-title">{chat.title}</span>
+                )}
                 <span className="thread-when">
                   {marked?.has(chat.id) ? <span className="thread-mark">Reminder went off · </span> : null}
                   {chat.roundtable ? <span className="thread-table">Roundtable · </span> : null}
@@ -473,6 +482,7 @@ export function ChatsPanel({
                   {goes ? <span className="thread-going">, will be deleted</span> : null}
                 </span>
               </button>
+              {chat.locked ? null : (
               <span className="thread-actions">
                 <button
                   type="button"
@@ -496,6 +506,7 @@ export function ChatsPanel({
                   onConfirm={() => void remove({ ids: [chat.id] }, [chat.id])}
                 />
               </span>
+              )}
             </li>
           );
         })}
