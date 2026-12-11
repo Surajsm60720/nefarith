@@ -1,29 +1,37 @@
 import AppKit
 import QuartzCore
 
-/// The light that runs around the screen's edge when she takes the screen in (f-screen.0).
+/// The glow around the screen's edge when she takes the screen in (f-screen.0).
 ///
 /// It plays on the display that was captured, right after the frame is taken, so it means
 /// "your screen has been looked at", and it's never in the picture (ScreenCaptureKit leaves out
 /// Nefarith's own windows). The window ignores the mouse and sits above everything, on every Space.
 ///
-/// Motion: the edge fades in (ease-out), a brighter band travels once around it while a faint
-/// wash passes down the screen, then everything fades (about 1.5 s in all). With Reduce Motion,
-/// only the edge fades in and out.
+/// Motion: nothing travels. The edge brightens in her colour (ease-out), settles a little, holds
+/// for about 2 s, then fades (about 3 s in all). Only opacity changes, so Reduce Motion gets the same.
+/// Tuned in the browser tester (`tmp/lookglow/index.html`); keep its numbers and these together.
 @MainActor
 enum LookGlow {
     private static var window: NSWindow?
     private static var hideWork: DispatchWorkItem?
 
-    /// Shape and timing, kept together so the numbers read as one design.
+    /// Timing, kept together so the numbers read as one design.
     enum Timing {
-        static let fadeIn: CFTimeInterval = 0.28
-        static let sweep: CFTimeInterval = 1.05
-        static let hold: CFTimeInterval = 0.15
-        static let fadeOut: CFTimeInterval = 0.42
-        static var total: CFTimeInterval { fadeIn + sweep + hold + fadeOut }
-        /// Reduce Motion: a still edge, briefly.
-        static let still: CFTimeInterval = 0.9
+        static let fadeIn: CFTimeInterval = 0.32
+        static let settle: CFTimeInterval = 0.6
+        static let hold: CFTimeInterval = 2.2  // from full strength to the fade out
+        static let fadeOut: CFTimeInterval = 0.5
+        static var total: CFTimeInterval { fadeIn + hold + fadeOut }
+        static let peak: Float = 1
+        static let rest: Float = 0.86
+    }
+
+    /// Shape: a bright line at the edge and two soft halos falling inward.
+    enum Shape {
+        static let radius: CGFloat = 12  // close to a Mac display's rounded corners
+        static let core = (width: CGFloat(4), alpha: Float(1), white: CGFloat(0.5))
+        /// `sigma` is the shadow radius (the tester's CSS blur is twice it); `spread` reaches in solid first.
+        static let halos: [(sigma: CGFloat, spread: CGFloat, alpha: Float)] = [(12, 6, 0.95), (36, 10, 0.75)]
     }
 
     /// Play it on `displayID` (0 or unknown: the main display) in `tint` (her glow colour).
@@ -47,9 +55,7 @@ enum LookGlow {
         panel.contentView = view
         guard let root = view.layer else { return }
 
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let scale = screen.backingScaleFactor
-        build(in: root, size: view.bounds.size, tint: tint, scale: scale, reduce: reduce)
+        build(in: root, size: view.bounds.size, tint: tint, scale: screen.backingScaleFactor)
 
         panel.orderFrontRegardless()
         window = panel
@@ -59,96 +65,69 @@ enum LookGlow {
             if window === panel { window = nil }
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (reduce ? Timing.still : Timing.total) + 0.05, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Timing.total + 0.05, execute: work)
     }
 
-    private static func build(in root: CALayer, size: CGSize, tint: NSColor, scale: CGFloat, reduce: Bool) {
+    private static func build(in root: CALayer, size: CGSize, tint: NSColor, scale: CGFloat) {
         let bounds = CGRect(origin: .zero, size: size)
-        let radius: CGFloat = 12  // close to a Mac display's rounded corners
-        let edge = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let glow = CALayer()
+        glow.frame = bounds
+        glow.opacity = 0
 
-        // The edge, as a mask: a sharp line and two soft halos inside it.
-        let mask = CALayer()
-        mask.frame = bounds
-        for (width, alpha) in [(64.0, 0.22), (26.0, 0.5), (6.0, 1.0)] as [(CGFloat, Float)] {
-            let line = CAShapeLayer()
-            line.frame = bounds
-            line.path = edge
-            line.fillColor = nil
-            line.strokeColor = NSColor.white.cgColor
-            line.lineWidth = width
-            line.opacity = alpha
-            line.contentsScale = scale
-            mask.addSublayer(line)
+        // Halos: the shadow of a frame lying just outside the screen (reaching `spread` in), so
+        // the light falls inward from every edge with rounded inner corners, like CSS's inset shadow.
+        for halo in Shape.halos {
+            let frame = CGMutablePath()
+            frame.addRect(bounds.insetBy(dx: -400, dy: -400))
+            let hole = bounds.insetBy(dx: halo.spread, dy: halo.spread)
+            let r = max(0, Shape.radius - halo.spread)
+            // Shadow paths fill non-zero: mirroring the hole reverses its winding, so it stays empty.
+            var mirror = CGAffineTransform(translationX: 0, y: hole.midY).scaledBy(x: 1, y: -1).translatedBy(x: 0, y: -hole.midY)
+            frame.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: &mirror))
+            let layer = CALayer()
+            layer.frame = bounds
+            layer.shadowPath = frame
+            layer.shadowColor = tint.cgColor
+            layer.shadowOpacity = halo.alpha
+            layer.shadowRadius = halo.sigma
+            layer.shadowOffset = .zero
+            glow.addSublayer(layer)
         }
+        // The bright line: a stroke centred on the edge, so half of it shows.
+        let core = CAShapeLayer()
+        core.frame = bounds
+        core.path = CGPath(roundedRect: bounds, cornerWidth: Shape.radius, cornerHeight: Shape.radius, transform: nil)
+        core.fillColor = nil
+        core.strokeColor = (tint.blended(withFraction: Shape.core.white, of: .white) ?? tint).cgColor
+        core.lineWidth = Shape.core.width * 2
+        core.opacity = Shape.core.alpha
+        core.contentsScale = scale
+        glow.addSublayer(core)
 
-        // Her colour around the edge, with a brighter band (a conic gradient on a square big
-        // enough to cover the screen while it turns).
-        let light = tint.blended(withFraction: 0.55, of: .white) ?? tint
-        let side = hypot(size.width, size.height)
-        let colours = CAGradientLayer()
-        colours.type = .conic
-        colours.frame = CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2, width: side, height: side)
-        colours.startPoint = CGPoint(x: 0.5, y: 0.5)
-        colours.endPoint = CGPoint(x: 0.5, y: 0)
-        colours.colors = [tint, tint, light, NSColor.white, light, tint, tint].map { $0.cgColor }
-        colours.locations = [0, 0.30, 0.42, 0.47, 0.52, 0.64, 1]
-
-        let ring = CALayer()
-        ring.frame = bounds
-        ring.mask = mask
-        ring.addSublayer(colours)
-        ring.opacity = 0
-        root.addSublayer(ring)
-
-        if reduce {
-            ring.add(fade(values: [0, 0.85, 0.85, 0], times: [0, 0.25, 0.65, 1], duration: Timing.still), forKey: "fade")
-            ring.opacity = 0
-            return
-        }
+        // Drawn once, then only faded.
+        glow.shouldRasterize = true
+        glow.rasterizationScale = scale
+        root.addSublayer(glow)
 
         let total = Timing.total
-        let fadeInEnd = Timing.fadeIn / total
-        let fadeOutStart = (Timing.fadeIn + Timing.sweep + Timing.hold) / total
-        ring.add(fade(values: [0, 1, 1, 0], times: [0, fadeInEnd, fadeOutStart, 1], duration: total), forKey: "fade")
-
-        // One lap of the bright band, starting as the edge arrives.
-        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
-        turn.fromValue = 0
-        turn.toValue = -2 * Double.pi  // clockwise on screen
-        turn.beginTime = CACurrentMediaTime() + Timing.fadeIn * 0.4
-        turn.duration = Timing.sweep + Timing.hold
-        turn.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0, 0.25, 1)
-        turn.fillMode = .both
-        colours.add(turn, forKey: "turn")
-
-        // A faint wash that passes down the screen once, under the edge.
-        let washHeight = size.height * 0.32
-        let wash = CAGradientLayer()
-        wash.frame = CGRect(x: 0, y: size.height, width: size.width, height: washHeight)
-        wash.colors = [NSColor.clear, tint.withAlphaComponent(0.10), NSColor.white.withAlphaComponent(0.07), NSColor.clear].map { $0.cgColor }
-        wash.locations = [0, 0.45, 0.6, 1]
-        wash.startPoint = CGPoint(x: 0.5, y: 0)
-        wash.endPoint = CGPoint(x: 0.5, y: 1)
-        root.insertSublayer(wash, below: ring)
-
-        let pass = CABasicAnimation(keyPath: "position.y")
-        pass.fromValue = size.height + washHeight / 2  // above the top (layer y grows upward)
-        pass.toValue = -washHeight / 2
-        pass.beginTime = CACurrentMediaTime() + Timing.fadeIn * 0.5
-        pass.duration = Timing.sweep
-        pass.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1)
-        pass.fillMode = .both
-        wash.add(pass, forKey: "pass")
+        glow.add(fade(
+            values: [0, Timing.peak, Timing.rest, Timing.rest, 0],
+            times: [0, Timing.fadeIn / total, (Timing.fadeIn + Timing.settle) / total, (Timing.fadeIn + Timing.hold) / total, 1],
+            curves: [
+                CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1),  // in: strong ease-out
+                CAMediaTimingFunction(name: .easeInEaseOut),             // settle
+                CAMediaTimingFunction(name: .linear),                    // hold
+                CAMediaTimingFunction(controlPoints: 0.4, 0, 0.2, 1),    // out
+            ],
+            duration: total), forKey: "fade")
     }
 
-    private static func fade(values: [Float], times: [Double], duration: CFTimeInterval) -> CAKeyframeAnimation {
+    private static func fade(values: [Float], times: [Double], curves: [CAMediaTimingFunction], duration: CFTimeInterval) -> CAKeyframeAnimation {
         let fade = CAKeyframeAnimation(keyPath: "opacity")
         fade.values = values
         fade.keyTimes = times.map { NSNumber(value: $0) }
+        fade.timingFunctions = curves
         fade.duration = duration
-        // Ease out into each held value; the last step eases out of the screen.
-        fade.timingFunctions = Array(repeating: CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1), count: values.count - 1)
         fade.fillMode = .forwards
         fade.isRemovedOnCompletion = false
         return fade
