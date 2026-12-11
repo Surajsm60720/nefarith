@@ -93,6 +93,8 @@ final class HubEvents {
 
     func start() {
         observe()
+        // With screen looks on, text recognition loads its models now, so the first look gets its text.
+        if model.prefs.lookScreen { ScreenReading.warmUp(after: 30) }
     }
 
     private func observe() {

@@ -1,11 +1,12 @@
 /**
- * The hub's `{ type: "clipboard", text }` action (a draft she wrote, docs/apps/connectors.md):
+ * The hub's `{ type: "clipboard", text }` action (a draft she wrote, docs/apps/connectors.md, or what she
+ * copied when asked, apps/hub/clipboard-tool.ts):
  * inside the Mac app the host puts it on the clipboard; in a browser the page copies it.
  */
 import { clipboardText } from "./connectors.ts";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 
-export const COPIED = "Copied her draft to the clipboard.";
+export const COPIED = "Copied to the clipboard.";
 export const NOT_COPIED = "Her draft is ready, but this browser didn't let it be copied.";
 
 type Deps = {

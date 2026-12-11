@@ -567,7 +567,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           output_tokens: null,
           chars: null,
           detail: lookLogLine(look),
-          meta: JSON.stringify({ look: look.kind, ok: look.ok, purpose: lookPlan?.purpose ?? null, trigger, ...(look.ok ? { width: look.image.width, height: look.image.height } : { miss: look.miss }) }),
+          meta: JSON.stringify({ look: look.kind, ok: look.ok, purpose: lookPlan?.purpose ?? null, trigger, ...(look.ok ? { width: look.image.width, height: look.image.height, ...(look.readout ? { textChars: look.textChars ?? 0, colors: look.colorCount ?? 0 } : {}) } : { miss: look.miss }) }),
         });
       }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);

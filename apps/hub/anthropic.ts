@@ -126,15 +126,19 @@ export type StreamHandlers = {
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null; requests?: Array<RequestTokens & { ttlAssumed?: true }> }) => void;
 };
 
-/** A picture for one reply (capture.ts): JPEG as base64, and the line that says what it is. */
-export type LookAttachment = { mediaType: "image/jpeg"; data: string; label: string };
+/**
+ * A picture for one reply (capture.ts): JPEG as base64, the line that says what it is, and for a screen
+ * the text and colours the Mac read from it (`readout`, labelled as outside data too).
+ */
+export type LookAttachment = { mediaType: "image/jpeg"; data: string; label: string; readout?: string };
 
-/** The closing user turn with a picture in it: its label, the picture, then the hub lines. Null without one. */
+/** The closing user turn with a picture in it: its label, the picture, what was read from it, then the hub lines. Null without one. */
 export function lookBlocks(image: LookAttachment | undefined, trailingContext: string | undefined) {
   if (!image) return null;
   return [
     { type: "text" as const, text: image.label },
     { type: "image" as const, source: { type: "base64" as const, media_type: image.mediaType, data: image.data } },
+    ...(image.readout ? [{ type: "text" as const, text: image.readout }] : []),
     ...(trailingContext ? [{ type: "text" as const, text: trailingContext }] : []),
   ];
 }

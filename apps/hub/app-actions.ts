@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
+import { CLIPBOARD_TOOL, createClipboardTool } from "./clipboard-tool.ts";
 import { asksSystem, audioOutputs, cleanLevel, describeSystem, LEVEL_OPS, ownerSaidLevel, SYSTEM_OFF, SYSTEM_TOOL, SYSTEM_TOOL_OPS, TOOL_VOLUME_CAP, topicOf, type SystemAction, type SystemOp } from "./system-controls.ts";
 
 /**
@@ -125,12 +126,12 @@ export type MacAction = (
 };
 
 /** The `action` event a turn sends when a screen or an app should open, or a window change. */
-/** A connector draft's text (connectors/tools.ts): the Mac app copies it, or the page does in a browser. Not a Mac command. */
+/** Text for the clipboard: a connector draft (connectors/tools.ts) or her copy_to_clipboard (clipboard-tool.ts). The Mac app copies it, or the page does in a browser. Not a Mac command. */
 export type ClipboardActionEvent = { type: "clipboard"; text: string };
 
 export type AppActionEvent = { type: "open"; view: AppView } | MacAction | ClipboardActionEvent;
 
-export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "control_system"] as const;
+export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "control_system"] as const;
 /** The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off. */
 export const MAC_TOOL_NAMES: readonly string[] = ["open_app", "control_window", "arrange_windows"];
 
@@ -334,6 +335,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
       additionalProperties: false,
     },
   },
+  CLIPBOARD_TOOL,
   SYSTEM_TOOL,
 ] satisfies ToolDefinition[]);
 
@@ -556,7 +558,10 @@ export function createAppToolbox(args: {
   previousReply?: string;
   /** Where the Mac's sound goes, as it last said (system-controls.ts `audioOutputs.answer`); tests pass their own. */
   audioOutput?: () => string;
+  /** copy_to_clipboard's text, sent as the turn's clipboard action (clipboard-tool.ts). */
+  onClipboard?: (action: ClipboardActionEvent) => void;
 }) {
+  const clipboard = createClipboardTool({ ownerText: args.ownerText, client: args.client, onClipboard: args.onClipboard });
   const asked = asksToOpen(args.ownerText) || answersOpenOffer(args.ownerText, args.previousReply);
   const opened: AppView[] = [];
   let calls = 0;
@@ -763,6 +768,7 @@ export function createAppToolbox(args: {
       if (call.name === "control_window") return controlWindow(input);
       if (call.name === "arrange_windows") return arrange(input);
       if (call.name === "control_system") return controlSystem(input);
+      if (call.name === "copy_to_clipboard") return clipboard.apply(input);
       return { content: `There is no tool called ${call.name}.`, is_error: true, status: "refused" };
     },
     calls: () => calls,

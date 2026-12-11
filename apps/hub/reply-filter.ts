@@ -732,7 +732,7 @@ export function dropPlans(text: string, final: boolean, from = 0, lastLineClosed
  */
 
 /** Every tool the hub gives a companion (HUB_TOOLS); a test keeps the two in step. */
-export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "add_note", "edit_note", "find_notes", "open_view", "open_app", "control_window", "arrange_windows", "control_system", "list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
+export const HUB_TOOL_NAMES = ["save_memory", "propose_memory", "complete_task", "correct_memory", "set_reminder", "cancel_reminder", "add_note", "edit_note", "find_notes", "open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "control_system", "list_connectors", "connector_invoke", "connector_confirm", "connector_undo"] as const;
 const TOOL_ALT = HUB_TOOL_NAMES.join("|");
 /** Markup a pseudo call may sit behind: backticks, bold, a bullet, a bracket. */
 const CALL_MARKUP = String.raw`[ \t\`*_>\-•\[(]*`;

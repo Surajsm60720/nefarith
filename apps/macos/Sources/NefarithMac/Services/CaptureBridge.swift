@@ -135,13 +135,20 @@ enum CaptureRules {
 
 /// The reply bodies, in the hub's shape (`{id, ok, data?, status?, error?}`). Never logged.
 enum CaptureReply {
-    nonisolated static func image(_ id: String, jpeg: Data, width: Int, height: Int) -> [String: Any] {
-        ["id": id, "ok": true, "data": [
+    /// The picture, and for a screen what was read from it: `text` (lines in reading order) and `colors`
+    /// (`[{hex: "#RRGGBB", share}]`, share rounded to 3 places). Each is left out when there's none.
+    nonisolated static func image(_ id: String, jpeg: Data, width: Int, height: Int, text: String? = nil, colors: [ScreenColor] = []) -> [String: Any] {
+        var data: [String: Any] = [
             "mediaType": "image/jpeg",
             "data": jpeg.base64EncodedString(),
             "width": width,
             "height": height,
-        ] as [String: Any]]
+        ]
+        if let text, !text.isEmpty { data["text"] = text }
+        if !colors.isEmpty {
+            data["colors"] = colors.map { ["hex": $0.hex, "share": ($0.share * 1000).rounded() / 1000] as [String: Any] }
+        }
+        return ["id": id, "ok": true, "data": data]
     }
 
     nonisolated static func needsAccess(_ id: String, _ kind: CaptureKind) -> [String: Any] {

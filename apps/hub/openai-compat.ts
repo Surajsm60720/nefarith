@@ -281,7 +281,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
       const messages: unknown[] = [
         { role: "system", content: args.system },
         ...built.map((message) => ({ role: message.role, content: message.content })),
-        // A picture the owner asked her to look at (capture.ts): label, picture, then the hub lines.
+        // A picture the owner asked her to look at (capture.ts): label, picture, the screen's text and colours, then the hub lines.
         ...(args.image
           ? [
               {
@@ -289,6 +289,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
                 content: [
                   { type: "text", text: args.image.label },
                   { type: "image_url", image_url: { url: `data:${args.image.mediaType};base64,${args.image.data}` } },
+                  ...(args.image.readout ? [{ type: "text", text: args.image.readout }] : []),
                   ...(args.trailingContext ? [{ type: "text", text: args.trailingContext }] : []),
                 ],
               },

@@ -971,6 +971,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       systemOutside: () => songTitleSeen || outsideText() !== null,
       ownerSystemOps,
       reportsResults: Boolean(input.macResults) && onMac,
+      // copy_to_clipboard: the same clipboard action as a connector draft's text.
+      onClipboard: (action) => emit("action", action),
     });
     const trailing = turnContext({
       speakerId: speaker.id,
@@ -1129,7 +1131,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** Set when a reply came back as nothing but a mood line; it gets one more try. */
     let onlyMood = false;
     /** The picture the owner asked for, this reply only (capture.ts): never stored or logged. Dropped if they cancel first. */
-    let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label } : undefined;
+    let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label, ...(input.look.readout ? { readout: input.look.readout } : {}) } : undefined;
     let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
     /** They put headphones on (or took them off) a few minutes ago: one line, once, for whoever answers first. */
     const audioNews = audioOutputs.take() ?? "";

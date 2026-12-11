@@ -12,7 +12,8 @@ import UniformTypeIdentifiers
 /// reply is sent.
 ///
 /// - Screen: one ScreenCaptureKit frame of the display with the frontmost window, with every
-///   Nefarith window left out, scaled to 1568 px on its longest side.
+///   Nefarith window left out, scaled to 1568 px on its longest side, with the text and main colours
+///   read from the full-size frame (ScreenReading.swift).
 /// - Camera: one still from the default camera; the session starts for it and is torn down at once.
 /// - Camera mode (CameraMode.swift): the session keeps running while the hub says it's on, so the
 ///   camera light stays on, and each request takes one fresh still from it. It's torn down the
@@ -176,7 +177,7 @@ final class MacCapture {
                 } else {
                     picture = try await Self.within(CaptureRules.cameraSeconds) { try await Self.camera(maxEdge: request.maxEdge) }
                 }
-                reply = CaptureReply.image(request.id, jpeg: picture.jpeg, width: picture.width, height: picture.height)
+                reply = CaptureReply.image(request.id, jpeg: picture.jpeg, width: picture.width, height: picture.height, text: picture.text, colors: picture.colors)
             } catch {
                 NativeTalk.log("capture \(request.kind.rawValue) failed: \((error as NSError).code)")
                 reply = CaptureReply.failed(request.id, "The Mac couldn't take the picture just now.")
@@ -230,12 +231,16 @@ final class MacCapture {
         var height: Int
         /// The display a screen picture came from (0 for the camera).
         var displayID: CGDirectDisplayID = 0
+        /// What was read from a screen frame before it was scaled down (ScreenReading.swift); never for the camera.
+        var text: String?
+        var colors: [ScreenColor] = []
     }
 
     struct CaptureFailure: Error {}
 
     /// One frame of the display showing the frontmost window that isn't Nefarith's, with Nefarith's
-    /// own windows left out.
+    /// own windows left out. Taken at full size (at most `ScreenReading.maxReadEdge`), so its text and
+    /// colours are read from that; the picture itself is then scaled to `maxEdge`.
     nonisolated static func screen(maxEdge: Int, ownPID: Int32) async throws -> Picture {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let listed = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
@@ -246,15 +251,20 @@ final class MacCapture {
         let own = content.applications.filter { $0.processID == ownPID }
         let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
         let scale = Double(filter.pointPixelScale)
-        let size = CaptureRules.fitted(width: Int(Double(display.width) * scale), height: Int(Double(display.height) * scale), maxEdge: maxEdge)
+        let size = CaptureRules.fitted(width: Int(Double(display.width) * scale), height: Int(Double(display.height) * scale), maxEdge: max(maxEdge, ScreenReading.maxReadEdge))
         let config = SCStreamConfiguration()
         config.width = size.width
         config.height = size.height
         config.showsCursor = false
         config.capturesAudio = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        // The text (at most 1.5 s, else none) and the colours, off the main thread, while the picture is made.
+        async let read = ScreenReading.read(image)
         var taken = try picture(from: image, maxEdge: maxEdge)
+        let (text, colors) = await read
         taken.displayID = display.displayID
+        taken.text = text
+        taken.colors = colors
         return taken
     }
 

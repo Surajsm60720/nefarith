@@ -727,7 +727,7 @@ final class NativeTalk {
     }
     private var windowWork: Task<Void, Never>?
 
-    /// A draft she made, put on the clipboard (`{type:"clipboard", text}`: a Gmail draft's text).
+    /// Text she made for the owner, put on the clipboard (`{type:"clipboard", text}`: a Gmail draft's text, or what she copied with `copy_to_clipboard`).
     /// Not an app or window change, so "Let her control apps and windows" doesn't apply. The pill
     /// says so quietly; with the stage in front, the page says it.
     func copyToClipboard(_ data: [String: Any]) {
@@ -1069,7 +1069,7 @@ extension NativeTalk {
     }
 }
 
-/// The hub's `{type:"clipboard", text}` action: a draft's text for the owner to paste.
+/// The hub's `{type:"clipboard", text}` action: a draft's text, or what she copied when asked (`copy_to_clipboard`), for the owner to paste.
 enum ClipboardAction {
     /// Longer than any draft; a runaway answer isn't pasted whole.
     static let limit = 100_000
