@@ -115,46 +115,46 @@ const EN_WORDS = [
   "parrot", "pebble", "pepper", "pillow", "planet", "pumpkin", "rabbit", "raven", "river", "rocket", "saddle", "salmon",
   "silver", "sparrow", "spider", "sunset", "thunder", "tiger", "tulip", "velvet", "violin", "walnut", "willow", "window",
 ];
-/** Japanese words, each with the spellings a transcript may use (katakana is matched as hiragana). */
-const JP_WORDS: { say: string; match: string[] }[] = [
-  { say: "りんご", match: ["りんご", "林檎"] },
-  { say: "さくら", match: ["さくら", "桜"] },
-  { say: "うみ", match: ["うみ", "海"] },
-  { say: "やま", match: ["やま", "山"] },
-  { say: "そら", match: ["そら", "空"] },
-  { say: "ほし", match: ["ほし", "星"] },
-  { say: "つき", match: ["つき", "月"] },
-  { say: "かぜ", match: ["かぜ", "風"] },
-  { say: "はな", match: ["はな", "花"] },
-  { say: "ねこ", match: ["ねこ", "猫"] },
-  { say: "いぬ", match: ["いぬ", "犬"] },
-  { say: "とり", match: ["とり", "鳥"] },
-  { say: "くも", match: ["くも", "雲"] },
-  { say: "かわ", match: ["かわ", "川"] },
-  { say: "もり", match: ["もり", "森"] },
-  { say: "ゆき", match: ["ゆき", "雪"] },
-  { say: "あめ", match: ["あめ", "雨", "飴"] },
-  { say: "みかん", match: ["みかん", "蜜柑"] },
-  { say: "たまご", match: ["たまご", "卵", "玉子"] },
-  { say: "かがみ", match: ["かがみ", "鏡"] },
-  { say: "まくら", match: ["まくら", "枕"] },
-  { say: "ぶどう", match: ["ぶどう", "葡萄"] },
-  { say: "めがね", match: ["めがね", "眼鏡"] },
-  { say: "でんしゃ", match: ["でんしゃ", "電車"] },
-  { say: "ひこうき", match: ["ひこうき", "飛行機"] },
-  { say: "ふうせん", match: ["ふうせん", "風船"] },
-  { say: "たいよう", match: ["たいよう", "太陽"] },
-  { say: "にじ", match: ["にじ", "虹"] },
-  { say: "こおり", match: ["こおり", "氷"] },
-  { say: "かえる", match: ["かえる", "蛙"] },
-  { say: "うさぎ", match: ["うさぎ", "兎"] },
-  { say: "きつね", match: ["きつね", "狐"] },
+/** Japanese words, with how to read them (Hepburn romaji, shown under the word) and the spellings a transcript may use (katakana is matched as hiragana). */
+const JP_WORDS: { say: string; read: string; match: string[] }[] = [
+  { say: "りんご", read: "ringo", match: ["りんご", "林檎"] },
+  { say: "さくら", read: "sakura", match: ["さくら", "桜"] },
+  { say: "うみ", read: "umi", match: ["うみ", "海"] },
+  { say: "やま", read: "yama", match: ["やま", "山"] },
+  { say: "そら", read: "sora", match: ["そら", "空"] },
+  { say: "ほし", read: "hoshi", match: ["ほし", "星"] },
+  { say: "つき", read: "tsuki", match: ["つき", "月"] },
+  { say: "かぜ", read: "kaze", match: ["かぜ", "風"] },
+  { say: "はな", read: "hana", match: ["はな", "花"] },
+  { say: "ねこ", read: "neko", match: ["ねこ", "猫"] },
+  { say: "いぬ", read: "inu", match: ["いぬ", "犬"] },
+  { say: "とり", read: "tori", match: ["とり", "鳥"] },
+  { say: "くも", read: "kumo", match: ["くも", "雲"] },
+  { say: "かわ", read: "kawa", match: ["かわ", "川"] },
+  { say: "もり", read: "mori", match: ["もり", "森"] },
+  { say: "ゆき", read: "yuki", match: ["ゆき", "雪"] },
+  { say: "あめ", read: "ame", match: ["あめ", "雨", "飴"] },
+  { say: "みかん", read: "mikan", match: ["みかん", "蜜柑"] },
+  { say: "たまご", read: "tamago", match: ["たまご", "卵", "玉子"] },
+  { say: "かがみ", read: "kagami", match: ["かがみ", "鏡"] },
+  { say: "まくら", read: "makura", match: ["まくら", "枕"] },
+  { say: "ぶどう", read: "budō", match: ["ぶどう", "葡萄"] },
+  { say: "めがね", read: "megane", match: ["めがね", "眼鏡"] },
+  { say: "でんしゃ", read: "densha", match: ["でんしゃ", "電車"] },
+  { say: "ひこうき", read: "hikōki", match: ["ひこうき", "飛行機"] },
+  { say: "ふうせん", read: "fūsen", match: ["ふうせん", "風船"] },
+  { say: "たいよう", read: "taiyō", match: ["たいよう", "太陽"] },
+  { say: "にじ", read: "niji", match: ["にじ", "虹"] },
+  { say: "こおり", read: "kōri", match: ["こおり", "氷"] },
+  { say: "かえる", read: "kaeru", match: ["かえる", "蛙"] },
+  { say: "うさぎ", read: "usagi", match: ["うさぎ", "兎"] },
+  { say: "きつね", read: "kitsune", match: ["きつね", "狐"] },
 ];
 
 const toHiragana = (text: string) => text.replace(/[ァ-ヶ]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0x60));
 const plain = (text: string) => toHiragana(text.normalize("NFKC").toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, " ");
 
-type Phrase = { text: string; lang: "en" | "jp"; words: string[][]; expires: number };
+type Phrase = { text: string; lang: "en" | "jp"; words: string[][]; expires: number; reading?: string };
 
 export function makePhrase(lang: "en" | "jp", nowMs: number): Phrase {
   if (lang === "jp") {
@@ -162,7 +162,7 @@ export function makePhrase(lang: "en" | "jp", nowMs: number): Phrase {
     let second = randomInt(JP_WORDS.length - 1);
     if (second >= first) second += 1;
     const pick = [JP_WORDS[first]!, JP_WORDS[second]!];
-    return { text: pick.map((word) => word.say).join(" "), lang, words: pick.map((word) => word.match.map(toHiragana)), expires: nowMs + PHRASE_MS };
+    return { text: pick.map((word) => word.say).join(" "), reading: pick.map((word) => word.read).join(" "), lang, words: pick.map((word) => word.match.map(toHiragana)), expires: nowMs + PHRASE_MS };
   }
   const first = randomInt(EN_WORDS.length);
   let second = randomInt(EN_WORDS.length - 1);
@@ -397,10 +397,11 @@ export function createLock(deps: { store: LockStore; now?: () => number }) {
     },
 
     /** A new phrase for this session to say (the last one stops counting). */
-    issuePhrase(session: Session, lang: "en" | "jp"): { phrase: string; lang: "en" | "jp"; expiresAt: string } {
+    issuePhrase(session: Session, lang: "en" | "jp"): { phrase: string; reading?: string; lang: "en" | "jp"; expiresAt: string } {
       const phrase = makePhrase(lang, now());
       phrases.set(session.key, phrase);
-      return { phrase: phrase.text, lang, expiresAt: new Date(phrase.expires).toISOString() };
+      // A Japanese phrase comes with its romaji reading, for the apps to show under it.
+      return { phrase: phrase.text, ...(phrase.reading ? { reading: phrase.reading } : {}), lang, expiresAt: new Date(phrase.expires).toISOString() };
     },
     /** A phrase is waiting for this session and hasn't run out. */
     phrasePending(key: string): boolean {

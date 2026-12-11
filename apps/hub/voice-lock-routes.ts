@@ -349,7 +349,9 @@ export function registerVoiceLockRoutes(
     const session = lock.browserFor(asking);
     sendCookie(reply, asking, session);
     const asked = (request.query as { lang?: string } | undefined)?.lang;
-    const lang = asked === "jp" || asked === "ja" ? "jp" : asked === "en" ? "en" : db.settings.resolve().replyLanguage.value === "jp" ? "jp" : "en";
+    // English unless a Japanese phrase is asked for by name: the easiest to read and say. A Japanese one
+    // carries its romaji reading (`reading`).
+    const lang = asked === "jp" || asked === "ja" ? "jp" : "en";
     return lock.issuePhrase(session, lang);
   });
 

@@ -197,6 +197,10 @@ describe("unlock phrases", () => {
     assert.equal(phraseHeard(phrase, "桜猫"), true);
     assert.equal(phraseHeard(phrase, "桜だけ"), false);
     assert.equal(makePhrase("jp", 0).text.split(" ").length, 2);
+    // A Japanese phrase comes with its romaji, word for word; an English one needs none.
+    const jp = makePhrase("jp", 0);
+    assert.match(jp.reading ?? "", /^[a-zōū]+ [a-zōū]+$/);
+    assert.equal(makePhrase("en", 0).reading, undefined);
     // Buried in a long ramble: doesn't count.
     assert.equal(phraseHeard({ ...phrase, text: "さくら ねこ" }, `さくらねこ${"あ".repeat(PHRASE_EXTRA_CHARS_JP + 1)}`), false);
   });
