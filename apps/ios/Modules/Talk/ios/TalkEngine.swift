@@ -148,6 +148,8 @@ final class TalkEngine {
 
     private func set(_ next: Phase, agentId: String? = nil) {
         guard phase != next else { return }
+        // She stopped speaking: a duck must not carry over to her next reply on the same player.
+        if phase == .speaking { restoreVolume() }
         phase = next
         var payload: [String: Any] = ["phase": next.rawValue]
         if let agentId { payload["agentId"] = agentId }
@@ -841,9 +843,11 @@ extension TalkEngine {
     /// Called as a voice turn is sent, so the mic is ready by her first word.
     private func prepareTalkOver() {
         let route = TalkOverSettings.route()
-        let mode = TalkOverMode.choose(on: TalkOverSettings.on, bluetooth: TalkOverSettings.bluetooth, route: route,
+        let mode = TalkOverMode.choose(on: TalkOverSettings.on, speaker: TalkOverSettings.speaker, bluetooth: TalkOverSettings.bluetooth, route: route,
                                        spoken: spokenTurn && Self.testFiles == nil && AudioSessionSetup.permission == .granted)
         if mode != talkOverMode || (duplex.map { $0.voiceProcessing != mode.voiceProcessing } ?? false) { closeTalkOver() }
+        // The player is reused across a hands-free session: start each reply at full volume.
+        restoreVolume()
         talkOverMode = mode
         detector = TalkOverDetector(tuning: TalkOverDetector.tuning(herLevelCounts: mode == .speaker))
         // A player from before (another route) that doesn't go through the echo canceller: a new one.
@@ -957,6 +961,13 @@ extension TalkEngine {
     }
 
     static let duckVolume: Float = 0.4
+
+    /// Back to full at once, with any ramp in flight called off.
+    private func restoreVolume() {
+        volumeRamp?.cancel()
+        volumeRamp = nil
+        player?.volume = 1
+    }
 
     /// About 90 ms, so the change doesn't click.
     private func rampVolume(to target: Float) {

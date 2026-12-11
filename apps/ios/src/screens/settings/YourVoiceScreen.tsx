@@ -357,7 +357,7 @@ function LockSection({ status, onProblem }: { status: VoiceStatus; onProblem: (t
 /** "Talk over her to interrupt": this iPhone's own (the Mac and the web have theirs). */
 function TalkOverSection() {
   const [prefs, setPrefs] = useState(() => talk.talkOverPrefs())
-  const update = (next: { on: boolean; bluetooth: boolean }) => {
+  const update = (next: { on: boolean; speaker: boolean; bluetooth: boolean }) => {
     talk.setTalkOverPrefs(next)
     setPrefs(next)
   }
@@ -370,6 +370,14 @@ function TalkOverSection() {
         right={<Toggle on={prefs.on} onChange={(on) => update({ ...prefs, on })} />}
         last={!prefs.on}
       />
+      {prefs.on ? (
+        <Row
+          icon={<SymbolTile name="speaker.wave.2" color={hex('#8E8E93')} />}
+          title="On the iPhone speaker too"
+          detail="Off at first: with the mic open, her voice sounds thinner through the speaker."
+          right={<Toggle on={prefs.speaker} onChange={(speaker) => update({ ...prefs, speaker })} />}
+        />
+      ) : null}
       {prefs.on ? (
         <Row
           icon={<SymbolTile name="airpods" color={hex('#8E8E93')} />}

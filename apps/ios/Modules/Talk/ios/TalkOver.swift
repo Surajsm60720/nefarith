@@ -2,16 +2,29 @@ import AVFoundation
 import Foundation
 import TalkCore
 
-/// "Talk over her to interrupt" on the iPhone. On by default on the phone's speaker and wired
-/// headphones; with Bluetooth (AirPods) off unless "With Bluetooth headphones too" is on.
+/// "Talk over her to interrupt" on the iPhone. On by default with wired headphones; on the phone's
+/// speaker off unless "On the iPhone speaker too" is on (the echo canceller makes her sound thinner
+/// and quieter); with Bluetooth (AirPods) off unless "With Bluetooth headphones too" is on.
 /// Kept natively, so the Action button's conversations follow it without the app's screens.
 enum TalkOverSettings {
     private static let onKey = "nef.talkOver"
+    private static let speakerKey = "nef.talkOverSpeaker"
     private static let bluetoothKey = "nef.talkOverBluetooth"
 
     static var on: Bool {
         get { UserDefaults.standard.object(forKey: onKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: onKey) }
+    }
+
+    /// The phone's speaker. Before this had a switch of its own, "Talk over her" covered the speaker
+    /// too: an owner who saved that switch on keeps it on the speaker; everyone else starts off.
+    static var speaker: Bool {
+        get {
+            let saved = UserDefaults.standard
+            if let value = saved.object(forKey: speakerKey) as? Bool { return value }
+            return TalkOverMode.speakerDefault(savedOn: saved.object(forKey: onKey) as? Bool)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: speakerKey) }
     }
 
     static var bluetooth: Bool {

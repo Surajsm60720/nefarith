@@ -141,13 +141,17 @@ do {
 
 do {
     // When it's on.
-    expect(TalkOverMode.choose(on: true, bluetooth: false, route: .speaker, spoken: true) == .speaker, "speaker: on with voice processing")
-    expect(TalkOverMode.choose(on: true, bluetooth: false, route: .wired, spoken: true) == .headphones, "wired: on")
-    expect(TalkOverMode.choose(on: true, bluetooth: false, route: .bluetooth, spoken: true) == .off, "AirPods: off by default")
-    expect(TalkOverMode.choose(on: true, bluetooth: true, route: .bluetooth, spoken: true) == .headphones, "AirPods: on when asked")
-    expect(TalkOverMode.choose(on: true, bluetooth: true, route: .other, spoken: true) == .off, "car audio, AirPlay: off")
-    expect(TalkOverMode.choose(on: false, bluetooth: true, route: .speaker, spoken: true) == .off, "the switch off")
-    expect(TalkOverMode.choose(on: true, bluetooth: true, route: .speaker, spoken: false) == .off, "typed turns: off")
+    expect(TalkOverMode.choose(on: true, speaker: true, bluetooth: false, route: .speaker, spoken: true) == .speaker, "speaker: on with voice processing when asked")
+    expect(TalkOverMode.choose(on: true, speaker: false, bluetooth: false, route: .speaker, spoken: true) == .off, "speaker: off by default")
+    expect(TalkOverMode.choose(on: true, speaker: false, bluetooth: false, route: .wired, spoken: true) == .headphones, "wired: on")
+    expect(TalkOverMode.choose(on: true, speaker: false, bluetooth: false, route: .bluetooth, spoken: true) == .off, "AirPods: off by default")
+    expect(TalkOverMode.choose(on: true, speaker: false, bluetooth: true, route: .bluetooth, spoken: true) == .headphones, "AirPods: on when asked")
+    expect(TalkOverMode.choose(on: true, speaker: true, bluetooth: true, route: .other, spoken: true) == .off, "car audio, AirPlay: off")
+    expect(TalkOverMode.choose(on: false, speaker: true, bluetooth: true, route: .speaker, spoken: true) == .off, "the switch off")
+    expect(TalkOverMode.choose(on: true, speaker: true, bluetooth: true, route: .speaker, spoken: false) == .off, "typed turns: off")
+    expect(TalkOverMode.speakerDefault(savedOn: nil) == false, "speaker: off when nothing was saved")
+    expect(TalkOverMode.speakerDefault(savedOn: true) == true, "speaker: kept on for an owner who saved talk-over on")
+    expect(TalkOverMode.speakerDefault(savedOn: false) == false, "speaker: off when talk-over was saved off")
     expect(TalkOverMode.speaker.voiceProcessing && !TalkOverMode.headphones.voiceProcessing, "voice processing only on the speaker")
 }
 

@@ -284,12 +284,13 @@ enum TalkOverMode: Equatable, Sendable {
     /// The phone's speaker: one engine plays her and opens the mic with voice processing.
     case speaker
 
-    /// `on`: "Talk over her to interrupt"; `bluetooth`: "With Bluetooth headphones too".
+    /// `on`: "Talk over her to interrupt"; `speaker`: "On the iPhone speaker too";
+    /// `bluetooth`: "With Bluetooth headphones too".
     /// Car audio, AirPlay and the like stay off: the room and the latency are unknown.
-    static func choose(on: Bool, bluetooth: Bool, route: TalkOverRoute, spoken: Bool) -> TalkOverMode {
+    static func choose(on: Bool, speaker: Bool, bluetooth: Bool, route: TalkOverRoute, spoken: Bool) -> TalkOverMode {
         guard on, spoken else { return .off }
         switch route {
-        case .speaker: return .speaker
+        case .speaker: return speaker ? .speaker : .off
         case .wired: return .headphones
         case .bluetooth: return bluetooth ? .headphones : .off
         case .other: return .off
@@ -297,4 +298,8 @@ enum TalkOverMode: Equatable, Sendable {
     }
 
     var voiceProcessing: Bool { self == .speaker }
+
+    /// The speaker switch when it was never saved: on only for an owner who saved "Talk over her"
+    /// on themselves (it covered the speaker then); off for everyone else.
+    static func speakerDefault(savedOn: Bool?) -> Bool { savedOn == true }
 }

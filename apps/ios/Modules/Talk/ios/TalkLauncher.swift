@@ -116,11 +116,11 @@ public enum TalkLauncher {
                 default: break
                 }
             case "heard":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: "“\(text)”") }
+                if let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: "“\(text)”", words: true) }
             case "agent":
                 if let agent = json["id"] as? String { remember(agent) }
             case "clip":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text) }
+                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text, words: true) }
             case "notice":
                 if let text = json["text"] as? String { update(phase: "trouble", caption: text) }
             case "ended":
@@ -136,10 +136,13 @@ public enum TalkLauncher {
         UserDefaults.standard.set(agent, forKey: "nef.activeAgentId")
     }
 
-    private static func update(phase: String, caption: String?) {
+    /// `words`: what was said (theirs or hers). While the lock hides private things, the lock screen
+    /// shows only the phase ("Listening", "Speaking"), never the words, and a line kept from before goes.
+    private static func update(phase: String, caption: String?, words: Bool = false) {
         guard let activity else { return }
         let current = activity.content.state
-        let state = TalkActivityAttributes.ContentState(phase: phase, caption: caption ?? current.caption, agentId: lastAgent)
+        let hide = LockMirror.hidesPrivate && (words || caption == nil)
+        let state = TalkActivityAttributes.ContentState(phase: phase, caption: hide ? "" : (caption ?? current.caption), agentId: lastAgent)
         guard state != current else { return }
         Task { await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60))) }
     }
@@ -148,7 +151,8 @@ public enum TalkLauncher {
     private static func end(caption: String?) {
         guard let ending = activity else { return }
         activity = nil
-        let state = TalkActivityAttributes.ContentState(phase: "done", caption: caption ?? ending.content.state.caption, agentId: lastAgent)
+        let last = LockMirror.hidesPrivate ? "" : ending.content.state.caption
+        let state = TalkActivityAttributes.ContentState(phase: "done", caption: caption ?? last, agentId: lastAgent)
         Task { await ending.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(4))) }
     }
 }

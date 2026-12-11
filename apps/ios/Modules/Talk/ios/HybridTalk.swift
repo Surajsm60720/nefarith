@@ -140,11 +140,12 @@ final class HybridTalk: HybridTalkSpec {
     }
 
     func talkOverPrefs() throws -> TalkOverPrefs {
-        TalkOverPrefs(on: TalkOverSettings.on, bluetooth: TalkOverSettings.bluetooth)
+        TalkOverPrefs(on: TalkOverSettings.on, speaker: TalkOverSettings.speaker, bluetooth: TalkOverSettings.bluetooth)
     }
 
     func setTalkOverPrefs(prefs: TalkOverPrefs) throws {
         TalkOverSettings.on = prefs.on
+        TalkOverSettings.speaker = prefs.speaker
         TalkOverSettings.bluetooth = prefs.bluetooth
     }
 

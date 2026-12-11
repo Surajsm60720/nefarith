@@ -22,6 +22,9 @@ enum AudioSessionSetup {
             // whole conversation, mic open or not. Full-bandwidth recording (iOS 26, AirPods with
             // H2) keeps both directions full quality where the headphones support it; HFP stays
             // the fallback. Refused (older route, unusual hardware): set up without it.
+            // Kept for every recording session, not only talk-over: any spoken turn opens the mic,
+            // so without it every conversation with AirPods is call quality. On the speaker and
+            // wired headphones it changes nothing.
             if #available(iOS 26.0, *), !mixable {
                 do {
                     try session.setCategory(.playAndRecord, mode: .default, options: options.union(.bluetoothHighQualityRecording))
