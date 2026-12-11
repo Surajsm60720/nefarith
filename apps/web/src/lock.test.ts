@@ -8,6 +8,8 @@ import {
   installLockWatch,
   isLocked,
   lockApi,
+  lockSignature,
+  stageLockChanged,
   minutesText,
   readLock,
   reasonOf,
@@ -244,5 +246,25 @@ describe("talking to the hub", () => {
     const { fetcher } = fakeFetch(() => ({ status: 409, body: { reason: "no-voice", error: "Record your voice in Settings first." } }));
     const answer = await lockApi(fetcher).phrase();
     assert.equal(!answer.ok && answer.kind, "no-voice");
+  });
+});
+
+describe("telling the Mac app the stage's lock changed", () => {
+  const on = lockSignature({ on: true, unlocked: false });
+  const open = lockSignature({ on: true, unlocked: true });
+
+  it("tells it when the stage unlocked or locked itself", () => {
+    assert.equal(stageLockChanged(on, open, null), true);
+    assert.equal(stageLockChanged(open, on, null), true);
+  });
+
+  it("not on the first reading, nor with no change", () => {
+    assert.equal(stageLockChanged(null, open, null), false);
+    assert.equal(stageLockChanged(open, open, null), false);
+    assert.equal(lockSignature(null), null);
+  });
+
+  it("not for a change the app itself just announced", () => {
+    assert.equal(stageLockChanged(on, open, open), false);
   });
 });

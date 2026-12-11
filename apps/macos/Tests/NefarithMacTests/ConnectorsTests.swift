@@ -40,7 +40,17 @@ actor FakeConnectorHub: ConnectorHub {
         puts[id, default: [:]].merge(values) { _, new in new }
     }
 
-    func setConfig(_ id: String, _ values: [String: String]) async throws {
+    /// Calls made with `askToUnlock: false` (background work), as "config:<id>", "check:<id>",
+    /// "account:<id>.<account>" or "delete:<id>.<account>".
+    private(set) var quiet: [String] = []
+    /// Calls made with `askToUnlock: true` (the owner's own), in the same form.
+    private(set) var asking: [String] = []
+    private func note(_ call: String, _ askToUnlock: Bool) {
+        if askToUnlock { asking.append(call) } else { quiet.append(call) }
+    }
+
+    func setConfig(_ id: String, _ values: [String: String], askToUnlock: Bool) async throws {
+        note("config:\(id)", askToUnlock)
         if let configError { throw configError }
         order.append("config:\(id)")
         configs[id, default: [:]].merge(values) { _, new in new }
@@ -52,7 +62,8 @@ actor FakeConnectorHub: ConnectorHub {
     func setMaster(_ on: Bool) async throws { master = on }
     private(set) var checked: [String] = []
     var checkAnswer = ConnectorCheck(ok: true, detail: "Disk 40% used.")
-    func check(_ id: String) async throws -> ConnectorCheck {
+    func check(_ id: String, askToUnlock: Bool) async throws -> ConnectorCheck {
+        note("check:\(id)", askToUnlock)
         checked.append(id)
         guard listed != nil else { throw HubClient.Failure(message: "down") }
         return checkAnswer
@@ -66,12 +77,14 @@ actor FakeConnectorHub: ConnectorHub {
     private(set) var deleted: [String] = []
     private(set) var allowChanges: [String: Bool] = [:]
     private(set) var askFirst: [String: Bool] = [:]
-    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?], askToUnlock: Bool) async throws -> String {
+        note("account:\(id).\(account)", askToUnlock)
         guard listed != nil else { throw HubClient.Failure(message: "down") }
         accountPuts.append((id, account, values))
         return account == "new" ? identifyAs : account
     }
-    func deleteAccount(_ id: String, _ account: String) async throws {
+    func deleteAccount(_ id: String, _ account: String, askToUnlock: Bool) async throws {
+        note("delete:\(id).\(account)", askToUnlock)
         guard listed != nil else { throw HubClient.Failure(message: "down") }
         deleted.append("\(id).\(account)")
     }
@@ -340,6 +353,8 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         _ = await ConnectorTokens.pushStored(hub: hub, store: store, configs: configs)
         #expect(await hub.order == ["config:homelab", "secrets:homelab"])
         #expect(await hub.configs["homelab"] == ["url": "https://lab.example"])
+        #expect(await hub.quiet == ["config:homelab"], "the hub starting never opens the unlock window")
+        #expect(await hub.asking.isEmpty)
     }
 
     @MainActor
@@ -350,6 +365,7 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         let model = ConnectorsModel(hub: hub, store: FakeTokenStore(), configs: configs)
         #expect(await model.saveConfig(homelab, homelab.config[0], "  https://lab.example \n"))
         #expect(await hub.configs["homelab"] == ["url": "https://lab.example"])
+        #expect(await hub.asking == ["config:homelab"], "the owner's own change may ask to unlock")
         #expect(configs.config("homelab") == ["url": "https://lab.example"])
         // "" clears it in both places.
         #expect(await model.saveConfig(homelab, homelab.config[0], ""))
@@ -477,6 +493,10 @@ private func list(_ connectors: [HubConnector], master: Bool = true, source: Str
         let system = try! #require(model.list?.connectors.first)
         await model.check(system)
         #expect(await hub.checked == ["system"])
+        #expect(await hub.asking == ["check:system"])
+        // A check nobody asked for (Location access changed) doesn't open the unlock window.
+        await model.check(system, askToUnlock: false)
+        #expect(await hub.quiet == ["check:system"])
         #expect(model.checkResult(system) == ConnectorCheck(ok: true, detail: "Disk 40% used."))
         #expect(!model.isChecking(system))
         await model.setEnabled(system, false)

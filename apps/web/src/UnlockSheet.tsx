@@ -10,7 +10,7 @@ const PHRASE_SECONDS = 6;
  * The unlock sheet: the passcode, or saying two words the hub just gave this page. Opens whenever
  * something asks the lock store to unlock (a locked tab, a locked chat, the top bar, Settings), and
  * closes once unlocked. A modal <dialog>: focus stays inside it, Escape closes it, and focus goes back
- * where it was. In the Mac app the words and Touch ID are the app's own, so it offers those there.
+ * where it was. In the Mac app the words and Touch ID are the app's own, so it offers those there ("Unlock on this Mac").
  */
 export function UnlockSheet({ store = pageLock(), api = defaultApi, native = false, onNativeUnlock }: { store?: LockStore; api?: LockApi; native?: boolean; onNativeUnlock?: () => void }) {
   const { ask } = useLock(store);
@@ -192,7 +192,7 @@ export function UnlockSheet({ store = pageLock(), api = defaultApi, native = fal
             {native ? (
               onNativeUnlock ? (
                 <button type="button" className="btn btn-quiet" onClick={onNativeUnlock}>
-                  Use Touch ID
+                  Unlock on this Mac
                 </button>
               ) : null
             ) : state.mode === "passcode" ? (
@@ -225,6 +225,7 @@ export function UnlockSheet({ store = pageLock(), api = defaultApi, native = fal
           </div>
         )}
         {!unlocked && state.mode === "phrase" ? <p className="logs-note unlock-foot">Your voice alone never unlocks: the words have to be new, and said by you.</p> : null}
+        {!unlocked && state.mode === "passcode" ? <p className="logs-note unlock-foot">Forgot your passcode? Reset it in the Mac app, in Settings › Your Voice &amp; Lock.</p> : null}
       </div>
     </dialog>
   );

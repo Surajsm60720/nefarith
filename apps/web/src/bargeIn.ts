@@ -21,6 +21,8 @@ export type BargeInOptions = {
   /** This much speech within the last `cutWindowMs` cuts her off. */
   cutSpeechMs: number;
   cutWindowMs: number;
+  /** Gaps between speech up to this long count as speech toward `cutSpeechMs` (as on the Mac and iPhone). */
+  cutBridgeMs: number;
   /** Quiet this long after turning her down turns her back up. */
   restoreAfterMs: number;
 };
@@ -34,6 +36,7 @@ export const BARGE_IN: BargeInOptions = {
   bridgeMs: 300,
   cutSpeechMs: 450,
   cutWindowMs: 1000,
+  cutBridgeMs: 300,
   restoreAfterMs: 500,
 };
 
@@ -45,6 +48,24 @@ export const PRE_ROLL_MS = 400;
 export const WATCH_KEEP_MS = BARGE_IN.cutWindowMs + PRE_ROLL_MS + 100;
 
 export type BargeInEvent = "duck" | "cut" | "restore";
+
+/** Speech among `frames` (oldest first), with each gap of `maxGapMs` or less between two speech frames counted in. */
+export function bridgedSpeechMs(frames: readonly { ms: number; speech: boolean }[], maxGapMs: number): number {
+  let total = 0;
+  let gap = 0;
+  let seen = false;
+  for (const frame of frames) {
+    if (frame.speech) {
+      if (seen && gap <= maxGapMs) total += gap;
+      total += frame.ms;
+      gap = 0;
+      seen = true;
+    } else if (seen) {
+      gap += frame.ms;
+    }
+  }
+  return total;
+}
 
 export function createBargeIn(options: Partial<BargeInOptions> = {}) {
   const opts = { ...BARGE_IN, ...options };
@@ -90,7 +111,8 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
         if (gapMs > opts.bridgeMs) runMs = 0;
       }
 
-      const spoken = recent.reduce((sum, frame) => sum + (frame.speech ? frame.ms : 0), 0);
+      // Once she's turned down (as on the Mac and iPhone), enough speech in the last second cuts her off.
+      const spoken = ducked ? bridgedSpeechMs(recent, opts.cutBridgeMs) : 0;
       if (spoken >= opts.cutSpeechMs) {
         done = true;
         return "cut";

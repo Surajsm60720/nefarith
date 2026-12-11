@@ -420,6 +420,21 @@ export function firedChip(event: ReminderEvent): ReminderChip {
   };
 }
 
+/** What a locked reminder says instead of its words (the hub's own line, `apps/hub/lock.ts`). */
+export function lockedReminderLine(lang: "en" | "jp" = "en"): string {
+  return lang === "jp" ? "リマインダーがあります。" : "You have a reminder.";
+}
+
+/**
+ * The page locked: chips that showed a reminder's words lose them. Fired ones keep Done and Snooze
+ * with only "You have a reminder."; the set / cancelled notes under a reply go.
+ */
+export function chipsWhileLocked(chips: ReminderChip[], lang: "en" | "jp" = "en"): ReminderChip[] {
+  const kept = chips.filter((chip) => chip.kind === "fired");
+  const hidden = kept.map((chip) => (chip.locked ? chip : { ...chip, text: lockedReminderLine(lang), dueLocal: "", locked: true }));
+  return hidden.length === chips.length && hidden.every((chip, i) => chip === chips[i]) ? chips : hidden;
+}
+
 /** Add or update the actions for a going-off; the same reminder going off again replaces its older actions. */
 export function addFiredChip(chips: ReminderChip[], event: ReminderEvent): ReminderChip[] {
   const chip = firedChip(event);

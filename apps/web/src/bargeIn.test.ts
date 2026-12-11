@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { createBargeIn, headphonesIn, interruptHeader, interruptPayload, type BargeInEvent } from "./bargeIn.ts";
+import { bridgedSpeechMs, createBargeIn, headphonesIn, interruptHeader, interruptPayload, type BargeInEvent } from "./bargeIn.ts";
 
 const FRAME = 20;
 
@@ -28,16 +28,33 @@ describe("talking over her: when to duck, cut and restore", () => {
     assert.deepEqual(feed(detector, 0.08, 500, 0, clock), []);
   });
 
-  it("bridges gaps of up to 300 ms between words, but counts only the words toward a cut", () => {
+  it("bridges gaps of up to 300 ms between words, toward turning her down and toward a cut", () => {
     const detector = createBargeIn();
     feed(detector, 0.002, 400);
-    // 200 ms of words, a 200 ms gap, 120 ms of words: one run of 320 ms of speech, so she's turned down.
+    // 200 ms of words, a 200 ms gap, then words: at 100 ms the run has 300 ms of speech, so she's turned down;
+    // at 120 ms the last second holds 200 + 200 (bridged) + 120 = 520 ms of speech, so she's cut off.
     assert.deepEqual(feed(detector, 0.08, 200), []);
     assert.deepEqual(feed(detector, 0.002, 200), []);
-    assert.deepEqual(feed(detector, 0.08, 120).map((e) => e.event), ["duck"]);
-    // 320 ms of speech in the last second: not yet a cut. Then 140 ms more: 460, cut.
-    assert.deepEqual(feed(detector, 0.08, 120).map((e) => e.event), []);
-    assert.deepEqual(feed(detector, 0.08, 40).map((e) => e.event), ["cut"]);
+    assert.deepEqual(feed(detector, 0.08, 120).map((e) => e.event), ["duck", "cut"]);
+  });
+
+  it("a gap over 300 ms isn't counted toward a cut", () => {
+    const detector = createBargeIn();
+    feed(detector, 0.002, 400);
+    // Turned down after 300 ms of words, then a 320 ms pause.
+    assert.deepEqual(feed(detector, 0.08, 300).map((e) => e.event), ["duck"]);
+    assert.deepEqual(feed(detector, 0.002, 320), []);
+    // 140 ms more: 300 + 140 = 440 in the last second, the pause left out: not a cut. 20 ms more is.
+    assert.deepEqual(feed(detector, 0.08, 140), []);
+    assert.deepEqual(feed(detector, 0.08, 20).map((e) => e.event), ["cut"]);
+  });
+
+  it("counts gaps of 300 ms or less between speech, and never a gap before the first or after the last", () => {
+    const frames = (pattern: string) => [...pattern].map((c) => ({ ms: 10, speech: c === "x" }));
+    // 10 ms frames: 3 speech, 30 quiet (300 ms, bridged), 2 speech, 31 quiet (310 ms, not), 1 speech, quiet after.
+    const run = `${"-".repeat(5)}xxx${"-".repeat(30)}xx${"-".repeat(31)}x${"-".repeat(10)}`;
+    assert.equal(bridgedSpeechMs(frames(run), 300), 30 + 300 + 20 + 10);
+    assert.equal(bridgedSpeechMs(frames("----"), 300), 0);
   });
 
   it("a gap over 300 ms starts the run again, and 500 ms of quiet turns her back up", () => {

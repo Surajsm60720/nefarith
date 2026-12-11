@@ -95,6 +95,8 @@ struct UnlockView: View {
     @State var phrase: UnlockPhrase?
     @State private var recorder = LineRecorder()
     @State private var listening = false
+    /// The recording in progress; cancelling it (Use passcode, or the window closing) throws the clip away.
+    @State private var take: PhraseTake?
     @FocusState private var passcodeFocused: Bool
 
     var body: some View {
@@ -155,7 +157,7 @@ struct UnlockView: View {
         .animation(reduceMotion ? nil : Theme.settle, value: phrase)
         .animation(.easeOut(duration: 0.15), value: problem)
         .onAppear { passcodeFocused = true }
-        .onDisappear { recorder.stop() }
+        .onDisappear { cancelRecording() }
         .task { if lock.voices == nil { await lock.refreshVoices() } }
     }
 
@@ -179,7 +181,7 @@ struct UnlockView: View {
             Text(listening ? "Listening…" : busy ? "Checking…" : " ").font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Use passcode") {
-                    recorder.stop()
+                    cancelRecording()
                     self.phrase = nil
                     passcodeFocused = true
                 }
@@ -189,6 +191,13 @@ struct UnlockView: View {
                 }
             }
         }
+    }
+
+    /// Stops the mic and marks the clip as thrown away, so it never reaches the hub or uses up a try.
+    private func cancelRecording() {
+        take?.cancelled = true
+        take = nil
+        recorder.stop()
     }
 
     private func finish() {
@@ -238,14 +247,18 @@ struct UnlockView: View {
         guard !busy else { return }
         problem = nil
         busy = true
+        let take = PhraseTake()
+        self.take = take
         Task {
             do {
                 let given = try await LockAPI.phrase()
+                guard !take.cancelled else { busy = false; return }
                 phrase = given
                 busy = false
                 listening = true
                 let samples = try await recorder.record(seconds: 6, stopOnSilence: true, minSeconds: 1)
                 listening = false
+                guard !take.cancelled else { return }
                 busy = true
                 try await model.lock.unlock(phraseWAV: LineRecorder.wav(samples))
                 busy = false
@@ -253,8 +266,14 @@ struct UnlockView: View {
             } catch {
                 listening = false
                 busy = false
-                problem = error.localizedDescription
+                if !take.cancelled { problem = error.localizedDescription }
             }
         }
     }
+}
+
+/// One phrase recording. A reference, so the task still sees `cancelled` after the view has gone.
+@MainActor
+final class PhraseTake {
+    var cancelled = false
 }

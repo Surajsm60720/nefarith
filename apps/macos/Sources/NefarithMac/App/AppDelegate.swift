@@ -361,8 +361,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return done(false) }
             self.unlockWindow.show(reason: reason, passcodeOnly: passcodeOnly, done: done)
         }
+        var hid = lock.hidesPrivate
         lock.onChange = { [weak self] state in
             self?.theatre?.sendNow(json: LockBridge.json(state))
+            // Locked, the hub lists connectors without account names; unlocked, with them. Every screen
+            // that shows them (Settings › Connections, setup) reads the one list, so it's fetched again.
+            if state.hidesPrivate != hid {
+                hid = state.hidesPrivate
+                Task { await self?.model.connectors.refresh() }
+            }
         }
         NotificationCenter.default.addObserver(forName: .nefarithLocked, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { lock.sawLocked() }

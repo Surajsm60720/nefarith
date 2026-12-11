@@ -662,6 +662,9 @@ final class TestClock: @unchecked Sendable {
         #expect(puts.first { $0.account == "fresh" }?.values["token"] == .some("f-1"))
         #expect(puts.first { $0.account == "due" }?.values["token"] == .some("d-2"))
         #expect(transport.sent.count == 1)
+        // The hub starting and the refresh are background work: neither may open the unlock window.
+        #expect(await hub.asking.isEmpty)
+        #expect(Set(await hub.quiet) == ["account:fake.fresh", "account:fake.due"])
     }
 
     @Test func hubAsksForARefresh() async {
@@ -671,6 +674,8 @@ final class TestClock: @unchecked Sendable {
         transport.answer("/token", 200, ["access_token": "after-401", "expires_in": 3600])
         await accounts.hubAsksRefresh(try? await hub.list(), id: "fake", account: "u1")
         #expect(store.token("fake.u1.token") == "after-401")
+        #expect(await hub.asking.isEmpty, "a refresh never asks to unlock")
+        #expect(await hub.quiet == ["account:fake.u1"])
     }
 
     @Test func signOutDeletesOnTheHubAndClearsOnlyThatAccount() async {
@@ -680,6 +685,7 @@ final class TestClock: @unchecked Sendable {
         let problem = await accounts.signOut(connector, "u1")
         #expect(problem == nil)
         #expect(await hub.deleted == ["fake.u1"])
+        #expect(await hub.asking == ["delete:fake.u1"], "the owner's own sign-out may ask to unlock")
         #expect(store.token("fake.u1.token") == nil && store.token("fake.u1.refresh_token") == nil)
         #expect(store.token("fake.u2.token") == "b")
         #expect(store.token("fake.default.client_secret") == "s")
@@ -704,6 +710,8 @@ final class TestClock: @unchecked Sendable {
         await accounts.hubConnected(ConnectorList(master: .init(enabled: true, source: "default"), connectors: [connector]))
         #expect(await hub.deleted == ["fake.u1"])
         #expect(await hub.accountPuts.map(\.account) == ["u2"])
+        #expect(await hub.asking.isEmpty)
+        #expect(await hub.quiet == ["delete:fake.u1", "account:fake.u2"])
     }
 
     @Test func aTokenConnectorsAccountsAreLeftAlone() async {

@@ -30,6 +30,7 @@ import { MemoryPanel } from "./MemoryPanel.tsx";
 import {
   addFiredChip,
   chipsFrom,
+  chipsWhileLocked,
   createEventChannel,
   createSeenTracker,
   createSpeechLine,
@@ -72,7 +73,7 @@ import { NOT_COPIED, copyFromAction } from "./clipboard.ts";
 import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget } from "./swipe.ts";
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, talkOverOn, type InterruptPayload } from "./bargeIn.ts";
-import { isLocked, pageLock, readLock } from "./lock.ts";
+import { isLocked, lockSignature, pageLock, readLock, stageLockChanged } from "./lock.ts";
 import { LockedPanel, LockPill, useLock, type LockedWhat } from "./LockedPanel.tsx";
 import { UnlockSheet } from "./UnlockSheet.tsx";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
@@ -1761,18 +1762,49 @@ export default function App() {
     void reloadThreads().catch(() => undefined);
   }, [lockView.unlocks]);
 
-  // Locked (now, by the idle timeout, or from another device's "Lock now"): the open chat's words go from the screen.
+  // Locked (now, by the idle timeout, or from another device's "Lock now"): the open chat's words go from the screen,
+  // reminder chips lose theirs, and Settings' connections reload without account names.
   const lockedOnce = useRef(false);
+  const reloadAfterTurn = useRef(false);
   useEffect(() => {
-    if (!locked) return;
+    if (!locked) {
+      reloadAfterTurn.current = false;
+      return;
+    }
+    setFiredChips((current) => chipsWhileLocked(current, voiceLocale));
+    setReminderChips((current) => chipsWhileLocked(current, voiceLocale));
+    setConnectorsTick((tick) => tick + 1);
     if (!lockedOnce.current) {
       lockedOnce.current = true;
       // At the start, the first load already asked for the chat as this session may see it.
       if (!activeIdRef.current || !threads.length) return;
     }
-    if (turnBusy()) return;
+    if (turnBusy()) {
+      // Mid-turn: the words go now, and the chat is read again (as the lock lets it) once the turn ends.
+      setMessages([]);
+      reloadAfterTurn.current = true;
+      return;
+    }
     void reloadThreads().catch(() => undefined);
   }, [locked]);
+  useEffect(() => {
+    if (streaming || !locked || !reloadAfterTurn.current) return;
+    reloadAfterTurn.current = false;
+    void reloadThreads().catch(() => undefined);
+  }, [streaming, locked]);
+
+  // In the Mac app: the stage unlocked or locked itself (its sheet, a spoken phrase, Lock now, the idle timeout).
+  // The app reads the lock again, so its own screens follow. A change the app told the page about isn't sent back.
+  const lockSeen = useRef<string | null>(null);
+  const hostLock = useRef<string | null>(null);
+  useEffect(() => {
+    if (nativePlatform() !== "macos") return;
+    const now = lockSignature(lockView.lock);
+    const before = lockSeen.current;
+    lockSeen.current = now;
+    if (stageLockChanged(before, now, hostLock.current)) postNative({ type: "lockChanged" });
+    if (now === hostLock.current) hostLock.current = null;
+  }, [lockView.lock]);
 
   /** What was playing and what of it was heard, for the next message; null while locked (she's only stopped here). */
   function interruptNow(): InterruptPayload | null {
@@ -1880,9 +1912,12 @@ export default function App() {
       setStatusText(command.message, true);
     } else if (command.type === "lock") {
       // Unlocked or locked in the Mac app: the stage's cookie follows its session, so read it again.
+      hostLock.current = lockSignature({ on: command.on, unlocked: command.unlocked });
       const current = lockStore.get().lock;
       if (current) lockStore.set({ ...current, on: command.on, unlocked: command.unlocked });
-      void lockStore.refresh();
+      void lockStore.refresh().finally(() => {
+        hostLock.current = null;
+      });
     } else if (command.type === "swipe") {
       swipeDriver(command);
     } else if (command.type === "refresh") {

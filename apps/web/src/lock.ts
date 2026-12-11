@@ -51,6 +51,20 @@ export function reasonOf(body: unknown): LockReason {
 }
 
 /** "1 minute", "10 minutes", "1 hour", "4 hours". */
+/** On and unlocked as one comparable value; null before the hub has said. */
+export function lockSignature(state: Pick<LockState, "on" | "unlocked"> | null | undefined): string | null {
+  if (!state) return null;
+  return `${state.on ? "on" : "off"}:${state.unlocked ? "unlocked" : "locked"}`;
+}
+
+/**
+ * The Mac app's stage tells the app when its lock changed: not the first reading (nothing changed), and not a
+ * change the app itself just announced (`host`), so the two never echo each other.
+ */
+export function stageLockChanged(before: string | null, now: string | null, host: string | null): boolean {
+  return before !== null && now !== null && before !== now && now !== host;
+}
+
 export function minutesText(minutes: number): string {
   if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
   return minutes === 1 ? "1 minute" : `${minutes} minutes`;

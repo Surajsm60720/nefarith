@@ -7,7 +7,8 @@ import TalkCore
 
 /// "Talk over her to interrupt" (Settings › Voice). With headphones her voice can't reach the mic,
 /// so it's on by default. On the Mac's own speakers it needs Apple's voice processing to cancel
-/// her echo, and stays off until the owner turns it on (after trying it with their own voice).
+/// her echo; that's on by default too (the owner tried it on the built-in speakers), and
+/// "On the Mac's speakers too" turns it off.
 enum TalkOverMode: Equatable, Sendable {
     case off
     /// Headphones or earphones: the mic hears only the room, no echo cancelling needed.

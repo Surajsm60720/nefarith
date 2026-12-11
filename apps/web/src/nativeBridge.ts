@@ -30,6 +30,8 @@
  *   { type: "zoom" }                     double-click on empty top bar: zoom the window
  *   { type: "open", view }               a companion opened a native screen: settings[.section] | guide | setup
  *   { type: "unlock" }                   the stage's unlock sheet asked for the Mac's own unlock window (Touch ID)
+ *   { type: "lockChanged" }              the stage unlocked or locked itself (its sheet, a spoken phrase, Lock now,
+ *                                        the idle timeout): the Mac app reads GET /api/lock again
  *   { type: "openApp", name }            a companion opened an app on the Mac (open_app): its installed name
  *   { type: "window", op, target, app?, arrangement?, width?, height? }
  *                                        a window change on the Mac (control_window, or a command the hub read)
@@ -76,6 +78,7 @@ export type NativeMessage =
   | { type: "zoom" }
   | { type: "open"; view: string }
   | { type: "unlock" }
+  | { type: "lockChanged" }
   | { type: "openApp"; name: string; id?: string }
   | { type: "clipboard"; text: string }
   | { type: "turn" }

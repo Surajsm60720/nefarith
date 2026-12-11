@@ -24,11 +24,11 @@ actor FolderHub: ConnectorHub {
 
     func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws {}
     func setEnabled(_ id: String, _ on: Bool) async throws {}
-    func setConfig(_ id: String, _ values: [String: String]) async throws {}
+    func setConfig(_ id: String, _ values: [String: String], askToUnlock: Bool) async throws {}
     func setMaster(_ on: Bool) async throws {}
-    func check(_ id: String) async throws -> ConnectorCheck { ConnectorCheck(ok: true, detail: nil) }
-    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String { account }
-    func deleteAccount(_ id: String, _ account: String) async throws {}
+    func check(_ id: String, askToUnlock: Bool) async throws -> ConnectorCheck { ConnectorCheck(ok: true, detail: nil) }
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?], askToUnlock: Bool) async throws -> String { account }
+    func deleteAccount(_ id: String, _ account: String, askToUnlock: Bool) async throws {}
     func setAllowChanges(_ id: String, _ on: Bool) async throws {}
     func setAskFirst(_ id: String, _ on: Bool) async throws {}
     func checkManifest(_ text: String) async throws -> ManifestPreview { throw HubClient.Failure(message: "no") }

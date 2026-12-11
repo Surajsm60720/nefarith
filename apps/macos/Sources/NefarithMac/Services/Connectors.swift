@@ -9,16 +9,18 @@ protocol ConnectorHub: Sendable {
     func putSecrets(_ id: String, _ values: [String: String?], install: String?) async throws
     func setEnabled(_ id: String, _ on: Bool) async throws
     /// `PATCH /api/connectors/:id { config }` as the native client; "" clears a value.
-    func setConfig(_ id: String, _ values: [String: String]) async throws
+    /// `askToUnlock`: the owner did this just now, so a lock in the way opens the unlock window.
+    /// Background work (the hub starting, a token refresh, a re-check) passes false and just fails.
+    func setConfig(_ id: String, _ values: [String: String], askToUnlock: Bool) async throws
     /// The shared `connectors` setting.
     func setMaster(_ on: Bool) async throws
     /// `POST /api/connectors/:id/check`: reach the service, verify the token.
-    func check(_ id: String) async throws -> ConnectorCheck
+    func check(_ id: String, askToUnlock: Bool) async throws -> ConnectorCheck
     /// `PUT /api/connectors/:id/accounts/:account/secrets`, as the native client. `account` is
     /// "new" for a fresh sign-in; returns the account id the hub identified.
-    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?], askToUnlock: Bool) async throws -> String
     /// `DELETE /api/connectors/:id/accounts/:account`: sign out.
-    func deleteAccount(_ id: String, _ account: String) async throws
+    func deleteAccount(_ id: String, _ account: String, askToUnlock: Bool) async throws
     /// `PATCH /api/connectors/:id { allowChanges }`; only the native client may turn it on.
     func setAllowChanges(_ id: String, _ on: Bool) async throws
     /// `PATCH /api/connectors/:id { askFirst }`; only the native client may turn it off.
@@ -33,6 +35,25 @@ protocol ConnectorHub: Sendable {
     func addFolder(_ path: String, write: Bool) async throws
     /// Files: `DELETE /api/connectors/files/folders/:id`.
     func removeFolder(_ id: String) async throws
+}
+
+extension ConnectorHub {
+    /// The owner's own changes: a lock in the way asks to unlock.
+    func setConfig(_ id: String, _ values: [String: String]) async throws {
+        try await setConfig(id, values, askToUnlock: true)
+    }
+
+    func check(_ id: String) async throws -> ConnectorCheck {
+        try await check(id, askToUnlock: true)
+    }
+
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
+        try await putAccountSecrets(id, account, values, askToUnlock: true)
+    }
+
+    func deleteAccount(_ id: String, _ account: String) async throws {
+        try await deleteAccount(id, account, askToUnlock: true)
+    }
 }
 
 extension ConnectorHub {
@@ -201,7 +222,8 @@ enum ConnectorTokens {
         let known: ConnectorList
         if let list { known = list } else if let fetched = try? await hub.list() { known = fetched } else { return [] }
         if let configs {
-            for push in configPlan(known, configs: configs) { try? await hub.setConfig(push.id, push.values) }
+            // Runs when the hub starts, not at the owner's say: never opens the unlock window.
+            for push in configPlan(known, configs: configs) { try? await hub.setConfig(push.id, push.values, askToUnlock: false) }
         }
         var sent: [String] = []
         for push in pushPlan(known, store: store) {
@@ -289,7 +311,7 @@ final class ConnectorsModel {
     /// remembered "no answer" for ten minutes.
     private func recheckWeather() async {
         guard let weather = list?.connectors.first(where: { $0.usesMacLocation }), isEnabled(weather) else { return }
-        await check(weather)
+        await check(weather, askToUnlock: false)
     }
 
     func connector(_ id: String) -> HubConnector? { list?.connectors.first { $0.id == id } }
@@ -454,12 +476,13 @@ final class ConnectorsModel {
     func checkResult(_ connector: HubConnector) -> ConnectorCheck? { checks[connector.id] ?? nil }
 
     /// Runs the hub's check and keeps what it said until the next one, or a switch.
-    func check(_ connector: HubConnector) async {
+    /// `askToUnlock` false for a check the owner didn't ask for (Location access changed).
+    func check(_ connector: HubConnector, askToUnlock: Bool = true) async {
         guard !isChecking(connector) else { return }
         checks[connector.id] = .some(nil)
         let result: ConnectorCheck
         do {
-            result = try await hub.check(connector.id)
+            result = try await hub.check(connector.id, askToUnlock: askToUnlock)
         } catch {
             result = ConnectorCheck(ok: false, error: "Couldn't reach the hub.")
         }
@@ -675,22 +698,22 @@ struct LiveConnectorHub: ConnectorHub {
         try await send("PATCH", "api/connectors/\(id)", ["enabled": on])
     }
 
-    func setConfig(_ id: String, _ values: [String: String]) async throws {
-        try await send("PATCH", "api/connectors/\(id)", ["config": values])
+    func setConfig(_ id: String, _ values: [String: String], askToUnlock: Bool) async throws {
+        try await send("PATCH", "api/connectors/\(id)", ["config": values], askToUnlock: askToUnlock)
     }
 
     func setMaster(_ on: Bool) async throws {
         try await send("PATCH", "api/settings", ["connectors": on ? "on" : "off"])
     }
 
-    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?]) async throws -> String {
+    func putAccountSecrets(_ id: String, _ account: String, _ values: [String: String?], askToUnlock: Bool) async throws -> String {
         let body: [String: Any] = values.mapValues { $0.map { $0 as Any } ?? NSNull() }
-        let data = try await send("PUT", "api/connectors/\(id)/accounts/\(account)/secrets", body, timeout: 15)
+        let data = try await send("PUT", "api/connectors/\(id)/accounts/\(account)/secrets", body, timeout: 15, askToUnlock: askToUnlock)
         return Self.accountID(data) ?? account
     }
 
-    func deleteAccount(_ id: String, _ account: String) async throws {
-        try await send("DELETE", "api/connectors/\(id)/accounts/\(account)", nil)
+    func deleteAccount(_ id: String, _ account: String, askToUnlock: Bool) async throws {
+        try await send("DELETE", "api/connectors/\(id)/accounts/\(account)", nil, askToUnlock: askToUnlock)
     }
 
     func setAllowChanges(_ id: String, _ on: Bool) async throws {
@@ -731,11 +754,13 @@ struct LiveConnectorHub: ConnectorHub {
         return nil
     }
 
-    func check(_ id: String) async throws -> ConnectorCheck {
+    func check(_ id: String, askToUnlock: Bool) async throws -> ConnectorCheck {
         // A check can wait on the service for up to 10 s.
         var request = URLRequest.hub("api/connectors/\(id)/check", timeout: 15)
         request.httpMethod = "POST"
-        let (data, response) = try await LockGate.data(for: request, reason: "check it")
+        let (data, response) = askToUnlock
+            ? try await LockGate.data(for: request, reason: "check it")
+            : try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't check it.") }
         return try JSONDecoder().decode(ConnectorCheck.self, from: data)
     }
