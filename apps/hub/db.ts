@@ -165,29 +165,11 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
   ensureColumn(db, "messages", "from_guest", "from_guest INTEGER NOT NULL DEFAULT 0");
   // A reply the owner cut off by talking over her (interrupt.ts).
   ensureColumn(db, "messages", "cut_off", "cut_off INTEGER NOT NULL DEFAULT 0");
-  // Unused since the lock and voice recognition were removed (11 Dec); kept, not dropped, so their data stays.
+  // The lock and voice recognition were removed (11 Dec); their tables go, with the passcode and voice samples.
   db.exec(`
-    CREATE TABLE IF NOT EXISTS lock_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS voice_profiles (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('owner', 'guest')),
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS voice_profiles_one_owner ON voice_profiles(role) WHERE role = 'owner';
-    CREATE TABLE IF NOT EXISTS voice_samples (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      profile_id INTEGER NOT NULL REFERENCES voice_profiles(id) ON DELETE CASCADE,
-      device_kind TEXT NOT NULL CHECK (device_kind IN ('mac', 'iphone', 'browser')),
-      embedding BLOB NOT NULL,
-      model TEXT NOT NULL,
-      seconds REAL NOT NULL,
-      source TEXT NOT NULL DEFAULT 'enrolled',
-      score REAL,
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS voice_samples_profile ON voice_samples(profile_id, device_kind);
+    DROP TABLE IF EXISTS voice_samples;
+    DROP TABLE IF EXISTS voice_profiles;
+    DROP TABLE IF EXISTS lock_state;
   `);
   ensureColumn(db, "threads", "active_agent_id", "active_agent_id TEXT NOT NULL DEFAULT 'nef'");
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
