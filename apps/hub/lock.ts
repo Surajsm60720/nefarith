@@ -129,7 +129,7 @@ const JP_WORDS: { say: string; read: string; match: string[] }[] = [
   { say: "ねこ", read: "neko", match: ["ねこ", "猫"] },
   { say: "いぬ", read: "inu", match: ["いぬ", "犬"] },
   { say: "とり", read: "tori", match: ["とり", "鳥"] },
-  { say: "くも", read: "kumo", match: ["くも", "雲"] },
+  { say: "くも", read: "kumo", match: ["くも", "雲", "蜘蛛"] },
   { say: "かわ", read: "kawa", match: ["かわ", "川"] },
   { say: "もり", read: "mori", match: ["もり", "森"] },
   { say: "ゆき", read: "yuki", match: ["ゆき", "雪"] },
@@ -140,9 +140,7 @@ const JP_WORDS: { say: string; read: string; match: string[] }[] = [
   { say: "まくら", read: "makura", match: ["まくら", "枕"] },
   { say: "ぶどう", read: "budō", match: ["ぶどう", "葡萄"] },
   { say: "めがね", read: "megane", match: ["めがね", "眼鏡"] },
-  { say: "でんしゃ", read: "densha", match: ["でんしゃ", "電車"] },
   { say: "ひこうき", read: "hikōki", match: ["ひこうき", "飛行機"] },
-  { say: "ふうせん", read: "fūsen", match: ["ふうせん", "風船"] },
   { say: "たいよう", read: "taiyō", match: ["たいよう", "太陽"] },
   { say: "にじ", read: "niji", match: ["にじ", "虹"] },
   { say: "こおり", read: "kōri", match: ["こおり", "氷"] },
@@ -162,7 +160,9 @@ export function makePhrase(lang: "en" | "jp", nowMs: number): Phrase {
     let second = randomInt(JP_WORDS.length - 1);
     if (second >= first) second += 1;
     const pick = [JP_WORDS[first]!, JP_WORDS[second]!];
-    return { text: pick.map((word) => word.say).join(" "), reading: pick.map((word) => word.read).join(" "), lang, words: pick.map((word) => word.match.map(toHiragana)), expires: nowMs + PHRASE_MS };
+    // Joined with と ("A and B"): said as one phrase, the recogniser keeps the words apart; without it, it
+    // fuses them (かがみ いぬ came back as カガミング).
+    return { text: pick.map((word) => word.say).join(" と "), reading: pick.map((word) => word.read).join(" to "), lang, words: pick.map((word) => word.match.map(toHiragana)), expires: nowMs + PHRASE_MS };
   }
   const first = randomInt(EN_WORDS.length);
   let second = randomInt(EN_WORDS.length - 1);
