@@ -96,11 +96,6 @@ export function createReminderStore(db: DatabaseSync) {
   return {
     get,
 
-    /** The reminder whose spoken line this message is, if any. */
-    forMessage(messageId: string): Reminder | null {
-      return (db.prepare(`SELECT ${COLUMNS} FROM reminders WHERE message_id = ? LIMIT 1`).get(messageId) as Reminder | undefined) ?? null;
-    },
-
     add(args: { text: string; dueAt: string; threadId?: string | null; agentId?: string | null; now: string }): Reminder {
       const row = db
         .prepare(

@@ -15,8 +15,6 @@ import type { ManifestFetch } from "./connectors/manifest.ts";
 import { createReminderStore } from "./reminders.ts";
 import { createHeldSaves } from "./held-saves.ts";
 import { createDeviceStore } from "./devices.ts";
-import { createLockStore } from "./lock.ts";
-import { createVoiceIdStore } from "./voice-id.ts";
 import type { UsageEventInput, UsageKind } from "./usage.ts";
 
 export type Thread = {
@@ -78,13 +76,6 @@ export type Message = {
   mood_line?: string | null;
   /** The owner's message she looked at their screen or them for (capture.ts); never the picture itself. */
   look?: "screen" | "camera" | null;
-  /**
-   * 0 for a message from a turn in guest mode (the lock on, no unlocked owner session): it carries
-   * none of the owner's private things, so it shows while the lock is on. 1 (the default) otherwise.
-   */
-  is_private?: number;
-  /** 1 when the words weren't the owner's (a guest's or an unknown voice): never read for their care or mood. */
-  from_guest?: number;
   /** 1 for a reply the owner cut off (interrupt.ts): its content is only what they heard. */
   cut_off?: number;
   created_at: string;
@@ -169,10 +160,35 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
   ensureColumn(db, "messages", "mood_intensity", "mood_intensity REAL");
   ensureColumn(db, "messages", "mood_line", "mood_line TEXT");
   ensureColumn(db, "messages", "look", "look TEXT");
-  // The lock and voices (lock.ts, voice-id.ts), and interruptions (interrupt.ts).
+  // Unused since the lock and voice recognition were removed (11 Dec); kept so existing rows stay as they are.
   ensureColumn(db, "messages", "is_private", "is_private INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "messages", "from_guest", "from_guest INTEGER NOT NULL DEFAULT 0");
+  // A reply the owner cut off by talking over her (interrupt.ts).
   ensureColumn(db, "messages", "cut_off", "cut_off INTEGER NOT NULL DEFAULT 0");
+  // Unused since the lock and voice recognition were removed (11 Dec); kept, not dropped, so their data stays.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS lock_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS voice_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'guest')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS voice_profiles_one_owner ON voice_profiles(role) WHERE role = 'owner';
+    CREATE TABLE IF NOT EXISTS voice_samples (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL REFERENCES voice_profiles(id) ON DELETE CASCADE,
+      device_kind TEXT NOT NULL CHECK (device_kind IN ('mac', 'iphone', 'browser')),
+      embedding BLOB NOT NULL,
+      model TEXT NOT NULL,
+      seconds REAL NOT NULL,
+      source TEXT NOT NULL DEFAULT 'enrolled',
+      score REAL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS voice_samples_profile ON voice_samples(profile_id, device_kind);
+  `);
   ensureColumn(db, "threads", "active_agent_id", "active_agent_id TEXT NOT NULL DEFAULT 'nef'");
   ensureColumn(db, "threads", "voice_locale", "voice_locale TEXT NOT NULL DEFAULT 'en'");
   ensureColumn(db, "threads", "title_set", "title_set INTEGER NOT NULL DEFAULT 0");
@@ -232,10 +248,6 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     settings,
     connectors,
     devices,
-    /** The lock's passcode hash, switch and attempt counter (lock.ts). */
-    lock: createLockStore(db),
-    /** Voice profiles and their embeddings (voice-id.ts): biometric data, never logged or exported. */
-    voiceId: createVoiceIdStore(db),
     /** Notes and reminders asked for in a turn that read a file or the screen, waiting for the owner's yes (held-saves.ts). */
     heldSaves: createHeldSaves(),
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
@@ -453,7 +465,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     listMessages(threadId: string): Message[] {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, is_private, from_guest, cut_off, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, cut_off, created_at
            FROM messages
            WHERE thread_id = ?
            ORDER BY created_at ASC`,
@@ -464,7 +476,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     getMessage(id: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, is_private, from_guest, cut_off, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, cut_off, created_at
            FROM messages
            WHERE id = ? AND thread_id IN (SELECT id FROM threads WHERE deleted_at IS NULL)`,
         )
@@ -474,7 +486,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     lastAssistantMessage(threadId: string): Message | undefined {
       return db
         .prepare(
-          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, is_private, from_guest, cut_off, created_at
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, cut_off, created_at
            FROM messages
            WHERE thread_id = ? AND role = 'assistant'
            ORDER BY created_at DESC
@@ -485,8 +497,8 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
 
     addMessage(message: Message): void {
       db.prepare(
-        `INSERT INTO messages (id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, is_private, from_guest, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         message.id,
         message.thread_id,
@@ -500,8 +512,6 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
         message.mood ?? null,
         message.mood_intensity ?? null,
         message.mood_line ?? null,
-        message.is_private ?? 1,
-        message.from_guest ?? 0,
         message.created_at,
       );
     },
@@ -527,16 +537,6 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
           db.prepare(`DELETE FROM messages WHERE id = ?`).run(id);
         }
       });
-    },
-
-    /** Has this chat anything private in it (lock.ts): any message not from a guest-mode turn. */
-    threadHasPrivate(threadId: string): boolean {
-      return db.prepare(`SELECT 1 FROM messages WHERE thread_id = ? AND is_private = 1 LIMIT 1`).get(threadId) !== undefined;
-    },
-
-    /** Chats with anything private in them. */
-    privateThreadIds(): Set<string> {
-      return new Set((db.prepare(`SELECT DISTINCT thread_id FROM messages WHERE is_private = 1`).all() as { thread_id: string }[]).map((row) => row.thread_id));
     },
 
     /** She looked at the screen or through the camera for this owner's message (capture.ts): the chat keeps that, not the picture. */

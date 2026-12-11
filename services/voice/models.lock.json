@@ -176,19 +176,6 @@
      "blob": "e59d0be2a7fd2bc7f7b85136e46c65a41c1c3634"
     }
    }
-  },
-  "iic/speech_campplus_sv_zh_en_16k-common_advanced": {
-   "revision": "8f015938038d619e4e94227f320c6c78e5321315",
-   "files": {
-    "campplus_cn_en_common.pt": {
-     "size": 28044640,
-     "blob": "92f29b94e6948786a26778c9e302525d185bb08c8b9f5252ed98776902840199"
-    },
-    "configuration.json": {
-     "size": 587,
-     "blob": "d1ae364ff71e84ef5918ba30b0f8c2f28d2fdfdac4003b60ce0877b3f4630048"
-    }
-   }
   }
  }
 }

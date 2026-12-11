@@ -40,7 +40,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 CODE_ROOT = Path(__file__).resolve().parent
 REPO_ROOT = CODE_ROOT.parents[1]
@@ -76,7 +76,7 @@ class Model:
     key: str
     title: str
     role: str
-    kind: str  # "tts", "stt" or "speaker"
+    kind: str  # "tts" or "stt"
     default_repo: str
     # Pinned so a reinstall sounds the same. An override of the repo drops the pin
     # unless its revision is overridden too.
@@ -84,13 +84,6 @@ class Model:
     repo_env: str
     revision_env: str
     approx_bytes: int
-    # Where the files come from: Hugging Face, or ModelScope for a model that is
-    # published only there. Either way they land in the same hub-cache layout.
-    source: str = "hf"
-    # Which repo files to fetch (default: the patterns mlx-audio fetches) and which
-    # must be there for the model to count as installed.
-    files: Tuple[str, ...] = ()
-    required: Tuple[str, ...] = ("config.json", "*.safetensors")
 
     @property
     def repo(self) -> str:
@@ -148,23 +141,6 @@ MODELS = (
         repo_env="NEF_STT_MODEL",
         revision_env="NEF_STT_REVISION",
         approx_bytes=1_010_771_234,
-    ),
-    Model(
-        key="speaker",
-        title="Voice recognition (CAM++)",
-        role="Tells your voice from other people's, once you've enrolled it.",
-        kind="speaker",
-        # 3D-Speaker's CAM++ trained on large Chinese and English speaker sets
-        # (Apache-2.0); published on ModelScope only. Picked in a bake-off on
-        # English and Japanese speech (speaker_id.py).
-        default_repo="iic/speech_campplus_sv_zh_en_16k-common_advanced",
-        default_revision="8f015938038d619e4e94227f320c6c78e5321315",  # tag v1.0.0
-        repo_env="NEF_SPEAKER_MODEL",
-        revision_env="NEF_SPEAKER_REVISION",
-        approx_bytes=28_045_227,
-        source="modelscope",
-        files=("campplus_cn_en_common.pt", "configuration.json"),
-        required=("campplus_cn_en_common.pt",),
     ),
 )
 MODELS_BY_KEY = {m.key: m for m in MODELS}
@@ -324,48 +300,18 @@ def manifest_entry(m: Model, manifest: Dict[str, Any]) -> Optional[Dict[str, Any
     return None
 
 
-def wanted(path: str, m: Optional[Model] = None) -> bool:
-    return any(fnmatch.fnmatch(path, p) for p in ((m.files if m else ()) or ALLOW_PATTERNS))
-
-
-MODELSCOPE_API = "https://modelscope.cn/api/v1/models"
-
-
-def modelscope_url(m: Model, path: str, revision: str) -> str:
-    from urllib.parse import quote
-
-    return f"{MODELSCOPE_API}/{m.repo}/repo?Revision={quote(revision)}&FilePath={quote(path)}"
-
-
-def fetch_modelscope_entry(m: Model) -> Dict[str, Any]:
-    """The file list for a ModelScope model's revision, with sizes and sha256."""
-    import urllib.request
-    from urllib.parse import quote
-
-    revision = m.revision or "master"
-    url = f"{MODELSCOPE_API}/{m.repo}/repo/files?Revision={quote(revision)}&Recursive=true"
-    with urllib.request.urlopen(url, timeout=30) as res:
-        data = json.loads(res.read().decode("utf-8"))
-    files = {}
-    for f in ((data.get("Data") or {}).get("Files") or []):
-        if f.get("Type") != "blob" or not wanted(f.get("Path", ""), m):
-            continue
-        files[f["Path"]] = {"size": int(f.get("Size") or 0), "blob": f.get("Sha256")}
-    if not files:
-        raise RuntimeError(f"{m.repo} has no model files at {revision}")
-    return {"revision": revision, "files": files, "fetchedAt": now_iso()}
+def wanted(path: str) -> bool:
+    return any(fnmatch.fnmatch(path, p) for p in ALLOW_PATTERNS)
 
 
 def fetch_entry(m: Model) -> Dict[str, Any]:
-    """The file list for the model's revision, with sizes, from Hugging Face (or ModelScope)."""
-    if m.source == "modelscope":
-        return fetch_modelscope_entry(m)
+    """The file list for the model's revision, with sizes, from Hugging Face."""
     from huggingface_hub import HfApi
 
     info = HfApi().model_info(m.repo, revision=m.revision, files_metadata=True, timeout=30)
     files = {}
     for s in info.siblings or []:
-        if not wanted(s.rfilename, m):
+        if not wanted(s.rfilename):
             continue
         lfs = getattr(s, "lfs", None)
         sha = (lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)) if lfs else None
@@ -457,12 +403,11 @@ def inspect_model(m: Model, manifest: Dict[str, Any]) -> Inspection:
     out.problems = _dedupe(out.problems)
 
     has_snapshot = bool(snap and snap.is_dir() and any(snap.iterdir()))
-    essentials = has_snapshot
-    for pattern in m.required:
-        present = has_snapshot and (any(snap.rglob(pattern)) if "*" in pattern else (snap / pattern).is_file())
-        if has_snapshot and not present:
-            out.problems.append({"file": pattern, "problem": "missing", "size": 0, "have": 0})
-        essentials = essentials and present
+    essentials = has_snapshot and (snap / "config.json").is_file() and any(snap.rglob("*.safetensors"))
+    if has_snapshot and not (snap / "config.json").is_file():
+        out.problems.append({"file": "config.json", "problem": "missing", "size": 0, "have": 0})
+    if has_snapshot and not any(snap.rglob("*.safetensors")):
+        out.problems.append({"file": "*.safetensors", "problem": "missing", "size": 0, "have": 0})
     out.problems = _dedupe(out.problems)
 
     if essentials and not out.problems:
@@ -577,18 +522,6 @@ def load_test(m: Model, snapshot: Path) -> Dict[str, Any]:
     quiet = contextlib.redirect_stdout(sys.stderr)
     quiet.__enter__()
     try:
-        if m.kind == "speaker":
-            sys.path.insert(0, str(CODE_ROOT))
-            import speaker_id
-
-            loaded = speaker_id.load(Path(snapshot) / m.required[0])
-            load_s = time.perf_counter() - started
-            t = np.arange(16000) / 16000
-            vec = loaded.embed((0.3 * np.sin(2 * np.pi * 180 * t) * (np.sin(2 * np.pi * 3 * t) > 0)).astype(np.float32))
-            if vec.size != loaded.dim or not np.isfinite(vec).all():
-                raise RuntimeError("made a bad embedding")
-            total = time.perf_counter() - started
-            return {"ok": True, "seconds": round(total, 1), "loadSeconds": round(load_s, 1), "detail": f"embedded 1 s of sound ({vec.size} values)"}
         from mlx_audio.utils import get_model_name_parts
 
         # A Path never touches the network; the name parts pick the architecture
@@ -790,18 +723,15 @@ def download_model(m: Model, root: Path, manifest: Dict[str, Any], emit: Emit) -
         fixed = repair_broken(m, insp, entry)
         if fixed:
             progress("repairing", files=fixed)
+        from huggingface_hub import snapshot_download
+
         box: Dict[str, Any] = {}
         meter = byte_meter()
         start = inspect_model(m, manifest).bytes_done
 
         def run() -> None:
             try:
-                if m.source == "modelscope":
-                    modelscope_download(m, entry)
-                    return
-                from huggingface_hub import snapshot_download
-
-                snapshot_download(m.repo, revision=entry["revision"], allow_patterns=list(m.files or ALLOW_PATTERNS),
+                snapshot_download(m.repo, revision=entry["revision"], allow_patterns=list(ALLOW_PATTERNS),
                                   cache_dir=str(hub_cache()), tqdm_class=meter)
             except BaseException as exc:  # noqa: BLE001 — reported below
                 box["error"] = exc
@@ -833,51 +763,6 @@ def download_model(m: Model, root: Path, manifest: Dict[str, Any], emit: Emit) -
     result = verify_model(m, root, manifest, offline=True)
     progress("done" if result["ok"] else "failed", reason=result["reason"])
     return result
-
-
-def modelscope_download(m: Model, entry: Dict[str, Any]) -> None:
-    """Fetch a ModelScope model's files into the same layout huggingface_hub uses
-    (blobs/<sha256>, snapshots/<revision>/<file> -> blob), checking each file's
-    size and sha256. Writes blobs/<sha256>.incomplete first, so a stopped
-    download shows as unfinished and nothing half-written is ever used."""
-    import urllib.request
-
-    folder = model_folder(m)
-    blobs = folder / "blobs"
-    snap = folder / "snapshots" / entry["revision"]
-    blobs.mkdir(parents=True, exist_ok=True)
-    for path, meta in sorted(entry["files"].items()):
-        size, sha = int(meta.get("size") or 0), str(meta.get("blob") or "")
-        if not sha:
-            raise RuntimeError(f"{path} has no checksum to verify")
-        target = snap / path
-        if _file_size(target) == size:
-            continue
-        blob = blobs / sha
-        if _file_size(blob) != size:
-            part = blobs / f"{sha}.incomplete"
-            digest = hashlib.sha256()
-            with urllib.request.urlopen(modelscope_url(m, path, entry["revision"]), timeout=60) as res, part.open("wb") as out:
-                while True:
-                    chunk = res.read(1 << 20)
-                    if not chunk:
-                        break
-                    digest.update(chunk)
-                    out.write(chunk)
-            if part.stat().st_size != size or digest.hexdigest() != sha:
-                part.unlink()
-                raise RuntimeError(f"{path} didn't match its published size and checksum")
-            os.replace(part, blob)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.symlink_to(os.path.relpath(blob, target.parent))
-
-
-def weights_file(m: Model) -> Path:
-    """The file a non-mlx model (the speaker model) loads, at its pinned revision."""
-    rev = m.revision or _read(model_folder(m) / "refs" / "main") or "main"
-    return model_folder(m) / "snapshots" / rev / m.required[0]
 
 
 def download(keys: Optional[List[str]], emit: Emit) -> Dict[str, Any]:

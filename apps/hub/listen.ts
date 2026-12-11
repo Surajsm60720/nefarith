@@ -2,7 +2,7 @@ import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts
 import type { LookTrigger } from "./capture.ts";
 import { reportsResultsFrom } from "./mac-results.ts";
 import { isLocalRequest } from "./devices.ts";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { addressedAgents, SPOKEN_NAMES, spokenNames, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
 import type { Db, Thread } from "./db.ts";
@@ -12,9 +12,6 @@ import { THREAD_BUSY, type TurnLock } from "./turn-lock.ts";
 import type { LogUsage } from "./usage.ts";
 import { interruptFromHeader, type Interrupt } from "./interrupt.ts";
 import type { Release } from "./turn-lock.ts";
-import { unlockCookie, type Lock, type Session } from "./lock.ts";
-import type { VoiceTurns } from "./voice-lock-routes.ts";
-import { embeddingWithin, type Embedding } from "./voice-id.ts";
 
 /** 16 kHz mono 16-bit PCM: 32 000 bytes a second. */
 const BYTES_PER_SECOND = 16_000 * 2;
@@ -212,11 +209,6 @@ type ListenDeps = {
   logUsage: LogUsage;
   /** Interruptions; without it a busy chat is 409 as before. */
   takeThread?: TakeThread;
-  /** May this request's interruption change the chat (app.ts): the interruption, null to ignore it, or "locked" for 423. */
-  interruptFor?: (request: FastifyRequest, threadId: string, interrupt: Interrupt | null) => Interrupt | null | "locked";
-  /** Knowing the voice and the lock (voice-lock-routes.ts); without them every voice turn is the owner's, as before. */
-  voice?: VoiceTurns;
-  lock?: Lock;
 };
 
 /**
@@ -270,15 +262,12 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       }
       const wavInfo = readWav(wav);
       if ("error" in wavInfo) return reply.code(400).send({ error: wavInfo.error, reason: "bad-audio" });
-      const asked = interruptFromHeader(request.headers["x-nef-interrupted"]);
-      if (asked === "bad") return reply.code(400).send({ error: "x-nef-interrupted: URL-encoded JSON {speechIds, heardText}", reason: "invalid" });
-      const interrupt = deps.interruptFor ? deps.interruptFor(request, thread.id, asked) : asked;
-      if (interrupt === "locked") return reply.code(423).send({ error: "locked", reason: "locked" });
+      const interrupt = interruptFromHeader(request.headers["x-nef-interrupted"]);
+      if (interrupt === "bad") return reply.code(400).send({ error: "x-nef-interrupted: URL-encoded JSON {speechIds, heardText}", reason: "invalid" });
       const taken = await takeThread(thread.id, interrupt);
       if (!taken) return reply.code(409).send(THREAD_BUSY);
       try {
         await listenAndAnswer(thread, wav, wavInfo.seconds, reply, clientKind(isLocalRequest(request) ? request.headers["x-nef-client"] : undefined), windowControlFrom(request.headers["x-nef-ax"]), reportsResultsFrom(request.headers["x-nef-results"]), voiceTrigger(request.headers["x-nef-trigger"]), {
-          session: deps.lock ? (request.lockSession ?? deps.lock.session(request)) : null,
           cancel: taken.release.signal,
           interrupted: taken.interrupted,
         });
@@ -297,7 +286,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
     windowControl?: boolean,
     reportsResults = false,
     trigger: LookTrigger = "handsfree",
-    extra: { session: Session | null; cancel?: AbortSignal; interrupted?: string } = { session: null },
+    extra: { cancel?: AbortSignal; interrupted?: string } = {},
   ) {
     // The page can give up mid-transcription (Escape, or the owner tapped the mic again).
     let hungUp = false;
@@ -329,12 +318,6 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         detail: fields.detail,
         meta: JSON.stringify({ seconds, ...fields.meta }),
       });
-    // Who's speaking, heard alongside the words: never more than EMBED_GRACE_MS past the transcript.
-    const voice = deps.voice;
-    const session = extra.session;
-    const embedding: Promise<Embedding> | null = voice && session && voice.wants(session) ? voice.embed(wav, hangUp.signal) : null;
-    // A failure here is the turn going on as unsure; never an unhandled rejection.
-    embedding?.catch(() => undefined);
     let heard: Transcript;
     try {
       // The owner's own wake phrases ("Sis") are hotwords too, so a call by one comes out spelt the way address.ts looks for it.
@@ -366,12 +349,6 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       reply.hijack();
       return;
     }
-    const embedded = embedding ? await embeddingWithin(embedding, Promise.resolve()) : null;
-
-    // The unlock phrase this device was given, said by the owner's voice: unlocks it, and isn't a message.
-    const phrase = voice && session && heard.text ? voice.phraseUnlock(session, heard.text, embedded, audioSeconds) : null;
-    // A browser's new unlocked session: its cookie goes out with the stream's headers.
-    if (phrase?.session.cookie && phrase.session.cookie !== session?.cookie) reply.raw.setHeader("set-cookie", unlockCookie(phrase.session.cookie));
 
     const sse = lazySse(reply);
     try {
@@ -380,18 +357,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         sse.emit("unheard", { reason: "silence" });
         return;
       }
-      if (phrase && deps.lock) {
-        sse.emit("lock", { ...deps.lock.view(phrase.session), voiceUnlock: phrase.unlocked ? "unlocked" : "not-owner" });
-        return;
-      }
-      const verdict = voice && session ? voice.verdict(session, embedded) : null;
-      const who = voice && session ? voice.who(session, verdict ?? { kind: "unsure", score: null, why: "no-embedding" }) : undefined;
-      // Only once voices are set up: who it was, for the page to show (never the embedding or a score).
-      if (verdict && who && embedding) {
-        sse.emit("voice", { identity: verdict.kind, ...("name" in verdict ? { name: verdict.name } : {}), ...(verdict.kind === "owner" || verdict.kind === "guest" ? { carried: Boolean(verdict.carried) } : {}), private: who.private });
-      }
       await runTurn({
-        who,
         cancel: extra.cancel,
         interrupted: extra.interrupted,
         thread,
@@ -406,8 +372,6 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         reportsResults,
         emit: sse.emit,
       });
-      // A sure owner turn on a device unlocked with the passcode: the clip may help recognise them next time.
-      if (voice && session && verdict && who?.private) voice.adapt(session, verdict, embedded);
     } finally {
       sse.end();
     }

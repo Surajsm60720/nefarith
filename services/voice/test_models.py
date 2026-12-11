@@ -7,7 +7,6 @@ Everything runs against a temporary cache root; nothing real is read or written.
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
@@ -178,82 +177,6 @@ class Repair(CacheTest):
         self.assertTrue((voices / "nef-0000000000.wav").exists(), "saved voices are never touched")
 
 
-class ModelScope(unittest.TestCase):
-    """The speaker model comes from ModelScope into the same hub-cache layout."""
-
-    CONTENT = b"weights" * 100
-
-    def setUp(self) -> None:
-        import hashlib
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name) / "voice-home"
-        self.env = mock.patch.dict(os.environ, {"NEF_KOKORO_HOME": str(self.root), "NEF_SPEAKER_REVISION": REV})
-        self.env.start()
-        for key in ("HF_HOME", "HF_HUB_CACHE"):
-            os.environ.pop(key, None)
-        models.configure_cache()
-        self.model = models.model("speaker")
-        self.sha = hashlib.sha256(self.CONTENT).hexdigest()
-        self.entry = {"revision": REV, "files": {"campplus_cn_en_common.pt": {"size": len(self.CONTENT), "blob": self.sha}}}
-        self.manifest = {"models": {self.model.repo: self.entry}, "checks": {}}
-
-    def tearDown(self) -> None:
-        self.env.stop()
-        self.tmp.cleanup()
-
-    def fake_urlopen(self, content: bytes):
-        class Res(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        urls = []
-
-        def urlopen(url, timeout=None):
-            urls.append(url)
-            return Res(content)
-
-        return urlopen, urls
-
-    def test_download_lands_in_the_hub_layout_and_counts_as_installed(self) -> None:
-        self.assertEqual(models.inspect_model(self.model, self.manifest).state, "missing")
-        urlopen, urls = self.fake_urlopen(self.CONTENT)
-        with mock.patch("urllib.request.urlopen", urlopen):
-            models.modelscope_download(self.model, self.entry)
-        self.assertIn(f"Revision={REV}", urls[0])
-        self.assertIn("FilePath=campplus_cn_en_common.pt", urls[0])
-        weights = models.weights_file(self.model)
-        self.assertEqual(weights, models.model_folder(self.model) / "snapshots" / REV / "campplus_cn_en_common.pt")
-        self.assertTrue(weights.is_symlink())
-        self.assertEqual(weights.read_bytes(), self.CONTENT)
-        self.assertEqual(models.inspect_model(self.model, self.manifest).state, "installed")
-
-    def test_a_file_that_doesnt_match_its_checksum_is_refused(self) -> None:
-        urlopen, _ = self.fake_urlopen(b"x" * len(self.CONTENT))
-        with mock.patch("urllib.request.urlopen", urlopen), self.assertRaises(RuntimeError):
-            models.modelscope_download(self.model, self.entry)
-        self.assertFalse(models.weights_file(self.model).exists())
-        self.assertEqual(list((models.model_folder(self.model) / "blobs").iterdir()), [])
-        self.assertEqual(models.inspect_model(self.model, self.manifest).state, "missing")
-
-    def test_file_list_comes_from_the_modelscope_api(self) -> None:
-        listing = {"Data": {"Files": [
-            {"Path": "campplus_cn_en_common.pt", "Type": "blob", "Size": 700, "Sha256": "ab"},
-            {"Path": "configuration.json", "Type": "blob", "Size": 5, "Sha256": "cd"},
-            {"Path": "structure.png", "Type": "blob", "Size": 9, "Sha256": "ef"},
-            {"Path": "examples", "Type": "tree", "Size": 0, "Sha256": ""},
-        ]}}
-        urlopen, urls = self.fake_urlopen(json.dumps(listing).encode())
-        with mock.patch("urllib.request.urlopen", urlopen):
-            entry = models.fetch_entry(self.model)
-        self.assertEqual(sorted(entry["files"]), ["campplus_cn_en_common.pt", "configuration.json"])
-        self.assertEqual(entry["revision"], REV)
-        self.assertIn("modelscope.cn", urls[0])
-
-
 class Pins(unittest.TestCase):
     def test_defaults_are_pinned(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=False):
@@ -275,12 +198,10 @@ class Pins(unittest.TestCase):
         for m in models.MODELS:
             self.assertEqual(bundled[m.default_repo]["revision"], m.default_revision, m.key)
             self.assertEqual(sum(f["size"] for f in bundled[m.default_repo]["files"].values()), m.approx_bytes, m.key)
-            for required in m.required:
-                if "*" not in required:
-                    self.assertIn(required, bundled[m.default_repo]["files"], m.key)
+            self.assertIn("config.json", bundled[m.default_repo]["files"])
 
     def test_one_set_of_models(self) -> None:
-        self.assertEqual([m.key for m in models.selected()], ["qwen-design", "qwen-clone", "irodori", "qwen-asr", "speaker"])
+        self.assertEqual([m.key for m in models.selected()], ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
         self.assertEqual([m.key for m in models.selected(["irodori"])], ["irodori"])
 
     def test_old_pack_names_are_still_accepted(self) -> None:
@@ -334,7 +255,7 @@ class StatusShape(CacheTest):
         s = models.status()
         json.dumps(s)
         self.assertEqual(s["root"], str(self.root))
-        self.assertEqual([i["key"] for i in s["items"]], ["qwen-design", "qwen-clone", "irodori", "qwen-asr", "speaker"])
+        self.assertEqual([i["key"] for i in s["items"]], ["qwen-design", "qwen-clone", "irodori", "qwen-asr"])
         clone = next(i for i in s["items"] if i["key"] == "qwen-clone")
         self.assertEqual(clone["state"], "installed")
         self.assertEqual(clone["repo"], "test/fake-clone")

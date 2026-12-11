@@ -4,15 +4,14 @@ import { parseReply } from "./emotion.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 
 /**
- * The owner talked over her (docs/apps/ARCHITECTURE.md, "Knowing your voice, the lock, and interrupting").
+ * The owner talked over her (docs/apps/ARCHITECTURE.md, "Interrupting: talking over her").
  *
  * The client stops playing at once and sends, with the owner's next message, which replies it was
  * playing (`speechIds`, the one cut off first) and the words it had played of it (`heardText`). The hub
  * stops those renders, calls off the turn still running in the chat, keeps only what they heard of
  * her reply (cut at a sentence or clause boundary, ended with a dash and marked `cut_off`), drops
  * later replies of the same round nobody heard, and tells her next reply to follow what they say now.
- * Only a session that may see the chat's private things may send it (app.ts `interruptFor`); the
- * stored reply is only ever cut, never replaced with the client's words.
+ * The stored reply is only ever cut, never replaced with the client's words.
  *
  * On POST /api/threads/:id/messages: `interrupted` in the JSON body. On POST /api/threads/:id/listen
  * (a WAV body): the `x-nef-interrupted` header, holding encodeURIComponent(JSON.stringify(payload)).

@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { EventStream } from "../sse.ts";
 import type { Connectors } from "./gateway.ts";
-import type { ConnectorsView, ConnectorView } from "./types.ts";
 import { isLocalRequest } from "../devices.ts";
 
 /**
@@ -46,10 +45,8 @@ const zodError = (error: z.ZodError) =>
  * The Mac app: it says so, sends no Origin and no Sec-Fetch-* headers (a browser adds Origin to every
  * POST and Sec-Fetch-* to every request, GETs included, and a page can't take them off), and calls from
  * this machine (devices.ts `isLocalRequest`: loopback, not through a proxy). This refuses pages and every
- * other machine, linked phones included; another local process that leaves them out can still pass:
- * local processes are trusted as the Mac app (the lock is a privacy screen against people nearby, not
- * against software on this Mac). Gates the lock's Mac-only steps, tokens, sign-outs, Mac replies, and
- * config / allow-changes on connectors that hold a token.
+ * other machine, linked phones included; another local process that leaves them out can still pass.
+ * Gates tokens, sign-outs, Mac replies, and config / allow-changes on connectors that hold a token.
  */
 export function fromNativeClient(request: Pick<FastifyRequest, "headers"> & { socket?: { remoteAddress?: string } | null }): boolean {
   const client = request.headers["x-nef-client"];
@@ -67,59 +64,18 @@ function fromLinkedDevice(request: FastifyRequest): boolean {
   return request.device != null && !isLocalRequest(request);
 }
 
-type Folders = NonNullable<ConnectorView["folders"]>;
-
-/** Folders as a locked device sees them: that there are some and their mode, not their names or paths. */
-export function lockedFolders(folders: Folders): Folders {
-  return folders.map((folder) => ({ ...folder, name: "Folder", path: "" }));
-}
-
-/**
- * Connectors as a locked device sees them (the lock is on and it isn't unlocked): which ones there are, on
- * or off, and their status, so Settings still draws; no account names, emails or handles, no config values
- * (addresses, folders), no folder names or paths, no errors (they can quote an account). `locked: true` on
- * the list. Changing anything is 423 anyway (voice-lock-routes.ts `isOwnerWrite`).
- */
-export function lockedConnectors(list: ConnectorsView): ConnectorsView & { locked: true } {
-  const connector = (view: ConnectorView): ConnectorView => ({
-    ...view,
-    accounts: view.accounts.map((account) => ({ ...account, name: "Account", handle: null, email: null, avatarUrl: null })),
-    config: view.config.map((field) => ({ ...field, value: "" })),
-    lastError: null,
-    ...(view.folders ? { folders: lockedFolders(view.folders) } : {}),
-    ...(view.sync ? { sync: { ...view.sync, folderName: null, folder: null, problem: null, lastRejection: null, receipts: [] } } : {}),
-  });
-  return { ...list, connectors: list.connectors.map(connector), locked: true };
-}
-
-export function registerConnectorRoutes(
-  app: FastifyInstance,
-  deps: {
-    connectors: Connectors;
-    events: EventStream;
-    hubId?: () => string;
-    /** May this request see the owner's private things (lock.ts); without it, always. */
-    privateOk?: (request: FastifyRequest) => boolean;
-    /** The passcode was typed in this session lately, or the lock is off (voice-lock-routes.ts); without it, always. */
-    freshPasscodeOk?: (request: FastifyRequest) => boolean;
-  },
-) {
+export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors: Connectors; events: EventStream; hubId?: () => string }) {
   const { connectors, events } = deps;
-  const privateOk = deps.privateOk ?? (() => true);
-  const freshPasscodeOk = deps.freshPasscodeOk ?? (() => true);
-  /** More access (turning on, changes on, Ask me first off, config, a token, a file, a folder) needs the passcode fresh while the lock is on. */
-  const passcodeNeeded = (reply: FastifyReply) =>
-    reply.code(423).send({ error: "locked", reason: "passcode-needed", message: "Enter your passcode first." });
   const unsubscribe = connectors.subscribe((change) => events.broadcast("connectors", change));
   app.addHook("onClose", async () => unsubscribe());
 
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "There's no connector by that name.", reason: "not-found" });
   const idOf = (request: FastifyRequest) => (request.params as { id: string }).id;
 
-  app.get("/api/connectors", async (request) => {
+  app.get("/api/connectors", async () => {
     // LifeOS's folder is looked at again first (off the event loop, briefly), so its snapshot line is current.
     await connectors.refreshSync();
-    const list = privateOk(request) ? connectors.list() : lockedConnectors(connectors.list());
+    const list = connectors.list();
     let hub: string | undefined;
     try {
       hub = deps.hubId?.();
@@ -140,9 +96,6 @@ export function registerConnectorRoutes(
     if (!connectors.has(id)) return notFound(reply);
     const parsed = patchBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
-    const { enabled, allowChanges, askFirst, config } = parsed.data;
-    const widens = enabled === true || allowChanges === true || askFirst === false || Boolean(config && Object.keys(config).length);
-    if (widens && !freshPasscodeOk(request)) return passcodeNeeded(reply);
     const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request), device: fromLinkedDevice(request) });
     if (!result.ok) {
       if (result.reason === "native-only") return reply.code(403).send({ error: result.error, reason: "native-only" });
@@ -166,17 +119,9 @@ export function registerConnectorRoutes(
 
   /** Tokens for one account. `new` (or an account not seen before) is a sign-in: the hub asks the service whose it is. */
   async function putSecrets(request: FastifyRequest, reply: FastifyReply, account: string, legacy = false) {
-    const id = idOf(request);
-    // The Mac app puts its kept tokens back after the hub starts (it holds them in the Keychain). With the
-    // lock on that must still work, or every connector goes dark until an unlock: tokens for a connector
-    // that's already on, for an account it already had (or its one implicit account), are a restore, not
-    // a new sign-in. Anything else needs the passcode fresh.
-    const view = connectors.view(id);
-    const restore = fromNativeClient(request) && !!view?.enabled && (account === "default" ? view.accounts.length === 0 : view.accounts.some((known) => known.account === account));
-    if (!restore && !privateOk(request)) return reply.code(423).send({ error: "locked" });
     if (!fromNativeClient(request)) return nativeOnly(reply);
-    if (!view) return notFound(reply);
-    if (!restore && !freshPasscodeOk(request)) return passcodeNeeded(reply);
+    const id = idOf(request);
+    if (!connectors.has(id)) return notFound(reply);
     // A file's tokens name the install they were kept for: one for an earlier copy under this id isn't taken.
     const install = connectors.installOf(id);
     if (install !== null && installQuery(request) !== install) {
@@ -210,7 +155,6 @@ export function registerConnectorRoutes(
 
   app.post("/api/connectors/manifests", async (request, reply) => {
     if (!fromNativeClient(request)) return addNativeOnly(reply);
-    if (!freshPasscodeOk(request)) return passcodeNeeded(reply);
     const parsed = manifestBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
     const result = connectors.installManifest(parsed.data.manifest);
@@ -229,15 +173,14 @@ export function registerConnectorRoutes(
    * Files' folders. Only the Mac app adds one (it owns the folder picker): `/api/mac/…` is local-only for
    * phones (device-routes.ts), and `fromNativeClient` keeps pages out. Anyone may see and remove them.
    */
-  app.get("/api/connectors/files/folders", async (request, reply) => {
+  app.get("/api/connectors/files/folders", async (_request, reply) => {
     const folders = connectors.folders();
     if (!folders) return notFound(reply);
-    return privateOk(request) ? { folders } : { folders: lockedFolders(folders), locked: true };
+    return { folders };
   });
 
   app.post("/api/mac/files/folders", async (request, reply) => {
     if (!fromNativeClient(request)) return reply.code(403).send({ error: "Folders are added in the Mac app.", reason: "native-only" });
-    if (!freshPasscodeOk(request)) return passcodeNeeded(reply);
     const parsed = folderBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send the folder's path and read or write.", reason: "invalid" });
     const result = connectors.addFolder(parsed.data.path, parsed.data.mode);
