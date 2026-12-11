@@ -1,8 +1,11 @@
 import { iOS, type HybridObject } from 'nitro-core'
 import type { AudioRoute } from './AudioRoute'
 import type { HubLink } from './HubLink'
+import type { HubReply } from './HubReply'
 import type { ListenerSubscription } from './ListenerSubscription'
 import type { MicPermission } from './MicPermission'
+import type { RecordedClip } from './RecordedClip'
+import type { TalkOverPrefs } from './TalkOverPrefs'
 
 export * from '#nitro/Talk'
 
@@ -13,7 +16,8 @@ export * from '#nitro/Talk'
  *
  * Events come as (name, JSON): the hub's turn events (heard, unheard, user, agent, mood,
  * delta, sentence, action, memory, done, error) plus phase, level, clip, notice, timing, and
- * app ({state: 'active' | 'background'}: the app came to the front or went to the background).
+ * app ({state: 'active' | 'background'}: the app came to the front or went to the background), and
+ * talkOver ({state: 'ducked' | 'full' | 'cut'}: the owner talked over her).
  */
 @iOS({ language: 'swift', implementation: { className: 'HybridTalk' } })
 export declare class Talk extends HybridObject {
@@ -62,6 +66,37 @@ export declare class Talk extends HybridObject {
   audioRoute(): AudioRoute
   /** Called on the JS thread each time the sound moves (headphones in or out, AirPods on or off). */
   addOnAudioRouteListener(listener: (route: AudioRoute) => void): ListenerSubscription
+  /**
+   * Records one clip (a line read to set up a voice, or the unlock words): stops a moment after
+   * you stop talking, at `maxSeconds`, or when nothing is said for 6 s. `onLevel` gets the mic
+   * level (0...1) about 15 times a second. Rejects when the mic isn't allowed or is cancelled.
+   */
+  recordClip(maxSeconds: number, onLevel: (level: number) => void): Promise<RecordedClip>
+  /** Stop the clip being recorded now and keep it. */
+  finishClip(): void
+  /** Stop the clip being recorded and throw it away. */
+  cancelClip(): void
+  /** Posts a recorded clip as `audio/wav` to `route` with `headersJson` ({name: value}), then deletes it. */
+  postClip(path: string, route: string, method: string, headersJson: string): Promise<HubReply>
+  /** Deletes a recorded clip that won't be posted. */
+  discardClip(path: string): void
+  /**
+   * The lock as the screens last saw it (`GET /api/lock`). While on and not unlocked here, an
+   * interruption isn't sent with the next message; while on, reminder notifications carry no words.
+   */
+  setLockState(on: boolean, unlocked: boolean): void
+  /** "Talk over her to interrupt", kept natively so the Action button follows it too. */
+  talkOverPrefs(): TalkOverPrefs
+  setTalkOverPrefs(prefs: TalkOverPrefs): void
+  /** "faceID", "touchID", "opticID" or "none". */
+  biometry(): string
+  /** A passcode is kept behind Face ID for the paired hub. */
+  hasBiometricPasscode(): boolean
+  /** Keeps the passcode behind Face ID for the paired hub (after it unlocked). */
+  saveBiometricPasscode(passcode: string): boolean
+  /** Asks for Face ID; resolves the kept passcode, or "" when cancelled or not kept. */
+  biometricPasscode(reason: string): Promise<string>
+  forgetBiometricPasscode(): void
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription

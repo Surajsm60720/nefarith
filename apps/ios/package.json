@@ -21,7 +21,8 @@
     "start": "nitro-ui start",
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:native": "mkdir -p .nitro/test && swiftc -O -swift-version 5 Modules/Talk/ios/TalkOverPure.swift Modules/Talk/tests/talkover/main.swift -o .nitro/test/talkover && .nitro/test/talkover"
   },
   "devDependencies": {
     "@types/react": "19.3.0",

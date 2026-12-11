@@ -63,6 +63,26 @@ export function HeadphonesSign({ route }: { route: AudioRoute }) {
   )
 }
 
+/**
+ * The lock, beside the connection pill while it's on: a closed lock while private things are
+ * hidden here (tap to unlock), an open one while unlocked (tap to lock again now).
+ */
+export function LockSign({ locked, onPress }: { locked: boolean; onPress: () => void }) {
+  const tap = useTap(onPress)
+  const icon = symbol(locked ? 'lock.fill' : 'lock.open.fill')
+  return (
+    <View gestureRecognizers={tap} layout={{ width: 44, height: 44, marginHorizontal: -7, justifyContent: 'center', alignItems: 'center' }}>
+      <LiquidGlassView colorScheme="dark" interactive style={{ cornerRadius: 15 }} layout={{ width: 30, height: 30, justifyContent: 'center', alignItems: 'center' }}>
+        {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 14, height: 14 }} style={{ tintColor: locked ? night.moon : night.moonDim }} /> : null}
+        {/* NitroUI has no accessibility props: a transparent label carries the name for VoiceOver. */}
+        <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+          {locked ? 'Locked. Unlock' : 'Unlocked. Lock now'}
+        </Text>
+      </LiquidGlassView>
+    </View>
+  )
+}
+
 const TROUBLE = new Set(['hubDown', 'unauthorized', 'micDenied', 'notPaired'])
 
 /** A short note from the voice engine ("Didn't catch that"); clears itself after a few seconds. */
@@ -75,7 +95,19 @@ export function NoticeBanner({ notice, onDismiss }: { notice: Notice | null; onD
   }, [notice, onDismiss])
   if (!notice || !notice.text) return null
   const trouble = TROUBLE.has(notice.kind)
-  const icon = symbol(notice.kind === 'hubDown' ? 'wifi.slash' : notice.kind === 'moved' ? 'speaker.wave.2' : trouble ? 'exclamationmark.triangle.fill' : 'exclamationmark.circle.fill')
+  const icon = symbol(
+    notice.kind === 'hubDown'
+      ? 'wifi.slash'
+      : notice.kind === 'moved'
+        ? 'speaker.wave.2'
+        : notice.kind === 'locked' || notice.kind === 'unlocked'
+          ? notice.kind === 'locked'
+            ? 'lock.fill'
+            : 'lock.open.fill'
+          : trouble
+            ? 'exclamationmark.triangle.fill'
+            : 'exclamationmark.circle.fill',
+  )
   return (
     <LiquidGlassView
       colorScheme="dark"

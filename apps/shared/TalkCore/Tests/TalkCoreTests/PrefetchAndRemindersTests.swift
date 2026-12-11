@@ -166,6 +166,9 @@ private actor Requests {
         #expect(PendingReminderAction(id: 4, kind: .done, dueAt: "x", at: now).body["until"] == nil)
         #expect(PendingReminderAction.keep(afterStatus: 0))
         #expect(PendingReminderAction.keep(afterStatus: 503))
+        // Locked (423): kept, sent again once unlocked.
+        #expect(PendingReminderAction.keep(afterStatus: 423))
+        #expect(ReminderActionQueue.outcome(status: 423, skipped: false) == .failed)
         #expect(!PendingReminderAction.keep(afterStatus: 409))
         #expect(!PendingReminderAction.keep(afterStatus: 200))
         #expect(ReminderActionQueue.outcome(status: 0, skipped: false) == .failed)

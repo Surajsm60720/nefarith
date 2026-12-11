@@ -17,6 +17,20 @@ enum AudioSessionSetup {
         if recording {
             var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
             if mixable { options.insert(.mixWithOthers) }
+            // AirPods and the like support both HFP and A2DP, and with both allowed iOS routes them
+            // as HFP (the call profile: narrow-band, her voice sounds like a phone call) for the
+            // whole conversation, mic open or not. Full-bandwidth recording (iOS 26, AirPods with
+            // H2) keeps both directions full quality where the headphones support it; HFP stays
+            // the fallback. Refused (older route, unusual hardware): set up without it.
+            if #available(iOS 26.0, *), !mixable {
+                do {
+                    try session.setCategory(.playAndRecord, mode: .default, options: options.union(.bluetoothHighQualityRecording))
+                    try session.setActive(true)
+                    return
+                } catch {
+                    TalkDiagnostics.log("full-bandwidth Bluetooth refused: \((error as NSError).code)")
+                }
+            }
             try session.setCategory(.playAndRecord, mode: .default, options: options)
         } else if session.category != .playAndRecord {
             try session.setCategory(.playback, mode: .spokenAudio)

@@ -5,6 +5,8 @@ import type { RootRoutes } from '../App'
 import { Empty, Field, SearchField, SheetPage, StackPage } from '../components/library-ui'
 import { Button, Callout, Card, controlTint, Footnote, relativeTime, Row, useOnStage, usePalette } from '../components/ui'
 import { hubJson } from '../hub'
+import { LockedCard } from '../components/Locked'
+import { useLocked } from '../lock'
 import { loadNotes, messageOf, noteParts, notes as api, useLive, type Note } from '../library'
 import { agentFor } from '../state'
 import { space } from '../theme'
@@ -27,9 +29,18 @@ export function NotesScreen() {
   }, [query])
   const fetcher = useCallback(() => loadNotes(debounced), [debounced])
   const { load, reload } = useLive(fetcher, ['notes'])
+  const locked = useLocked() || (load.kind === 'failed' && load.locked === true)
 
   const list = load.kind === 'ready' ? load.value.notes : []
   const total = load.kind === 'ready' ? load.value.total : 0
+
+  if (locked) {
+    return (
+      <StackPage>
+        <LockedCard text="Your notes are hidden while the lock is on." />
+      </StackPage>
+    )
+  }
 
   return (
     <StackPage>

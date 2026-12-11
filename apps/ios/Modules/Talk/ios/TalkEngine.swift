@@ -78,6 +78,30 @@ final class TalkEngine {
     private var spokeEndAt: CFTimeInterval = 0
     private var marks: [String: Int] = [:]
 
+    // Talking over her (TalkOver.swift): while she speaks in a voice conversation the mic stays
+    // open, and talking over her ducks her, then cuts her off and listens.
+    private var talkOverMode: TalkOverMode = .off
+    private var duplex: DuplexMic?
+    private var duplexPump: Task<Void, Never>?
+    /// The listening turn reads the talk-over mic (it's open already) instead of a new one.
+    private var listeningOnDuplex = false
+    /// The reply player plays through the talk-over engine (voice processing has her as reference).
+    private var playerOnDuplex = false
+    private var detector = TalkOverDetector()
+    private let levels = PlaybackLevels()
+    private var recentMic = RecentMic()
+    private var frameBuffer: [Float] = []
+    private var frameAt: Double = 0
+    private var volumeRamp: Task<Void, Never>?
+    /// Each clip of this turn's replies as it was queued, for what was heard when she's cut off.
+    private var clipMarks: [ClipMark] = []
+    /// Goes with the owner's next message (`x-nef-interrupted`): what she was saying when they cut in.
+    private var pendingInterrupt: InterruptPayload?
+    /// The turn in flight is a voice turn (talk-over only runs in those).
+    private var spokenTurn = false
+    /// This turn's replies with a voice (`speechId` from each `agent` event), in order.
+    private var turnSpeechIds: [String] = []
+
     private init() {
         TalkDiagnostics.install()
         // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
@@ -139,7 +163,10 @@ final class TalkEngine {
 
     func listen(threadId: String, handsFree: Bool) {
         TalkDiagnostics.log("listen handsFree=\(handsFree) appState=\(UIApplication.shared.applicationState.rawValue)")
+        // Pressed while she speaks (tap to interrupt): the next message says what was heard of her.
+        let interrupted = threadId == self.threadId ? interruptNow() : nil
         cutOff()
+        pendingInterrupt = interrupted
         claimSpeaker()
         self.threadId = threadId
         self.handsFree = handsFree
@@ -149,9 +176,12 @@ final class TalkEngine {
         startListening()
     }
 
-    private func startListening() {
+    /// `prefill`: she was just talked over, and this is what the owner said so far (with a little
+    /// before it); the turn continues on the talk-over mic, which is already open.
+    private func startListening(prefill: [Float]? = nil) {
         gen += 1
         let token = gen
+        if duplex != nil, listenOnDuplex(prefill: prefill ?? [], token: token) { return }
         switch Self.testFiles != nil ? .granted : AudioSessionSetup.permission {
         case .denied:
             notice("micDenied", "Allow the microphone in Settings")
@@ -256,6 +286,7 @@ final class TalkEngine {
         micStream?.finish()
         micStream = nil
         captureTask = nil
+        listeningOnDuplex = false
     }
 
     private func endCapture(send: Bool) {
@@ -276,17 +307,36 @@ final class TalkEngine {
         boundaryGapMs = 0
         repliesStarted = 0
         replyGapMs = 0
+        clipMarks = []
+        turnSpeechIds = []
+        spokenTurn = true
         set(.sending)
-        runTurn(spoken: true) { hub in
-            try await HubHTTP.request(hub, "/api/threads/\(self.threadId)/listen", method: "POST", body: wav, contentType: "audio/wav")
-        }
+        // While locked, a chat with private things in it refuses an interruption (423): she was
+        // stopped here, and the message goes without it.
+        let interrupted = LockMirror.hidesPrivate ? nil : pendingInterrupt
+        pendingInterrupt = nil
+        let path = "/api/threads/\(threadId)/listen"
+        // The mic for talking over her opens now, so it's ready by her first word.
+        prepareTalkOver()
+        runTurn(spoken: true, build: { hub in
+            var request = try await HubHTTP.request(hub, path, method: "POST", body: wav, contentType: "audio/wav")
+            if let interrupted { request.setValue(interrupted.header, forHTTPHeaderField: "x-nef-interrupted") }
+            return request
+        }, retry: interrupted == nil ? nil : { hub in
+            // Locked since the screens last looked: the same words, without the interruption.
+            try await HubHTTP.request(hub, path, method: "POST", body: wav, contentType: "audio/wav")
+        })
     }
 
     // MARK: Typed
 
     func send(threadId: String, text: String, speak: Bool) {
+        let interrupted = threadId == self.threadId && !LockMirror.hidesPrivate ? interruptNow() : nil
         cutOff()
         handsFree = false
+        spokenTurn = false
+        clipMarks = []
+        turnSpeechIds = []
         self.threadId = threadId
         HubStore.threadId = threadId
         gen += 1
@@ -305,21 +355,30 @@ final class TalkEngine {
         ReminderAlerts.claimed()
         set(.thinking)
         if speak { try? AudioSessionSetup.activate(recording: false) }
-        let body = try? JSONSerialization.data(withJSONObject: ["content": text, "speak": speak])
-        runTurn(spoken: speak) { hub in
-            try await HubHTTP.request(hub, "/api/threads/\(threadId)/messages", method: "POST", body: body, contentType: "application/json")
-        }
+        var message: [String: Any] = ["content": text, "speak": speak]
+        if let interrupted { message["interrupted"] = ["speechIds": interrupted.speechIds, "heardText": interrupted.heardText] }
+        let body = try? JSONSerialization.data(withJSONObject: message)
+        let plain = try? JSONSerialization.data(withJSONObject: ["content": text, "speak": speak])
+        let path = "/api/threads/\(threadId)/messages"
+        runTurn(spoken: speak, build: { hub in
+            try await HubHTTP.request(hub, path, method: "POST", body: body, contentType: "application/json")
+        }, retry: interrupted == nil ? nil : { hub in
+            try await HubHTTP.request(hub, path, method: "POST", body: plain, contentType: "application/json")
+        })
     }
 
     // MARK: A turn
 
     private enum Outcome { case replied, unheard, failed }
 
-    private func runTurn(spoken: Bool, _ build: @escaping (StoredHub) async throws -> URLRequest) {
+    private typealias Build = (StoredHub) async throws -> URLRequest
+
+    /// `retry`: the request again without the interruption, for a 423 (locked since the screens looked).
+    private func runTurn(spoken: Bool, build: @escaping Build, retry: Build? = nil) {
         let token = gen
         turnTask = Task { [weak self] in
             guard let self else { return }
-            let outcome = await self.readTurn(token: token, spoken: spoken, build)
+            let outcome = await self.readTurn(token: token, spoken: spoken, build, retry: retry)
             // Her voice finishes before the turn counts as over. Each reply's clips are queued as
             // they arrive, so the next companion's first clip is fetched while this one still plays.
             await self.speechChain?.value
@@ -329,19 +388,26 @@ final class TalkEngine {
         }
     }
 
-    private func readTurn(token: Int, spoken: Bool, _ build: (StoredHub) async throws -> URLRequest) async -> Outcome {
+    private func readTurn(token: Int, spoken: Bool, _ build: Build, retry: Build? = nil) async -> Outcome {
         guard let hub = HubStore.load() else {
             notice("notPaired", "Pair with your Mac first")
             return .failed
         }
         do {
-            let request = try await build(hub)
-            let (bytes, response) = try await HubHTTP.bytes(request)
+            var (bytes, response) = try await HubHTTP.bytes(try await build(hub))
             guard token == gen else { return .failed }
+            if response.statusCode == 423, let retry {
+                TalkDiagnostics.log("interrupted refused while locked: sending without it")
+                bytes.task.cancel()
+                LockMirror.unlocked = false
+                (bytes, response) = try await HubHTTP.bytes(try await retry(hub))
+                guard token == gen else { return .failed }
+            }
             guard response.statusCode == 200 else {
                 let message = await HubHTTP.message(bytes)
                 switch response.statusCode {
                 case 401: notice("unauthorized", "This iPhone was removed on the Mac. Pair it again.")
+                case 423: notice("locked", "Unlock to do that")
                 case 409: notice("busy", "She's still answering")
                 case 503: notice("voicesStarting", message.isEmpty ? "Voices are still starting" : message)
                 default: notice("failed", message.isEmpty ? "Something went wrong" : message)
@@ -401,6 +467,7 @@ final class TalkEngine {
 
     private func queueSpeech(_ id: String, agentId: String?, token: Int) {
         liveIds.append(id)
+        turnSpeechIds.append(id)
         let previous = speechChain
         speechChain = Task { [weak self] in
             await previous?.value
@@ -409,10 +476,21 @@ final class TalkEngine {
         }
     }
 
-    private func ensurePlayer() -> ReplyPlayer {
+    /// `talkOver`: her reply in a voice conversation. On the phone's speaker it plays through the
+    /// talk-over engine, so the echo canceller hears her, and her level is read off as it plays.
+    private func ensurePlayer(talkOver: Bool = false) -> ReplyPlayer {
         if let player { return player }
-        let made = ReplyPlayer()
-        made.onOutput { buffer in MouthBus.shared.push(buffer) }
+        let made: ReplyPlayer
+        if talkOver, talkOverMode == .speaker, let duplex, duplex.voiceProcessing {
+            made = ReplyPlayer(sharing: duplex.engine)
+            playerOnDuplex = true
+        } else {
+            made = ReplyPlayer()
+            playerOnDuplex = false
+        }
+        let measure = talkOver && talkOverMode == .speaker
+        if measure { levels.clear() }
+        made.onOutput(DuplexMic.outputTap(levels: measure ? levels : nil))
         player = made
         return made
     }
@@ -431,7 +509,7 @@ final class TalkEngine {
     /// arrives. Returns once every clip is scheduled (not played): the turn drains the player.
     private func play(_ id: String, agentId: String?, token: Int) async {
         guard let hub = HubStore.load() else { return }
-        let player = ensurePlayer()
+        let player = ensurePlayer(talkOver: true)
         var clips = ClipPrefetch<ClipResponse>(
             enabled: prefetchThisTurn,
             fetch: { index in
@@ -461,10 +539,13 @@ final class TalkEngine {
             let text = (response.value(forHTTPHeaderField: "x-nef-clip-text") ?? "").removingPercentEncoding ?? ""
             let emotion = response.value(forHTTPHeaderField: "x-nef-emotion") ?? "default"
             let type = response.value(forHTTPHeaderField: "content-type") ?? ""
+            let markIndex = clipMarks.count
+            clipMarks.append(ClipMark(speechId: id, index: index, text: text, startsAt: nil))
             var announced = false
             func announce(_ startAt: CFTimeInterval) {
                 guard !announced else { return }
                 announced = true
+                if token == gen, markIndex < clipMarks.count { clipMarks[markIndex].startsAt = startAt }
                 if index > 0, gaps.lastGapMs > 0 {
                     boundaryGaps += 1
                     boundaryGapMs += gaps.lastGapMs
@@ -596,24 +677,31 @@ final class TalkEngine {
 
     /// Hands the audio back so music or a podcast the conversation paused resumes.
     private func releaseAudio() {
-        player?.stop()
-        player?.onOutput(nil)
+        player?.release()
         player = nil
+        playerOnDuplex = false
+        closeTalkOver()
         AudioSessionSetup.deactivate()
     }
 
     /// Cut everything in flight: the mic, the turn, her voice (and tell the hub to stop rendering it).
     /// `reason` "moved" when her voice went to another device: a read-back still waits for the yes there.
-    private func cutOff(reason: String? = nil) {
+    private func cutOff(reason: String? = nil, keepTalkOverMic: Bool = false) {
         gen += 1
         stopMic()
         turnTask?.cancel()
         turnTask = nil
         speechChain?.cancel()
         speechChain = nil
-        player?.stop()
-        player?.onOutput(nil)
+        volumeRamp?.cancel()
+        volumeRamp = nil
+        player?.release()
         player = nil
+        playerOnDuplex = false
+        if !keepTalkOverMic { closeTalkOver() }
+        pendingInterrupt = nil
+        clipMarks = []
+        turnSpeechIds = []
         gaps.reset()
         MouthBus.shared.clear()
         let ids = liveIds
@@ -713,7 +801,7 @@ final class TalkEngine {
             do { try AudioSessionSetup.activate(recording: false) } catch { return }
             let type = (response.value(forHTTPHeaderField: "content-type") ?? "").lowercased()
             let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
-            let player = self.ensurePlayer()
+            let player = self.ensurePlayer(talkOver: false)
             guard player.scheduleFile(data, fileExtension: ext) else { return }
             self.set(.speaking, agentId: agentId)
             self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "reminder": true])
@@ -736,6 +824,165 @@ final class TalkEngine {
             guard let self, token == self.gen, !self.conversing else { return }
             self.say(next)
         }
+    }
+}
+
+// MARK: - Talking over her
+
+extension TalkEngine {
+    /// What she was saying right now, for the hub: this turn's replies playing or queued, and the
+    /// words of the clips heard of the one cut off. Nil when nothing of hers is under way.
+    private func interruptNow() -> InterruptPayload? {
+        guard phase == .speaking || ((phase == .thinking || phase == .sending) && !turnSpeechIds.isEmpty) else { return nil }
+        return InterruptPayload.build(marks: clipMarks, speechIds: turnSpeechIds, now: CACurrentMediaTime())
+    }
+
+    /// Decides how talk-over works for the reply on its way, and opens its mic if it needs one.
+    /// Called as a voice turn is sent, so the mic is ready by her first word.
+    private func prepareTalkOver() {
+        let route = TalkOverSettings.route()
+        let mode = TalkOverMode.choose(on: TalkOverSettings.on, bluetooth: TalkOverSettings.bluetooth, route: route,
+                                       spoken: spokenTurn && Self.testFiles == nil && AudioSessionSetup.permission == .granted)
+        if mode != talkOverMode || (duplex.map { $0.voiceProcessing != mode.voiceProcessing } ?? false) { closeTalkOver() }
+        talkOverMode = mode
+        detector = TalkOverDetector(tuning: TalkOverDetector.tuning(herLevelCounts: mode == .speaker))
+        // A player from before (another route) that doesn't go through the echo canceller: a new one.
+        if mode == .speaker, player != nil, !playerOnDuplex, speechChain == nil {
+            player?.release()
+            player = nil
+        }
+        guard mode != .off, duplex == nil else { return }
+        let mic = DuplexMic(voiceProcessing: mode.voiceProcessing)
+        do {
+            let stream = try mic.start()
+            mic.onRestart = { [weak self] in self?.player?.engineRestarted() }
+            duplex = mic
+            recentMic.clear()
+            frameBuffer.removeAll(keepingCapacity: true)
+            duplexPump = Task { [weak self] in
+                for await chunk in stream {
+                    guard let self else { return }
+                    self.duplexChunk(chunk)
+                }
+            }
+            TalkDiagnostics.log("talk-over: mic open (\(mode), \(TalkOverSettings.describeRoute()))")
+        } catch {
+            TalkDiagnostics.log("talk-over: the mic didn't open: \(error.localizedDescription)")
+            talkOverMode = .off
+        }
+    }
+
+    /// Closes the talk-over mic (and turns voice processing off). The player on its engine goes first.
+    private func closeTalkOver() {
+        if playerOnDuplex {
+            player?.release()
+            player = nil
+            playerOnDuplex = false
+        }
+        duplexPump?.cancel()
+        duplexPump = nil
+        listeningOnDuplex = false
+        if let duplex {
+            self.duplex = nil
+            duplex.stop()
+            TalkDiagnostics.log("talk-over: mic closed")
+        }
+        recentMic.clear()
+        frameBuffer.removeAll(keepingCapacity: true)
+    }
+
+    /// The next listening turn reads the talk-over mic, already open: after she was talked over
+    /// (`prefill` is what they said so far), or the next hands-free turn.
+    private func listenOnDuplex(prefill: [Float], token: Int) -> Bool {
+        guard duplex != nil else { return false }
+        turnInSession += 1
+        vad = VoiceActivity()
+        vad.waitMs = turnInSession > 1 ? 8_000 : 30_000
+        samples = []
+        samples.reserveCapacity(16_000 * 10)
+        listeningOnDuplex = true
+        set(.listening)
+        if !prefill.isEmpty {
+            TalkDiagnostics.log(String(format: "listening on the talk-over mic (%.1fs already heard)", Double(prefill.count) / 16_000))
+        }
+        // What they said before she stopped, as if it had just come in (100 ms at a time).
+        var offset = 0
+        while offset < prefill.count, phase == .listening, token == gen {
+            take(Array(prefill[offset..<min(offset + 1_600, prefill.count)]))
+            offset += 1_600
+        }
+        return true
+    }
+
+    /// One chunk from the talk-over mic: the listening turn's audio, or the detector's while she speaks.
+    private func duplexChunk(_ chunk: MicChunk) {
+        if phase == .listening, listeningOnDuplex {
+            take(chunk.samples)
+            return
+        }
+        recentMic.push(chunk.samples)
+        guard phase == .speaking, talkOverMode != .off, !detector.cut, !liveIds.isEmpty else {
+            frameBuffer.removeAll(keepingCapacity: true)
+            return
+        }
+        if frameBuffer.isEmpty { frameAt = chunk.at }
+        frameBuffer.append(contentsOf: chunk.samples)
+        let size = TalkOverDetector.frameSamples
+        let rate = Double(TalkOverDetector.sampleRate)
+        var offset = 0
+        while frameBuffer.count - offset >= size {
+            let frame = frameBuffer[offset..<(offset + size)]
+            let at = frameAt + Double(offset) / rate
+            let her = talkOverMode == .speaker ? levels.held(at: at) : -120
+            switch detector.push(micDb: TalkOverDetector.db(frame), playbackDb: her) {
+            case .duck?: duck(true)
+            case .restore?: duck(false)
+            case .cut?:
+                frameBuffer.removeAll(keepingCapacity: true)
+                talkedOver(chunkSeconds: Double(chunk.samples.count) / rate)
+                return
+            case nil: break
+            }
+            offset += size
+        }
+        frameBuffer.removeFirst(offset)
+        frameAt += Double(offset) / rate
+    }
+
+    /// Ducked to 40% while they start talking; back to full after half a second of quiet.
+    private func duck(_ on: Bool) {
+        TalkDiagnostics.log(on ? "talk-over: duck" : "talk-over: back to full")
+        rampVolume(to: on ? Self.duckVolume : 1)
+        emit("talkOver", ["state": on ? "ducked" : "full"])
+    }
+
+    static let duckVolume: Float = 0.4
+
+    /// About 90 ms, so the change doesn't click.
+    private func rampVolume(to target: Float) {
+        volumeRamp?.cancel()
+        guard let player else { return }
+        let from = player.volume
+        volumeRamp = Task { [weak self] in
+            for step in 1...6 {
+                try? await Task.sleep(for: .milliseconds(15))
+                guard !Task.isCancelled, let self, self.player === player else { return }
+                player.volume = from + (target - from) * Float(step) / 6
+            }
+        }
+    }
+
+    /// They kept talking: she stops, the rest of her reply is called off (`/api/speech/stop`), and
+    /// what they're saying becomes the next turn, from just before they started.
+    private func talkedOver(chunkSeconds: Double) {
+        let payload = interruptNow()
+        let prefill = recentMic.tail(detector.spokenMs / 1000 + RecentMic.preRollSeconds + chunkSeconds)
+        TalkDiagnostics.log("talk-over: cut her off (\(payload?.speechIds.count ?? 0) replies, heard \(payload?.heardText.count ?? 0) characters)")
+        emit("talkOver", ["state": "cut"])
+        cutOff(keepTalkOverMic: true)
+        MouthBus.shared.clear()
+        pendingInterrupt = payload
+        startListening(prefill: prefill)
     }
 }
 

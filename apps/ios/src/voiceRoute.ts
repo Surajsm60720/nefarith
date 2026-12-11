@@ -47,6 +47,8 @@ type ReminderPayload = {
 
 function onReminder(data: ReminderPayload) {
   talk.syncReminders()
+  // Locked: the event's line is only that there is one ("You have a reminder."), and the hub's
+  // audio for it says just that, so it's said the same way.
   if (data.speakHere === false || !getState().speakReplies) return
   const fired = typeof data.firedAt === 'string' ? Date.parse(data.firedAt) : Date.now()
   if (data.replay === true && !(Date.now() - fired < FRESH_REPLAY_MS)) return

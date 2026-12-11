@@ -63,7 +63,8 @@ export type Connector = {
   /** LifeOS: its sync folder and snapshot; absent for every other connector. */
   sync?: ConnectorSync | null
 }
-export type ConnectorList = { master: { enabled: boolean; source: string }; connectors: Connector[] }
+/** `locked`: the lock is on and this phone isn't unlocked: accounts, settings and errors are left out, and changes need an unlock. */
+export type ConnectorList = { master: { enabled: boolean; source: string }; connectors: Connector[]; locked?: boolean }
 
 export type Loaded<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string }
 

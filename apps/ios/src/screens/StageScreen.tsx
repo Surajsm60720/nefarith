@@ -1,7 +1,11 @@
 import { useCallback, useState } from 'react'
 import { Stage, type StageStatus } from 'app-talk'
 import { Text, useKeyboardInset, useSafeAreaInsets, View } from 'nitro-ui-renderer'
-import { CastMarks, ConnectionPill, HeadphonesSign, NoticeBanner } from '../components/stage/StageChrome'
+import { CastMarks, ConnectionPill, HeadphonesSign, LockSign, NoticeBanner } from '../components/stage/StageChrome'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import type { RootRoutes } from '../App'
+import { lockNow, useLock } from '../lock'
+import { isLocked } from '../lockWords'
 import { activityFor, useAudioRoute, useStageMood } from '../components/stage/stageBits'
 import { TalkBar } from '../components/stage/TalkBar'
 import { agentFor, dismissNotice, sendTyped, startTalking, stopTalking, summon, unlink, useApp } from '../state'
@@ -24,6 +28,8 @@ export function StageScreen() {
   const mood = useStageMood()
   const audioRoute = useAudioRoute()
   const [stageStatus, setStageStatus] = useState<StageStatus | null>(null)
+  const lock = useLock()
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
 
   const agent = agentFor(activeId)
   const activity = activityFor(voice.phase)
@@ -80,6 +86,7 @@ export function StageScreen() {
             </Text>
           </View>
           <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, flexShrink: 0 }}>
+            {lock?.on ? <LockSign locked={isLocked(lock)} onPress={() => (isLocked(lock) ? navigation.push('Unlock', { mode: 'unlock' }) : void lockNow())} /> : null}
             <HeadphonesSign route={audioRoute} />
             <ConnectionPill connection={connection} onPairAgain={unlink} />
           </View>

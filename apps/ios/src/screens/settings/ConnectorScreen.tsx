@@ -3,7 +3,9 @@ import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
 import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, usePalette, type Palette } from '../../components/ui'
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
-import { hubJson } from '../../hub'
+import { HubError, hubJson } from '../../hub'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import { LockedNotice } from './LockedNotice'
 import { space } from '../../theme'
 import { ConnectorIcon } from './ConnectorIcon'
 import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorSync } from './shared'
@@ -20,6 +22,7 @@ type Check = { ok: boolean; detail?: string; error?: string }
 export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connector'] } }) {
   const palette = usePalette()
   const list = useHubResource<ConnectorList>('/api/connectors', ['connectors', 'settings'])
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const [problem, setProblem] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const [check, setCheck] = useState<Check | null>(null)
@@ -58,6 +61,10 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
       }
       return true
     } catch (error) {
+      if (error instanceof HubError && error.locked) {
+        navigation.push('Unlock', { mode: 'unlock', note: error.reason === 'passcode-needed' ? 'Enter your passcode to give a connector more.' : 'Unlock to change connectors.' })
+        return false
+      }
       setProblem(messageOf(error))
       return false
     }
@@ -98,6 +105,7 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
         </View>
         {masterOn ? <Toggle on={connector.enabled} onChange={(on) => void patch({ enabled: on })} /> : null}
       </View>
+      {list.state.value.locked ? <LockedNotice /> : null}
       {masterOn ? null : <Callout symbol="powerplug" text="Connectors are turned off. Turn them on in Connections." color={palette.warn} />}
       {problem ? <Callout symbol="exclamationmark.triangle.fill" text={problem} color={palette.warn} /> : null}
 
@@ -105,7 +113,8 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
 
       {connector.sync ? <SyncSection sync={connector.sync} /> : null}
 
-      {setup.config.length || setup.secrets.length ? <SetupSection connector={setup} onSave={(config) => patch({ config })} /> : null}
+      {/* Its setup's values are hidden while locked: nothing to edit until unlocked. */}
+      {!list.state.value.locked && (setup.config.length || setup.secrets.length) ? <SetupSection connector={setup} onSave={(config) => patch({ config })} /> : null}
 
       {changes.length ? (
         <Section header="Changes">
