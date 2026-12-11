@@ -195,12 +195,19 @@ describe("voices, the lock and guest mode", () => {
   });
 
   it("guards voices once there's a passcode: unlocked to enrol, change or delete", async () => {
-    const set = await app.inject({ method: "POST", url: "/api/lock/passcode", payload: { passcode: "2468" } });
+    // The first passcode is set in the Mac app (or an unlocked session), never by a page.
+    const page = await app.inject({ method: "POST", url: "/api/lock/passcode", payload: { passcode: "2468" } });
+    assert.equal(page.statusCode, 403);
+    assert.equal((await app.inject({ method: "GET", url: "/api/lock" })).json().lock.hasPasscode, false);
+    const set = await app.inject({ method: "POST", url: "/api/lock/passcode", headers: { "x-nef-client": "macos" }, payload: { passcode: "2468" } });
     assert.equal(set.statusCode, 200);
-    owner = cookieFrom(set);
-    assert.match(String(set.headers["set-cookie"]), /^nef_unlock=[\w-]+; HttpOnly; SameSite=Strict; Path=\//);
-    // The view is of the new browser session.
     assert.equal(set.json().lock.unlocked, true);
+    // A browser on this Mac unlocks with it: its cookie.
+    const unlocked = await app.inject({ method: "POST", url: "/api/lock/unlock", payload: { passcode: "2468" } });
+    owner = cookieFrom(unlocked);
+    assert.match(String(unlocked.headers["set-cookie"]), /^nef_unlock=[\w-]+; HttpOnly; SameSite=Strict; Path=\//);
+    // The view is of the new browser session.
+    assert.equal(unlocked.json().lock.unlocked, true);
 
     const mumId = (await app.inject({ method: "GET", url: "/api/voice-id" })).json().profiles[1].id as number;
     assert.equal((await sample("new-guest:Dad")).statusCode, 423);
@@ -217,7 +224,9 @@ describe("voices, the lock and guest mode", () => {
   });
 
   it("turns the lock on only with a passcode, and off only with it fresh", async () => {
-    assert.equal((await app.inject({ method: "PATCH", url: "/api/lock/settings", payload: { on: true } })).json().lock.on, true);
+    // Someone else can't turn it on to lock the owner out: an unlocked session, the Mac app, or the passcode.
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/lock/settings", payload: { on: true } })).json().reason, "passcode-needed");
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/lock/settings", headers: as(owner), payload: { on: true } })).json().lock.on, true);
     assert.deepEqual((await app.inject({ method: "PATCH", url: "/api/lock/settings", payload: { on: false } })).json().reason, "passcode-needed");
     const wrong = await app.inject({ method: "PATCH", url: "/api/lock/settings", payload: { on: false, passcode: "0000" } });
     assert.equal(wrong.statusCode, 401);
@@ -337,9 +346,17 @@ describe("voices, the lock and guest mode", () => {
   });
 
   it("unlocks by voice only with this device's fresh phrase and the owner's voice", async () => {
-    const phrase = (await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" })).json();
+    // A page with no cookie gets one with its phrase: the phrase is that page's alone.
+    const asked = await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" });
+    const page = cookieFrom(asked);
+    assert.match(page, /^nef_unlock=/);
+    const phrase = asked.json();
     assert.equal(phrase.phrase.split(" ").length, 2);
-    const unlock = () => app.inject({ method: "POST", url: "/api/lock/unlock", headers: { "content-type": "audio/wav" }, payload: wav() });
+    // Another cookieless caller has no phrase waiting.
+    heardText = phrase.phrase;
+    assert.equal((await app.inject({ method: "POST", url: "/api/lock/unlock", headers: { "content-type": "audio/wav" }, payload: wav() })).json().reason, "no-phrase");
+    const unlock = () => app.inject({ method: "POST", url: "/api/lock/unlock", headers: as(page, { "content-type": "audio/wav" }), payload: wav() });
+    const newPhrase = () => app.inject({ method: "GET", url: "/api/lock/phrase?lang=en", headers: as(page) });
 
     // The phrase, but not the owner's voice.
     heardText = phrase.phrase;
@@ -350,23 +367,24 @@ describe("voices, the lock and guest mode", () => {
     assert.equal((await unlock()).json().reason, "no-phrase");
 
     // The owner's voice, the wrong words.
-    await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" });
+    await newPhrase();
     heardText = "open sesame";
     assert.equal((await unlock()).json().reason, "not-heard");
 
     // A stale phrase.
-    const stale = (await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" })).json();
+    const stale = (await newPhrase()).json();
     heardText = stale.phrase;
     skew += 61_000;
     assert.equal((await unlock()).statusCode, 409);
     skew -= 61_000;
 
     // Both: unlocked, with a cookie for this browser.
-    const fresh = (await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" })).json();
+    const fresh = (await newPhrase()).json();
     heardText = `um, ${fresh.phrase}`;
     const ok = await unlock();
     assert.equal(ok.statusCode, 200);
-    const cookie = cookieFrom(ok);
+    // The page's own cookie is unlocked now (no new one).
+    const cookie = page;
     assert.equal((await app.inject({ method: "GET", url: "/api/memories", headers: as(cookie) })).statusCode, 200);
     // A voice unlock isn't the passcode: it can't turn the lock off.
     assert.equal((await app.inject({ method: "PATCH", url: "/api/lock/settings", headers: as(cookie), payload: { on: false } })).statusCode, 423);
@@ -376,16 +394,17 @@ describe("voices, the lock and guest mode", () => {
 
   it("the phrase said in a spoken turn unlocks too, and isn't kept as a message", async () => {
     const threadId = await newThread(owner);
-    const phrase = (await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" })).json();
-    heardText = phrase.phrase;
-    const res = await listen(threadId);
+    const asked = await app.inject({ method: "GET", url: "/api/lock/phrase?lang=en" });
+    const page = cookieFrom(asked);
+    heardText = asked.json().phrase;
+    const res = await listen(threadId, page);
     const events = sseEvents(res.body);
     const lockEvent = events.find((event) => event.event === "lock");
     assert.equal(lockEvent?.data.voiceUnlock, "unlocked");
     assert.equal(lockEvent?.data.unlocked, true);
     assert.ok(!events.some((event) => event.event === "user"));
     assert.equal(db.listMessages(threadId).length, 0);
-    assert.match(String(res.headers["set-cookie"]), /^nef_unlock=/);
+    assert.equal((await app.inject({ method: "GET", url: "/api/memories", headers: as(page) })).statusCode, 200);
   });
 
   it("goes on as unsure when the embedding is late or fails, with no tone line", async () => {
@@ -439,10 +458,10 @@ describe("voices, the lock and guest mode", () => {
     assert.equal(res.find((event) => event.event === "voice")?.data.identity, "guest");
   });
 
-  it("with the lock off, a stranger is formal and nothing is saved from their words", async () => {
+  it("with the lock off, a known guest is formal and nothing is saved from their words", async () => {
     await app.inject({ method: "PATCH", url: "/api/lock/settings", headers: as(owner), payload: { on: false, passcode: "2468" } });
     const threadId = await newThread();
-    voiceNow = STRANGER;
+    voiceNow = MUM;
     heardText = "remember that I love jazz";
     script.push({ words: "mood calm 0.4\nNoted.\nremember: fact They love jazz" });
     const res = sseEvents((await listen(threadId)).body);
@@ -452,6 +471,12 @@ describe("voices, the lock and guest mode", () => {
     assert.ok(reply.tools.includes("open_view"));
     assert.match(reply.trailing, /aren't Suraj's/);
     assert.ok(!db.memory.list({}).some((memory) => /jazz/.test(memory.content)));
+    // An unknown voice with the lock off: formal, but its saves are the owner's (a mis-scored owner keeps them).
+    voiceNow = STRANGER;
+    const stranger = sseEvents((await listen(threadId)).body);
+    assert.equal(stranger.find((event) => event.event === "voice")?.data.identity, "unknown");
+    assert.ok(seen.at(-1)!.tools.includes("save_memory"));
+    assert.match(seen.at(-1)!.trailing, /someone whose voice you don't know/);
     await app.inject({ method: "PATCH", url: "/api/lock/settings", headers: as(owner), payload: { on: true } });
   });
 

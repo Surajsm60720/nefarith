@@ -2,7 +2,7 @@ import { clientKind, windowControlFrom, type ClientKind } from "./app-actions.ts
 import type { LookTrigger } from "./capture.ts";
 import { reportsResultsFrom } from "./mac-results.ts";
 import { isLocalRequest } from "./devices.ts";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { addressedAgents, SPOKEN_NAMES, spokenNames, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
 import type { Db, Thread } from "./db.ts";
@@ -212,6 +212,8 @@ type ListenDeps = {
   logUsage: LogUsage;
   /** Interruptions; without it a busy chat is 409 as before. */
   takeThread?: TakeThread;
+  /** May this request's interruption change the chat (app.ts): the interruption, null to ignore it, or "locked" for 423. */
+  interruptFor?: (request: FastifyRequest, threadId: string, interrupt: Interrupt | null) => Interrupt | null | "locked";
   /** Knowing the voice and the lock (voice-lock-routes.ts); without them every voice turn is the owner's, as before. */
   voice?: VoiceTurns;
   lock?: Lock;
@@ -268,8 +270,10 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
       }
       const wavInfo = readWav(wav);
       if ("error" in wavInfo) return reply.code(400).send({ error: wavInfo.error, reason: "bad-audio" });
-      const interrupt = interruptFromHeader(request.headers["x-nef-interrupted"]);
-      if (interrupt === "bad") return reply.code(400).send({ error: "x-nef-interrupted: URL-encoded JSON {speechIds, heardText}", reason: "invalid" });
+      const asked = interruptFromHeader(request.headers["x-nef-interrupted"]);
+      if (asked === "bad") return reply.code(400).send({ error: "x-nef-interrupted: URL-encoded JSON {speechIds, heardText}", reason: "invalid" });
+      const interrupt = deps.interruptFor ? deps.interruptFor(request, thread.id, asked) : asked;
+      if (interrupt === "locked") return reply.code(423).send({ error: "locked", reason: "locked" });
       const taken = await takeThread(thread.id, interrupt);
       if (!taken) return reply.code(409).send(THREAD_BUSY);
       try {
@@ -365,7 +369,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
     const embedded = embedding ? await embeddingWithin(embedding, Promise.resolve()) : null;
 
     // The unlock phrase this device was given, said by the owner's voice: unlocks it, and isn't a message.
-    const phrase = voice && session && heard.text ? voice.phraseUnlock(session, heard.text, embedded) : null;
+    const phrase = voice && session && heard.text ? voice.phraseUnlock(session, heard.text, embedded, audioSeconds) : null;
     // A browser's new unlocked session: its cookie goes out with the stream's headers.
     if (phrase?.session.cookie && phrase.session.cookie !== session?.cookie) reply.raw.setHeader("set-cookie", unlockCookie(phrase.session.cookie));
 

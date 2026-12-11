@@ -11,8 +11,9 @@ import type { VoiceVerdict } from "./voice-id.ts";
  *   notes, the Mac, the screen, the clipboard, connectors), and nothing from the turn is written to
  *   memory, mood or care. On only while the lock is on and the turn isn't from an unlocked session
  *   (or is from a voice that isn't the owner's, even on an unlocked device).
- * - `ownerWords`: these words are the owner's. False for a guest or unknown voice even with the lock
- *   off: nothing is saved to the owner's memory from them, and her care for the owner doesn't read them.
+ * - `ownerWords`: these words are the owner's. False for a named guest's voice even with the lock off
+ *   (nothing is saved to the owner's memory from them, and her care for the owner doesn't read them);
+ *   with the lock on, false for any voice that isn't the owner's too.
  */
 export type TurnWho = {
   tone: "owner" | "guest" | "unknown" | "unsure";
@@ -47,7 +48,9 @@ export function whoFor(args: {
     ...(args.ownerName ? { ownerName: args.ownerName } : {}),
     voices: args.voices,
     private: open,
-    ownerWords: open && !notOwner,
+    // Lock off: only a confident match to a named guest keeps their words from the owner's memory; an
+    // unknown or unsure voice still saves as the owner's (a mis-scored owner mustn't lose their saves).
+    ownerWords: args.lockOn ? open && !notOwner : tone !== "guest",
   };
 }
 

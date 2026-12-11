@@ -351,7 +351,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       agent_id: null,
       source,
       is_private: guarded ? 0 : 1,
-      from_guest: who.tone === "guest" || who.tone === "unknown" ? 1 : 0,
+      from_guest: (who.tone === "guest" || who.tone === "unknown") && !who.ownerWords ? 1 : 0,
       created_at: now,
     };
     db.addMessage(userMessage);
@@ -431,10 +431,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     cameraOffer = null;
     const trigger: LookTrigger = input.trigger ?? (source === "voice" ? "handsfree" : "typed");
     const offerWait = trigger === "handsfree" ? CAMERA_OFFER_HANDSFREE_MS : CAMERA_OFFER_MS;
-    const offerYes = Boolean(offered && offered.threadId === thread.id && fromMac && nowMs() - offered.at <= offerWait && yesToCameraOffer(content));
+    // Guest mode takes no look: not a yes to her camera offer, not a camera-mode frame.
+    const offerYes = !guarded && Boolean(offered && offered.threadId === thread.id && fromMac && nowMs() - offered.at <= offerWait && yesToCameraOffer(content));
     // Camera mode, if on and not lapsed, counts this message from the Mac as ten more minutes.
     const modeOn = cameraMode.isOn();
-    if (modeOn && fromMac) cameraMode.touch();
+    if (modeOn && fromMac && !guarded) cameraMode.touch();
     /** The picture to take before anyone speaks, or the hub's words when there's none to take. */
     let lookPlan: { kind: LookKind; purpose: LookPurpose } | null = null;
     let look: Look | undefined;
@@ -454,7 +455,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     } else if (lookAsk === "camera" || offerYes || (lookAsk === "camera_this" && !lookBlocked("camera", lookGate))) {
       // A "this" ask that can't be done (a phone, the switch off) is just talk: no refusal said for it.
       lookPlan = { kind: "camera", purpose: modeOn && fromMac ? "frame" : "ask" };
-    } else if (modeOn && fromMac && !frameAddsNothing(content)) {
+    } else if (modeOn && fromMac && !guarded && !frameAddsNothing(content)) {
       lookPlan = { kind: "camera", purpose: "frame" };
     } else if (lookAsk === "camera_maybe" && !modeOn && !lookBlocked("camera", lookGate)) {
       // Only might mean the camera: she asks first, and their plain yes next takes it.

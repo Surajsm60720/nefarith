@@ -62,7 +62,7 @@ import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 import { createLock, lockedReminder } from "./lock.ts";
 import { createEmbedder, createIdentityTracker, type Embedder } from "./voice-id.ts";
-import { createVoiceTurns, LOCKED, registerLockGuard, registerVoiceLockRoutes, sessionOf } from "./voice-lock-routes.ts";
+import { createVoiceTurns, freshPasscodeOk, LOCKED, PASSCODE_NEEDED, registerLockGuard, registerVoiceLockRoutes, sessionOf } from "./voice-lock-routes.ts";
 import { applyInterrupt, interruptedNote, interruptSchema, type Interrupt } from "./interrupt.ts";
 import type { TakeThread } from "./listen.ts";
 
@@ -282,6 +282,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const voiceTurns = createVoiceTurns({ lock, store: db.voiceId, tracker: identity, embedder, db, logUsage, now: deps.now });
   const transcriber = deps.transcriber ?? createTranscriber(cfg);
   /**
+   * May this request's `interrupted` change the chat: only from a session that may see its private things.
+   * A locked session gets 423 for a chat with private things in it; in a chat only guests have used, its
+   * `interrupted` is ignored (the message goes on as a plain one).
+   */
+  const interruptFor = (request: FastifyRequest, threadId: string, interrupt: Interrupt | null): Interrupt | null | "locked" => {
+    if (!interrupt || lock.privateOk(sessionOf(lock, request).key)) return interrupt;
+    return db.threadHasPrivate(threadId) ? "locked" : null;
+  };
+  /**
    * Takes the chat for a new turn. With an interruption, the turn still running in it is called off
    * first, and her reply is cut back to what they heard (interrupt.ts).
    */
@@ -320,6 +329,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     transcriber,
     logUsage,
     takeThread,
+    interruptFor,
     voice: voiceTurns,
     lock,
   });
@@ -358,6 +368,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (parsed.data.systemControls !== undefined && parsed.data.systemControls !== "off" && !native) {
       return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
     }
+    // Locked: only how this surface looks and whether replies are spoken; the rest is the owner's (423).
+    const session = sessionOf(lock, request);
+    if (!lock.privateOk(session.key) && Object.keys(parsed.data).some((key) => key !== "speakReplies" && key !== "appearance")) {
+      return reply.code(423).send(LOCKED);
+    }
+    // Another chat backend, or connectors switched on: the passcode typed in the last five minutes, like turning the lock off.
+    const current = db.settings.resolve();
+    const newChat = parsed.data.chat !== undefined && (parsed.data.chat === null ? current.chat.source === "owner" : JSON.stringify(parsed.data.chat) !== JSON.stringify(current.chat.value));
+    const moreConnectors = parsed.data.connectors !== undefined && parsed.data.connectors !== "off" && current.connectors.value === "off";
+    if ((newChat || moreConnectors) && !freshPasscodeOk(lock, request)) return reply.code(423).send(PASSCODE_NEEDED);
     const changed = db.settings.apply(parsed.data);
     // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
     // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
@@ -752,7 +772,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // Chats, memories and reminders changed anywhere: open apps refresh (live-changes.ts).
   registerLiveChanges(app, { db, events, now });
   registerSearchRoutes(app, { db });
-  registerConnectorRoutes(app, { connectors: db.connectors, events, hubId: () => db.devices.hub().id });
+  registerConnectorRoutes(app, {
+    connectors: db.connectors,
+    events,
+    hubId: () => db.devices.hub().id,
+    // Locked: the list without accounts, config values or folder paths; more access needs a fresh passcode.
+    privateOk,
+    freshPasscodeOk: (request) => freshPasscodeOk(lock, request),
+  });
   // Phones connect through a second, filtered listener (phone-access.ts), opened only while the owner has
   // phone access on; the main listener stays on 127.0.0.1. It opens with the hub and closes with it.
   const phoneAccess = createPhoneAccess({
@@ -865,6 +892,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const thread = db.getThread(id);
     if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    // Its answer carries the chat's title: closed while locked, like opening it.
+    if (lockedOut(request, [thread.id])) return reply.code(423).send(LOCKED);
     const parsed = handoffBody.safeParse(request.body ?? {});
     if (!parsed.success || !isAgentId(parsed.data.agentId)) {
       return reply.code(400).send({ error: "agentId must be a known companion" });
@@ -907,7 +936,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
     const parsed = messageBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "content required" });
-    const taken = await takeThread(thread.id, parsed.data.interrupted ?? null);
+    const interrupt = interruptFor(request, thread.id, parsed.data.interrupted ?? null);
+    if (interrupt === "locked") return reply.code(423).send(LOCKED);
+    const taken = await takeThread(thread.id, interrupt);
     if (!taken) return reply.code(409).send(THREAD_BUSY);
     const release = taken.release;
     // Typed: the owner's tone; their private things only from an unlocked device while the lock is on.

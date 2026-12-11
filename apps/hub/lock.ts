@@ -24,7 +24,18 @@ export const DEFAULT_IDLE_MINUTES = 10;
 /** Turning the lock off or changing the passcode needs the passcode this recently. */
 export const FRESH_PASSCODE_MS = 5 * 60_000;
 export const PHRASE_MS = 60_000;
+/** A phrase said in a longer clip than this, or among more than this many other words, doesn't count. */
+export const PHRASE_MAX_SECONDS = 8;
+export const PHRASE_EXTRA_WORDS = 6;
+/** Japanese has no spaces: this many characters beyond the phrase's own. */
+export const PHRASE_EXTRA_CHARS_JP = 12;
+/**
+ * The unlock cookie: HttpOnly, SameSite=Strict, host-only (no Domain, so only the host that set it gets it
+ * back: 127.0.0.1 and localhost are separate), Path=/ so the stage page and /api both carry it.
+ */
 export const UNLOCK_COOKIE = "nef_unlock";
+/** Browser ids kept at once (unlocked or waiting on a phrase); the oldest go first. */
+const MAX_BROWSERS = 256;
 
 export type SessionKind = "mac" | "device" | "browser" | "local";
 export type Session = { key: string; kind: SessionKind; deviceKind: DeviceKind; cookie?: string };
@@ -160,14 +171,22 @@ export function makePhrase(lang: "en" | "jp", nowMs: number): Phrase {
   return { text: pick.join(" "), lang, words: pick.map((word) => [word]), expires: nowMs + PHRASE_MS };
 }
 
-/** Both words heard, in the transcript (whole words in English, anywhere in Japanese). */
-export function phraseHeard(phrase: Pick<Phrase, "lang" | "words">, transcript: string): boolean {
+/**
+ * Both words heard, in the transcript (whole words in English, anywhere in Japanese), and not buried in a
+ * long one: at most PHRASE_EXTRA_WORDS other words (PHRASE_EXTRA_CHARS_JP characters in Japanese), so a
+ * guest can't just talk for a minute hoping the words come up.
+ */
+export function phraseHeard(phrase: Pick<Phrase, "lang" | "words"> & { text?: string }, transcript: string): boolean {
   const heard = plain(transcript);
   if (phrase.lang === "en") {
-    const words = new Set(heard.split(" ").filter(Boolean));
+    const list = heard.split(" ").filter(Boolean);
+    if (list.length > phrase.words.length + PHRASE_EXTRA_WORDS) return false;
+    const words = new Set(list);
     return phrase.words.every((spellings) => spellings.some((word) => words.has(word)));
   }
   const joined = heard.replace(/\s+/g, "");
+  const own = (phrase.text ?? phrase.words.map((spellings) => spellings[0] ?? "").join("")).replace(/\s+/g, "").length;
+  if (joined.length > own + PHRASE_EXTRA_CHARS_JP) return false;
   return phrase.words.every((spellings) => spellings.some((word) => joined.includes(word)));
 }
 
@@ -189,6 +208,7 @@ export function clearedUnlockCookie(): string {
 }
 
 type Unlocked = { until: number; method: UnlockMethod; passcodeAt: number | null };
+type CheckResult = { ok: true } | { ok: false; reason: "no-passcode" | "wrong" | "wait"; retryAfterMs?: number; triesLeft?: number };
 
 /**
  * The lock as the hub runs it: lasting state from `store`, unlocked sessions and spoken phrases in memory.
@@ -198,9 +218,29 @@ export function createLock(deps: { store: LockStore; now?: () => number }) {
   const now = deps.now ?? Date.now;
   const unlocked = new Map<string, Unlocked>();
   const phrases = new Map<string, Phrase>();
-  /** Browser sessions on this Mac, by cookie id. */
+  /** Browser sessions on this Mac, by cookie id: unlocked ones, and ones given a phrase to say. */
   const browsers = new Set<string>();
+  /** The Mac app's stage (a page in it): its browser session follows the `mac` session's. */
+  let stageKey: string | null = null;
+  const MAC_KEY = "mac";
   const idleMs = () => store.idleMinutes() * 60_000;
+  /** Whose unlock a session's state is: the stage's is the Mac app's. */
+  const ownerKey = (key: string) => (key === stageKey ? MAC_KEY : key);
+  const newBrowser = (): Session => {
+    const id = randomBytes(24).toString("base64url");
+    browsers.add(id);
+    // Oldest first: a Set keeps insertion order.
+    while (browsers.size > MAX_BROWSERS) dropBrowser(`browser:${browsers.values().next().value as string}`);
+    return { key: `browser:${id}`, kind: "browser", deviceKind: "browser", cookie: id };
+  };
+  const dropBrowser = (key: string) => {
+    unlocked.delete(key);
+    phrases.delete(key);
+    if (key.startsWith("browser:")) browsers.delete(key.slice("browser:".length));
+    if (key === stageKey) stageKey = null;
+  };
+  /** Wrong tries are checked one at a time (a promise chain): concurrent guesses each use up a try. */
+  let attempts: Promise<unknown> = Promise.resolve();
 
   const lock = {
     on: () => store.on(),
@@ -221,12 +261,15 @@ export function createLock(deps: { store: LockStore; now?: () => number }) {
       return { key: "local", kind: "local", deviceKind: "browser" };
     },
 
-    /** Unlocked, and not idle past the timeout. */
+    /** Unlocked, and not idle past the timeout. The Mac app's stage is unlocked exactly while the Mac app is. */
     isUnlocked(key: string): boolean {
-      const entry = unlocked.get(key);
+      const owner = ownerKey(key);
+      const entry = unlocked.get(owner);
       if (!entry) return false;
       if (entry.until <= now()) {
-        unlocked.delete(key);
+        unlocked.delete(owner);
+        // The Mac app timed out: its stage goes with it.
+        if (owner === MAC_KEY && stageKey) dropBrowser(stageKey);
         return false;
       }
       return true;
@@ -237,31 +280,39 @@ export function createLock(deps: { store: LockStore; now?: () => number }) {
     },
     /** A request from an unlocked session keeps it unlocked for another idle period. */
     touch(key: string) {
-      const entry = unlocked.get(key);
+      // The stage's requests count as the Mac app's activity (it's a page in the app), never past it.
+      const entry = unlocked.get(ownerKey(key));
       if (entry && entry.until > now()) entry.until = now() + idleMs();
     },
     until(key: string): string | null {
-      return lock.isUnlocked(key) ? new Date(unlocked.get(key)!.until).toISOString() : null;
+      return lock.isUnlocked(key) ? new Date(unlocked.get(ownerKey(key))!.until).toISOString() : null;
     },
     /** Unlocked, and the passcode was typed in this session at some point (not only a voice or Touch ID). */
     unlockedWithPasscode(key: string): boolean {
-      return lock.isUnlocked(key) && unlocked.get(key)!.passcodeAt != null;
+      return lock.isUnlocked(key) && unlocked.get(ownerKey(key))!.passcodeAt != null;
     },
     /** Unlocked with the passcode in the last five minutes: needed to change it or turn the lock off. */
     freshPasscode(key: string): boolean {
-      const at = lock.isUnlocked(key) ? unlocked.get(key)!.passcodeAt : null;
+      const at = lock.isUnlocked(key) ? unlocked.get(ownerKey(key))!.passcodeAt : null;
       return at != null && now() - at <= FRESH_PASSCODE_MS;
+    },
+    /**
+     * A browser session for a cookieless page on this Mac, so a phrase it asks for is its own (not shared by
+     * every cookieless caller). Not unlocked: the caller sets the cookie.
+     */
+    browserFor(session: Session): Session {
+      return session.kind === "local" ? newBrowser() : session;
     },
     /**
      * Unlocks a session. A browser without a session yet gets one: the caller sets the cookie.
      * `local` (curl, a page with no cookie) is turned into a browser session.
      */
     unlock(session: Session, method: UnlockMethod): Session {
-      let target = session;
-      if (session.kind === "local") {
-        const id = randomBytes(24).toString("base64url");
-        browsers.add(id);
-        target = { key: `browser:${id}`, kind: "browser", deviceKind: "browser", cookie: id };
+      const target = session.kind === "local" ? newBrowser() : session;
+      // The stage unlocks with the Mac app (`unlockStage`), never on its own.
+      if (target.key === stageKey) {
+        lock.unlock({ key: MAC_KEY, kind: "mac", deviceKind: "mac" }, method);
+        return target;
       }
       const previous = unlocked.get(target.key);
       unlocked.set(target.key, {
@@ -271,29 +322,61 @@ export function createLock(deps: { store: LockStore; now?: () => number }) {
       });
       return target;
     },
+    /**
+     * The Mac app's stage: a new browser session tied to the `mac` session (each Mac unlock replaces the
+     * last one). It's unlocked exactly while the Mac app is; locking or timing out the Mac app locks it.
+     */
+    unlockStage(): Session {
+      if (stageKey) dropBrowser(stageKey);
+      const stage = newBrowser();
+      stageKey = stage.key;
+      return stage;
+    },
     lockSession(session: Session) {
-      unlocked.delete(session.key);
-      if (session.cookie) browsers.delete(session.cookie);
+      const owner = ownerKey(session.key);
+      unlocked.delete(owner);
+      dropBrowser(session.key);
+      // Locking the Mac app (or its stage) locks both.
+      if (owner === MAC_KEY && stageKey) dropBrowser(stageKey);
     },
     lockAll() {
       unlocked.clear();
       browsers.clear();
       phrases.clear();
+      stageKey = null;
     },
 
-    /** Checks a passcode against the hub-wide attempt counter. */
-    async checkPasscode(code: string): Promise<{ ok: true } | { ok: false; reason: "no-passcode" | "wrong" | "wait"; retryAfterMs?: number; triesLeft?: number }> {
-      const hash = store.passcodeHash();
-      if (!hash) return { ok: false, reason: "no-passcode" };
-      const blocked = store.blockedUntil();
-      if (blocked > now()) return { ok: false, reason: "wait", retryAfterMs: blocked - now() };
-      if (!PASSCODE.test(code) || !(await passcodeMatches(code, hash))) {
+    /** Waiting out a run of wrong tries (passcode or voice): how long is left, or 0. */
+    waitMs(): number {
+      return Math.max(0, store.blockedUntil() - now());
+    },
+    /** A failed voice unlock counts as a wrong try too (the same hub-wide counter and waits). */
+    recordVoiceFailure(): { retryAfterMs?: number; triesLeft: number } {
+      const { failures, blockedUntil } = store.recordFailure(now());
+      return blockedUntil ? { retryAfterMs: blockedUntil - now(), triesLeft: 0 } : { triesLeft: Math.max(0, FREE_TRIES - failures) };
+    },
+
+    /**
+     * Checks a passcode against the hub-wide attempt counter. One check at a time, and each is counted
+     * before the (slow) hash: guesses sent together still wait their turn and use up a try each.
+     */
+    checkPasscode(code: string): Promise<CheckResult> {
+      const run = attempts.then(async (): Promise<CheckResult> => {
+        const hash = store.passcodeHash();
+        if (!hash) return { ok: false, reason: "no-passcode" };
+        const blocked = store.blockedUntil();
+        if (blocked > now()) return { ok: false, reason: "wait", retryAfterMs: blocked - now() };
+        // Counted first: a right one clears it below.
         const { failures, blockedUntil } = store.recordFailure(now());
+        if (PASSCODE.test(code) && (await passcodeMatches(code, hash))) {
+          store.clearFailures();
+          return { ok: true };
+        }
         if (blockedUntil) return { ok: false, reason: "wait", retryAfterMs: blockedUntil - now() };
         return { ok: false, reason: "wrong", triesLeft: Math.max(0, FREE_TRIES - failures) };
-      }
-      store.clearFailures();
-      return { ok: true };
+      });
+      attempts = run.catch(() => undefined);
+      return run;
     },
     async setPasscode(code: string) {
       store.setPasscodeHash(await hashPasscode(code));

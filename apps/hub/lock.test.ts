@@ -15,6 +15,8 @@ import {
   makePhrase,
   passcodeMatches,
   phraseHeard,
+  PHRASE_EXTRA_CHARS_JP,
+  PHRASE_EXTRA_WORDS,
   PHRASE_MS,
   type Session,
 } from "./lock.ts";
@@ -66,6 +68,43 @@ describe("attempts and waits", () => {
   });
 });
 
+describe("concurrent guesses", () => {
+  it("are checked one at a time: 40 at once, the right one 30th, only 5 are tried before the wait", async () => {
+    const store = createLockStore(new DatabaseSync(":memory:"));
+    const lock = createLock({ store });
+    await lock.setPasscode("7351");
+    const codes = Array.from({ length: 40 }, (_, i) => (i === 30 ? "7351" : String(1000 + i)));
+    const results = await Promise.all(codes.map((code) => lock.checkPasscode(code)));
+    const wrong = results.filter((result) => !result.ok && result.reason === "wrong").length;
+    const waits = results.filter((result) => !result.ok && result.reason === "wait").length;
+    assert.equal(wrong, FREE_TRIES - 1);
+    assert.equal(waits, 40 - (FREE_TRIES - 1));
+    assert.deepEqual(results[30], { ok: false, reason: "wait", retryAfterMs: results[30]!.ok ? 0 : results[30]!.retryAfterMs });
+    assert.equal(store.failures(), FREE_TRIES);
+  });
+
+  it("count a try before the hash, and a right one still clears it", async () => {
+    const store = createLockStore(new DatabaseSync(":memory:"));
+    const lock = createLock({ store });
+    await lock.setPasscode("7351");
+    const pending = lock.checkPasscode("0000");
+    // The hash takes a while; the try is already counted (a hub killed mid-hash still has it).
+    await new Promise((done) => setImmediate(done));
+    assert.equal(store.failures(), 1);
+    await pending;
+    assert.deepEqual(await lock.checkPasscode("7351"), { ok: true });
+    assert.equal(store.failures(), 0);
+  });
+
+  it("a failed voice unlock uses up a try too, and waits apply to it", () => {
+    const store = createLockStore(new DatabaseSync(":memory:"));
+    const lock = createLock({ store });
+    for (let i = 1; i < FREE_TRIES; i += 1) assert.equal(lock.recordVoiceFailure().triesLeft, FREE_TRIES - i);
+    assert.ok((lock.recordVoiceFailure().retryAfterMs ?? 0) > 0);
+    assert.ok(lock.waitMs() > 0);
+  });
+});
+
 describe("sessions", () => {
   it("unlocks per session, times out when idle, and knows a fresh passcode", () => {
     let clock = 0;
@@ -100,6 +139,39 @@ describe("sessions", () => {
     assert.equal(lock.isUnlocked(after.key), true);
     assert.equal(lock.isUnlocked("local"), false);
   });
+
+  it("ties the Mac app's stage to the Mac app: it locks and times out with it, and each unlock replaces it", () => {
+    let clock = 0;
+    const lock = createLock({ store: createLockStore(new DatabaseSync(":memory:")), now: () => clock });
+    lock.setOn(true);
+    lock.unlock(mac, "biometric");
+    const stage = lock.unlockStage();
+    assert.equal(lock.isUnlocked(stage.key), true);
+    // A new Mac unlock: a new stage; the old one no longer works.
+    const next = lock.unlockStage();
+    assert.equal(lock.isUnlocked(stage.key), false);
+    assert.equal(lock.isUnlocked(next.key), true);
+    // Locking the Mac app locks its stage.
+    lock.lockSession(mac);
+    assert.equal(lock.isUnlocked(next.key), false);
+
+    // The stage's activity counts as the Mac app's, never beyond it: they time out together.
+    lock.unlock(mac, "biometric");
+    const third = lock.unlockStage();
+    clock += DEFAULT_IDLE_MINUTES * 60_000 - 1000;
+    lock.touch(third.key);
+    clock += DEFAULT_IDLE_MINUTES * 60_000 - 1000;
+    assert.equal(lock.isUnlocked("mac"), true);
+    assert.equal(lock.until(third.key), lock.until("mac"));
+    clock += DEFAULT_IDLE_MINUTES * 60_000;
+    assert.equal(lock.isUnlocked(third.key), false);
+    assert.equal(lock.isUnlocked("mac"), false);
+    // Locking from the stage locks the Mac app too.
+    lock.unlock(mac, "biometric");
+    const fourth = lock.unlockStage();
+    lock.lockSession(fourth);
+    assert.equal(lock.isUnlocked("mac"), false);
+  });
 });
 
 describe("unlock phrases", () => {
@@ -125,6 +197,16 @@ describe("unlock phrases", () => {
     assert.equal(phraseHeard(phrase, "桜猫"), true);
     assert.equal(phraseHeard(phrase, "桜だけ"), false);
     assert.equal(makePhrase("jp", 0).text.split(" ").length, 2);
+    // Buried in a long ramble: doesn't count.
+    assert.equal(phraseHeard({ ...phrase, text: "さくら ねこ" }, `さくらねこ${"あ".repeat(PHRASE_EXTRA_CHARS_JP + 1)}`), false);
+  });
+
+  it("don't count among more than a few other words", () => {
+    const phrase = { lang: "en" as const, words: [["amber"], ["otter"]] };
+    assert.equal(phraseHeard(phrase, "um okay amber otter"), true);
+    const filler = Array.from({ length: PHRASE_EXTRA_WORDS }, () => "la").join(" ");
+    assert.equal(phraseHeard(phrase, `${filler} amber otter`), true);
+    assert.equal(phraseHeard(phrase, `${filler} la amber otter`), false);
   });
 });
 

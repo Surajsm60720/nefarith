@@ -268,6 +268,8 @@ export type SpeakerTurnInput = {
 
 /** Tools that write to the owner's memory, reminders and notes: not offered for words that aren't theirs. */
 const OWNER_WRITE_TOOLS: readonly string[] = [...MEMORY_TOOL_NAMES, ...REMINDER_TOOL_NAMES, ...NOTE_TOOL_NAMES];
+/** Before a guest's or a stranger's earlier words in the owner's history (from_guest): not the owner speaking. */
+export const GUEST_SAID = "[someone else said]";
 const NOT_HERE = "Not available in this conversation: the owner's things are locked, or these aren't the owner's words. Don't try it again; just talk.";
 
 /** Usage stamped on a finished reply. */
@@ -1179,6 +1181,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (lookImage && input.look?.ok) pictureSent = input.look.kind;
       return sendAttempt(retry);
     };
+    // Earlier words from a guest's or a stranger's voice, in the owner's chat: labelled, so she never takes them as the owner's.
+    const modelHistory = guarded ? history : history.map((message, index) => (message.role === "user" && message.from_guest && index !== ownerAt ? { ...message, content: `${GUEST_SAID} ${message.content}` } : message));
     const sendAttempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [
@@ -1191,7 +1195,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ]
         .filter(Boolean)
         .join("\n") || undefined,
-      history,
+      history: modelHistory,
       fullThinking: tier.think === "full",
       lightThinking: tier.think === "light",
       speaker: { id: speaker.id, names },

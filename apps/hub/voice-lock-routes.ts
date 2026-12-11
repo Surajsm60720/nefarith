@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { fromNativeClient } from "./connectors/routes.ts";
 import type { Db } from "./db.ts";
-import { clearedUnlockCookie, PASSCODE, UNLOCK_COOKIE, unlockCookie, type Lock, type Session } from "./lock.ts";
+import { clearedUnlockCookie, PASSCODE, PHRASE_MAX_SECONDS, UNLOCK_COOKIE, unlockCookie, type Lock, type Session } from "./lock.ts";
 import { LISTEN_BODY_LIMIT, readWav, TranscribeError, type Transcriber } from "./listen.ts";
 import { whoFor, type TurnWho } from "./turn-who.ts";
 import type { LogUsage } from "./usage.ts";
@@ -37,7 +37,7 @@ declare module "fastify" {
 
 export const LOCKED = { error: "locked", reason: "locked" } as const;
 const UNLOCK_NEEDED = { error: "locked", reason: "unlock-needed", message: "Unlock first." } as const;
-const PASSCODE_NEEDED = { error: "locked", reason: "passcode-needed", message: "Enter your passcode first." } as const;
+export const PASSCODE_NEEDED = { error: "locked", reason: "passcode-needed", message: "Enter your passcode first." } as const;
 
 /** Routes whose answers are the owner's private things: 423 while the lock is on and the session isn't unlocked. */
 const PRIVATE_PREFIXES = ["/api/memories", "/api/reminders", "/api/notes", "/api/usage/", "/api/search", "/api/connectors/calls"];
@@ -45,6 +45,28 @@ const PRIVATE_PREFIXES = ["/api/memories", "/api/reminders", "/api/notes", "/api
 export function isPrivateRoute(route: string | undefined): boolean {
   if (!route) return false;
   return PRIVATE_PREFIXES.some((prefix) => route === prefix || route.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`));
+}
+
+/**
+ * The owner's settings, changed: 423 while the lock is on and the session isn't unlocked, like the private
+ * routes. Connectors (turning on, config, tokens, sign-outs, removing, folders), the Capella friendship
+ * reset, and linking phones. `PATCH /api/settings` decides in app.ts (a few look-only settings stay open).
+ * Everything about the chat turn going on (messages, listen, speech, the Mac's answers to a turn) stays open.
+ */
+export function isOwnerWrite(method: string, route: string | undefined): boolean {
+  if (!route || method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+  if (route === "/api/connectors" || route.startsWith("/api/connectors/")) return true;
+  return ["/api/mac/files/folders", "/api/friendship/reset", "/api/devices/pairing", "/api/devices/access", "/api/devices/:id"].includes(route);
+}
+
+/**
+ * Changes that widen what she can reach (another chat backend, more connector access) need the passcode
+ * typed in this session in the last five minutes while the lock is on, the same as turning it off:
+ * an unlocked device left on the table isn't enough. A 423 `passcode-needed` asks the client to unlock
+ * with the passcode (`POST /api/lock/unlock {passcode}`) and send it again.
+ */
+export function freshPasscodeOk(lock: Lock, request: FastifyRequest): boolean {
+  return !lock.on() || lock.freshPasscode(sessionOf(lock, request).key);
 }
 
 /** The session asking (set by the guard; worked out again for a request that skipped it). */
@@ -64,8 +86,8 @@ export function registerLockGuard(app: FastifyInstance, deps: { lock: Lock }) {
     const session = lock.session(request);
     request.lockSession = session;
     if (lock.isUnlocked(session.key)) lock.touch(session.key);
-    if (!lock.on()) return;
-    if (isPrivateRoute(request.routeOptions.url) && !lock.privateOk(session.key)) return reply.code(423).send(LOCKED);
+    if (!lock.on() || lock.privateOk(session.key)) return;
+    if (isPrivateRoute(request.routeOptions.url) || isOwnerWrite(request.method, request.routeOptions.url)) return reply.code(423).send(LOCKED);
   });
 }
 
@@ -75,9 +97,15 @@ function sendCookie(reply: FastifyReply, before: Session, after: Session) {
 }
 
 /** What turns need from voices and the lock. */
+/** A clip learned from must clear the owner's own bar by this much, at least (`adapt`). */
+export const ADAPT_SCORE = Math.max(VOICE_THRESHOLDS.adaptAbove, VOICE_THRESHOLDS.ownerAccept + VOICE_THRESHOLDS.margin);
+/** At most one learned clip per session in this long: a long session of a near-match can't drift the profile. */
+export const ADAPT_EVERY_MS = 10 * 60_000;
+
 export function createVoiceTurns(deps: { lock: Lock; store: VoiceIdStore; tracker: IdentityTracker; embedder: Embedder; db: Db; logUsage?: LogUsage; now?: () => Date }) {
   const { lock, store, tracker, embedder } = deps;
   const now = deps.now ?? (() => new Date());
+  const adaptedAt = new Map<string, number>();
   const owner = () => store.owner();
   /** An owner with at least one sample: voices are set up. */
   const enrolled = () => {
@@ -105,12 +133,17 @@ export function createVoiceTurns(deps: { lock: Lock; store: VoiceIdStore; tracke
      * The phrase this device was given, said in this turn, by a voice verified as the owner (not carried over):
      * unlocks it. Null when no phrase is waiting or it wasn't said (the turn goes on as usual).
      */
-    phraseUnlock(session: Session, transcript: string, embedding: Embedding | null): { unlocked: boolean; session: Session } | null {
+    phraseUnlock(session: Session, transcript: string, embedding: Embedding | null, audioSeconds = 0): { unlocked: boolean; session: Session } | null {
       // Peek first: a turn that doesn't say it leaves the phrase for the unlock route.
       if (!lock.phraseMatches(session.key, transcript)) return null;
       lock.takePhrase(session.key, transcript);
+      // Waiting out wrong tries, or a long clip: not an unlock (and not a turn either).
+      if (lock.waitMs() > 0 || audioSeconds > PHRASE_MAX_SECONDS) return { unlocked: false, session };
       const raw = identify(embedding, store.profiles(), (id) => store.samples(id), session.deviceKind);
-      if (raw.kind !== "owner") return { unlocked: false, session };
+      if (raw.kind !== "owner") {
+        lock.recordVoiceFailure();
+        return { unlocked: false, session };
+      }
       return { unlocked: true, session: lock.unlock(session, "voice") };
     },
     /**
@@ -119,8 +152,11 @@ export function createVoiceTurns(deps: { lock: Lock; store: VoiceIdStore; tracke
      */
     adapt(session: Session, verdict: VoiceVerdict, embedding: Embedding | null): boolean {
       if (!embedding || verdict.kind !== "owner" || verdict.carried) return false;
-      if (verdict.score < VOICE_THRESHOLDS.adaptAbove || embedding.speechSeconds < VOICE_THRESHOLDS.enrollSpeechSeconds) return false;
+      if (verdict.score < ADAPT_SCORE || embedding.speechSeconds < VOICE_THRESHOLDS.enrollSpeechSeconds) return false;
       if (!lock.unlockedWithPasscode(session.key)) return false;
+      const at = now().getTime();
+      if (at - (adaptedAt.get(session.key) ?? -Infinity) < ADAPT_EVERY_MS) return false;
+      adaptedAt.set(session.key, at);
       store.addSample({ profileId: verdict.profileId, deviceKind: session.deviceKind, embedding: embedding.embedding, model: embedding.model, seconds: embedding.seconds, source: "adapted", score: verdict.score }, now().toISOString());
       return true;
     },
@@ -223,8 +259,9 @@ export function registerVoiceLockRoutes(
   const unlocked = (request: FastifyRequest, reply: FastifyReply, session: Session, method: "passcode" | "voice" | "biometric") => {
     const after = lock.unlock(session, method);
     sendCookie(reply, session, after);
-    // The Mac app's stage is a page in it: the app gets a browser session to hand its web view (cookie `nef_unlock`).
-    const stage = fromNativeClient(request) ? lock.unlock({ key: "local", kind: "local", deviceKind: "browser" }, method) : null;
+    // The Mac app's stage is a page in it: the app gets a browser session to hand its web view (cookie `nef_unlock`),
+    // tied to the Mac app's own (lock.ts `unlockStage`): it replaces the last one and locks with the app.
+    const stage = fromNativeClient(request) && after.kind === "mac" ? lock.unlockStage() : null;
     return { lock: lock.view(after), ...(stage?.cookie ? { stageCookie: { name: UNLOCK_COOKIE, value: stage.cookie } } : {}) };
   };
 
@@ -243,6 +280,10 @@ export function registerVoiceLockRoutes(
     const session = sessionOf(lock, request);
     const parsed = passcodeBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "The passcode is 4 to 8 digits.", reason: "invalid" });
+    // The first passcode: only from the Mac app (or a session already unlocked), never a page or a phone someone picked up.
+    if (!lock.hasPasscode() && !fromNativeClient(request) && !lock.isUnlocked(session.key)) {
+      return reply.code(403).send({ error: "Set the passcode in the Mac app first.", reason: "local-only" });
+    }
     if (lock.hasPasscode() && !lock.freshPasscode(session.key)) {
       if (parsed.data.current === undefined) return reply.code(423).send(PASSCODE_NEEDED);
       const refused = passcodeRefusal(reply, await lock.checkPasscode(parsed.data.current));
@@ -259,6 +300,12 @@ export function registerVoiceLockRoutes(
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? "bad body", reason: "invalid" });
     const { on, idleMinutes, passcode } = parsed.data;
     if (on === true && !lock.hasPasscode()) return reply.code(409).send({ error: "Set a passcode first.", reason: "no-passcode" });
+    // Turning it on: the Mac app, a session that's unlocked, or with the passcode (so nobody else can turn it on to lock the owner out).
+    if (on === true && !lock.on() && !fromNativeClient(request) && !lock.isUnlocked(session.key)) {
+      if (passcode === undefined) return reply.code(423).send(PASSCODE_NEEDED);
+      const refused = passcodeRefusal(reply, await lock.checkPasscode(passcode));
+      if (refused) return refused;
+    }
     if (on === false && lock.on() && !lock.freshPasscode(session.key)) {
       if (passcode === undefined) return reply.code(423).send(PASSCODE_NEEDED);
       const refused = passcodeRefusal(reply, await lock.checkPasscode(passcode));
@@ -278,9 +325,12 @@ export function registerVoiceLockRoutes(
   });
 
   // A phrase to say for a voice unlock: two words, good for a minute, one try.
+  // A page on this Mac with no cookie yet gets one here: the phrase is its own, not shared by every cookieless caller.
   app.get("/api/lock/phrase", async (request, reply) => {
-    const session = sessionOf(lock, request);
+    const asking = sessionOf(lock, request);
     if (!voiceTurns.enrolled()) return reply.code(409).send({ error: "Record your voice in Settings first.", reason: "no-voice" });
+    const session = lock.browserFor(asking);
+    sendCookie(reply, asking, session);
     const asked = (request.query as { lang?: string } | undefined)?.lang;
     const lang = asked === "jp" || asked === "ja" ? "jp" : asked === "en" ? "en" : db.settings.resolve().replyLanguage.value === "jp" ? "jp" : "en";
     return lock.issuePhrase(session, lang);
@@ -303,7 +353,15 @@ export function registerVoiceLockRoutes(
         const wavInfo = readWav(request.body);
         if ("error" in wavInfo) return reply.code(400).send({ error: wavInfo.error, reason: "bad-audio" });
         if (!lock.phrasePending(session.key)) return reply.code(409).send({ error: "Ask for a new phrase, then say it.", reason: "no-phrase" });
+        const waiting = lock.waitMs();
+        if (waiting > 0) return passcodeRefusal(reply, { ok: false, reason: "wait", retryAfterMs: waiting });
+        if (wavInfo.seconds > PHRASE_MAX_SECONDS) {
+          lock.takePhrase(session.key, "");
+          return reply.code(400).send({ error: `Say just the two words: ${PHRASE_MAX_SECONDS} seconds at most.`, reason: "too-long" });
+        }
         const embedding = voiceTurns.embed(request.body);
+        // Handled here too: a failed transcript returns before the embedding is awaited.
+        embedding.catch(() => undefined);
         let transcript: string;
         try {
           transcript = (await transcriber.transcribe(request.body, { prefer: lock.phraseLang(session.key) === "jp" ? "ja" : "en" })).text;
@@ -314,6 +372,11 @@ export function registerVoiceLockRoutes(
         const heard = lock.takePhrase(session.key, transcript) === "heard";
         const voice = await embeddingWithin(embedding, Promise.resolve(), 10_000);
         const verdict = identify(voice, store.profiles(), (id) => store.samples(id), session.deviceKind);
+        // A failed voice unlock is a wrong try: the same counter and waits as the passcode.
+        if (!heard || verdict.kind !== "owner") {
+          const failed = lock.recordVoiceFailure();
+          if (failed.retryAfterMs) return passcodeRefusal(reply, { ok: false, reason: "wait", retryAfterMs: failed.retryAfterMs });
+        }
         if (!heard) return reply.code(401).send({ error: "That didn't match the phrase. Ask for a new one and try again.", reason: "not-heard", heard: transcript });
         if (verdict.kind !== "owner") return reply.code(401).send({ error: "That didn't sound like you. Use your passcode.", reason: verdict.kind === "unsure" ? "unsure" : "not-owner" });
         return unlocked(request, reply, session, "voice");
