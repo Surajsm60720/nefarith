@@ -277,6 +277,12 @@ export function createLiveSpeech(opts: { stallMs?: number } = {}) {
       return sessions.has(aliases.get(id) ?? id);
     },
 
+    /** The stored message a live speech id was kept as (`alias`), if it was. */
+    messageFor(speechId: string): string | undefined {
+      for (const [messageId, id] of aliases) if (id === speechId) return messageId;
+      return undefined;
+    },
+
     /**
      * Drop the live clips of these stored messages (their chat was deleted):
      * clips not yet rendered never are, a render under way keeps no more

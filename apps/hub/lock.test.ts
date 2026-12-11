@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "vitest";
+import {
+  BACKOFF_MINUTES,
+  createLock,
+  createLockStore,
+  DEFAULT_IDLE_MINUTES,
+  FREE_TRIES,
+  hashPasscode,
+  lockedReminder,
+  makePhrase,
+  passcodeMatches,
+  phraseHeard,
+  PHRASE_MS,
+  type Session,
+} from "./lock.ts";
+
+const mac: Session = { key: "mac", kind: "mac", deviceKind: "mac" };
+const phone: Session = { key: "device:p1", kind: "device", deviceKind: "iphone" };
+
+describe("passcode hashing", () => {
+  it("stores only a salted scrypt hash and checks it", async () => {
+    const hash = await hashPasscode("4821");
+    assert.match(hash, /^scrypt\$16384\$8\$1\$/);
+    assert.ok(!hash.includes("4821"));
+    assert.notEqual(hash, await hashPasscode("4821"));
+    assert.equal(await passcodeMatches("4821", hash), true);
+    assert.equal(await passcodeMatches("4822", hash), false);
+  });
+});
+
+describe("attempts and waits", () => {
+  it("allows five tries, then growing waits, kept across a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nef-lock-"));
+    const file = join(dir, "lock.sqlite");
+    let clock = Date.parse("2026-12-11T10:00:00Z");
+    try {
+      const first = createLock({ store: createLockStore(new DatabaseSync(file)), now: () => clock });
+      await first.setPasscode("2468");
+      for (let i = 1; i < FREE_TRIES; i += 1) {
+        const result = await first.checkPasscode("0000");
+        assert.deepEqual(result, { ok: false, reason: "wrong", triesLeft: FREE_TRIES - i });
+      }
+      const fifth = await first.checkPasscode("0000");
+      assert.equal(fifth.ok === false && fifth.reason, "wait");
+      assert.equal(fifth.ok === false && fifth.retryAfterMs, BACKOFF_MINUTES[0] * 60_000);
+
+      // The hub restarts: the count and the wait are still there.
+      const second = createLock({ store: createLockStore(new DatabaseSync(file)), now: () => clock });
+      const during = await second.checkPasscode("2468");
+      assert.equal(during.ok === false && during.reason, "wait");
+      clock += BACKOFF_MINUTES[0] * 60_000 + 1;
+      const sixth = await second.checkPasscode("1111");
+      assert.equal(sixth.ok === false && sixth.retryAfterMs, BACKOFF_MINUTES[1] * 60_000);
+      clock += BACKOFF_MINUTES[1] * 60_000 + 1;
+      assert.deepEqual(await second.checkPasscode("2468"), { ok: true });
+      // A right one clears the count.
+      assert.deepEqual(await second.checkPasscode("9999"), { ok: false, reason: "wrong", triesLeft: FREE_TRIES - 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sessions", () => {
+  it("unlocks per session, times out when idle, and knows a fresh passcode", () => {
+    let clock = 0;
+    const lock = createLock({ store: createLockStore(new DatabaseSync(":memory:")), now: () => clock });
+    lock.setOn(true);
+    assert.equal(lock.privateOk("mac"), false);
+    lock.unlock(mac, "passcode");
+    assert.equal(lock.privateOk("mac"), true);
+    assert.equal(lock.privateOk(phone.key), false);
+    assert.equal(lock.freshPasscode("mac"), true);
+    clock = 6 * 60_000;
+    assert.equal(lock.freshPasscode("mac"), false);
+    lock.touch("mac");
+    clock += DEFAULT_IDLE_MINUTES * 60_000 - 1;
+    assert.equal(lock.isUnlocked("mac"), true);
+    clock += 2;
+    assert.equal(lock.isUnlocked("mac"), false);
+    // Touch ID unlocks but isn't a fresh passcode.
+    lock.unlock(mac, "biometric");
+    assert.equal(lock.freshPasscode("mac"), false);
+    assert.equal(lock.unlockedWithPasscode("mac"), false);
+    // The lock off: everyone sees everything.
+    lock.setOn(false);
+    assert.equal(lock.privateOk(phone.key), true);
+  });
+
+  it("gives an anonymous local caller a browser session on unlock", () => {
+    const lock = createLock({ store: createLockStore(new DatabaseSync(":memory:")) });
+    const after = lock.unlock({ key: "local", kind: "local", deviceKind: "browser" }, "passcode");
+    assert.equal(after.kind, "browser");
+    assert.ok(after.cookie && after.cookie.length >= 30);
+    assert.equal(lock.isUnlocked(after.key), true);
+    assert.equal(lock.isUnlocked("local"), false);
+  });
+});
+
+describe("unlock phrases", () => {
+  it("are two different words, heard in a transcript, one try, for a minute", () => {
+    let clock = 0;
+    const lock = createLock({ store: createLockStore(new DatabaseSync(":memory:")), now: () => clock });
+    const { phrase } = lock.issuePhrase(mac, "en");
+    const [a, b] = phrase.split(" ");
+    assert.ok(a && b && a !== b);
+    assert.equal(lock.phraseMatches("mac", `ok ${a}`), false);
+    assert.equal(lock.phraseMatches("mac", `${a.toUpperCase()}, ${b}!`), true);
+    assert.equal(lock.takePhrase("mac", "something else"), "not-heard");
+    assert.equal(lock.takePhrase("mac", `${a} ${b}`), "none");
+
+    lock.issuePhrase(mac, "en");
+    clock += PHRASE_MS + 1;
+    assert.equal(lock.phrasePending("mac"), false);
+  });
+
+  it("hears Japanese in kana, katakana or kanji", () => {
+    const phrase = { lang: "jp" as const, words: [["さくら", "桜"], ["ねこ", "猫"]] };
+    assert.equal(phraseHeard(phrase, "サクラ、ネコ"), true);
+    assert.equal(phraseHeard(phrase, "桜猫"), true);
+    assert.equal(phraseHeard(phrase, "桜だけ"), false);
+    assert.equal(makePhrase("jp", 0).text.split(" ").length, 2);
+  });
+});
+
+describe("locked reminders", () => {
+  it("say there's a reminder, not what it is", () => {
+    const shown = lockedReminder({ id: 3, text: "Call the bank about the loan", line: "Time to call the bank about the loan.", dueAt: "x" });
+    assert.deepEqual(shown, { id: 3, text: "", line: "You have a reminder.", dueAt: "x", locked: true });
+    assert.equal(lockedReminder({ text: "x", line: "y" }, "jp").line, "リマインダーがあります。");
+  });
+});

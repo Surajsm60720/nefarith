@@ -52,6 +52,10 @@ import type { CameraMode } from "./camera-mode.ts";
 import { createFillTool, screenFields as hubScreenFields, type ScreenFields } from "./form-fill.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
 import { compactRequests, estimateUsd, tokenColumns, type LogUsage } from "./usage.ts";
+import { MEMORY_TOOL_NAMES } from "./memory-tools.ts";
+import { REMINDER_TOOL_NAMES } from "./reminders.ts";
+import { NOTE_TOOL_NAMES } from "./note-tools.ts";
+import { OWNER_TURN, whoLines, type TurnWho } from "./turn-who.ts";
 import type { RequestTokens } from "./pricing.ts";
 
 /** A cast name tag a reply opened with ("[Ellie] …"); never shown or saved. */
@@ -254,7 +258,17 @@ export type SpeakerTurnInput = {
   lookPauseMs?: number;
   /** The owner's request closed: a picture not yet sent is dropped, and one being sent is called off. */
   signal?: AbortSignal;
+  /** Who this turn is from and what it may reach (turn-who.ts); the owner, with everything, when not given. */
+  who?: TurnWho;
+  /** Aborted when the owner interrupts (interrupt.ts): the reply in progress is called off. */
+  cancel?: AbortSignal;
+  /** They cut her last reply off: the line saying so (interrupt.ts `interruptedNote`). */
+  interrupted?: string;
 };
+
+/** Tools that write to the owner's memory, reminders and notes: not offered for words that aren't theirs. */
+const OWNER_WRITE_TOOLS: readonly string[] = [...MEMORY_TOOL_NAMES, ...REMINDER_TOOL_NAMES, ...NOTE_TOOL_NAMES];
+const NOT_HERE = "Not available in this conversation: the owner's things are locked, or these aren't the owner's words. Don't try it again; just talk.";
 
 /** Usage stamped on a finished reply. */
 type ReplyTiming = {
@@ -375,6 +389,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Read per turn: the owner can rename a companion at any time.
     const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
+    /** Guest mode (turn-who.ts): none of the owner's private things, no acting tools, nothing written. */
+    const who = input.who ?? OWNER_TURN;
+    const guarded = !who.private;
+    const ownerWords = who.ownerWords;
     /** The hub's own words about a look, said before her reply (capture.ts). */
     const lead = input.look?.lead;
     /** Read before she speaks: only what came before her. */
@@ -382,13 +400,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Her face reacts the moment the turn starts: a keyword read of the owner's
     // message, sent as a provisional mood. The reply's own first line, decided
     // from the owner's words before she writes anything, replaces it.
-    const history = db.listMessages(thread.id);
-    // The chat so far, read for a hard conversation in progress and a whisper the owner asked for.
-    const chat = history.map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+    // In guest mode only the chat's guest-mode messages: nothing private from earlier in it.
+    const history = guarded ? db.listMessages(thread.id).filter((message) => message.is_private === 0) : db.listMessages(thread.id);
+    // The chat so far, read for a hard conversation in progress and a whisper the owner asked for. A guest's words never count toward the owner's.
+    const chat = history.filter((message) => guarded || !message.from_guest).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
     if (chat.filter((message) => message.role === "user").at(-1)?.text !== content) chat.push({ role: "user", text: content, at: new Date().toISOString() });
     const ownerTurns = chat.filter((message) => message.role === "user");
-    const toChat = (threadId: string) => db.listMessages(threadId).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
-    const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, new Date()) });
+    const toChat = (threadId: string) => db.listMessages(threadId).filter((message) => !message.from_guest).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
+    const care = careFor(chat, { watchFrom: guarded ? null : riskElsewhere(db.listThreads(), toChat, thread.id, new Date()) });
     /**
      * A follow-up speaker in a group round answers after someone else already
      * did: the care hints are for whoever answered first (`chimeInCare`).
@@ -596,6 +615,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         mood: replyMood.mood,
         mood_intensity: replyMood.intensity,
         mood_line: writtenMood,
+        is_private: guarded ? 0 : 1,
         created_at: new Date().toISOString(),
       };
       db.addMessage(assistant);
@@ -609,7 +629,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       else speech.prepareSpeech(assistant, speaker, voiceLocale);
       // Tool calls were applied as they came; directive lines written as text go through the same gates.
       const box = toolbox!;
-      box.applyLines(parsed);
+      // Not the owner's words: memory lines she wrote aren't kept either.
+      if (ownerWords) box.applyLines(parsed);
       const { remembered, completed, updated } = box.effects;
       // She said she'd keep something (or asked to) and nothing landed, even after the nudge (a refused save
       // counts as nothing): tell the owner. A task closed or a correction made is what "noted" may have meant.
@@ -798,12 +819,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         ? [prior.previousOwner, prior.lastReply, content].filter(Boolean).join("\n")
         : content;
     try {
-      syncNotes(cfg.root, cfg.notesDir, db.memory);
+      if (!guarded) syncNotes(cfg.root, cfg.notesDir, db.memory);
     } catch (error) {
       log.warn({ err: error }, "notes sync failed");
     }
     const gushedAbout = gushesAbout(speaker.id, content);
-    const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
+    const recalled = guarded ? [] : db.memory.recallForTurn(recallText, { include: recallAlso });
     // This owner message's turn, as the gateway keys what it read: every companion answering it shares it.
     const outsideTurn = { ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null, replyMessage: assistantId };
     /** Text anyone could have written reached this turn (a file, the screen), asked when she saves. */
@@ -832,10 +853,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const reminderAsk = asksReminder(content);
     const talksReminders = reminderAsk || mentionsReminders(content);
     const talksTime = mentionsTime(content);
-    const listed = talksReminders ? db.reminders.pending(CONTEXT_LIMIT) : null;
+    const listed = talksReminders && !guarded ? db.reminders.pending(CONTEXT_LIMIT) : null;
     // What already went off, so "it's five thirty and no reminder" meets the one she just said.
     const recentFired =
-      talksReminders || talksTime ? db.reminders.recent(new Date(Date.now() - RECENT_FIRED_MS).toISOString(), CONTEXT_LIMIT) : [];
+      (talksReminders || talksTime) && !guarded ? db.reminders.recent(new Date(Date.now() - RECENT_FIRED_MS).toISOString(), CONTEXT_LIMIT) : [];
     reminderBox = createReminderToolbox({
       db,
       ownerText: content,
@@ -849,7 +870,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const remindersBox = reminderBox;
     // Notes: the newest and the best matches when the owner talks about notes (the one to change comes whole),
     // otherwise at most one short note that plainly matches.
-    const noteView = notesForTurn(db, { content, recallText, previousOwner: prior.previousOwner, threadId: thread.id });
+    const noteView: ReturnType<typeof notesForTurn> = guarded ? { lines: [], talks: false } : notesForTurn(db, { content, recallText, previousOwner: prior.previousOwner, threadId: thread.id });
     noteBox = createNoteToolbox({
       db,
       ownerText: content,
@@ -902,7 +923,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // checks, and she's told what came of it (6 Dec: six yeses, nothing called, the event still there).
     let yesLine: string | undefined;
     try {
-      yesLine = await connectorsBox.runYes();
+      // Only the owner's own yes runs a change.
+      if (ownerWords) yesLine = await connectorsBox.runYes();
     } catch (error) {
       log.warn({ err: error }, "running their yes failed");
     }
@@ -913,7 +935,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     let connectorsLine: string | undefined;
     try {
-      connectorsLine = [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
+      connectorsLine = guarded ? undefined : [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }
@@ -923,23 +945,24 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const replyBefore = before.findLast((message) => message.role === "assistant");
     // At a table everyone is present all along: nobody comes in partway.
     const joining = !arrival?.table && !chimeIn && replyBefore != null && replyBefore.agent_id !== speaker.id;
-    const ownerNameKnown = db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
+    const ownerNameKnown = !guarded && db.memory.list({ kind: "preference", status: "active" }).some((memory) => memory.key === "name");
     const macCommand = input.macCommand;
     /** In the Mac app, a window or app ask the hub couldn't read as a plain command: hers to do with control_window. */
     const installed = (input.apps ?? installedApps)();
     const appNamed = appsNamed(content, installed).length > 0;
-    const onMac = (input.client ?? "web") === "macos";
+    // Guest mode reaches nothing on the Mac.
+    const onMac = !guarded && (input.client ?? "web") === "macos";
     /** About a window or another app, not just "move on" or "you're right". */
     const windowTalk =
       (asksWindowChange(content) && (appNamed || /\b(?:it|that|this|window|windows|app|browser|screen)\b/i.test(content))) ||
       ((asksWindowControl(content) || asksToOpen(content)) && (appNamed || /\b(?:window|windows|app|browser|screen)\b/i.test(content)));
     // 4 Dec: "Can you try to maximize it?" and "minimize my current window" named no app, got no pass, and she said "done".
     // 4 Dec: "can you try opening Discord" (installed) got "I can't open other apps": an open ask naming an app counts too.
-    const bridges = input.bridges !== false;
+    const bridges = input.bridges !== false && !guarded;
     const windowAsked = bridges && !macCommand && onMac && ((asksWindowControl(content) && windowTalk) || (asksToOpen(content) && appNamed) || asksArrange(content));
     /** Off in Settings, and they asked for something on their Mac: she says where to turn it on. */
     const bridgesOffAsked = !bridges && onMac && (windowTalk || asksArrange(content) || (asksToOpen(content) && appNamed));
-    const systemControls = input.systemControls !== false;
+    const systemControls = input.systemControls !== false && !guarded;
     /** A plain sound, screen or music command, with that switch off: she says where to turn it on. */
     const systemOffAsked = !systemControls && onMac && (parseMacCommands(content, [], { system: true }).length > 0 || asksSystemNow(content));
     /** About the sound, the screen, the music or Do Not Disturb, in the Mac app, and the hub read no command: hers to do. */
@@ -997,20 +1020,20 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           arrivalNote(arrival.from, arrival.reason, arrival.calledByOwner, arrival.together, speaker, arrival.first || (Boolean(arrival.together) && !roundSoFar.length))
         : undefined,
       memories: recalled,
-      notes: db.memory.notes.search(recallText),
-      savedNotes: { listed: noteView.lines, all: noteView.talks, asked: notesBox.asked, editAsked: notesBox.editAsked, total: noteView.total },
-      friendshipPoints: speaker.id === "capella" ? db.memory.friendship.get().points : undefined,
-      rememberAsked: ownerAskedToRemember(content),
+      notes: guarded ? [] : db.memory.notes.search(recallText),
+      savedNotes: guarded ? undefined : { listed: noteView.lines, all: noteView.talks, asked: ownerWords && notesBox.asked, editAsked: ownerWords && notesBox.editAsked, total: noteView.total },
+      friendshipPoints: speaker.id === "capella" && !guarded ? db.memory.friendship.get().points : undefined,
+      rememberAsked: ownerWords && ownerAskedToRemember(content),
       moodLine: true,
       moment: hints.moment,
       careNotes: hints.notes,
       // Outside a calm chat an old whisper has given way: don't tell her to keep hushing.
       whisper: voice.whisper && (care.level === "calm" || whisperRecent(whisper.askedAgo)),
       // Someone before her this turn already kept it: she isn't told to save it again.
-      statedPreference: statedPreference(content) && !hardTime && !doneBefore.some((line) => line.startsWith("saved")),
+      statedPreference: ownerWords && statedPreference(content) && !hardTime && !doneBefore.some((line) => line.startsWith("saved")),
       joke: looksLikeJoke(content),
-      browserScreens: (input.client ?? "web") === "web" && asksToOpen(content),
-      openAsked: asksToOpen(content),
+      browserScreens: !guarded && (input.client ?? "web") === "web" && asksToOpen(content),
+      openAsked: !guarded && asksToOpen(content),
       playfulScare: playfulScare(content),
       doneThisTurn: doneBefore,
       joining: joining ? content : undefined,
@@ -1037,6 +1060,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           ? { now: Date.now(), timeZone: zone, clock: reminderAsk || talksTime, pending: listed, recent: recentFired }
           : undefined,
       connectors: connectorsLine,
+      who: whoLines(who),
+      interrupted: input.interrupted,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(replyModel())
@@ -1147,9 +1172,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let lookImage: LookAttachment | undefined = input.look?.ok ? { mediaType: input.look.image.mediaType, data: input.look.image.data, label: input.look.label, ...(input.look.readout ? { readout: input.look.readout } : {}) } : undefined;
     let lookNoteLine = input.look?.note ?? input.lookHint ?? "";
     /** They put headphones on (or took them off) a few minutes ago: one line, once, for whoever answers first. */
-    const audioNews = audioOutputs.take() ?? "";
+    const audioNews = guarded ? "" : (audioOutputs.take() ?? "");
     // "Do I have my AirPods on?": where the sound goes, as the Mac last said (10 Dec: "I don't have anything that reads your audio output").
-    const audioLine = asksAudioOutput(content) ? `[context] They're asking about their Mac's sound output. From the hub: ${audioOutputs.answer()}` : audioNews;
+    const audioLine = asksAudioOutput(content) && !guarded ? `[context] They're asking about their Mac's sound output. From the hub: ${audioOutputs.answer()}` : audioNews;
     const attempt = (retry: boolean) => {
       if (lookImage && input.look?.ok) pictureSent = input.look.kind;
       return sendAttempt(retry);
@@ -1172,9 +1197,10 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       speaker: { id: speaker.id, names },
       image: lookImage,
       // Only a reply carrying a picture is called off when they hang up: the picture mustn't arrive after they cancelled.
-      signal: lookImage ? input.signal : undefined,
-      tools: toolsFor(bridges, systemControls),
-      forceToolFirst: forceToolFirst && !retry,
+      // Any reply is called off when they interrupt it (interrupt.ts).
+      signal: lookImage && input.signal ? (input.cancel ? AbortSignal.any([input.signal, input.cancel]) : input.signal) : input.cancel,
+      tools: guarded ? [] : ownerWords ? toolsFor(bridges, systemControls) : toolsFor(bridges, systemControls).filter((tool) => !OWNER_WRITE_TOOLS.includes(tool.name)),
+      forceToolFirst: forceToolFirst && !retry && !guarded,
       onToolCalls: async (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
         emitStep(reader.flush());
@@ -1183,6 +1209,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const results = await Promise.all(
           calls.map((call) => {
             sentBefore.push(sentToMac.length);
+            // Never offered here, so never run, even if a model calls it anyway.
+            if (guarded || (!ownerWords && OWNER_WRITE_TOOLS.includes(call.name))) return Promise.resolve<ToolOutcome>({ content: NOT_HERE, is_error: true, status: "refused" });
             // fill_fields first: it has its own rule for a turn that saw a picture (only the owner's own words).
             if (fillBox.handles(call.name)) return fillBox.apply((call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>);
             return appBox.handles(call.name)
@@ -1238,6 +1266,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
       onQuietText: (text) => gate.addLines(text.split("\n").filter((line) => /^\s*(?:summon|hand_back)\b/i.test(line) && isDirective(line))),
       onEndTurn: () => {
+        // Guest mode has no tools: nothing to make a call for.
+        if (guarded) return null;
         // "I'll open it" with no open_view call opened nothing: one quiet pass to make the call.
         const saidSoFar = parseHandoffDirective(gate.raw()).cleanText;
         // 4 Dec: "Reminders, opening now." with no call slipped past the claim check, so asking for a screen
@@ -1299,7 +1329,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         }
         // "It's in your notes" for "make a note…" with nothing written: one quiet pass to make the call. Forced only
         // when she plainly said it's saved and they plainly asked; a bare "Noted." gets an unforced pass, and only for a plain ask.
-        if (!memoryCheck && notesBox.asked && notesBox.landed() === 0 && box.saveAttempts() === 0) {
+        if (ownerWords && !memoryCheck && notesBox.asked && notesBox.landed() === 0 && box.saveAttempts() === 0) {
           const said = parseHandoffDirective(gate.raw()).cleanText;
           const claim = noteClaim(said);
           const clear = notesBox.strength === "clear";
@@ -1309,6 +1339,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             return claim === "strong" && clear ? { note: noteCorrectiveNote(), requireTool: true as const } : noteCorrectiveNote();
           }
         }
+        // Not the owner's words: no memory or note tools, so no pass to make one.
+        if (!ownerWords) return null;
         // A note written or changed: "I've updated it" and "noted" are about the note.
         if (notesBox.landed() > 0) return null;
         // "I'm fixing it" with no correct_memory call changed nothing: one quiet pass to make the call.

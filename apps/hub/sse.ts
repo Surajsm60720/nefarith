@@ -41,6 +41,8 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
   const native = new Set<FastifyReply>();
   /** Which linked device (devices.ts) opened each stream, so unlinking it can end them. */
   const deviceOf = new Map<FastifyReply, string>();
+  /** Whether each stream may be sent the owner's private things now (lock.ts); a stream without one always may. */
+  const privateOf = new Map<FastifyReply, () => boolean>();
   let ping: NodeJS.Timeout | null = null;
   const stopPing = () => {
     if (ping && !clients.size) {
@@ -50,7 +52,7 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
   };
   return {
     /** Opens a stream on `reply` and sends `initial` first (missed events, re-sent). */
-    connect(reply: FastifyReply, initial: [event: string, data: unknown][] = [], opts: { native?: boolean; deviceId?: string | null } = {}) {
+    connect(reply: FastifyReply, initial: [event: string, data: unknown][] = [], opts: { native?: boolean; deviceId?: string | null; canSeePrivate?: () => boolean } = {}) {
       reply.hijack();
       reply.raw.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
@@ -61,10 +63,12 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
       clients.add(reply);
       if (opts.native) native.add(reply);
       if (opts.deviceId) deviceOf.set(reply, opts.deviceId);
+      if (opts.canSeePrivate) privateOf.set(reply, opts.canSeePrivate);
       reply.raw.on("close", () => {
         clients.delete(reply);
         const wasNative = native.delete(reply);
         deviceOf.delete(reply);
+        privateOf.delete(reply);
         stopPing();
         // The Mac app's last stream: it quit or lost the hub (camera mode ends, app.ts).
         if (wasNative && !native.size) args.onNativeGone?.();
@@ -83,10 +87,11 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
     /**
      * The same event, worded per stream: `data` gets the linked device that opened it, or null
      * for this machine (the Mac app, its stage, a browser here). Used where the answer differs,
-     * like which device plays her voice (speaker.ts).
+     * like which device plays her voice (speaker.ts). `privateOk`: the stream may be sent the owner's
+     * private things (the lock is off, or its session is unlocked).
      */
-    broadcastEach(event: string, data: (deviceId: string | null) => unknown) {
-      for (const client of clients) writeSse(client, event, data(deviceOf.get(client) ?? null));
+    broadcastEach(event: string, data: (deviceId: string | null, privateOk: boolean) => unknown) {
+      for (const client of clients) writeSse(client, event, data(deviceOf.get(client) ?? null, privateOf.get(client)?.() ?? true));
     },
     /** Has this linked device (or this machine, for null) a stream open? */
     hasStream(deviceId: string | null): boolean {
@@ -112,6 +117,7 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
       for (const [client, id] of deviceOf) {
         if (id !== deviceId) continue;
         deviceOf.delete(client);
+        privateOf.delete(client);
         clients.delete(client);
         native.delete(client);
         if (!client.raw.writableEnded) client.raw.end();
@@ -128,6 +134,7 @@ export function createEventStream(args: { pingMs?: number; onNativeGone?: () => 
       clients.clear();
       native.clear();
       deviceOf.clear();
+      privateOf.clear();
       stopPing();
     },
   };

@@ -243,6 +243,10 @@ export function turnContext(args: {
    * so she knows without a tool round. Trailing like the rest, so the cached prefix is untouched.
    */
   connectors?: string;
+  /** Who she's talking with and what's locked (turn-who.ts `whoLines`), already worded. */
+  who?: string[];
+  /** They cut her last reply off (interrupt.ts `interruptedNote`), already worded. */
+  interrupted?: string;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -251,6 +255,8 @@ export function turnContext(args: {
     const lane = laneReminder(args.speakerId);
     if (lane) lines.push(`[context] ${lane}`);
   }
+  if (args.who?.length) lines.push(...args.who);
+  if (args.interrupted) lines.push(args.interrupted);
   for (const memory of args.memories) lines.push(`${memoryLabel(memory)} ${memory.content}`);
   for (const note of args.notes) lines.push(`[doc ${note.path}] ${note.body.replace(/\s+/g, " ").slice(0, 700)}`);
   if (args.savedNotes) {

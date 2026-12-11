@@ -60,6 +60,11 @@ import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usag
 import { dayKey, eventDetail, safeTimeZone, usageCsv, usageReport } from "./usage-report.ts";
 import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
+import { createLock, lockedReminder } from "./lock.ts";
+import { createEmbedder, createIdentityTracker, type Embedder } from "./voice-id.ts";
+import { createVoiceTurns, LOCKED, registerLockGuard, registerVoiceLockRoutes, sessionOf } from "./voice-lock-routes.ts";
+import { applyInterrupt, interruptedNote, interruptSchema, type Interrupt } from "./interrupt.ts";
+import type { TakeThread } from "./listen.ts";
 
 /** `roundtable`: "Invite everyone", a chat where all five are present (roundtable.ts). */
 const threadBody = z.object({ title: z.string().optional(), roundtable: z.boolean().optional() });
@@ -95,6 +100,8 @@ const messageBody = z.object({
   content: z.string().trim().min(1).max(20_000),
   /** Speak the reply while it streams. */
   speak: z.boolean().optional(),
+  /** They talked over her reply (interrupt.ts): what was playing and what they heard of it. */
+  interrupted: interruptSchema.optional(),
 });
 
 const blankToUndefined = (value: unknown) => (value === "" ? undefined : value);
@@ -169,6 +176,8 @@ type Deps = {
   agents: Map<AgentId, AgentRecord>;
   /** Speech-to-text; defaults to the local voice server. */
   transcriber?: Transcriber;
+  /** Speaker embeddings for knowing voices (voice-id.ts); defaults to the local voice server. */
+  embedder?: Embedder;
   /** English glosses of Japanese lines; defaults to Haiku through the hub's key. */
   translate?: Translate;
   /** Undo window for deleted chats; defaults to UNDO_MS. */
@@ -224,6 +233,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
   // Then who: this machine as before, other machines only with a linked device's token (device-routes.ts).
   registerDeviceAuth(app, { devices: db.devices, now: deps.now });
+  // Then the lock (lock.ts): who is asking for it, and 423 on private routes while locked.
+  const lock = createLock({ store: db.lock, now: deps.now ? () => deps.now!().getTime() : undefined });
+  registerLockGuard(app, { lock });
   const logUsage = createUsageLog(db);
   const speech = createSpeechJobs({
     cfg,
@@ -264,6 +276,37 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now: deps.now,
   });
   const turnLock = createTurnLock();
+  // Knowing voices (voice-id.ts): who a spoken turn is from, carried a few minutes per device.
+  const embedder = deps.embedder ?? createEmbedder(cfg);
+  const identity = createIdentityTracker(deps.now ? () => deps.now!().getTime() : undefined);
+  const voiceTurns = createVoiceTurns({ lock, store: db.voiceId, tracker: identity, embedder, db, logUsage, now: deps.now });
+  const transcriber = deps.transcriber ?? createTranscriber(cfg);
+  /**
+   * Takes the chat for a new turn. With an interruption, the turn still running in it is called off
+   * first, and her reply is cut back to what they heard (interrupt.ts).
+   */
+  const takeThread: TakeThread = async (threadId: string, interrupt: Interrupt | null) => {
+    if (!interrupt) {
+      const release = turnLock.acquire(threadId);
+      return release ? { release } : null;
+    }
+    // Stop the voice first: the server is free for what comes next even while the turn winds down.
+    liveSpeech.stop(interrupt.speechIds);
+    try {
+      db.connectors.speechStopped(interrupt.speechIds);
+    } catch {
+      // Stopping the voice comes first either way.
+    }
+    const release = await turnLock.takeOver(threadId);
+    if (!release) return null;
+    try {
+      const applied = applyInterrupt({ db, liveSpeech, forgetAudio: (ids) => speechCache.forget(ids) }, threadId, interrupt);
+      return { release, interrupted: applied ? interruptedNote(applied.heard) : undefined };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  };
   const glosser = createGlosser({
     store: db.glosses,
     getMessage: (id) => db.getMessage(id),
@@ -274,9 +317,17 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     db,
     runTurn,
     turnLock,
-    transcriber: deps.transcriber ?? createTranscriber(cfg),
+    transcriber,
     logUsage,
+    takeThread,
+    voice: voiceTurns,
+    lock,
   });
+  registerVoiceLockRoutes(app, { db, lock, store: db.voiceId, tracker: identity, embedder, transcriber, voiceTurns, now: deps.now });
+  /** May this request see the owner's private things: the lock is off, or its session is unlocked. */
+  const privateOk = (request: FastifyRequest) => lock.privateOk(sessionOf(lock, request).key);
+  /** A locked request asking for a message with private things in it: 423. */
+  const lockedMessage = (request: FastifyRequest, message: Message | undefined) => Boolean(message && message.is_private !== 0 && !privateOk(request));
 
   function agentForMessage(message: Message): AgentRecord {
     if (message.agent_id && isAgentId(message.agent_id)) {
@@ -504,9 +555,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     };
   });
 
-  app.get("/api/threads", async () => {
-    return { threads: db.listThreads() };
+  app.get("/api/threads", async (request) => {
+    const threads = db.listThreads();
+    if (privateOk(request)) return { threads };
+    // Locked: a chat with private things in it shows, but not its title (`locked`), and opening it is 423.
+    const closed = db.privateThreadIds();
+    return { threads: threads.map((thread) => (closed.has(thread.id) ? { ...thread, title: "Locked chat", locked: true } : thread)) };
   });
+
+  /** While locked, a chat with private things in it can't be renamed, deleted or brought back either. */
+  const lockedOut = (request: FastifyRequest, ids: string[]) => !privateOk(request) && ids.some((id) => db.threadHasPrivate(id));
 
   app.post("/api/threads", async (request, reply) => {
     const parsed = threadBody.safeParse(request.body ?? {});
@@ -522,6 +580,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const thread = db.getThread(id);
     if (!thread) return reply.code(404).send({ error: "Thread not found" });
+    if (!privateOk(request) && db.threadHasPrivate(thread.id)) return reply.code(423).send(LOCKED);
     // Glosses ride alongside, for display; they are never part of a message or a model turn.
     return { thread, messages: db.listMessages(thread.id).map(forClient), glosses: db.glosses.forThread(thread.id) };
   });
@@ -530,6 +589,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const thread = db.getThread(id);
     if (!thread) return reply.code(404).send({ error: "Thread not found", reason: "not-found" });
+    if (lockedOut(request, [thread.id])) return reply.code(423).send(LOCKED);
     const parsed = sessionBody.safeParse(request.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
@@ -575,11 +635,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   for (const pending of db.listDeletedThreads()) schedulePurge(Date.parse(pending.deleted_at) + undoMs - Date.now());
 
   /** What can still be undone, so a reloaded page can offer Undo again for the time left. */
-  app.get("/api/threads/deleted", async () => ({
-    now: new Date().toISOString(),
-    undoMs,
-    deleted: db.listDeletedThreads().map((thread) => ({ ...thread, purgeAt: purgeAtFor(thread.deleted_at) })),
-  }));
+  app.get("/api/threads/deleted", async (request) => {
+    // Locked: a deleted chat with private things in it shows without its title, like the chat list.
+    const closed = privateOk(request) ? null : db.privateThreadIds();
+    return {
+      now: new Date().toISOString(),
+      undoMs,
+      deleted: db.listDeletedThreads().map((thread) => ({ ...thread, ...(closed?.has(thread.id) ? { title: "Locked chat", locked: true } : {}), purgeAt: purgeAtFor(thread.deleted_at) })),
+    };
+  });
   // ---- Reminders: the scheduler fires them into their chat and onto the push channel. ----
 
   // The Mac app's last event stream closed (it quit, or lost the hub): camera mode can't be on without it.
@@ -598,7 +662,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     intervalMs: deps.reminderIntervalMs,
     emit: (event, data) => {
       // Every app shows it; only the speaker's says it (`speakHere`).
-      events.broadcastEach(event, (deviceId) => ({ ...data, speakHere: speakerRoutes.saysReminder(data, deviceId) }));
+      // A locked stream hears that there's a reminder, not what it says (lock.ts `lockedReminder`).
+      const lang = db.settings.resolve().replyLanguage.value === "jp" ? "jp" : "en";
+      events.broadcastEach(event, (deviceId, privateOk) => {
+        const shown = { ...data, speakHere: speakerRoutes.saysReminder(data, deviceId) };
+        return privateOk ? shown : lockedReminder(shown, lang);
+      });
       logUsage({
         kind: "info",
         thread_id: data.threadId,
@@ -671,6 +740,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       ];
     },
     speakHere: (reminder, deviceId) => speakerRoutes.saysReminder(reminder, deviceId),
+    privacy: {
+      canSeePrivate: (request) => {
+        const key = sessionOf(lock, request).key;
+        return () => lock.privateOk(key);
+      },
+      lockedReminder: (event) => lockedReminder(event, db.settings.resolve().replyLanguage.value === "jp" ? "jp" : "en"),
+    },
   });
   registerNoteRoutes(app, { db, events, now });
   // Chats, memories and reminders changed anywhere: open apps refresh (live-changes.ts).
@@ -736,6 +812,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.delete("/api/threads/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
     if (!db.getThread(id)) return reply.code(404).send({ error: "That chat isn't there anymore.", reason: "not-found" });
+    if (lockedOut(request, [id])) return reply.code(423).send(LOCKED);
     return deleteThreads(reply, [id]);
   });
 
@@ -748,13 +825,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
     if ("olderThanDays" in parsed.data) {
       const cutoff = new Date(Date.now() - parsed.data.olderThanDays * DAY_MS).toISOString();
-      return deleteThreads(reply, db.threadIdsInactiveSince(cutoff));
+      const old = db.threadIdsInactiveSince(cutoff);
+      if (lockedOut(request, old)) return reply.code(423).send(LOCKED);
+      return deleteThreads(reply, old);
     }
     const ids = [...new Set(parsed.data.ids)];
     const missing = ids.filter((id) => !db.getThread(id));
     if (missing.length) {
       return reply.code(404).send({ error: "Some of those chats aren't there anymore.", reason: "not-found", missing });
     }
+    if (lockedOut(request, ids)) return reply.code(423).send(LOCKED);
     return deleteThreads(reply, ids);
   });
 
@@ -769,6 +849,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/threads/:id/restore", async (request, reply) => {
     const { id } = request.params as { id: string };
     const found = db.findThread(id);
+    if (lockedOut(request, [id])) return reply.code(423).send(LOCKED);
     if (found && !found.deleted_at) return reply.code(409).send({ error: "That chat wasn't deleted.", reason: "not-deleted" });
     return restoreThreads(reply, [id]);
   });
@@ -776,6 +857,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/threads/restore", async (request, reply) => {
     const parsed = restoreThreadsBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send ids: the chats to bring back.", reason: "invalid" });
+    if (lockedOut(request, parsed.data.ids)) return reply.code(423).send(LOCKED);
     return restoreThreads(reply, parsed.data.ids);
   });
 
@@ -825,8 +907,12 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
     const parsed = messageBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "content required" });
-    const release = turnLock.acquire(thread.id);
-    if (!release) return reply.code(409).send(THREAD_BUSY);
+    const taken = await takeThread(thread.id, parsed.data.interrupted ?? null);
+    if (!taken) return reply.code(409).send(THREAD_BUSY);
+    const release = taken.release;
+    // Typed: the owner's tone; their private things only from an unlocked device while the lock is on.
+    const session = sessionOf(lock, request);
+    const who = voiceTurns.who(session, null);
     const sse = lazySse(reply);
     // The page hung up (Escape, a new message): a screen or camera picture not yet sent goes nowhere.
     const hangUp = new AbortController();
@@ -839,6 +925,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         content: parsed.data.content,
         source: "typed",
         trigger: "typed",
+        who,
+        cancel: release.signal,
+        interrupted: taken.interrupted,
         signal: hangUp.signal,
         speak: parsed.data.speak === true,
         // Only this machine can be the Mac app (it carries out Mac actions); a phone saying so is a page.
@@ -1024,6 +1113,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   // English under a Japanese line. Idempotent: the first call translates and stores, later ones read.
   app.post("/api/messages/:id/gloss", async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (lockedMessage(request, db.getMessage(id))) return reply.code(423).send(LOCKED);
     const result = await glosser.glossFor(id);
     if (result.status === "not-found") return reply.code(404).send({ error: "Message not found" });
     if (result.status === "not-japanese") return { messageId: id, gloss: null, reason: "not-japanese" };
@@ -1053,6 +1143,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.post("/api/messages/:id/prepare-speech", async (request, reply) => {
     const { id } = request.params as { id: string };
     const message = db.getMessage(id);
+    if (lockedMessage(request, message)) return reply.code(423).send(LOCKED);
     if (!message || message.role !== "assistant") {
       return reply.code(404).send({ error: "Assistant message not found" });
     }
@@ -1079,6 +1170,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!message || message.thread_id !== thread.id || message.role !== "assistant") {
       return reply.code(404).send({ error: "No assistant reply to say yet" });
     }
+    if (lockedMessage(request, message)) return reply.code(423).send(LOCKED);
 
     const locale =
       parsed.success && parsed.data.voiceLocale && isVoiceLocale(parsed.data.voiceLocale)

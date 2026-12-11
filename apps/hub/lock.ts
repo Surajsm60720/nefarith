@@ -1,0 +1,364 @@
+import { randomBytes, randomInt, scrypt as scryptCallback, timingSafeEqual, type ScryptOptions } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import type { FastifyRequest } from "fastify";
+import { fromNativeClient } from "./connectors/routes.ts";
+import { isLocalRequest } from "./devices.ts";
+import type { DeviceKind } from "./voice-id.ts";
+
+/**
+ * "Lock memories and reminders" (docs/apps/ARCHITECTURE.md, "Knowing your voice, the lock, and interrupting").
+ *
+ * A privacy screen against people in the room, not against malware on this Mac: the database is
+ * plain SQLite and calls from this machine are trusted. The passcode is the real lock; a voice
+ * unlock needs the owner's voice saying a fresh phrase this hub just issued to that device.
+ *
+ * Unlocked is per session: the Mac app, a linked device (by its token), or a browser on this Mac
+ * (an HttpOnly cookie issued on unlock). Sessions live in memory: a hub restart locks everything.
+ */
+
+export const PASSCODE = /^\d{4,8}$/;
+/** Tries before the waits start, and the waits after each further wrong one. */
+export const FREE_TRIES = 5;
+export const BACKOFF_MINUTES = [1, 5, 15, 60] as const;
+export const DEFAULT_IDLE_MINUTES = 10;
+/** Turning the lock off or changing the passcode needs the passcode this recently. */
+export const FRESH_PASSCODE_MS = 5 * 60_000;
+export const PHRASE_MS = 60_000;
+export const UNLOCK_COOKIE = "nef_unlock";
+
+export type SessionKind = "mac" | "device" | "browser" | "local";
+export type Session = { key: string; kind: SessionKind; deviceKind: DeviceKind; cookie?: string };
+export type UnlockMethod = "passcode" | "voice" | "biometric";
+
+const SCRYPT = { N: 16_384, r: 8, p: 1, keylen: 32 } as const;
+
+function scrypt(password: string, salt: Buffer, keylen: number, options: ScryptOptions): Promise<Buffer> {
+  return new Promise((done, fail) => scryptCallback(password, salt, keylen, options, (error, key) => (error ? fail(error) : done(key))));
+}
+
+export async function hashPasscode(code: string): Promise<string> {
+  const salt = randomBytes(16);
+  const key = await scrypt(code, salt, SCRYPT.keylen, { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString("base64")}$${key.toString("base64")}`;
+}
+
+export async function passcodeMatches(code: string, stored: string): Promise<boolean> {
+  const [scheme, n, r, p, salt, hash] = stored.split("$");
+  if (scheme !== "scrypt" || !salt || !hash) return false;
+  const expected = Buffer.from(hash, "base64");
+  const key = await scrypt(code, Buffer.from(salt, "base64"), expected.length, { N: Number(n), r: Number(r), p: Number(p) });
+  return key.length === expected.length && timingSafeEqual(key, expected);
+}
+
+/** The lock's lasting state, in the hub's database. The passcode only ever as a scrypt hash. */
+export function createLockStore(db: DatabaseSync) {
+  db.exec(`CREATE TABLE IF NOT EXISTS lock_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  const get = (key: string) => (db.prepare(`SELECT value FROM lock_state WHERE key = ?`).get(key) as { value: string } | undefined)?.value ?? null;
+  const set = (key: string, value: string | null) => {
+    if (value === null) db.prepare(`DELETE FROM lock_state WHERE key = ?`).run(key);
+    else db.prepare(`INSERT INTO lock_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(key, value);
+  };
+  return {
+    passcodeHash: () => get("passcode"),
+    setPasscodeHash: (hash: string | null) => set("passcode", hash),
+    on: () => get("on") === "1",
+    setOn: (on: boolean) => set("on", on ? "1" : "0"),
+    idleMinutes: () => {
+      const value = Number(get("idle_minutes"));
+      return Number.isInteger(value) && value > 0 ? value : DEFAULT_IDLE_MINUTES;
+    },
+    setIdleMinutes: (minutes: number) => set("idle_minutes", String(minutes)),
+    /** Wrong passcodes in a row, hub-wide, kept across restarts. */
+    failures: () => Number(get("failures") ?? 0) || 0,
+    blockedUntil: () => {
+      const value = get("blocked_until");
+      return value ? Date.parse(value) : 0;
+    },
+    recordFailure(nowMs: number): { failures: number; blockedUntil: number } {
+      const failures = this.failures() + 1;
+      set("failures", String(failures));
+      let blockedUntil = 0;
+      if (failures >= FREE_TRIES) {
+        const minutes = BACKOFF_MINUTES[Math.min(failures - FREE_TRIES, BACKOFF_MINUTES.length - 1)]!;
+        blockedUntil = nowMs + minutes * 60_000;
+        set("blocked_until", new Date(blockedUntil).toISOString());
+      }
+      return { failures, blockedUntil };
+    },
+    clearFailures() {
+      set("failures", null);
+      set("blocked_until", null);
+    },
+  };
+}
+
+export type LockStore = ReturnType<typeof createLockStore>;
+
+/** Two short words to say, per reply language: easy to hear, hard to guess within a minute. */
+const EN_WORDS = [
+  "amber", "anchor", "apple", "arrow", "autumn", "bamboo", "banjo", "basil", "beacon", "berry", "biscuit", "blossom",
+  "bridge", "bronze", "cactus", "candle", "canyon", "carrot", "castle", "cedar", "cherry", "cinnamon", "clover", "cobalt",
+  "comet", "copper", "coral", "cricket", "crystal", "dolphin", "dragon", "falcon", "feather", "forest", "garden", "ginger",
+  "glacier", "harbor", "hazel", "honey", "island", "jasmine", "jungle", "kettle", "lantern", "lemon", "lily", "magnet",
+  "maple", "marble", "meadow", "mango", "meteor", "mirror", "nutmeg", "ocean", "olive", "orchid", "otter", "panda",
+  "parrot", "pebble", "pepper", "pillow", "planet", "pumpkin", "rabbit", "raven", "river", "rocket", "saddle", "salmon",
+  "silver", "sparrow", "spider", "sunset", "thunder", "tiger", "tulip", "velvet", "violin", "walnut", "willow", "window",
+];
+/** Japanese words, each with the spellings a transcript may use (katakana is matched as hiragana). */
+const JP_WORDS: { say: string; match: string[] }[] = [
+  { say: "りんご", match: ["りんご", "林檎"] },
+  { say: "さくら", match: ["さくら", "桜"] },
+  { say: "うみ", match: ["うみ", "海"] },
+  { say: "やま", match: ["やま", "山"] },
+  { say: "そら", match: ["そら", "空"] },
+  { say: "ほし", match: ["ほし", "星"] },
+  { say: "つき", match: ["つき", "月"] },
+  { say: "かぜ", match: ["かぜ", "風"] },
+  { say: "はな", match: ["はな", "花"] },
+  { say: "ねこ", match: ["ねこ", "猫"] },
+  { say: "いぬ", match: ["いぬ", "犬"] },
+  { say: "とり", match: ["とり", "鳥"] },
+  { say: "くも", match: ["くも", "雲"] },
+  { say: "かわ", match: ["かわ", "川"] },
+  { say: "もり", match: ["もり", "森"] },
+  { say: "ゆき", match: ["ゆき", "雪"] },
+  { say: "あめ", match: ["あめ", "雨", "飴"] },
+  { say: "みかん", match: ["みかん", "蜜柑"] },
+  { say: "たまご", match: ["たまご", "卵", "玉子"] },
+  { say: "かがみ", match: ["かがみ", "鏡"] },
+  { say: "まくら", match: ["まくら", "枕"] },
+  { say: "ぶどう", match: ["ぶどう", "葡萄"] },
+  { say: "めがね", match: ["めがね", "眼鏡"] },
+  { say: "でんしゃ", match: ["でんしゃ", "電車"] },
+  { say: "ひこうき", match: ["ひこうき", "飛行機"] },
+  { say: "ふうせん", match: ["ふうせん", "風船"] },
+  { say: "たいよう", match: ["たいよう", "太陽"] },
+  { say: "にじ", match: ["にじ", "虹"] },
+  { say: "こおり", match: ["こおり", "氷"] },
+  { say: "かえる", match: ["かえる", "蛙"] },
+  { say: "うさぎ", match: ["うさぎ", "兎"] },
+  { say: "きつね", match: ["きつね", "狐"] },
+];
+
+const toHiragana = (text: string) => text.replace(/[ァ-ヶ]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0x60));
+const plain = (text: string) => toHiragana(text.normalize("NFKC").toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, " ");
+
+type Phrase = { text: string; lang: "en" | "jp"; words: string[][]; expires: number };
+
+export function makePhrase(lang: "en" | "jp", nowMs: number): Phrase {
+  if (lang === "jp") {
+    const first = randomInt(JP_WORDS.length);
+    let second = randomInt(JP_WORDS.length - 1);
+    if (second >= first) second += 1;
+    const pick = [JP_WORDS[first]!, JP_WORDS[second]!];
+    return { text: pick.map((word) => word.say).join(" "), lang, words: pick.map((word) => word.match.map(toHiragana)), expires: nowMs + PHRASE_MS };
+  }
+  const first = randomInt(EN_WORDS.length);
+  let second = randomInt(EN_WORDS.length - 1);
+  if (second >= first) second += 1;
+  const pick = [EN_WORDS[first]!, EN_WORDS[second]!];
+  return { text: pick.join(" "), lang, words: pick.map((word) => [word]), expires: nowMs + PHRASE_MS };
+}
+
+/** Both words heard, in the transcript (whole words in English, anywhere in Japanese). */
+export function phraseHeard(phrase: Pick<Phrase, "lang" | "words">, transcript: string): boolean {
+  const heard = plain(transcript);
+  if (phrase.lang === "en") {
+    const words = new Set(heard.split(" ").filter(Boolean));
+    return phrase.words.every((spellings) => spellings.some((word) => words.has(word)));
+  }
+  const joined = heard.replace(/\s+/g, "");
+  return phrase.words.every((spellings) => spellings.some((word) => joined.includes(word)));
+}
+
+function cookieValue(request: Pick<FastifyRequest, "headers">, name: string): string | null {
+  const cookie = request.headers.cookie;
+  if (typeof cookie !== "string") return null;
+  for (const part of cookie.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq >= 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim() || null;
+  }
+  return null;
+}
+
+export function unlockCookie(id: string): string {
+  return `${UNLOCK_COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/`;
+}
+export function clearedUnlockCookie(): string {
+  return `${UNLOCK_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+}
+
+type Unlocked = { until: number; method: UnlockMethod; passcodeAt: number | null };
+
+/**
+ * The lock as the hub runs it: lasting state from `store`, unlocked sessions and spoken phrases in memory.
+ */
+export function createLock(deps: { store: LockStore; now?: () => number }) {
+  const { store } = deps;
+  const now = deps.now ?? Date.now;
+  const unlocked = new Map<string, Unlocked>();
+  const phrases = new Map<string, Phrase>();
+  /** Browser sessions on this Mac, by cookie id. */
+  const browsers = new Set<string>();
+  const idleMs = () => store.idleMinutes() * 60_000;
+
+  const lock = {
+    on: () => store.on(),
+    hasPasscode: () => store.passcodeHash() !== null,
+    idleMinutes: () => store.idleMinutes(),
+
+    /**
+     * Who is asking: the Mac app (local, `x-nef-client: macos`, no Origin), a linked device (its token),
+     * a browser on this Mac with an unlock cookie, or anything else on this Mac (`local`, never unlocked).
+     */
+    session(request: FastifyRequest): Session {
+      if (fromNativeClient(request)) return { key: "mac", kind: "mac", deviceKind: "mac" };
+      if (request.device) {
+        return { key: `device:${request.device.id}`, kind: "device", deviceKind: request.device.platform === "ios" ? "iphone" : "browser" };
+      }
+      const cookie = isLocalRequest(request) ? cookieValue(request, UNLOCK_COOKIE) : null;
+      if (cookie && browsers.has(cookie)) return { key: `browser:${cookie}`, kind: "browser", deviceKind: "browser", cookie };
+      return { key: "local", kind: "local", deviceKind: "browser" };
+    },
+
+    /** Unlocked, and not idle past the timeout. */
+    isUnlocked(key: string): boolean {
+      const entry = unlocked.get(key);
+      if (!entry) return false;
+      if (entry.until <= now()) {
+        unlocked.delete(key);
+        return false;
+      }
+      return true;
+    },
+    /** May this session see private things: the lock is off, or it's unlocked. */
+    privateOk(key: string): boolean {
+      return !store.on() || lock.isUnlocked(key);
+    },
+    /** A request from an unlocked session keeps it unlocked for another idle period. */
+    touch(key: string) {
+      const entry = unlocked.get(key);
+      if (entry && entry.until > now()) entry.until = now() + idleMs();
+    },
+    until(key: string): string | null {
+      return lock.isUnlocked(key) ? new Date(unlocked.get(key)!.until).toISOString() : null;
+    },
+    /** Unlocked, and the passcode was typed in this session at some point (not only a voice or Touch ID). */
+    unlockedWithPasscode(key: string): boolean {
+      return lock.isUnlocked(key) && unlocked.get(key)!.passcodeAt != null;
+    },
+    /** Unlocked with the passcode in the last five minutes: needed to change it or turn the lock off. */
+    freshPasscode(key: string): boolean {
+      const at = lock.isUnlocked(key) ? unlocked.get(key)!.passcodeAt : null;
+      return at != null && now() - at <= FRESH_PASSCODE_MS;
+    },
+    /**
+     * Unlocks a session. A browser without a session yet gets one: the caller sets the cookie.
+     * `local` (curl, a page with no cookie) is turned into a browser session.
+     */
+    unlock(session: Session, method: UnlockMethod): Session {
+      let target = session;
+      if (session.kind === "local") {
+        const id = randomBytes(24).toString("base64url");
+        browsers.add(id);
+        target = { key: `browser:${id}`, kind: "browser", deviceKind: "browser", cookie: id };
+      }
+      const previous = unlocked.get(target.key);
+      unlocked.set(target.key, {
+        until: now() + idleMs(),
+        method,
+        passcodeAt: method === "passcode" ? now() : (previous?.passcodeAt ?? null),
+      });
+      return target;
+    },
+    lockSession(session: Session) {
+      unlocked.delete(session.key);
+      if (session.cookie) browsers.delete(session.cookie);
+    },
+    lockAll() {
+      unlocked.clear();
+      browsers.clear();
+      phrases.clear();
+    },
+
+    /** Checks a passcode against the hub-wide attempt counter. */
+    async checkPasscode(code: string): Promise<{ ok: true } | { ok: false; reason: "no-passcode" | "wrong" | "wait"; retryAfterMs?: number; triesLeft?: number }> {
+      const hash = store.passcodeHash();
+      if (!hash) return { ok: false, reason: "no-passcode" };
+      const blocked = store.blockedUntil();
+      if (blocked > now()) return { ok: false, reason: "wait", retryAfterMs: blocked - now() };
+      if (!PASSCODE.test(code) || !(await passcodeMatches(code, hash))) {
+        const { failures, blockedUntil } = store.recordFailure(now());
+        if (blockedUntil) return { ok: false, reason: "wait", retryAfterMs: blockedUntil - now() };
+        return { ok: false, reason: "wrong", triesLeft: Math.max(0, FREE_TRIES - failures) };
+      }
+      store.clearFailures();
+      return { ok: true };
+    },
+    async setPasscode(code: string) {
+      store.setPasscodeHash(await hashPasscode(code));
+      store.clearFailures();
+    },
+    /** "Forgot passcode", from the Mac app only: no passcode, the lock off, every session locked. */
+    resetPasscode() {
+      store.setPasscodeHash(null);
+      store.clearFailures();
+      store.setOn(false);
+      lock.lockAll();
+    },
+    setOn(on: boolean) {
+      store.setOn(on);
+    },
+    setIdleMinutes(minutes: number) {
+      store.setIdleMinutes(minutes);
+    },
+
+    /** A new phrase for this session to say (the last one stops counting). */
+    issuePhrase(session: Session, lang: "en" | "jp"): { phrase: string; lang: "en" | "jp"; expiresAt: string } {
+      const phrase = makePhrase(lang, now());
+      phrases.set(session.key, phrase);
+      return { phrase: phrase.text, lang, expiresAt: new Date(phrase.expires).toISOString() };
+    },
+    /** A phrase is waiting for this session and hasn't run out. */
+    phrasePending(key: string): boolean {
+      const phrase = phrases.get(key);
+      if (phrase && phrase.expires > now()) return true;
+      phrases.delete(key);
+      return false;
+    },
+    /** The waiting phrase's language, to hear it in. */
+    phraseLang(key: string): "en" | "jp" | null {
+      return lock.phrasePending(key) ? phrases.get(key)!.lang : null;
+    },
+    /** Is this session's waiting phrase in `transcript`? Doesn't use it up. */
+    phraseMatches(key: string, transcript: string): boolean {
+      return lock.phrasePending(key) && phraseHeard(phrases.get(key)!, transcript);
+    },
+    /**
+     * Was this session's phrase said in `transcript`? Any answer uses the phrase up: one try per phrase.
+     * "none" when there's no phrase waiting (or it ran out).
+     */
+    takePhrase(key: string, transcript: string): "heard" | "not-heard" | "none" {
+      const phrase = phrases.get(key);
+      phrases.delete(key);
+      if (!phrase || phrase.expires <= now()) return "none";
+      return phraseHeard(phrase, transcript) ? "heard" : "not-heard";
+    },
+    view(session: Session) {
+      return { on: store.on(), unlocked: lock.isUnlocked(session.key), until: lock.until(session.key), hasPasscode: lock.hasPasscode(), idleMinutes: store.idleMinutes() };
+    },
+  };
+  return lock;
+}
+
+export type Lock = ReturnType<typeof createLock>;
+
+/**
+ * A fired reminder as a locked device gets it: that there is one, not what it says. Spoken alerts say
+ * `line` ("You have a reminder."); notifications show it too. The full event comes once unlocked
+ * (GET /api/reminders).
+ */
+export function lockedReminder<T extends object>(event: T, lang: "en" | "jp" = "en"): T {
+  const line = lang === "jp" ? "リマインダーがあります。" : "You have a reminder.";
+  return { ...event, text: "", line, locked: true };
+}

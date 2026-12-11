@@ -37,6 +37,7 @@ import {
 import { createCameraMode } from "./camera-mode.ts";
 import { macRequests } from "./mac-requests.ts";
 import { formFacts, screenFields } from "./form-fill.ts";
+import { OWNER_TURN, type TurnWho } from "./turn-who.ts";
 
 type MemoryNote = { id: number; content: string };
 
@@ -68,6 +69,12 @@ export type TurnInput = {
    * saved, so a caller can defer opening its stream until the first event.
    */
   emit: TurnEmit;
+  /** Who it's from and what it may reach (turn-who.ts); the owner, with everything, when not given. */
+  who?: TurnWho;
+  /** Aborted when the owner interrupts this turn (interrupt.ts): the reply in progress and any still to come are called off. */
+  cancel?: AbortSignal;
+  /** They cut her last reply off: the line for whoever answers first (interrupt.ts `interruptedNote`). */
+  interrupted?: string;
 };
 
 /** Her "Want me to turn the camera on?" waits this long for the owner's yes (and only for their next message). */
@@ -288,6 +295,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
   return async function runTurn(input: TurnInput): Promise<void> {
     const { thread, content, source, speak, emit, client = "web", windowControl } = input;
+    const who = input.who ?? OWNER_TURN;
+    /** Guest mode (turn-who.ts): no proposals answered, no Mac commands, no looks, nothing written for the owner. */
+    const guarded = !who.private;
     // A new turn supersedes the chat's earlier replies: stop any still rendering
     // so the voice server is free for this one.
     deps.liveSpeech.stopGroup(thread.id);
@@ -320,13 +330,13 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const now = new Date().toISOString();
     // Before the owner's message lands: a plain yes or no answers the
     // proposals her last replies made, so this turn's context already has them.
-    const answered = answerProposals(thread.id, content, now);
+    const answered = who.ownerWords ? answerProposals(thread.id, content, now) : { accepted: [] as MemoryNote[], rejected: [] as MemoryNote[] };
     const savedThisTurn = new Set<string>();
     /** What speakers before in this owner turn already did to memory and reminders, for the ones after. */
     const doneThisTurn: string[] = [];
     // Notes and reminders her last reply held for a yes (it read a file or the screen): kept on a plain yes now.
     const lastBefore = db.listMessages(thread.id).at(-1);
-    if (lastBefore?.role === "assistant") {
+    if (lastBefore?.role === "assistant" && who.ownerWords) {
       const held = db.heldSaves.answer(thread.id, lastBefore.id, content);
       for (const line of held.kept) doneThisTurn.push(`${line} (they said yes to it)`);
     }
@@ -340,6 +350,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       sentences: null,
       agent_id: null,
       source,
+      is_private: guarded ? 0 : 1,
+      from_guest: who.tone === "guest" || who.tone === "unknown" ? 1 : 0,
       created_at: now,
     };
     db.addMessage(userMessage);
@@ -367,7 +379,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const offer = existing.filter((message) => message.role === "assistant").at(-1)?.content;
     // Bare "next one", "resume", "it's too loud" count only while the Mac says music is playing, or right after a turn about it.
     const music = musicState.playing() || aboutMusic(fresh(lastActions.get(thread.id))?.actions ?? []);
-    let commands = bridges || systemControls ? parseMacCommands(content, bridges ? apps() : [], { recent: recent?.target, recentGroup, offer, system: systemControls, music, playing: musicState.playing() }) : [];
+    let commands = !guarded && (bridges || systemControls) ? parseMacCommands(content, bridges ? apps() : [], { recent: recent?.target, recentGroup, offer, system: systemControls, music, playing: musicState.playing() }) : [];
     // 4 Dec: "Can you do it again then?" ran nothing, and she said "Safari's open again".
     const repeated = commands.some((command) => command.kind === "repeat") ? (fresh(lastActions.get(thread.id))?.actions ?? []) : [];
     if (commands.some((command) => command.kind === "repeat") && !repeated.length) commands = [];
@@ -409,7 +421,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     // S2 and r23: what this message of the owner's asks of her eyes (capture.ts), decided from their own words
     // before anyone speaks. Only the first speaker gets the picture (or the hub's words), every speaker the taint rule.
     // "This" right after a link or a look at the screen is that, not something held up to the camera.
-    const lookAsk = readLookAsk(content, thisElsewhereInChat(existing.slice(0, -1), nowMs()));
+    const lookAsk = guarded ? null : readLookAsk(content, thisElsewhereInChat(existing.slice(0, -1), nowMs()));
     const lookLang = replyLanguage(voiceLocale, content);
     const fromMac = client === "macos";
     const shared = db.settings.resolve();
@@ -450,15 +462,26 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       look = lookMiss("camera", "offered", lookLang);
     }
     // About seeing, but not a plain ask: tell her what she can do, so she doesn't say she has no camera.
-    const seeingHint = lookAsk || lookPlan || look || modeOn ? "" : lookHint(content, shared);
+    const seeingHint = guarded || lookAsk || lookPlan || look || modeOn ? "" : lookHint(content, shared);
     let lookedThisTurn: Look["kind"] | undefined;
     const handLook = () => {
       const given = look;
       look = undefined;
       return given;
     };
-    const turn = (speaker: AgentRecord, arrival?: Arrival) =>
-      speakerTurn({
+    /** Their interruption is told to whoever answers first. */
+    let interrupted = input.interrupted;
+    const handInterrupted = () => {
+      const given = interrupted;
+      interrupted = undefined;
+      return given;
+    };
+    const turn = async (speaker: AgentRecord, arrival?: Arrival): Promise<HandoffAction | null> =>
+      // Interrupted: nobody else speaks in this turn.
+      input.cancel?.aborted ? null : speakerTurn({
+        who,
+        cancel: input.cancel,
+        interrupted: handInterrupted(),
         look: handLook(),
         lookHint: seeingHint,
         lookedThisTurn,
@@ -577,7 +600,9 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       // Capella warms up when the owner talks to her or hands her a job.
-      const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      const warmCapella = () => {
+        if (who.ownerWords) db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
+      };
       if (table) await roundtable(thread.id, table, emit, turn, putOnStage, warmCapella);
       const together = called.map((id) => requireAgent(agents, id).shortName);
       let before = previousAgent;

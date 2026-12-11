@@ -1,5 +1,5 @@
 import { fromNativeClient } from "./connectors/routes.ts";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { isAgentId } from "./agents.ts";
 import type { Db } from "./db.ts";
@@ -76,6 +76,11 @@ export function registerReminderRoutes(
     onConnect?: (stream: { native: boolean; deviceId: string | null }) => [event: string, data: unknown][];
     /** Whether the app on this stream (a linked device, or null for this machine) says a reminder out loud (speaker.ts). */
     speakHere?: (reminder: { id: number; dueAt: string }, deviceId: string | null) => boolean;
+    /**
+     * The lock (lock.ts): whether this stream may be sent the owner's private things, asked at each event,
+     * and a fired reminder as a locked stream gets it (no words).
+     */
+    privacy?: { canSeePrivate: (request: FastifyRequest) => () => boolean; lockedReminder: <T extends object>(event: T) => T };
   },
 ) {
   const { db, events, now, timeZone } = deps;
@@ -119,8 +124,10 @@ export function registerReminderRoutes(
     });
     // The Mac app's stream also carries hub → Mac requests (mac-requests.ts); a page's never does.
     const native = fromNativeClient(request);
+    const canSeePrivate = deps.privacy?.canSeePrivate(request);
+    const shown = canSeePrivate && !canSeePrivate() ? missed.map(([event, data]) => [event, deps.privacy!.lockedReminder(data as object)] as [string, unknown]) : missed;
     // A linked phone's stream is ended when the phone is unlinked (device-routes.ts).
-    events.connect(reply, [...missed, ...(deps.onConnect?.({ native, deviceId }) ?? [])], { native, deviceId });
+    events.connect(reply, [...shown, ...(deps.onConnect?.({ native, deviceId }) ?? [])], { native, deviceId, canSeePrivate });
   });
 
   /**

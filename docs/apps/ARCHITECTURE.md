@@ -291,3 +291,102 @@ Two-finger swipes follow macOS (`Shell/SwipeTracker.swift`): horizontal scroll e
 
 - **Settings** (`Settings/SettingsSwipe.swift`): inside Connections a swipe right goes back and a swipe left goes forward again (`PageHistory` keeps pages gone back from until a new page opens). Mouse buttons 3 and 4 do the same; the back button, ⌘[ and ⌘] remain. The page slides right over the one before (forward: the next page slides in); with Reduce Motion the page only dims, then switches.
 - **Stage**: native, not page wheel events, because a page sees no gesture phases (momentum looks like fingers), can't read the Swipe between pages setting, and would have to guess the release. The page says what may close (`swipes`); the Mac app sends progress (`swipe`). WKWebView's own back/forward gestures stay off: the page is a single-page app.
+
+## Knowing your voice, the lock, and interrupting
+
+Hub: `apps/hub/voice-id.ts` (profiles, scoring, stickiness, the embed client), `lock.ts` (passcode, sessions, phrases), `voice-lock-routes.ts` (routes, the 423 guard, what a turn needs), `turn-who.ts` (who a turn is from and what it may reach), `interrupt.ts`. Clients (Mac, web, iOS) build against the contract below.
+
+**What this is.** A privacy screen against people in the room, not against malware on the Mac: the database is plain SQLite and calls from this machine are trusted. The passcode is the real lock. Voice is a convenience: a recording or a voice clone can pass for the owner, so a voice sets her tone, and unlocks only together with a fresh phrase the hub just issued to that device (that stops casual replay, not cloning). Say so in Settings.
+
+### Who is asking
+
+Every request gets a session (`lock.session`), and unlocked is per session, kept in memory (a hub restart locks everything):
+
+- **Mac app**: a local request with `x-nef-client: macos` and no Origin (`fromNativeClient`). Every native call, `/listen` and `/messages` included, must send that header, or it counts as an anonymous local caller.
+- **Linked device** (iPhone, a paired browser): its token. The iPhone's samples are `iphone`, a paired browser's `browser`.
+- **A browser on this Mac**: the `nef_unlock` cookie (HttpOnly, SameSite=Strict, Path=/, no Max-Age), set by any unlock. Without it, a local request is `local` and never unlocked.
+- **The Mac app's stage** is a page, so it's a browser session. Every unlock the Mac app makes answers with `stageCookie: {name: "nef_unlock", value}`: set it in the stage's `WKHTTPCookieStore` for the hub's host, so the stage unlocks with the app.
+
+Idle timeout: 10 minutes by default (1 to 240), counted from the session's last request. Backgrounding an app doesn't lock it; a client may call `POST /api/lock/lock` itself if it wants that.
+
+### Voices
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/voice-id` | | `{enabled, model: {status, ready}, profiles: [{id, name, role, samples: {mac, iphone, browser}, updated}], lock, session: {kind, deviceKind}}` |
+| `POST /api/voice-id/samples` | a 16 kHz mono 16-bit WAV (`audio/wav`), 5 s or so of speech; `x-nef-profile`: an id, `new-owner` or `new-guest:<name>` (URL-encoded); `x-nef-device-kind`: `mac`, `iphone` or `browser` (the Mac app and a linked phone are always their own kind); `x-nef-name` (URL-encoded, optional) for a new owner, else their kept name, else "Owner" | `{profileId, samples, quality: {speechSeconds, ok, note}}`; 422 `too-short` under 2.5 s of speech, with `quality.note` to show; 409 `owner-exists`; 503 `loading`/`down` from the voice server |
+| `PATCH /api/voice-id/profiles/:id` | `{name?, role?}` (making a guest the owner makes the old owner a guest) | `{profile}` |
+| `DELETE /api/voice-id/profiles/:id` | | 204 |
+| `DELETE /api/voice-id` | | 204: every profile and embedding ("Delete all voice data") |
+
+Exactly one owner. Enrolling, changing a role, deleting and "Delete all voice data" need an unlocked session once a passcode exists (423 `unlock-needed`). Embeddings are biometric data: they stay in `voice_samples`, are never logged or returned, and the hub makes no export or backup that holds them (the only export, the usage CSV, has none).
+
+- **Embeddings** come from the voice server: `POST {voice}/v1/audio/embed`, WAV body → `{embedding: number[] (L2-normalised), dim, model, seconds, speech_seconds}`, 503 while loading. Samples from another `model` never count.
+- **Each voice turn** (talk key, hands-free and wake phrase alike) asks for the embedding alongside the transcript, once anyone is enrolled, and waits at most 400 ms past the transcript. A failure or a late answer is "unsure"; the turn goes on.
+- **Scoring:** per profile, the mean of the best and the average cosine over its samples from the same kind of device (all of them when it has none from it). Owner when the owner's score clears `ownerAccept` and beats the next profile by `margin`; a named guest likewise with `guestAccept`; `unknown` (a confident non-match) when the best is under `rejectBelow`; everything else, and any clip under 1.5 s of speech, is unsure. All thresholds are `VOICE_THRESHOLDS` in `voice-id.ts`: placeholders until measured on the owner's own recordings.
+- **Sticky:** per session, a verified owner or guest carries over to unsure turns for 3 minutes from when it was last verified (carried turns don't extend it); a confident non-match or another verified voice replaces it at once.
+- **Learning:** after a turn verified as the owner (not carried), scoring 0.8 or more with 2.5 s of speech, on a session unlocked with the passcode, the clip joins the owner's samples for that kind of device; the best 5 such per device are kept, beside up to 12 enrolled ones.
+
+The listen stream adds `voice` `{identity: "owner" | "guest" | "unknown" | "unsure", name?, carried?, private}` before `user` once voices are set up (never a score or the embedding).
+
+### Tone
+
+One `[context]` line (`whoLines`): the owner (warm, relaxed, informal; only once voices are set up, typed turns too), a named guest ("You're talking with <name>, not <owner>: polite, a little more formal, kind", never rude or cold), an unknown voice (the same, unnamed). Unsure gets no line: her usual warmth, never formal. Typed turns are the owner's.
+
+### The lock
+
+"Lock memories and reminders", off by default.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/lock` | | `{lock: {on, unlocked, until, hasPasscode, idleMinutes}}` (the asking session's) |
+| `POST /api/lock/passcode` | `{passcode, current?}`: 4 to 8 digits. Changing one needs `current`, or a passcode unlock in this session in the last 5 minutes | `{lock, stageCookie?}`, and the session is unlocked (cookie for a browser) |
+| `PATCH /api/lock/settings` | `{on?, idleMinutes?, passcode?}`. On needs a passcode set (409 `no-passcode`). Off needs the passcode in this session in the last 5 minutes, or `passcode` (423 `passcode-needed`). `idleMinutes` needs an unlocked session | `{lock}` |
+| `POST /api/lock/unlock` | `{passcode}`, or `{biometric: true}` (only the Mac app, after its own Touch ID check), or the phrase as `audio/wav` | `{lock, stageCookie?}`; 401 `wrong` `{triesLeft}`, 401 `not-heard` / `not-owner` / `unsure` for a phrase, 409 `no-phrase`, 429 `wait` `{retryAfter}` with `Retry-After` |
+| `GET /api/lock/phrase?lang=en\|jp` | | `{phrase, lang, expiresAt}`: two words, for 60 s, one try (409 `no-voice` with no owner enrolled). Defaults to the reply language |
+| `POST /api/lock/lock` | | locks this session (and clears its cookie) |
+| `POST /api/lock/reset-passcode` | | Mac app only (403 elsewhere): no passcode, the lock off, every session locked; voices stay. "Forgot passcode" lives here: the Mac app asks the owner to confirm, then calls it |
+
+- **Passcode:** scrypt (N=16384, r=8, p=1, 16-byte salt) in `lock_state`, never logged. Wrong tries count hub-wide and survive a restart: 5, then waits of 1, 5, 15 and 60 minutes (60 from then on). A right one clears the count.
+- **Voice unlock:** `GET /api/lock/phrase`, show the two words, record the owner saying them, `POST /api/lock/unlock` with the WAV. Both the words and an owner verdict (not carried over) are needed. Saying the phrase as an ordinary spoken turn (`/listen`) works too: the stream is `heard`, then `lock` `{...lock, voiceUnlock: "unlocked" | "not-owner"}`, no turn runs and nothing is kept in the chat; the cookie comes with the stream's headers.
+- **Touch ID / Face ID:** the Mac app checks Touch ID itself and sends `{biometric: true}`. The iPhone keeps the passcode in its Keychain behind Face ID (`.biometryCurrentSet`) and sends `{passcode}`. A biometric unlock isn't a fresh passcode: changing the passcode or turning the lock off still asks for it.
+- **While locked** (on, and the session isn't unlocked), the private routes answer **423 `{"error": "locked", "reason": "locked"}`**: everything under `/api/memories`, `/api/reminders`, `/api/notes` and `/api/usage/` (Logs), `/api/search`, `/api/connectors/calls`; `GET /api/threads/:id`, `POST /api/messages/:id/gloss`, `POST /api/messages/:id/prepare-speech` and `POST /api/threads/:id/speak` for a chat or message with private things in it. On a 423, show the unlock sheet and retry.
+- **Chats:** a message from a guest-mode turn has `is_private: 0`; everything else, earlier chats included, is private. While locked, `GET /api/threads` and `/api/threads/deleted` list a chat with anything private in it as `{title: "Locked chat", locked: true}`, and opening it is 423. A chat only guests have used stays open.
+- **Events:** a fired `reminder` on a locked stream (live, and replayed on connect) comes as `{...ids and times, text: "", line: "You have a reminder.", locked: true}` (Japanese: リマインダーがあります。). Say `line`; show it as the notification text. The rest of `/api/events` carries ids and counts only. The hub sends no push notifications itself: a client's own notifications follow the same rule (the iPhone gets 423 for the reminder list while locked, so it schedules nothing new with words until unlocked).
+- **OpenAI-compatible:** the hub has no inbound OpenAI-style routes (`openai-compat.ts` is an outgoing chat backend). Guest mode keeps private things out of every prompt, whatever the backend.
+
+### Guest mode
+
+When the lock is on and a turn isn't from an unlocked session, or is from a guest's or an unknown voice even on an unlocked one (`turn-who.ts`, applied in `run-turn.ts` and `speaker-turn.ts`):
+
+- she gets none of the owner's private things: no memories, notes, reminders or connector line, no Capella friendship, no headphone news, and of the chat's history only its guest-mode messages;
+- no tools at all (no memory, reminders, notes, apps and windows, sound and music, screen or camera looks, fill_fields, the clipboard or connectors), and a tool called anyway is refused; no Mac command is read from the words, and no look taken;
+- nothing is written from it: no memory proposals answered, no held saves kept, no connector yes run, no memory lines applied, no friendship bump, and the owner's care (`careFor`) never reads a guest's words (`from_guest`);
+- a line tells her what's locked: she says kindly that it's for the owner once they unlock, and otherwise talks and helps as usual.
+
+With the lock off, a guest's or an unknown voice still gets the formal tone, and nothing from their words reaches the owner's memory, reminders or notes: those tools aren't offered, memory lines she writes aren't kept, and their message is `from_guest: 1`.
+
+### Interrupting
+
+The owner can talk over her. The client stops playing at once, then sends the next message with what it was playing:
+
+- `POST /api/threads/:id/messages`: `{content, speak?, interrupted: {speechIds: string[], heardText: string}}`.
+- `POST /api/threads/:id/listen` (a WAV body): the header `x-nef-interrupted: encodeURIComponent(JSON.stringify({speechIds, heardText}))` (400 if unreadable).
+
+`speechIds`: the live speech ids that were playing or queued, the cut one first (the `speechId` from each `agent` event). `heardText`: the words of the clips it played of that reply, the one cut off included (`x-nef-clip-text`). The hub stops those renders (and a read-back they cut off no longer waits for a yes), calls off the turn still running in the chat (a roundtable or a group turn stops after the one speaking) and takes the chat without a busy error (it waits up to 5 s for that turn to wind down). Her reply keeps only what was heard, cut back to the last sentence or clause and ended with "—" (`cut_off: 1`); a reply nobody heard is removed with any later ones in that round; its cached audio and gloss go. Her next reply is told what they heard and to follow what they say now, not to repeat or carry on. Without `interrupted`, a busy chat still answers 409.
+
+### What each client builds
+
+- **All:** a Voice section in Settings: record the owner (3 clips of about 5 s, on each device used), add, rename and remove guests, "Delete all voice data"; the lock switch, idle minutes, set and change passcode; an unlock sheet (passcode pad, "Say the phrase", Touch ID / Face ID) shown on any 423 and from a lock icon; `locked` chats and reminders shown without words; the `voice` event (optional: a small "Guest" or name chip); interruption: stop playback the moment the owner starts talking (barge-in), then send `interrupted`.
+- **Mac:** `x-nef-client: macos` on every call; Touch ID → `{biometric: true}`; hand `stageCookie` to the stage's cookie store; "Forgot passcode" with a confirmation, then `POST /api/lock/reset-passcode`.
+- **Web:** cookies only (`credentials: "same-origin"`); handle 423 on every private fetch; the `set-cookie` comes with unlock responses and the listen stream.
+- **iOS:** the passcode in the Keychain behind Face ID; notifications use `line` while locked.
+
+### Suggested Settings copy
+
+- Lock: "Lock memories and reminders" / "People with you can still chat with her, but can't see or change your memories, notes, reminders or chats. This keeps things private from people nearby; it doesn't protect against apps on this Mac."
+- Voice: "Recognise my voice" / "She'll be relaxed with you and a little more formal with others. A recording could sound like you, so your voice alone never unlocks anything."
+- Unlock: "Enter your passcode" · "Say these words: <phrase>" · "That didn't sound like you. Use your passcode." · "Too many tries. Try again in <n> minutes."
+- Forgot passcode (Mac only): "Reset your passcode? The lock turns off until you set a new one."
+
+**Tests:** `apps/hub/voice-id.test.ts`, `lock.test.ts`, `voice-lock.test.ts` (every route and guard over HTTP, 423 on each private route, the reminder event on locked and open streams, phrase unlocks, guests, unsure, learning, wake turns), `guest-turn.test.ts` (whole turns), `interrupt.test.ts`.
