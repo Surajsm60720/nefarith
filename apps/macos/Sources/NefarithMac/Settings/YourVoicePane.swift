@@ -16,26 +16,36 @@ struct VoiceEnrolment: Equatable {
 
     enum LineResult: Equatable { case kept, tooShort(String) }
 
-    nonisolated static let ownerLines = [
-        "Morning. Could you check what's on my calendar today?",
-        "今日はちょっと疲れたけど、まあ大丈夫。",
-        "Remind me to call the bank at four this afternoon.",
-        "明日の朝、七時に起こしてくれる？",
-        "That's not what I meant. Let me say it another way.",
-        "静かな音楽をかけて。メールを書いてるから。",
+    /// A line to read out loud; a Japanese one carries its romaji (`reading`), shown under it.
+    struct Line: Equatable, Sendable {
+        let text: String
+        var reading: String?
+        init(_ text: String, reading: String? = nil) {
+            self.text = text
+            self.reading = reading
+        }
+    }
+
+    nonisolated static let ownerLines: [Line] = [
+        Line("Morning. Could you check what's on my calendar today?"),
+        Line("今日はちょっと疲れたけど、まあ大丈夫。", reading: "Kyō wa chotto tsukareta kedo, mā daijōbu."),
+        Line("Remind me to call the bank at four this afternoon."),
+        Line("明日の朝、七時に起こしてくれる？", reading: "Ashita no asa, shichiji ni okoshite kureru?"),
+        Line("That's not what I meant. Let me say it another way."),
+        Line("静かな音楽をかけて。メールを書いてるから。", reading: "Shizuka na ongaku o kakete. Mēru o kaiteru kara."),
     ]
-    nonisolated static let guestLines = [
-        "Hi. Could you tell me what the weather's like today?",
-        "はじめまして。今日はちょっと遊びに来ました。",
-        "I'm just visiting. What were you two talking about?",
-        "お邪魔しています。何の話をしていたんですか？",
+    nonisolated static let guestLines: [Line] = [
+        Line("Hi. Could you tell me what the weather's like today?"),
+        Line("はじめまして。今日はちょっと遊びに来ました。", reading: "Hajimemashite. Kyō wa chotto asobi ni kimashita."),
+        Line("I'm just visiting. What were you two talking about?"),
+        Line("お邪魔しています。何の話をしていたんですか？", reading: "Ojama shite imasu. Nan no hanashi o shite itan desu ka?"),
     ]
     /// More lines for a voice already set up: two English, two Japanese, not the first ones read.
-    nonisolated static let moreLines = [
-        "Play something quiet while I finish this email.",
-        "今夜は何を食べようかな。",
-        "Can you turn it down a little? It's too loud.",
-        "それ、あとでもう一回教えて。",
+    nonisolated static let moreLines: [Line] = [
+        Line("Play something quiet while I finish this email."),
+        Line("今夜は何を食べようかな。", reading: "Kon'ya wa nani o tabeyō ka na."),
+        Line("Can you turn it down a little? It's too loud."),
+        Line("それ、あとでもう一回教えて。", reading: "Sore, ato de mō ikkai oshiete."),
     ]
     /// How long one line may take; most finish sooner, when the reader stops.
     nonisolated static let lineSeconds: Double = 7
@@ -43,7 +53,7 @@ struct VoiceEnrolment: Equatable {
     nonisolated static let minSeconds: Double = 2.5
 
     let who: Who
-    let lines: [String]
+    let lines: [Line]
     private(set) var index = 0
     private(set) var results: [LineResult?]
     /// Known once the first line is kept: the rest go to the same voice.
@@ -61,7 +71,7 @@ struct VoiceEnrolment: Equatable {
         results = Array(repeating: nil, count: lines.count)
     }
 
-    var line: String { lines[min(index, lines.count - 1)] }
+    var line: Line { lines[min(index, lines.count - 1)] }
     var done: Bool { index >= lines.count }
     var kept: Int { results.filter { $0 == .kept }.count }
     var lastResult: LineResult? { index < results.count ? results[index] : nil }
@@ -351,14 +361,22 @@ private struct EnrolmentView: View {
                     .foregroundStyle(.green)
                     .font(.body.weight(.medium))
             } else {
-                Text(enrolment.line)
-                    .font(.system(size: 20, weight: .medium, design: .rounded))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, Theme.Space.xs)
-                    .id(enrolment.index)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
-                    .accessibilityLabel("Read this line: \(enrolment.line)")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(enrolment.line.text)
+                        .font(.system(size: 20, weight: .medium, design: .rounded))
+                        .accessibilityLabel("Read this line: \(enrolment.line.text)")
+                    // The romaji under a Japanese line; VoiceOver reads it after the line.
+                    if let reading = enrolment.line.reading {
+                        Text(reading)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Theme.Space.xs)
+                .id(enrolment.index)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
                 LevelBar(level: phase == .recording ? recorder.level : 0, progress: phase == .recording ? recorder.elapsed / recorder.limit : 0)
                     .frame(height: 6)
                     .accessibilityHidden(true)

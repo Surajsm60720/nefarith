@@ -32,6 +32,7 @@ export function EnrolScreen({ route }: { route: { params: RootRoutes['Enrol'] } 
   const [level, setLevel] = useState(0)
   const profileId = useRef<number | null>(who.kind === 'more' ? who.profileId : null)
   const done = index >= lines.length
+  const line = lines[Math.min(index, lines.length - 1)]!
 
   // Leaving the sheet mid-line throws the recording away.
   useEffect(() => () => talk.cancelClip(), [])
@@ -113,9 +114,17 @@ export function EnrolScreen({ route }: { route: { params: RootRoutes['Enrol'] } 
           {done ? (
             <Icon name="checkmark.circle.fill" size={56} color={palette.good} />
           ) : (
-            <Text fontSize={26} fontWeight="semibold" color={palette.label} textAlign="center" lineHeight={34} iosRenderer="label">
-              {lines[index]}
-            </Text>
+            <View layout={{ gap: space.xs, alignItems: 'center' }}>
+              <Text fontSize={26} fontWeight="semibold" color={palette.label} textAlign="center" lineHeight={34} iosRenderer="label">
+                {line.text}
+              </Text>
+              {/* The romaji, under a Japanese line: VoiceOver reads it after the line. */}
+              {line.reading ? (
+                <Text fontSize={17} color={palette.secondary} textAlign="center" lineHeight={22} iosRenderer="label">
+                  {line.reading}
+                </Text>
+              ) : null}
+            </View>
           )}
           {done ? null : <LevelMeter level={level} color={hex(her.glow)} active={recording} />}
         </View>

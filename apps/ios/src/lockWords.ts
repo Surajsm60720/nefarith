@@ -24,32 +24,35 @@ export function isLocked(lock: LockView | null | undefined): boolean {
 
 // MARK: Reading lines
 
+/** A line to read out loud; a Japanese one carries its romaji (`reading`), shown under it. */
+export type Line = { text: string; reading?: string }
+
 /**
  * The owner reads six, three in English and three in Japanese: the same voice scores lower across
  * languages, so she needs both. Anyone else, and "more lines", four (two of each).
  */
-export const OWNER_LINES = [
-  "Morning. Could you check what's on my calendar today?",
-  '今日はちょっと疲れたけど、まあ大丈夫。',
-  'Remind me to call the bank at four this afternoon.',
-  '明日の朝、七時に起こしてくれる？',
-  "That's not what I meant. Let me say it another way.",
-  '静かな音楽をかけて。メールを書いてるから。',
+export const OWNER_LINES: Line[] = [
+  { text: "Morning. Could you check what's on my calendar today?" },
+  { text: '今日はちょっと疲れたけど、まあ大丈夫。', reading: 'Kyō wa chotto tsukareta kedo, mā daijōbu.' },
+  { text: 'Remind me to call the bank at four this afternoon.' },
+  { text: '明日の朝、七時に起こしてくれる？', reading: 'Ashita no asa, shichiji ni okoshite kureru?' },
+  { text: "That's not what I meant. Let me say it another way." },
+  { text: '静かな音楽をかけて。メールを書いてるから。', reading: 'Shizuka na ongaku o kakete. Mēru o kaiteru kara.' },
 ]
 
-export const GUEST_LINES = [
-  "Hi. Could you tell me what the weather's like today?",
-  'はじめまして。今日はちょっと遊びに来ました。',
-  "I'm just visiting. What were you two talking about?",
-  'お邪魔しています。何の話をしていたんですか？',
+export const GUEST_LINES: Line[] = [
+  { text: "Hi. Could you tell me what the weather's like today?" },
+  { text: 'はじめまして。今日はちょっと遊びに来ました。', reading: 'Hajimemashite. Kyō wa chotto asobi ni kimashita.' },
+  { text: "I'm just visiting. What were you two talking about?" },
+  { text: 'お邪魔しています。何の話をしていたんですか？', reading: 'Ojama shite imasu. Nan no hanashi o shite itan desu ka?' },
 ]
 
 /** More lines for a voice already set up: two English, two Japanese, not the first ones read. */
-export const MORE_LINES = [
-  'Play something quiet while I finish this email.',
-  '今夜は何を食べようかな。',
-  "Can you turn it down a little? It's too loud.",
-  'それ、あとでもう一回教えて。',
+export const MORE_LINES: Line[] = [
+  { text: 'Play something quiet while I finish this email.' },
+  { text: '今夜は何を食べようかな。', reading: "Kon'ya wa nani o tabeyō ka na." },
+  { text: "Can you turn it down a little? It's too loud." },
+  { text: 'それ、あとでもう一回教えて。', reading: 'Sore, ato de mō ikkai oshiete.' },
 ]
 
 /** How long one line may take; most finish sooner, when the reader stops. */
@@ -59,7 +62,7 @@ export const PHRASE_SECONDS = 6
 
 export type EnrolWho = { kind: 'owner' } | { kind: 'guest'; name: string } | { kind: 'more'; profileId: number; name: string }
 
-export function linesFor(who: EnrolWho): string[] {
+export function linesFor(who: EnrolWho): Line[] {
   return who.kind === 'owner' ? OWNER_LINES : who.kind === 'guest' ? GUEST_LINES : MORE_LINES
 }
 

@@ -195,6 +195,8 @@ struct VoiceIDStatus: Decodable, Equatable, Sendable {
 struct UnlockPhrase: Decodable, Equatable, Sendable {
     var phrase: String
     var lang: String
+    /// The romaji under Japanese words (only when Japanese was asked for).
+    var reading: String?
     var expiresAt: String?
 }
 

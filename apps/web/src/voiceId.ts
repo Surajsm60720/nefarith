@@ -4,34 +4,37 @@
  * the same lines, the same steps. Recordings from here count as the `browser` kind of device.
  */
 
+/** A line to read out loud; a Japanese one carries its romaji (`reading`), shown under it. */
+export type Line = { text: string; reading?: string };
+
 /**
  * The lines the owner reads: three in English and three in Japanese, about four seconds each, so she knows
  * their voice in both (a voice scores lower across languages). Keep in step with the Mac pane's ownerLines.
  */
-export const OWNER_LINES = [
-  "Morning. Could you check what's on my calendar today?",
-  "今日はちょっと疲れたけど、まあ大丈夫。",
-  "Remind me to call the bank at four this afternoon.",
-  "明日の朝、七時に起こしてくれる？",
-  "That's not what I meant. Let me say it another way.",
-  "静かな音楽をかけて。メールを書いてるから。",
-] as const;
+export const OWNER_LINES: readonly Line[] = [
+  { text: "Morning. Could you check what's on my calendar today?" },
+  { text: "今日はちょっと疲れたけど、まあ大丈夫。", reading: "Kyō wa chotto tsukareta kedo, mā daijōbu." },
+  { text: "Remind me to call the bank at four this afternoon." },
+  { text: "明日の朝、七時に起こしてくれる？", reading: "Ashita no asa, shichiji ni okoshite kureru?" },
+  { text: "That's not what I meant. Let me say it another way." },
+  { text: "静かな音楽をかけて。メールを書いてるから。", reading: "Shizuka na ongaku o kakete. Mēru o kaiteru kara." },
+];
 
 /** Someone else: two in each language; they can skip the ones in a language they won't use. */
-export const GUEST_LINES = [
-  "Hi. Could you tell me what the weather's like today?",
-  "はじめまして。今日はちょっと遊びに来ました。",
-  "I'm just visiting. What were you two talking about?",
-  "お邪魔しています。何の話をしていたんですか？",
-] as const;
+export const GUEST_LINES: readonly Line[] = [
+  { text: "Hi. Could you tell me what the weather's like today?" },
+  { text: "はじめまして。今日はちょっと遊びに来ました。", reading: "Hajimemashite. Kyō wa chotto asobi ni kimashita." },
+  { text: "I'm just visiting. What were you two talking about?" },
+  { text: "お邪魔しています。何の話をしていたんですか？", reading: "Ojama shite imasu. Nan no hanashi o shite itan desu ka?" },
+];
 
 /** More of the owner's voice from this device: two of each, not the first ones read. Same as the Mac pane's moreLines. */
-export const MORE_LINES = [
-  "Play something quiet while I finish this email.",
-  "今夜は何を食べようかな。",
-  "Can you turn it down a little? It's too loud.",
-  "それ、あとでもう一回教えて。",
-] as const;
+export const MORE_LINES: readonly Line[] = [
+  { text: "Play something quiet while I finish this email." },
+  { text: "今夜は何を食べようかな。", reading: "Kon'ya wa nani o tabeyō ka na." },
+  { text: "Can you turn it down a little? It's too loud." },
+  { text: "それ、あとでもう一回教えて。", reading: "Sore, ato de mō ikkai oshiete." },
+];
 
 /** Longest a line may take; most end sooner, on a pause. */
 export const LINE_SECONDS = 7;
@@ -111,7 +114,7 @@ export type LineResult = { kind: "kept" } | { kind: "too-short"; note: string } 
 
 export type Enrolment = {
   who: EnrolWho;
-  lines: readonly string[];
+  lines: readonly Line[];
   index: number;
   results: (LineResult | null)[];
   /** Known once the first line is kept: the rest go to the same voice. */

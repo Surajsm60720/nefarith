@@ -236,8 +236,20 @@
   text-wrap: pretty;
 }
 
-.enrol-line:lang(ja) {
+.enrol-line p {
+  margin: 0;
+}
+
+.enrol-line :lang(ja) {
   font-family: var(--font-ja);
+}
+
+/* The romaji under a Japanese line: how to say it, quieter than the line itself. */
+.enrol-reading {
+  margin-top: 4px;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .enrol-status {
@@ -426,8 +438,22 @@
   color: var(--ink);
 }
 
-.unlock-words:lang(ja) {
+.unlock-words p {
+  margin: 0;
+}
+
+.unlock-words :lang(ja) {
   font-family: var(--font-ja);
+}
+
+/* The romaji under Japanese words. */
+.unlock-reading {
+  margin-top: 4px;
+  font-family: var(--font-ui);
+  font-size: 0.95rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--muted);
 }
 
 .unlock-listening {

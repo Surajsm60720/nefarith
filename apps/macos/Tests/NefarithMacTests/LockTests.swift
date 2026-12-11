@@ -160,8 +160,27 @@ import Testing
         #expect(enrolment.kept == 6)
     }
 
-    static func japanese(_ line: String) -> Bool {
-        line.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
+    static func japanese(_ line: VoiceEnrolment.Line) -> Bool {
+        line.text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    @Test func everyJapaneseLineHasItsRomaji() {
+        for line in VoiceEnrolment.ownerLines + VoiceEnrolment.guestLines + VoiceEnrolment.moreLines {
+            if Self.japanese(line) {
+                let reading = line.reading ?? ""
+                #expect(!reading.isEmpty && !reading.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) }, "\(line.text)")
+            } else {
+                #expect(line.reading == nil, "\(line.text)")
+            }
+        }
+        #expect(VoiceEnrolment.ownerLines[1].reading == "Kyō wa chotto tsukareta kedo, mā daijōbu.")
+    }
+
+    @Test func unlockWordsCarryTheirRomaji() throws {
+        let jp = try JSONDecoder().decode(UnlockPhrase.self, from: Data(#"{"phrase":"さくら つき","reading":"sakura tsuki","lang":"jp","expiresAt":"2026-12-11T10:01:00.000Z"}"#.utf8))
+        #expect(jp.reading == "sakura tsuki")
+        let en = try JSONDecoder().decode(UnlockPhrase.self, from: Data(#"{"phrase":"amber river","lang":"en"}"#.utf8))
+        #expect(en.reading == nil)
     }
 
     @Test func othersReadTwoInEachLanguageUnderTheirName() {

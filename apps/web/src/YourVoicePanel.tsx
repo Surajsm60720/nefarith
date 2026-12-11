@@ -314,7 +314,7 @@ export function EnrolCard({ enrolment, onChange, onFinish, store }: { enrolment:
   const done = enrolmentDone(enrolment);
   const result = lastResult(enrolment);
   const line = currentLine(enrolment);
-  const japanese = /[぀-ヿ一-鿿]/.test(line);
+  const japanese = /[぀-ヿ一-鿿]/.test(line.text);
 
   async function record() {
     setError("");
@@ -368,9 +368,10 @@ export function EnrolCard({ enrolment, onChange, onFinish, store }: { enrolment:
       ) : (
         <>
           {enrolment.who.kind === "guest" && enrolment.index === 0 ? <p className="logs-note">Hand over to {enrolment.who.name}. They can skip lines in a language they won't use with her.</p> : null}
-          <p className="enrol-line" lang={japanese ? "ja" : "en"} aria-label={`Read this line: ${line}`}>
-            {line}
-          </p>
+          <div className="enrol-line">
+            <p lang={japanese ? "ja" : "en"}>{line.text}</p>
+            {line.reading ? <p className="enrol-reading">{line.reading}</p> : null}
+          </div>
           <div className="enrol-status">
             {recorder.recording ? <span className="unlock-meter" aria-hidden="true" style={{ ["--level" as string]: recorder.level.toFixed(3) }} /> : null}
             <p className={`logs-note${result?.kind === "too-short" ? " voice-warn" : ""}`} role="status">

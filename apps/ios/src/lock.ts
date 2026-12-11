@@ -109,7 +109,8 @@ export function faceIdReady(): boolean {
   return biometryName() !== null && talk.hasBiometricPasscode()
 }
 
-export type Phrase = { phrase: string; lang: 'en' | 'jp'; expiresAt: string }
+/** `reading`: the romaji under Japanese words (only when Japanese was asked for). */
+export type Phrase = { phrase: string; lang: 'en' | 'jp'; reading?: string; expiresAt: string }
 
 export async function askPhrase(lang?: 'en' | 'jp'): Promise<Phrase> {
   return hubJson<Phrase>(`/api/lock/phrase${lang ? `?lang=${lang}` : ''}`)

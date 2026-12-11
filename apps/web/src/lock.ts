@@ -148,13 +148,15 @@ export function failureText(failure: UnlockFailure): string {
 
 const sentence = (text: string) => (/[.!?。]$/.test(text) ? text : `${text}.`);
 
-export type Phrase = { text: string; lang: "en" | "jp"; expiresAt: number };
+/** `reading`: the romaji under Japanese words (only when Japanese was asked for). */
+export type Phrase = { text: string; lang: "en" | "jp"; reading?: string; expiresAt: number };
 
 export function readPhrase(raw: unknown, now = Date.now()): Phrase | null {
   const r = record(raw);
   if (!r || typeof r.phrase !== "string" || !r.phrase.trim()) return null;
   const expires = typeof r.expiresAt === "string" ? Date.parse(r.expiresAt) : NaN;
-  return { text: r.phrase.trim(), lang: r.lang === "jp" ? "jp" : "en", expiresAt: Number.isFinite(expires) ? expires : now + 60_000 };
+  const reading = typeof r.reading === "string" && r.reading.trim() ? r.reading.trim() : undefined;
+  return { text: r.phrase.trim(), lang: r.lang === "jp" ? "jp" : "en", ...(reading ? { reading } : {}), expiresAt: Number.isFinite(expires) ? expires : now + 60_000 };
 }
 
 /**

@@ -282,9 +282,17 @@ function PhraseCard({ tint, onUnlocked, onPasscode }: { tint: number; onUnlocked
       </View>
       <Card padded>
         <View layout={{ minHeight: 120, justifyContent: 'center', alignItems: 'center', gap: space.m }}>
-          <Text fontSize={36} fontWeight="bold" color={palette.label} textAlign="center" lineHeight={44} iosRenderer="label">
-            {phrase ? phrase.phrase : state.kind === 'asking' ? '…' : ' '}
-          </Text>
+          <View layout={{ gap: space.xs, alignItems: 'center' }}>
+            <Text fontSize={36} fontWeight="bold" color={palette.label} textAlign="center" lineHeight={44} iosRenderer="label">
+              {phrase ? phrase.phrase : state.kind === 'asking' ? '…' : ' '}
+            </Text>
+            {/* Japanese words come with their romaji: VoiceOver reads it after them. */}
+            {phrase?.reading ? (
+              <Text fontSize={20} color={palette.secondary} textAlign="center" lineHeight={26} iosRenderer="label">
+                {phrase.reading}
+              </Text>
+            ) : null}
+          </View>
           <LevelMeter level={level} color={hex(her.glow)} active={listening} />
         </View>
       </Card>
@@ -302,7 +310,7 @@ function PhraseCard({ tint, onUnlocked, onPasscode }: { tint: number; onUnlocked
       )}
       <View layout={{ flexDirection: 'row', justifyContent: 'center', gap: space.s }}>
         <Chip label="English" on={lang === 'en'} tint={tint} onPress={() => void ask('en')} />
-        <Chip label="日本語" on={lang === 'jp'} tint={tint} onPress={() => void ask('jp')} />
+        <Chip label="Japanese" on={lang === 'jp'} tint={tint} onPress={() => void ask('jp')} />
       </View>
       <Button title="Use Passcode" symbol="circle.grid.3x3.fill" disabled={listening} onPress={onPasscode} />
       <Callout symbol="info.circle" text="A recording could sound like you, so your voice only works with words just given to this iPhone." color={palette.secondary} />

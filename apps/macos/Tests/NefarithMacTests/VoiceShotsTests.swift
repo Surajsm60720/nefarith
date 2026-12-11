@@ -30,8 +30,11 @@ import Testing
         reading.kept(profileId: 1)
         reading.kept(profileId: 1)
         reading.tooShort("That was too short. Say a sentence or two, about five seconds.")
+        var japanese = VoiceEnrolment(.owner)
+        japanese.kept(profileId: 1)
         let states: [(String, LockState, [VoiceProfile], VoiceEnrolment?)] = [
             ("your-voice-new", .off, [], nil),
+            ("romaji-enrol", .off, [], japanese),
             ("your-voice-reading", .off, [], reading),
             ("your-voice-set-up", Self.unlocked, set, nil),
             ("your-voice-locked", LockState(on: true, unlocked: false, until: nil, hasPasscode: true, idleMinutes: 10), set, nil),
@@ -57,6 +60,8 @@ import Testing
         let locked = AppModel()
         locked.lock.preview(state: LockState(on: true, unlocked: false, until: nil, hasPasscode: true, idleMinutes: 10), voices: Self.voices(set, lock: .off))
         try await snap(UnlockView(reason: "Unlock to add reminders and notes.", onDone: {}).environment(locked), size: NSSize(width: 340, height: 300), name: "unlock", folder: folder)
+        let words = UnlockPhrase(phrase: "さくら つき", lang: "jp", reading: "sakura tsuki", expiresAt: nil)
+        try await snap(UnlockView(reason: nil, onDone: {}, phrase: words).environment(locked), size: NSSize(width: 340, height: 300), name: "romaji-phrase", folder: folder)
         try await snap(QuickAdd(companion: .yuri, available: true, locked: true).padding(Theme.Space.l).frame(width: 360).environment(locked), size: NSSize(width: 360, height: 90), name: "quick-add-locked", folder: folder)
     }
 

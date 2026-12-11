@@ -16,6 +16,7 @@ import {
   waitText,
   type LockState,
   type UnlockSheetState,
+  readPhrase,
 } from "./lock.ts";
 
 const LOCKED: LockState = { on: true, unlocked: false, until: null, hasPasscode: true, idleMinutes: 10 };
@@ -217,6 +218,8 @@ describe("talking to the hub", () => {
     assert.equal(calls[0]!.init?.body, JSON.stringify({ passcode: "1234" }));
     const phrase = await api.phrase();
     assert.ok(phrase.ok && phrase.phrase.text === "amber river");
+    assert.equal(calls[1]!.url, "/api/lock/phrase", "English by default: no lang asked for");
+    assert.equal(phrase.ok && phrase.phrase.reading, undefined);
     await api.unlockWithPhrase(new Blob(["RIFF"], { type: "audio/wav" }));
     assert.equal((calls[2]!.init?.headers as Record<string, string>)["content-type"], "audio/wav");
     assert.equal(calls[2]!.init?.credentials, "same-origin");
@@ -228,6 +231,13 @@ describe("talking to the hub", () => {
     assert.equal(answer.ok, false);
     assert.equal(!answer.ok && answer.reason, "passcode-needed");
     assert.equal(calls[0]!.init?.method, "PATCH");
+  });
+
+  it("Japanese words come with their romaji", () => {
+    const phrase = readPhrase({ phrase: "さくら つき", reading: "sakura tsuki", lang: "jp", expiresAt: "2026-12-11T10:01:00.000Z" });
+    assert.equal(phrase?.lang, "jp");
+    assert.equal(phrase?.reading, "sakura tsuki");
+    assert.equal(readPhrase({ phrase: "amber river", reading: "  ", lang: "en" })?.reading, undefined);
   });
 
   it("no voice set up: the words can't be asked for", async () => {

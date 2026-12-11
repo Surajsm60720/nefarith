@@ -14,22 +14,30 @@ import {
   validPasscode,
   waitText,
   wrongText,
+  type Line,
 } from './lockWords'
 
 describe('reading lines', () => {
   it('uses the Mac’s and the web’s lines', () => {
-    expect(OWNER_LINES[0]).toBe("Morning. Could you check what's on my calendar today?")
-    expect(GUEST_LINES[3]).toBe('お邪魔しています。何の話をしていたんですか？')
-    expect(MORE_LINES[2]).toBe("Can you turn it down a little? It's too loud.")
+    expect(OWNER_LINES[0]).toEqual({ text: "Morning. Could you check what's on my calendar today?" })
+    expect(GUEST_LINES[3]).toEqual({ text: 'お邪魔しています。何の話をしていたんですか？', reading: 'Ojama shite imasu. Nan no hanashi o shite itan desu ka?' })
+    expect(MORE_LINES[2]).toEqual({ text: "Can you turn it down a little? It's too loud." })
   })
 
   it('has the owner read three English and three Japanese lines, others two and two', () => {
-    const japanese = (line: string) => /[぀-ヿ一-龯]/.test(line)
+    const japanese = (line: Line) => /[぀-ヿ一-龯]/.test(line.text)
     expect(OWNER_LINES.filter(japanese)).toHaveLength(3)
     expect(OWNER_LINES.filter((line) => !japanese(line))).toHaveLength(3)
     expect(GUEST_LINES.filter(japanese)).toHaveLength(2)
     expect(MORE_LINES.filter(japanese)).toHaveLength(2)
     expect(linesFor({ kind: 'guest', name: 'Aki' })).toBe(GUEST_LINES)
+  })
+
+  it('gives every Japanese line its romaji, and no English one', () => {
+    for (const line of [...OWNER_LINES, ...GUEST_LINES, ...MORE_LINES]) {
+      if (/[぀-ヿ一-龯]/.test(line.text)) expect(line.reading).toMatch(/^[\x20-\x7e\u00c0-\u017f]+$/)
+      else expect(line.reading).toBeUndefined()
+    }
   })
 
   it('names the voice for the hub: new, then the one the first line made', () => {

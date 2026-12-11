@@ -91,7 +91,8 @@ struct UnlockView: View {
     @State private var passcode = ""
     @State private var problem: String?
     @State private var busy = false
-    @State private var phrase: UnlockPhrase?
+    /// The words given to say, once asked for (set up front only for screenshots).
+    @State var phrase: UnlockPhrase?
     @State private var recorder = LineRecorder()
     @State private var listening = false
     @FocusState private var passcodeFocused: Bool
@@ -161,10 +162,18 @@ struct UnlockView: View {
     @ViewBuilder
     private func phraseView(_ phrase: UnlockPhrase) -> some View {
         VStack(spacing: Theme.Space.s) {
-            Text(phrase.phrase)
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .multilineTextAlignment(.center)
-                .accessibilityLabel("Say: \(phrase.phrase)")
+            VStack(spacing: 2) {
+                Text(phrase.phrase)
+                    .font(.system(size: 26, weight: .semibold, design: .rounded))
+                    .accessibilityLabel("Say: \(phrase.phrase)")
+                // Japanese words come with their romaji; VoiceOver reads it after them.
+                if let reading = phrase.reading, !reading.isEmpty {
+                    Text(reading)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
             LevelBar(level: listening ? recorder.level : 0, progress: listening ? recorder.elapsed / recorder.limit : 0)
                 .frame(width: 200, height: 6)
             Text(listening ? "Listening…" : busy ? "Checking…" : " ").font(.caption).foregroundStyle(.secondary)

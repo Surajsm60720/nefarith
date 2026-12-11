@@ -7,6 +7,7 @@ import {
   enrolmentHeader,
   enrolmentTarget,
   GUEST_LINES,
+  MORE_LINES,
   keptCount,
   lineKept,
   lineSkipped,
@@ -20,7 +21,7 @@ import {
   voiceApi,
 } from "./voiceId.ts";
 
-const japanese = (line: string) => /[぀-ヿ一-鿿]/.test(line);
+const japanese = (line: { text: string }) => /[぀-ヿ一-鿿]/.test(line.text);
 
 describe("the lines", () => {
   it("the owner reads three in English and three in Japanese; a guest two of each", () => {
@@ -28,6 +29,13 @@ describe("the lines", () => {
     assert.equal(OWNER_LINES.filter(japanese).length, 3);
     assert.equal(GUEST_LINES.length, 4);
     assert.equal(GUEST_LINES.filter(japanese).length, 2);
+  });
+
+  it("every Japanese line has its romaji, and no English one does", () => {
+    for (const line of [...OWNER_LINES, ...GUEST_LINES, ...MORE_LINES]) {
+      if (japanese(line)) assert.ok(line.reading && /^[\x20-\x7e\u00c0-\u017f]+$/.test(line.reading), line.text);
+      else assert.equal(line.reading, undefined, line.text);
+    }
   });
 });
 

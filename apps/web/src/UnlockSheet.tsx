@@ -156,9 +156,10 @@ export function UnlockSheet({ store = pageLock(), api = defaultApi, native = fal
         ) : (
           <div className="unlock-phrase">
             {state.phrase ? (
-              <p className="unlock-words" lang={state.phrase.lang === "jp" ? "ja" : "en"}>
-                {state.phrase.text}
-              </p>
+              <div className="unlock-words">
+                <p lang={state.phrase.lang === "jp" ? "ja" : "en"}>{state.phrase.text}</p>
+                {state.phrase.reading ? <p className="unlock-reading">{state.phrase.reading}</p> : null}
+              </div>
             ) : (
               <p className="logs-note">{state.step === "fetching" ? "Getting your words…" : "Get two words to say. They work once, for a minute."}</p>
             )}
