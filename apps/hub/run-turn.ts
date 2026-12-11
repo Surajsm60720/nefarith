@@ -36,6 +36,7 @@ import {
 } from "./capture.ts";
 import { createCameraMode } from "./camera-mode.ts";
 import { macRequests } from "./mac-requests.ts";
+import { formFacts, screenFields } from "./form-fill.ts";
 
 type MemoryNote = { id: number; content: string };
 
@@ -542,8 +543,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
           emit,
           lang: lookLang,
           signal: input.signal,
+          formFacts: () => formFacts(db.memory.list({ status: "active", limit: 500 })),
         });
         lookedThisTurn = look.ok ? look.kind : undefined;
+        // A screen look replaces the fields she may fill (form-fill.ts): its own, or none.
+        if (look.ok && look.kind === "screen") (deps.screenFields ?? screenFields).set(look.fields ?? null);
         // The chat keeps that she looked (replayed as "[looked at your screen]"), never the picture.
         if (look.ok) db.markLook(userMessage.id, look.kind);
         // Camera mode can't go on without the camera: the switch went off, macOS refused, the Mac is gone.

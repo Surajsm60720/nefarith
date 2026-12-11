@@ -192,6 +192,10 @@ final class HubEvents {
             } else if let request = LocationRequest(json: event.json) {
                 let location = model.connectors.location
                 Task { await location.handle(request) }
+            } else if let request = FillRequest(json: event.json) {
+                // Text into fields of the latest screen look, when the owner asked (FormFields.swift).
+                let model = model
+                Task { await FormFill.handle(request, model: model) }
             } else if let request = CaptureRequest(json: event.json) {
                 // A screen or camera picture the owner's own message asked for. Never stored.
                 let capture = capture

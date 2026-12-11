@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
 import { CLIPBOARD_TOOL, createClipboardTool } from "./clipboard-tool.ts";
+import { FILL_TOOL } from "./form-fill.ts";
 import { asksSystem, audioOutputs, cleanLevel, describeSystem, LEVEL_OPS, ownerSaidLevel, SYSTEM_OFF, SYSTEM_TOOL, SYSTEM_TOOL_OPS, TOOL_VOLUME_CAP, topicOf, type SystemAction, type SystemOp } from "./system-controls.ts";
 
 /**
@@ -131,9 +132,12 @@ export type ClipboardActionEvent = { type: "clipboard"; text: string };
 
 export type AppActionEvent = { type: "open"; view: AppView } | MacAction | ClipboardActionEvent;
 
-export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "control_system"] as const;
-/** The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off. */
-export const MAC_TOOL_NAMES: readonly string[] = ["open_app", "control_window", "arrange_windows"];
+export const APP_TOOL_NAMES = ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "fill_fields", "control_system"] as const;
+/**
+ * The tools that act on the Mac outside this app: gone when "Let her control apps and windows" is off.
+ * fill_fields runs through its own box (form-fill.ts), with its own rule for a turn that saw a picture.
+ */
+export const MAC_TOOL_NAMES: readonly string[] = ["open_app", "control_window", "arrange_windows", "fill_fields"];
 
 /** Window changes that need the Mac's Accessibility permission (quit, hide and focus don't). */
 export function needsAccessibility(action: MacAction): boolean {
@@ -336,6 +340,7 @@ export const APP_TOOLS: readonly ToolDefinition[] = Object.freeze([
     },
   },
   CLIPBOARD_TOOL,
+  FILL_TOOL,
   SYSTEM_TOOL,
 ] satisfies ToolDefinition[]);
 

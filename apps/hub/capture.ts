@@ -2,6 +2,7 @@ import type { ClientKind } from "./app-actions.ts";
 import { compatTarget } from "./chat-backend.ts";
 import { requestedKinds } from "./connectors/consent.ts";
 import type { ConnectorTier, ConnectorView } from "./connectors/types.ts";
+import { parseScreenFields, screenFieldsBlock, type FieldSet } from "./form-fill.ts";
 import { MacUnavailable, type MacRequests } from "./mac-requests.ts";
 import { answerToProposal } from "./memory-intent.ts";
 import { spokenNames } from "./address.ts";
@@ -464,7 +465,19 @@ export const LOOK_VOICE_PAUSE_MS = 1500;
  * looking, or why she can't). Only the first speaker of the owner's turn gets it.
  */
 export type Look =
-  | { kind: LookKind; ok: true; image: LookImage; lead: string; note: string; label: string; readout?: string; textChars?: number; colorCount?: number }
+  | {
+      kind: LookKind;
+      ok: true;
+      image: LookImage;
+      lead: string;
+      note: string;
+      label: string;
+      readout?: string;
+      textChars?: number;
+      colorCount?: number;
+      /** The front window's text fields, for fill_fields (form-fill.ts); null when a screen look found none. */
+      fields?: FieldSet | null;
+    }
   | { kind: LookKind; ok: false; miss: LookMiss; lead: string; note: string };
 
 type Lang = "en" | "jp";
@@ -653,6 +666,8 @@ export type LookDeps = {
   emit: (event: string, data: unknown) => void;
   lang: Lang;
   signal?: AbortSignal;
+  /** The owner's saved facts that fit common form fields (form-fill.ts `formFacts`), for her offer to fill them. */
+  formFacts?: () => string[];
 };
 
 /**
@@ -711,7 +726,17 @@ export async function takeLook(kind: LookKind, deps: LookDeps): Promise<Look> {
   const lead = purpose === "frame" ? "" : lookLead(kind, purpose === "keep" ? "kept" : "looking", deps.lang);
   // The screen's text and colours, read on the Mac (screen only: a camera reply's are ignored).
   const readout = kind === "screen" ? parseLookReadout(reply.data) : null;
-  const block = lookReadoutBlock(readout);
+  // The text fields in the front window (screen only), listed with the text so she can offer to fill them.
+  const fields = kind === "screen" ? parseScreenFields(reply.data) : null;
+  let facts: string[] = [];
+  if (fields && "set" in fields) {
+    try {
+      facts = deps.formFacts?.() ?? [];
+    } catch {
+      facts = [];
+    }
+  }
+  const block = [lookReadoutBlock(readout), screenFieldsBlock(fields, facts)].filter(Boolean).join("\n\n");
   return {
     kind,
     ok: true,
@@ -720,6 +745,7 @@ export async function takeLook(kind: LookKind, deps: LookDeps): Promise<Look> {
     note: lookNote(kind, lead, undefined, purpose),
     label: lookLabel(kind),
     ...(block ? { readout: block, textChars: readout?.text?.length ?? 0, colorCount: readout?.colors?.length ?? 0 } : {}),
+    ...(kind === "screen" ? { fields: fields && "set" in fields ? fields.set : null } : {}),
   };
 }
 
@@ -732,7 +758,9 @@ export function lookLogLine(look: Look): string {
   const kb = Math.round((look.image.data.length * 3) / 4 / 1024);
   // Only how much: never the text or the colours.
   if (!look.readout) return `looked at ${what} (${look.image.width}×${look.image.height}, ${kb} KB JPEG to the chat model; the picture isn't kept)`;
-  return `looked at ${what} (${look.image.width}×${look.image.height}, ${kb} KB JPEG, ${look.textChars ?? 0} characters of text and ${look.colorCount ?? 0} colours read from it, to the chat model; the picture and its text aren't kept)`;
+  // Only how many fields: never their labels.
+  const fields = look.fields?.fields.length ? `, ${look.fields.fields.length} text fields` : "";
+  return `looked at ${what} (${look.image.width}×${look.image.height}, ${kb} KB JPEG, ${look.textChars ?? 0} characters of text and ${look.colorCount ?? 0} colours read from it${fields}, to the chat model; the picture and its text aren't kept)`;
 }
 
 // ---- What a turn that saw a picture may still do ------------------------------------------------

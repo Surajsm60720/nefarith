@@ -18,6 +18,8 @@ export const MAC_REQUEST_OPS = {
   location: ["current"],
   /** One picture when the owner asks (capture.ts): a frame of the screen, or one camera still. */
   capture: ["screen", "camera"],
+  /** Text into fields the latest screen look listed, when the owner asks (form-fill.ts). */
+  fields: ["fill"],
 } as const;
 export type MacRequestFamily = keyof typeof MAC_REQUEST_OPS;
 export type MacRequestOp<F extends MacRequestFamily> = (typeof MAC_REQUEST_OPS)[F][number];

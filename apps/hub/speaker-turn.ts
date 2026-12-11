@@ -14,7 +14,7 @@ import { addressedAgents } from "./address.ts";
 import { appsNamed, parseMacCommands } from "./mac-commands.ts";
 import { asksAudioOutput, asksSystem, asksSystemNow, audioOutputs, claimsSystemChange, NOW_PLAYING_TELL, SYSTEM_OFF, SYSTEM_TOOL_NAMES } from "./system-controls.ts";
 import type { MacOutcome, MacResult, MacResults } from "./mac-results.ts";
-import type { MacRequests } from "./mac-requests.ts";
+import { macRequests, type MacRequests } from "./mac-requests.ts";
 import { hidesWordsBetweenTools, type LookAttachment } from "./anthropic.ts";
 import type { ChatClient } from "./chat-backend.ts";
 import { gushesAbout, heavyPersonalNews, heuristicMood, looksLikeJoke } from "./appraisal.ts";
@@ -49,6 +49,7 @@ import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
 import type { CameraMode } from "./camera-mode.ts";
+import { createFillTool, screenFields as hubScreenFields, type ScreenFields } from "./form-fill.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
 import { compactRequests, estimateUsd, tokenColumns, type LogUsage } from "./usage.ts";
 import type { RequestTokens } from "./pricing.ts";
@@ -105,6 +106,8 @@ export type SpeakerTurnDeps = {
   lookPauseMs?: number;
   /** Camera mode (camera-mode.ts): app.ts passes the hub's own so its routes and events see the same state. */
   cameraMode?: CameraMode;
+  /** The latest screen look's text fields (form-fill.ts); the hub's own unless a test passes one. */
+  screenFields?: ScreenFields;
 };
 
 /** What the hub read as plain Mac commands this turn, and (when the Mac reports) what came of each. */
@@ -974,6 +977,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // copy_to_clipboard: the same clipboard action as a connector draft's text.
       onClipboard: (action) => emit("action", action),
     });
+    // fill_fields: text into the fields of her latest look at their screen, only on the owner's say-so (form-fill.ts).
+    const fillBox = createFillTool({
+      ownerText: content,
+      previousReply,
+      client: input.client ?? "web",
+      lookedThisTurn,
+      fields: deps.screenFields ?? hubScreenFields,
+      mac: deps.macRequests ?? macRequests,
+      signal: input.signal,
+    });
     const trailing = turnContext({
       speakerId: speaker.id,
       language: replyLanguage(voiceLocale, content),
@@ -1170,6 +1183,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const results = await Promise.all(
           calls.map((call) => {
             sentBefore.push(sentToMac.length);
+            // fill_fields first: it has its own rule for a turn that saw a picture (only the owner's own words).
+            if (fillBox.handles(call.name)) return fillBox.apply((call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>);
             return appBox.handles(call.name)
               ? // A turn that saw a picture opens and moves nothing on her word: only commands the hub read from their message ran.
                 lookedThisTurn && (MAC_TOOL_NAMES.includes(call.name) || SYSTEM_TOOL_NAMES.includes(call.name))

@@ -15,7 +15,7 @@ function box(ownerText: string, client: "macos" | "web" = "macos") {
 
 describe("open_view", () => {
   it("is one closed tool listing every view", () => {
-    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "control_system"]);
+    assert.deepEqual(APP_TOOLS.map((tool) => tool.name), ["open_view", "open_app", "control_window", "arrange_windows", "copy_to_clipboard", "fill_fields", "control_system"]);
     assert.equal(APP_TOOLS[0]!.input_schema.additionalProperties, false);
     assert.deepEqual((APP_TOOLS[0]!.input_schema.properties.view as { enum: string[] }).enum, [...APP_VIEWS]);
     assert.ok(Object.isFrozen(APP_TOOLS));

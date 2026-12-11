@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -161,9 +162,20 @@ final class MacCapture {
             if fromLive == nil { model.looking = request.kind }
             captionTask?.cancel()
             do {
-                let picture: Picture
+                var picture: Picture
                 if request.kind == .screen {
+                    // The front window's text fields, read through Accessibility while the picture is taken
+                    // (FormFields.swift): only with "Let her control apps and windows" on, since she could fill them.
+                    let front = prefs.controlApps && AXIsProcessTrusted() ? FormFill.frontApp() : nil
+                    let fieldsTask: Task<FieldSnapshot?, Never>? = front.map { app in
+                        let pid = app.processIdentifier, name = app.localizedName ?? ""
+                        return Task.detached { FormFill.read(pid: pid, appName: name) }
+                    }
                     picture = try await Self.screen(maxEdge: request.maxEdge, ownPID: ProcessInfo.processInfo.processIdentifier)
+                    let snapshot = await fieldsTask?.value
+                    FormFill.latest = snapshot
+                    picture.fields = snapshot?.reply
+                    picture.fieldsAccess = !prefs.controlApps || AXIsProcessTrusted()
                     // Taken: the edge of that screen lights up in her colour, so the owner sees it was looked at.
                     LookGlow.play(on: picture.displayID, tint: NSColor(hex: model.onStage.glowHex))
                 } else if let fromLive {
@@ -177,7 +189,7 @@ final class MacCapture {
                 } else {
                     picture = try await Self.within(CaptureRules.cameraSeconds) { try await Self.camera(maxEdge: request.maxEdge) }
                 }
-                reply = CaptureReply.image(request.id, jpeg: picture.jpeg, width: picture.width, height: picture.height, text: picture.text, colors: picture.colors)
+                reply = CaptureReply.image(request.id, jpeg: picture.jpeg, width: picture.width, height: picture.height, text: picture.text, colors: picture.colors, fields: picture.fields, fieldsAccess: picture.fieldsAccess)
             } catch {
                 NativeTalk.log("capture \(request.kind.rawValue) failed: \((error as NSError).code)")
                 reply = CaptureReply.failed(request.id, "The Mac couldn't take the picture just now.")
@@ -225,7 +237,7 @@ final class MacCapture {
 
     // MARK: Screen
 
-    struct Picture: Sendable {
+    struct Picture: @unchecked Sendable {
         var jpeg: Data
         var width: Int
         var height: Int
@@ -234,6 +246,10 @@ final class MacCapture {
         /// What was read from a screen frame before it was scaled down (ScreenReading.swift); never for the camera.
         var text: String?
         var colors: [ScreenColor] = []
+        /// The front window's text fields (FormFields.swift `FillReply.fields`); screen only.
+        var fields: [String: Any]?
+        /// False when Accessibility isn't allowed, so no fields could be listed.
+        var fieldsAccess = true
     }
 
     struct CaptureFailure: Error {}
