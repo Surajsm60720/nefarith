@@ -47,7 +47,9 @@ from render_guard import (  # noqa: E402
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
-from models import configure_cache, model as voice_model, reference_name  # noqa: E402
+from models import configure_cache, model as voice_model, reference_name, weights_file  # noqa: E402
+# Whose voice it is: a small CPU model beside speech recognition, outside the TTS slot.
+from speaker_id import SpeakerService, embed_reply, read_pcm_wav  # noqa: E402
 
 
 def watch_parent() -> None:
@@ -286,22 +288,8 @@ def stt_lang_kwargs(lang: str | None) -> dict:
     return {"language": lang if "whisper" in STT_ID.lower() else STT_LANGS[lang]}
 
 
-def read_pcm_wav(body: bytes) -> np.ndarray:
-    """16 kHz mono 16-bit PCM WAV to float32. Raises ValueError with a reason."""
-    try:
-        with wave.open(io.BytesIO(body), "rb") as handle:
-            channels, width, rate = handle.getnchannels(), handle.getsampwidth(), handle.getframerate()
-            frames = handle.readframes(handle.getnframes())
-    except (wave.Error, EOFError) as exc:
-        raise ValueError(f"Not a PCM WAV file: {exc}") from exc
-    if (channels, width, rate) != (1, 2, STT_RATE):
-        raise ValueError(
-            f"Expected 16 kHz mono 16-bit PCM, got {rate} Hz, {channels} channel(s), {width * 8}-bit"
-        )
-    samples = np.frombuffer(frames[: len(frames) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
-    if samples.size < STT_RATE // 10:
-        raise ValueError("Audio is shorter than 0.1 s")
-    return samples
+# Loads on the first /v1/audio/embed (about 1 s, ~30 MB of weights) and stays loaded.
+speaker = SpeakerService(lambda: weights_file(voice_model("speaker")), voice_model("speaker").repo)
 
 
 def can_gate(model) -> bool:
@@ -789,6 +777,9 @@ class Handler(BaseHTTPRequestHandler):
                     "irodori_model": IRODORI_ID,
                     "stt": stt_status,
                     "stt_model": STT_ID,
+                    # idle until the first /v1/audio/embed, then loading, ready, missing or "failed: …"
+                    "speaker": speaker.status,
+                    "speaker_model": speaker.model_id,
                     "data": [{"id": QWEN_CLONE_ID, "object": "model"}],
                 },
             )
@@ -845,10 +836,37 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms, "detected": detected})
 
+    def _embed(self) -> None:
+        """POST /v1/audio/embed with a 16 kHz mono 16-bit WAV body (same limits as
+        /v1/audio/transcribe). Replies {embedding, dim, model, seconds,
+        speech_seconds}: the L2-normalised voice embedding of the speech in it
+        (silence is left out), for comparing by cosine with an enrolled voice.
+        400 for bad audio or no speech, 503 while the model loads or when it
+        isn't downloaded. Runs on the CPU, so it never queues behind a reply
+        rendering on the GPU. The audio is never written to disk or logged.
+        """
+        length = self._length(STT_RATE * 2 * STT_MAX_S + 1024, f"Audio is longer than {STT_MAX_S} s")
+        if length is None:
+            return
+        body = self.rfile.read(length)
+        if len(body) < length:
+            self.close_connection = True
+            self._json(400, {"error": "Body ended early"})
+            return
+        try:
+            status, payload = embed_reply(speaker, body)
+        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            self._json(500, {"error": str(exc)})
+            return
+        self._json(status, payload)
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/v1/audio/transcribe":
             self._transcribe()
+            return
+        if path == "/v1/audio/embed":
+            self._embed()
             return
         if path not in ("/v1/audio/speech", "/speak", "/v1/audio/stream"):
             self.close_connection = True

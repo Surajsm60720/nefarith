@@ -103,7 +103,7 @@ describe("identify", () => {
     const short = identify(emb(voiceVector(0), 1.2), [owner, guest], of, "mac");
     assert.deepEqual([short.kind, short.kind === "unsure" && short.why], ["unsure", "short"]);
     // Halfway between the owner and a stranger: in the band.
-    const middling = identify(emb(voiceVector(0, 6, 1.2)), [owner, guest], of, "mac");
+    const middling = identify(emb(voiceVector(0, 6, 2)), [owner, guest], of, "mac");
     assert.deepEqual([middling.kind, middling.kind === "unsure" && middling.why], ["unsure", "band"]);
     assert.equal(identify(null, [owner], of, "mac").kind, "unsure");
     const nobody = identify(emb(voiceVector(0)), [], of, "mac");

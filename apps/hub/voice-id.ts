@@ -20,24 +20,26 @@ export const PROFILE_ROLES = ["owner", "guest"] as const;
 export type ProfileRole = (typeof PROFILE_ROLES)[number];
 
 /**
- * Every threshold in one place. Placeholders until the embedding model is measured on the owner's
- * own recordings (the voice server worker replaces them): cosine similarity of L2-normalised embeddings.
+ * Every threshold in one place, to recheck once the owner has enrolled their
+ * own voice: cosine similarity of L2-normalised CAM++ embeddings (3D-Speaker zh-en), set from the
+ * 11 Dec bake-off (EN LibriSpeech, JA Common Voice; tmp/speaker-bench). At 0.52 with ≥1.5 s of speech: owner
+ * misses 0–5% (EN–JA), strangers let in under 1%. English-to-Japanese costs about 0.15, so enrol both.
  */
 export const VOICE_THRESHOLDS = {
   /** A profile's score at or above this, best by `margin`, is that owner. */
-  ownerAccept: 0.72,
+  ownerAccept: 0.52,
   /** A named guest needs this much. */
-  guestAccept: 0.72,
+  guestAccept: 0.55,
   /** The best match is at least this far ahead of the next profile, or it's unsure. */
   margin: 0.05,
   /** Best score under this, with an owner enrolled: a voice we don't know (formal tone). Between this and accept: unsure. */
-  rejectBelow: 0.55,
+  rejectBelow: 0.35,
   /** Clips with less speech than this are unsure, whatever they score. */
   minSpeechSeconds: 1.5,
   /** An enrolment recording needs this much speech. */
   enrollSpeechSeconds: 2.5,
   /** A verified owner turn this sure may become a sample (only on a passcode-unlocked device). */
-  adaptAbove: 0.8,
+  adaptAbove: 0.65,
 } as const;
 
 /** How long an owner (or guest) verified by voice carries to the next unsure turns on the same device. */
