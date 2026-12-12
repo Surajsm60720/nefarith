@@ -89,6 +89,30 @@ export type ConnectorSync = {
   receipts: SyncReceipt[];
 };
 
+/** One tool of an MCP server: what it does, its kind from the server's hints, and the owner's picks. */
+export type McpTool = {
+  name: string;
+  title: string;
+  description: string;
+  kind: "read" | "change";
+  enabled: boolean;
+  /** "auto": by its kind; "always": waits for a yes; "never": runs with no yes (set only in the Mac app). */
+  ask: "auto" | "always" | "never";
+};
+
+/** An MCP server added in the Mac app (docs/apps/mcp.md). Never a secret value. */
+export type ConnectorMcp = {
+  transport: "stdio" | "http";
+  /** The exact command it runs ("" for a server at an address). */
+  commandLine: string;
+  url: string;
+  tools: McpTool[];
+  resources: number;
+  prompts: number;
+  server: { name: string; version: string } | null;
+  testedAt: string | null;
+};
+
 export type Connector = {
   id: string;
   name: string;
@@ -119,6 +143,8 @@ export type Connector = {
   folders: ConnectorFolder[] | null;
   /** LifeOS: its sync folder and snapshot; null for every other connector. */
   sync: ConnectorSync | null;
+  /** An MCP server; null for every other connector. */
+  mcp: ConnectorMcp | null;
 };
 
 export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
@@ -221,6 +247,37 @@ function readPlugin(raw: unknown): ConnectorPlugin | null {
   return { host: str(r.host), ownerTyped: r.ownerTyped === true, installedAt: str(r.installedAt) || null };
 }
 
+const ASK_MODES: readonly McpTool["ask"][] = ["auto", "always", "never"];
+
+function readMcpTool(raw: unknown): McpTool | null {
+  const r = record(raw);
+  if (!r || typeof r.name !== "string" || !r.name) return null;
+  return {
+    name: r.name,
+    title: str(r.title),
+    description: str(r.description),
+    kind: r.kind === "read" ? "read" : "change",
+    enabled: r.enabled === true,
+    ask: ASK_MODES.includes(r.ask as McpTool["ask"]) ? (r.ask as McpTool["ask"]) : "auto",
+  };
+}
+
+export function readMcp(raw: unknown): ConnectorMcp | null {
+  const r = record(raw);
+  if (!r || (r.transport !== "stdio" && r.transport !== "http")) return null;
+  const server = record(r.server);
+  return {
+    transport: r.transport,
+    commandLine: str(r.commandLine),
+    url: str(r.url),
+    tools: list(r.tools).flatMap((t) => readMcpTool(t) ?? []),
+    resources: list(r.resources).length,
+    prompts: list(r.prompts).length,
+    server: server && typeof server.name === "string" ? { name: server.name, version: str(server.version) } : null,
+    testedAt: str(r.testedAt) || null,
+  };
+}
+
 function readFolder(raw: unknown): ConnectorFolder | null {
   const r = record(raw);
   if (!r || typeof r.id !== "string" || !r.id || typeof r.path !== "string") return null;
@@ -281,6 +338,7 @@ export function readConnector(raw: unknown): Connector | null {
     plugin: readPlugin(r.plugin),
     folders: Array.isArray(r.folders) ? r.folders.flatMap((f) => readFolder(f) ?? []) : null,
     sync: readSync(r.sync),
+    mcp: readMcp(r.mcp),
   };
 }
 
@@ -355,6 +413,25 @@ export async function removeConnector(id: string): Promise<void> {
 /** Files: she can't reach this folder any more (its files stay). Adding one happens only in the Mac app. */
 export async function removeFolder(id: string): Promise<void> {
   await request(`/api/connectors/files/folders/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/**
+ * Runs (or reaches) a saved MCP server and lists its tools again. Adding and editing one are the Mac app's;
+ * the hub refuses them from a page.
+ */
+export async function testMcpServer(id: string): Promise<CheckResult> {
+  try {
+    const body = record(await request(`/api/connectors/mcp/${encodeURIComponent(id)}/test`, { method: "POST", body: "{}" })) ?? {};
+    const count = list(body.tools).length;
+    return { ok: true, detail: `${count} tool${count === 1 ? "" : "s"} found.` };
+  } catch (err) {
+    return { ok: false, error: connectorErrorText(err) };
+  }
+}
+
+/** A tool on or off, or "auto"/"always" for how it asks ("never" is only set in the Mac app). */
+export async function setMcpTool(id: string, tool: string, body: { enabled?: boolean; ask?: "auto" | "always" }): Promise<Connector | null> {
+  return readConnector(await request(`/api/connectors/mcp/${encodeURIComponent(id)}/tools`, { method: "PATCH", body: JSON.stringify({ tool, ...body }) }));
 }
 
 export async function checkConnector(id: string): Promise<CheckResult> {

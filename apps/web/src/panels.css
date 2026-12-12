@@ -2030,6 +2030,114 @@
   color: var(--muted);
 }
 
+/* An MCP server: what runs, Refresh tools, then one row per tool (its switch and how it asks). */
+.connector-mcp {
+  display: grid;
+  gap: 6px;
+}
+
+.connector-mcp-test {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.connector-mcp-test .logs-note {
+  margin: 0;
+  flex: 1 1 14em;
+}
+
+.connector-mcp-tools {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connector-mcp-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.connector-mcp-tool:not(.on) .connector-mcp-tool-text {
+  opacity: 0.6;
+}
+
+.connector-mcp-tool-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.connector-mcp-tool-name {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.connector-mcp-kind {
+  margin-left: 4px;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 500;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.connector-mcp-kind.kind-change {
+  color: #8a5410;
+  background: color-mix(in srgb, #c47820 14%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+  .connector-mcp-kind.kind-change {
+    color: #e6a565;
+  }
+}
+
+.connector-mcp-tool-about {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connector-mcp-ask {
+  flex: none;
+  max-width: 9.5rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.3rem 0.35rem;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--ink);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.connector-mcp-ask:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.connector-mcp-ask:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .connector-mcp-ask {
+    min-height: 44px;
+  }
+}
+
 .connector-changes {
   margin: 4px 0 0;
   font-size: 0.72rem;

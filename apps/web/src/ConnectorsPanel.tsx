@@ -20,7 +20,9 @@ import {
   saveConnectorConfig,
   setConnectorEnabled,
   setConnectorsMaster,
+  setMcpTool,
   statusLine,
+  testMcpServer,
   statusTone,
   syncLines,
   tokenState,
@@ -31,6 +33,7 @@ import {
   type ConnectorConfigField,
   type ConnectorFolder,
   type ConnectorList,
+  type McpTool,
 } from "./connectors.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { ConnectorLogo } from "./ConnectorLogo.tsx";
@@ -76,6 +79,10 @@ export type ConnectorsViewProps = {
   onRemove?: (connector: Connector) => void;
   /** Files: she can't reach this folder any more. */
   onRemoveFolder?: (folder: ConnectorFolder) => void;
+  /** An MCP server: run it and list its tools again. */
+  onMcpTest?: (connector: Connector) => void;
+  /** An MCP server's tool on or off, or how it asks. */
+  onMcpTool?: (connector: Connector, tool: McpTool, body: { enabled?: boolean; ask?: "auto" | "always" }) => void;
   onAddToken?: () => void;
   onMasterOn?: () => void;
 };
@@ -132,6 +139,8 @@ export function ConnectorsView({
   onAskFirst = noop,
   onRemove = noop,
   onRemoveFolder = noop,
+  onMcpTest = noop,
+  onMcpTool = noop,
   onAddToken = noop,
   onMasterOn = noop,
 }: ConnectorsViewProps) {
@@ -213,6 +222,104 @@ export function ConnectorsView({
     );
   }
 
+  /** An MCP server: what runs (or where), Refresh tools, each tool with its switch and how it asks, and Remove. */
+  function mcpBlock(connector: Connector) {
+    const mcp = connector.mcp!;
+    const test = checks[`${connector.id}:mcp`];
+    const on = mcp.tools.filter((tool) => tool.enabled).length;
+    return (
+      <div className="connector-mcp">
+        <div className="connector-file">
+          <p className="logs-note">
+            MCP server. {mcp.transport === "stdio" ? "Runs " : "Connects to "}
+            <code className="connector-env">{mcp.transport === "stdio" ? mcp.commandLine : mcp.url}</code>
+            {mcp.transport === "stdio" ? " on the Mac." : "."}
+          </p>
+          <ConfirmButton
+            label="Remove"
+            confirmLabel="Remove?"
+            hint={`Press again to remove ${connector.name}. You can add it again in the Mac app.`}
+            confirmAriaLabel={`Remove ${connector.name}?`}
+            busy={pending.has(`${connector.id}:remove`)}
+            baseClass="btn btn-quiet btn-danger"
+            onConfirm={() => onRemove(connector)}
+          />
+        </div>
+        <div className="connector-mcp-test">
+          <p className="logs-note">
+            {mcp.testedAt
+              ? `${mcp.server ? `${mcp.server.name}${mcp.server.version ? ` ${mcp.server.version}` : ""}: ` : ""}${on} of ${mcp.tools.length} tool${mcp.tools.length === 1 ? "" : "s"} on.`
+              : "Not tested yet. Test it in the Mac app first, where you can see what it runs."}
+          </p>
+          {mcp.testedAt ? (
+            <button type="button" className="btn" data-action="mcp-refresh" aria-busy={test?.busy || undefined} aria-disabled={test?.busy || undefined} onClick={() => onMcpTest(connector)}>
+              {test?.busy ? "Refreshing…" : "Refresh tools"}
+            </button>
+          ) : null}
+        </div>
+        {test?.result ? (
+          <p className={test.result.ok ? "logs-note" : "logs-error"} role="status">
+            {test.result.ok ? test.result.detail : test.result.error}
+          </p>
+        ) : null}
+        {mcp.tools.length ? (
+          <ul className="connector-mcp-tools" aria-label={`${connector.name} tools`}>
+            {mcp.tools.map((tool) => {
+              const label = tool.title || tool.name;
+              const nameId = `mcp-tool-${connector.id}-${tool.name}`;
+              const busy = pending.has(`${connector.id}:tool:${tool.name}`) || undefined;
+              return (
+                <li key={tool.name} className={`connector-mcp-tool${tool.enabled ? " on" : ""}`}>
+                  <span className="connector-mcp-tool-text">
+                    <span className="connector-mcp-tool-name" id={nameId}>
+                      {label} <span className={`connector-mcp-kind kind-${tool.kind}`}>{tool.kind === "read" ? "Reads" : "Changes"}</span>
+                    </span>
+                    {tool.description ? (
+                      <span className="connector-mcp-tool-about" title={tool.description}>
+                        {tool.description}
+                      </span>
+                    ) : null}
+                  </span>
+                  <select
+                    className="connector-mcp-ask"
+                    aria-label={`When ${label} asks first`}
+                    value={tool.ask}
+                    disabled={!tool.enabled || busy}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (value === "auto" || value === "always") onMcpTool(connector, tool, { ask: value });
+                    }}
+                  >
+                    <option value="auto">{tool.kind === "read" ? "Doesn't ask" : "Asks first"}</option>
+                    <option value="always">Always asks</option>
+                    <option value="never" disabled>
+                      Never asks (Mac app)
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    role="switch"
+                    className="switch"
+                    aria-checked={tool.enabled}
+                    aria-labelledby={nameId}
+                    aria-disabled={busy}
+                    data-action="mcp-tool"
+                    onClick={() => onMcpTool(connector, tool, { enabled: !tool.enabled })}
+                  >
+                    <span className="switch-thumb" aria-hidden="true" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+        <p className={`connector-changes${connector.allowChanges ? " on" : ""}`}>
+          {connector.allowChanges ? "Changes are on: she reads each one back and waits for your yes." : "Changes are off."} Adding, editing and “Never asks” are set in the Mac app.
+        </p>
+      </div>
+    );
+  }
+
   function row(connector: Connector) {
     const nameId = `connector-name-${connector.id}`;
     const statusId = `connector-status-${connector.id}`;
@@ -256,7 +363,8 @@ export function ConnectorsView({
           <span className="connector-dot" aria-hidden="true" />
           {statusLine(connector)}
         </p>
-        {connector.plugin ? (
+        {connector.mcp ? mcpBlock(connector) : null}
+        {connector.plugin && !connector.mcp ? (
           <div className="connector-file">
             <p className="logs-note">
               From a file. Connects to{" "}
@@ -388,7 +496,7 @@ export function ConnectorsView({
           </ul>
         ) : null}
 
-        {actions.length ? (
+        {actions.length && !connector.mcp ? (
           <div className="connector-actions">
             <p className="connector-label" id={`connector-reads-${connector.id}`}>
               What she can look up
@@ -401,7 +509,7 @@ export function ConnectorsView({
           </div>
         ) : null}
 
-        {changes.length ? (
+        {changes.length && !connector.mcp ? (
           <div className="connector-actions">
             <p className="connector-label" id={`connector-changes-${connector.id}`}>
               What she can change
@@ -727,6 +835,33 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
     }
   }
 
+  async function mcpTest(connector: Connector) {
+    const key = `${connector.id}:mcp`;
+    if (checks[key]?.busy) return;
+    setChecks((current) => ({ ...current, [key]: { busy: true, result: null } }));
+    const result = await testMcpServer(connector.id);
+    setChecks((current) => ({ ...current, [key]: { busy: false, result } }));
+    void refresh();
+  }
+
+  async function mcpTool(connector: Connector, tool: McpTool, body: { enabled?: boolean; ask?: "auto" | "always" }) {
+    const key = `${connector.id}:tool:${tool.name}`;
+    if (pendingRef.current.has(key)) return;
+    mark(pendingRef, setPending, key, true);
+    setRowErrors(({ [connector.id]: _, ...rest }) => rest);
+    loadSeq.current++;
+    try {
+      replace(await setMcpTool(connector.id, tool.name, body));
+      const label = tool.title || tool.name;
+      say(body.enabled === undefined ? `${label} ${body.ask === "always" ? "always asks first" : "asks as its kind says"}.` : `${label} ${body.enabled ? "on" : "off"}.`);
+    } catch (err) {
+      setRowErrors((current) => ({ ...current, [connector.id]: connectorErrorText(err) }));
+    } finally {
+      mark(pendingRef, setPending, key, false);
+      void refresh();
+    }
+  }
+
   async function check(connector: Connector) {
     if (checks[connector.id]?.busy) return;
     setChecks((current) => ({ ...current, [connector.id]: { busy: true, result: null } }));
@@ -774,6 +909,8 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
       onAskFirst={(connector) => void askFirst(connector)}
       onRemove={(connector) => void remove(connector)}
       onRemoveFolder={(folder) => void dropFolder(folder)}
+      onMcpTest={(connector) => void mcpTest(connector)}
+      onMcpTool={(connector, tool, body) => void mcpTool(connector, tool, body)}
       onAddToken={() => postNative({ type: "open", view: MAC_CONNECTORS_VIEW })}
       onMasterOn={() => void masterOn()}
     />
