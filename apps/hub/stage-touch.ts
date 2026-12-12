@@ -159,6 +159,7 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
     if (level === null) return reply.code(400).send({ error: "level must be 1 or more" });
     const locale: VoiceLocale = params.locale === "en" || params.locale === "jp" ? params.locale : deps.houseLocale();
 
+    console.log(`[stage] touch ${agentId} ${kind} ${level} from ${request.device?.id ? "phone" : "mac"}`);
     const lines = touchLines(agentId, kind, level);
     const key = bagKey(agentId, kind, level, locale);
     const index = picker.next(key, lines.length);
