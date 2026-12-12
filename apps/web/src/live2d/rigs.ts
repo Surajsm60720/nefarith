@@ -22,6 +22,11 @@ export type ParamTarget = { id: string; scale?: number; offset?: number; post?: 
 
 export type RigProfile = {
   id: string;
+  /**
+   * The model has a raised right arm but no left one, and is drawn near enough symmetrical to mirror:
+   * held by her left hand, she's drawn mirrored so the raised arm comes up on that side (Amy).
+   */
+  mirrorWave?: boolean;
   /** Stage value → this rig's parameter(s). Unlisted values aren't driven. */
   params: Partial<Record<HaruParam, ParamTarget[]>>;
   /** Parameters held at a value every frame (switches: outfits, accessories). */
@@ -194,6 +199,7 @@ export const CINCAU_RIG: RigProfile = {
  */
 export const ICE_RIG: RigProfile = {
   id: "ice",
+  mirrorWave: true,
   params: {
     ...STANDARD,
     PARAM_TERE: [{ id: "Param31" }],
