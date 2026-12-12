@@ -4,7 +4,7 @@ import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
 import { haruValues, restMouthFor, viewerAngles, type HaruPose, type HaruValues } from "./live2d/haruParams.ts";
 import { MoodTracker, personaBlush, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
-import { rigExtras, rigFor, rigValues } from "./live2d/rigs.ts";
+import { rigExtras, rigFor, rigValues, touchFrameFor } from "./live2d/rigs.ts";
 import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
@@ -14,6 +14,29 @@ import type { StageStatus, VoiceFrame } from "./Stage.tsx";
 import { StageSigil } from "./StageSigil.tsx";
 import { musicPlaying } from "./stageModel.ts";
 import { stageMoodAge, stageMoodFor } from "./stageMood.ts";
+import {
+  busyReaction,
+  DRAG_SPRING,
+  DRAG_START_PX,
+  FOLLOW_SPRING,
+  kindForZone,
+  LineGate,
+  PatMeter,
+  pointerGaze,
+  reactionFor,
+  rubberBand,
+  setDownReaction,
+  springStep,
+  TouchTally,
+  TOUCH_LEVELS,
+  zoneAt,
+  zoneBoxes,
+  type Spring1,
+  type StageTouch,
+  type TouchKind,
+  type TouchReaction,
+  type TouchZone,
+} from "./stageTouch.ts";
 import type { Visemes } from "./visemes.ts";
 
 /**
@@ -32,11 +55,26 @@ type Props = {
   voice: RefObject<VoiceFrame>;
   activity: "idle" | "thinking" | "speaking" | "sample";
   onStatus?: (status: StageStatus, detail: string) => void;
+  /**
+   * She was touched and has something to say about it: the page asks the hub
+   * for her line (stageTouch.ts). Her face has already reacted. Not called
+   * while she's answering, or more often than LineGate allows.
+   */
+  onTouch?: (touch: StageTouch) => void;
+  /** Called inside the press itself (pointerdown and pointerup), so the page can unlock sound there. */
+  onGesture?: () => void;
 };
 
 /** Every model's face takes this share of the stage height, centred this far down, so the cast reads at one height. */
 const FACE_SHARE = 0.24;
 const FACE_Y = 0.35;
+
+/** How far she can be dragged from her place, in clip space (the stage is 2 across), before it resists. */
+const DRAG_LIMIT_X = 0.5;
+const DRAG_LIMIT_Y = 0.32;
+/** How much a touch makes her step back (shrinks her a little, as if a step further away) and lean away. */
+const RECOIL_SCALE = 0.04;
+const RECOIL_LEAN = 0.12;
 
 /** Dev timing for the performance check: when each companion's model was asked for and when she was drawn. */
 type SwapTiming = { agentId: string; requested: number; ready: number; cold: boolean };
@@ -62,7 +100,7 @@ function fakeMouth(t: number): Mouth {
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
  */
-export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props) {
+export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const live = useRef({ emotion, activity });
   const voiceRef = useRef(voice);
@@ -70,6 +108,10 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
   const agentRef = useRef(agent);
   agentRef.current = agent;
   const onStatusRef = useRef(onStatus);
+  const onTouchRef = useRef(onTouch);
+  onTouchRef.current = onTouch;
+  const onGestureRef = useRef(onGesture);
+  onGestureRef.current = onGesture;
   const reducedRef = useRef(false);
   const [status, setStatus] = useState<StageStatus>("empty");
   const [picker] = useState(moodPickerEnabled);
@@ -117,6 +159,136 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
     let moodSeq = -1;
     let fallbackEmotion: string | null = null;
 
+    // ---- Touch: handlers only note what the pointer did; the frame loop does the work. ----
+    const stageEl = mount.closest<HTMLElement>(".stage") ?? mount;
+    const input = {
+      /** The pointer is over the stage (and the window is in front): her eyes may follow it. */
+      inside: false,
+      x: 0,
+      y: 0,
+      /** A press on the canvas, not yet seen by the frame loop. */
+      down: false,
+      downX: 0,
+      downY: 0,
+      /** The press ended (or was cancelled), not yet seen by the frame loop. */
+      up: false,
+      pressId: -1,
+      rectDirty: true,
+    };
+    const rect = { left: 0, top: 0, width: 1, height: 1 };
+    /** The matrix she was last drawn with: her place plus the drag and step back. Reused every frame. */
+    const drawn = new Float32Array(16);
+    let drawnReady = false;
+    const press = {
+      active: false,
+      onHer: false,
+      zone: null as TouchZone | null,
+      mode: "none" as "none" | "press" | "pat" | "drag",
+      startX: 0,
+      startY: 0,
+      /** Clip-space point where the drag began. */
+      startNX: 0,
+      startNY: 0,
+      lastMX: 0,
+      lastMY: 0,
+    };
+    let pat = new PatMeter();
+    let tally = new TouchTally();
+    let gate = new LineGate();
+    /** The pat level her face last showed (lines can lag behind it while she speaks). */
+    let patShown = 0;
+    const offX: Spring1 = { x: 0, v: 0 };
+    const offY: Spring1 = { x: 0, v: 0 };
+    let dragging = false;
+    /** Her touch face holds until then; then her own mood comes back. */
+    let touchHold = -1;
+    let touchFace = false;
+    let recoilTarget = 0;
+    let awayUntil = -1;
+    /** When she last asked for a line: her speaking soon after is that line, not a reply. */
+    let lineAt = -Infinity;
+    let follow = 0;
+    let pointerYaw = 0;
+    let pointerPitch = 0;
+    let shownDragging = false;
+    let shownHeld = false;
+
+    function resetTouch() {
+      pat = new PatMeter();
+      tally = new TouchTally();
+      gate = new LineGate();
+      patShown = 0;
+      offX.x = offX.v = offY.x = offY.v = 0;
+      press.active = false;
+      press.mode = "none";
+      dragging = false;
+      touchHold = -1;
+      touchFace = false;
+      recoilTarget = 0;
+      awayUntil = -1;
+      lineAt = -Infinity;
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      input.inside = true;
+      input.x = event.clientX;
+      input.y = event.clientY;
+    };
+    const onPointerEnter = (event: PointerEvent) => {
+      input.rectDirty = true;
+      onPointerMove(event);
+    };
+    const onPointerLeave = (event: PointerEvent) => {
+      // A held press (captured) keeps going; otherwise she stops following.
+      if (event.pointerId !== input.pressId || !press.active) input.inside = false;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      if (input.pressId !== -1 && input.pressId !== event.pointerId) return;
+      // No text selection, no focus jump, no long-press callout while touching her.
+      event.preventDefault();
+      input.pressId = event.pointerId;
+      input.down = true;
+      input.up = false;
+      input.downX = input.x = event.clientX;
+      input.downY = input.y = event.clientY;
+      input.inside = true;
+      input.rectDirty = true;
+      try {
+        mount.setPointerCapture(event.pointerId);
+      } catch {
+        // Not capturable (synthetic event): the press still works over the canvas.
+      }
+      onGestureRef.current?.();
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      if (event.pointerId !== input.pressId) return;
+      input.up = true;
+      input.x = event.clientX;
+      input.y = event.clientY;
+      input.pressId = -1;
+      if (event.type === "pointerup") onGestureRef.current?.();
+      // A finger lifted is gone: she looks back at the viewer.
+      if (event.pointerType !== "mouse") input.inside = false;
+    };
+    /** Out of the window or out of sight: never follow, and let go of anything held. */
+    const onAway = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) return;
+      input.inside = false;
+      if (input.pressId !== -1) {
+        input.pressId = -1;
+        input.up = true;
+      }
+    };
+    stageEl.addEventListener("pointermove", onPointerMove);
+    stageEl.addEventListener("pointerenter", onPointerEnter);
+    stageEl.addEventListener("pointerleave", onPointerLeave);
+    mount.addEventListener("pointerdown", onPointerDown);
+    mount.addEventListener("pointerup", onPointerUp);
+    mount.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", onAway);
+    document.addEventListener("visibilitychange", onAway);
+
     const canvas = document.createElement("canvas");
     mount.appendChild(canvas);
     const attrs: WebGLContextAttributes = { alpha: true, premultipliedAlpha: true, antialias: true };
@@ -139,6 +311,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
         canvas.width = width;
         canvas.height = height;
       }
+      input.rectDirty = true;
       if (haru) {
         const f = haru.rig.framing;
         mvp = haru.face
@@ -203,6 +376,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
           tracker = new MoodTracker(who.id);
           moodSeq = -1;
           fallbackEmotion = null;
+          resetTouch();
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
           report("ready", `${who.displayName} on stage (Live2D)`);
@@ -245,6 +419,14 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
 
     function syncMood(now: number, emotionNow: string) {
       if (!shownId) return;
+      // A touch face holds; then her own mood comes back, settled (a new one waits until then).
+      if (touchFace) {
+        if (now < touchHold) return;
+        touchFace = false;
+        recoilTarget = 0;
+        moodSeq = -1;
+        fallbackEmotion = null;
+      }
       const stored = stageMoodFor(shownId);
       if (stored) {
         if (stored.seq === moodSeq) return;
@@ -266,6 +448,177 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
       tracker.set(fallback.mood, fallback.intensity, now);
     }
 
+    /** Show a touch face now: her mood mixer takes it like any mood, and it holds for a few seconds. */
+    function react(r: TouchReaction, now: number) {
+      mixer.set(r.mood, r.intensity, now);
+      tracker.set(r.mood, r.intensity, now);
+      eyes.react(now);
+      touchFace = true;
+      touchHold = now + r.hold;
+      recoilTarget = r.recoil;
+      if (r.away) awayUntil = now + r.hold;
+    }
+
+    /** A touch: her face at once, and a line when she's free to say one. */
+    function touched(kind: TouchKind, level: number, now: number, state: string) {
+      const id = shownId;
+      if (!id) return;
+      const r = reactionFor(id, kind, level);
+      // Speaking soon after asking for a line is that line: faces stay full, only lines wait.
+      const ownLine = state !== "idle" && now - lineAt < 8;
+      if (state !== "idle" && !ownLine) {
+        // Mid-reply: a lighter face, never a line or a step back; her reply goes on.
+        react(busyReaction(r), now);
+        return;
+      }
+      if (gate.quiet(now, kind)) {
+        // Turned away after the last straw: she stays turned away a little longer.
+        if (awayUntil > now) awayUntil = Math.max(awayUntil, now + 1.5);
+        return;
+      }
+      react(r, now);
+      if (state !== "idle" || !gate.open(now, kind)) return;
+      gate.said(now, kind, level);
+      lineAt = now;
+      if (level >= TOUCH_LEVELS[kind] && kind !== "pat") tally.reset(kind);
+      onTouchRef.current?.({ agentId: id, kind, level });
+    }
+
+    /** Client pixels → her model space, through the matrix she was last drawn with. */
+    function toModelX(clientX: number) {
+      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      return (nx - drawn[12]!) / drawn[0]!;
+    }
+    function toModelY(clientY: number) {
+      const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
+      return (ny - drawn[13]!) / drawn[5]!;
+    }
+    function toClipX(clientX: number) {
+      return ((clientX - rect.left) / rect.width) * 2 - 1;
+    }
+    function toClipY(clientY: number) {
+      return 1 - ((clientY - rect.top) / rect.height) * 2;
+    }
+
+    /** The pointer's part in the frame loop: presses, pats, drags, and where her eyes go. */
+    function touchFrame(model: Live2DModel, now: number, dt: number, state: string, still: boolean) {
+      if (input.rectDirty) {
+        input.rectDirty = false;
+        const box = canvas.getBoundingClientRect();
+        rect.left = box.left;
+        rect.top = box.top;
+        rect.width = Math.max(1, box.width);
+        rect.height = Math.max(1, box.height);
+      }
+      const face = model.face ?? model.bounds;
+      const frame = touchFrameFor(model.rig);
+      const faceH = Math.max(face.maxY - face.minY, 1e-6);
+
+      if (input.down && drawnReady) {
+        input.down = false;
+        const mx = toModelX(input.downX);
+        const my = toModelY(input.downY);
+        press.active = true;
+        press.onHer = model.hitTest(mx, my);
+        press.zone = press.onHer ? zoneAt(mx, my, face, frame, model.hitAreas) : null;
+        // Off her (the light around her, below her waist): nothing to react to.
+        if (!press.zone) press.onHer = false;
+        press.mode = press.onHer ? "press" : "none";
+        press.startX = input.downX;
+        press.startY = input.downY;
+        press.startNX = toClipX(input.downX) - offX.x;
+        press.startNY = toClipY(input.downY) - offY.x;
+        press.lastMX = mx;
+        press.lastMY = my;
+      }
+
+      if (press.active && press.onHer) {
+        const travel = Math.hypot(input.x - press.startX, input.y - press.startY);
+        if (press.mode === "press" && travel > DRAG_START_PX) {
+          // A rub on her head is a pat; anywhere else, moving the press picks her up.
+          if (press.zone === "head") press.mode = "pat";
+          else {
+            press.mode = "drag";
+            dragging = true;
+            touched("drag", 1, now, state);
+          }
+        }
+        const mx = toModelX(input.x);
+        const my = toModelY(input.y);
+        if (press.mode === "pat") {
+          const zone = zoneAt(mx, my, face, frame, model.hitAreas);
+          if (zone === "head" || zone === "face") pat.rub(Math.hypot(mx - press.lastMX, my - press.lastMY) / faceH, now);
+        }
+        press.lastMX = mx;
+        press.lastMY = my;
+        if (press.mode === "drag" && !still) {
+          springStep(offX, rubberBand(toClipX(input.x) - press.startNX, DRAG_LIMIT_X), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
+          springStep(offY, rubberBand(toClipY(input.y) - press.startNY, DRAG_LIMIT_Y), dt, FOLLOW_SPRING.stiffness, FOLLOW_SPRING.damping);
+        }
+      }
+
+      if (input.up) {
+        input.up = false;
+        if (press.active && press.onHer && press.zone) {
+          if (press.mode === "drag") react(setDownReaction(shownId ?? "nef"), now);
+          else if (press.mode === "press") {
+            const kind = kindForZone(press.zone);
+            if (kind === "pat") pat.tap(now);
+            else touched(kind, tally.hit(kind, now), now, state);
+          }
+        }
+        press.active = false;
+        press.mode = "none";
+        dragging = false;
+      }
+
+      // Back to her place: springs retarget from wherever she is, so a grab mid-way just carries on.
+      if (!dragging || still) {
+        springStep(offX, 0, dt, DRAG_SPRING.stiffness, DRAG_SPRING.damping);
+        springStep(offY, 0, dt, DRAG_SPRING.stiffness, DRAG_SPRING.damping);
+        if (still) offX.x = offX.v = offY.x = offY.v = 0;
+      }
+
+      // Pats: the meter falls when the rubbing stops; each new level shows a face, and a line when she's free.
+      pat.update(now, dt);
+      patShown = Math.min(patShown, pat.level());
+      const due = pat.due();
+      if (due) {
+        const free = state === "idle" && gate.open(now, "pat");
+        if (free || due > patShown) {
+          patShown = Math.max(patShown, due);
+          touched("pat", due, now, state);
+          if (free) pat.mark(due);
+        }
+      }
+
+      // Her eyes on the pointer while it's over the stage; back to you when it leaves.
+      const followWanted = input.inside && now >= awayUntil;
+      if (followWanted && model.face) {
+        const fx = (face.minX + face.maxX) / 2;
+        const fy = (face.minY + face.maxY) / 2;
+        const sx = rect.left + ((drawn[0]! * fx + drawn[12]! + 1) / 2) * rect.width;
+        const sy = rect.top + ((1 - (drawn[5]! * fy + drawn[13]!)) / 2) * rect.height;
+        const g = pointerGaze(input.x - sx, input.y - sy, rect.height);
+        pointerYaw = approach(pointerYaw, g.yaw, 14, dt);
+        pointerPitch = approach(pointerPitch, g.pitch, 14, dt);
+      }
+      follow = approach(follow, followWanted ? 1 : 0, followWanted ? 5 : 2.2, dt);
+
+      if (dragging !== shownDragging) {
+        shownDragging = dragging;
+        if (dragging) mount.dataset.dragging = "";
+        else delete mount.dataset.dragging;
+      }
+      // Reduced motion: no follow or spring, she just dims a little while held.
+      const held = dragging && still;
+      if (held !== shownHeld) {
+        shownHeld = held;
+        if (held) mount.dataset.held = "";
+        else delete mount.dataset.held;
+      }
+    }
+
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
       const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1);
@@ -281,6 +634,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
       const shape = devTalkRef.current ? fakeMouth(t) : liveMouth;
       const speaking = devTalkRef.current || state === "speaking";
       const still = reducedRef.current;
+      touchFrame(haru, t, dt, state, still);
       syncMood(t, emotionNow);
       // A mood she slips out of on her own (Ellie cuts a laugh short).
       const next = tracker.due(persona, t);
@@ -336,15 +690,24 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
       // The viewer: straight out of the screen unless a tracker says otherwise.
       const viewer = viewerAngles(gazeTarget());
       const laugh = still ? 0 : body.bounce * mood.laugh;
+      // Touch: a step back, turning away at the last straw, and a sway while she's carried.
+      const recoil = still ? 0 : smooth("recoil", touchFace ? recoilTarget : 0, touchFace && recoilTarget > 0 ? 9 : 2.5, dt);
+      const away = smooth("away", t < awayUntil ? 1 : 0, t < awayUntil ? 4 : 2, dt);
+      const carried = still ? 0 : Math.max(-0.3, Math.min(0.3, -offX.v * 0.35));
+      // Her eyes follow the pointer over the stage (the head a little), blended with her own gaze.
+      const eyeYaw = look.eyeYaw + (pointerYaw - look.eyeYaw) * follow + away * 0.25 * eyes.side;
+      const eyePitch = look.eyePitch + (pointerPitch - look.eyePitch) * follow - away * 0.08;
+      const headYaw = look.headYaw + (pointerYaw * 0.45 - look.headYaw) * follow;
+      const headPitch = look.headPitch + (pointerPitch * 0.4 - look.headPitch) * follow;
       const pose: HaruPose = {
-        eyeYaw: look.eyeYaw + viewer.yaw,
-        eyePitch: look.eyePitch + viewer.pitch,
-        headYaw: look.headYaw + viewer.yaw * 0.4,
-        headPitch: look.headPitch + viewer.pitch * 0.4,
-        chin: smooth("chin", profile.chin + body.chin + head.chin + (state === "thinking" ? 0.06 : 0), 3, dt),
-        tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt) + music.tilt,
-        turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt),
-        lean: smooth("lean", body.lean, 3, dt),
+        eyeYaw: eyeYaw + viewer.yaw,
+        eyePitch: eyePitch + viewer.pitch,
+        headYaw: headYaw + viewer.yaw * 0.4,
+        headPitch: headPitch + viewer.pitch * 0.4,
+        chin: smooth("chin", profile.chin + body.chin + head.chin + (state === "thinking" ? 0.06 : 0), 3, dt) - recoil * 0.04,
+        tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt) + music.tilt + smooth("carried", carried, 8, dt),
+        turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt) + away * 0.5 * eyes.side,
+        lean: smooth("lean", body.lean, 3, dt) - recoil * RECOIL_LEAN,
         breathe: Math.sin(breath) * Math.min(1, energy + (still ? 0.3 : 0)),
         sway: Math.sin(t * 0.6 * speed) * energy + music.sway,
         // The laugh bounce is sin², not |sin|, so it eases through the bottom instead of a hard kink.
@@ -373,24 +736,44 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
           w.__live2dRanges = Object.fromEntries(Object.keys(driven).map((id) => [id, haru!.range(id)]));
         }
       }
-      haru.draw(dt, mvp, canvas.width, canvas.height);
+      // Where she's drawn: her place, plus a drag and a step back.
+      const scale = 1 - RECOIL_SCALE * recoil;
+      drawn.set(mvp);
+      drawn[0] = mvp[0]! * scale;
+      drawn[5] = mvp[5]! * scale;
+      drawn[12] = mvp[12]! * scale + offX.x;
+      drawn[13] = mvp[13]! * scale + offY.x;
+      drawnReady = true;
+      haru.draw(dt, drawn, canvas.width, canvas.height);
 
       if (picker) {
         // Dev audition: where her face is on screen, for close-up screenshots.
         const b = haru.bounds;
         const headY = b.maxY - (b.maxY - b.minY) * 0.13;
         const cx = (b.minX + b.maxX) / 2;
-        const rect = canvas.getBoundingClientRect();
-        const sx = mvp[0]!;
-        const sy = mvp[5]!;
-        const px = sx * cx + mvp[12]!;
-        const py = sy * headY + mvp[13]!;
+        const box = canvas.getBoundingClientRect();
+        const sx = drawn[0]!;
+        const sy = drawn[5]!;
+        const px = sx * cx + drawn[12]!;
+        const py = sy * headY + drawn[13]!;
+        const screenX = (x: number) => box.left + ((sx * x + drawn[12]! + 1) / 2) * box.width;
+        const screenY = (y: number) => box.top + ((1 - (sy * y + drawn[13]!)) / 2) * box.height;
         (window as unknown as { __moodStage?: unknown }).__moodStage = {
           renderer: "live2d",
           mood: mood.dominant,
-          x: rect.left + ((px + 1) / 2) * rect.width,
-          y: rect.top + ((1 - py) / 2) * rect.height,
-          r: (b.maxY - b.minY) * 0.07 * sy * 0.5 * rect.height,
+          x: box.left + ((px + 1) / 2) * box.width,
+          y: box.top + ((1 - py) / 2) * box.height,
+          r: (b.maxY - b.minY) * 0.07 * sy * 0.5 * box.height,
+          // Touch zones on screen, and what the touch is doing, for the dev checks.
+          zones: haru.face
+            ? Object.fromEntries(
+                Object.entries(zoneBoxes(haru.face, touchFrameFor(rig))).map(([zone, z]) => [
+                  zone,
+                  { left: screenX(z.minX), right: screenX(z.maxX), top: screenY(z.maxY), bottom: screenY(z.minY) },
+                ]),
+              )
+            : null,
+          touch: { press: press.active ? `${press.mode}:${press.zone ?? "off"}` : null, pat: pat.value, patLevel: pat.level(), dragging, offset: [offX.x, offY.x], follow, recoil, away },
         };
       }
     };
@@ -400,6 +783,14 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus }: Props
       disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
+      stageEl.removeEventListener("pointermove", onPointerMove);
+      stageEl.removeEventListener("pointerenter", onPointerEnter);
+      stageEl.removeEventListener("pointerleave", onPointerLeave);
+      mount.removeEventListener("pointerdown", onPointerDown);
+      mount.removeEventListener("pointerup", onPointerUp);
+      mount.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onAway);
+      document.removeEventListener("visibilitychange", onAway);
       canvas.removeEventListener("webglcontextlost", onLost);
       canvas.removeEventListener("webglcontextrestored", onRestored);
       haru?.release();

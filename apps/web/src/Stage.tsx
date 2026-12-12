@@ -8,6 +8,7 @@ import { postNative } from "./nativeBridge.ts";
 import { GROOVE_BEAT_HZ } from "./motion.ts";
 import { hiddenNote, useStageModel } from "./stageModel.ts";
 import { StageSigil } from "./StageSigil.tsx";
+import type { StageTouch } from "./stageTouch.ts";
 import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
 
@@ -70,6 +71,10 @@ type Props = {
   notes?: ReactNode;
   /** Small actions under her line (Done and Snooze for a reminder she just said). */
   lineActions?: ReactNode;
+  /** She was touched on stage and has something to say about it (Live2DStage `onTouch`). */
+  onTouch?: (touch: StageTouch) => void;
+  /** Inside a press on her, so sound can be unlocked there. */
+  onGesture?: () => void;
 };
 
 
@@ -142,6 +147,8 @@ export function Stage({
   onCameraOff,
   notes,
   lineActions,
+  onTouch,
+  onGesture,
 }: Props) {
   const state = presence.state === "sample" ? "idle" : presence.state;
   // "wait" holds the stage empty for the one availability probe; "missing" shows her sigil and a note.
@@ -186,6 +193,8 @@ export function Stage({
                 voice={voice}
                 activity={presence.state}
                 onStatus={onStageStatus}
+                onTouch={onTouch}
+                onGesture={onGesture}
               />
             </Suspense>
           ) : agent && figure === "missing" ? (

@@ -520,6 +520,30 @@ html[data-native="macos"] .topbar {
   height: 100% !important;
 }
 
+/*
+ * Touching her (stageTouch.ts): presses, pats and drags on her go to the stage,
+ * never to scrolling, zooming, text selection or the long-press callout.
+ */
+.stage-canvas {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.stage-canvas[data-dragging] {
+  cursor: grabbing;
+}
+
+/* Reduced motion: no follow or spring while she's held; she dims a little instead, and comes back. */
+.stage-canvas canvas {
+  transition: opacity 150ms ease;
+}
+
+.stage-canvas[data-held] canvas {
+  opacity: 0.6;
+}
+
 .stage-model[data-status="ready"] .sigil {
   display: none;
 }

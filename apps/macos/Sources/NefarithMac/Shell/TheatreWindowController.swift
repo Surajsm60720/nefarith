@@ -89,6 +89,10 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 720, height: 520)
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.fullScreenPrimary)
+        // Her eyes follow the pointer over the stage without a click first (stageTouch.ts): WKWebView
+        // tracks the mouse with its own tracking area, and the window passes mouse-moved events on.
+        // The page stops following on pointerleave, blur or hidden, so nothing is tracked outside.
+        window.acceptsMouseMovedEvents = true
         window.setFrameAutosaveName("NefarithTheatre")
         if !window.setFrameUsingName("NefarithTheatre") { window.center() }
         super.init(window: window)

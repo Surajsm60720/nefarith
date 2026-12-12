@@ -215,6 +215,17 @@ cd apps/macos && swift test              # logic tests
 
 The build is signed with the first Apple Development identity in the keychain (or `NEF_SIGN_IDENTITY`), so macOS keeps permission grants across rebuilds.
 
+## Touching her on stage
+
+Built once in the web stage, so the Mac app, the browser and the iPhone all get it. `apps/web/src/stageTouch.ts` holds the logic (zones around her face, trimmed per rig by `rigs.ts` `touch`, or the model's own `HitAreas`; the head-pat meter; repeated-tap escalation; the line gate and cooldowns; each companion's faces; the drag spring; eyes on the pointer). `Live2DStage.tsx` runs it in its frame loop: pointer handlers only record, a press is hit-tested against her meshes (`Live2DModel.hitTest`), and a drag offsets her matrix, so nothing allocates per frame.
+
+- **Faces** go straight into her mood mixer and hold a few seconds, then her own mood comes back settled. Chest and stomach touches are a blush, a pout or a scold with a step back; the third in a row turns her away for a while. Never anything suggestive.
+- **Lines** come from a fixed table in the hub (`apps/hub/stage-touch-lines.ts`, English and Japanese, from each character note), no model call: `GET /api/stage/touch/:agentId/:kind/:level/:locale` (`auto` follows the house language) answers `{line, gloss, clip}` and starts rendering the clip and the next line's; `GET /api/stage/touch-clip/:id` is her voice from the shared speech cache. GETs with everything in the path, because the iPhone's file handler forwards only that. Nothing is saved to a chat.
+- **While she's answering** a touch gets a lighter face and no line; a line never interrupts a reply, and anything that starts speaking stops a touch line.
+- **Eyes follow the pointer** only over the stage, easing back on pointerleave, blur or hidden. The Mac window sets `acceptsMouseMovedEvents`; WKWebView tracks the mouse itself, so no click is needed.
+- **Reduced motion:** faces and lines stay; the drag follow, spring and step back are replaced by a short dim while she's held.
+- **iPhone:** the stage page plays the line's clip itself (sound unlocked inside the tap) and sends the words as a `{type:"status", status:"touchLine", detail}` message (JSON, empty when over); `Stage.tsx` in `Modules/Talk` hands that to `onTouchLine` instead of `onStatus`, and `StageScreen` shows it where her lines go. The header, her line and the controls are separate boxes so nothing over her catches the touch; her line takes no touches. The canvas has `touch-action: none` and no selection or callout.
+
 ## One speaker at a time
 
 When the Mac (the app or its stage) and a paired iPhone are both connected, only the device the owner used last plays her voice; the other shows the words and stays quiet. The hub keeps track (`apps/hub/speaker.ts`, routes in `speaker-routes.ts`) and keeps it across restarts (`hub_meta` key `speaker`: who, a sequence number, the order of use, and each phone's report with its time).

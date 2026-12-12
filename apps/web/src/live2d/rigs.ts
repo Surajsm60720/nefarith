@@ -10,6 +10,7 @@
  */
 
 import type { Mood } from "../moods.ts";
+import { DEFAULT_TOUCH_FRAME, type TouchFrame } from "../stageTouch.ts";
 import type { HaruParam, HaruValues } from "./haruParams.ts";
 
 /** One rig parameter fed from a stage value: rig = offset + scale × value. */
@@ -37,6 +38,12 @@ export type RigProfile = {
   hiddenParts?: string[];
   /** Largest texture edge uploaded to the GPU on a desktop (larger ones are scaled down while decoding; phones cap at 2048). */
   maxTexture: number;
+  /**
+   * Where her head, face, arms, chest and stomach are for touch, trimmed from
+   * the shared frame around her face (stageTouch.ts). Used when the model has
+   * no HitAreas of its own (none of the cast's do).
+   */
+  touch?: Partial<TouchFrame>;
 };
 
 /** Cubism's standard ids (ParamAngleX, ParamEyeLOpen, …) for the stage values that have one. */
@@ -208,6 +215,11 @@ export const RIGS: Readonly<Record<string, RigProfile>> = {
 /** The rig profile a model's build entry names, or null if it isn't known (no 2D for her). */
 export function rigFor(id: string | undefined): RigProfile | null {
   return (id && RIGS[id]) || null;
+}
+
+/** The touch zones' frame for a rig: the shared one with the rig's trims. */
+export function touchFrameFor(rig: Pick<RigProfile, "touch">): TouchFrame {
+  return rig.touch ? { ...DEFAULT_TOUCH_FRAME, ...rig.touch } : DEFAULT_TOUCH_FRAME;
 }
 
 /** Map stage values onto rig parameter values (id → value). */

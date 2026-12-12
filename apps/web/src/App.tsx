@@ -62,6 +62,8 @@ import { Stage, type PresenceState, type StageStatus, type VoiceFrame } from "./
 import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { stageAgentFor } from "./stageHold.ts";
+import type { StageTouch } from "./stageTouch.ts";
+import { fetchTouchLine, playTouchClip, readingMs } from "./touchVoice.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
@@ -1453,6 +1455,60 @@ export default function App() {
     }
   }
 
+  /** Her line for a touch on stage, while it's up: shown in the dialogue box, never saved to the chat. */
+  const [touchSaid, setTouchSaid] = useState<{ line: string; gloss: string | null } | null>(null);
+  const touchSaying = useRef(false);
+
+  /**
+   * She was touched on stage (stageTouch.ts) and wants to say something: her
+   * line from the hub's table, in her voice when Voice is on here. Only while
+   * nothing else is going on; anything that starts speaking stops it.
+   */
+  async function onStageTouch(touch: StageTouch) {
+    if (touchSaying.current || speechBusy.current() || nudgeSpeech.current.size() > 0) return;
+    if (touch.agentId !== stageAgentRef.current) return;
+    touchSaying.current = true;
+    const token = speechToken.current;
+    try {
+      const said = await fetchTouchLine(touch, voiceLocale);
+      if (!said || token !== speechToken.current || speechBusy.current()) return;
+      setTouchSaid({ line: said.line, gloss: said.gloss });
+      setCaption(said.line);
+      let spoke = false;
+      const ctx = said.clip && voiceOnRef.current && voiceHereRef.current ? await audioIfAllowed() : null;
+      if (ctx && said.clip && token === speechToken.current) {
+        setSpeaking(true);
+        if (isCastAgentId(touch.agentId)) setSpeakingAgentId(touch.agentId);
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        spoke = await playTouchClip(
+          ctx,
+          said.clip,
+          (frame) => {
+            if (token !== speechToken.current) return;
+            if (frame.amp > 0 || frame.mouth) showPresence({ state: "speaking", emotion: "default", line: "Speaking…", amp: frame.amp, mouth: frame.mouth });
+          },
+          (player) => {
+            playerRef.current = player;
+          },
+          reduced,
+        );
+      }
+      // No voice (off, elsewhere, or too slow): the line stays up long enough to read.
+      if (!spoke && token === speechToken.current) await new Promise((resolve) => setTimeout(resolve, readingMs(said.line)));
+    } finally {
+      touchSaying.current = false;
+      if (token === speechToken.current) {
+        setCaption("");
+        setTouchSaid(null);
+        setSpeaking(false);
+        setSpeakingAgentId(null);
+        if (presenceMode.current === "speaking") showPresence({ state: "idle", emotion: clock.current.emotion, line: idleLine(), amp: 0 });
+      } else {
+        setTouchSaid(null);
+      }
+    }
+  }
+
   /** Run `go` on the owner's next click, tap or key press, with sound unlocked inside it. */
   const waitingForGesture = useRef<(() => void)[]>([]);
   function onNextGesture(go: () => void) {
@@ -2002,7 +2058,11 @@ export default function App() {
    * while a clip plays: a reply's English doesn't line up sentence by sentence.
    */
   const dialogueGloss =
-    shownLine && !caption && !liveLine && !visitingShown && stageLine ? glosses[stageLine.id] : undefined;
+    touchSaid && caption === touchSaid.line
+      ? touchSaid.gloss ?? undefined
+      : shownLine && !caption && !liveLine && !visitingShown && stageLine
+        ? glosses[stageLine.id]
+        : undefined;
   const lastUserIndex = lines.findLastIndex((line) => line.role === "user");
   const lastUser = lastUserIndex >= 0 ? lines[lastUserIndex] : undefined;
   /** This turn: the owner's latest line and the replies to it. */
@@ -2319,6 +2379,11 @@ export default function App() {
           cameraOn={cameraOn}
           cameraLabel={nativePlatform() === "macos" ? "Camera on" : "Mac camera on"}
           onCameraOff={() => void turnCameraOff()}
+          onTouch={(touch) => void onStageTouch(touch)}
+          onGesture={() => {
+            // Inside the press: the browser lets her voice play from here on.
+            if (audioCtx.current?.state !== "running") void unlockAudio().catch(() => undefined);
+          }}
           notes={
             !scriptOpen && (stageNotices.length || stageChips.length) ? (
               <ul className="stage-notes" aria-label="This turn">

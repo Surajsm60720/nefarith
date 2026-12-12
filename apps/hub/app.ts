@@ -44,6 +44,7 @@ import { registerSpeakerRoutes, stopCancelsReadBack } from "./speaker-routes.ts"
 import { registerNoteRoutes } from "./note-routes.ts";
 import { registerLiveChanges } from "./live-changes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerStageTouchRoutes } from "./stage-touch.ts";
 import { registerConnectorRoutes } from "./connectors/routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
@@ -1182,6 +1183,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       const status = [400, 502, 503, 500].includes(mapped.status) ? mapped.status : 502;
       return reply.code(status).send({ error: mapped.message });
     }
+  });
+
+  // Touching her on stage: a line from her table and her voice for it, never saved to a chat (stage-touch.ts).
+  registerStageTouchRoutes(app, {
+    agents,
+    speech,
+    speechCache,
+    houseLocale: () => newThreadLocale(db.settings.resolve().replyLanguage.value),
   });
 
   if (existsSync(cfg.live2dDir)) {

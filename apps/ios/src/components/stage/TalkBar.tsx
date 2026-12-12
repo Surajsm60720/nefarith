@@ -21,6 +21,8 @@ type Props = {
 }
 
 const BUTTON = 60
+/** The bar's height (the talk button and its ring): the stage keeps her line clear of it. */
+export const TALK_BAR_HEIGHT = BUTTON + 12
 
 /**
  * The composer and the big talk button. Empty field: tap to talk (hands-free). While she

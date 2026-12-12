@@ -9,6 +9,7 @@
  * the part of the framework the stage uses.
  */
 
+import { zoneForHitArea, type HitArea } from "../stageTouch.ts";
 import type { RigProfile } from "./rigs.ts";
 
 export const LIVE2D_ROOT = "/live2d/";
@@ -28,8 +29,10 @@ type CubismModel = {
   setPartOpacityById(id: IdHandle, opacity: number): void;
   getDrawableCount(): number;
   getDrawableVertices(index: number): Float32Array;
-  /** The Core's model, for part membership of drawables. */
-  getModel(): { drawables: { parentPartIndices: Int32Array }; parts: { ids: string[]; parentIndices: Int32Array } };
+  /** Triangles of a drawable, as indices into its vertices. */
+  getDrawableVertexIndices(index: number): Uint16Array;
+  /** The Core's model, for part membership of drawables and their ids. */
+  getModel(): { drawables: { ids: string[]; parentPartIndices: Int32Array }; parts: { ids: string[]; parentIndices: Int32Array } };
   getDrawableOpacity(index: number): number;
   update(): void;
 };
@@ -87,6 +90,8 @@ type ModelSettings = {
     Pose?: string;
     Expressions?: { Name: string; File: string }[];
   };
+  /** Areas the model's author marked for touch: a drawable (ArtMesh) id and a name ("Head", "Body"). */
+  HitAreas?: { Id?: string; Name?: string }[];
 };
 
 let frameworkPromise: Promise<Framework> | null = null;
@@ -300,6 +305,8 @@ export class Live2DModel {
   readonly bounds: Bounds;
   /** Bounds of the face (the rig's face parts), for framing every model at one head height; null if none. */
   readonly face: Bounds | null;
+  /** The model's own touch areas (model3.json HitAreas) that name a zone, measured at rest. */
+  hitAreas: HitArea[] = [];
 
   private constructor(
     private readonly gl: WebGLRenderingContext | WebGL2RenderingContext,
@@ -363,6 +370,7 @@ export class Live2DModel {
 
       const loaded = new Live2DModel(gl, user, model, fw, rig);
       loaded.textures.push(...textures);
+      loaded.hitAreas = Live2DModel.measureHitAreas(model, settings.HitAreas);
       return loaded;
     } catch (error) {
       for (const texture of textures) gl.deleteTexture(texture);
@@ -412,6 +420,47 @@ export class Live2DModel {
     }
     if (parts && !Number.isFinite(bounds.minX)) return null;
     return bounds;
+  }
+
+  private static measureHitAreas(model: CubismModel, areas: ModelSettings["HitAreas"]): HitArea[] {
+    if (!areas?.length) return [];
+    const ids = model.getModel().drawables.ids;
+    const out: HitArea[] = [];
+    for (const area of areas) {
+      const zone = zoneForHitArea(area.Name ?? area.Id ?? "");
+      const index = area.Id ? ids.indexOf(area.Id) : -1;
+      if (!zone || index < 0) continue;
+      const v = model.getDrawableVertices(index);
+      const box: Bounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+      for (let i = 0; i + 1 < v.length; i += 2) {
+        box.minX = Math.min(box.minX, v[i]!);
+        box.maxX = Math.max(box.maxX, v[i]!);
+        box.minY = Math.min(box.minY, v[i + 1]!);
+        box.maxY = Math.max(box.maxY, v[i + 1]!);
+      }
+      if (Number.isFinite(box.minX)) out.push({ zone, box });
+    }
+    return out;
+  }
+
+  /**
+   * Whether a point in model space is on her: inside a triangle of any drawn
+   * mesh, as last deformed. Only on a press, never per frame.
+   */
+  hitTest(x: number, y: number): boolean {
+    const m = this.model;
+    for (let d = 0; d < m.getDrawableCount(); d += 1) {
+      if (m.getDrawableOpacity(d) <= 0.05) continue;
+      const v = m.getDrawableVertices(d);
+      const tri = m.getDrawableVertexIndices(d);
+      for (let i = 0; i + 2 < tri.length; i += 3) {
+        const a = tri[i]! * 2;
+        const b = tri[i + 1]! * 2;
+        const c = tri[i + 2]! * 2;
+        if (inTriangle(x, y, v[a]!, v[a + 1]!, v[b]!, v[b + 1]!, v[c]!, v[c + 1]!)) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -508,6 +557,16 @@ export class Live2DModel {
     for (const texture of this.textures) this.gl.deleteTexture(texture);
     this.textures.length = 0;
   }
+}
+
+/** Point-in-triangle by the signs of the three edge cross products (either winding). */
+export function inTriangle(px: number, py: number, ax: number, ay: number, bx: number, by: number, cx: number, cy: number): boolean {
+  const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+  const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+  const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+  const negative = d1 < 0 || d2 < 0 || d3 < 0;
+  const positive = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(negative && positive);
 }
 
 /**
