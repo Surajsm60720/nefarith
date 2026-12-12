@@ -309,7 +309,7 @@ describe("rig fallbacks", () => {
   });
 });
 
-describe("held by one hand", () => {
+describe("carried", () => {
   const run = (grab: number) => {
     const life = new StageLife(rigCaps(ICE_RIG, (id) => ["Param29", "Param30", "Param58", "Param59"].includes(id)));
     const input = { ...lifeInput(), dragging: true, grab };
@@ -318,13 +318,14 @@ describe("held by one hand", () => {
     for (let i = 1; i < 120; i++) out = life.update(input, i / 60, 1 / 60);
     return out.arms;
   };
-  it("raises her right arm only when held by her right side", () => {
-    expect(run(1).face).toBeCloseTo(1, 3);
-    expect(run(0).face).toBeCloseTo(1, 3);
-    expect(run(-1).face).toBeCloseTo(0, 3);
+  it("never raises an arm or turns, whichever side she's held by", () => {
+    for (const grab of [-1, 0, 1]) expect(run(grab).face).toBeCloseTo(0, 3);
   });
-  it("reaches out with her left arm when held by her left hand", () => {
-    const left = run(-1);
-    expect(left.la).toBeGreaterThan(left.ra);
+  it("opens both arms the same on either side", () => {
+    for (const grab of [-1, 0, 1]) {
+      const a = run(grab);
+      expect(a.la).toBeGreaterThan(0.3);
+      expect(a.la).toBeCloseTo(a.ra, 3);
+    }
   });
 });

@@ -462,13 +462,9 @@ export class StageLife {
     setPose(this.thinkPose, -0.15, -0.55 - 0.15 * d, 0.1, 0.85 + 0.15 * d, 0, 0.5, 1, 1, 0.15);
     // Touch: depends on what was touched.
     const k = input.dragging ? "drag" : this.touchKind;
-    // Held by her left hand: that arm reaches out to you. The raised arm on rigs that have one is her right,
-    // so it only comes up when she's held by her right side or the middle (Amy: only her right arm can wave).
     const byLeft = input.grab < 0;
-    if (k === "drag") {
-      if (byLeft) setPose(this.touchPose, 1, 0.35, 0.9, 0.3, 0.8, 0.2, 0, 0, 0.6);
-      else setPose(this.touchPose, 0.9, 0.9, 0.7, 0.7, 0.6, 0.6, 1, -1, 0.6);
-    }
+    // Carried: both arms open a little for balance, the same on each side. No raised arm, no turn.
+    if (k === "drag") setPose(this.touchPose, 0.9, 0.9, 0.7, 0.7, 0.6, 0.6, 0, 0, 0.6);
     else if (k === "chest" || k === "belly") {
       // Hands in toward herself, shoulders up; flustered, a hand to her face.
       if (this.flustered) setPose(this.touchPose, -0.85, -0.6, 0.55, 0.9, 0.3, 0.6, 1, 1, 0.8);

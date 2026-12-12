@@ -204,8 +204,6 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     /** The pat level her face last showed (lines can lag behind it while she speaks). */
     let patShown = 0;
     const offX: Spring1 = { x: 0, v: 0 };
-    /** 1 drawn as made, −1 mirrored (RigProfile.mirrorWave); in between while she turns. */
-    let mirror = 1;
     const offY: Spring1 = { x: 0, v: 0 };
     let dragging = false;
     /** Her touch face holds until then; then her own mood comes back. */
@@ -675,11 +673,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       lifeIn.still = still;
       lifeIn.side = eyes.side;
       lifeIn.dragging = dragging && !still;
-      // Held by her left hand on a rig that mirrors for it: she turns, and the raised arm (her right, drawn
-      // mirrored) answers on the side that's held.
-      const mirrored = Boolean(haru.rig.mirrorWave) && dragging && press.grab < 0;
-      mirror = still ? (mirrored ? -1 : 1) : approach(mirror, mirrored ? -1 : 1, 9, dt);
-      lifeIn.grab = mirrored ? 1 : press.grab;
+      lifeIn.grab = press.grab;
       lifeIn.mood = mood.dominant;
       const lf = life.update(lifeIn, t, dt);
 
@@ -758,14 +752,6 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       const blush = personaBlush(mood.blush, persona, weights, liveMood);
       // The stage's values, then onto this rig's own parameters and switches.
       const values = applyLife(withPersona(haruValues(face, pose, restMouth, blush), persona, weights), lf, life.caps);
-      if (mirror < 0) {
-        // Mirrored: her turns and glances flip in model space, so on screen they still go the same way.
-        values.PARAM_ANGLE_X = -values.PARAM_ANGLE_X;
-        values.PARAM_ANGLE_Z = -values.PARAM_ANGLE_Z;
-        values.PARAM_EYE_BALL_X = -values.PARAM_EYE_BALL_X;
-        values.PARAM_BODY_ANGLE_X = -values.PARAM_BODY_ANGLE_X;
-        values.PARAM_BODY_ANGLE_Z = -values.PARAM_BODY_ANGLE_Z;
-      }
       const driven = { ...rigValues(rig, values), ...force };
       haru.apply(driven, rigExtras(rig, weights, mood.tears));
       if (picker) {
@@ -781,8 +767,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       // Where she's drawn: her place, plus a drag and a step back.
       const scale = 1 - RECOIL_SCALE * recoil;
       drawn.set(mvp);
-      // Never exactly 0 mid-turn: the hit test divides by it.
-      drawn[0] = mvp[0]! * scale * (Math.abs(mirror) < 0.05 ? 0.05 * Math.sign(mirror || 1) : mirror);
+      drawn[0] = mvp[0]! * scale;
       drawn[5] = mvp[5]! * scale;
       drawn[12] = mvp[12]! * scale + offX.x;
       drawn[13] = mvp[13]! * scale + offY.x;

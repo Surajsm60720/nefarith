@@ -22,11 +22,6 @@ export type ParamTarget = { id: string; scale?: number; offset?: number; post?: 
 
 export type RigProfile = {
   id: string;
-  /**
-   * The model has a raised right arm but no left one, and is drawn near enough symmetrical to mirror:
-   * held by her left hand, she's drawn mirrored so the raised arm comes up on that side (Amy).
-   */
-  mirrorWave?: boolean;
   /** Stage value → this rig's parameter(s). Unlisted values aren't driven. */
   params: Partial<Record<HaruParam, ParamTarget[]>>;
   /** Parameters held at a value every frame (switches: outfits, accessories). */
@@ -199,7 +194,6 @@ export const CINCAU_RIG: RigProfile = {
  */
 export const ICE_RIG: RigProfile = {
   id: "ice",
-  mirrorWave: true,
   params: {
     ...STANDARD,
     PARAM_TERE: [{ id: "Param31" }],
@@ -244,13 +238,14 @@ export const TUBASA_RIG: RigProfile = {
     PARAM_BROW_FURROW: [{ id: "Param35", scale: -0.8 }, { id: "Param36", scale: -0.8 }],
     PARAM_CHEEK_PUFF: [{ id: "Param86" }],
     PARAM_SHOULDER: [{ id: "Param84", scale: 10 }],
-    // Arms rotate at the shoulder, elbow and wrist (Param64–66 right, 69–71 left).
-    PARAM_ARM_L_A: [{ id: "Param69" }],
-    PARAM_ARM_R_A: [{ id: "Param64", scale: -1 }],
-    PARAM_ARM_L_B: [{ id: "Param70" }],
-    PARAM_ARM_R_B: [{ id: "Param65", scale: -1 }],
-    PARAM_HAND_L: [{ id: "Param71" }],
-    PARAM_HAND_R: [{ id: "Param66", scale: -1 }],
+    // Arms rotate at the shoulder, elbow and wrist (Param64–66 right, 69–71 left); positive opens
+    // each arm away from her on both sides. Physics holds them near rest, so the pose goes on after it.
+    PARAM_ARM_L_A: [{ id: "Param69", post: true }],
+    PARAM_ARM_R_A: [{ id: "Param64", post: true }],
+    PARAM_ARM_L_B: [{ id: "Param70", post: true }],
+    PARAM_ARM_R_B: [{ id: "Param65", post: true }],
+    PARAM_HAND_L: [{ id: "Param71", post: true }],
+    PARAM_HAND_R: [{ id: "Param66", post: true }],
   },
   faceParts: ["Part7"],
   moodParams: {
