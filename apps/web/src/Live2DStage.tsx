@@ -4,7 +4,8 @@ import { moodForEmotion } from "./expressions.ts";
 import { GazeController, gazeTarget } from "./gaze.ts";
 import { haruValues, restMouthFor, viewerAngles, type HaruPose, type HaruValues } from "./live2d/haruParams.ts";
 import { MoodTracker, personaBlush, personaFor, personaGaze, personaHead, withPersona } from "./live2d/personas.ts";
-import { rigExtras, rigFor, rigValues, touchFrameFor } from "./live2d/rigs.ts";
+import { applyLife, lifeInput, StageLife } from "./live2d/life.ts";
+import { fillPost, rigCaps, rigExtras, rigFor, rigPost, rigValues, touchFrameFor } from "./live2d/rigs.ts";
 import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
@@ -158,6 +159,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     let tracker = new MoodTracker(agentRef.current.id);
     let moodSeq = -1;
     let fallbackEmotion: string | null = null;
+    // Cheeks, squeezed eyes, free arms, the thinking pose and idle life (life.ts), fitted to her rig once it's loaded.
+    let life = new StageLife({ arms: false, body: true, cheekPuff: false, squeeze: false, furrow: false, handToFace: false, eyeSmile: true });
+    const lifeIn = lifeInput();
 
     // ---- Touch: handlers only note what the pointer did; the frame loop does the work. ----
     const stageEl = mount.closest<HTMLElement>(".stage") ?? mount;
@@ -376,6 +380,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
           tracker = new MoodTracker(who.id);
           moodSeq = -1;
           fallbackEmotion = null;
+          life = new StageLife(rigCaps(loaded.rig, (id) => loaded.has(id)));
           resetTouch();
           resize();
           swapLog.push({ agentId: who.id, requested, ready: performance.now(), cold });
@@ -469,6 +474,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       if (state !== "idle" && !ownLine) {
         // Mid-reply: a lighter face, never a line or a step back; her reply goes on.
         react(busyReaction(r), now);
+        life.touch(kind, level, r.mood, now, eyes.side);
         return;
       }
       if (gate.quiet(now, kind)) {
@@ -477,6 +483,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         return;
       }
       react(r, now);
+      life.touch(kind, level, r.mood, now, eyes.side);
       if (state !== "idle" || !gate.open(now, kind)) return;
       gate.said(now, kind, level);
       lineAt = now;
@@ -535,8 +542,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       if (press.active && press.onHer) {
         const travel = Math.hypot(input.x - press.startX, input.y - press.startY);
         if (press.mode === "press" && travel > DRAG_START_PX) {
-          // A rub on her head is a pat; anywhere else, moving the press picks her up.
-          if (press.zone === "head") press.mode = "pat";
+          // A rub on her head is a pat (on her face, a cheek rub too); anywhere else, moving the press picks her up.
+          if (press.zone === "head" || press.zone === "face") press.mode = "pat";
           else {
             press.mode = "drag";
             dragging = true;
@@ -547,7 +554,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         const my = toModelY(input.y);
         if (press.mode === "pat") {
           const zone = zoneAt(mx, my, face, frame, model.hitAreas);
-          if (zone === "head" || zone === "face") pat.rub(Math.hypot(mx - press.lastMX, my - press.lastMY) / faceH, now);
+          const rubbed = Math.hypot(mx - press.lastMX, my - press.lastMY) / faceH;
+          if (zone === "head" || zone === "face") pat.rub(rubbed, now);
+          if (zone === "face") life.rubFace(rubbed, now);
         }
         press.lastMX = mx;
         press.lastMY = my;
@@ -650,16 +659,29 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       const speed = profile.tempo;
       breath += dt * 1.5 * speed * smooth("breathRate", body.breathRate, 1.5, dt);
 
-      const look = eyes.update(t, dt, personaGaze(mood.gaze, persona, weights), { thinking: state === "thinking", still });
+      // Life: touch > speaking > thinking > idle, on her arms, head and body; her cheeks and eyes on top.
+      lifeIn.thinking = state === "thinking";
+      lifeIn.speaking = speaking;
+      lifeIn.amp = devTalkRef.current ? (shape?.open ?? 0) * 0.6 : level;
+      lifeIn.breathe = Math.sin(breath);
+      lifeIn.energy = energy;
+      lifeIn.still = still;
+      lifeIn.side = eyes.side;
+      lifeIn.dragging = dragging && !still;
+      lifeIn.mood = mood.dominant;
+      const lf = life.update(lifeIn, t, dt);
+
+      // Her eyes go up and away only once the thinking pose has begun, never for a quick reply.
+      const look = eyes.update(t, dt, personaGaze(mood.gaze, persona, weights), { thinking: lf.think > 0.5, still });
       const head = personaHead(persona, weights);
       // Blinks stay under reduced motion: they're small, and a face that never blinks reads as wrong.
       if (look.blink && t - lastBlink > 0.6) {
         lastBlink = t;
-        blinkAt = t + nextBlinkIn(profile.blinkEvery);
+        blinkAt = t + nextBlinkIn(profile.blinkEvery * lf.blinkEvery);
       }
       if (t >= blinkAt) {
         lastBlink = t;
-        blinkAt = t + nextBlinkIn(profile.blinkEvery);
+        blinkAt = t + nextBlinkIn(profile.blinkEvery * lf.blinkEvery);
       }
 
       // Lip sync: the jaw opens fast and closes a little slower; vowels blend underneath.
@@ -675,7 +697,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       const talkLevel = smooth("talk", talking ? 1 : 0, 4, dt);
       const face = composeFace(
         mood.face,
-        { blink: blinkWeight(t, lastBlink), open: jaw, visemes: vowels, laughPulse, talk: talkLevel },
+        { blink: blinkWeight(lastBlink + (t - lastBlink) / lf.blinkSlow, lastBlink), open: jaw, visemes: vowels, laughPulse, talk: talkLevel },
         mood.visemeScale,
       );
 
@@ -704,7 +726,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         eyePitch: eyePitch + viewer.pitch,
         headYaw: headYaw + viewer.yaw * 0.4,
         headPitch: headPitch + viewer.pitch * 0.4,
-        chin: smooth("chin", profile.chin + body.chin + head.chin + (state === "thinking" ? 0.06 : 0), 3, dt) - recoil * 0.04,
+        chin: smooth("chin", profile.chin + body.chin + head.chin + 0.06 * lf.think, 3, dt) - recoil * 0.04,
         tilt: smooth("tilt", profile.headTilt + body.tilt, 3, dt) + music.tilt + smooth("carried", carried, 8, dt),
         turn: smooth("turn", (body.turn + head.turn) * eyes.side, 2.5, dt) + away * 0.5 * eyes.side,
         lean: smooth("lean", body.lean, 3, dt) - recoil * RECOIL_LEAN,
@@ -723,7 +745,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       const rig = haru.rig;
       const blush = personaBlush(mood.blush, persona, weights, liveMood);
       // The stage's values, then onto this rig's own parameters and switches.
-      const values = withPersona(haruValues(face, pose, restMouth, blush), persona, weights);
+      const values = applyLife(withPersona(haruValues(face, pose, restMouth, blush), persona, weights), lf, life.caps);
       const driven = { ...rigValues(rig, values), ...force };
       haru.apply(driven, rigExtras(rig, weights, mood.tears));
       if (picker) {
@@ -744,7 +766,16 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       drawn[12] = mvp[12]! * scale + offX.x;
       drawn[13] = mvp[13]! * scale + offY.x;
       drawnReady = true;
-      haru.draw(dt, drawn, canvas.width, canvas.height);
+      // Parameters her physics writes (arms, a body that follows the head) get the life layer on top, after physics.
+      const post = rigPost(rig);
+      const devPost = picker ? (window as unknown as { __live2dPost?: Record<string, number> }).__live2dPost : undefined;
+      haru.draw(
+        dt,
+        drawn,
+        canvas.width,
+        canvas.height,
+        devPost ? { ids: Object.keys(devPost), values: Float32Array.from(Object.values(devPost)) } : post && fillPost(post, values),
+      );
 
       if (picker) {
         // Dev audition: where her face is on screen, for close-up screenshots.
@@ -773,6 +804,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
                 ]),
               )
             : null,
+          life: { think: lf.think, deep: lf.deep, puff: lf.puff, squeeze: lf.squeeze, blush: lf.blush, weights: { ...lf.weights }, arms: { ...lf.arms }, caps: life.caps },
           touch: { press: press.active ? `${press.mode}:${press.zone ?? "off"}` : null, pat: pat.value, patLevel: pat.level(), dragging, offset: [offX.x, offY.x], follow, recoil, away },
         };
       }

@@ -12,6 +12,10 @@
  * eyes into arcs (EyeSmile), surprise opens them wide and shrinks the pupils.
  *
  * Ranges: angles ±30, body ±10, eyes open 0..1 (rest 1), mouth form −1..1.
+ * The life layer's values (cheek puff, squeeze, furrow, arms, hand to face,
+ * shoulder) rest at 0 here and are written by life.ts `applyLife`: arms run
+ * −1 (in, against her) .. +1 (out, raised), forearms and hands −1..1, cheek
+ * puff, squeeze, furrow and hand-to-face 0..1.
  */
 
 import { moodClosure, type FaceMorph, type FaceOutput } from "../moods.ts";
@@ -44,6 +48,19 @@ export const HARU_PARAMS = [
   "PARAM_BODY_ANGLE_Y",
   "PARAM_BODY_ANGLE_Z",
   "PARAM_BREATH",
+  // Life layer (life.ts): rest at 0, written by applyLife; rigs without them skip them.
+  "PARAM_CHEEK_PUFF",
+  "PARAM_EYE_SQUEEZE",
+  "PARAM_BROW_FURROW",
+  "PARAM_ARM_L_A",
+  "PARAM_ARM_R_A",
+  "PARAM_ARM_L_B",
+  "PARAM_ARM_R_B",
+  "PARAM_HAND_L",
+  "PARAM_HAND_R",
+  "PARAM_HAND_FACE",
+  "PARAM_HAND_FACE_POS",
+  "PARAM_SHOULDER",
 ] as const;
 
 export type HaruParam = (typeof HARU_PARAMS)[number];
@@ -195,6 +212,18 @@ export function haruValues(face: FaceOutput, pose: HaruPose, restMouth = REST_MO
     PARAM_BODY_ANGLE_Z: clamp(-pose.tilt * DEG * 0.3 + pose.sway * 1.2, -10, 10),
     // A startle catches the breath: a quick gasp in.
     PARAM_BREATH: clamp((pose.breathe + 1) / 2 + pose.startle * 0.5, 0, 1),
+    PARAM_CHEEK_PUFF: 0,
+    PARAM_EYE_SQUEEZE: 0,
+    PARAM_BROW_FURROW: 0,
+    PARAM_ARM_L_A: 0,
+    PARAM_ARM_R_A: 0,
+    PARAM_ARM_L_B: 0,
+    PARAM_ARM_R_B: 0,
+    PARAM_HAND_L: 0,
+    PARAM_HAND_R: 0,
+    PARAM_HAND_FACE: 0,
+    PARAM_HAND_FACE_POS: 0,
+    PARAM_SHOULDER: 0,
   };
 }
 

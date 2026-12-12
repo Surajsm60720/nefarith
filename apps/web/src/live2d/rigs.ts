@@ -13,8 +13,12 @@ import type { Mood } from "../moods.ts";
 import { DEFAULT_TOUCH_FRAME, type TouchFrame } from "../stageTouch.ts";
 import type { HaruParam, HaruValues } from "./haruParams.ts";
 
-/** One rig parameter fed from a stage value: rig = offset + scale × value. */
-export type ParamTarget = { id: string; scale?: number; offset?: number };
+/**
+ * One rig parameter fed from a stage value: rig = offset + scale × value.
+ * `post` targets are parameters the model's own physics writes (Nef's arms,
+ * Yuri's body): they're added after physics instead, on top of its sway.
+ */
+export type ParamTarget = { id: string; scale?: number; offset?: number; post?: boolean };
 
 export type RigProfile = {
   id: string;
@@ -70,6 +74,13 @@ const STANDARD: Partial<Record<HaruParam, ParamTarget[]>> = {
   PARAM_MOUTH_OPEN_Y: [{ id: "ParamMouthOpenY" }],
   PARAM_BREATH: [{ id: "ParamBreath" }],
   PARAM_TERE: [{ id: "ParamCheek" }],
+  // Cubism's standard arm ids, for a rig that has them (none of the cast does; missing ids are skipped).
+  PARAM_ARM_L_A: [{ id: "ParamArmLA", scale: 10 }],
+  PARAM_ARM_R_A: [{ id: "ParamArmRA", scale: 10 }],
+  PARAM_ARM_L_B: [{ id: "ParamArmLB", scale: 10 }],
+  PARAM_ARM_R_B: [{ id: "ParamArmRB", scale: 10 }],
+  PARAM_HAND_L: [{ id: "ParamHandL" }],
+  PARAM_HAND_R: [{ id: "ParamHandR" }],
 };
 
 /**
@@ -86,6 +97,16 @@ export const ANGEL_RIG: RigProfile = {
     PARAM_EYE_R_SMILE: [],
     PARAM_BROW_L_ANGLE: [],
     PARAM_BROW_R_ANGLE: [],
+    // Squeezed shut: her "><" eyes. A puff: the blush-and-breath layer (no cheek shape of her own).
+    PARAM_EYE_SQUEEZE: [{ id: "Param81" }],
+    PARAM_CHEEK_PUFF: [{ id: "ParamCheek2", scale: 0.7 }],
+    // Arms: physics swings them from the body angles (手 / 手r), so the pose rides on top. −1 in, +1 out.
+    PARAM_ARM_L_A: [{ id: "Param30", post: true }],
+    PARAM_ARM_R_A: [{ id: "Param36", post: true }],
+    PARAM_ARM_L_B: [{ id: "Param31", post: true }],
+    PARAM_ARM_R_B: [{ id: "Param37", post: true }],
+    PARAM_HAND_L: [{ id: "Param32", post: true }],
+    PARAM_HAND_R: [{ id: "Param38", post: true }],
   },
   faceParts: ["Part13"],
   moodParams: {
@@ -107,7 +128,16 @@ export const ANGEL_RIG: RigProfile = {
  */
 export const ALEXIA_RIG: RigProfile = {
   id: "alexia",
-  params: { ...STANDARD, PARAM_TERE: [{ id: "Param58", scale: 30 }] },
+  params: {
+    ...STANDARD,
+    PARAM_TERE: [{ id: "Param58", scale: 30 }],
+    PARAM_CHEEK_PUFF: [{ id: "Param21" }],
+    PARAM_EYE_SQUEEZE: [{ id: "Param51" }, { id: "Param52" }],
+    // Her body follows her head through physics; the stage's sway and lean ride on top (her body runs ±30).
+    PARAM_BODY_ANGLE_X: [{ id: "ParamBodyAngleX", post: true }],
+    PARAM_BODY_ANGLE_Y: [{ id: "ParamBodyAngleY", post: true }],
+    PARAM_BODY_ANGLE_Z: [{ id: "ParamBodyAngleZ", post: true }],
+  },
   // Both eye-colour switches on: one colour for both eyes (recoloured violet). Sunglasses, glasses, arms-crossed pose off.
   constants: { Param11: 0, Param64: 0, Param61: 0, Param62: 30, Param63: 30 },
   // No switch for these: animal ears (head and hood), tail, sunglasses, the hand-to-mouth action pose.
@@ -137,6 +167,8 @@ export const CINCAU_RIG: RigProfile = {
     PARAM_EYE_L_SMILE: [],
     PARAM_EYE_R_SMILE: [{ id: "ParamEyeRSmile" }],
     PARAM_TERE: [{ id: "Param7" }],
+    // No brows of her own but the mad ones: a furrow is a share of them.
+    PARAM_BROW_FURROW: [{ id: "Param13", scale: 0.7 }, { id: "Param16", scale: 0.7 }],
   },
   // Dress on, beret off (she reads as herself in the dress; no hairband exists to keep).
   constants: { Param9: 1, Param10: 0, Param12: 0 },
@@ -162,7 +194,16 @@ export const CINCAU_RIG: RigProfile = {
  */
 export const ICE_RIG: RigProfile = {
   id: "ice",
-  params: { ...STANDARD, PARAM_TERE: [{ id: "Param31" }] },
+  params: {
+    ...STANDARD,
+    PARAM_TERE: [{ id: "Param31" }],
+    // No body angles: physics swings both arms (双手, 手) from her head; the pose rides on top (±20).
+    PARAM_ARM_L_A: [{ id: "Param29", scale: 10, post: true }],
+    PARAM_ARM_R_A: [{ id: "Param30", scale: 10, post: true }],
+    // Her raised right arm (挥手): Param59 brings it in, Param58 takes the hand from a wave (−1) to her cheek (+1).
+    PARAM_HAND_FACE: [{ id: "Param59" }],
+    PARAM_HAND_FACE_POS: [{ id: "Param58" }],
+  },
   // Param40/Param41 at 1 hide the crown and the ice wings; Param51 0 is her long loose hair.
   constants: { Param40: 1, Param41: 1 },
   tearsParams: { Param44: 1 },
@@ -193,6 +234,17 @@ export const TUBASA_RIG: RigProfile = {
     PARAM_BROW_R_FORM: [{ id: "ParamBrowRForm" }],
     PARAM_BROW_L_ANGLE: [{ id: "ParamBrowRAngle2" }],
     PARAM_BROW_R_ANGLE: [{ id: "ParamBrowRAngle" }],
+    // Her brows are physics outputs of the inner-brow inputs, so a furrow pulls those down.
+    PARAM_BROW_FURROW: [{ id: "Param35", scale: -0.8 }, { id: "Param36", scale: -0.8 }],
+    PARAM_CHEEK_PUFF: [{ id: "Param86" }],
+    PARAM_SHOULDER: [{ id: "Param84", scale: 10 }],
+    // Arms rotate at the shoulder, elbow and wrist (Param64–66 right, 69–71 left).
+    PARAM_ARM_L_A: [{ id: "Param69" }],
+    PARAM_ARM_R_A: [{ id: "Param64", scale: -1 }],
+    PARAM_ARM_L_B: [{ id: "Param70" }],
+    PARAM_ARM_R_B: [{ id: "Param65", scale: -1 }],
+    PARAM_HAND_L: [{ id: "Param71" }],
+    PARAM_HAND_R: [{ id: "Param66", scale: -1 }],
   },
   faceParts: ["Part7"],
   moodParams: {
@@ -228,9 +280,72 @@ export function rigValues(rig: RigProfile, values: Partial<HaruValues>): Record<
   for (const [from, targets] of Object.entries(rig.params) as [HaruParam, ParamTarget[]][]) {
     const v = values[from];
     if (v === undefined) continue;
-    for (const t of targets) out[t.id] = (out[t.id] ?? 0) + (t.offset ?? 0) + (t.scale ?? 1) * v;
+    for (const t of targets) if (!t.post) out[t.id] = (out[t.id] ?? 0) + (t.offset ?? 0) + (t.scale ?? 1) * v;
   }
   return out;
+}
+
+/** A rig's post-physics layer: its `post` targets in a fixed order, and the values rewritten each frame. */
+export type RigPost = { readonly ids: readonly string[]; readonly values: Float32Array; readonly from: readonly HaruParam[]; readonly scale: Float32Array; readonly offset: Float32Array };
+
+const postCache = new WeakMap<RigProfile, RigPost | null>();
+
+/** The rig's post layer (built once per rig), or null if it has no post targets. */
+export function rigPost(rig: RigProfile): RigPost | null {
+  let post = postCache.get(rig);
+  if (post !== undefined) return post;
+  const ids: string[] = [];
+  const from: HaruParam[] = [];
+  const scale: number[] = [];
+  const offset: number[] = [];
+  for (const [param, targets] of Object.entries(rig.params) as [HaruParam, ParamTarget[]][]) {
+    for (const t of targets) {
+      if (!t.post) continue;
+      ids.push(t.id);
+      from.push(param);
+      scale.push(t.scale ?? 1);
+      offset.push(t.offset ?? 0);
+    }
+  }
+  post = ids.length
+    ? { ids, from, values: new Float32Array(ids.length), scale: Float32Array.from(scale), offset: Float32Array.from(offset) }
+    : null;
+  postCache.set(rig, post);
+  return post;
+}
+
+/** Fill the post layer from this frame's stage values. Allocates nothing. */
+export function fillPost(post: RigPost, values: Partial<HaruValues>): RigPost {
+  for (let i = 0; i < post.ids.length; i += 1) post.values[i] = post.offset[i]! + post.scale[i]! * (values[post.from[i]!] ?? 0);
+  return post;
+}
+
+/** What a rig can really move, from the ids it maps that the loaded model has. */
+export type RigCaps = {
+  /** Upper arms that move (directly or on top of physics). */
+  arms: boolean;
+  /** Body angles (else the sway goes into her head). */
+  body: boolean;
+  cheekPuff: boolean;
+  squeeze: boolean;
+  furrow: boolean;
+  /** A hand that can come up to her face or chin. */
+  handToFace: boolean;
+  eyeSmile: boolean;
+};
+
+/** A rig's capabilities against a model: `has` says whether the model has a parameter. */
+export function rigCaps(rig: RigProfile, has: (id: string) => boolean): RigCaps {
+  const any = (param: HaruParam) => (rig.params[param] ?? []).some((t) => has(t.id));
+  return {
+    arms: any("PARAM_ARM_L_A") || any("PARAM_ARM_R_A"),
+    body: any("PARAM_BODY_ANGLE_X") || any("PARAM_BODY_ANGLE_Z"),
+    cheekPuff: any("PARAM_CHEEK_PUFF"),
+    squeeze: any("PARAM_EYE_SQUEEZE"),
+    furrow: any("PARAM_BROW_FURROW"),
+    handToFace: any("PARAM_HAND_FACE"),
+    eyeSmile: any("PARAM_EYE_L_SMILE") || any("PARAM_EYE_R_SMILE"),
+  };
 }
 
 /** The rig's switches, its mood parameters at each mood's weight, and its tears. */

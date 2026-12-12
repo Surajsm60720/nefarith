@@ -25,6 +25,7 @@ type CubismModel = {
   getParameterMinimumValue(index: number): number;
   getParameterMaximumValue(index: number): number;
   getParameterValueByIndex(index: number): number;
+  getParameterCount(): number;
   setParameterValueByIndex(index: number, value: number, weight?: number): void;
   setPartOpacityById(id: IdHandle, opacity: number): void;
   getDrawableCount(): number;
@@ -286,6 +287,13 @@ export function releaseShaders() {
   loadedFramework?.CubismRenderer_WebGL?.doStaticRelease();
 }
 
+/**
+ * Values added after physics: for rig parameters the model's own physics
+ * writes (Nef's arms, Yuri's body), so a pose can ride on top of the sway the
+ * physics gives them. `ids` is fixed per rig; `values` is rewritten every frame.
+ */
+export type PostLayer = { readonly ids: readonly string[]; readonly values: Float32Array };
+
 /** Model-space bounds of every drawable, to frame the portrait. */
 export type Bounds = { minX: number; maxX: number; minY: number; maxY: number };
 
@@ -299,6 +307,14 @@ export class Live2DModel {
   /** Parameters set last frame only by extras; reset to rest before the next. */
   private loose = new Set<number>();
   private driven = new Set<number>();
+  /** Reused every frame by {@link apply}, so a frame allocates no sets. */
+  private nextDriven = new Set<number>();
+  private nextLoose = new Set<number>();
+  /** The post layer's parameter indices (resolved once per ids list) and ranges. */
+  private postIds: readonly string[] | null = null;
+  private postIndex = new Int32Array(0);
+  private postMin = new Float32Array(0);
+  private postMax = new Float32Array(0);
   private readonly matrix: CubismMatrix44;
   private readonly textures: WebGLTexture[] = [];
   private readonly ids: { getId(id: string): IdHandle };
@@ -474,23 +490,72 @@ export class Live2DModel {
     for (const index of this.loose) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
     // A value driven last frame but not this one (a dev force lifted) goes back to rest too.
     for (const index of this.driven) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
-    const set = new Set<number>();
-    const loose = new Set<number>();
-    for (const [id, value] of Object.entries(driven)) {
+    // Post-physics values go back to rest too: physics rewrites its own outputs, and anything else mustn't accumulate.
+    for (let i = 0; i < this.postIndex.length; i += 1) {
+      const index = this.postIndex[i]!;
+      if (index >= 0) m.setParameterValueByIndex(index, this.defaults.get(index) ?? 0, 1);
+    }
+    const set = this.nextDriven;
+    const loose = this.nextLoose;
+    set.clear();
+    loose.clear();
+    for (const id in driven) {
       const index = this.index(id);
       if (index < 0) continue;
-      m.setParameterValueByIndex(index, value, 1);
+      m.setParameterValueByIndex(index, driven[id]!, 1);
       set.add(index);
     }
-    for (const [id, value] of Object.entries(extras)) {
+    for (const id in extras) {
       const index = this.index(id);
       if (index < 0) continue;
       const base = set.has(index) ? m.getParameterValueByIndex(index) : (this.defaults.get(index) ?? 0);
-      m.setParameterValueByIndex(index, base + value, 1);
+      m.setParameterValueByIndex(index, base + extras[id]!, 1);
       if (!set.has(index)) loose.add(index);
     }
+    // Swap, so last frame's sets become next frame's scratch.
+    this.nextLoose = this.loose;
+    this.nextDriven = this.driven;
     this.loose = loose;
     this.driven = set;
+  }
+
+  /**
+   * Whether this model has a parameter (by the rig's id). The framework hands
+   * out an index past its real ones for an id it doesn't know (and keeps the
+   * value aside), so only a real index counts.
+   */
+  has(id: string): boolean {
+    const index = this.index(id);
+    return index >= 0 && index < this.model.getParameterCount();
+  }
+
+  /** Resolve a post layer's ids once (a new rig, a new list); then every frame reuses them. */
+  private bindPost(post: PostLayer) {
+    if (this.postIds === post.ids) return;
+    this.postIds = post.ids;
+    const n = post.ids.length;
+    this.postIndex = new Int32Array(n);
+    this.postMin = new Float32Array(n);
+    this.postMax = new Float32Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const index = this.has(post.ids[i]!) ? this.index(post.ids[i]!) : -1;
+      this.postIndex[i] = index;
+      this.postMin[i] = index >= 0 ? this.model.getParameterMinimumValue(index) : 0;
+      this.postMax[i] = index >= 0 ? this.model.getParameterMaximumValue(index) : 0;
+    }
+  }
+
+  /** Add the post layer onto what physics left, within each parameter's range. */
+  private applyPost(post: PostLayer) {
+    this.bindPost(post);
+    const m = this.model;
+    for (let i = 0; i < this.postIndex.length; i += 1) {
+      const index = this.postIndex[i]!;
+      const add = post.values[i]!;
+      if (index < 0 || add === 0) continue;
+      const v = m.getParameterValueByIndex(index) + add;
+      m.setParameterValueByIndex(index, v < this.postMin[i]! ? this.postMin[i]! : v > this.postMax[i]! ? this.postMax[i]! : v, 1);
+    }
   }
 
   /** A parameter's range on this model (by the rig's id), or null if it has none. For dev checks. */
@@ -509,10 +574,11 @@ export class Live2DModel {
     for (const id of this.rig.hiddenParts ?? []) this.model.setPartOpacityById(this.ids.getId(id), 0);
   }
 
-  /** Physics (hair), the model's pose groups if any, hidden parts, then deform and draw. */
-  draw(dt: number, mvp: Float32Array, width: number, height: number) {
+  /** Physics (hair), the model's pose groups if any, the post layer, hidden parts, then deform and draw. */
+  draw(dt: number, mvp: Float32Array, width: number, height: number, post?: PostLayer | null) {
     this.user._physics?.evaluate(this.model, dt);
     this.user._pose?.updateParameters(this.model, dt);
+    if (post) this.applyPost(post);
     this.hideParts();
     this.model.update();
     const gl = this.gl;
