@@ -308,3 +308,23 @@ describe("rig fallbacks", () => {
     expect(rigValues(TUBASA_RIG, v).Param69).toBeCloseTo(0.5);
   });
 });
+
+describe("held by one hand", () => {
+  const run = (grab: number) => {
+    const life = new StageLife(rigCaps(ICE_RIG, (id) => ["Param29", "Param30", "Param58", "Param59"].includes(id)));
+    const input = { ...lifeInput(), dragging: true, grab };
+    life.touch("drag", 1, "neutral", 0, 1);
+    let out = life.update(input, 0, 1 / 60);
+    for (let i = 1; i < 120; i++) out = life.update(input, i / 60, 1 / 60);
+    return out.arms;
+  };
+  it("raises her right arm only when held by her right side", () => {
+    expect(run(1).face).toBeCloseTo(1, 3);
+    expect(run(0).face).toBeCloseTo(1, 3);
+    expect(run(-1).face).toBeCloseTo(0, 3);
+  });
+  it("reaches out with her left arm when held by her left hand", () => {
+    const left = run(-1);
+    expect(left.la).toBeGreaterThan(left.ra);
+  });
+});

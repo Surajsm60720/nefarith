@@ -195,6 +195,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       startNY: 0,
       lastMX: 0,
       lastMY: 0,
+      /** Her side under the last press (life.ts LifeInput.grab); kept after release while she answers it. */
+      grab: 0,
     };
     let pat = new PatMeter();
     let tally = new TouchTally();
@@ -528,6 +530,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         press.active = true;
         press.onHer = model.hitTest(mx, my);
         press.zone = press.onHer ? zoneAt(mx, my, face, frame, model.hitAreas) : null;
+        // Which of her sides: model x grows to the viewer's right, which is her left.
+        const offCentre = (mx - (face.minX + face.maxX) / 2) / Math.max(face.maxX - face.minX, 1e-6);
+        press.grab = Math.abs(offCentre) < 0.25 ? 0 : offCentre > 0 ? -1 : 1;
         // Off her (the light around her, below her waist): nothing to react to.
         if (!press.zone) press.onHer = false;
         press.mode = press.onHer ? "press" : "none";
@@ -668,6 +673,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       lifeIn.still = still;
       lifeIn.side = eyes.side;
       lifeIn.dragging = dragging && !still;
+      lifeIn.grab = press.grab;
       lifeIn.mood = mood.dominant;
       const lf = life.update(lifeIn, t, dt);
 

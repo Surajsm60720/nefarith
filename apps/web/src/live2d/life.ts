@@ -224,12 +224,14 @@ export type LifeInput = {
   side: number;
   /** She's being carried (dragged). */
   dragging: boolean;
+  /** Which of her sides the press is on: +1 her right (the viewer's left), −1 her left, 0 the middle. */
+  grab: number;
   /** The mood she's showing, for how she takes a touch. */
   mood: Mood;
 };
 
 export function lifeInput(): LifeInput {
-  return { thinking: false, speaking: false, amp: 0, breathe: 0, energy: 1, still: false, side: 1, dragging: false, mood: "neutral" };
+  return { thinking: false, speaking: false, amp: 0, breathe: 0, energy: 1, still: false, side: 1, dragging: false, grab: 0, mood: "neutral" };
 }
 
 /** What the life layer adds this frame (one object, rewritten). Angles in degrees. */
@@ -460,14 +462,25 @@ export class StageLife {
     setPose(this.thinkPose, -0.15, -0.55 - 0.15 * d, 0.1, 0.85 + 0.15 * d, 0, 0.5, 1, 1, 0.15);
     // Touch: depends on what was touched.
     const k = input.dragging ? "drag" : this.touchKind;
-    if (k === "drag") setPose(this.touchPose, 0.9, 0.9, 0.7, 0.7, 0.6, 0.6, 1, -1, 0.6);
+    // Held by her left hand: that arm reaches out to you. The raised arm on rigs that have one is her right,
+    // so it only comes up when she's held by her right side or the middle (Amy: only her right arm can wave).
+    const byLeft = input.grab < 0;
+    if (k === "drag") {
+      if (byLeft) setPose(this.touchPose, 1, 0.35, 0.9, 0.3, 0.8, 0.2, 0, 0, 0.6);
+      else setPose(this.touchPose, 0.9, 0.9, 0.7, 0.7, 0.6, 0.6, 1, -1, 0.6);
+    }
     else if (k === "chest" || k === "belly") {
       // Hands in toward herself, shoulders up; flustered, a hand to her face.
       if (this.flustered) setPose(this.touchPose, -0.85, -0.6, 0.55, 0.9, 0.3, 0.6, 1, 1, 0.8);
       else setPose(this.touchPose, -0.7, -0.7, 0.45, 0.45, 0.2, 0.2, 0, 0, 0.7);
     } else if (k === "face") setPose(this.touchPose, 0, -0.2, 0.1, 0.5, 0, 0.3, this.flustered ? 1 : 0, 1, 0.35);
     else if (k === "pat") setPose(this.touchPose, -0.3, -0.3, 0.15, 0.15, 0.1, 0.1, 0, 0, 0.45);
-    else if (k === "arm") setPose(this.touchPose, 0.25, 0.25, 0.3, 0.3, 0.2, 0.2, 0, 0, 0.3);
+    else if (k === "arm") {
+      // The arm that was touched moves; the other barely does.
+      if (byLeft) setPose(this.touchPose, 0.5, 0.1, 0.45, 0.1, 0.35, 0.05, 0, 0, 0.3);
+      else if (input.grab > 0) setPose(this.touchPose, 0.1, 0.5, 0.1, 0.45, 0.05, 0.35, 0, 0, 0.3);
+      else setPose(this.touchPose, 0.25, 0.25, 0.3, 0.3, 0.2, 0.2, 0, 0, 0.3);
+    }
     else setPose(this.touchPose, 0, 0, 0, 0, 0, 0);
 
     for (const key of ARM_KEYS) {
