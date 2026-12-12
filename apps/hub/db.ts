@@ -204,6 +204,8 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     ...(opts.manifestFetch ? { manifestFetch: opts.manifestFetch } : {}),
     // Files never reads or writes the repo, the hub's data or its database; edited files' copies wait here for undo.
     files: { backupDir: resolve(cfg.dataDir, "file-backups"), protect: [cfg.root, cfg.dataDir, cfg.dbPath] },
+    // MCP servers on this Mac each run in a folder of their own under the data folder (docs/apps/mcp.md).
+    mcpDir: resolve(cfg.dataDir, "mcp"),
     master: () => {
       const { value, source } = settings.resolve().connectors;
       return { enabled: value === "on", source: source === "owner" ? "setting" : source };
@@ -631,6 +633,9 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     },
 
     close(): void {
+      // MCP servers this hub started stop with it.
+      connectors.killChildren();
+      void connectors.shutdown();
       db.close();
     },
   };

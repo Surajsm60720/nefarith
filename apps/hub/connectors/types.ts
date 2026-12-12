@@ -101,6 +101,11 @@ export type ConnectorAction = {
   /** Always read back and waits for a yes, whatever "Ask me first" says (a file edit). */
   alwaysAsk?: boolean;
   /**
+   * A change whose kind can't be read from the owner's words (an MCP server's tool): taken whatever kind
+   * of change their message asks for, or none. Only with `alwaysAsk`: the read-back and their yes are the consent.
+   */
+  anyAsk?: boolean;
+  /**
    * Only the hub's undo runs it (it puts back a change that ran: removes a file Files added, restores an
    * edited one). She can't call it, and it's never listed.
    */
@@ -388,6 +393,48 @@ export type ConnectorView = {
   folders?: { id: string; name: string; path: string; mode: FolderMode; addedAt: string; problem: string | null }[];
   /** LifeOS: its sync folder, the last snapshot, and what became of the changes sent to it. */
   sync?: ConnectorSync;
+  /** An MCP server (docs/apps/mcp.md): how it's reached, and every tool it listed with the owner's picks. */
+  mcp?: McpView;
+};
+
+/** One tool of an MCP server as Settings shows it. `action`: the id she calls it by. */
+export type McpToolView = {
+  name: string;
+  action: string;
+  title: string;
+  description: string;
+  /** From the server's hints: read-only, or a change (no hints count as a change). */
+  kind: "read" | "change";
+  destructive: boolean;
+  hinted: boolean;
+  enabled: boolean;
+  /** "auto": by its kind; "always": read back and wait for a yes; "never": runs with no yes. */
+  ask: "auto" | "always" | "never";
+  /** How it runs now, from its kind and `ask`. */
+  tier: ConnectorTier;
+  /** What it takes, short. */
+  params: string;
+};
+
+export type McpView = {
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  /** The exact command that runs, quoted as a shell would show it ("" for a server at an address). */
+  commandLine: string;
+  url: string;
+  /** Names only; their values are secrets (see `secrets`). */
+  env: string[];
+  headers: string[];
+  tools: McpToolView[];
+  resources: string[];
+  prompts: string[];
+  /** The server's own name and version, from the last Test. */
+  server: { name: string; version: string } | null;
+  /** When the tools were last listed; null before the first Test. */
+  testedAt: string | null;
+  /** Its process (or session) is open now. */
+  running: boolean;
 };
 
 export type ConnectorsView = {

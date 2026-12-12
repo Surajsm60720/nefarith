@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { EventStream } from "../sse.ts";
 import type { Connectors } from "./gateway.ts";
 import { isLocalRequest } from "../devices.ts";
+import { registerMcpRoutes } from "./mcp/routes.ts";
 
 /**
  * /api/connectors…: the Mac's Settings › Connections, and the Connections section of
@@ -68,6 +69,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   const { connectors, events } = deps;
   const unsubscribe = connectors.subscribe((change) => events.broadcast("connectors", change));
   app.addHook("onClose", async () => unsubscribe());
+  // MCP servers as connectors (mcp/routes.ts).
+  registerMcpRoutes(app, { connectors, native: fromNativeClient });
 
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "There's no connector by that name.", reason: "not-found" });
   const idOf = (request: FastifyRequest) => (request.params as { id: string }).id;

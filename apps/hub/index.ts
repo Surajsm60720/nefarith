@@ -67,6 +67,9 @@ if (Number.isInteger(parentPid) && parentPid > 1) {
   }, 2000).unref();
 }
 
+// MCP servers this hub started never outlive it (docs/apps/mcp.md).
+process.on("exit", () => db.connectors.killChildren());
+
 process.on("SIGINT", () => {
   void shutdown();
 });

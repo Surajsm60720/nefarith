@@ -182,6 +182,13 @@ export function createConnectorStore(db: DatabaseSync) {
       installed_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS connector_mcp (
+      id TEXT PRIMARY KEY,
+      install TEXT NOT NULL,
+      config TEXT NOT NULL,
+      installed_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS connector_removed (
       install TEXT PRIMARY KEY,
       id TEXT NOT NULL,
@@ -256,7 +263,12 @@ export function createConnectorStore(db: DatabaseSync) {
   const selectManifests = db.prepare(`SELECT id, install, manifest, installed_at FROM connector_manifests ORDER BY installed_at, id`);
   const insertManifest = db.prepare(`INSERT INTO connector_manifests (id, install, manifest, installed_at) VALUES (?, ?, ?, ?)`);
   const deleteManifest = db.prepare(`DELETE FROM connector_manifests WHERE id = ?`);
-  const installOf = db.prepare(`SELECT install FROM connector_manifests WHERE id = ?`);
+  const installOf = db.prepare(`SELECT install FROM connector_manifests WHERE id = ? UNION ALL SELECT install FROM connector_mcp WHERE id = ?`);
+  const selectMcp = db.prepare(`SELECT id, install, config, installed_at FROM connector_mcp ORDER BY installed_at, id`);
+  const upsertMcp = db.prepare(
+    `INSERT INTO connector_mcp (id, install, config, installed_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config`,
+  );
+  const deleteMcp = db.prepare(`DELETE FROM connector_mcp WHERE id = ?`);
   const insertRemoved = db.prepare(`INSERT OR REPLACE INTO connector_removed (install, id, removed_at) VALUES (?, ?, ?)`);
   const trimRemoved = db.prepare(`DELETE FROM connector_removed WHERE install NOT IN (SELECT install FROM connector_removed ORDER BY removed_at DESC, install LIMIT ${REMOVED_KEPT})`);
   const selectRemoved = db.prepare(`SELECT id, install, removed_at FROM connector_removed ORDER BY removed_at DESC, install`);
@@ -412,6 +424,19 @@ export function createConnectorStore(db: DatabaseSync) {
     removedInstalls(): { id: string; install: string; removedAt: string }[] {
       return (selectRemoved.all() as { id: string; install: string; removed_at: string }[]).map((row) => ({ id: row.id, install: row.install, removedAt: row.removed_at }));
     },
+    /** MCP servers the owner added (docs/apps/mcp.md), as kept: their config as JSON, never a secret value (oldest first). */
+    mcpServers(): { id: string; install: string; config: string; installedAt: string }[] {
+      return (selectMcp.all() as { id: string; install: string; config: string; installed_at: string }[]).map((row) => ({
+        id: row.id,
+        install: row.install,
+        config: row.config,
+        installedAt: row.installed_at,
+      }));
+    },
+    /** Adds an MCP server, or keeps its new config (its install and when it was added stay). */
+    saveMcpServer(id: string, install: string, config: string, installedAt = stamp()): void {
+      upsertMcp.run(id, install, config, installedAt);
+    },
     saveManifest(id: string, install: string, manifest: string, installedAt = stamp()): void {
       insertManifest.run(id, install, manifest, installedAt);
     },
@@ -423,12 +448,13 @@ export function createConnectorStore(db: DatabaseSync) {
       db.exec("BEGIN IMMEDIATE");
       try {
         // Its install is remembered as removed, so the Mac app knows which kept tokens to delete.
-        const row = installOf.get(id) as { install: string } | undefined;
+        const row = installOf.get(id, id) as { install: string } | undefined;
         if (row) {
           insertRemoved.run(row.install, id, stamp());
           trimRemoved.run();
         }
         deleteManifest.run(id);
+        deleteMcp.run(id);
         deleteRow.run(id);
         deleteAccounts.run(id);
         db.exec("COMMIT");

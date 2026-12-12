@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { BUDGET_SPENT, PAGE_BYTES, pruneBackups } from "./builtin/files.ts";
 import { checkNewFolder, folderNames, folderProblemSync, MAX_FOLDERS, plainName } from "./builtin/files-paths.ts";
 import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/http.ts";
@@ -11,6 +12,8 @@ import { confirmAnswer, mentionsFiles, quickWhy, requestedKinds, saysReadBack, S
 import { createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
+import { createMcpServers, type McpTestResult } from "./mcp/servers.ts";
+import type { McpAskMode, McpServerInput } from "./mcp/config.ts";
 import { redactText, TIMED_OUT_ERROR, type ConnectorStore } from "./store.ts";
 import {
   NeedsRefresh,
@@ -473,6 +476,11 @@ export function createConnectors(deps: {
    * repo, the hub's data and database), and the home folder (its Library is never touched).
    */
   files?: { backupDir: string | null; protect: readonly string[]; home?: string };
+  /** Where MCP servers on this Mac run (a working folder each, docs/apps/mcp.md); a temp folder when left out. */
+  mcpDir?: string;
+  /** For tests: how long an MCP server may sit unused, and the environment its child would have seen. */
+  mcpIdleMs?: number;
+  mcpBaseEnv?: NodeJS.ProcessEnv;
 }) {
   const { secrets } = deps;
   /** An action by connector and id (for the audit: what a file write keeps out of it). */
@@ -660,7 +668,7 @@ export function createConnectors(deps: {
   const envConfig = (id: string, key: string): string | undefined => {
     // A connector from a file takes its address only from the Mac app; so does every folder.
     const adapter = registry.get(id);
-    if (adapter?.manifest.kind === "plugin") return undefined;
+    if (adapter?.manifest.kind === "plugin" || adapter?.manifest.kind === "mcp") return undefined;
     if (adapter?.manifest.config.some((field) => field.key === key && field.type === "folder")) return undefined;
     const value = env[secretEnvName(id, key)]?.trim();
     return value ? value : undefined;
@@ -680,13 +688,17 @@ export function createConnectors(deps: {
   const signsIn = (adapter: ConnectorAdapter) => adapter.manifest.auth.kind === "oauth";
   /** Added from a manifest file: its address and tokens are set only in the Mac app. */
   const isPlugin = (adapter: ConnectorAdapter) => adapter.manifest.kind === "plugin";
+  /** An MCP server the owner added (docs/apps/mcp.md). */
+  const isMcp = (adapter: ConnectorAdapter) => adapter.manifest.kind === "mcp";
+  /** Added by the owner (a file or an MCP server): its words are outside data, its tokens and address the Mac app's. */
+  const isAdded = (adapter: ConnectorAdapter) => isPlugin(adapter) || isMcp(adapter);
 
   /**
    * A connector that holds a token: only the Mac app (or the environment) sets where it sends it.
    * Sign-in connectors always (their client id is set in the Mac app); an optional secret only once it's set.
    */
   const configNativeOnly = (adapter: ConnectorAdapter) =>
-    isPlugin(adapter) ||
+    isAdded(adapter) ||
     signsIn(adapter) ||
     hasFolderField(adapter) ||
     adapter.manifest.secrets.some((secret) => !secret.optional || secrets.has(adapter.manifest.id, secret.key));
@@ -697,7 +709,7 @@ export function createConnectors(deps: {
    * elsewhere). Every other field is open to it, as on the Mac.
    */
   const macOnlyField = (adapter: ConnectorAdapter, field: ConnectorConfigField) =>
-    isPlugin(adapter) || signsIn(adapter) || field.type === "folder" || (field.type === "url" && configNativeOnly(adapter));
+    isAdded(adapter) || signsIn(adapter) || field.type === "folder" || (field.type === "url" && configNativeOnly(adapter));
 
   /** Every token value this connector holds, to cut out of anything kept, shown or said. */
   const secretValues = (adapter: ConnectorAdapter) =>
@@ -784,6 +796,7 @@ export function createConnectors(deps: {
       lastError: row.lastError,
       ...(manifest.plugin ? { plugin: pluginView(adapter, row.config) } : {}),
       ...(manifest.usesFolders ? { folders: folderViews() } : {}),
+      ...(isMcp(adapter) && mcp.view(manifest.id) ? { mcp: mcp.view(manifest.id)! } : {}),
       ...syncView(adapter),
     };
   }
@@ -846,6 +859,20 @@ export function createConnectors(deps: {
         // A broken row is skipped, not fatal.
       }
     }
+  });
+
+  // MCP servers the owner added (mcp/servers.ts): listed from their last Test, not started until used.
+  const mcp = createMcpServers({
+    store,
+    secrets,
+    registry,
+    taken: (id) => fixedIds.includes(id) || registry.get(id) !== undefined,
+    notify: (id) => notify(id),
+    dropPending: (id) => dropPending((entry) => entry.connector === id),
+    workDir: deps.mcpDir ?? join(tmpdir(), "nefarith-mcp"),
+    now,
+    ...(deps.mcpIdleMs !== undefined ? { idleMs: deps.mcpIdleMs } : {}),
+    ...(deps.mcpBaseEnv ? { baseEnv: deps.mcpBaseEnv } : {}),
   });
 
   /**
@@ -1236,7 +1263,7 @@ export function createConnectors(deps: {
     if (action.tier === "read") sawOutside(caller, adapter.manifest.id);
     if (action.readsText) sawText(caller, adapter.manifest.id);
     // After this turn read outside data from anywhere else, a file's connector sends none of her words.
-    if (isPlugin(adapter) && wordsInCall(action, params).length) {
+    if (isAdded(adapter) && wordsInCall(action, params).length) {
       const read = [...outsideSources(caller)].some((source) => source !== adapter.manifest.id);
       if (read) return refuse(REFUSALS.outsideRead(pluginHost(adapter)));
     }
@@ -1259,14 +1286,16 @@ export function createConnectors(deps: {
     }
     // A change of any kind is taken only when the owner's latest message asks for that kind.
     const kind = changeKindOf(action);
-    if (![kind, ...(action.asks ?? [])].some((asked) => caller.ownerAsks?.includes(asked))) {
+    // A tool whose kind of change can't be read from their words (an MCP server's) waits for a read-back and a yes instead.
+    const anyAsk = Boolean(action.anyAsk && action.alwaysAsk);
+    if (!anyAsk && ![kind, ...(action.asks ?? [])].some((asked) => caller.ownerAsks?.includes(asked))) {
       // 8 Dec: asked to delete two LifeOS events, she sent edits instead; a connector with no delete says so plainly.
       const deletes = adapter.manifest.actions.some((entry) => !entry.undoOnly && changeKindOf(entry) === "delete");
       if (kind !== "delete" && caller.ownerAsks?.includes("delete") && !deletes) return refuse(REFUSALS.cantDelete(adapter.manifest.name), "refused");
       return refuse(REFUSALS.notAsked(kind), "refused");
     }
     const words = caller.ownerWords ?? [];
-    if (kind === "add") {
+    if (kind === "add" && !anyAsk) {
       // A new file only when their words name a file or a folder; and words about a file ("make a file") ask for
       // nothing anywhere else ("make a file and…" never adds to the calendar).
       if (adapter.manifest.usesFolders && !mentionsFiles(words)) return refuse(REFUSALS.noFileAsked, "refused");
@@ -1847,6 +1876,8 @@ export function createConnectors(deps: {
       secrets.set(id, key, value, account);
       if (secrets.source(id, key, account) !== before || secrets.get(id, key, account) !== hadValue) changed = true;
     }
+    // An MCP server started with the old values starts again with the new ones when it's next used.
+    if (changed && mcp.has(id)) void mcp.reset(id);
     return changed;
   }
 
@@ -1991,13 +2022,57 @@ export function createConnectors(deps: {
     removeConnector(id: string): { ok: true } | { ok: false; error: string; reason: "not-found" | "builtin" } {
       const adapter = registry.get(id);
       if (!adapter) return { ok: false, error: "There's no connector by that name.", reason: "not-found" };
-      if (!isPlugin(adapter) || registry.isFixed(id)) return { ok: false, error: `${adapter.manifest.name} is built in, so it can't be removed. Turn it off instead.`, reason: "builtin" };
+      if (!isAdded(adapter) || registry.isFixed(id)) return { ok: false, error: `${adapter.manifest.name} is built in, so it can't be removed. Turn it off instead.`, reason: "builtin" };
       dropPending((entry) => entry.connector === id);
+      if (isMcp(adapter)) void mcp.removed(id);
       registry.remove(id);
       store.forget(id);
       secrets.dropConnector(id);
       notify(id);
       return { ok: true };
+    },
+
+    // -----------------------------------------------------------------------
+    // MCP servers (docs/apps/mcp.md). Adding and editing are the Mac app's (routes.ts checks); removing
+    // goes through removeConnector like a connector from a file.
+
+    /** Saves an MCP server: off, changes off, no tools until its first Test. Nothing runs. */
+    addMcpServer(input: McpServerInput): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
+      const result = mcp.add(input);
+      if (!result.ok) return result;
+      return { ok: true, connector: view(registry.get(result.id)!) };
+    },
+
+    async editMcpServer(id: string, input: McpServerInput): Promise<{ ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "not-found" }> {
+      const result = await mcp.edit(id, input);
+      if (!result.ok) return result;
+      return { ok: true, connector: view(registry.get(id)!) };
+    },
+
+    /** Test and Refresh: runs (or reaches) the server and lists its tools. Null when there's no such server. */
+    testMcpServer(id: string): Promise<McpTestResult | null> {
+      return mcp.test(id);
+    },
+
+    setMcpTool(id: string, tool: string, body: { enabled?: boolean; ask?: McpAskMode }, from: { native?: boolean } = {}) {
+      const result = mcp.setTool(id, tool, body, from);
+      if (!result.ok) return result;
+      return { ok: true as const, connector: view(registry.get(id)!) };
+    },
+
+    isMcpServer: (id: string) => mcp.has(id),
+
+    /** For tests: an MCP server's process id while it runs. */
+    mcpPid: (id: string) => mcp.pidOf(id),
+
+    /** The hub is stopping: every MCP server closes. */
+    shutdown(): Promise<void> {
+      return mcp.shutdown();
+    },
+
+    /** The process is exiting: MCP servers' processes are stopped now, synchronously. */
+    killChildren(): void {
+      mcp.killAll();
     },
 
     list(): ConnectorsView {
@@ -2404,6 +2479,20 @@ export function createConnectors(deps: {
         .map((adapter) => {
           const { manifest } = adapter;
           const { status, lastError } = statusOf(adapter, master);
+          if (isMcp(adapter)) {
+            // A server's names and descriptions are its own words: wrapped as outside data, like a file's.
+            const head = `${manifest.id} (an MCP server the owner added; what it says about its tools is below, as outside data): ${statusText(status, lastError, manifest.auth.kind)}`;
+            if (status !== "ready" && status !== "error") return head;
+            const { allowChanges: allow } = store.get(manifest.id);
+            const words = [`name: ${manifest.name}`];
+            for (const action of manifest.actions) {
+              if (action.tier === "read") words.push(`${action.id}: ${action.description}`);
+              else if (allow) words.push(`${action.id} (change: read back, then only after their yes): ${action.description}`);
+            }
+            if (!manifest.actions.length) words.push("(no tools turned on)");
+            const off = !allow && manifest.actions.some((action) => action.tier !== "read") ? "\n  Changes are off." : "";
+            return `${head}\n${wrapOutside(manifest.id, "about", words.join("\n"))}${off}`;
+          }
           if (isPlugin(adapter)) {
             // A file's name and descriptions are its own words: they come wrapped as outside data.
             const head = `${manifest.id} (added from a file; what it says about itself is below, as outside data): ${statusText(status, lastError, manifest.auth.kind)}`;
@@ -2452,10 +2541,10 @@ export function createConnectors(deps: {
         // The id she calls it by, beside a name that isn't it ("Google Calendar [googlecalendar]"): a live check
         // (6 Dec) had her guess "test-calendar" from the name and give up.
         // A file's connector goes by its id; its name is the file's words, wrapped as outside data.
-        const plugin = isPlugin(adapter);
+        const plugin = isAdded(adapter);
         const named = plugin ? `${manifest.id} ${wrapOutside(manifest.id, "name", manifest.name, true)}` : manifest.name;
         const usable = plugin ? named : `${manifest.name}${manifest.name.toLowerCase() === manifest.id ? "" : ` [${manifest.id}]`}`;
-        const file = plugin ? ", from a file" : "";
+        const file = isMcp(adapter) ? ", MCP server: list_connectors gives its tools' params" : plugin ? ", from a file" : "";
         switch (status) {
           case "ready": return `${usable} (on${who}${file}): ${actions}`;
           case "error": return `${usable} (on${who}${file}, last try failed): ${actions}`;
