@@ -270,6 +270,11 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var folders: [Folder]?
     /// LifeOS: its sync folder and snapshot (nil for every other connector).
     var sync: Sync?
+    /// An MCP server you added: how it runs and every tool it listed (nil for every other connector).
+    var mcp: Mcp?
+
+    /// An MCP server you added in Settings.
+    var isMcp: Bool { mcp != nil }
 
     /// Files: works only in folders you pick here.
     var usesFolders: Bool { folders != nil }
@@ -344,7 +349,7 @@ extension HubConnector {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError
-        case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders, sync
+        case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders, sync, mcp
     }
 
     /// An older hub sends none of the newer fields; those read as their defaults.
@@ -371,6 +376,191 @@ extension HubConnector {
         plugin = try? c.decodeIfPresent(Plugin.self, forKey: .plugin)
         folders = try? c.decodeIfPresent([Folder].self, forKey: .folders)
         sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
+        mcp = try? c.decodeIfPresent(Mcp.self, forKey: .mcp)
+    }
+}
+
+/// An MCP server as the hub keeps it (docs/apps/mcp.md): never a secret value, only the names.
+struct Mcp: Decodable, Sendable, Equatable {
+    /// "stdio" (a command on this Mac) or "http" (a web address).
+    var transport: String
+    var command: String = ""
+    var args: [String] = []
+    /// The exact command that runs, quoted the way Terminal would show it.
+    var commandLine: String = ""
+    var url: String = ""
+    var env: [String] = []
+    var headers: [String] = []
+    var tools: [Tool] = []
+    var resources: [String] = []
+    var prompts: [String] = []
+    var server: Server?
+    /// When its tools were last listed; nil before the first Test.
+    var testedAt: String?
+    var running: Bool = false
+
+    var onThisMac: Bool { transport == "stdio" }
+
+    struct Server: Decodable, Sendable, Equatable {
+        var name: String
+        var version: String
+    }
+
+    /// One tool and what you picked for it.
+    struct Tool: Decodable, Sendable, Equatable, Identifiable {
+        let name: String
+        var action: String = ""
+        var title: String = ""
+        var description: String = ""
+        /// "read" or "change", from the server's own hints (no hints count as a change).
+        var kind: String = "change"
+        var destructive: Bool = false
+        var enabled: Bool = false
+        /// "auto", "always" or "never".
+        var ask: String = "auto"
+        var params: String = ""
+        var id: String { name }
+        var label: String { title.isEmpty ? name : title }
+        var reads: Bool { kind == "read" }
+
+        private enum CodingKeys: String, CodingKey { case name, action, title, description, kind, destructive, enabled, ask, params }
+        init(name: String, title: String = "", description: String = "", kind: String = "change", enabled: Bool = false, ask: String = "auto") {
+            self.name = name
+            self.title = title
+            self.description = description
+            self.kind = kind
+            self.enabled = enabled
+            self.ask = ask
+        }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = try c.decode(String.self, forKey: .name)
+            action = (try? c.decodeIfPresent(String.self, forKey: .action)) ?? ""
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+            description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+            kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "change"
+            destructive = (try? c.decodeIfPresent(Bool.self, forKey: .destructive)) ?? false
+            enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+            ask = (try? c.decodeIfPresent(String.self, forKey: .ask)) ?? "auto"
+            params = (try? c.decodeIfPresent(String.self, forKey: .params)) ?? ""
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case transport, command, args, commandLine, url, env, headers, tools, resources, prompts, server, testedAt, running }
+    init(transport: String, command: String = "", args: [String] = [], commandLine: String = "", url: String = "", env: [String] = [], headers: [String] = [], tools: [Tool] = [], testedAt: String? = nil) {
+        self.transport = transport
+        self.command = command
+        self.args = args
+        self.commandLine = commandLine
+        self.url = url
+        self.env = env
+        self.headers = headers
+        self.tools = tools
+        self.testedAt = testedAt
+    }
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        transport = (try? c.decode(String.self, forKey: .transport)) ?? "stdio"
+        command = (try? c.decodeIfPresent(String.self, forKey: .command)) ?? ""
+        args = (try? c.decodeIfPresent([String].self, forKey: .args)) ?? []
+        commandLine = (try? c.decodeIfPresent(String.self, forKey: .commandLine)) ?? ""
+        url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+        env = (try? c.decodeIfPresent([String].self, forKey: .env)) ?? []
+        headers = (try? c.decodeIfPresent([String].self, forKey: .headers)) ?? []
+        tools = (try? c.decodeIfPresent([Tool].self, forKey: .tools)) ?? []
+        resources = (try? c.decodeIfPresent([String].self, forKey: .resources)) ?? []
+        prompts = (try? c.decodeIfPresent([String].self, forKey: .prompts)) ?? []
+        server = try? c.decodeIfPresent(Server.self, forKey: .server)
+        testedAt = try? c.decodeIfPresent(String.self, forKey: .testedAt)
+        running = (try? c.decodeIfPresent(Bool.self, forKey: .running)) ?? false
+    }
+}
+
+/// A new MCP server, or a change to one, as typed in Settings: names of secrets only, never their values.
+struct McpDraft: Equatable, Sendable {
+    var name = ""
+    /// "stdio" or "http".
+    var transport = "stdio"
+    var command = ""
+    /// One argument per line.
+    var argsText = ""
+    var url = ""
+    /// Secret values typed here go to the Keychain, never to the hub's database.
+    var secrets: [SecretField] = []
+
+    struct SecretField: Equatable, Sendable, Identifiable {
+        var id = UUID()
+        var name = ""
+        var value = ""
+    }
+
+    var args: [String] { argsText.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+    var secretNames: [String] { secrets.map { $0.name.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
+
+    /// What the hub's add and edit routes take.
+    var body: [String: Any] {
+        var out: [String: Any] = ["name": name, "transport": transport]
+        if transport == "stdio" {
+            out["command"] = command.trimmingCharacters(in: .whitespaces)
+            out["args"] = args
+            out["env"] = secretNames
+        } else {
+            out["url"] = url.trimmingCharacters(in: .whitespaces)
+            out["headers"] = secretNames
+        }
+        return out
+    }
+
+    /// The secret's key on the hub: `env_<NAME>` or `header_<Name>`.
+    func key(_ name: String) -> String { (transport == "stdio" ? "env_" : "header_") + name.trimmingCharacters(in: .whitespaces) }
+
+    /// The command as it will run, quoted like Terminal shows it, before it's ever run.
+    var commandLine: String {
+        ([command.trimmingCharacters(in: .whitespaces)] + args).filter { !$0.isEmpty }.map(McpDraft.quote).joined(separator: " ")
+    }
+
+    nonisolated static func quote(_ arg: String) -> String {
+        let plain = arg.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-").contains($0) }
+        return plain && !arg.isEmpty ? arg : "'" + arg.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Ready to save: a name, and a command or an http(s) address.
+    var canSave: Bool {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        if transport == "stdio" { return !command.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard let parsed = URL(string: url.trimmingCharacters(in: .whitespaces)), let scheme = parsed.scheme?.lowercased() else { return false }
+        return (scheme == "http" || scheme == "https") && parsed.host != nil
+    }
+
+    /// A draft from a server already saved (secret values stay in the Keychain: left empty here).
+    init() {}
+    init(editing connector: HubConnector) {
+        name = connector.name
+        guard let mcp = connector.mcp else { return }
+        transport = mcp.transport
+        command = mcp.command
+        argsText = mcp.args.joined(separator: "\n")
+        url = mcp.url
+        secrets = (mcp.onThisMac ? mcp.env : mcp.headers).map { SecretField(name: $0) }
+    }
+}
+
+/// What a Test found: the server's own name and its tools, or why it couldn't be reached.
+struct McpTestResult: Equatable, Sendable {
+    var ok: Bool
+    var error: String?
+    var server: Mcp.Server?
+    var toolCount: Int = 0
+    var resources: Int = 0
+    var prompts: Int = 0
+
+    var line: String {
+        guard ok else { return error ?? "It couldn't be reached." }
+        let name = server.map { "\($0.name)\($0.version.isEmpty ? "" : " \($0.version)")" } ?? "It"
+        var parts = ["\(toolCount) tool\(toolCount == 1 ? "" : "s")"]
+        if resources > 0 { parts.append("\(resources) resource\(resources == 1 ? "" : "s")") }
+        if prompts > 0 { parts.append("\(prompts) prompt\(prompts == 1 ? "" : "s")") }
+        return "\(name) answered: \(parts.joined(separator: ", "))."
     }
 }
 

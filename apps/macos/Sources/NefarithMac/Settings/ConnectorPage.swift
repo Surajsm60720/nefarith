@@ -18,7 +18,8 @@ struct ConnectorPage: View {
                 AccountCard(connectors: connectors, connector: connector)
             }
             if connector.readsMacCalendar { calendarAccessCard }
-            if connector.isFromFile { fromFileCard }
+            if let mcp = connector.mcp { McpServerCard(connectors: connectors, connector: connector, mcp: mcp) }
+            else if connector.isFromFile { fromFileCard }
             if connector.usesFolders { FilesFoldersCard(connectors: connectors, connector: connector) }
             if let sync = connector.sync { LifeOSFolderCard(connectors: connectors, connector: connector, sync: sync) }
             if hasSetup { setup }
@@ -27,7 +28,8 @@ struct ConnectorPage: View {
                 WeatherPlacesCard(connectors: connectors, connector: connector)
             }
             if !connector.changes.isEmpty { changesCard }
-            if !connector.reads.isEmpty {
+            if let mcp = connector.mcp, !mcp.tools.isEmpty { McpToolsCard(connectors: connectors, connector: connector, mcp: mcp) }
+            if !connector.reads.isEmpty && !connector.isMcp {
                 SettingsCard(title: "What she can look up") {
                     ForEach(Array(connector.reads.enumerated()), id: \.element.id) { i, action in
                         CardRow(divider: i < connector.reads.count - 1) {
@@ -37,7 +39,7 @@ struct ConnectorPage: View {
                     }
                 }
             }
-            if !connector.changes.isEmpty {
+            if !connector.changes.isEmpty && !connector.isMcp {
                 SettingsCard(title: "What she can change") {
                     ForEach(Array(connector.changes.enumerated()), id: \.element.id) { i, action in
                         CardRow(divider: i < connector.changes.count - 1) {

@@ -33,12 +33,25 @@ protocol ConnectorHub: Sendable {
     func addFolder(_ path: String, write: Bool) async throws
     /// Files: `DELETE /api/connectors/files/folders/:id`.
     func removeFolder(_ id: String) async throws
+    /// `POST /api/connectors/mcp`: saves an MCP server (off, not run). Returns its connector.
+    func addMcpServer(_ draft: McpDraft) async throws -> HubConnector
+    /// `PUT /api/connectors/mcp/:id`: changes what runs or where it goes.
+    func editMcpServer(_ id: String, _ draft: McpDraft) async throws -> HubConnector
+    /// `POST /api/connectors/mcp/:id/test`: runs (or reaches) it and lists its tools.
+    func testMcpServer(_ id: String) async throws -> McpTestResult
+    /// `PATCH /api/connectors/mcp/:id/tools`: a tool on or off, or how it asks.
+    func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws
 }
 
 extension ConnectorHub {
     /// Stand-ins that don't do folders.
     func addFolder(_ path: String, write: Bool) async throws { throw HubClient.Failure(message: "No folders here.") }
     func removeFolder(_ id: String) async throws { throw HubClient.Failure(message: "No folders here.") }
+    /// Stand-ins that don't do MCP servers.
+    func addMcpServer(_ draft: McpDraft) async throws -> HubConnector { throw HubClient.Failure(message: "No MCP servers here.") }
+    func editMcpServer(_ id: String, _ draft: McpDraft) async throws -> HubConnector { throw HubClient.Failure(message: "No MCP servers here.") }
+    func testMcpServer(_ id: String) async throws -> McpTestResult { throw HubClient.Failure(message: "No MCP servers here.") }
+    func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws { throw HubClient.Failure(message: "No MCP servers here.") }
 
     /// A built-in's tokens: no install.
     func putSecrets(_ id: String, _ values: [String: String?]) async throws {
@@ -614,6 +627,98 @@ final class ConnectorsModel {
         return true
     }
 
+    // MARK: MCP servers
+
+    /// Saving, editing or testing an MCP server is under way.
+    private(set) var mcpBusy = false
+    /// The last Test of each server from here (nil while it runs).
+    private(set) var mcpTests: [String: McpTestResult?] = [:]
+    /// Why the add or edit form couldn't save, in the hub's words.
+    private(set) var mcpProblem: String?
+
+    func clearMcpProblem() { mcpProblem = nil }
+    func isTestingMcp(_ connector: HubConnector) -> Bool { mcpTests.keys.contains(connector.id) && mcpTests[connector.id] == .some(nil) }
+    func mcpTest(_ connector: HubConnector) -> McpTestResult? { mcpTests[connector.id] ?? nil }
+
+    /// Saves a new server (off, never run), then keeps each secret value in the Keychain and sends it.
+    /// Returns its id once it's in.
+    @discardableResult
+    func addMcpServer(_ draft: McpDraft) async -> String? {
+        mcpBusy = true
+        defer { mcpBusy = false }
+        do {
+            let connector = try await hub.addMcpServer(draft)
+            mcpProblem = nil
+            await keepMcpSecrets(connector, draft)
+            await refresh()
+            return connector.id
+        } catch let refusal as ConnectorHubRefusal {
+            mcpProblem = refusal.message
+        } catch {
+            mcpProblem = "Couldn't reach the hub. Start it and try again."
+        }
+        return nil
+    }
+
+    /// Saves a change to a server. A secret left empty keeps the value already in the Keychain.
+    @discardableResult
+    func editMcpServer(_ connector: HubConnector, _ draft: McpDraft) async -> Bool {
+        mcpBusy = true
+        defer { mcpBusy = false }
+        do {
+            let fresh = try await hub.editMcpServer(connector.id, draft)
+            mcpProblem = nil
+            // Names that went: their values leave this Mac too.
+            let kept = Set(draft.secretNames.map(draft.key))
+            for secret in connector.secrets where !kept.contains(secret.key) {
+                store.delete(ConnectorTokens.account(connector.keychainID, secret.key))
+            }
+            await keepMcpSecrets(fresh, draft)
+            mcpTests[connector.id] = nil
+            await refresh()
+            return true
+        } catch let refusal as ConnectorHubRefusal {
+            mcpProblem = refusal.message
+        } catch {
+            mcpProblem = "Couldn't reach the hub. Start it and try again."
+        }
+        return false
+    }
+
+    private func keepMcpSecrets(_ connector: HubConnector, _ draft: McpDraft) async {
+        for field in draft.secrets {
+            let name = field.name.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !field.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let key = draft.key(name)
+            let secret = connector.secrets.first { $0.key == key } ?? HubConnector.Secret(key: key, label: name, help: nil, set: false, source: nil, envName: nil)
+            await saveToken(connector, secret, field.value)
+        }
+    }
+
+    /// Runs (or reaches) the server and lists its tools.
+    func testMcp(_ connector: HubConnector) async {
+        mcpTests[connector.id] = .some(nil)
+        do {
+            mcpTests[connector.id] = try await hub.testMcpServer(connector.id)
+        } catch {
+            mcpTests[connector.id] = McpTestResult(ok: false, error: "Couldn't reach the hub. Start it and try again.")
+        }
+        await refresh()
+    }
+
+    /// A tool on or off, or how it asks ("auto", "always", "never").
+    func setMcpTool(_ connector: HubConnector, _ tool: Mcp.Tool, enabled: Bool? = nil, ask: String? = nil) async {
+        do {
+            try await hub.setMcpTool(connector.id, tool: tool.name, enabled: enabled, ask: ask)
+            problem = nil
+        } catch let refusal as ConnectorHubRefusal {
+            problem = refusal.message
+        } catch {
+            problem = "Couldn't reach the hub. Try again."
+        }
+        await refresh()
+    }
+
     private func apply(_ fresh: ConnectorList) {
         if fresh != list { list = fresh }
         load = .loaded
@@ -721,6 +826,44 @@ struct LiveConnectorHub: ConnectorHub {
 
     func removeFolder(_ id: String) async throws {
         try await send("DELETE", "api/connectors/files/folders/\(id)", nil)
+    }
+
+    func addMcpServer(_ draft: McpDraft) async throws -> HubConnector {
+        let data = try await send("POST", "api/connectors/mcp", draft.body, timeout: 8)
+        return try JSONDecoder().decode(HubConnector.self, from: data)
+    }
+
+    func editMcpServer(_ id: String, _ draft: McpDraft) async throws -> HubConnector {
+        let data = try await send("PUT", "api/connectors/mcp/\(id)", draft.body, timeout: 8)
+        return try JSONDecoder().decode(HubConnector.self, from: data)
+    }
+
+    func testMcpServer(_ id: String) async throws -> McpTestResult {
+        // A first run through npx can download the server: give it time.
+        var request = URLRequest(url: Services.hubURL.appending(path: "api/connectors/mcp/\(id)/test"), timeoutInterval: 90)
+        request.httpMethod = "POST"
+        request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if status == 200 {
+            let server = (json?["server"] as? [String: Any]).map { Mcp.Server(name: $0["name"] as? String ?? "", version: $0["version"] as? String ?? "") }
+            return McpTestResult(
+                ok: true, server: server,
+                toolCount: (json?["tools"] as? [Any])?.count ?? 0,
+                resources: (json?["resources"] as? [Any])?.count ?? 0,
+                prompts: (json?["prompts"] as? [Any])?.count ?? 0
+            )
+        }
+        if let said = json?["error"] as? String, !said.isEmpty { return McpTestResult(ok: false, error: said) }
+        throw HubClient.Failure(message: "The hub didn't test it (\(status)).")
+    }
+
+    func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws {
+        var body: [String: Any] = ["tool": tool]
+        if let enabled { body["enabled"] = enabled }
+        if let ask { body["ask"] = ask }
+        try await send("PATCH", "api/connectors/mcp/\(id)/tools", body)
     }
 
     /// The account id in a PUT's answer: `{account: "123"}` or `{account: {account: "123"}}`.

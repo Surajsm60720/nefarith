@@ -232,6 +232,7 @@ private struct ConnectorsListPage: View {
                 } else {
                     Text("The hub has no connectors yet.").font(.callout).foregroundStyle(.secondary).padding(.horizontal, Theme.Space.xs)
                 }
+                AddMcpServerCard(connectors: connectors, open: open)
                 AddFromFileCard(connectors: connectors, open: open)
             case .unreachable:
                 Text("The hub isn't running. Connectors show up here once it is.")
