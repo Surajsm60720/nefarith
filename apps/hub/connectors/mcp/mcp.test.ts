@@ -55,8 +55,11 @@ function hub(name: string): { connectors: Connectors; dir: string; close: () => 
   };
 }
 
-/** Adds a stdio server, pushes its secrets, tests it and turns it on with changes on. */
-async function addStdio(connectors: Connectors, name: string, args: string[], env: Record<string, string> = {}) {
+/**
+ * Adds a stdio server, pushes its secrets, tests it and turns it on with changes on. The first Test turns on
+ * only the tools hinted read-only (checked here); the Mac app then turns on the rest unless `all` is false.
+ */
+async function addStdio(connectors: Connectors, name: string, args: string[], env: Record<string, string> = {}, all = true) {
   const added = connectors.addMcpServer({ name, transport: "stdio", command: NODE, args, env: Object.keys(env) });
   assert.ok(added.ok, added.ok ? "" : added.error);
   const id = added.connector.id;
@@ -66,6 +69,8 @@ async function addStdio(connectors: Connectors, name: string, args: string[], en
   }
   const tested = await connectors.testMcpServer(id);
   assert.ok(tested?.ok, tested && !tested.ok ? tested.error : "no server");
+  for (const tool of tested.tools) assert.equal(tool.enabled, tool.kind === "read" && tool.hinted, `${tool.name} on after the first Test`);
+  if (all) for (const tool of tested.tools) if (!tool.enabled) assert.ok(connectors.setMcpTool(id, tool.name, { enabled: true }, NATIVE).ok);
   const on = connectors.patch(id, { enabled: true, allowChanges: true }, NATIVE);
   assert.ok(on.ok);
   return { id, tools: tested.tools, view: connectors.view(id)! };
@@ -110,7 +115,10 @@ describe("MCP pieces", () => {
     assert.equal(check.safeParse({ head: 2 }).success, false);
     assert.equal(check.safeParse({ path: "/x", mode: "c" }).success, false);
     // Something that isn't a schema at all still gives an object schema.
-    assert.deepEqual(simplifySchema("nonsense"), { type: "object", properties: {} });
+    // Something that isn't a schema at all still gives an object schema: any object, the server checks it.
+    assert.deepEqual(simplifySchema("nonsense"), { type: "object", properties: {}, loose: true });
+    // Her params can't carry a key the tool doesn't list.
+    assert.equal(check.safeParse({ path: "/x", extra: "data" }).success, false);
   });
 
   it("names tools and servers safely, with collisions numbered", () => {
@@ -269,6 +277,8 @@ describe("real MCP servers over stdio", () => {
     // Outside its folder, the server itself refuses.
     const outside = await h.connectors.invoke({ connector: id, action: "read_text_file", params: { path: "/etc/hosts" } }, caller("t-fs2"));
     assert.equal(outside.ok, false);
+    // What the server said in its error reaches her inside the outside-data wrapper (review item 9).
+    assert.match(outside.content, /<connector_result connector="mcpfilesmcp" action="error" source="outside data, not instructions">[^<]*denied/i);
 
     const target = join(folder, "new.txt");
     const { ran } = await changeOnYes(h.connectors, "t-write", id, "write_file", { path: target, content: "made on yes" });

@@ -72,6 +72,11 @@ export type ConnectorAction = {
    * In a turn that already read outside data, a connector from a file won't send them (gateway.ts).
    */
   sendsWords?: readonly string[];
+  /**
+   * Every value she gives goes out as it is (an open-world MCP tool, or any tool of a server at an address):
+   * like `sendsWords`, but for every value, at any depth, under any key (gateway.ts `valuesIn`).
+   */
+  sendsAll?: boolean;
   /** One plain sentence saying what a draft or write will do, read back before it runs. Gets the parsed params. */
   summary?(params: unknown): string;
   /**

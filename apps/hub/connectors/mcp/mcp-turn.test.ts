@@ -39,6 +39,9 @@ describe("an MCP server, through a whole turn", () => {
     await db.connectors.setAccountSecrets("mcpmemory", "default", { env_MEMORY_FILE_PATH: MEMORY });
     const tested = await db.connectors.testMcpServer("mcpmemory");
     assert.ok(tested?.ok, tested && !tested.ok ? tested.error : "");
+    // The first Test turned on only the read-only tools; the Mac app turns on the one change used here.
+    assert.equal(tested.tools.find((tool) => tool.name === "create_entities")!.enabled, false);
+    assert.ok(db.connectors.setMcpTool("mcpmemory", "create_entities", { enabled: true }, { native: true }).ok);
     db.connectors.patch("mcpmemory", { enabled: true, allowChanges: true }, { native: true });
 
     // A read: straight away, as outside data.
@@ -53,7 +56,7 @@ describe("an MCP server, through a whole turn", () => {
     script.push({ calls: [call("create_entities", { entities })], words: "mood calm 0.4\nWant me to add Alice?" });
     const asked = await say("put alice in my memory graph, she likes green tea");
     assert.equal(rounds.at(-1)!.results[0]!.status, "pending", rounds.at(-1)!.results[0]!.content);
-    assert.match(asked, /Run “Create Entities” on Memory, with entities: Alice, person, likes green tea\./);
+    assert.match(asked, /Run “Create Entities” on Memory, with entities: \[\{name: Alice, entityType: person, observations: \[likes green tea\]\}\]\./);
     assert.equal(db.connectors.pendingChanges().length, 1);
 
     // The yes: the hub runs it before her reply.

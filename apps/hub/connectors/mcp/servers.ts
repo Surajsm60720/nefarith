@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectorSecrets } from "../secrets.ts";
-import type { ConnectorStore } from "../store.ts";
+import { redactText, type ConnectorStore } from "../store.ts";
 import type { ConnectorAdapter, McpToolView, McpView } from "../types.ts";
-import { actionIds, mcpAdapter, serverId, tierFor, toolClass } from "./adapter.ts";
+import { actionIds, mcpAdapter, serverId, serverSecrets, tierFor, toolClass } from "./adapter.ts";
 import { createMcpClient, plainError, type McpClient, type McpListing } from "./client.ts";
 import {
   checkServerInput,
@@ -35,6 +36,17 @@ export type McpTestResult =
   | { ok: true; server: McpListing["server"]; tools: McpToolView[]; resources: string[]; prompts: string[] }
   | { ok: false; error: string };
 
+/** How much each ask mode asks: a browser may only move a tool up this list. */
+const ASK_RANK: Record<McpAskMode, number> = { never: 0, auto: 1, always: 2 };
+
+const hostOf = (url: string) => {
+  try {
+    return url ? new URL(url).host.toLowerCase() : "";
+  } catch {
+    return url;
+  }
+};
+
 export function createMcpServers(deps: {
   store: ConnectorStore;
   secrets: ConnectorSecrets;
@@ -53,11 +65,19 @@ export function createMcpServers(deps: {
 }) {
   type Entry = { id: string; install: string; installedAt: string; config: McpServerConfig; client: McpClient | null };
   const servers = new Map<string, Entry>();
+  /** The Test or Refresh under way for each server: a second one waits for it rather than starting another. */
+  const testing = new Map<string, Promise<McpTestResult | null>>();
+
+  /**
+   * A stdio server's working folder: keyed by its install, so a new server under an old id never starts in
+   * the old one's files. Removed with the server.
+   */
+  const folderOf = (entry: Pick<Entry, "id" | "install">) => join(deps.workDir, `${entry.id}-${entry.install}`);
 
   function clientOf(entry: Entry): McpClient {
     entry.client ??= createMcpClient(entry.config, {
       secret: (key) => deps.secrets.get(entry.id, key),
-      cwd: join(deps.workDir, entry.id),
+      cwd: folderOf(entry),
       ...(deps.idleMs !== undefined ? { idleMs: deps.idleMs } : {}),
       ...(deps.baseEnv ? { baseEnv: deps.baseEnv } : {}),
     });
@@ -108,6 +128,49 @@ export function createMcpServers(deps: {
     } catch {
       servers.delete(row.id);
     }
+  }
+
+  async function testOnce(id: string): Promise<McpTestResult | null> {
+    const entry = servers.get(id);
+    if (!entry) return null;
+    let listing: McpListing;
+    try {
+      // A fresh start each time: the owner may have just set a token or fixed the command.
+      await closeClient(entry);
+      listing = await clientOf(entry).list();
+    } catch (error) {
+      // What the server printed can hold a value it was given: those values are cut out before it's kept.
+      const message = redactText(plainError(error), deps.secrets.values(id, serverSecrets(entry.config).map((secret) => secret.key)));
+      deps.store.setLastError(id, message);
+      deps.notify(id);
+      return { ok: false, error: message };
+    }
+    if (servers.get(id) !== entry) return null;
+    const first = entry.config.testedAt === null && entry.config.tools.length === 0;
+    const before = new Map(entry.config.tools.map((tool) => [tool.name, JSON.stringify(tool)]));
+    const picks: Record<string, McpToolPick> = {};
+    for (const tool of listing.tools) {
+      const kept = entry.config.picks[tool.name];
+      // A tool that now says something else (its words, params or hints) is picked again from off.
+      const same = before.get(tool.name) === JSON.stringify(tool);
+      picks[tool.name] = kept && same ? kept : { enabled: first && tool.readOnly, ask: "auto" };
+    }
+    const changed = JSON.stringify(entry.config.tools) !== JSON.stringify(listing.tools);
+    entry.config = {
+      ...entry.config,
+      tools: listing.tools,
+      picks,
+      resources: listing.resources,
+      prompts: listing.prompts,
+      server: listing.server,
+      testedAt: new Date(deps.now()).toISOString(),
+    };
+    if (changed) deps.dropPending(id);
+    save(entry);
+    mount(entry);
+    if (deps.store.get(id).lastError) deps.store.setLastError(id, null);
+    deps.notify(id);
+    return { ok: true, server: listing.server, tools: toolViews(entry.config), resources: listing.resources, prompts: listing.prompts };
   }
 
   async function closeClient(entry: Entry): Promise<void> {
@@ -165,7 +228,7 @@ export function createMcpServers(deps: {
      * Changes how a server is reached (the Mac app only). Its connection closes; tools it listed stay, with
      * their picks, until the next Test. A secret whose name went is dropped from memory.
      */
-    async edit(id: string, input: McpServerInput): Promise<{ ok: true } | { ok: false; error: string; reason?: "not-found" }> {
+    async edit(id: string, input: McpServerInput): Promise<{ ok: true; dropped: string[] } | { ok: false; error: string; reason?: "not-found" }> {
       const entry = servers.get(id);
       if (!entry) return { ok: false, error: "There's no MCP server by that name.", reason: "not-found" };
       const checked = checkServerInput(input);
@@ -174,9 +237,16 @@ export function createMcpServers(deps: {
       const next = { ...before, ...checked.server };
       const reached = (config: McpServerConfig) => JSON.stringify([config.transport, config.command, config.args, config.url, config.env, config.headers]);
       const moved = reached(before) !== reached(next);
-      for (const key of before.env) if (!next.env.includes(key)) deps.secrets.set(id, envSecret(key), null);
-      for (const key of before.headers) if (!next.headers.includes(key)) deps.secrets.set(id, headerSecret(key), null);
-      entry.config = moved ? { ...next, testedAt: null } : next;
+      // Another program or address is another server: what was turned on for the old one starts over.
+      const code = (config: McpServerConfig) => JSON.stringify([config.transport, config.command, config.args, config.url]);
+      const replaced = code(before) !== code(next);
+      // A header's value was set for one host: it never goes to another.
+      const hostMoved = hostOf(before.url) !== hostOf(next.url);
+      const dropped: string[] = [];
+      for (const key of before.env) if (!next.env.includes(key)) dropped.push(envSecret(key));
+      for (const key of before.headers) if (!next.headers.includes(key) || hostMoved) dropped.push(headerSecret(key));
+      for (const key of dropped) deps.secrets.set(id, key, null);
+      entry.config = replaced ? { ...next, tools: [], picks: {}, resources: [], prompts: [], server: null, testedAt: null } : moved ? { ...next, testedAt: null } : next;
       if (moved) {
         await closeClient(entry);
         deps.dropPending(id);
@@ -184,51 +254,28 @@ export function createMcpServers(deps: {
       save(entry);
       mount(entry);
       deps.notify(id);
-      return { ok: true };
+      return { ok: true, dropped };
     },
 
     /**
-     * Test and Refresh: starts (or reaches) the server and lists what it offers. The first listing turns
-     * every tool on; tools that show up later start off, for the owner to pick. A tool that's gone loses its pick.
+     * Test and Refresh: starts (or reaches) the server and lists what it offers. The first listing turns on
+     * only the tools the server marks read-only; the rest, and tools that show up later, start off for the
+     * owner to pick. A tool that's gone loses its pick, and so does one whose definition changed. One at a
+     * time per server: a second Test waits for the first.
      */
-    async test(id: string): Promise<McpTestResult | null> {
-      const entry = servers.get(id);
-      if (!entry) return null;
-      let listing: McpListing;
-      try {
-        // A fresh start each time: the owner may have just set a token or fixed the command.
-        await closeClient(entry);
-        listing = await clientOf(entry).list();
-      } catch (error) {
-        const message = plainError(error);
-        deps.store.setLastError(id, message);
-        deps.notify(id);
-        return { ok: false, error: message };
-      }
-      const first = entry.config.testedAt === null && entry.config.tools.length === 0;
-      const picks: Record<string, McpToolPick> = {};
-      for (const tool of listing.tools) picks[tool.name] = entry.config.picks[tool.name] ?? { enabled: first, ask: "auto" };
-      const changed = JSON.stringify(entry.config.tools) !== JSON.stringify(listing.tools);
-      entry.config = {
-        ...entry.config,
-        tools: listing.tools,
-        picks,
-        resources: listing.resources,
-        prompts: listing.prompts,
-        server: listing.server,
-        testedAt: new Date(deps.now()).toISOString(),
-      };
-      if (changed) deps.dropPending(id);
-      save(entry);
-      mount(entry);
-      if (deps.store.get(id).lastError) deps.store.setLastError(id, null);
-      deps.notify(id);
-      return { ok: true, server: listing.server, tools: toolViews(entry.config), resources: listing.resources, prompts: listing.prompts };
+    test(id: string): Promise<McpTestResult | null> {
+      const running = testing.get(id);
+      if (running) return running;
+      const run = testOnce(id).finally(() => {
+        if (testing.get(id) === run) testing.delete(id);
+      });
+      testing.set(id, run);
+      return run;
     },
 
     /**
-     * Turns a tool on or off, or sets how it asks. Turning one off and "always ask" are open to any client;
-     * "never ask" (a change with no yes) is the Mac app's (`native`), like "Ask me first" off.
+     * Turns a tool on or off, or sets how it asks. Any client may turn a tool off or make it ask more
+     * (never → auto → always); only the Mac app (`native`) may turn one on or make it ask less.
      */
     setTool(
       id: string,
@@ -240,10 +287,15 @@ export function createMcpServers(deps: {
       if (!entry) return { ok: false, error: "There's no MCP server by that name.", reason: "not-found" };
       const known = entry.config.tools.find((item) => item.name === tool);
       if (!known) return { ok: false, error: `${entry.config.name} has no tool “${tool.slice(0, 60)}”.`, reason: "not-found" };
-      if (body.ask === "never" && !from.native) return { ok: false, error: "Letting a tool run with no yes is set in the Mac app.", reason: "native-only" };
       const pick = entry.config.picks[tool] ?? { enabled: false, ask: "auto" as const };
       const next: McpToolPick = { enabled: body.enabled ?? pick.enabled, ask: body.ask ?? pick.ask };
       if (next.enabled === pick.enabled && next.ask === pick.ask) return { ok: true };
+      if (!from.native) {
+        if (next.enabled && !pick.enabled) return { ok: false, error: "Turning a tool on is done in the Mac app.", reason: "native-only" };
+        if (ASK_RANK[next.ask] < ASK_RANK[pick.ask]) {
+          return { ok: false, error: next.ask === "never" ? "Letting a tool run with no yes is set in the Mac app." : "Making a tool ask less is set in the Mac app.", reason: "native-only" };
+        }
+      }
       entry.config = { ...entry.config, picks: { ...entry.config.picks, [tool]: next } };
       // A change read back under the old rules doesn't run under the new ones.
       deps.dropPending(id);
@@ -259,12 +311,23 @@ export function createMcpServers(deps: {
       if (entry) await closeClient(entry);
     },
 
-    /** The server's connector was removed: its connection closes. The gateway forgets its row and tokens. */
+    /** The server's connector was removed: its connection closes and its working folder goes. The gateway forgets its row and tokens. */
     async removed(id: string): Promise<void> {
       const entry = servers.get(id);
       if (!entry) return;
       servers.delete(id);
       await closeClient(entry);
+      try {
+        rmSync(folderOf(entry), { recursive: true, force: true });
+      } catch {
+        // Nothing there, or it can't go: a new server never starts in it (each install has its own).
+      }
+    },
+
+    /** For tests: where this server runs. */
+    folderOf: (id: string) => {
+      const entry = servers.get(id);
+      return entry ? folderOf(entry) : null;
     },
 
     /** The hub is stopping: every server closes. */

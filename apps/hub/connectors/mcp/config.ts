@@ -25,6 +25,11 @@ export type McpToolInfo = {
   destructive: boolean;
   /** The server gave hints at all: a tool with none counts as a change. */
   hinted: boolean;
+  /**
+   * It may reach beyond this Mac (the spec's default, so anything but an explicit `openWorldHint: false`):
+   * what she sends it is guarded like words sent to an address. Left out in rows kept before it was read: true.
+   */
+  openWorld?: boolean;
 };
 
 /** What the owner picked for one tool. */
@@ -142,8 +147,24 @@ export function urlProblem(raw: string): string | null {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return "The address must start with http:// or https://.";
   if (url.username || url.password) return "Leave the name and password out of the address; add them as a header.";
+  // Plain http only on this Mac or the tailnet: anywhere else, a header's token and her words would cross in the clear.
+  if (url.protocol === "http:" && !privateHost(url.hostname)) return "Use https:// for a server on the internet. Plain http:// is only for this Mac or your tailnet.";
   if (TOKEN_IN_TEXT.test(raw)) return "That address has a token in it. Add it as a header instead, so it stays in the Keychain.";
   return null;
+}
+
+/**
+ * A host plain http may reach: this Mac (localhost, 127.0.0.0/8, ::1) or the tailnet (100.64.0.0/10, *.ts.net).
+ */
+export function privateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+  if (host.endsWith(".ts.net")) return true;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!ipv4) return false;
+  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+  if (ipv4.slice(1).some((part) => Number(part) > 255)) return false;
+  return a === 127 || (a === 100 && b >= 64 && b <= 127);
 }
 
 /** A shell-style quote for showing the exact command: plain words as they are, anything else in single quotes. */

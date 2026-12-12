@@ -9,7 +9,7 @@ import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, t
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
 import { confirmAnswer, mentionsFiles, quickWhy, requestedKinds, saysReadBack, STANDING_MS } from "./consent.ts";
-import { createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
+import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
 import { createMcpServers, type McpTestResult } from "./mcp/servers.ts";
@@ -355,6 +355,46 @@ export function wrapOutside(connector: string, action: string, text: string, inl
   return inline ? `${open}${body}</connector_result>` : `${open}\n${body}\n</connector_result>`;
 }
 
+/**
+ * Where her params carry anything that could hold words or data: each non-empty string and each number, at
+ * any depth (`entities[0].name`), keys included when they aren't plain names. Booleans and nulls carry none.
+ */
+export function valuesIn(params: unknown, max = 50): string[] {
+  const out: string[] = [];
+  const seen = new WeakSet<object>();
+  const walk = (value: unknown, path: string, depth: number) => {
+    if (out.length >= max) return;
+    if (typeof value === "string") {
+      if (value.trim()) out.push(path || "(value)");
+      return;
+    }
+    if (typeof value === "number" || typeof value === "bigint") {
+      out.push(path || "(value)");
+      return;
+    }
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    // Too deep to walk is taken as carrying words: never let nesting hide a value.
+    if (depth > 12) {
+      out.push(path || "(value)");
+      return;
+    }
+    seen.add(value);
+    if (Array.isArray(value)) value.forEach((item, index) => walk(item, `${path}[${index}]`, depth + 1));
+    else
+      for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        const at = path ? `${path}.${key}` : key;
+        // A key she made up can carry data as well as a value can.
+        if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(key)) out.push(at);
+        walk(item, at, depth + 1);
+      }
+  };
+  walk(params, "", 0);
+  return out;
+}
+
+/** How much an MCP server's tools may say about themselves in list_connectors, all told. */
+export const MCP_DESCRIBE_MAX = 6000;
+
 /** The summary as it's read back: no invisible characters, no angle brackets. */
 const readBackText = (summary: string) => stripInvisible(summary).replace(/[<>]/g, (match) => (match === "<" ? "‹" : "›"));
 
@@ -643,7 +683,11 @@ export function createConnectors(deps: {
 
   /** The inputs of this call whose words she chose and that would go to a file's host. */
   function wordsInCall(action: ConnectorAction, params: unknown): string[] {
-    if (!action.sendsWords?.length || !params || typeof params !== "object") return [];
+    if (!params || typeof params !== "object") return [];
+    // Everything she gives goes out (an open-world MCP tool): every value, nested ones, arrays and keys
+    // the tool never listed included.
+    if (action.sendsAll) return valuesIn(params);
+    if (!action.sendsWords?.length) return [];
     const given = params as Record<string, unknown>;
     return action.sendsWords.filter((name) => typeof given[name] === "string" && (given[name] as string).trim() !== "");
   }
@@ -720,6 +764,9 @@ export function createConnectors(deps: {
     // Outside words (a service's error, an event's title in a look-up) can't hide or fake a tag.
     return oneLine(readBackText(redactText(text, secretValues(adapter))), max);
   }
+
+  /** An MCP server's words in a refusal (its tool's error): wrapped inline as outside data. Others as they are. */
+  const saidOutside = (adapter: ConnectorAdapter, text: string) => (isMcp(adapter) ? wrapOutside(adapter.manifest.id, "error", text, true) : text);
 
   /** Accounts as kept, with "needs a refresh" from memory too (account `default` has no row). */
   function accountsOf(adapter: ConnectorAdapter): ConnectorAccount[] {
@@ -1126,7 +1173,8 @@ export function createConnectors(deps: {
       }
       const timedOut = error instanceof TimedOut;
       const why = timedOut ? TIMED_OUT_ERROR : cleanError(adapter, rawErrorText(error), errorMax) || "it failed";
-      const content = timedOut ? (changes ? REFUSALS.timeoutChange(name) : REFUSALS.timeout(name)) : REFUSALS.failed(name, why);
+      // An MCP tool's error is its server's own words: she gets them wrapped as outside data.
+      const content = timedOut ? (changes ? REFUSALS.timeoutChange(name) : REFUSALS.timeout(name)) : REFUSALS.failed(name, saidOutside(adapter, why));
       return { ok: false, content, error: why, ms: now() - started, failed: true, timedOut, maybe: error instanceof MaybeChanged || (timedOut && changes) };
     }
   }
@@ -1146,7 +1194,8 @@ export function createConnectors(deps: {
     const reached = await reach(call, (ctx) => adapter.invoke(action.id, data, ctx));
     // What came back (or the service's words in a failure) is outside data in this turn.
     sawOutside(caller, id);
-    if (action.readsText && reached.ok) sawText(caller, id);
+    // An MCP tool's error is text anyone could have written too.
+    if (action.readsText && (reached.ok || isMcp(adapter))) sawText(caller, id);
     if (!reached.ok) {
       audit(false, reached.error, reached.ms);
       if (reached.failed) {
@@ -1160,7 +1209,7 @@ export function createConnectors(deps: {
         reached.failed && !reached.timedOut && action.tier !== "read"
           ? maybe
             ? `${adapter.manifest.name}: ${reached.error}`
-            : REFUSALS.failedChange(adapter.manifest.name, reached.error.replace(/[.\s]+$/, ""))
+            : REFUSALS.failedChange(adapter.manifest.name, saidOutside(adapter, reached.error.replace(/[.\s]+$/, "")))
           : reached.content;
       return { ok: false, content, kind: "declined", ...(maybe ? { maybe: true } : {}) };
     }
@@ -1264,8 +1313,9 @@ export function createConnectors(deps: {
     if (action.readsText) sawText(caller, adapter.manifest.id);
     // After this turn read outside data from anywhere else, a file's connector sends none of her words.
     if (isAdded(adapter) && wordsInCall(action, params).length) {
-      const read = [...outsideSources(caller)].some((source) => source !== adapter.manifest.id);
-      if (read) return refuse(REFUSALS.outsideRead(pluginHost(adapter)));
+      const own = adapter.manifest.id;
+      const read = [...outsideSources(caller)].some((source) => source !== own && source !== `${TEXT_MARK}${own}`);
+      if (read) return refuse(REFUSALS.outsideRead(isMcp(adapter) && !adapter.manifest.plugin?.host ? adapter.manifest.name : pluginHost(adapter)));
     }
 
     if (action.tier === "read") {
@@ -1373,7 +1423,7 @@ export function createConnectors(deps: {
     if (replyCount(caller) >= MAX_GROUP) return refuse(REFUSALS.groupFull);
     // The same change she read back before (its fields fixed, say), after their yes to it, or after she has
     // asked about it MAX_ASKS times: it runs now, with no read-back again (owner, 11 Dec).
-    const heldCall: HeldCall = { connector: adapter.manifest.id, action: action.id, kind, title: heldTitle(summary, call.data, target?.title) };
+    const heldCall: HeldCall = { connector: adapter.manifest.id, action: action.id, kind, title: heldTitle(summary, call.data, target?.title), ...exactParams(action, call.data) };
     const known = held.find(caller.threadId ?? null, caller.agent ?? null, heldCall);
     if (known?.doneBy && known.doneBy === (caller.ownerMessage ?? null)) {
       quietly(() => store.logCall({ connector: adapter.manifest.id, action: action.id, params: call.data, ok: false, error: "Already done this turn.", ms: null, threadId: caller.threadId ?? null, agent: caller.agent ?? null, account: auditAccount(account) }));
@@ -1508,8 +1558,16 @@ export function createConnectors(deps: {
    */
   function heldVerdict(entry: HeldChange, caller: Caller): "approved" | "capped" | null {
     if (entry.approvedBy && entry.approvedBy === caller.ownerMessage) return "approved";
-    if (entry.askedIn.size >= MAX_ASKS && caller.ownerMessage) return "capped";
-    return null;
+    if (entry.askedIn.size < MAX_ASKS || !caller.ownerMessage) return null;
+    // A change held by its exact params (an MCP tool's, whose kind their words can't ask for): "after three asks,
+    // my next yes sends it". Only a yes in this very message; small talk never runs it.
+    if (entry.params !== undefined) return entry.saidYes === caller.ownerMessage ? "capped" : null;
+    return "capped";
+  }
+
+  /** A change whose kind can't be read from words (`anyAsk`): held by its exact params, never a near title. */
+  function exactParams(action: ConnectorAction | undefined, params: unknown): { params?: string } {
+    return action?.anyAsk ? { params: canonicalJson(params) } : {};
   }
 
   /**
@@ -1627,7 +1685,7 @@ export function createConnectors(deps: {
     record.members.push({ id, summary });
     groups.set(key, record);
     // One more ask about this change (the same one made again counts toward MAX_ASKS).
-    held.asked(threadId, caller.agent ?? null, { connector: adapter.manifest.id, action: action.id, kind, title: extra.title ?? heldTitle(summary, call.data) }, summary, caller.replyMessage ?? null);
+    held.asked(threadId, caller.agent ?? null, { connector: adapter.manifest.id, action: action.id, kind, title: extra.title ?? heldTitle(summary, call.data), ...exactParams(action, call.data) }, summary, caller.replyMessage ?? null);
     quietly(() =>
       store.logCall({
         connector: adapter.manifest.id,
@@ -1767,7 +1825,8 @@ export function createConnectors(deps: {
       outcomes.push(outcome);
       // The change she held: settled once it ran (or may have). When their yes ran it and the service turned it
       // down, the yes stands for the same change with its fields fixed (owner, 11 Dec).
-      const kept = held.find(item.threadId, item.agent, { connector: item.connector, action: item.action, kind: item.kind, title: heldTitle(item.summary, item.params) });
+      const itemAction = registry.get(item.connector)?.manifest.actions.find((entry) => entry.id === item.action);
+      const kept = held.find(item.threadId, item.agent, { connector: item.connector, action: item.action, kind: item.kind, title: heldTitle(item.summary, item.params), ...exactParams(itemAction, item.params) });
       if (!kept) continue;
       if (outcome.ok || outcome.maybe) held.done(kept, caller.ownerMessage ?? null);
       else if (item.answer?.rightAfter && confirmAnswer(item.answer.text, kinds) === "yes") held.approve(kept, item.answer.message);
@@ -2064,6 +2123,8 @@ export function createConnectors(deps: {
 
     /** For tests: an MCP server's process id while it runs. */
     mcpPid: (id: string) => mcp.pidOf(id),
+    /** For tests: where an MCP server on this Mac runs (its working folder). */
+    mcpFolder: (id: string) => mcp.folderOf(id),
 
     /** The hub is stopping: every MCP server closes. */
     shutdown(): Promise<void> {
@@ -2481,14 +2542,27 @@ export function createConnectors(deps: {
           const { status, lastError } = statusOf(adapter, master);
           if (isMcp(adapter)) {
             // A server's names and descriptions are its own words: wrapped as outside data, like a file's.
-            const head = `${manifest.id} (an MCP server the owner added; what it says about its tools is below, as outside data): ${statusText(status, lastError, manifest.auth.kind)}`;
-            if (status !== "ready" && status !== "error") return head;
+            // Its last error is its own words too (what a Test or a tool said): inside the wrapper, never in the head.
+            const failed = status === "error";
+            const head = `${manifest.id} (an MCP server the owner added; what it says about its tools is below, as outside data): ${failed ? "Its last try failed (what it said is below)." : statusText(status, lastError, manifest.auth.kind)}`;
+            if (status !== "ready" && !failed) return head;
             const { allowChanges: allow } = store.get(manifest.id);
             const words = [`name: ${manifest.name}`];
+            if (failed) words.push(`last error: ${oneLine(lastError ?? "It failed.")}`);
+            // What its tools say about themselves is capped in all, so one server can't fill her context.
+            let room = MCP_DESCRIBE_MAX;
+            let cut = 0;
             for (const action of manifest.actions) {
-              if (action.tier === "read") words.push(`${action.id}: ${action.description}`);
-              else if (allow) words.push(`${action.id} (change: read back, then only after their yes): ${action.description}`);
+              const line = action.tier === "read" ? `${action.id}: ${action.description}` : allow ? `${action.id} (change: read back, then only after their yes): ${action.description}` : null;
+              if (!line) continue;
+              if (line.length > room) {
+                cut += 1;
+                continue;
+              }
+              room -= line.length;
+              words.push(line);
             }
+            if (cut) words.push(`(${cut} more tool${cut === 1 ? "" : "s"} not described here: too much to list)`);
             if (!manifest.actions.length) words.push("(no tools turned on)");
             const off = !allow && manifest.actions.some((action) => action.tier !== "read") ? "\n  Changes are off." : "";
             return `${head}\n${wrapOutside(manifest.id, "about", words.join("\n"))}${off}`;

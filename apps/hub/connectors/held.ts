@@ -36,10 +36,39 @@ export type HeldChange = {
   approvedBy: string | null;
   /** The owner message whose turn ran it: a call for it again in that turn is a repeat. */
   doneBy: string | null;
+  /**
+   * The owner message that said a plain yes while it was held (whether or not that reply named it). A change
+   * held by its exact params (`params`) is capped only on such a yes: never on small talk.
+   */
+  saidYes?: string | null;
+  /** Its params as canonical JSON, for a change whose kind can't be read from words (an MCP tool): matched exactly. */
+  params?: string;
   at: number;
 };
 
-export type HeldCall = { connector: string; action: string; kind: ChangeKind; title: string };
+export type HeldCall = { connector: string; action: string; kind: ChangeKind; title: string; params?: string };
+
+/** JSON with every object's keys sorted: the same params always give the same text. */
+export function canonicalJson(value: unknown): string {
+  const seen = new WeakSet<object>();
+  const walk = (item: unknown): unknown => {
+    if (!item || typeof item !== "object") return item;
+    if (seen.has(item)) return null;
+    seen.add(item);
+    if (Array.isArray(item)) return item.map(walk);
+    return Object.fromEntries(
+      Object.keys(item as Record<string, unknown>)
+        .sort()
+        .filter((key) => (item as Record<string, unknown>)[key] !== undefined)
+        .map((key) => [key, walk((item as Record<string, unknown>)[key])]),
+    );
+  };
+  try {
+    return JSON.stringify(walk(value ?? {})) ?? "null";
+  } catch {
+    return String(value);
+  }
+}
 
 /** A change's title: the target's, the quoted one in its read-back (“…”), the params' `title`, or the read-back. */
 export function heldTitle(summary: string, params: unknown, targetTitle?: string): string {
@@ -68,8 +97,13 @@ export function createHeldChanges(now: () => number) {
     return kept;
   }
 
+  // A change held by its params (an MCP tool's) is the same change only with exactly the same params: a near
+  // title (write_file to todo.txt and to ~/.zshrc) never stands for it.
   const matches = (entry: HeldChange, call: HeldCall) =>
-    entry.connector === call.connector && entry.action === call.action && entry.kind === call.kind && sameTitle(entry.title, call.title);
+    entry.connector === call.connector &&
+    entry.action === call.action &&
+    entry.kind === call.kind &&
+    (entry.params !== undefined || call.params !== undefined ? entry.params === call.params : sameTitle(entry.title, call.title));
 
   return {
     /** The held change this call makes again, if any (this companion's, in this chat). */
@@ -83,7 +117,7 @@ export function createHeldChanges(now: () => number) {
       const list = live(threadId);
       let entry = list.find((item) => item.agent === agent && matches(item, call));
       if (!entry) {
-        entry = { threadId, agent, ...call, summary, askedIn: new Set(), approvedBy: null, doneBy: null, at: now() };
+        entry = { threadId, agent, ...call, summary, askedIn: new Set(), approvedBy: null, doneBy: null, saidYes: null, at: now() };
         list.push(entry);
         byThread.set(threadId, list);
       }
@@ -120,6 +154,7 @@ export function createHeldChanges(now: () => number) {
         }
         // Only the companion who read it back carries it out, right after her own reply.
         if (speaker !== undefined && speaker !== entry.agent) continue;
+        entry.saidYes = message;
         if (!lastReply || lastReply.agent !== entry.agent) continue;
         const named = entry.askedIn.has(lastReply.id) || Boolean(replyText && (saysReadBack(replyText, entry.summary) || mentionsTitle(entry.title, replyText)));
         if (!named) continue;
@@ -138,6 +173,7 @@ export function createHeldChanges(now: () => number) {
     done(entry: HeldChange, message: string | null): void {
       entry.approvedBy = null;
       entry.askedIn.clear();
+      entry.saidYes = null;
       entry.doneBy = message ?? "done";
       entry.at = now();
     },

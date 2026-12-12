@@ -1,7 +1,7 @@
 import type { ConnectorAction, ConnectorAdapter, ConnectorSecret, ConnectorTier } from "../types.ts";
 import type { McpCallResult, McpClient } from "./client.ts";
 import { envSecret, headerSecret, type McpServerConfig, type McpToolInfo, type McpToolPick } from "./config.ts";
-import { inputValidator, schemaShape, shortText } from "./schema.ts";
+import { inputValidator, schemaShape, shortText, type JsonSchema } from "./schema.ts";
 
 /**
  * An MCP server as a connector (docs/apps/mcp.md): each tool the owner turned on becomes one of its actions,
@@ -22,6 +22,11 @@ export const MCP_RESULT_CAP = 6000;
 const RAW_TEXT_MAX = 24_000;
 const ACTION_ID_MAX = 48;
 const DESCRIPTION_MAX = 300;
+/** The longest a change's params may be when read back. Longer, and she's told to send less: never cut short. */
+export const SPOKEN_MAX = 700;
+/** How deep a read-back goes into nested params. Deeper, and it's refused: nesting never hides a value. */
+const SPOKEN_DEPTH = 6;
+const LABEL_MAX = 60;
 
 export type McpClass = "read" | "change";
 export const toolClass = (tool: Pick<McpToolInfo, "readOnly">): McpClass => (tool.readOnly ? "read" : "change");
@@ -86,28 +91,54 @@ function compactParams(params: unknown, max = 160): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** A value's words, nested keys left out ("Alice, person, likes tea"), for a read-back that's said aloud. */
-function leafWords(value: unknown, depth = 0): string[] {
-  if (value === null || value === undefined) return [];
-  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
-  if (typeof value === "number" || typeof value === "boolean") return [String(value)];
-  if (depth > 3) return [];
-  if (Array.isArray(value)) return value.flatMap((item) => leafWords(item, depth + 1));
-  if (typeof value === "object") return Object.values(value as Record<string, unknown>).flatMap((item) => leafWords(item, depth + 1));
-  return [];
+/** A key or value as said aloud: one line, no control or invisible characters. */
+const said = (text: string) => text.replace(/[\u0000-\u001f\u007f\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim();
+
+/** A param name that says where something goes or what it touches (a path, an address, a command). */
+const WHERE_KEY = /(?:path|file|dir|folder|url|uri|link|href|host|domain|endpoint|dest|target|to|recipient|email|address|cwd|command|cmd|repo|branch|bucket|table|database|channel)/i;
+/** A value that looks like a path or an address. */
+const WHERE_VALUE = /^(?:[a-z][a-z0-9+.-]*:\/\/|~|\.{0,2}\/|[A-Za-z]:\\)|@/i;
+
+/** A value as heard, nested ones whole ({name: Alice, tags: [a, b]}); null when it's deeper than SPOKEN_DEPTH. */
+function spokenValue(value: unknown, depth: number): string | null {
+  if (value === null || value === undefined) return "nothing";
+  if (typeof value === "string") return value.trim() ? said(value) : "(empty)";
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (depth >= SPOKEN_DEPTH) return null;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => spokenValue(item, depth + 1));
+    return items.some((item) => item === null) ? null : `[${items.join(", ")}]`;
+  }
+  if (typeof value === "object") {
+    const parts = Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+      const words = spokenValue(item, depth + 1);
+      return words === null ? null : `${said(key)}: ${words}`;
+    });
+    return parts.some((part) => part === null) ? null : `{${parts.join(", ")}}`;
+  }
+  return null;
 }
 
-/** Params as the owner hears them: "path: /notes/a.txt; content: hello", capped. */
-export function spokenParams(params: unknown, max = 180): string {
+/**
+ * Params as the owner hears them: every key, each with its whole value ("path: /notes/a.txt; content:
+ * hello"). Keys that say where (paths, addresses) come first, then the ones the tool requires, then the
+ * rest: she can't bury a path behind long text. Null when it can't all be said in `max` characters or
+ * nests too deep: the change is refused rather than read back cut short.
+ */
+export function spokenParams(params: unknown, schema: Pick<JsonSchema, "required"> = {}, max = SPOKEN_MAX): string | null {
   if (!params || typeof params !== "object" || Array.isArray(params)) return "";
-  const parts = Object.entries(params as Record<string, unknown>)
-    .map(([key, value]) => {
-      const words = leafWords(value).join(", ").replace(/\s+/g, " ");
-      return words ? `${key.replace(/[_-]+/g, " ")}: ${words}` : "";
-    })
-    .filter(Boolean);
+  const required = new Set(schema.required ?? []);
+  const entries = Object.entries(params as Record<string, unknown>);
+  const rank = ([key, value]: [string, unknown]) => (WHERE_KEY.test(key) || (typeof value === "string" && WHERE_VALUE.test(value.trim())) ? 0 : required.has(key) ? 1 : 2);
+  const ordered = entries.map((entry, index) => ({ entry, index })).sort((a, b) => rank(a.entry) - rank(b.entry) || a.index - b.index);
+  const parts: string[] = [];
+  for (const { entry: [key, value] } of ordered) {
+    const words = spokenValue(value, 0);
+    if (words === null) return null;
+    parts.push(`${said(key).replace(/[_-]+/g, " ")}: ${words}`);
+  }
   const text = parts.join("; ");
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  return text.length > max ? null : text;
 }
 
 const sizeWords = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} bytes`);
@@ -163,12 +194,12 @@ export function mcpAdapter(args: McpAdapterArgs): ConnectorAdapter {
   const actions: ConnectorAction[] = enabledTools(config).map(({ tool, action, pick }) => {
     byAction.set(action, tool);
     const tier = tierFor(tool, pick);
-    const label = tool.title || tool.name;
+    // The read-back's name for it: the server's words, one short plain line.
+    const label = shortText(tool.title || tool.name, LABEL_MAX) || action;
     const about = shortText(`${tool.title && tool.title !== tool.name ? `${tool.title}. ` : ""}${tool.description}`, DESCRIPTION_MAX) || label;
     const description = `${about} Params ${schemaShape(tool.input)}.`;
-    const strings = Object.entries(tool.input.properties ?? {})
-      .filter(([, value]) => value.type === "string" || (Array.isArray(value.type) && value.type.includes("string")))
-      .map(([key]) => key);
+    // Open world (the spec's default) or at an address: what she gives it may leave this Mac.
+    const outward = remote || tool.openWorld !== false;
     const kind = /(?:^|[_-])(?:delete|remove|drop|destroy)(?:[_-]|$)/i.test(tool.name) ? "delete" : /(?:^|[_-])(?:add|create|new|insert|write|append|save)(?:[_-]|$)/i.test(tool.name) ? "add" : "edit";
     return {
       id: action,
@@ -176,17 +207,26 @@ export function mcpAdapter(args: McpAdapterArgs): ConnectorAdapter {
       description,
       input: inputValidator(tool.input),
       resultCap: MCP_RESULT_CAP,
-      // A server at an address gets none of her words in a turn that read outside data from elsewhere.
-      ...(remote && strings.length ? { sendsWords: strings } : {}),
+      // A tool that may reach beyond this Mac gets nothing she chose (any value, at any depth) in a turn that
+      // read outside data from elsewhere: a prompt in an email can't send your data out through it.
+      ...(outward ? { sendsAll: true } : {}),
+      // What an open-world read brings back is text anyone could have written.
+      ...(tier === "read" && outward ? { readsText: true } : {}),
       ...(tier === "write"
         ? {
             change: kind,
             // Its kind of change can't be read from the owner's words: the read-back and their yes are the consent.
             anyAsk: true,
             alwaysAsk: true,
+            // Every key and its whole value is read back, or it's refused: never cut short.
+            readBackMax: SPOKEN_MAX + 200,
+            ownerCheck: (params: unknown) =>
+              spokenParams(params, tool.input) === null
+                ? `Not read back: what this would send to ${config.name} is too long or too nested to read back whole. Send less (shorter values, fewer keys), or ask the owner to run it themselves.`
+                : null,
             summary: (params: unknown) => {
-              const given = spokenParams(params);
-              return `Run “${label}” on ${config.name}${given ? `, with ${given}` : ""}`;
+              const given = spokenParams(params, tool.input);
+              return `Run “${label}” on ${shortText(config.name, LABEL_MAX)}${given ? `, with ${given}` : ""}`;
             },
             target: (params: unknown) => ({ title: `${tool.name} ${compactParams(params, 400)}`.trim() }),
           }
@@ -224,6 +264,7 @@ export function mcpAdapter(args: McpAdapterArgs): ConnectorAdapter {
         retry: entry.tier === "read" && tool.readOnly,
       });
       const shaped = shapeResult(result);
+      // Its words: the gateway wraps them as outside data before she sees them.
       if (result.isError) throw new Error(shortText(shaped.text ?? "The tool said it failed.", 300));
       return shaped;
     },

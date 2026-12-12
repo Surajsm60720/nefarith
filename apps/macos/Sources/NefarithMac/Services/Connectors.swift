@@ -668,9 +668,11 @@ final class ConnectorsModel {
         do {
             let fresh = try await hub.editMcpServer(connector.id, draft)
             mcpProblem = nil
-            // Names that went: their values leave this Mac too.
+            // Names that went: their values leave this Mac too. A header's value was set for one host: when
+            // the address moves to another, it goes (the hub drops it too) unless a new one was typed.
             let kept = Set(draft.secretNames.map(draft.key))
-            for secret in connector.secrets where !kept.contains(secret.key) {
+            let hostMoved = Self.mcpHost(connector.mcp?.url ?? "") != Self.mcpHost(draft.url.trimmingCharacters(in: .whitespaces))
+            for secret in connector.secrets where !kept.contains(secret.key) || (hostMoved && secret.key.hasPrefix("header_")) {
                 store.delete(ConnectorTokens.account(connector.keychainID, secret.key))
             }
             await keepMcpSecrets(fresh, draft)
@@ -683,6 +685,12 @@ final class ConnectorsModel {
             mcpProblem = "Couldn't reach the hub. Start it and try again."
         }
         return false
+    }
+
+    /// An address's host and port, as the hub compares them ("" for none).
+    static func mcpHost(_ url: String) -> String {
+        guard let parts = URLComponents(string: url), let host = parts.host?.lowercased(), !host.isEmpty else { return "" }
+        return parts.port.map { "\(host):\($0)" } ?? host
     }
 
     private func keepMcpSecrets(_ connector: HubConnector, _ draft: McpDraft) async {

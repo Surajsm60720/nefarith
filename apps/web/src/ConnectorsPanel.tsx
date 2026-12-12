@@ -290,7 +290,11 @@ export function ConnectorsView({
                       if (value === "auto" || value === "always") onMcpTool(connector, tool, { ask: value });
                     }}
                   >
-                    <option value="auto">{tool.kind === "read" ? "Doesn't ask" : "Asks first"}</option>
+                    {/* Asking less than "Always asks" is the Mac app's: from here a tool can only ask more. */}
+                    <option value="auto" disabled={tool.ask === "always"}>
+                      {tool.kind === "read" ? "Doesn't ask" : "Asks first"}
+                      {tool.ask === "always" ? " (Mac app)" : ""}
+                    </option>
                     <option value="always">Always asks</option>
                     <option value="never" disabled>
                       Never asks (Mac app)
@@ -302,9 +306,13 @@ export function ConnectorsView({
                     className="switch"
                     aria-checked={tool.enabled}
                     aria-labelledby={nameId}
-                    aria-disabled={busy}
+                    aria-disabled={busy || !tool.enabled || undefined}
+                    title={tool.enabled ? undefined : "Turned on in the Mac app"}
                     data-action="mcp-tool"
-                    onClick={() => onMcpTool(connector, tool, { enabled: !tool.enabled })}
+                    onClick={() => {
+                      // A tool is turned on only in the Mac app; here it can only be turned off.
+                      if (tool.enabled) onMcpTool(connector, tool, { enabled: false });
+                    }}
                   >
                     <span className="switch-thumb" aria-hidden="true" />
                   </button>
@@ -314,7 +322,7 @@ export function ConnectorsView({
           </ul>
         ) : null}
         <p className={`connector-changes${connector.allowChanges ? " on" : ""}`}>
-          {connector.allowChanges ? "Changes are on: she reads each one back and waits for your yes." : "Changes are off."} Adding, editing and “Never asks” are set in the Mac app.
+          {connector.allowChanges ? "Changes are on: she reads each one back and waits for your yes." : "Changes are off."} Adding a server, turning a tool on and letting it ask less are set in the Mac app.
         </p>
       </div>
     );

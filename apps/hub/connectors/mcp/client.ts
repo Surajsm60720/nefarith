@@ -26,6 +26,35 @@ export const IDLE_MS = 10 * 60_000;
 const STDERR_KEEP = 2000;
 const MAX_TOOLS = 200;
 const MAX_PAGES = 10;
+/** The most one HTTP answer from a server may be (one event stream included): past it, the read stops. */
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * fetch with each answer's body capped at `max` bytes: a server at an address can't fill the hub's memory.
+ * Past the cap the body errors, and the call fails plainly.
+ */
+export function cappedFetch(max = MAX_RESPONSE_BYTES, base: typeof fetch = fetch): (url: string | URL, init?: RequestInit) => Promise<Response> {
+  return async (url, init) => {
+    const response = await base(url, init);
+    const length = Number(response.headers.get("content-length") ?? "");
+    if (Number.isFinite(length) && length > max) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("The server's answer was too big.");
+    }
+    if (!response.body) return response;
+    let seen = 0;
+    const capped = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          if (seen > max) controller.error(new Error("The server's answer was too big."));
+          else controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(capped, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+}
 
 export type McpEnv = Record<string, string>;
 
@@ -63,13 +92,16 @@ export type McpClientOptions = {
   baseEnv?: NodeJS.ProcessEnv;
 };
 
+/** A start that finished after a drop or shutdown (internal: never reaches the owner as is). */
+class StaleStart extends Error {}
+
 /** The tool as kept: names, words and hints, with its input schema made small. */
 export function toolInfo(raw: {
   name: string;
   title?: string;
   description?: string;
   inputSchema?: unknown;
-  annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean };
+  annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
 }): McpToolInfo {
   const hints = raw.annotations ?? {};
   const hinted = typeof hints.readOnlyHint === "boolean" || typeof hints.destructiveHint === "boolean";
@@ -82,6 +114,8 @@ export function toolInfo(raw: {
     // The spec's default for a tool that isn't read-only is destructive.
     destructive: hints.readOnlyHint === true ? false : hints.destructiveHint !== false,
     hinted,
+    // The spec's default is open-world: only a tool that says otherwise is taken as staying on this Mac.
+    openWorld: hints.openWorldHint !== false,
   };
 }
 
@@ -92,7 +126,11 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
   let stderr = "";
   let idleTimer: NodeJS.Timeout | undefined;
   let closed = false;
+  /** Goes up on every drop and shutdown: a start that finishes after one is stale and is closed at once. */
+  let generation = 0;
   let pid: number | null = null;
+  /** A stdio server still starting: stopped too if the hub exits before it's connected. */
+  let starting: StdioClientTransport | null = null;
   const idleMs = opts.idleMs ?? IDLE_MS;
 
   const missing = () => [...config.env.map((key) => `env_${key}`), ...config.headers.map((key) => `header_${key}`)].filter((key) => !opts.secret(key));
@@ -135,27 +173,44 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     const need = missing();
     if (need.length) throw new Error(`It needs ${need.map((key) => key.replace(/^(?:env|header)_/, "")).join(", ")} first (set in the Mac app).`);
     const timeout = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
+    const started = generation;
+    // Dropped or shut down while it started: what just connected is closed (a stdio child stopped), never kept.
+    const stale = async (made: Transport, child: number | null): Promise<boolean> => {
+      if (!closed && started === generation) return false;
+      await made.close().catch(() => undefined);
+      stopChild(child);
+      return true;
+    };
     const made = new Client({ name: "nefarith", version: "1.0.0" }, { capabilities: {} });
     if (config.transport === "stdio") {
       const stdio = stdioTransport();
+      starting = stdio;
       try {
         await withDeadline(made.connect(stdio, { timeout }), timeout + 1000, "The server");
       } catch (error) {
+        const child = stdio.pid;
         await stdio.close().catch(() => undefined);
+        stopChild(child);
         throw new Error(startError(error));
+      } finally {
+        if (starting === stdio) starting = null;
       }
+      if (await stale(stdio, stdio.pid)) throw new Error(closed ? "The hub is stopping." : "It was stopped while it started.");
       transport = stdio;
       pid = stdio.pid;
     } else {
       const url = new URL(config.url);
       try {
-        const http = new StreamableHTTPClientTransport(url, { requestInit: headerInit() });
+        const http = new StreamableHTTPClientTransport(url, { requestInit: headerInit(), fetch: cappedFetch() });
         await withDeadline(made.connect(http, { timeout }), timeout + 1000, "The server");
+        if (await stale(http, null)) throw new StaleStart(closed ? "The hub is stopping." : "It was stopped while it started.");
         transport = http;
       } catch (first) {
+        if (first instanceof StaleStart) throw new Error(first.message);
         await made.close().catch(() => undefined);
+        if (closed || started !== generation) throw new Error(closed ? "The hub is stopping." : "It was stopped while it started.");
         // An older server speaks the HTTP+SSE transport: the SDK's own fallback order.
-        const sse = new SSEClientTransport(url, { requestInit: headerInit() });
+        const sse = new SSEClientTransport(url, { requestInit: headerInit(), fetch: cappedFetch() });
         const again = new Client({ name: "nefarith", version: "1.0.0" }, { capabilities: {} });
         try {
           await withDeadline(again.connect(sse, { timeout }), timeout + 1000, "The server");
@@ -163,6 +218,7 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
           await sse.close().catch(() => undefined);
           throw new Error(plainError(first));
         }
+        if (await stale(sse, null)) throw new Error(closed ? "The hub is stopping." : "It was stopped while it started.");
         transport = sse;
         bind(again);
         return again;
@@ -194,9 +250,12 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
   async function connected(): Promise<Client> {
     if (closed) throw new Error("The hub is stopping.");
     if (client) return client;
-    connecting ??= open().finally(() => {
-      connecting = null;
-    });
+    if (!connecting) {
+      const start: Promise<Client> = open().finally(() => {
+        if (connecting === start) connecting = null;
+      });
+      connecting = start;
+    }
     return connecting;
   }
 
@@ -208,9 +267,25 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     }
   }
 
-  /** Closes the connection (a stdio server is stopped); the next use starts it again. */
+  /** A child that's still there after its stdin closed is told to stop. */
+  function stopChild(child: number | null | undefined): void {
+    if (!child) return;
+    try {
+      process.kill(child, 0);
+      process.kill(child, "SIGTERM");
+    } catch {
+      // Already gone.
+    }
+  }
+
+  /**
+   * Closes the connection (a stdio server is stopped); the next use starts it again. A start still under
+   * way is made stale: it closes what it connected the moment it finishes.
+   */
   async function drop(): Promise<void> {
     clearTimeout(idleTimer);
+    generation += 1;
+    connecting = null;
     const was = transport;
     const child = pid;
     client = null;
@@ -218,15 +293,7 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     pid = null;
     if (!was) return;
     await was.close().catch(() => undefined);
-    // A child that's still there after its stdin closed is told to stop.
-    if (child) {
-      try {
-        process.kill(child, 0);
-        process.kill(child, "SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    }
+    stopChild(child);
   }
 
   async function listAll<T>(fetchPage: (cursor?: string) => Promise<{ items: T[]; nextCursor?: string }>, max: number): Promise<T[]> {
@@ -309,9 +376,10 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     },
     /** Synchronous last resort when the process exits: stop the child. */
     killNow(): void {
-      if (pid) {
+      for (const child of [pid, starting?.pid ?? null]) {
+        if (!child) continue;
         try {
-          process.kill(pid, "SIGTERM");
+          process.kill(child, "SIGTERM");
         } catch {
           // Already gone.
         }

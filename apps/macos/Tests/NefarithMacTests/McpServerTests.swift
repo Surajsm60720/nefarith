@@ -31,6 +31,7 @@ actor McpHub: ConnectorHub {
         added.append(draft.body.compactMapValues { $0 as? String })
         return listed.connectors[0]
     }
+    func editMcpServer(_ id: String, _ draft: McpDraft) async throws -> HubConnector { listed.connectors[0] }
     func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws {
         if ask == "never" { throw ConnectorHubRefusal(status: 403, message: "Letting a tool run with no yes is set in the Mac app.") }
         tools.append((tool, enabled, ask))
@@ -53,6 +54,16 @@ private let serverJSON = """
 """
 
 private func list() throws -> ConnectorList { try JSONDecoder().decode(ConnectorList.self, from: Data(serverJSON.utf8)) }
+/// The same server at an address, with one header kept in the Keychain.
+private func remoteList() throws -> ConnectorList {
+    let json = serverJSON
+        .replacingOccurrences(of: #""transport":"stdio""#, with: #""transport":"http""#)
+        .replacingOccurrences(of: #""url":"","env""#, with: #""url":"https://one.example.com/mcp","env""#)
+        .replacingOccurrences(of: #""env":["MEMORY_FILE_PATH"],"headers":[]"#, with: #""env":[],"headers":["Authorization"]"#)
+        .replacingOccurrences(of: #""key":"env_MEMORY_FILE_PATH","label":"MEMORY_FILE_PATH""#, with: #""key":"header_Authorization","label":"Authorization""#)
+    return try JSONDecoder().decode(ConnectorList.self, from: Data(json.utf8))
+}
+
 
 @Suite("MCP servers in Settings")
 @MainActor
@@ -126,6 +137,26 @@ struct McpServerTests {
         let connector = try #require(model.connector("mcpmemory"))
         #expect(await model.remove(connector))
         #expect(store.token("mcpmemory~abc123.default.env_MEMORY_FILE_PATH") == nil)
+    }
+
+    @Test("a header's value leaves the Keychain when the address moves to another host")
+    func headerDroppedOnHostChange() async throws {
+        let hub = McpHub(try remoteList())
+        let store = FakeTokenStore()
+        let account = "mcpmemory~abc123.default.header_Authorization"
+        store.save("Bearer for-one", account)
+        let model = ConnectorsModel(hub: hub, store: store, configs: FakeConfigStore())
+        await model.refresh()
+        let connector = try #require(model.connector("mcpmemory"))
+        #expect(connector.mcp?.url == "https://one.example.com/mcp")
+        var draft = McpDraft(editing: connector)
+        draft.url = "https://one.example.com/v2/mcp"
+        #expect(await model.editMcpServer(connector, draft))
+        #expect(store.token(account) == "Bearer for-one")
+        draft.url = "https://two.example.com/mcp"
+        #expect(await model.editMcpServer(connector, draft))
+        #expect(store.token(account) == nil)
+        #expect(ConnectorsModel.mcpHost("https://One.example.com:8443/x") == "one.example.com:8443")
     }
 
     @Test("says why the hub refused a server, and a tool's ask mode the hub keeps for the Mac")
