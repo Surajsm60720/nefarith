@@ -66,11 +66,11 @@ type Props = {
   onGesture?: () => void;
 };
 
-/** Shortest time between frames while she's busy (60 a second) and once she's calm (30), less a little slack for timer jitter. */
-const BUSY_FRAME_MS = 1000 / 60 - 2;
-const CALM_FRAME_MS = 1000 / 30 - 3;
+/** Time between frames while she's busy (60 a second) and once she's calm (30), on any display rate. */
+const BUSY_FRAME_MS = 1000 / 60;
+const CALM_FRAME_MS = 1000 / 30;
 /** And while the drawer covers the stage (20 a second). */
-const COVERED_FRAME_MS = 1000 / 20 - 3;
+const COVERED_FRAME_MS = 1000 / 20;
 /** How long she has to be calm before the frame rate drops, so a release or a last word settles at full rate. */
 const CALM_AFTER_MS = 1500;
 
@@ -651,11 +651,23 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     // Breathing, blinks and hair still move; the stage costs about half as much while she waits.
     let drawnAt = -Infinity;
     let busyAt = performance.now();
+    let tickAt = -Infinity;
+    /** The display's own frame time, measured (60 Hz, 90, 120, 144…). */
+    let refreshMs = 1000 / 60;
+    let seenX = NaN;
+    let seenY = NaN;
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
+      if (tickAt > -Infinity) refreshMs += (Math.min(Math.max(now - tickAt, 4), 34) - refreshMs) * 0.1;
+      tickAt = now;
       const { activity: doing } = live.current;
+      const covered = Boolean(stageEl.closest("[inert]"));
+      // A pointer resting over the stage is calm once her eyes have settled; only a moving one keeps her busy.
+      const pointerMoved = input.inside && !covered && (input.x !== seenX || input.y !== seenY);
+      seenX = input.x;
+      seenY = input.y;
       if (
-        input.inside ||
+        pointerMoved ||
         input.down ||
         input.up ||
         press.active ||
@@ -668,9 +680,10 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         busyAt = now;
       }
       // Behind the open drawer (the room is inert under its scrim) she only needs to breathe.
-      const gap = now - busyAt <= CALM_AFTER_MS ? BUSY_FRAME_MS : stageEl.closest("[inert]") ? COVERED_FRAME_MS : CALM_FRAME_MS;
-      if (now - drawnAt < gap) return;
-      drawnAt = now;
+      const gap = now - busyAt <= CALM_AFTER_MS ? BUSY_FRAME_MS : covered ? COVERED_FRAME_MS : CALM_FRAME_MS;
+      // Draw on the display frame nearest each due time, so 90 and 144 Hz average the same rates.
+      if (now < drawnAt + gap - refreshMs / 2) return;
+      drawnAt = Math.max(drawnAt + gap, now - refreshMs / 2);
       drawFrame(now);
     };
     /** One frame: also called straight from a resize, since resizing the canvas clears it. */

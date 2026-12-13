@@ -98,6 +98,12 @@ export function ChatsPanel({
   const [pruneDays, setPruneDays] = useState<number>(30);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  // "12 min ago" moves on by itself: re-render the times once a minute.
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
   const [pending, setPending] = useState(false);
   /** Deletes that can still be undone, oldest first; each runs out on its own. */
   const [undos, setUndos] = useState<UndoBatch[]>([]);
