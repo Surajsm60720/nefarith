@@ -312,7 +312,7 @@ describe("memoryClaim", () => {
  * One scripted model request: text pieces, then maybe tool calls. `thinkingAfterText` adds an empty
  * thinking block after the text (Sonnet 5.5's progress update); `fail` throws after the text.
  */
-type Step = { text?: string[]; tools?: { name: string; input: unknown }[]; stop?: string; thinkingAfterText?: boolean; fail?: string };
+type Step = { text?: string[]; tools?: { name: string; input: unknown }[]; stop?: string; thinkingAfterText?: boolean; fail?: string; failStatus?: number };
 
 /** A stand-in for the SDK client: records every request and plays the steps in order. */
 function fakeClient(steps: Step[]) {
@@ -334,7 +334,7 @@ function fakeClient(steps: Step[]) {
               await Promise.resolve();
               for (const cb of listeners) cb(piece);
             }
-            if (step.fail) throw new Error(step.fail);
+            if (step.fail) throw Object.assign(new Error(step.fail), step.failStatus ? { status: step.failStatus } : {});
             const content: unknown[] = [];
             if (step.text?.length) content.push({ type: "text", text: step.text.join(""), citations: null });
             if (step.thinkingAfterText) content.push({ type: "thinking", thinking: "", signature: "sig" });
@@ -625,6 +625,16 @@ describe("streamReply with tools", () => {
     assert.equal(seen.text, "Noted!\n");
     assert.deepEqual((requests[1]!.messages as unknown[]).at(-1), { role: "user", content: "[context] call the tool" });
     assert.equal(seen.done?.followUp, true);
+  });
+
+  it("drops the conversation marker for good if the API refuses it through the gateway", async () => {
+    const { client, requests } = fakeClient([{ fail: "400 A maximum of 4 blocks with cache_control may be provided. Found 5.", failStatus: 400 }, { text: ["Hi."] }]);
+    const chat = createAnthropic(gateway, client);
+    const markers = (request: unknown) => JSON.stringify(request).match(/cache_control/g)?.length ?? 0;
+    await chat.streamReply({ system: "s", history, trailingContext: "[context] x", handlers: handlers().handlers });
+    await chat.streamReply({ system: "s", history, trailingContext: "[context] x", handlers: handlers().handlers });
+    assert.equal(markers(requests[0]), 1);
+    assert.equal(markers(requests[1]), 0);
   });
 
   it("sends the same tools before the system prompt on every request, cache marked on the conversation so far", async () => {

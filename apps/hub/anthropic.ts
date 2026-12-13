@@ -153,6 +153,13 @@ export function withCacheBreakpoint<M extends { role: "user" | "assistant"; cont
   );
 }
 
+/** The API refused the request's cache markers (more than four, or lifetimes out of order). */
+export function refusesCacheMarks(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status;
+  const message = error instanceof Error ? error.message : String(error);
+  return status === 400 && /cache_control|breakpoint/i.test(message);
+}
+
 /** Gateways in front of the API may add their own cache markers; only mark direct calls. */
 export function marksOwnCache(baseUrl: string): boolean {
   try {
@@ -241,7 +248,9 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
   // so the conversation before them was written to the cache again on every turn (~6k tokens a turn,
   // 13 Dec). One more 1h marker on the last stable message lets the next turn read it instead.
   // The gateway uses 1h too, so the lifetimes never mix. NEF_GATEWAY_HISTORY_MARK=0 turns it off.
-  const gatewayHistoryMark = process.env.NEF_GATEWAY_HISTORY_MARK !== "0";
+  // Checked live 13 Dec (plain turns and tool rounds): within the API's four breakpoints with the gateway's own.
+  // Should the API ever refuse it (too many breakpoints), it's dropped for the rest of this run.
+  let gatewayHistoryMark = process.env.NEF_GATEWAY_HISTORY_MARK !== "0";
 
   return {
     async health(): Promise<{ ok: boolean; detail: string }> {
@@ -498,6 +507,10 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           firstTextRound,
         });
       } catch (error) {
+        if (gatewayHistoryMark && !ownCache && refusesCacheMarks(error)) {
+          gatewayHistoryMark = false;
+          console.warn("[anthropic] the gateway refused the conversation cache marker: sending without it from now on");
+        }
         // Cut off mid-stream: the request's input and the words so far were still billed.
         const partial = inFlight.stream?.currentMessage?.usage as ApiUsage | undefined;
         if (partial) requests.push(requestTokens(partial, ownCache));
