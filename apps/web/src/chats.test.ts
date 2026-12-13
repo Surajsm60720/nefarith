@@ -10,9 +10,11 @@ const daysAgo = (n: number, hour = 12) => {
 };
 
 describe("lastActiveLabel", () => {
-  it("speaks in days for the last week", () => {
-    expect(lastActiveLabel(daysAgo(0, 9), NOW)).toBe("Today");
-    expect(lastActiveLabel(daysAgo(1, 23), NOW)).toBe("Yesterday");
+  it("speaks in minutes, hours and days for the last week, like the iPhone", () => {
+    expect(lastActiveLabel(new Date(NOW - 20_000).toISOString(), NOW)).toBe("just now");
+    expect(lastActiveLabel(new Date(NOW - 12 * 60_000).toISOString(), NOW)).toBe("12 min ago");
+    expect(lastActiveLabel(daysAgo(0, 3), NOW)).toBe("12 h ago");
+    expect(lastActiveLabel(daysAgo(1, 15), NOW)).toBe("yesterday");
     expect(lastActiveLabel(daysAgo(4), NOW)).toBe("4 days ago");
   });
 

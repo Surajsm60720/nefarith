@@ -2276,7 +2276,7 @@ export default function App() {
             onClick={() => toggleScript()}
           >
             <span className="script-glyph" aria-hidden="true" />
-            <span className="script-label">Script</span>
+            <span className="script-label">Chats</span>
           </button>
           <button
             type="button"
@@ -2429,7 +2429,7 @@ export default function App() {
           ref={scriptPanelRef}
           className="script-panel"
           id="script"
-          aria-label="Script"
+          aria-label="Chats"
           aria-hidden={!scriptOpen}
           inert={!scriptOpen || undefined}
           onKeyDown={(event) => {
@@ -2441,7 +2441,7 @@ export default function App() {
           }}
         >
           <div className="script-head">
-            <div className="script-tabs" role="tablist" aria-label="Script">
+            <div className="script-tabs" role="tablist" aria-label="Chats">
               <button
                 type="button"
                 role="tab"

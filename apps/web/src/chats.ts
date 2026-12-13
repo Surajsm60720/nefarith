@@ -28,20 +28,22 @@ export function chatsWord(n: number): string {
   return n === 1 ? "1 chat" : `${n} chats`;
 }
 
-function startOfDay(ms: number): number {
-  const day = new Date(ms);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
-
-/** When a chat was last talked in, the way you'd say it: "Today", "3 days ago", "5 Nov". */
+/**
+ * When a chat was last talked in, as the iPhone says it: "just now", "12 min ago", "5 h ago",
+ * "yesterday", "3 days ago", then "5 Nov" (with the year when it isn't this one).
+ */
 export function lastActiveLabel(iso: string | undefined, now = Date.now()): string {
   if (!iso) return "";
   const at = Date.parse(iso);
   if (Number.isNaN(at)) return "";
-  const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY_MS);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 60) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return "yesterday";
   if (days < 7) return `${days} days ago`;
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
   return new Intl.DateTimeFormat(undefined, {
