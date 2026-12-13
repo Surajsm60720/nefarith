@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { createBottomTabNavigator, createStackNavigator, NavigationContainer } from 'nitro-ui-navigation'
+import { ChatEditScreen, ChatsCleanupScreen } from './screens/ChatEditScreen'
 import { ChatScreen } from './screens/ChatScreen'
 import { ChatsScreen } from './screens/ChatsScreen'
 import { LibraryScreen } from './screens/LibraryScreen'
@@ -23,6 +24,8 @@ export type RootRoutes = {
   Home: undefined
   /** `messageId`: open at this message (a search hit) instead of the newest. */
   Chat: { threadId: string; title: string; messageId?: string }
+  ChatEdit: { threadId: string; title: string }
+  ChatsCleanup: undefined
   Memories: { filter?: MemoryFilter } | undefined
   MemoryEdit: { id?: number; kind?: MemoryKind }
   Reminders: undefined
@@ -113,6 +116,8 @@ export function App() {
       <Root.Navigator initialRouteName="Home">
         <Root.Screen name="Home" component={Home} options={{ headerShown: false }} />
         <Root.Screen name="Chat" component={ChatScreen} options={({ route }) => ({ title: route.params.title })} />
+<Root.Screen name="ChatEdit" component={ChatEditScreen} options={{ title: 'Chat', presentation: 'modal', sheetGrabberVisible: true }} />
+        <Root.Screen name="ChatsCleanup" component={ChatsCleanupScreen} options={{ title: 'Delete Old Chats', presentation: 'modal', sheetGrabberVisible: true }} />
         <Root.Screen name="Memories" component={MemoriesScreen} options={{ title: 'Memories' }} />
         <Root.Screen name="MemoryEdit" component={MemoryEditScreen} options={({ route }) => ({ title: route.params?.id == null ? 'New Memory' : 'Memory', presentation: 'modal', sheetGrabberVisible: true })} />
         <Root.Screen name="Reminders" component={RemindersScreen} options={{ title: 'Reminders' }} />

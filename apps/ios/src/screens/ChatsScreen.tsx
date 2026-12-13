@@ -3,8 +3,9 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Keyboard, Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Empty, SearchField } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Dot, Emblem, Header, Page, relativeTime, Row, useOnStage, usePalette } from '../components/ui'
+import { Button, Callout, Card, controlTint, Dot, Emblem, Footnote, Header, Icon, Page, relativeTime, Row, useOnStage, usePalette } from '../components/ui'
 import { HubError, hubJson } from '../hub'
+import { chats as chatApi, messageOf, type DeletedChat } from '../library'
 import { agentFor, newThread, useApp } from '../state'
 import { useHubVersion } from '../sync'
 import { hex, space, withAlpha } from '../theme'
@@ -49,6 +50,10 @@ export function ChatsScreen() {
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState<Search>({ kind: 'idle' })
   const asked = useRef(0)
+  const [deleted, setDeleted] = useState<{ chats: DeletedChat[]; skew: number }>({ chats: [], skew: 0 })
+  const [undoing, setUndoing] = useState(false)
+  const [undoError, setUndoError] = useState('')
+  const [now, setNow] = useState(Date.now())
 
   const refresh = useCallback(async () => {
     try {
@@ -62,6 +67,38 @@ export function ChatsScreen() {
   useEffect(() => {
     void refresh()
   }, [refresh, turns, online, live])
+
+  // Chats deleted a moment ago (here or on the Mac) can come back until the hub lets them go.
+  const refreshDeleted = useCallback(async () => {
+    try {
+      const body = await chatApi.deleted()
+      setDeleted({ chats: body.deleted, skew: Date.now() - Date.parse(body.now) })
+    } catch {
+      // Keep what's shown.
+    }
+  }, [])
+  useEffect(() => {
+    void refreshDeleted()
+  }, [refreshDeleted, online, live])
+  const restorable = deleted.chats.filter((chat) => Date.parse(chat.purgeAt) + deleted.skew > now)
+  useEffect(() => {
+    if (!restorable.length) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [restorable.length])
+
+  const undo = async () => {
+    setUndoing(true)
+    setUndoError('')
+    try {
+      await chatApi.restore(restorable.map((chat) => chat.id))
+      await Promise.all([refresh(), refreshDeleted()])
+    } catch (error) {
+      setUndoError(messageOf(error, 'Couldn’t bring them back.'))
+    } finally {
+      setUndoing(false)
+    }
+  }
 
   // Searches as you type, a moment after you stop; again when chats change underneath.
   const trimmed = query.trim()
@@ -116,6 +153,21 @@ export function ChatsScreen() {
     >
       {load.kind === 'ready' && count > 0 ? <SearchField placeholder="Search chats" onChange={setQuery} /> : null}
 
+      {restorable.length && !trimmed ? (
+        <View layout={{ gap: space.s }}>
+          <Card>
+            <Row
+              icon={<Icon name="trash" size={17} color={palette.secondary} />}
+              title={restorable.length === 1 ? `Deleted “${restorable[0]!.title || 'New chat'}”` : `Deleted ${restorable.length} chats`}
+              detail={`Undo for ${Math.max(1, Math.ceil((Math.min(...restorable.map((chat) => Date.parse(chat.purgeAt))) + deleted.skew - now) / 1000))} s`}
+              right={<Button title="Undo" small disabled={undoing} onPress={() => void undo()} />}
+              last
+            />
+          </Card>
+          {undoError ? <Callout symbol="exclamationmark.triangle.fill" text={undoError} color={palette.warn} /> : null}
+        </View>
+      ) : null}
+
       {trimmed ? (
         <SearchResults search={search} onOpen={open} />
       ) : load.kind === 'loading' ? (
@@ -146,11 +198,18 @@ export function ChatsScreen() {
                 right={here ? <Badge text="Talking here" color={hex(palette.dark ? agent.glow : agent.accent)} /> : undefined}
                 chevron
                 onPress={() => open(thread)}
+                onLongPress={() => navigation.push('ChatEdit', { threadId: thread.id, title: thread.title })}
                 last={index === count - 1}
               />
             )
           })}
         </Card>
+      ) : null}
+      {load.kind === 'ready' && count > 0 && !trimmed ? (
+        <View layout={{ gap: space.s, alignItems: 'center' }}>
+          <Button title="Delete Old Chats" symbol="clock.arrow.circlepath" small onPress={() => navigation.push('ChatsCleanup')} />
+          <Footnote>Hold a chat to rename or delete it.</Footnote>
+        </View>
       ) : null}
     </Page>
   )

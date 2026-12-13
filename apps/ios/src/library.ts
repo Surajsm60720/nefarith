@@ -213,3 +213,35 @@ export async function loadUsageCsv(query: string): Promise<{ text: string; fileN
   const fileName = /filename="?([^";]+)"?/i.exec(disposition)?.[1]?.trim() || null
   return { text: await res.text(), fileName }
 }
+
+// MARK: Chats
+
+/** A chat deleted a moment ago, kept by the hub until `purgeAt` so it can come back. */
+export type DeletedChat = { id: string; title: string; deleted_at: string; purgeAt: string }
+
+export const PRUNE_CHOICES = [
+  { days: 7, label: 'A week' },
+  { days: 30, label: 'A month' },
+  { days: 90, label: '3 months' },
+] as const
+
+export const CHAT_TITLE_MAX = 80
+
+/** The chats the hub would delete for "older than `days`": nothing said since then (the hub's rule). */
+export function chatsOlderThan(chats: { id: string; last_active_at: string | null }[], days: number, now = Date.now()): string[] {
+  const cutoff = now - days * 86_400_000
+  return chats
+    .filter((chat) => {
+      const at = Date.parse(chat.last_active_at ?? '')
+      return !Number.isNaN(at) && at < cutoff
+    })
+    .map((chat) => chat.id)
+}
+
+export const chats = {
+  rename: (id: string, title: string) => hubJson<{ thread: { id: string; title: string } }>(`/api/threads/${id}`, { method: 'PATCH', body: { title } }),
+  remove: (id: string) => hubJson<{ deleted: string[]; undoMs: number }>(`/api/threads/${id}`, { method: 'DELETE' }),
+  removeOlderThan: (days: number) => hubJson<{ deleted: string[]; undoMs: number }>('/api/threads/delete', { method: 'POST', body: { olderThanDays: days } }),
+  restore: (ids: string[]) => hubJson<{ restored: string[] }>('/api/threads/restore', { method: 'POST', body: { ids } }),
+  deleted: () => hubJson<{ now: string; undoMs: number; deleted: DeletedChat[] }>('/api/threads/deleted'),
+}

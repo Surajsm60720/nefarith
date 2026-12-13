@@ -181,7 +181,17 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
       {/* The action floats on glass over the messages, like iOS's bottom bars. */}
       <View layout={{ position: 'absolute', left: 16, right: 16, bottom: insets.bottom + space.s, gap: space.s, alignItems: 'center' }}>
         {unseen ? <NewMessages onPress={toBottom} /> : null}
-        <View layout={{ alignSelf: 'stretch' }}>
+        <View layout={{ alignSelf: 'stretch', flexDirection: 'row', gap: space.s, alignItems: 'center' }}>
+          {load.kind === 'failed' && load.gone ? null : (
+            <Button
+              title="Rename or delete"
+              symbol="ellipsis"
+              iconOnly
+              large
+              onPress={() => navigation.push('ChatEdit', { threadId, title: load.kind === 'ready' ? load.detail.thread.title : title.current })}
+            />
+          )}
+          <View layout={{ flex: 1 }}>
           {load.kind === 'failed' && load.gone ? null : current ? (
             <LiquidGlassView
               colorScheme={palette.glass}
@@ -196,6 +206,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
           ) : (
             <Button title="Talk Here" symbol="waveform" prominent tint={controlTint(agent)} large onPress={talkHere} />
           )}
+          </View>
         </View>
       </View>
     </View>

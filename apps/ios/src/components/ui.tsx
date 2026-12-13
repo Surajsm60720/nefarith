@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react'
 import { LiquidGlassView } from 'nitro-ui-glass'
-import { Image, ScrollView, ScrollViewContent, TapGestureRecognizer, Text, useColorScheme, useSafeAreaInsets, View } from 'nitro-ui-renderer'
+import { GestureRecognizerState, Image, LongPressGestureRecognizer, ScrollView, ScrollViewContent, TapGestureRecognizer, Text, useColorScheme, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { ImageFactory, type Image as NativeImage } from 'nitro-ui-renderer/hybrids'
 import { agentFor, useApp, type Agent } from '../state'
 import { aurora, brand, hex, moonlight, night, radius, space, withAlpha } from '../theme'
@@ -95,6 +95,21 @@ export function useTap(onTap: (() => void) | undefined) {
     recognizer.onTap = () => latest.current?.()
     return [recognizer]
   }, [])
+}
+
+/** A tap, plus a long press (iOS's way to more options on a row), for `gestureRecognizers`. */
+export function useTapAndHold(onTap: (() => void) | undefined, onHold: (() => void) | undefined) {
+  const tap = useTap(onTap)
+  const latest = useRef(onHold)
+  latest.current = onHold
+  return useMemo(() => {
+    const hold = new LongPressGestureRecognizer()
+    hold.minimumPressDuration = 0.45
+    hold.onLongPress = (recognizer) => {
+      if (recognizer.state === GestureRecognizerState.Began) latest.current?.()
+    }
+    return [...tap, hold]
+  }, [tap])
 }
 
 const symbols = new Map<string, NativeImage | null>()
@@ -290,6 +305,7 @@ export function Row({
   value,
   right,
   onPress,
+  onLongPress,
   chevron,
   last,
 }: {
@@ -299,13 +315,16 @@ export function Row({
   value?: string
   right?: ReactNode
   onPress?: () => void
+  /** More options for this row (rename, delete). */
+  onLongPress?: () => void
   chevron?: boolean
   last?: boolean
 }) {
   const palette = usePalette()
   const tap = useTap(onPress)
+  const tapAndHold = useTapAndHold(onPress, onLongPress)
   return (
-    <View gestureRecognizers={onPress ? tap : undefined} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingLeft: 16, gap: space.m }}>
+    <View gestureRecognizers={onLongPress ? tapAndHold : onPress ? tap : undefined} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingLeft: 16, gap: space.m }}>
       {icon}
       <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingRight: 16, gap: space.m }}>
         <View layout={{ flex: 1, gap: 3 }}>
