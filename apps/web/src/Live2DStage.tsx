@@ -66,6 +66,14 @@ type Props = {
   onGesture?: () => void;
 };
 
+/** Shortest time between frames while she's busy (60 a second) and once she's calm (30), less a little slack for timer jitter. */
+const BUSY_FRAME_MS = 1000 / 60 - 2;
+const CALM_FRAME_MS = 1000 / 30 - 3;
+/** And while the drawer covers the stage (20 a second). */
+const COVERED_FRAME_MS = 1000 / 20 - 3;
+/** How long she has to be calm before the frame rate drops, so a release or a last word settles at full rate. */
+const CALM_AFTER_MS = 1500;
+
 /** Every model's face takes this share of the stage height, centred this far down, so the cast reads at one height. */
 const FACE_SHARE = 0.24;
 const FACE_Y = 0.35;
@@ -638,8 +646,31 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       }
     }
 
+    // Frame rate: at most 60 a second (a 120 Hz display gets no more), 30 once she has been
+    // calm a moment (nobody pointing at her or holding her, no voice), 20 behind the drawer.
+    // Breathing, blinks and hair still move; the stage costs about half as much while she waits.
+    let drawnAt = -Infinity;
+    let busyAt = performance.now();
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
+      const { activity: doing } = live.current;
+      if (
+        input.inside ||
+        input.down ||
+        input.up ||
+        press.active ||
+        doing === "speaking" ||
+        doing === "sample" ||
+        devTalkRef.current ||
+        voiceRef.current.current.amp > 0.001 ||
+        !haru
+      ) {
+        busyAt = now;
+      }
+      // Behind the open drawer (the room is inert under its scrim) she only needs to breathe.
+      const gap = now - busyAt <= CALM_AFTER_MS ? BUSY_FRAME_MS : stageEl.closest("[inert]") ? COVERED_FRAME_MS : CALM_FRAME_MS;
+      if (now - drawnAt < gap) return;
+      drawnAt = now;
       drawFrame(now);
     };
     /** One frame: also called straight from a resize, since resizing the canvas clears it. */
