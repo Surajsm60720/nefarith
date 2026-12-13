@@ -114,8 +114,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
 
   app.post("/api/connectors/:id/check", async (request, reply) => {
     // Checking an MCP server that runs a command on the Mac starts that command: never from the phone.
-    if (fromLinkedDevice(request) && !fromNativeClient(request) && connectors.mcpTransport(idOf(request)) === "stdio") {
-      return reply.code(403).send({ error: "This server runs a command on the Mac, so it's checked in the Mac app.", reason: "native-only" });
+    if (fromLinkedDevice(request) && !fromNativeClient(request) && connectors.mcpTransport(idOf(request)) && !connectors.mcpPhoneMay(idOf(request))) {
+      return reply.code(403).send({ error: "This server was added in the Mac app, so it's checked there.", reason: "native-only" });
     }
     const result = await connectors.check(idOf(request));
     if (!result) return notFound(reply);

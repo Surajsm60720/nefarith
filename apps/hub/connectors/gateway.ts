@@ -173,7 +173,7 @@ export const REFUSALS = {
   /** A linked phone tried to change a sign-in connector's setup (its client ID). */
   signInNativeOnly: (name: string) => `${name}'s sign-in is set up in the Mac app.`,
   /** A linked phone tried to switch on or configure an MCP server that runs a command on the Mac. */
-  stdioNativeOnly: (name: string) => `${name} runs a command on the Mac, so it's turned on and set up in the Mac app.`,
+  stdioNativeOnly: (name: string) => `${name} was added in the Mac app (or runs on the Mac or your network), so it's turned on and set up there.`,
   /** A page tried to let her change things. */
   changesNativeOnly: (name: string) => `Changes for ${name} are turned on in the Mac app.`,
   /** A page tried to let changes run without a read-back. */
@@ -2102,15 +2102,22 @@ export function createConnectors(deps: {
     // goes through removeConnector like a connector from a file.
 
     /** Saves an MCP server: off, changes off, no tools until its first Test. Nothing runs. */
-    addMcpServer(input: McpServerInput): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
-      const result = mcp.add(input);
+    addMcpServer(input: McpServerInput, from: { phone?: boolean } = {}): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
+      const result = mcp.add(input, from);
       if (!result.ok) return result;
       return { ok: true, connector: view(registry.get(result.id)!) };
     },
 
-    async editMcpServer(id: string, input: McpServerInput): Promise<{ ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "not-found" }> {
-      const result = await mcp.edit(id, input);
+    async editMcpServer(
+      id: string,
+      input: McpServerInput,
+      from: { phone?: boolean } = {},
+    ): Promise<{ ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "not-found" }> {
+      const result = await mcp.edit(id, input, from);
       if (!result.ok) return result;
+      // Its address changed from the phone: off until it's switched on again (from the phone only while it's
+      // at an internet address; a header's value has to be set again in the Mac app, which shows the new address).
+      if (from.phone && result.moved && store.get(id).enabled) store.setEnabled(id, false);
       return { ok: true, connector: view(registry.get(id)!) };
     },
 
@@ -2128,6 +2135,8 @@ export function createConnectors(deps: {
     isMcpServer: (id: string) => mcp.has(id),
     /** "stdio" (a command on this Mac), "http" (an address), or null when it isn't an MCP server. */
     mcpTransport: (id: string) => mcp.transportOf(id),
+    /** The paired phone may switch on, test and turn on tools of this MCP server (mcp/servers.ts `phoneMay`). */
+    mcpPhoneMay: (id: string) => mcp.phoneMay(id),
 
     /** For tests: an MCP server's process id while it runs. */
     mcpPid: (id: string) => mcp.pidOf(id),
@@ -2176,7 +2185,7 @@ export function createConnectors(deps: {
       if (!adapter) return { ok: false, error: "not-found" };
       // An MCP server that runs a command on this Mac is never switched on, let change things or configured
       // from a phone's token: the phone can only turn it off or make it ask more.
-      if (from.device && !from.native && mcp.transportOf(id) === "stdio") {
+      if (from.device && !from.native && mcp.has(id) && !mcp.phoneMay(id)) {
         if (body.enabled === true || body.allowChanges === true || (body.config && Object.keys(body.config).length)) {
           return { ok: false, error: REFUSALS.stdioNativeOnly(adapter.manifest.name), reason: "native-only" };
         }

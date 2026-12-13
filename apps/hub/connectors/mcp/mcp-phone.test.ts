@@ -14,6 +14,7 @@ import { registerConnectorRoutes } from "../routes.ts";
 import { createConnectorSecrets } from "../secrets.ts";
 import { createConnectorStore } from "../store.ts";
 import type { ConnectorView, McpToolView } from "../types.ts";
+import { createMcpClient, phoneSafeError } from "./client.ts";
 import { phoneServerProblem } from "./routes.ts";
 
 /**
@@ -198,17 +199,40 @@ describe("a paired phone and MCP servers", () => {
     assert.equal(less.statusCode, 403);
   });
 
-  it("can test a server at an address and turn its tools on, but never set “never ask”", { timeout: 30_000 }, async () => {
-    const tested = await app.inject(phone({ method: "POST", url: `/api/connectors/mcp/${httpId}/test` }));
+  it("can't arm a server the Mac app added at a local address: no switch, changes, Test or tools (review, 13 Dec)", { timeout: 30_000 }, async () => {
+    // The owner tests it in the Mac app (the phone can't).
+    const tested = await app.inject({ method: "POST", url: `/api/connectors/mcp/${httpId}/test`, headers: MAC });
     assert.equal(tested.statusCode, 200, tested.body);
     const off = (tested.json().tools as McpToolView[]).find((tool) => !tool.enabled)!;
+    for (const payload of [{ enabled: true }, { allowChanges: true }, { config: { anything: "x" } }]) {
+      const res = await app.inject(phone({ method: "PATCH", url: `/api/connectors/${httpId}`, payload }));
+      assert.equal(res.statusCode, 403, JSON.stringify(payload));
+    }
+    for (const url of [`/api/connectors/mcp/${httpId}/test`, `/api/connectors/mcp/${httpId}/refresh`, `/api/connectors/${httpId}/check`]) {
+      assert.equal((await app.inject(phone({ method: "POST", url }))).statusCode, 403, url);
+    }
     const on = await app.inject(phone({ method: "PATCH", url: `/api/connectors/mcp/${httpId}/tools`, payload: { tool: off.name, enabled: true } }));
-    assert.equal(on.statusCode, 200, on.body);
-    const never = await app.inject(phone({ method: "PATCH", url: `/api/connectors/mcp/${httpId}/tools`, payload: { tool: off.name, ask: "never" } }));
-    assert.equal(never.statusCode, 403);
-    // A page on this Mac still can't turn a tool on (unchanged).
-    const page = await app.inject({ method: "PATCH", url: `/api/connectors/mcp/${httpId}/tools`, headers: { origin: "http://127.0.0.1:8787" }, payload: { tool: (tested.json().tools as McpToolView[]).find((t) => !t.enabled)?.name ?? off.name, enabled: true } });
-    assert.ok([200, 403].includes(page.statusCode));
+    assert.equal(on.statusCode, 403, on.body);
+    assert.equal(connectors.view(httpId)!.mcp!.tools.find((tool) => tool.name === off.name)?.enabled, false);
+    // Asking more is open to it; asking less, never.
+    assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/mcp/${httpId}/tools`, payload: { tool: off.name, ask: "always" } }))).statusCode, 200);
+    assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/mcp/${httpId}/tools`, payload: { tool: off.name, ask: "auto" } }))).statusCode, 403);
+    assert.equal(connectors.view(httpId)!.enabled, false);
+  });
+
+  it("marks a server the phone saved, switches it off when the phone moves it, and the Mac app's save clears the mark", async () => {
+    const added = await app.inject(phone({ method: "POST", url: "/api/connectors/mcp", payload: { name: "Marked", transport: "http", url: "https://mcp.example.com/mcp", headers: ["X-Api-Key"] } }));
+    const id = (added.json() as ConnectorView).id;
+    assert.equal(connectors.view(id)!.mcp!.changedBy, "phone");
+    assert.ok(connectors.view(id)!.mcp!.changedAt);
+    assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { enabled: true } }))).statusCode, 200);
+    await app.inject(phone({ method: "PUT", url: `/api/connectors/mcp/${id}`, payload: { name: "Marked", transport: "http", url: "https://other.example.com/mcp", headers: ["X-Api-Key"] } }));
+    assert.equal(connectors.view(id)!.enabled, false);
+    await app.inject({ method: "PUT", url: `/api/connectors/mcp/${id}`, headers: MAC, payload: { name: "Marked", transport: "http", url: "https://other.example.com/mcp", headers: ["X-Api-Key"] } });
+    assert.equal(connectors.view(id)!.mcp!.changedBy, null);
+    // Now the Mac app's: the phone can't switch it on.
+    assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { enabled: true } }))).statusCode, 403);
+    await app.inject(phone({ method: "DELETE", url: `/api/connectors/${id}` }));
   });
 
   it("still lets the Mac app do all of it", async () => {
@@ -230,9 +254,41 @@ describe("a paired phone and MCP servers", () => {
     assert.equal((await app.inject(phone({ method: "PUT", url: `/api/connectors/${id}/secrets`, payload: { token: "x" } }))).statusCode, 403);
   });
 
-  it("phoneServerProblem: https on another machine only", () => {
+  it("a phone's server never connects to a name that resolves to this Mac, and its error holds no answer text", { timeout: 30_000 }, async () => {
+    const config = { name: "Rebound", transport: "http" as const, command: "", args: [], url: `http://rebound.example:${port}/mcp`, env: [], headers: [] };
+    const guard = { resolve: async () => [{ address: "127.0.0.1", family: 4 }] };
+    const fromPhone = createMcpClient(config, { secret: () => undefined, cwd: dir, fromPhone: true, guard });
+    await assert.rejects(fromPhone.list(), (error: Error) => error.message === "Couldn't reach it.");
+    await fromPhone.shutdown();
+    // The same server is there: the Mac app's own client reaches it.
+    const fromMac = createMcpClient({ ...config, url: `http://127.0.0.1:${port}/mcp` }, { secret: () => undefined, cwd: dir });
+    assert.ok((await fromMac.list()).tools.length > 0);
+    await fromMac.shutdown();
+    assert.equal(phoneSafeError(new Error("Error POSTing to endpoint (HTTP 404): <html>secret page</html>")), "Couldn't reach it (HTTP 404).");
+  });
+
+  it("phoneServerProblem: https on the internet only, however the address is written", () => {
     assert.equal(phoneServerProblem({ transport: "http", url: "https://mcp.example.com" }), null);
-    assert.equal(phoneServerProblem({ transport: "http", url: "https://studio.tail1234.ts.net/mcp" }), null);
+    assert.equal(phoneServerProblem({ transport: "http", url: "https://8.8.8.8/mcp" }), null);
+    for (const url of [
+      "https://studio.tail1234.ts.net/mcp",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[::]/",
+      "https://localhost./",
+      "https://0x7f000001/",
+      "https://2130706433/",
+      "https://10.0.0.5/",
+      "https://172.16.3.4/",
+      "https://192.168.1.10/",
+      "https://100.64.0.1/",
+      "https://169.254.169.254/",
+      "https://[fc00::1]/",
+      "https://[fd12:3456::1]/",
+      "https://printer.local/",
+      "https://nas/",
+    ]) {
+      assert.match(phoneServerProblem({ transport: "http", url }) ?? "allowed", /Mac/, url);
+    }
     assert.match(phoneServerProblem({ transport: "stdio" })!, /Mac app/);
     assert.match(phoneServerProblem({ transport: "http", url: "http://100.64.1.2/mcp" })!, /https/);
     assert.match(phoneServerProblem({ transport: "http", url: "https://sub.localhost/mcp" })!, /Mac/);

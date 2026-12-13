@@ -6,6 +6,7 @@ import { redactText, type ConnectorStore } from "../store.ts";
 import type { ConnectorAdapter, McpToolView, McpView } from "../types.ts";
 import { actionIds, mcpAdapter, serverId, serverSecrets, tierFor, toolClass } from "./adapter.ts";
 import { createMcpClient, plainError, type McpClient, type McpListing } from "./client.ts";
+import { phoneServerProblem } from "./phone.ts";
 import {
   checkServerInput,
   commandLine,
@@ -77,6 +78,8 @@ export function createMcpServers(deps: {
   function clientOf(entry: Entry): McpClient {
     entry.client ??= createMcpClient(entry.config, {
       secret: (key) => deps.secrets.get(entry.id, key),
+      // Saved from the phone: internet addresses only, checked at every connection, and no answer text in errors.
+      ...(entry.config.changedBy === "phone" ? { fromPhone: true } : {}),
       cwd: folderOf(entry),
       ...(deps.idleMs !== undefined ? { idleMs: deps.idleMs } : {}),
       ...(deps.baseEnv ? { baseEnv: deps.baseEnv } : {}),
@@ -179,10 +182,21 @@ export function createMcpServers(deps: {
     await client?.shutdown().catch(() => undefined);
   }
 
+  /**
+   * The paired phone may switch this server on, let it change things, test it and turn its tools on: only a
+   * server the phone itself saved, at an https address on the internet (reached through the guarded fetch).
+   * A server the owner added in the Mac app (on this Mac, their network, or anywhere) is the Mac app's.
+   */
+  function phoneMay(id: string): boolean {
+    const config = servers.get(id)?.config;
+    return !!config && config.transport === "http" && config.changedBy === "phone" && phoneServerProblem(config) === null;
+  }
+
   return {
     has: (id: string) => servers.has(id),
     /** How a server is reached: "stdio" runs a command on this Mac, "http" goes to an address. */
     transportOf: (id: string): McpServerConfig["transport"] | null => servers.get(id)?.config.transport ?? null,
+    phoneMay,
 
     view(id: string): McpView | undefined {
       const entry = servers.get(id);
@@ -202,6 +216,8 @@ export function createMcpServers(deps: {
         server: config.server ? { ...config.server } : null,
         testedAt: config.testedAt,
         running: entry.client?.running() ?? false,
+        changedBy: config.changedBy ?? null,
+        changedAt: config.changedBy ? (config.changedAt ?? null) : null,
       };
     },
 
@@ -209,11 +225,20 @@ export function createMcpServers(deps: {
      * Saves a new server (the Mac app only; routes.ts checks). It starts off, with changes off and no tools
      * until the owner runs Test. Nothing runs here.
      */
-    add(input: McpServerInput): { ok: true; id: string } | { ok: false; error: string } {
+    add(input: McpServerInput, from: { phone?: boolean } = {}): { ok: true; id: string } | { ok: false; error: string } {
       const checked = checkServerInput(input);
       if (!checked.ok) return checked;
       const id = serverId(checked.server.name, (candidate) => deps.taken(candidate) || servers.has(candidate) || deps.registry.get(candidate) !== undefined);
-      const config: McpServerConfig = { ...checked.server, tools: [], picks: {}, resources: [], prompts: [], server: null, testedAt: null };
+      const config: McpServerConfig = {
+        ...checked.server,
+        tools: [],
+        picks: {},
+        resources: [],
+        prompts: [],
+        server: null,
+        testedAt: null,
+        ...(from.phone ? { changedBy: "phone" as const, changedAt: new Date(deps.now()).toISOString() } : {}),
+      };
       const entry: Entry = { id, install: randomBytes(6).toString("hex"), installedAt: new Date(deps.now()).toISOString(), config, client: null };
       // Anything left under this id from before goes first.
       deps.store.forget(id);
@@ -230,13 +255,19 @@ export function createMcpServers(deps: {
      * Changes how a server is reached (the Mac app only). Its connection closes; tools it listed stay, with
      * their picks, until the next Test. A secret whose name went is dropped from memory.
      */
-    async edit(id: string, input: McpServerInput): Promise<{ ok: true; dropped: string[] } | { ok: false; error: string; reason?: "not-found" }> {
+    async edit(
+      id: string,
+      input: McpServerInput,
+      from: { phone?: boolean } = {},
+    ): Promise<{ ok: true; dropped: string[]; moved: boolean } | { ok: false; error: string; reason?: "not-found" }> {
       const entry = servers.get(id);
       if (!entry) return { ok: false, error: "There's no MCP server by that name.", reason: "not-found" };
       const checked = checkServerInput(input);
       if (!checked.ok) return checked;
       const before = entry.config;
-      const next = { ...before, ...checked.server };
+      // Saved from the phone, it's the phone's (guarded) until the Mac app saves it again.
+      const { changedBy: _was, changedAt: _when, ...kept } = before;
+      const next: McpServerConfig = { ...kept, ...checked.server, ...(from.phone ? { changedBy: "phone" as const, changedAt: new Date(deps.now()).toISOString() } : {}) };
       const reached = (config: McpServerConfig) => JSON.stringify([config.transport, config.command, config.args, config.url, config.env, config.headers]);
       const moved = reached(before) !== reached(next);
       // Another program or address is another server: what was turned on for the old one starts over.
@@ -249,14 +280,16 @@ export function createMcpServers(deps: {
       for (const key of before.headers) if (!next.headers.includes(key) || hostMoved) dropped.push(headerSecret(key));
       for (const key of dropped) deps.secrets.set(id, key, null);
       entry.config = replaced ? { ...next, tools: [], picks: {}, resources: [], prompts: [], server: null, testedAt: null } : moved ? { ...next, testedAt: null } : next;
-      if (moved) {
+      const guardChanged = (before.changedBy === "phone") !== (next.changedBy === "phone");
+      if (moved || guardChanged) {
         await closeClient(entry);
+        entry.client = null;
         deps.dropPending(id);
       }
       save(entry);
       mount(entry);
       deps.notify(id);
-      return { ok: true, dropped };
+      return { ok: true, dropped, moved };
     },
 
     /**
@@ -292,13 +325,12 @@ export function createMcpServers(deps: {
       const pick = entry.config.picks[tool] ?? { enabled: false, ask: "auto" as const };
       const next: McpToolPick = { enabled: body.enabled ?? pick.enabled, ask: body.ask ?? pick.ask };
       if (next.enabled === pick.enabled && next.ask === pick.ask) return { ok: true };
-      // The owner's paired phone may turn on a tool of a server at a web address, never one that runs on this Mac.
-      const phoneMayRaise = !!from.device && entry.config.transport === "http";
-      if (!from.native && phoneMayRaise && next.ask === "never" && pick.ask !== "never") {
-        return { ok: false, error: "Letting a tool run with no yes is set in the Mac app.", reason: "native-only" };
-      }
-      if (!from.native && !phoneMayRaise) {
-        if (next.enabled && !pick.enabled) return { ok: false, error: "Turning a tool on is done in the Mac app.", reason: "native-only" };
+      if (!from.native) {
+        // The owner's paired phone may turn on a tool only of a server it saved itself, at an internet address
+        // (`phoneMay`); never one on this Mac or the owner's network, never one the Mac app added.
+        const phoneMayRaise = !!from.device && phoneMay(id);
+        if (next.enabled && !pick.enabled && !phoneMayRaise) return { ok: false, error: "Turning a tool on is done in the Mac app.", reason: "native-only" };
+        // Asking less is the Mac app's, whoever asks.
         if (ASK_RANK[next.ask] < ASK_RANK[pick.ask]) {
           return { ok: false, error: next.ask === "never" ? "Letting a tool run with no yes is set in the Mac app." : "Making a tool ask less is set in the Mac app.", reason: "native-only" };
         }

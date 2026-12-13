@@ -55,6 +55,13 @@ export type McpServerConfig = {
   prompts: string[];
   server: { name: string; version: string } | null;
   testedAt: string | null;
+  /**
+   * Saved (added or its address changed) from the owner's paired phone, and when: reached only through the
+   * guarded fetch (internet addresses only), and the phone's rights reach only these. Cleared when the Mac app
+   * saves it.
+   */
+  changedBy?: "phone";
+  changedAt?: string;
 };
 
 export const ENV_PREFIX = "env_";
@@ -211,5 +218,6 @@ export function readConfig(text: string): McpServerConfig | null {
     prompts: strings(value.prompts),
     server: value.server && typeof value.server.name === "string" ? { name: value.server.name, version: String(value.server.version ?? "") } : null,
     testedAt: typeof value.testedAt === "string" ? value.testedAt : null,
+    ...(value.changedBy === "phone" ? { changedBy: "phone" as const, changedAt: typeof value.changedAt === "string" ? value.changedAt : "" } : {}),
   };
 }

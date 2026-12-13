@@ -4,6 +4,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { createGuardedFetch, type GuardOptions } from "../builtin/http.ts";
 import type { McpServerConfig, McpToolInfo } from "./config.ts";
 import { shortText, simplifySchema } from "./schema.ts";
 
@@ -90,7 +91,23 @@ export type McpClientOptions = {
   idleMs?: number;
   /** For tests: the hub's environment as the child would have seen it. */
   baseEnv?: NodeJS.ProcessEnv;
+  /**
+   * Saved from the paired phone: every connection goes through the guarded fetch (internet addresses only,
+   * each resolved address checked as it connects), and a failure to connect says only that, with the HTTP
+   * status, never what the address answered.
+   */
+  fromPhone?: boolean;
+  /** For tests: the guard's name lookup and this machine's addresses. */
+  guard?: Pick<GuardOptions, "resolve" | "ownAddresses">;
 };
+
+/** What a phone is told when its server can't be reached: no answer text, no network detail. */
+export function phoneSafeError(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if ((error as { code?: unknown })?.code === -32001 || /timed out|timeout/i.test(text)) return "It didn't answer in time.";
+  const status = (error as { status?: unknown; code?: unknown })?.status ?? /\bHTTP (\d{3})\b/.exec(text)?.[1];
+  return status && /^\d{3}$/.test(String(status)) ? `Couldn't reach it (HTTP ${status}).` : "Couldn't reach it.";
+}
 
 /** A start that finished after a drop or shutdown (internal: never reaches the owner as is). */
 class StaleStart extends Error {}
@@ -132,6 +149,9 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
   /** A stdio server still starting: stopped too if the hub exits before it's connected. */
   let starting: StdioClientTransport | null = null;
   const idleMs = opts.idleMs ?? IDLE_MS;
+  // A phone's server: one guarded fetch for its connections (long-lived streams get minutes, not the guard's usual seconds).
+  const guarded = opts.fromPhone ? (createGuardedFetch({ reach: "public", timeoutMs: 5 * 60_000, ...opts.guard }) as unknown as typeof fetch) : null;
+  const fetchFor = () => cappedFetch(MAX_RESPONSE_BYTES, guarded ?? fetch);
 
   const missing = () => [...config.env.map((key) => `env_${key}`), ...config.headers.map((key) => `header_${key}`)].filter((key) => !opts.secret(key));
 
@@ -201,7 +221,7 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     } else {
       const url = new URL(config.url);
       try {
-        const http = new StreamableHTTPClientTransport(url, { requestInit: headerInit(), fetch: cappedFetch() });
+        const http = new StreamableHTTPClientTransport(url, { requestInit: headerInit(), fetch: fetchFor() });
         await withDeadline(made.connect(http, { timeout }), timeout + 1000, "The server");
         if (await stale(http, null)) throw new StaleStart(closed ? "The hub is stopping." : "It was stopped while it started.");
         transport = http;
@@ -210,7 +230,7 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
         await made.close().catch(() => undefined);
         if (closed || started !== generation) throw new Error(closed ? "The hub is stopping." : "It was stopped while it started.");
         // An older server speaks the HTTP+SSE transport: the SDK's own fallback order.
-        const sse = new SSEClientTransport(url, { requestInit: headerInit(), fetch: cappedFetch() });
+        const sse = new SSEClientTransport(url, { requestInit: headerInit(), fetch: fetchFor() });
         const again = new Client({ name: "nefarith", version: "1.0.0" }, { capabilities: {} });
         try {
           await withDeadline(again.connect(sse, { timeout }), timeout + 1000, "The server");
@@ -251,7 +271,11 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
     if (closed) throw new Error("The hub is stopping.");
     if (client) return client;
     if (!connecting) {
-      const start: Promise<Client> = open().finally(() => {
+      const start: Promise<Client> = open()
+        .catch((error: unknown) => {
+          throw opts.fromPhone ? new Error(phoneSafeError(error)) : error;
+        })
+        .finally(() => {
         if (connecting === start) connecting = null;
       });
       connecting = start;

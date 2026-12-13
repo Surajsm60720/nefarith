@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Connectors } from "../gateway.ts";
 import { MCP_ASK_MODES, serverInput } from "./config.ts";
+import { phoneServerProblem } from "./phone.ts";
 
 /**
  * /api/connectors/mcp…: MCP servers in Settings › Connections (docs/apps/mcp.md).
@@ -26,25 +27,7 @@ const toolBody = z
   })
   .strict();
 
-/**
- * Why the phone may not save this server, or null: it must be at an https address on another machine.
- * Plain http, this Mac's own addresses and anything that runs a command stay with the Mac app.
- */
-export function phoneServerProblem(input: { transport: string; url?: string }): string | null {
-  if (input.transport !== "http") return "Servers that run a command on the Mac are added in the Mac app.";
-  let url: URL;
-  try {
-    url = new URL((input.url ?? "").trim());
-  } catch {
-    return null; // checkServerInput says what's wrong with it
-  }
-  if (url.protocol !== "https:") return "From the phone, a server's address must start with https://.";
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0.0.0.0" || /^127\./.test(host) || host.startsWith("::ffff:127.")) {
-    return "A server on the Mac itself is added in the Mac app.";
-  }
-  return null;
-}
+export { phoneServerProblem } from "./phone.ts";
 
 export function registerMcpRoutes(
   app: FastifyInstance,
@@ -63,7 +46,8 @@ export function registerMcpRoutes(
 
   const phone = (request: FastifyRequest) => !deps.native(request) && (deps.device?.(request) ?? false);
   const phoneRefused = (reply: FastifyReply, error: string) => reply.code(403).send({ error, reason: "native-only" });
-  const stdioFromPhone = (request: FastifyRequest) => phone(request) && connectors.mcpTransport(idOf(request)) === "stdio";
+  /** From the phone, and the server isn't one the phone saved at an internet address: the Mac app's. */
+  const notPhones = (request: FastifyRequest) => phone(request) && !connectors.mcpPhoneMay(idOf(request));
 
   app.post("/api/connectors/mcp", async (request, reply) => {
     if (!deps.native(request) && !phone(request)) return nativeOnly(reply);
@@ -73,7 +57,7 @@ export function registerMcpRoutes(
       const why = phoneServerProblem(parsed.data);
       if (why) return phoneRefused(reply, why);
     }
-    const result = connectors.addMcpServer(parsed.data);
+    const result = connectors.addMcpServer(parsed.data, { phone: phone(request) });
     if (!result.ok) return invalid(reply, result.error);
     return result.connector;
   });
@@ -89,7 +73,7 @@ export function registerMcpRoutes(
       const why = phoneServerProblem(parsed.data);
       if (why) return phoneRefused(reply, why);
     }
-    const result = await connectors.editMcpServer(idOf(request), parsed.data);
+    const result = await connectors.editMcpServer(idOf(request), parsed.data, { phone: phone(request) });
     if (!result.ok) return result.reason === "not-found" ? notFound(reply) : invalid(reply, result.error);
     return result.connector;
   });
@@ -97,8 +81,11 @@ export function registerMcpRoutes(
   /** Runs (or reaches) the server and lists its tools; the connector's view comes back with them. */
   const test = async (request: FastifyRequest, reply: FastifyReply) => {
     const id = idOf(request);
-    // Testing a stdio server runs its command: not from the phone.
-    if (stdioFromPhone(request)) return phoneRefused(reply, "This server runs a command on the Mac, so it's tested in the Mac app.");
+    // Testing a stdio server runs its command, and one at a Mac-added address reaches what the Mac can: not from the phone.
+    if (notPhones(request)) {
+      if (!connectors.mcpTransport(id)) return notFound(reply);
+      return phoneRefused(reply, "This server was added in the Mac app, so it's tested there.");
+    }
     const result = await connectors.testMcpServer(id);
     if (!result) return notFound(reply);
     if (!result.ok) return reply.code(502).send({ error: result.error, reason: "unreachable", connector: connectors.view(id) });

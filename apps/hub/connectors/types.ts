@@ -442,6 +442,9 @@ export type McpView = {
   testedAt: string | null;
   /** Its process (or session) is open now. */
   running: boolean;
+  /** Saved from the paired phone (added, or its address changed), and when; null once the Mac app saves it. */
+  changedBy: "phone" | null;
+  changedAt: string | null;
 };
 
 export type ConnectorsView = {
