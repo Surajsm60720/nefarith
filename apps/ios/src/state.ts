@@ -177,7 +177,9 @@ talk.addOnEventListener((name, data) => {
         streaming = ''
         setVoice({ phase, heard: '', caption: '', conversing: true, touch: false })
       } else {
-        setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}) })
+        // `touch` only lives while a touch line is speaking; any other phase ends it, so it can't
+        // linger into a reply.
+        setVoice({ phase, ...(phase === 'speaking' ? {} : { touch: false }), ...(payload.agentId ? { agentId: String(payload.agentId) } : {}) })
       }
       break
     }

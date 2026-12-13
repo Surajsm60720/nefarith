@@ -17,8 +17,10 @@ import { ConnectionsTab, ConnectorsScreen } from './screens/settings/ConnectorsS
 import { LanguageScreen } from './screens/settings/LanguageScreen'
 import { NicknamesScreen } from './screens/settings/NicknamesScreen'
 import type { MemoryFilter, MemoryKind } from './library'
+import { startConnectionChecks } from './connectionCheck'
 import { getState, refreshConnection, useApp } from './state'
 import { getSyncState, onSyncState, reconnectNow, startSync, stopSync } from './sync'
+import { talk } from './talk'
 import { startVoiceRoute } from './voiceRoute'
 
 export type RootRoutes = {
@@ -62,43 +64,34 @@ function getConnectionState() {
   return getState().connection.state
 }
 
-/** 3 s for the first half minute offline, then 10 s; 30 s once it answers. */
-export function nextCheckMs(state: string, misses: number): number {
-  if (state === 'online' || state === 'unauthorized' || state === 'unpaired') return 30_000
-  return misses <= 10 ? 3_000 : 10_000
-}
-
 export function App() {
   const paired = useApp((s) => s.connection.state !== 'unpaired')
   const online = useApp((s) => s.connection.state === 'online')
 
-  // Check the hub now and then: every 30 s while it answers (addresses change: Wi‑Fi to
-  // cellular, Tailscale on and off), and every few seconds while it doesn't, so the app
-  // connects on its own soon after the Mac wakes or the hub starts.
+  // Check the hub now and then (connectionCheck.ts): every few seconds while it doesn't answer,
+  // so the app connects on its own soon after the Mac wakes or the hub starts; never in the
+  // background.
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let misses = 0
-    let stopped = false
-    const check = async () => {
-      timer = null
-      const connection = await refreshConnection()
-      if (stopped) return
-      misses = connection.state === 'offline' ? misses + 1 : 0
-      timer = setTimeout(() => void check(), nextCheckMs(connection.state, misses))
-    }
-    void check()
+    const checks = startConnectionChecks(refreshConnection)
     // The live stream got through while the app still thought the hub was away: check now.
     const unsubscribe = onSyncState(() => {
-      const state = getSyncState()
-      if (state === 'live' && getConnectionState() !== 'online' && timer) {
-        clearTimeout(timer)
-        void check()
+      if (getSyncState() === 'live' && getConnectionState() !== 'online') checks.checkNow()
+    })
+    const app = talk.addOnEventListener((name, raw) => {
+      if (name !== 'app') return
+      let state = ''
+      try {
+        state = String((JSON.parse(raw) as { state?: unknown }).state ?? '')
+      } catch {
+        return
       }
+      if (state === 'background') checks.pause()
+      else if (state === 'active') checks.resume()
     })
     return () => {
-      stopped = true
-      if (timer) clearTimeout(timer)
+      checks.stop()
       unsubscribe()
+      app.remove()
     }
   }, [])
 
