@@ -304,8 +304,10 @@ describe("rig fallbacks", () => {
     const ap = fillPost(rigPost(ALEXIA_RIG)!, v);
     expect(ap.values[ap.ids.indexOf("ParamBodyAngleX")]).toBeCloseTo(3);
     expect(rigPost(CINCAU_RIG)).toBeNull();
-    // TUBASA's arms are plain parameters: driven directly.
-    expect(rigValues(TUBASA_RIG, v).Param69).toBeCloseTo(0.5);
+    // TUBASA's physics holds her arms near rest, so her arm pose also goes on after it.
+    expect(rigValues(TUBASA_RIG, v).Param69).toBeUndefined();
+    const tp = fillPost(rigPost(TUBASA_RIG)!, v);
+    expect(tp.values[tp.ids.indexOf("Param69")]).toBeCloseTo(0.5);
   });
 });
 
