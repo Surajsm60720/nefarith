@@ -84,6 +84,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
         window.title = "Nefarith"
         window.backgroundColor = NSColor(Theme.night)
         window.minSize = NSSize(width: 720, height: 520)
