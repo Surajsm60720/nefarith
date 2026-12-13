@@ -313,7 +313,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(mount.clientWidth * dpr));
       const height = Math.max(1, Math.round(mount.clientHeight * dpr));
-      if (canvas.width !== width || canvas.height !== height) {
+      const sized = canvas.width !== width || canvas.height !== height;
+      if (sized) {
         canvas.width = width;
         canvas.height = height;
       }
@@ -324,7 +325,11 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
           ? faceMatrix(haru.face, width / height, FACE_SHARE * (f.faceScale ?? 1), FACE_Y + (f.faceY ?? 0))
           : portraitMatrix(haru.bounds, width / height, f.top, f.span);
       }
+      // A new size clears the canvas. Resize observers run after this frame's draw and before
+      // the paint, so draw again now, or a side view opening shows a blank frame.
+      if (sized) redrawNow?.(performance.now());
     }
+    let redrawNow: ((now: number) => void) | null = null;
     const observer = new ResizeObserver(() => resize());
     observer.observe(mount);
     resize();
@@ -635,6 +640,10 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
+      drawFrame(now);
+    };
+    /** One frame: also called straight from a resize, since resizing the canvas clears it. */
+    function drawFrame(now: number) {
       const dt = Math.min(Math.max((now - last) / 1000, 0), 0.1);
       last = now;
       t += dt;
@@ -814,7 +823,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
           touch: { press: press.active ? `${press.mode}:${press.zone ?? "off"}` : null, pat: pat.value, patLevel: pat.level(), dragging, offset: [offX.x, offY.x], follow, recoil, away },
         };
       }
-    };
+    }
+    redrawNow = drawFrame;
     frame = requestAnimationFrame(tick);
 
     return () => {
