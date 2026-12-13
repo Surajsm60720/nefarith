@@ -217,6 +217,12 @@ struct McpServerCard: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
+                        if mcp.changedOnPhone {
+                            Text("Changed from your phone. Check the address before you add a token, then save it here to use it.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 } trailing: {
                     Button("Edit…") {

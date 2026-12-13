@@ -398,8 +398,12 @@ struct Mcp: Decodable, Sendable, Equatable {
     /// When its tools were last listed; nil before the first Test.
     var testedAt: String?
     var running: Bool = false
+    /// "phone" when a paired phone last changed it (it's switched off until you save it here).
+    var changedBy: String?
+    var changedAt: String?
 
     var onThisMac: Bool { transport == "stdio" }
+    var changedOnPhone: Bool { changedBy == "phone" }
 
     struct Server: Decodable, Sendable, Equatable {
         var name: String
