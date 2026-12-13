@@ -615,7 +615,7 @@ private struct VoicePane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             VoicesPanel()
-            SpeechPanel()
+            SpeechPanel(showsCache: true)
             TalkOverCard()
             SettingsCard(title: "Speech recognition", footer: "Speech is turned into text on this Mac by Qwen3-ASR. Audio isn't kept.") {
                 CardRow(divider: false) {

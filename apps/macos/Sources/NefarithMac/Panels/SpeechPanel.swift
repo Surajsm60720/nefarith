@@ -4,6 +4,14 @@ import SwiftUI
 /// Used by setup (Speaking) and Settings › Voice.
 struct SpeechPanel: View {
     @Environment(AppModel.self) private var model
+    /// Settings › Voice shows the saved speech size; setup leaves it out.
+    var showsCache = false
+    /// The hub's voice clip cache size in MB; nil until the hub answers.
+    @State private var cacheMB: Int?
+    @State private var cacheError: String?
+
+    /// The sizes offered, in MB. The hub takes 32–8192; 512 is its default.
+    private static let cacheSizes = [128, 256, 512, 1024, 2048, 4096]
 
     var body: some View {
         @Bindable var prefs = model.prefs
@@ -22,6 +30,30 @@ struct SpeechPanel: View {
                         .labelsHidden()
                         .toggleStyle(.flow)
                 }
+            }
+
+            if showsCache {
+                SettingsCard(title: "Saved speech", footer: cacheError ?? "Lines she has said before are kept on this Mac, so they play at once, even after a restart. When it's full, the ones used longest ago go first.") {
+                    CardRow(divider: false) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Space for saved speech")
+                            Text(cacheMB == nil ? "Available once Nefarith has started." : "More space keeps more lines ready.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } trailing: {
+                        Picker("Space for saved speech", selection: Binding(
+                            get: { cacheMB ?? 512 },
+                            set: { setCache($0) })) {
+                            ForEach(Self.cacheSizes(including: cacheMB), id: \.self) { mb in
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(mb) * 1_048_576, countStyle: .memory)).tag(mb)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(cacheMB == nil)
+                    }
+                }
+                .task { await loadCache() }
             }
 
             SettingsCard(title: "How you'll talk to them", footer: hearingFooter) {
@@ -55,6 +87,31 @@ struct SpeechPanel: View {
         model.services.voice == .attached
             ? "The voice server was started in Terminal. Restart it there for this to apply."
             : nil
+    }
+
+    /// The offered sizes, plus the hub's own value if it was set to something else.
+    private static func cacheSizes(including current: Int?) -> [Int] {
+        guard let current, !cacheSizes.contains(current) else { return cacheSizes }
+        return (cacheSizes + [current]).sorted()
+    }
+
+    private func loadCache() async {
+        guard let hub = try? await SharedSettings.fetch() else { return }
+        cacheMB = hub.voiceCacheMB?.value
+    }
+
+    private func setCache(_ mb: Int) {
+        let before = cacheMB
+        cacheMB = mb
+        cacheError = nil
+        Task {
+            do {
+                try await SharedSettings.setVoiceCacheMB(mb)
+            } catch {
+                cacheMB = before
+                cacheError = "Couldn't change it: Nefarith's hub isn't answering. Try again in a moment."
+            }
+        }
     }
 
     /// The voice server reads this when it starts, so a running one is restarted.

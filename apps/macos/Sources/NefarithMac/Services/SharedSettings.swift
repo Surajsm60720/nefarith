@@ -27,6 +27,12 @@ struct HubSettings: Decodable, Sendable {
     /// Missing on a hub from before the speaking and language settings.
     let speakReplies: ResolvedBool?
     let replyLanguage: Resolved?
+    struct ResolvedInt: Decodable, Sendable {
+        let value: Int
+        let source: String
+    }
+    /// The voice clip cache on disk, in MB. Missing on a hub from before it.
+    let voiceCacheMB: ResolvedInt?
 }
 
 enum SharedSettings {
@@ -64,6 +70,11 @@ enum SharedSettings {
             // Only if nothing newer was chosen meanwhile.
             model.prefs.unsentSettings.subtract(sentAndCurrent([key: value], model.prefs))
         }
+    }
+
+    /// How much disk the hub may use for saved voice clips, in MB (32–8192).
+    static func setVoiceCacheMB(_ mb: Int) async throws {
+        try await send(try JSONSerialization.data(withJSONObject: ["voiceCacheMB": mb]))
     }
 
     /// The chat backend every surface uses. Keys never go here: they reach the hub as
