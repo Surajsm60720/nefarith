@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
 import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, usePalette, type Palette } from '../../components/ui'
@@ -6,7 +7,7 @@ import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
 import { ConnectorIcon } from './ConnectorIcon'
-import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorSync } from './shared'
+import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorMcp, type ConnectorSync } from './shared'
 
 /**
  * One connector, as on the Mac's Settings › Connections page for it: its switch, the account,
@@ -140,7 +141,18 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
         </Section>
       ) : null}
 
-      {reads.length ? (
+      {connector.mcp ? (
+        <McpSection
+          connector={connector}
+          mcp={connector.mcp}
+          onChanged={(next) => {
+            if (list.state.kind === 'ready') list.set({ ...list.state.value, connectors: list.state.value.connectors.map((c) => (c.id === next.id ? next : c)) })
+          }}
+          onReload={() => void list.reload()}
+        />
+      ) : null}
+
+      {reads.length && !connector.mcp ? (
         <Section header="What she can look up">
           {reads.map((action, index) => (
             <Row key={action.id} title={action.summary || action.description || action.id} last={index === reads.length - 1} />
@@ -148,7 +160,7 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
         </Section>
       ) : null}
 
-      {changes.length ? (
+      {changes.length && !connector.mcp ? (
         <Section header="What she can change">
           {changes.map((action, index) => (
             <Row key={action.id} title={action.summary || action.description || action.id} value={action.tier === 'write' ? 'Asks first' : 'Draft'} last={index === changes.length - 1} />
@@ -170,7 +182,123 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
           {check ? <RowNote text={check.ok ? (check.detail ?? 'It answered.') : (check.error ?? 'It failed.')} tone={check.ok ? 'quiet' : 'problem'} /> : null}
         </View>
       </Section>
+
+      {connector.mcp || connector.kind === 'plugin' || connector.plugin ? <RemoveSection connector={connector} /> : null}
     </SubPage>
+  )
+}
+
+/**
+ * An MCP server: where it is, its tools (each on or off), Test to list them again and, for a
+ * server at a web address, Edit. One that runs a command on the Mac is changed and tested there.
+ */
+function McpSection({ connector, mcp, onChanged, onReload }: { connector: Connector; mcp: ConnectorMcp; onChanged: (next: Connector) => void; onReload: () => void }) {
+  const palette = usePalette()
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const remote = mcp.transport === 'http'
+
+  const test = async () => {
+    setTesting(true)
+    setResult(null)
+    try {
+      const body = await hubJson<{ tools?: unknown[] }>(`/api/connectors/mcp/${encodeURIComponent(connector.id)}/test`, { method: 'POST', body: {} })
+      const count = body.tools?.length ?? 0
+      setResult({ ok: true, text: `${count} ${count === 1 ? 'tool' : 'tools'} found.` })
+    } catch (error) {
+      setResult({ ok: false, text: messageOf(error) })
+    }
+    setTesting(false)
+    onReload()
+  }
+
+  const setTool = async (tool: string, enabled: boolean) => {
+    setProblem(null)
+    try {
+      onChanged(await hubJson<Connector>(`/api/connectors/mcp/${encodeURIComponent(connector.id)}/tools`, { method: 'PATCH', body: { tool, enabled } }))
+    } catch (error) {
+      setProblem(messageOf(error))
+    }
+  }
+
+  return (
+    <>
+      <Section
+        header="Server"
+        footer={remote ? (mcp.headers?.length ? `Sends ${mcp.headers.join(', ')}. Header values are set on your Mac.` : undefined) : 'It runs a command on your Mac, so it’s changed and tested in the Mac app.'}
+      >
+        {remote ? <Row title="Address" detail={mcp.url} last={false} /> : <Row title="Runs on your Mac" detail={mcp.commandLine} last={false} />}
+        <Row
+          title={mcp.server ? `${mcp.server.name} ${mcp.server.version}`.trim() : 'Not tested yet'}
+          detail={mcp.testedAt ? `Tools listed ${relativeTime(mcp.testedAt)}` : remote ? 'Test it to list its tools.' : undefined}
+          last
+        />
+      </Section>
+      {remote ? (
+        <View layout={{ flexDirection: 'row', gap: space.s }}>
+          <View layout={{ flex: 1 }}>
+            <Button title={testing ? 'Testing…' : 'Test'} symbol="arrow.clockwise" disabled={testing} onPress={() => void test()} />
+          </View>
+          <View layout={{ flex: 1 }}>
+            <Button title="Edit" symbol="pencil" onPress={() => navigation.push('McpServerEdit', { id: connector.id })} />
+          </View>
+        </View>
+      ) : null}
+      {result ? <Callout symbol={result.ok ? 'checkmark.circle.fill' : 'exclamationmark.triangle.fill'} text={result.text} color={result.ok ? palette.good : palette.warn} /> : null}
+      {problem ? <Callout symbol="exclamationmark.triangle.fill" text={problem} color={palette.warn} /> : null}
+      {mcp.tools.length ? (
+        <Section header="Tools" footer={remote ? 'Tools that change something read the change back and wait for your yes.' : 'Turning a tool on is done in the Mac app.'}>
+          {mcp.tools.map((tool, index) => (
+            <Row
+              key={tool.name}
+              title={tool.title || tool.name}
+              detail={[tool.kind === 'change' ? 'Changes something' : 'Looks up', tool.ask === 'always' ? 'always asks' : null].filter(Boolean).join(' · ')}
+              right={remote || tool.enabled ? <Toggle on={tool.enabled} onChange={(on) => void setTool(tool.name, on)} /> : <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">Off</Text>}
+              last={index === mcp.tools.length - 1}
+            />
+          ))}
+        </Section>
+      ) : null}
+    </>
+  )
+}
+
+/** Remove a connector added from a manifest, or an MCP server (tap twice). Built-ins can only be turned off. */
+function RemoveSection({ connector }: { connector: Connector }) {
+  const palette = usePalette()
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+
+  const remove = async () => {
+    setBusy(true)
+    setProblem(null)
+    try {
+      await hubJson(`/api/connectors/${encodeURIComponent(connector.id)}`, { method: 'DELETE' })
+      navigation.goBack()
+    } catch (error) {
+      setProblem(messageOf(error))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <View layout={{ gap: space.s }}>
+      {problem ? <Callout symbol="exclamationmark.triangle.fill" text={problem} color={palette.warn} /> : null}
+      <Button
+        title={confirm ? 'Tap Again to Remove' : connector.mcp ? 'Remove Server' : 'Remove Connector'}
+        symbol="trash"
+        destructive
+        prominent={confirm}
+        tint={confirm ? palette.danger : undefined}
+        disabled={busy}
+        onPress={() => (confirm ? void remove() : setConfirm(true))}
+      />
+      <Footnote>Removed on your Mac too.</Footnote>
+    </View>
   )
 }
 

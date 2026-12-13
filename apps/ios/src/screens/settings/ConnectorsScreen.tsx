@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Callout, controlTint, Header, Page, Row, Section, SymbolTile, Toggle, useOnStage, usePalette } from '../../components/ui'
+import { Button, Callout, controlTint, Header, Page, Row, Section, SymbolTile, Toggle, useOnStage, usePalette } from '../../components/ui'
 import { RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
+import { useApp } from '../../state'
 import { CONNECTOR_TILE, ConnectorIcon, QUIET_TILE } from './ConnectorIcon'
 import { grouped, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
 
@@ -20,11 +21,30 @@ export function connectorLine(connector: Connector): string {
   return connector.statusText
 }
 
+/** MCP servers and connectors from a manifest: what kind, under the name. */
+export function connectorKindLine(connector: Connector): string | null {
+  if (connector.mcp) return connector.mcp.transport === 'http' ? 'MCP server' : 'MCP server on your Mac'
+  if (connector.kind === 'plugin' || connector.plugin) return 'From a manifest'
+  return null
+}
+
 /** The Connections tab: the same list under a page header, as Chats and Settings have. */
 export function ConnectionsTab() {
   const her = useOnStage()
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
+  const online = useApp((s) => s.connection.state === 'online')
   return (
-    <Page header={<Header symbol="powerplug.fill" title="Connections" subtitle="What they can look up for you" tint={controlTint(her)} />}>
+    <Page
+      header={
+        <Header
+          symbol="powerplug.fill"
+          title="Connections"
+          subtitle="What they can look up for you"
+          tint={controlTint(her)}
+          trailing={<Button title="Add" symbol="plus" small prominent tint={controlTint(her)} disabled={!online} onPress={() => navigation.push('AddConnector')} />}
+        />
+      }
+    >
       <ConnectorsList />
     </Page>
   )
@@ -97,7 +117,7 @@ function ConnectorsList() {
                 key={connector.id}
                 icon={<ConnectorIcon connector={connector} />}
                 title={connector.name}
-                detail={master.enabled ? connectorLine(connector) : 'Connectors are off'}
+                detail={[connectorKindLine(connector), master.enabled ? connectorLine(connector) : 'Connectors are off'].filter(Boolean).join(' · ')}
                 chevron
                 onPress={() => navigation.push('Connector', { id: connector.id, title: connector.name })}
                 last={index === group.connectors.length - 1}

@@ -11,6 +11,7 @@ import { ReminderEditScreen, RemindersScreen } from './screens/RemindersScreen'
 import { PairScreen } from './screens/PairScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { StageScreen } from './screens/StageScreen'
+import { AddConnectorScreen, McpServerEditScreen } from './screens/settings/AddConnectorScreen'
 import { ConnectorScreen } from './screens/settings/ConnectorScreen'
 import { ConnectionsTab, ConnectorsScreen } from './screens/settings/ConnectorsScreen'
 import { LanguageScreen } from './screens/settings/LanguageScreen'
@@ -37,6 +38,8 @@ export type RootRoutes = {
   Nicknames: undefined
   Connectors: undefined
   Connector: { id: string; title: string }
+  AddConnector: undefined
+  McpServerEdit: { id: string }
 }
 
 const Root = createStackNavigator<RootRoutes>()
@@ -131,6 +134,8 @@ export function App() {
         <Root.Screen name="Nicknames" component={NicknamesScreen} options={{ title: 'Nicknames' }} />
         <Root.Screen name="Connectors" component={ConnectorsScreen} options={{ title: 'Connections' }} />
         <Root.Screen name="Connector" component={ConnectorScreen} options={({ route }) => ({ title: route.params.title })} />
+        <Root.Screen name="AddConnector" component={AddConnectorScreen} options={{ title: 'Add a Connection', presentation: 'modal', sheetGrabberVisible: true }} />
+        <Root.Screen name="McpServerEdit" component={McpServerEditScreen} options={{ title: 'MCP Server', presentation: 'modal', sheetGrabberVisible: true }} />
       </Root.Navigator>
     </NavigationContainer>
   )

@@ -43,8 +43,8 @@ export type ConnectorSync = {
 export type Connector = {
   id: string
   name: string
-  /** 'plugin' when added from a file: it never borrows a built-in's logo. */
-  kind?: 'builtin' | 'plugin'
+  /** 'plugin' when added from a file, 'mcp' for an MCP server: neither borrows a built-in's logo. */
+  kind?: 'builtin' | 'plugin' | 'mcp'
   blurb: string
   category: string
   icon: string
@@ -62,6 +62,62 @@ export type Connector = {
   lastError: string | null
   /** LifeOS: its sync folder and snapshot; absent for every other connector. */
   sync?: ConnectorSync | null
+  /** Set when it was added from a manifest file (it can be removed). */
+  plugin?: unknown | null
+  /** An MCP server; null for every other connector. */
+  mcp?: ConnectorMcp | null
+}
+
+export type McpTool = {
+  name: string
+  title: string
+  description: string
+  kind: 'read' | 'change'
+  enabled: boolean
+  /** "auto": by its kind; "always": waits for a yes; "never": set only in the Mac app. */
+  ask: 'auto' | 'always' | 'never'
+}
+
+/** An MCP server (docs/apps/mcp.md). Never a secret value. */
+export type ConnectorMcp = {
+  transport: 'stdio' | 'http'
+  /** The command it runs on the Mac ("" for a server at an address). */
+  commandLine: string
+  url: string
+  /** Names of the headers it sends; their values are set on the Mac. */
+  headers?: string[]
+  tools: McpTool[]
+  resources: string[]
+  prompts: string[]
+  server: { name: string; version: string } | null
+  testedAt: string | null
+}
+
+/** What a manifest file adds, before it's added: where it goes and what it reads. */
+export type ManifestPreview = {
+  id: string
+  name: string
+  description: string
+  host: string | null
+  address: string | null
+  ownerTyped: boolean
+  addressLabel: string | null
+  secrets: { key: string; label: string; optional: boolean }[]
+  actions: { id: string; description: string; request: string; sends: string[] }[]
+}
+
+/**
+ * Why the phone can't save this address for an MCP server, or null. The hub checks the same
+ * (`phoneServerProblem`): https, on another machine. Servers that run a command stay on the Mac.
+ */
+export function phoneAddressProblem(raw: string): string | null {
+  const text = raw.trim()
+  if (!text) return 'Type the server’s address.'
+  if (!/^https:\/\//i.test(text)) return 'The address must start with https://.'
+  const host = text.replace(/^https:\/\//i, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host) return 'Type the server’s address.'
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || /^127\./.test(host)) return 'A server on the Mac itself is added in the Mac app.'
+  return null
 }
 export type ConnectorList = { master: { enabled: boolean; source: string }; connectors: Connector[] }
 
