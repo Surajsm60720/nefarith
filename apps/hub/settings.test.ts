@@ -118,4 +118,14 @@ describe("connectors master switch", () => {
     assert.deepEqual(killed.resolve().connectors, { value: "off", source: "env" });
     assert.equal(settingsEnvFrom({ NEF_CONNECTORS: "0" }).connectors, "0");
   });
+
+  it("bound the voice clip cache: 512 MB by default, whole MB between 32 and 8192", () => {
+    const store = createSettingsStore(new DatabaseSync(":memory:"), {});
+    assert.deepEqual(store.resolve().voiceCacheMB, { value: 512, source: "default" });
+    assert.deepEqual(store.apply(settingsPatch.parse({ voiceCacheMB: 1024 })), ["voiceCacheMB"]);
+    assert.deepEqual(store.resolve().voiceCacheMB, { value: 1024, source: "owner" });
+    for (const bad of [8, 9000, 100.5, "256"]) assert.equal(settingsPatch.safeParse({ voiceCacheMB: bad }).success, false);
+    assert.deepEqual(store.apply({ voiceCacheMB: null }), ["voiceCacheMB"]);
+    assert.equal(store.resolve().voiceCacheMB.value, 512);
+  });
 });

@@ -15,6 +15,8 @@ export const SPEECH_ENGINES = ["qwen", "elevenlabs"] as const;
 function currentSpeech(value: unknown): unknown {
   return typeof value === "string" && value.trim().toLowerCase() === "kokoro" ? "qwen" : value;
 }
+/** Bounds and default of the voice clip cache on disk, in MB (`voiceCacheMB`). */
+export const VOICE_CACHE_MB = { min: 32, max: 8192, default: 512 } as const;
 export const APPEARANCES = ["system", "light", "dark"] as const;
 /** "Let her control apps and windows" (open_app, control_window, arrange_windows and the hub's own command reading). */
 export const BRIDGE_STATES = ["on", "off"] as const;
@@ -103,6 +105,11 @@ export const settingsPatch = z
     connectors: z.enum(CONNECTOR_STATES).nullable(),
     lookScreen: z.enum(LOOK_STATES).nullable(),
     lookCamera: z.enum(LOOK_STATES).nullable(),
+    /**
+     * How much disk the saved voice clips may use, in MB (speech-disk.ts): touch lines rendered ahead
+     * so they play at once. Past it the oldest clips go first.
+     */
+    voiceCacheMB: z.number().int().min(VOICE_CACHE_MB.min).max(VOICE_CACHE_MB.max).nullable(),
   })
   .partial()
   .strict();
@@ -122,6 +129,7 @@ export type Settings = {
   connectors: Resolved<(typeof CONNECTOR_STATES)[number]>;
   lookScreen: Resolved<(typeof LOOK_STATES)[number]>;
   lookCamera: Resolved<(typeof LOOK_STATES)[number]>;
+  voiceCacheMB: Resolved<number>;
 };
 
 export type SettingsEnv = {
@@ -194,6 +202,12 @@ function pickBoolean(owner: string | undefined, fallback: boolean): Resolved<boo
   return { value: fallback, source: "default" };
 }
 
+function pickInt(owner: string | undefined, bounds: { min: number; max: number; default: number }): Resolved<number> {
+  const n = Number(owner);
+  if (owner && Number.isInteger(n) && n >= bounds.min && n <= bounds.max) return { value: n, source: "owner" };
+  return { value: bounds.default, source: "default" };
+}
+
 function pick<T extends string>(allowed: readonly T[], owner: string | undefined, env: string | undefined, fallback: T): Resolved<T> {
   if (owner && (allowed as readonly string[]).includes(owner)) return { value: owner as T, source: "owner" };
   const fromEnv = env?.trim().toLowerCase();
@@ -237,6 +251,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       connectors: resolveBridges(set.connectors, env.connectors),
       lookScreen: pick(LOOK_STATES, set.lookScreen, undefined, "off"),
       lookCamera: pick(LOOK_STATES, set.lookCamera, undefined, "off"),
+      voiceCacheMB: pickInt(set.voiceCacheMB, VOICE_CACHE_MB),
     };
   }
 
@@ -257,7 +272,7 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     /** Applies a validated patch: a value sets it, null goes back to env/default. Returns what changed. */
     apply(patch: SettingsPatch, now = new Date()): SettingKey[] {
       const before = resolve();
-      for (const [key, value] of Object.entries(patch) as [SettingKey, string | boolean | ChatChoice | null | undefined][]) {
+      for (const [key, value] of Object.entries(patch) as [SettingKey, string | boolean | number | ChatChoice | null | undefined][]) {
         if (value === undefined) continue;
         if (value === null) remove.run(key);
         else upsert.run(key, typeof value === "string" ? value : JSON.stringify(value), now.toISOString());

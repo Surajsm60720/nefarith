@@ -32,6 +32,21 @@ export function createSpeechJobs(deps: {
   onRender?: (render: SpeechRender) => void;
 }) {
   const { cfg, voice, speechCache } = deps;
+  /** Live renders in flight (replies, a touch the owner just made), and when the last one started. */
+  let live = 0;
+  let lastLiveAt = 0;
+  const liveListeners = new Set<() => void>();
+  async function asLive<T>(work: () => Promise<T>): Promise<T> {
+    live += 1;
+    lastLiveAt = Date.now();
+    for (const listener of liveListeners) listener();
+    try {
+      return await work();
+    } finally {
+      live -= 1;
+      lastLiveAt = Date.now();
+    }
+  }
 
   /**
    * Speech for one reply: the speaker's voice, delivered in the reply's mood
@@ -39,7 +54,16 @@ export function createSpeechJobs(deps: {
    * The spoken language follows the reply text, not the toggle, so an English
    * reply never goes to a Japanese voice.
    */
-  function speechJob(message: SpeechMessage, agent: AgentRecord, _locale: VoiceLocale) {
+  function speechJob(
+    message: SpeechMessage,
+    agent: AgentRecord,
+    _locale: VoiceLocale,
+    /**
+     * `background`: a render ahead of need (touch lines while idle). It doesn't count as live speech,
+     * and `signal` stops it when a reply needs the voice.
+     */
+    options: { background?: boolean; signal?: AbortSignal } = {},
+  ) {
     const locale: VoiceLocale = isMostlyJapanese(message.content) ? "jp" : "en";
     const lang = speechLang(locale);
     const mood = replyMoodOf(message);
@@ -56,7 +80,8 @@ export function createSpeechJobs(deps: {
       locale,
       key: `${speechCacheKey(message.id, locale, cfg.speech)}:${voiceHash}${shaped}`,
       speak: async (input: string) => {
-        const result = await voice.speak(input, lang, segments, designFor(agent), delivery);
+        const render = () => voice.speak(input, lang, segments, designFor(agent), delivery, options.signal);
+        const result = await (options.background ? render() : asLive(render));
         deps.onRender?.({
           messageId: message.id,
           threadId: message.thread_id ?? null,
@@ -76,15 +101,17 @@ export function createSpeechJobs(deps: {
         onChunk: (chunk: Buffer) => void,
         signal?: AbortSignal,
       ) =>
-        voice.speakStream(
-          input,
-          lang,
-          segments,
-          designFor(agent),
-          onStart,
-          onChunk,
-          delivery,
-          signal,
+        asLive(() =>
+          voice.speakStream(
+            input,
+            lang,
+            segments,
+            designFor(agent),
+            onStart,
+            onChunk,
+            delivery,
+            signal,
+          ),
         ),
     };
   }
@@ -95,7 +122,19 @@ export function createSpeechJobs(deps: {
     speechCache.prepare(job.key, message.content, job.speak);
   }
 
-  return { speechJob, prepareSpeech };
+  return {
+    speechJob,
+    prepareSpeech,
+    /** True when no live render is running and none has for `quietMs`. */
+    liveIdle(quietMs: number, now = Date.now()): boolean {
+      return live === 0 && now - lastLiveAt >= quietMs;
+    },
+    /** Called whenever a live render starts (a background render then gives way). Returns an unsubscribe. */
+    onLive(listener: () => void): () => void {
+      liveListeners.add(listener);
+      return () => liveListeners.delete(listener);
+    },
+  };
 }
 
 export type SpeechJobs = ReturnType<typeof createSpeechJobs>;

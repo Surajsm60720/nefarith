@@ -45,6 +45,7 @@ import { registerNoteRoutes } from "./note-routes.ts";
 import { registerLiveChanges } from "./live-changes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerStageTouchRoutes } from "./stage-touch.ts";
+import { fetchLoadedModel } from "./touch-prerender.ts";
 import { registerConnectorRoutes } from "./connectors/routes.ts";
 import { createReminderComposer } from "./reminder-voice.ts";
 import { ownerTimeZone, startReminderScheduler } from "./reminders.ts";
@@ -367,6 +368,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
     if (changed.includes("chat")) anthropic.use?.(settings.chat.value);
+    if (changed.includes("voiceCacheMB")) speechCache.disk?.evict();
     // The connectors master switch: pages refetch the list.
     if (changed.includes("connectors")) db.connectors.notify("master");
     return { settings: withLookTo(settings), changed };
@@ -1191,6 +1193,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     speech,
     speechCache,
     houseLocale: () => newThreadLocale(db.settings.resolve().replyLanguage.value),
+    // With a disk cache, every house-language line is rendered ahead while nothing else needs the voice (touch-prerender.ts).
+    prerender: speechCache.disk
+      ? {
+          engine: () => cfg.speech,
+          loadedModel: () => fetchLoadedModel(cfg.kokoroUrl),
+          idle: () => !turnLock.anyBusy() && speech.liveIdle(5_000),
+          room: () => ({ used: speechCache.disk!.usedBytes(), max: speechCache.disk!.maxBytes() }),
+          log: (line) => console.log(line),
+        }
+      : undefined,
   });
 
   if (existsSync(cfg.live2dDir)) {

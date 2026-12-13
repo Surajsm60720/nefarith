@@ -1,5 +1,6 @@
 import type { SpeechResult } from "./voice.ts";
 import { getSpeechError } from "./voice.ts";
+import type { SpeechDisk } from "./speech-disk.ts";
 
 export type SpeechStatus = "idle" | "pending" | "ready" | "error";
 
@@ -14,8 +15,14 @@ export type CachedSpeech = SpeechResult & {
   cache: "hit" | "wait" | "miss";
 };
 
-export function createSpeechCache() {
+/**
+ * `disk` + `persist`: keys that `persist` accepts (the touch lines) are kept on
+ * disk (speech-disk.ts) instead of in memory, so they survive a restart.
+ */
+export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: string) => boolean } = {}) {
   const entries = new Map<string, CacheEntry>();
+  const disk = options.disk;
+  const persisted = (key: string) => !!disk && (options.persist?.(key) ?? false);
 
   function status(messageId: string): {
     status: SpeechStatus;
@@ -23,7 +30,7 @@ export function createSpeechCache() {
     error?: string;
   } {
     const entry = entries.get(messageId);
-    if (!entry) return { status: "idle" };
+    if (!entry) return persisted(messageId) && disk!.has(messageId) ? { status: "ready" } : { status: "idle" };
     if (entry.status === "pending") return { status: "pending" };
     if (entry.status === "ready") {
       return { status: "ready", wallMs: entry.result.wallMs };
@@ -36,6 +43,7 @@ export function createSpeechCache() {
     if (existing && (existing.status === "pending" || existing.status === "ready")) {
       return;
     }
+    if (!existing && persisted(messageId) && disk!.has(messageId)) return;
     const startedAt = Date.now();
     // A render that finishes after its entry was forgotten (the chat was deleted) is dropped.
     const stillWanted = () => {
@@ -45,7 +53,10 @@ export function createSpeechCache() {
     const promise: Promise<SpeechResult> = Promise.resolve()
       .then(() => speak(text))
       .then((result) => {
-        if (stillWanted()) entries.set(messageId, { status: "ready", result });
+        if (!stillWanted()) return result;
+        // A clip saved to disk is served from there; memory holds only what couldn't be saved.
+        if (persisted(messageId) && disk!.put(messageId, result)) entries.delete(messageId);
+        else entries.set(messageId, { status: "ready", result });
         return result;
       })
       .catch((error: unknown) => {
@@ -72,6 +83,10 @@ export function createSpeechCache() {
     if (existing?.status === "pending") {
       const result = await existing.promise;
       return { ...result, cache: "wait" };
+    }
+    if (!existing && persisted(messageId)) {
+      const saved = disk!.get(messageId);
+      if (saved) return { ...saved, cache: "hit" };
     }
 
     prepare(messageId, text, speak);
@@ -111,5 +126,5 @@ export function createSpeechCache() {
     return dropped;
   }
 
-  return { status, prepare, getOrSpeak, forget };
+  return { status, prepare, getOrSpeak, forget, disk };
 }

@@ -7,6 +7,7 @@ import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
 import { trustsLoopback } from "./devices.ts";
 import { createSpeechCache } from "./speech-cache.ts";
+import { createSpeechDisk } from "./speech-disk.ts";
 import { createSwitchableVoice } from "./voice.ts";
 
 const cfg = loadConfig();
@@ -19,7 +20,14 @@ const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value);
 // The owner's voice choice (Settings, any surface) wins over NEF_SPEECH.
 cfg.speech = db.settings.resolve().speech.value;
 const voice = createSwitchableVoice(cfg);
-const speechCache = createSpeechCache();
+// Touch lines are kept on disk (data/speech-cache), bounded by the voiceCacheMB setting; replies stay in memory.
+const speechCache = createSpeechCache({
+  disk: createSpeechDisk({
+    dir: resolve(cfg.dataDir, "speech-cache"),
+    maxBytes: () => db.settings.resolve().voiceCacheMB.value * 1024 * 1024,
+  }),
+  persist: (key) => key.startsWith("touch."),
+});
 
 // A fired reminder is said in her own words: one short call on the fast model (of whichever backend is active).
 const app = await createApp({ cfg, db, anthropic: chat, voice, speechCache, agents, reminderWords: chat.translate });

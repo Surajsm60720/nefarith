@@ -26,6 +26,10 @@ export function createTurnLock() {
     return Object.assign(release, { signal: controller.signal });
   };
   return {
+    /** Is any thread answering right now? (Background voice work waits for this.) */
+    anyBusy(): boolean {
+      return busy.size > 0;
+    },
     /** Is the thread answering right now? */
     isBusy(threadId: string): boolean {
       return busy.has(threadId);

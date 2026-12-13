@@ -4,6 +4,7 @@ import { getSpeechError } from "./voice.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
 import type { SpeechJobs } from "./speech-job.ts";
 import { TOUCH_KINDS, TOUCH_LEVELS, TOUCH_LINES, type TouchKind, type TouchLine } from "./stage-touch-lines.ts";
+import { createTouchPrerender, type PrerenderDeps } from "./touch-prerender.ts";
 
 /**
  * Touching a companion on stage: a tap on her head, face, arm, chest or
@@ -105,6 +106,11 @@ export type StageTouchDeps = {
   /** The house's reply language, for a stage that doesn't know which to speak ("auto"). */
   houseLocale: () => VoiceLocale;
   random?: () => number;
+  /**
+   * Render every house-language line ahead while the hub is idle (touch-prerender.ts). Only with a
+   * disk cache, so the work survives restarts. Absent in tests and when the cache is memory-only.
+   */
+  prerender?: Pick<PrerenderDeps, "engine" | "loadedModel" | "idle" | "room" | "log">;
 };
 
 export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchDeps) {
@@ -113,7 +119,7 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
   let ahead: Promise<unknown> = Promise.resolve();
   const warmed = new Set<string>();
 
-  function job(clip: TouchClip) {
+  function job(clip: TouchClip, background?: { signal: AbortSignal }) {
     const agent = requireAgent(deps.agents, clip.agentId);
     const line = touchLines(clip.agentId, clip.kind, clip.level)[clip.index]!;
     const text = clip.locale === "jp" ? line[1] : line[0];
@@ -124,7 +130,8 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
       mood: null,
       mood_intensity: null,
     };
-    return { text, spoken: deps.speech.speechJob(message, agent, clip.locale) };
+    const options = background ? { background: true, signal: background.signal } : {};
+    return { text, spoken: deps.speech.speechJob(message, agent, clip.locale, options) };
   }
 
   /** Render a clip in the background, after anything already queued. Failures just mean a slower first play. */
@@ -138,16 +145,37 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
     return `${agentId}.${kind}.${level}.${locale}`;
   }
 
-  /** Her first touch in a language: the next line of each first-level reaction gets its voice ready. */
+  /**
+   * Her first touch in a language: the next line of each first-level reaction gets its voice ready.
+   * Not needed when every line is pre-rendered to disk; then it would only queue renders behind hers.
+   */
   function warm(agentId: AgentId, locale: VoiceLocale) {
     const key = `${agentId}.${locale}`;
-    if (warmed.has(key)) return;
+    if (prerender || warmed.has(key)) return;
     warmed.add(key);
     for (const kind of TOUCH_KINDS) {
       const size = touchLines(agentId, kind, 1).length;
       const index = picker.peek(bagKey(agentId, kind, 1, locale), size);
       if (index >= 0) renderAhead({ agentId, kind, level: 1, index, locale });
     }
+  }
+
+  const prerender = deps.prerender
+    ? createTouchPrerender({
+        ...deps.prerender,
+        agents: [...deps.agents.keys()],
+        houseLocale: deps.houseLocale,
+        cached: (clip) => deps.speechCache.status(job(clip).spoken.key).status === "ready",
+        render: (clip, signal) => {
+          const { text, spoken } = job(clip, { signal });
+          return deps.speechCache.getOrSpeak(spoken.key, text, spoken.speak);
+        },
+        onLive: (listener) => deps.speech.onLive(listener),
+      })
+    : null;
+  if (prerender) {
+    prerender.start();
+    app.addHook("onClose", async () => prerender.stop());
   }
 
   app.get("/api/stage/touch/:agentId/:kind/:level/:locale", async (request, reply) => {
@@ -165,8 +193,9 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
     const index = picker.next(key, lines.length);
     const line = lines[index]!;
     const clip: TouchClip = { agentId, kind, level, index, locale };
-    // Start her voice now: by the time the page asks for the clip it's on its way, or done.
-    renderAhead(clip);
+    // Start her voice now, ahead of anything queued: by the time the page asks for the clip it's on its way, or done.
+    const now = job(clip);
+    deps.speechCache.prepare(now.spoken.key, now.text, now.spoken.speak);
     // …and the line that comes next time, so a second touch plays at once.
     const following = picker.peek(key, lines.length);
     if (following >= 0 && following !== index) renderAhead({ ...clip, index: following });
