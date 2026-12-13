@@ -70,6 +70,13 @@ const statusOf = (outcome: InvokeOutcome): ToolOutcome["status"] => {
 /** "no", "nope", "none", "no thanks": the answer to a question about one detail, not the end of the event. */
 const BARE_NO = /^(?:no|nope|nah|none|not really|no thanks?|no thank you|no need|nothing|nah thanks?)[.!]*$/i;
 
+/** An answer to one question about the event ("an hour", "weekly, until June", "no"): short, and not a question. */
+export function answersDraftQuestion(text: string): boolean {
+  const said = text.trim();
+  if (!said || isPlainQuestion(said) || /[?？]\s*$/.test(said)) return false;
+  return said.split(/\s+/).length <= 20;
+}
+
 /**
  * This turn and a LifeOS event being filled in: whether their message adds to it (it carries the add on, with
  * their words from every answer), and her context line for it.
@@ -85,7 +92,9 @@ function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: 
     lifeosDrafts.start(threadId, agentId, ownerText);
     draft = lifeosDrafts.get(threadId, agentId);
   }
-  const answering = Boolean(draft?.last) && !isPlainQuestion(ownerText);
+  // Only a message that answers her question carries the add on: short, not a question, not a new subject.
+  const answering = Boolean(draft?.last) && answersDraftQuestion(ownerText);
+  if (draft?.last && !starts && !answering) lifeosDrafts.movedOn(threadId, agentId);
   const adding = starts || answering;
   const words = adding ? lifeosDrafts.heard(threadId, agentId, ownerText) : [];
   return {
@@ -164,20 +173,19 @@ export function createConnectorToolbox(args: {
     heldKinds = [];
   }
   const yesToHeld = heldKinds.length > 0 && confirmAnswer(args.ownerText ?? "", heldKinds) === "yes";
-  let ownerAsks = yesToHeld ? [...new Set([...request.kinds, ...heldKinds])] : request.kinds;
+  const ownerAsks = yesToHeld ? [...new Set([...request.kinds, ...heldKinds])] : request.kinds;
   if (yesToHeld && !request.words.length) request.words = [args.ownerText!];
   // A new LifeOS event filled in one question at a time (lifeos-draft.ts): "I want to add an event to LifeOS"
   // starts it, and each answer ("an hour", "no", "weekly") carries the add on, a bare "no" included; only a
   // "never mind" ends it.
   const lifeos = lifeosTurn(args.threadId, args.agentId, args.ownerText ?? "");
-  if (lifeos.adding) {
-    ownerAsks = [...new Set([...ownerAsks, "add" as ChangeKind])];
-    request.words = [...new Set([...request.words, ...lifeos.words])];
-  }
+  // The add it carries is LifeOS's only: never another connector's, nor an ask again for one held elsewhere.
+  if (lifeos.adding) request.words = [...new Set([...request.words, ...lifeos.words])];
   const caller: Caller = {
     threadId: args.threadId,
     agent: args.agentId,
     ownerAsks,
+    ...(lifeos.adding ? { connectorAsks: { lifeos: ["add" as ChangeKind] } } : {}),
     ownerWords: request.words,
     ownerMessage: args.ownerMessage ?? null,
     replyMessage: args.replyMessage ?? null,
@@ -214,7 +222,7 @@ export function createConnectorToolbox(args: {
   } catch {
     awaitedAtStart = false;
   }
-  const asksChange = awaitedAtStart || ownerAsks.some((kind) => kind !== "draft");
+  const asksChange = awaitedAtStart || lifeos.adding || ownerAsks.some((kind) => kind !== "draft");
 
   return {
     handles: isConnectorTool,
@@ -251,6 +259,7 @@ export function createConnectorToolbox(args: {
         ran += 1;
         // Done: nothing they asked for before this stands any more (the chat's last change is now).
         caller.ownerAsks = [];
+        caller.connectorAsks = undefined;
         caller.ownerWords = [];
       }
       ranLines = yesOutcomeLines(done.ran, done.dropped);

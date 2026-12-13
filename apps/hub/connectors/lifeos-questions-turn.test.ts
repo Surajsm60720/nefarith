@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import type { ToolCall } from "../memory-tools.ts";
 import { createLifeosConnector } from "./builtin/lifeos.ts";
-import { scriptedHub } from "./turn-harness.ts";
+import { createLifeosDrafts, DONE_MS, DRAFT_MS } from "./builtin/lifeos-draft.ts";
+import { macCalendar, scriptedHub } from "./turn-harness.ts";
 
 /**
  * 13 Dec (owner): "I want to add an event to LifeOS" starts a question flow, one short question at a time,
@@ -94,5 +95,57 @@ describe("adding a LifeOS event, one question at a time", () => {
     assert.doesNotMatch(stopped.context, /filling in a LifeOS event/);
     const again = await turn("add an event to LifeOS", add({ title: "Dentist", category: "irl", start: "2026-12-10T10:00", durationSeconds: 1800 }), "Repeat?");
     assert.match(again.results[0]!.content, /“Does it repeat/);
+  });
+});
+
+describe("a LifeOS draft asks LifeOS only (review, 13 Dec)", () => {
+  const apple = macCalendar("applecalendar", "Apple Calendar", []);
+  const hub = scriptedHub([lifeos, apple.adapter], "lifeos-scope");
+  const { db, script, rounds, trailing } = hub;
+  assert.ok(db.connectors.patch("lifeos", { config: { folder } }, { native: true }).ok);
+  const thread = db.createThread("lifeos-scope", "New chat", new Date().toISOString(), "nef");
+  const turn = async (content: string, calls: ToolCall[], words: string) => {
+    script.push({ calls, words: `mood calm 0.4\n${words}` });
+    const before = rounds.length;
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
+    return { results: rounds.slice(before).flatMap((round) => round.results), context: trailing.at(-1) ?? "" };
+  };
+  const other = (): ToolCall => ({ id: `toolu_cal_${(tag += 1)}`, name: "connector_invoke", input: { connector: "applecalendar", action: "add", params: { title: "Ley line", start: "2026-12-09T18:00:00", end: "2026-12-09T19:00:00" } } });
+
+  it("an answer to her question never adds to another connector", async () => {
+    await turn("I want to add an event to LifeOS", [add({})], "What's it called?");
+    const answered = await turn("Ley line", [add({ title: "Ley line" }), other()], "Game or IRL?");
+    assert.equal(answered.results[1]!.status, "refused");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("a message that moves on isn't an answer, and the one after isn't either", async () => {
+    const moved = await turn("What do you think about the new Genshin banner, is it worth pulling on?", [], "Hmm.");
+    assert.doesNotMatch(moved.context, /filling in a LifeOS event/);
+    const after = await turn("ok", [add({ category: "game" })], "…");
+    assert.doesNotMatch(after.context, /filling in a LifeOS event/);
+    assert.equal(after.results[0]!.status, "refused");
+  });
+});
+
+describe("LifeOS drafts end (review, 13 Dec)", () => {
+  it("a new title drops the old words; a read-back ends it; expired drafts are swept", () => {
+    let now = 0;
+    const drafts = createLifeosDrafts(() => now);
+    drafts.start("t", "nef", "add an event to LifeOS");
+    drafts.merge("t", "nef", { title: "Dentist" });
+    drafts.heard("t", "nef", "at the clinic on Main St");
+    drafts.heard("t", "nef", "actually call it Ley line");
+    const { draft } = drafts.merge("t", "nef", { title: "Ley line" });
+    assert.deepEqual(draft!.words, ["actually call it Ley line"]);
+    drafts.complete(draft!);
+    assert.equal(drafts.get("t", "nef"), null);
+    now += DONE_MS + 1;
+    assert.equal(drafts.size(), 0);
+    drafts.start("a", "nef", "x");
+    drafts.start("b", "nef", "y");
+    now += DRAFT_MS + 1;
+    drafts.get("c", "nef");
+    assert.equal(drafts.size(), 0);
   });
 });

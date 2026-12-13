@@ -19,6 +19,8 @@ import type { AddParams } from "./lifeos-intents.ts";
  */
 
 export const DRAFT_MS = 30 * 60_000;
+/** A draft read back (complete) is kept this long only for a fix to it ("make it 7"), and grants nothing. */
+export const DONE_MS = 5 * 60_000;
 
 /** The fields asked about, in order. */
 export type DraftField = "title" | "category" | "subCategory" | "eventType" | "start" | "durationSeconds" | "recurrence" | "notifications" | "locations" | "expenses";
@@ -34,6 +36,8 @@ export type Draft = {
   words: string[];
   /** The field asked last, for her context line. */
   last: DraftField | null;
+  /** Read back: the questions are over. */
+  done?: boolean;
   at: number;
 };
 
@@ -91,20 +95,36 @@ export function createLifeosDrafts(now: () => number = Date.now) {
   const drafts = new Map<string, Draft>();
   const keyOf = (threadId: string | null | undefined, agent: string | null | undefined) => (threadId ? `${threadId}\u0000${agent ?? ""}` : null);
 
+  const expired = (draft: Draft) => now() - draft.at > (draft.done ? DONE_MS : DRAFT_MS);
+
+  /** Every expired draft goes, not only the one read. */
+  function sweep() {
+    for (const [key, draft] of drafts) if (expired(draft)) drafts.delete(key);
+  }
+
   function live(key: string | null): Draft | null {
+    sweep();
     if (!key) return null;
-    const draft = drafts.get(key);
-    if (!draft) return null;
-    if (now() - draft.at > DRAFT_MS) {
-      drafts.delete(key);
-      return null;
-    }
-    return draft;
+    return drafts.get(key) ?? null;
   }
 
   return {
+    /** The draft still being filled in (one read back is over: null). */
     get(threadId: string | null | undefined, agent: string | null | undefined): Draft | null {
-      return live(keyOf(threadId, agent));
+      const draft = live(keyOf(threadId, agent));
+      return draft && !draft.done ? draft : null;
+    },
+
+    /** Their message wasn't an answer to her question: the next one isn't read as one either. */
+    movedOn(threadId: string | null | undefined, agent: string | null | undefined): void {
+      const draft = live(keyOf(threadId, agent));
+      if (draft) draft.last = null;
+    },
+
+    /** How many drafts are kept (tests). */
+    size(): number {
+      sweep();
+      return drafts.size;
     },
 
     /**
@@ -118,7 +138,8 @@ export function createLifeosDrafts(now: () => number = Date.now) {
       const given = defined(params);
       if (draft && typeof given.title === "string" && typeof draft.params.title === "string" && given.title.trim().toLowerCase() !== draft.params.title.trim().toLowerCase()) {
         // Another event: what was said about the last one doesn't carry over (their words do).
-        draft = { params: {}, asked: new Set(), words: draft.words, last: null, at: now() };
+        // Only this message's words: the ones about the other event don't speak for this one.
+        draft = { params: {}, asked: new Set(), words: draft.words.slice(-1), last: null, at: now() };
         drafts.set(key, draft);
       }
       if (!draft) {
@@ -145,9 +166,10 @@ export function createLifeosDrafts(now: () => number = Date.now) {
       draft.at = now();
     },
 
-    /** Read back: nothing left to ask. Kept a while, so a fix after the read-back doesn't ask again. */
+    /** Read back: nothing left to ask. Kept DONE_MS for a fix after the read-back (no question asked again), granting nothing. */
     complete(draft: Draft): void {
       draft.last = null;
+      draft.done = true;
       draft.at = now();
     },
 

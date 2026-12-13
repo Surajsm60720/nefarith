@@ -107,6 +107,8 @@ export type Caller = {
   agent?: string | null;
   /** The kinds of change the owner has asked for, as of their latest message (consent.ts `changesStanding`). Nothing else is taken. */
   ownerAsks?: readonly ChangeKind[];
+  /** Kinds asked of one connector only (a LifeOS event filled in question by question asks LifeOS to add, nothing else). */
+  connectorAsks?: Readonly<Record<string, readonly ChangeKind[]>>;
   /** Which owner message this turn answers (its id): a write pending from it waits for the next one. */
   ownerMessage?: string | null;
   /** The id of the reply she's writing: the one that reads a pending change back. */
@@ -1340,7 +1342,8 @@ export function createConnectors(deps: {
     const kind = changeKindOf(action);
     // A tool whose kind of change can't be read from their words (an MCP server's) waits for a read-back and a yes instead.
     const anyAsk = Boolean(action.anyAsk && action.alwaysAsk);
-    if (!anyAsk && ![kind, ...(action.asks ?? [])].some((asked) => caller.ownerAsks?.includes(asked))) {
+    const asksHere = [...(caller.ownerAsks ?? []), ...(caller.connectorAsks?.[adapter.manifest.id] ?? [])];
+    if (!anyAsk && ![kind, ...(action.asks ?? [])].some((asked) => asksHere.includes(asked))) {
       // 8 Dec: asked to delete two LifeOS events, she sent edits instead; a connector with no delete says so plainly.
       const deletes = adapter.manifest.actions.some((entry) => !entry.undoOnly && changeKindOf(entry) === "delete");
       if (kind !== "delete" && caller.ownerAsks?.includes("delete") && !deletes) return refuse(REFUSALS.cantDelete(adapter.manifest.name), "refused");
