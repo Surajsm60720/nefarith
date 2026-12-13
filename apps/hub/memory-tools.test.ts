@@ -627,7 +627,7 @@ describe("streamReply with tools", () => {
     assert.equal(seen.done?.followUp, true);
   });
 
-  it("sends the same tools before the system prompt on every request, cache marked only on direct calls", async () => {
+  it("sends the same tools before the system prompt on every request, cache marked on the conversation so far", async () => {
     for (const cfg of [direct, gateway]) {
       const { client, requests } = fakeClient([{ text: ["Hi."], tools: [{ name: "save_memory", input: {} }] }, { text: ["There."] }]);
       await createAnthropic(cfg, client).streamReply({
@@ -651,7 +651,13 @@ describe("streamReply with tools", () => {
           assert.match(JSON.stringify(msgs[0]), /cache_control/);
           assert.doesNotMatch(JSON.stringify(msgs.slice(1)), /cache_control/);
         } else {
-          assert.equal(markers, 0);
+          // The gateway marks the system prompt and the last message itself (1h): the hub adds only the
+          // conversation so far, at the same lifetime, so the next turn reads it.
+          assert.equal(markers, 1);
+          assert.equal(request.system, "sys");
+          const msgs = request.messages as { content: unknown }[];
+          assert.deepEqual((msgs[0]!.content as { cache_control: unknown }[])[0]!.cache_control, { type: "ephemeral", ttl: "1h" });
+          assert.doesNotMatch(JSON.stringify(msgs.slice(1)), /cache_control/);
         }
       }
       assert.equal(JSON.stringify(requests[0]!.tools), JSON.stringify(requests[1]!.tools));

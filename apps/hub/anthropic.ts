@@ -144,10 +144,11 @@ export function lookBlocks(image: LookAttachment | undefined, trailingContext: s
 }
 
 /** The same messages with a cache breakpoint on the last one. */
-export function withCacheBreakpoint<M extends { role: "user" | "assistant"; content: string }>(messages: M[]) {
+export function withCacheBreakpoint<M extends { role: "user" | "assistant"; content: string }>(messages: M[], ttl?: "1h") {
+  const cache_control = ttl ? { type: "ephemeral" as const, ttl } : { type: "ephemeral" as const };
   return messages.map((message, index) =>
     index === messages.length - 1
-      ? { role: message.role, content: [{ type: "text" as const, text: message.content, cache_control: { type: "ephemeral" as const } }] }
+      ? { role: message.role, content: [{ type: "text" as const, text: message.content, cache_control }] }
       : { role: message.role, content: message.content },
   );
 }
@@ -236,6 +237,11 @@ export type ReplyClient = Pick<Anthropic, "messages" | "models">;
 
 export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg)) {
   const ownCache = marksOwnCache(cfg.anthropicBaseUrl);
+  // Through the gateway, its own marker sits on the last message: the per-turn hub lines, new every turn,
+  // so the conversation before them was written to the cache again on every turn (~6k tokens a turn,
+  // 13 Dec). One more 1h marker on the last stable message lets the next turn read it instead.
+  // The gateway uses 1h too, so the lifetimes never mix. NEF_GATEWAY_HISTORY_MARK=0 turns it off.
+  const gatewayHistoryMark = process.env.NEF_GATEWAY_HISTORY_MARK !== "0";
 
   return {
     async health(): Promise<{ ok: boolean; detail: string }> {
@@ -319,7 +325,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       // On direct calls the cache breakpoint sits on the last stable message
       // (the conversation so far), never on the per-turn hub lines after it,
       // so the next turn reads this one's cache. A gateway adds its own markers.
-      const stable = ownCache ? withCacheBreakpoint(built) : built;
+      const stable = ownCache ? withCacheBreakpoint(built) : gatewayHistoryMark ? withCacheBreakpoint(built, "1h") : built;
       const closing = lookBlocks(args.image, args.trailingContext);
       const messages: unknown[] = closing
         ? [...stable, { role: "user" as const, content: closing }]

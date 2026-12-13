@@ -208,7 +208,24 @@ export function gushesAbout(agentId: string, ownerText: string): string | null {
  */
 export type HardMoment = "self-harm" | "emergency" | "maybe-acted" | "maybe-risk" | "fright" | "hurting";
 
+/**
+ * hardMoment reads a message against hundreds of patterns and is asked again
+ * about every owner message in the chat on every turn (care.ts). Its answer
+ * depends on the words alone, so each is kept.
+ */
+const hardMoments = new Map<string, HardMoment | null>();
+const HARD_MOMENTS_MAX = 4000;
+
 export function hardMoment(ownerText: string): HardMoment | null {
+  const known = hardMoments.get(ownerText);
+  if (known !== undefined) return known;
+  const kind = readHardMoment(ownerText);
+  if (hardMoments.size >= HARD_MOMENTS_MAX) hardMoments.clear();
+  hardMoments.set(ownerText, kind);
+  return kind;
+}
+
+function readHardMoment(ownerText: string): HardMoment | null {
   const text = ownerText.trim();
   if (!text) return null;
   const emergency = emergencyKind(text);

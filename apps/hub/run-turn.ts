@@ -292,6 +292,8 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
 
   return async function runTurn(input: TurnInput): Promise<void> {
     const { thread, content, source, speak, emit, client = "web", windowControl } = input;
+    /** The first speaker's phase timings count from here; anyone after counts from their own start. */
+    let turnStartedAt: number | undefined = performance.now();
     // A new turn supersedes the chat's earlier replies: stop any still rendering
     // so the voice server is free for this one.
     deps.liveSpeech.stopGroup(thread.id);
@@ -471,6 +473,11 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const turn = async (speaker: AgentRecord, arrival?: Arrival): Promise<HandoffAction | null> =>
       // Interrupted: nobody else speaks in this turn.
       input.cancel?.aborted ? null : speakerTurn({
+        startedAt: (() => {
+          const at = turnStartedAt;
+          turnStartedAt = undefined;
+          return at;
+        })(),
         cancel: input.cancel,
         interrupted: handInterrupted(),
         look: handLook(),

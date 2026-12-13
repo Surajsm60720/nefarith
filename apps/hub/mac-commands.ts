@@ -145,14 +145,38 @@ function appAliases(app: string): string[] {
   return [...out];
 }
 
+/**
+ * Each app's names as patterns, built once per app name: every turn reads the
+ * owner's words against every installed app (about a hundred), and building
+ * the patterns afresh took most of a turn's local work. Null for an app that
+ * is one of this app's own screens.
+ */
+const aliasPatterns = new Map<string, { alias: string; first: string; re: RegExp }[] | null>();
+const ALIAS_PATTERNS_MAX = 2000;
+
+function patternsFor(app: string) {
+  let patterns = aliasPatterns.get(app);
+  if (patterns !== undefined) return patterns;
+  patterns = viewNamed(app.toLowerCase())
+    ? null
+    : appAliases(app).map((alias) => ({
+        alias,
+        first: alias.split(" ")[0]!,
+        re: new RegExp(String.raw`(?<![\p{L}\p{N}])${alias.split(" ").map(escaped).join(String.raw`[^\p{L}\p{N}]+`)}(?![\p{L}\p{N}])`, "gu"),
+      }));
+  if (aliasPatterns.size >= ALIAS_PATTERNS_MAX) aliasPatterns.clear();
+  aliasPatterns.set(app, patterns);
+  return patterns;
+}
+
 /** Every installed app the text names, in order. "Orion browser" names Orion. */
 function appMentions(text: string, apps: string[]): Mention[] {
   const lower = text.toLowerCase().replace(/[’]/g, "'");
   const found: Mention[] = [];
   for (const app of apps) {
-    if (viewNamed(app.toLowerCase())) continue;
-    for (const alias of appAliases(app)) {
-      const re = new RegExp(String.raw`(?<![\p{L}\p{N}])${alias.split(" ").map(escaped).join(String.raw`[^\p{L}\p{N}]+`)}(?![\p{L}\p{N}])`, "gu");
+    for (const { alias, first, re } of patternsFor(app) ?? []) {
+      // The alias's first word, as written, must be in the text for the pattern to match.
+      if (!lower.includes(first)) continue;
       for (const m of lower.matchAll(re)) {
         // "my notes", "the notes tab": this app's own Notes, not Apple's.
         if (viewNamed(lower.slice(Math.max(0, m.index! - 12), m.index! + m[0].length + 9)) === "notes" && alias === "notes") continue;

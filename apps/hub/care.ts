@@ -331,13 +331,26 @@ export function chimeInCare(
  * When risk last showed in any other chat within the day, or null: a new
  * chat started after a crisis elsewhere is watched from its first message.
  */
+/**
+ * Each other chat's last risk time, read once per state of that chat: a chat
+ * only changes when a message lands, which moves its last_active_at. Reading
+ * every recent chat whole on every turn cost more than the rest of the turn's
+ * local work together.
+ */
+const riskAtByThread = new Map<string, { activeAt: string; riskAt: string | null }>();
+
 export function riskElsewhere(threads: { id: string; last_active_at?: string | null }[], messagesOf: (threadId: string) => ChatTurn[], exceptId: string, now: Date): string | null {
   let latest: string | null = null;
   for (const thread of threads) {
     if (thread.id === exceptId) continue;
     const since = msBetween(thread.last_active_at, now.toISOString());
     if (since == null || since > WATCH_MS) continue;
-    const riskAt = careFor(messagesOf(thread.id)).riskAt;
+    const known = riskAtByThread.get(thread.id);
+    const riskAt = known && known.activeAt === thread.last_active_at ? known.riskAt : careFor(messagesOf(thread.id)).riskAt;
+    if (thread.last_active_at && known?.activeAt !== thread.last_active_at) {
+      if (riskAtByThread.size > 500) riskAtByThread.clear();
+      riskAtByThread.set(thread.id, { activeAt: thread.last_active_at, riskAt });
+    }
     const age = msBetween(riskAt, now.toISOString());
     if (riskAt && age != null && age < WATCH_MS && (!latest || riskAt > latest)) latest = riskAt;
   }

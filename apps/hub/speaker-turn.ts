@@ -39,6 +39,7 @@ import {
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
 import { syncNotes } from "./notes.ts";
+import { createTurnTrace } from "./turn-trace.ts";
 import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
@@ -95,7 +96,7 @@ export type SpeakerTurnDeps = {
   liveSpeech: LiveSpeech;
   speech: SpeechJobs;
   logUsage: LogUsage;
-  log: { warn(obj: unknown, msg: string): void };
+  log: { warn(obj: unknown, msg: string): void; info?(msg: string): void };
   /** The clock (tests pass their own); the roundtable's spend window reads it. */
   now?: () => Date;
   /** Where the Mac's action results arrive (mac-results.ts); the hub's own registry unless a test passes one. */
@@ -202,6 +203,8 @@ export function resultWords(result: MacResult | null, action?: MacAction): strin
 }
 
 export type SpeakerTurnInput = {
+  /** When the owner's turn began (performance.now()), for the reply's phase timings; defaults to this speaker's start. */
+  startedAt?: number;
   thread: Thread;
   /** The owner's message this turn answers. */
   content: string;
@@ -379,6 +382,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     // Read per turn: the owner can rename a companion at any time.
     const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
+    const trace = createTurnTrace(input.startedAt);
     /** The hub's own words about a look, said before her reply (capture.ts). */
     const lead = input.look?.lead;
     /** Read before she speaks: only what came before her. */
@@ -469,10 +473,12 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** A memory or reminder call was refused this reply: what she says after it never reports that. */
     let refusedThisTurn = false;
     // Each finished sentence goes to the voice while the rest is still streaming.
+    let firstClipLogged = 0;
     const live = speakLive
       ? liveSpeech.start(
           speechId,
           (text, emotion, onStart, onChunk, signal) => {
+            trace.mark("voiceAsked");
             const job = speech.speechJob(
               {
                 id: speechId,
@@ -485,7 +491,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               speaker,
               voiceLocale,
             );
-            return job.stream(text, onStart, onChunk, signal);
+            const heard = (chunk: Buffer) => {
+              if (trace.phases().firstAudio === undefined) {
+                trace.mark("firstAudio");
+                log.info?.(`[turn] ${speaker.id} ${trace.line()}`);
+              }
+              onChunk(chunk);
+            };
+            return job.stream(text, onStart, heard, signal);
           },
           (clip) =>
             logUsage({
@@ -502,7 +515,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
               chars: clip.text.length,
               audio_ms: clip.result?.audioMs ?? null,
               detail: `live clip voice=${clip.result?.voiceId ?? "?"} ${replyMood.mood} ${replyMood.intensity}`,
-              meta: JSON.stringify({ speechId, live: true, billable: true }),
+              // The reply's first clip carries the turn's phase timings, first audio included (it often lands after the reply's own line).
+              meta: JSON.stringify({ speechId, live: true, billable: true, ...(firstClipLogged++ === 0 ? { phases: trace.phases() } : {}) }),
             }),
           thread.id,
         )
@@ -516,6 +530,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const emitStep = (step: ReturnType<typeof reader.push>) => {
       if (step.displayDelta) emit("delta", { text: step.displayDelta });
       for (const sentence of step.sentences.map(withMood)) {
+        trace.mark("firstSentence");
         emit("sentence", sentence);
         live?.push(sentence);
       }
@@ -736,6 +751,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           ...(requests.length > 1 ? { requests: compactRequests(requests) } : {}),
           ...(requests.some((request) => request.ttlAssumed) ? { cacheTtlAssumed: true } : {}),
           firstTextRound: timing?.firstTextRound ?? null,
+          // ms from the owner's turn start: context built, model asked, first text, first sentence, first audio.
+          phases: trace.phases(),
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
           tools: toolLog.length ? toolLog : null,
           // The hard-conversation state and a requested whisper, for reading a chat back.
@@ -1159,6 +1176,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       if (lookImage && input.look?.ok) pictureSent = input.look.kind;
       return sendAttempt(retry);
     };
+    trace.mark("context");
     const sendAttempt = (retry: boolean) => anthropic.streamReply({
       system: systemPromptFor(speaker, voiceLocale, agents),
       trailingContext: [
@@ -1339,6 +1357,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       },
       handlers: {
         onText: (delta) => {
+          trace.mark("firstText");
           assembled += delta;
           const shown = gate.push(delta);
           settleMood();

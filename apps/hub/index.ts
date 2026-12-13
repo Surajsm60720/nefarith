@@ -8,6 +8,7 @@ import { openDb } from "./db.ts";
 import { trustsLoopback } from "./devices.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createSpeechDisk } from "./speech-disk.ts";
+import { warmTurnPath } from "./turn-warm.ts";
 import { createSwitchableVoice } from "./voice.ts";
 
 const cfg = loadConfig();
@@ -37,6 +38,17 @@ db.memory.ensureShortNames(new Date().toISOString());
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
 console.log(`Nefarith hub on ${server}`);
 console.log(`Cast: ${[...agents.keys()].join(", ")}`);
+// The owner's first turn shouldn't pay for compiling the turn's word readers: done here, once, a moment after start.
+setTimeout(() => {
+  try {
+    warmTurnPath({
+      threads: () => db.listThreads(),
+      messagesOf: (id) => db.listMessages(id).map((message) => ({ role: message.role, text: message.content, at: message.created_at })),
+    });
+  } catch (error) {
+    console.warn("Turn warm-up failed:", error);
+  }
+}, 1500).unref();
 if (!existsSync(resolve(cfg.webDir, "index.html"))) {
   console.log("Page: http://127.0.0.1:5173");
 }
