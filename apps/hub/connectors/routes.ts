@@ -61,7 +61,7 @@ export function fromNativeClient(request: Pick<FastifyRequest, "headers"> & { so
  * turn changes on and change config other than sign-in setup and a token connector's address; tokens
  * and sign-ins stay with the Mac app. A page on this machine is neither (loopback stays as it was).
  */
-function fromLinkedDevice(request: FastifyRequest): boolean {
+export function fromLinkedDevice(request: FastifyRequest): boolean {
   return request.device != null && !isLocalRequest(request);
 }
 
@@ -70,7 +70,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   const unsubscribe = connectors.subscribe((change) => events.broadcast("connectors", change));
   app.addHook("onClose", async () => unsubscribe());
   // MCP servers as connectors (mcp/routes.ts).
-  registerMcpRoutes(app, { connectors, native: fromNativeClient });
+  registerMcpRoutes(app, { connectors, native: fromNativeClient, device: fromLinkedDevice });
 
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: "There's no connector by that name.", reason: "not-found" });
   const idOf = (request: FastifyRequest) => (request.params as { id: string }).id;
@@ -113,6 +113,10 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   });
 
   app.post("/api/connectors/:id/check", async (request, reply) => {
+    // Checking an MCP server that runs a command on the Mac starts that command: never from the phone.
+    if (fromLinkedDevice(request) && !fromNativeClient(request) && connectors.mcpTransport(idOf(request)) === "stdio") {
+      return reply.code(403).send({ error: "This server runs a command on the Mac, so it's checked in the Mac app.", reason: "native-only" });
+    }
     const result = await connectors.check(idOf(request));
     if (!result) return notFound(reply);
     return result;
@@ -142,13 +146,16 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   }
 
   /**
-   * Connectors from manifest files. Checking and adding are the Mac app's (it picks the file); a page
-   * or a phone can see them, turn them on or off and remove them, never add one.
+   * Connectors from manifest files. Checking and adding are the Mac app's (it picks the file) and the
+   * owner's paired phone's (a manifest only declares web requests: nothing in it runs on the Mac, and its
+   * tokens still come only from the Mac app). A page can see them, turn them on or off and remove them,
+   * never add one.
    */
   const addNativeOnly = (reply: FastifyReply) => reply.code(403).send({ error: "Connectors from a file are added in the Mac app.", reason: "native-only" });
 
+  const mayAddManifest = (request: FastifyRequest) => fromNativeClient(request) || fromLinkedDevice(request);
   app.post("/api/connectors/manifests/check", async (request, reply) => {
-    if (!fromNativeClient(request)) return addNativeOnly(reply);
+    if (!mayAddManifest(request)) return addNativeOnly(reply);
     const parsed = manifestBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
     const result = connectors.previewManifest(parsed.data.manifest);
@@ -157,7 +164,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   });
 
   app.post("/api/connectors/manifests", async (request, reply) => {
-    if (!fromNativeClient(request)) return addNativeOnly(reply);
+    if (!mayAddManifest(request)) return addNativeOnly(reply);
     const parsed = manifestBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
     const result = connectors.installManifest(parsed.data.manifest);

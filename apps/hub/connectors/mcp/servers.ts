@@ -181,6 +181,8 @@ export function createMcpServers(deps: {
 
   return {
     has: (id: string) => servers.has(id),
+    /** How a server is reached: "stdio" runs a command on this Mac, "http" goes to an address. */
+    transportOf: (id: string): McpServerConfig["transport"] | null => servers.get(id)?.config.transport ?? null,
 
     view(id: string): McpView | undefined {
       const entry = servers.get(id);
@@ -281,7 +283,7 @@ export function createMcpServers(deps: {
       id: string,
       tool: string,
       body: { enabled?: boolean; ask?: McpAskMode },
-      from: { native?: boolean },
+      from: { native?: boolean; device?: boolean },
     ): { ok: true } | { ok: false; error: string; reason: "not-found" | "native-only" | "invalid" } {
       const entry = servers.get(id);
       if (!entry) return { ok: false, error: "There's no MCP server by that name.", reason: "not-found" };
@@ -290,7 +292,12 @@ export function createMcpServers(deps: {
       const pick = entry.config.picks[tool] ?? { enabled: false, ask: "auto" as const };
       const next: McpToolPick = { enabled: body.enabled ?? pick.enabled, ask: body.ask ?? pick.ask };
       if (next.enabled === pick.enabled && next.ask === pick.ask) return { ok: true };
-      if (!from.native) {
+      // The owner's paired phone may turn on a tool of a server at a web address, never one that runs on this Mac.
+      const phoneMayRaise = !!from.device && entry.config.transport === "http";
+      if (!from.native && phoneMayRaise && next.ask === "never" && pick.ask !== "never") {
+        return { ok: false, error: "Letting a tool run with no yes is set in the Mac app.", reason: "native-only" };
+      }
+      if (!from.native && !phoneMayRaise) {
         if (next.enabled && !pick.enabled) return { ok: false, error: "Turning a tool on is done in the Mac app.", reason: "native-only" };
         if (ASK_RANK[next.ask] < ASK_RANK[pick.ask]) {
           return { ok: false, error: next.ask === "never" ? "Letting a tool run with no yes is set in the Mac app." : "Making a tool ask less is set in the Mac app.", reason: "native-only" };

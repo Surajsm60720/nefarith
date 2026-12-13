@@ -170,6 +170,8 @@ export const REFUSALS = {
   configNativeOnly: (name: string) => `${name} uses a token, so its address is changed in the Mac app.`,
   /** A linked phone tried to change a sign-in connector's setup (its client ID). */
   signInNativeOnly: (name: string) => `${name}'s sign-in is set up in the Mac app.`,
+  /** A linked phone tried to switch on or configure an MCP server that runs a command on the Mac. */
+  stdioNativeOnly: (name: string) => `${name} runs a command on the Mac, so it's turned on and set up in the Mac app.`,
   /** A page tried to let her change things. */
   changesNativeOnly: (name: string) => `Changes for ${name} are turned on in the Mac app.`,
   /** A page tried to let changes run without a read-back. */
@@ -2113,13 +2115,15 @@ export function createConnectors(deps: {
       return mcp.test(id);
     },
 
-    setMcpTool(id: string, tool: string, body: { enabled?: boolean; ask?: McpAskMode }, from: { native?: boolean } = {}) {
+    setMcpTool(id: string, tool: string, body: { enabled?: boolean; ask?: McpAskMode }, from: { native?: boolean; device?: boolean } = {}) {
       const result = mcp.setTool(id, tool, body, from);
       if (!result.ok) return result;
       return { ok: true as const, connector: view(registry.get(id)!) };
     },
 
     isMcpServer: (id: string) => mcp.has(id),
+    /** "stdio" (a command on this Mac), "http" (an address), or null when it isn't an MCP server. */
+    mcpTransport: (id: string) => mcp.transportOf(id),
 
     /** For tests: an MCP server's process id while it runs. */
     mcpPid: (id: string) => mcp.pidOf(id),
@@ -2166,6 +2170,13 @@ export function createConnectors(deps: {
     ): { ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "native-only" } {
       const adapter = registry.get(id);
       if (!adapter) return { ok: false, error: "not-found" };
+      // An MCP server that runs a command on this Mac is never switched on, let change things or configured
+      // from a phone's token: the phone can only turn it off or make it ask more.
+      if (from.device && !from.native && mcp.transportOf(id) === "stdio") {
+        if (body.enabled === true || body.allowChanges === true || (body.config && Object.keys(body.config).length)) {
+          return { ok: false, error: REFUSALS.stdioNativeOnly(adapter.manifest.name), reason: "native-only" };
+        }
+      }
       if (body.config && Object.keys(body.config).length && configNativeOnly(adapter) && !from.native) {
         if (!from.device) return { ok: false, error: REFUSALS.configNativeOnly(adapter.manifest.name), reason: "native-only" };
         for (const key of Object.keys(body.config)) {
