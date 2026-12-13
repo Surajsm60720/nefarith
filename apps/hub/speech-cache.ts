@@ -1,5 +1,8 @@
 import type { SpeechResult } from "./voice.ts";
-import { getSpeechError } from "./voice.ts";
+import { getSpeechError, SPEECH_STOPPED } from "./voice.ts";
+
+/** A render stopped on purpose (a background one giving way): nothing went wrong with the clip. */
+const wasStopped = (error: unknown) => getSpeechError(error).status === SPEECH_STOPPED.status || (error instanceof Error && error.name === "AbortError");
 import type { SpeechDisk } from "./speech-disk.ts";
 
 export type SpeechStatus = "idle" | "pending" | "ready" | "error";
@@ -61,7 +64,11 @@ export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: 
       })
       .catch((error: unknown) => {
         const mapped = getSpeechError(error);
-        if (stillWanted()) entries.set(messageId, { status: "error", message: mapped.message });
+        // Stopped, it's simply not made yet: the next ask renders it, and no error is kept for it.
+        if (stillWanted()) {
+          if (wasStopped(error)) entries.delete(messageId);
+          else entries.set(messageId, { status: "error", message: mapped.message });
+        }
         throw error;
       });
     // Page load prepares in the background. Swallow that observer so a missing
@@ -81,8 +88,14 @@ export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: 
       return { ...existing.result, cache: "hit" };
     }
     if (existing?.status === "pending") {
-      const result = await existing.promise;
-      return { ...result, cache: "wait" };
+      try {
+        const result = await existing.promise;
+        return { ...result, cache: "wait" };
+      } catch (error) {
+        // The render it waited on was a background one that gave way: this ask renders it itself.
+        if (!wasStopped(error)) throw error;
+        return getOrSpeak(messageId, text, speak);
+      }
     }
     if (!existing && persisted(messageId)) {
       const saved = disk!.get(messageId);

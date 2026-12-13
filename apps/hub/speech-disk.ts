@@ -33,6 +33,12 @@ export function createSpeechDisk(options: { dir: string; maxBytes: () => number 
     made = true;
   };
   const fileFor = (key: string) => join(dir, createHash("sha1").update(key).digest("hex") + SUFFIX);
+  // A write cut off by a crash or a quit leaves its temp file: gone at start (none can be in progress yet).
+  try {
+    for (const name of readdirSync(dir)) if (name.endsWith(".tmp") && name.includes(`${SUFFIX}.`)) unlinkSync(join(dir, name));
+  } catch {
+    // No folder yet: nothing to clean.
+  }
 
   function has(key: string): boolean {
     try {

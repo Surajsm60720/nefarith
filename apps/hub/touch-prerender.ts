@@ -96,12 +96,17 @@ export function createTouchPrerender(deps: PrerenderDeps) {
     let rendered = 0;
     for (const clip of touchClipsInOrder(deps.agents, locale)) {
       if (deps.cached(clip)) continue;
-      const why = await blocked(locale);
-      if (why) return { result: why, rendered };
-      // House language changed mid-pass: start over with the new one.
-      if (deps.houseLocale() !== locale) return { result: "busy", rendered };
+      // Listening before the checks: live speech that starts while /health is asked is seen, not missed.
       const controller = new AbortController();
       const unsubscribe = deps.onLive(() => controller.abort());
+      const why = await blocked(locale);
+      // House language changed mid-pass: start over with the new one.
+      const changed = why ?? (deps.houseLocale() !== locale ? "busy" : null);
+      // Checked again right before the voice is asked: anything that started meanwhile wins.
+      if (changed || controller.signal.aborted || !deps.idle()) {
+        unsubscribe();
+        return { result: changed ?? "busy", rendered };
+      }
       try {
         await deps.render(clip, controller.signal);
         rendered += 1;

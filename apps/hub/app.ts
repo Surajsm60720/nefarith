@@ -310,11 +310,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     translate: deps.translate ?? anthropic.translate ?? createTranslator(cfg),
     logUsage,
   });
+  const transcriber = deps.transcriber ?? createTranscriber(cfg);
   registerListenRoute(app, {
     db,
     runTurn,
     turnLock,
-    transcriber: deps.transcriber ?? createTranscriber(cfg),
+    // Hearing them uses the voice server too: a touch line pre-rendering in the background gives way to it.
+    transcriber: { ...transcriber, transcribe: (wav, hints, signal) => speech.live(() => transcriber.transcribe(wav, hints, signal)) },
     logUsage,
     takeThread,
   });

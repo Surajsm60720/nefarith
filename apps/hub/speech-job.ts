@@ -76,9 +76,15 @@ export function createSpeechJobs(deps: {
       .update(locale === "jp" ? JSON.stringify(agent.design.ja) : `${agent.design.base}|${agent.design.pitchHz}`)
       .digest("hex")
       .slice(0, 8);
+    // Kept clips (touch lines, on disk) are keyed by their words too: an edited or reordered line never replays
+    // the old audio. NEF_VOICE_REVISION (any tag) retires every kept clip, e.g. after a voice reference is remade.
+    const textHash = createHash("sha1")
+      .update(`${message.content}\u0000${message.sentences ?? ""}\u0000${process.env.NEF_VOICE_REVISION?.trim() ?? ""}`)
+      .digest("hex")
+      .slice(0, 10);
     return {
       locale,
-      key: `${speechCacheKey(message.id, locale, cfg.speech)}:${voiceHash}${shaped}`,
+      key: `${speechCacheKey(message.id, locale, cfg.speech)}:${voiceHash}:${textHash}${shaped}`,
       speak: async (input: string) => {
         const render = () => voice.speak(input, lang, segments, designFor(agent), delivery, options.signal);
         const result = await (options.background ? render() : asLive(render));
@@ -125,6 +131,8 @@ export function createSpeechJobs(deps: {
   return {
     speechJob,
     prepareSpeech,
+    /** Other voice-server work the owner is waiting on (hearing them): counted as live, so background renders give way. */
+    live: asLive,
     /** True when no live render is running and none has for `quietMs`. */
     liveIdle(quietMs: number, now = Date.now()): boolean {
       return live === 0 && now - lastLiveAt >= quietMs;
