@@ -268,7 +268,8 @@ export async function refreshConnection(): Promise<Connection> {
     set({ connection: { state: 'unpaired' } })
     return state.connection
   }
-  if (state.connection.state !== 'online') set({ connection: { state: 'checking', hub } })
+  // Offline stays offline while it checks again (every few seconds), so the pill doesn't flicker.
+  if (state.connection.state !== 'online' && state.connection.state !== 'offline') set({ connection: { state: 'checking', hub } })
   const connection = await checkConnection(hub)
   // Unpaired (or paired elsewhere) while this check was out: its answer is about the old hub.
   if (currentHub()?.token !== hub.token) return state.connection

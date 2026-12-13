@@ -32,6 +32,8 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
     private var shown = false
     private var mouthTimer: Timer?
     private var retryTimer: Timer?
+    /// Failed loads in a row: the next try waits 3 s, 6 s, 12 s, then 20 s.
+    private var retries = 0
     private var observers: [any NSObjectProtocol] = []
     private var active = UIApplication.shared.applicationState != .background
 
@@ -136,9 +138,12 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         booted = false
         hide()
         report("unreachable", error.localizedDescription)
-        // Try again now and then while she's on screen; the app coming forward also retries.
+        // Try again soon while she's on screen, so she appears shortly after the hub comes
+        // back; the app coming forward also retries.
         retryTimer?.invalidate()
-        retryTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: false) { [weak self] _ in
+        let wait = min(20, 3 * pow(2, Double(min(retries, 3))))
+        retries += 1
+        retryTimer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             guard let self, self.window != nil, self.active, self.failed else { return }
             self.reload()
         }
@@ -169,6 +174,7 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         case "boot":
             NSLog("[nef] stage page booted (%.0f×%.0f)", bounds.width, bounds.height)
             booted = true
+            retries = 0
             push()
             show()
         case "status":

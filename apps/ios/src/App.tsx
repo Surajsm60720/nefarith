@@ -15,8 +15,8 @@ import { ConnectorsScreen } from './screens/settings/ConnectorsScreen'
 import { LanguageScreen } from './screens/settings/LanguageScreen'
 import { NicknamesScreen } from './screens/settings/NicknamesScreen'
 import type { MemoryFilter, MemoryKind } from './library'
-import { refreshConnection, useApp } from './state'
-import { reconnectNow, startSync, stopSync } from './sync'
+import { getState, refreshConnection, useApp } from './state'
+import { getSyncState, onSyncState, reconnectNow, startSync, stopSync } from './sync'
 import { startVoiceRoute } from './voiceRoute'
 
 export type RootRoutes = {
@@ -50,15 +50,48 @@ function Home() {
   )
 }
 
+function getConnectionState() {
+  return getState().connection.state
+}
+
+/** 3 s for the first half minute offline, then 10 s; 30 s once it answers. */
+export function nextCheckMs(state: string, misses: number): number {
+  if (state === 'online' || state === 'unauthorized' || state === 'unpaired') return 30_000
+  return misses <= 10 ? 3_000 : 10_000
+}
+
 export function App() {
   const paired = useApp((s) => s.connection.state !== 'unpaired')
   const online = useApp((s) => s.connection.state === 'online')
 
+  // Check the hub now and then: every 30 s while it answers (addresses change: Wi‑Fi to
+  // cellular, Tailscale on and off), and every few seconds while it doesn't, so the app
+  // connects on its own soon after the Mac wakes or the hub starts.
   useEffect(() => {
-    void refreshConnection()
-    // Addresses change (Wi‑Fi to cellular, Tailscale on and off): check again now and then.
-    const timer = setInterval(() => void refreshConnection(), 30_000)
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let misses = 0
+    let stopped = false
+    const check = async () => {
+      timer = null
+      const connection = await refreshConnection()
+      if (stopped) return
+      misses = connection.state === 'offline' ? misses + 1 : 0
+      timer = setTimeout(() => void check(), nextCheckMs(connection.state, misses))
+    }
+    void check()
+    // The live stream got through while the app still thought the hub was away: check now.
+    const unsubscribe = onSyncState(() => {
+      const state = getSyncState()
+      if (state === 'live' && getConnectionState() !== 'online' && timer) {
+        clearTimeout(timer)
+        void check()
+      }
+    })
+    return () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      unsubscribe()
+    }
   }, [])
 
   // The live channel (sync.ts) runs while paired, and tries again at once when the Mac is back.
