@@ -4,9 +4,9 @@ import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Chips, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
 import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, SymbolTile, useOnStage, usePalette, useTap } from '../components/ui'
-import { filterMemories, kindLabel, kindSymbol, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, useLive, type Memory, type MemoryFilter, type MemoryKind } from '../library'
-import { agentFor } from '../state'
-import { hex, space } from '../theme'
+import { filterMemories, friendshipFill, kindLabel, kindSymbol, loadFriendship, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, resetFriendship, useLive, type Friendship, type Memory, type MemoryFilter, type MemoryKind } from '../library'
+import { agentFor, useApp } from '../state'
+import { hex, space, withAlpha } from '../theme'
 
 /**
  * Memories, as on the Mac's Memory panel: filter by kind, OK or turn down what a companion
@@ -93,7 +93,73 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
         </Card>
       )}
       {filter === 'proposed' && shown.length ? <Footnote>Nothing a companion asks to keep is used until you OK it.</Footnote> : null}
+      <FriendshipCard />
     </StackPage>
+  )
+}
+
+/**
+ * Capella and you, as under the Mac's Memory panel: her level, the points, a meter to the next
+ * level, and Reset (tap twice). Read again on memory changes and after each turn.
+ */
+function FriendshipCard() {
+  const palette = usePalette()
+  const turns = useApp((s) => s.turns)
+  const capella = useApp((s) => s.agents.find((agent) => agent.id === 'capella'))
+  const fetcher = useCallback(() => loadFriendship(), [turns])
+  const { load, set } = useLive<Friendship>(fetcher, ['memory', 'memories', 'names'])
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const friendship = load.kind === 'ready' ? load.value : null
+  if (!friendship) return null
+  const glow = hex(capella?.glow ?? '#F0899B')
+  const name = capella?.displayName ?? 'Capella'
+  const fill = friendshipFill(friendship)
+  const points = `${friendship.points} ${friendship.points === 1 ? 'point' : 'points'}`
+
+  const reset = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      set(await resetFriendship())
+      setConfirm(false)
+    } catch (failure) {
+      setError(messageOf(failure, 'That didn’t reset. Try again.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <View layout={{ gap: space.s, marginTop: space.s }}>
+      <Card padded>
+        <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m }}>
+          <View layout={{ flexShrink: 1, gap: 2 }}>
+            <Text fontSize={17} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+              {`${name} and you`}
+            </Text>
+            <Text fontSize={13} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+              {`${friendship.level.charAt(0).toUpperCase()}${friendship.level.slice(1)} · ${points}${friendship.next != null ? ` · next level at ${friendship.next}` : ''}`}
+            </Text>
+          </View>
+          <Button
+            title={confirm ? 'Reset to 0?' : 'Reset'}
+            small
+            destructive={confirm}
+            disabled={busy || friendship.points === 0}
+            onPress={() => (confirm ? void reset() : setConfirm(true))}
+          />
+        </View>
+        <View layout={{ height: 8, overflow: 'hidden' }} style={{ background: withAlpha(glow, 0.2), cornerRadius: 4 }}>
+          <View layout={{ width: `${Math.round(fill * 100)}%`, height: 8 }} style={{ background: glow, cornerRadius: 4 }} />
+        </View>
+        <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label">
+          {`Grows when you talk to her or give her a job, up to ${friendship.dailyCap} a day.`}
+        </Text>
+      </Card>
+      {error ? <Callout symbol="exclamationmark.triangle.fill" text={error} color={palette.warn} /> : null}
+    </View>
   )
 }
 

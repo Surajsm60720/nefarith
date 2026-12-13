@@ -104,6 +104,20 @@ export const memories = {
   forget: (id: number) => hubFetch(`/api/memories/${id}`, { method: 'DELETE' }),
 }
 
+// MARK: Friendship (Capella)
+
+/** How close Capella feels to you, as the Mac's Memory panel shows it (`GET /api/friendship`). */
+export type Friendship = { points: number; level: string; next: number | null; dailyCap: number }
+
+export const loadFriendship = async () => (await hubJson<{ capella: Friendship }>('/api/friendship')).capella
+export const resetFriendship = async () => (await hubJson<{ capella: Friendship }>('/api/friendship/reset', { method: 'POST' })).capella
+
+/** How full the meter is, 0..1: points toward the next level, full at the top level. */
+export function friendshipFill(friendship: Friendship): number {
+  if (!friendship.next) return 1
+  return Math.max(0, Math.min(1, friendship.points / friendship.next))
+}
+
 // MARK: Reminders
 
 export type Reminder = {
