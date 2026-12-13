@@ -74,3 +74,11 @@ describe("held changes with a lenient yes", () => {
     expect(MAX_ASKS).toBe(3);
   });
 });
+
+describe("no false yes from a question or a hesitation (review, 13 Dec)", () => {
+  const QUESTIONS = ["is that right", "is it correct", "is that ok", "is it fine", "why is that right", "why right now", "why go", "should I", "can you do it", "do you think so"];
+  for (const text of QUESTIONS) it(`"${text}" is not a yes`, () => expect(confirmAnswer(text, ["add"])).toBeNull());
+  for (const text of ["そうですね…", "そうねー", "そう", "それで", "そうだね"]) it(`「${text}」 is not a yes`, () => expect(confirmAnswer(text, ["add"])).toBeNull());
+  for (const text of ["はい", "うん", "お願い", "いいよ", "そうです", "そうして", "yeah, sounds good to me", "go on then", "sure why not", "everything is right", "do it"])
+    it(`"${text}" is still a yes`, () => expect(confirmAnswer(text, ["add"])).toBe("yes"));
+});

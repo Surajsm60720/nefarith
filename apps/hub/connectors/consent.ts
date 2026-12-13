@@ -269,7 +269,7 @@ const EN_YES_WORDS = new Set([
   "thanks", "thank", "you", "yes,", "now", "just", "send", "add", "make", "that", "one", "looks", "all", "set", "proceed", "thing", "save",
   "on", "of", "course", "let's", "lets",
   // 13 Dec (owner: "more lenient"): everyday yeses.
-  "k", "kk", "fine", "by", "me", "works", "cool", "lgtm", "mhm", "mm", "uh", "huh", "exactly", "approved", "got", "why", "then", "to", "is",
+  "k", "kk", "fine", "by", "me", "works", "cool", "lgtm", "mhm", "mm", "uh", "huh", "exactly", "approved", "got", "then",
   "looks", "right", "everything's", "everything", "it's", "its", "totally", "yess", "yesss", "yeh", "yah", "yas", "aye", "affirmative", "roger",
 ]);
 /** At least one of these must be there: "that one" alone isn't a yes. */
@@ -282,8 +282,13 @@ const EN_YES_PHRASES = [
   "please do", "yes please", "go on", "do that", "let's do it", "lets do it", "of course",
   "that works", "works for me", "fine by me", "sounds right", "looks right", "looks good to me",
   "you got it", "why not", "that's it", "thats it", "all correct", "all right", "uh huh", "that's all correct", "everything's right", "everything is right",
-  "it's right", "its right", "it's correct", "is right", "is correct",
+  "it's right", "its right", "it's correct", "is right", "is correct", "good to me", "fine to me", "right to me",
 ];
+/**
+ * Opens a question even without its "?": "is that right", "why go", "should I". A yes never starts this way;
+ * "do it" is an order, so "do" counts only before a person ("do you", "do we").
+ */
+const EN_ASKS = /^(?:is|isn't|are|aren't|was|wasn't|were|why|what|what's|whats|how|when|where|who|which|should|shall|can|could|would|will|won't|does|doesn't|did|didn't|am|has|have|may|might|do\s+(?:you|i|we|they|she|he|it\s+need))\b/i;
 /** Soft words that are a yes alone ("ok", "sure") but, with thanks, close the subject ("ok thanks", "sure, thanks"). */
 const EN_SOFT_YES = new Set(["ok", "okay", "sure", "alright", "k", "kk", "fine", "please", "mhm", "right"]);
 /** A thumbs-up or a tick is a yes; a thumbs-down or a cross is a no. */
@@ -296,6 +301,7 @@ const EN_NO = /\b(?:no|nope|nah|not|don't|dont|do not|never|stop|cancel|wait|hol
 // Bare いいです can mean "no, thanks"; いいですよ is a yes.
 const JP_YES =
   /^(?:(?:うん|うんうん|はい|ええ|いいよ|いいね|いいですよ|お願い(?:します|ね)?|おねがい(?:します)?|よろしく(?:ね|お願いします)?|どうぞ|やって|やっていいよ|進めて|すすめて|それで(?:いい|お願い)(?:よ|です|します)?|オッケー|おっけー|ok|okay|yes|了解(?:です)?|りょうかい|そうして|そうしよう|頼む|たのむ|頼んだ|ぜひ|是非|もちろん|それで|うんうん|はーい|いいですね|そう(?:です|だよ|だね)?)(?:ー|〜|よ|ね)*)+$/;
+const JP_HESITANT = /^(?:(?:そう|それで)(?:ね|な|ー)*|そう(?:です|だ)(?:ね|な|ー)+|そうだ)$/;
 const JP_NO = /いや|いいえ|ううん|やめ|だめ|ダメ|待って|まって|違う|ちがう|じゃなくて|でも|けど|変えて|やっぱり|キャンセル|取り消|いらない/;
 
 const words = (text: string) =>
@@ -392,6 +398,8 @@ export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): 
     if (!compact) return trimmed !== given ? "yes" : null;
     // はいはい is brushing off, not agreeing.
     if (/^(?:はい){2,}/.test(compact)) return null;
+    // 「そうですね…」「そうねー」「そう」「それで」: thinking aloud, or "and then?", not a yes.
+    if (JP_HESITANT.test(compact)) return null;
     if (compact.length <= 16 && JP_YES.test(compact)) return "yes";
     return null;
   }
@@ -405,6 +413,8 @@ export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): 
   // The change said again on its own ("add them", "delete both") agrees to it.
   if (!/[\p{L}\p{N}]/u.test(trimmed)) return trimmed !== addressed ? "yes" : null;
   if (EN_NO.test(trimmed.replace(/[’]/g, "'"))) return "no";
+  // A question without its "?" ("is that right", "why go") is not a yes.
+  if (EN_ASKS.test(trimmed.replace(/[’]/g, "'").replace(/^[^\p{L}]+/u, ""))) return null;
   const plain = enYes(trimmed);
   if (plain !== null) return plain;
   // "Yep, go ahead and let me know if you need anything else. I'm happy to give it." (8 Dec: cancelled as
@@ -529,7 +539,15 @@ function enYes(trimmed: string): "yes" | null {
   if (!strong && !phrase && tokens.some((word) => word === "thanks" || word === "thank")) return null;
   // "That's fine", "it's fine", "all good" alone often mean "no need": not a yes without a yes word beside them.
   if (!strong && !phrase && /^(?:that'?s|thats|it'?s|its|all)\s+(?:fine|good)$/.test(tokens.join(" "))) return null;
-  return core && tokens.every((word) => EN_YES_WORDS.has(word)) ? "yes" : null;
+  // Words a yes phrase used up don't have to be yes words on their own ("sounds good to me").
+  const used = new Set<number>();
+  for (const item of EN_YES_PHRASES) {
+    const span = item.split(" ");
+    for (let at = 0; at + span.length <= tokens.length; at += 1) {
+      if (span.every((word, i) => tokens[at + i] === word)) for (let i = 0; i < span.length; i += 1) used.add(at + i);
+    }
+  }
+  return core && tokens.every((word, at) => used.has(at) || EN_YES_WORDS.has(word)) ? "yes" : null;
 }
 
 /**
