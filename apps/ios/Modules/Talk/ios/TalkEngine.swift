@@ -788,6 +788,9 @@ final class TalkEngine {
             let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
             let player = self.ensurePlayer(talkOver: false)
             guard player.scheduleFile(data, fileExtension: ext) else { return }
+            // Not a reply: talking over it must not report the last reply as cut off.
+            self.clipMarks = []
+            self.turnSpeechIds = []
             self.set(.speaking, agentId: agentId)
             self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "reminder": true])
             ReminderAlerts.said(reminder.reminderId, dueAt: reminder.dueAt)
@@ -807,7 +810,7 @@ final class TalkEngine {
     /// (`MouthBus`). Only while nothing else is going on. `done(true)` once it has played,
     /// `done(false)` if it never started (no clip, the hub too slow, something else began).
     func sayTouch(path: String, agentId: String, line: String, done: @escaping @MainActor (Bool) -> Void) {
-        guard phase == .idle, !conversing, path.hasPrefix("/api/stage/touch-clip/") else { return done(false) }
+        guard phase == .idle, !conversing, TouchClipPath.isAllowed(path) else { return done(false) }
         gen += 1
         let token = gen
         speechChain = Task { [weak self] in
@@ -835,6 +838,9 @@ final class TalkEngine {
             guard player.scheduleFile(data, fileExtension: ext) else { return }
             started = true
             TalkDiagnostics.log("touch: playing \(path) (\(data.count) bytes)")
+            // Not a reply: talking over it must not report the last reply as cut off.
+            self.clipMarks = []
+            self.turnSpeechIds = []
             self.set(.speaking, agentId: agentId)
             self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "touch": true])
             await player.drain()

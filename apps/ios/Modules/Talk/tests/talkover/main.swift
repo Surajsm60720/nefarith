@@ -155,5 +155,18 @@ do {
     expect(TalkOverMode.speaker.voiceProcessing && !TalkOverMode.headphones.voiceProcessing, "voice processing only on the speaker")
 }
 
+// Touch clips: only a plain clip id after the prefix.
+expect(TouchClipPath.isAllowed("/api/stage/touch-clip/abc123"), "touch clip: a plain id")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/"), "touch clip: no id")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/../threads"), "touch clip: no ..")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/%2e%2e/threads"), "touch clip: no encoded dots")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/%2E%2E"), "touch clip: no encoded dots, upper case")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/a?x=1"), "touch clip: no query")
+expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/a/b"), "touch clip: one segment")
+expect(!TouchClipPath.isAllowed("/api/threads/x"), "touch clip: other routes")
+
+// A touch or reminder clip clears the last reply's ids, so talking over it sends no interrupt.
+expect(InterruptPayload.build(marks: [], speechIds: [], now: 10) == nil, "aside clip: nothing to report")
+
 print("\(checks - failures)/\(checks) talk-over checks passed")
 exit(failures == 0 ? 0 : 1)

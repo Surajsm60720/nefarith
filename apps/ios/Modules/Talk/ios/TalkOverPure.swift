@@ -303,3 +303,19 @@ enum TalkOverMode: Equatable, Sendable {
     /// on themselves (it covered the speaker then); off for everyone else.
     static func speakerDefault(savedOn: Bool?) -> Bool { savedOn == true }
 }
+
+/// The stage page asks native to play a touch clip by path; only a plain
+/// `/api/stage/touch-clip/<id>` is fetched (no `..`, query or encoded dots), so the page
+/// can't point the device token at another route.
+enum TouchClipPath {
+    static let prefix = "/api/stage/touch-clip/"
+
+    static func isAllowed(_ path: String) -> Bool {
+        guard path.hasPrefix(prefix) else { return false }
+        let rest = path.dropFirst(prefix.count)
+        guard !rest.isEmpty else { return false }
+        let lower = rest.lowercased()
+        return !lower.contains("..") && !lower.contains("?") && !lower.contains("#") && !lower.contains("%2e")
+            && !lower.contains("%2f") && !lower.contains("/") && !lower.contains("\\")
+    }
+}
