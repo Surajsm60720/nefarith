@@ -21,6 +21,7 @@ import {
   type EditParams,
   type IntentFields,
 } from "./lifeos-intents.ts";
+import { impliedCategory, lifeosDrafts, nextQuestion, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
 import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
 
@@ -44,7 +45,7 @@ const DAY_MS = 86_400_000;
 /** Beside every list of refs: they're for her calls, never her words (8 Dec: she read two UUIDs aloud). */
 const REF_NOTE = "Refs are only for edit_event. Never say, spell out or list them; name events by title and day.";
 
-type Deps = { now?: () => number; timeZone?: () => string };
+type Deps = { now?: () => number; timeZone?: () => string; drafts?: LifeosDrafts };
 
 /** One day asked for as `date` (or `day`) is that day from start to end. */
 const oneDay = (raw: unknown): unknown => {
@@ -89,6 +90,7 @@ function fit<T>(head: Record<string, unknown>, key: string, rows: T[], tail: Rec
 export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
   const now = deps.now ?? Date.now;
   const zone = deps.timeZone ?? ownerTimeZone;
+  const drafts = deps.drafts ?? lifeosDrafts;
   /** The parsed snapshot per folder, kept while the file is the same one (inode, size, time). */
   const snapshots = new Map<string, { key: string; snapshot: Snapshot }>();
   /** The last look at each folder, for Settings and her context line. */
@@ -389,9 +391,25 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
   const WAITS = "LifeOS adds it when it next opens";
   const WAITS_EDIT = "LifeOS changes it when it next opens";
 
+  /**
+   * A new event: in a chat, what she sends joins what was said before (lifeos-draft.ts), and until it's complete
+   * she's told the one question to ask next. Then it's checked whole and read back.
+   */
   async function prepareAdd(params: unknown, ctx: AdapterContext) {
-    const input = params as AddParams;
     const { enums } = await enumsFor(ctx);
+    const chat = ctx.conversation;
+    const { params: merged, draft } = chat?.threadId ? drafts.merge(chat.threadId, chat.agent, params as Record<string, unknown>) : { params: params as Record<string, unknown>, draft: null };
+    const reparsed = addEventInput.safeParse(merged);
+    if (!reparsed.success) throw new LifeosRefused("Not read back: those details didn't fit together. Call add_event again with every detail they've given.");
+    const input: AddParams = { ...reparsed.data, category: impliedCategory(reparsed.data, enums) ?? reparsed.data.category };
+    if (draft) {
+      const next = nextQuestion(input, enums, draft.asked);
+      if (next) {
+        drafts.asking(draft, next.field);
+        throw new LifeosRefused(questionWords(next));
+      }
+      drafts.complete(draft);
+    }
     const { whole } = addFields(input, enums, tz());
     const readBack = addReadBack(whole, tz());
     return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` } };
@@ -497,7 +515,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
           change: "add",
           alwaysAsk: true,
           description:
-            'Sends LifeOS a new event; LifeOS adds it the next time it opens on their phone. Params {title, category: irl|game|entertainment, subCategory (the game, or Anime, Manga, Manhwa, Book, Show), eventType (Genshin Impact, Honkai Star Rail and Wuthering Waves only; "in-game event" is inGameEvents), start ("2026-12-09T18:00" on their clock, or a day for all day), end? or durationSeconds?, notes? (only words they gave; never make one up), locations? [{name}] (IRL only; latitude and longitude only when they say them), expenses? {lines: [{title, amount}]} (IRL, not repeating), recurrence? {frequency: daily|weekly|monthly|everyNMonths, interval?, daysOfWeek? (1 = Sunday … 7 = Saturday)}}. Ask them for anything missing first. Always read back; it runs only after their yes.',
+            'Sends LifeOS a new event; LifeOS adds it the next time it opens on their phone. Params {title, category: irl|game|entertainment, subCategory (the game, or Anime, Manga, Manhwa, Book, Show), eventType (Genshin Impact, Honkai Star Rail and Wuthering Waves only; "in-game event" is inGameEvents), start ("2026-12-09T18:00" on their clock, or a day for all day), end? or durationSeconds?, notes? (only words they gave; never make one up), locations? [{name}] (IRL only; latitude and longitude only when they say them), expenses? {lines: [{title, amount}]} (IRL, not repeating), recurrence? {frequency: daily|weekly|monthly|everyNMonths, interval?, daysOfWeek? (1 = Sunday … 7 = Saturday), end? (a day) or occurrenceCount?} or words ("weekly", "every 2 weeks", "every weekday"), notifications? (reminders: [{minutesBefore}] , [{at: "21:00"}], [{ifNotDoneBy: "21:00"}] for games, or words like "30 minutes before")}. Call it as soon as they want an event, with whatever they’ve said (even nothing): until the event is complete the hub answers with the one short question to ask next; ask only that, then call again with their answer. For something they don’t want, send it as null ([] for notifications and locations). Always read back; it runs only after their yes.',
           input: addEventInput,
           prepare: prepareAdd,
           ownerCheck: (params, words) => coordinatesProblem(params as AddParams, words),

@@ -182,3 +182,15 @@ export const HARNESS_NOW = Date.parse("2026-12-06T04:30:00Z");
 /** Mon 7 Dec 2026 on the owner's clock (Kolkata): "tomorrow" on 6 Dec. */
 export const at = (clock: string) => new Date(Date.parse(`2026-12-07T${clock}:00+05:30`)).toISOString();
 export const event = (id: string, title: string, from: string, to: string, calendar: string, extra: Partial<MacEvent> = {}): MacEvent => ({ id, title, start: at(from), end: at(to), calendar, ...extra });
+
+/**
+ * A new event she sends with every detail settled (13 Dec: the hub asks for length, repeat and reminder first,
+ * lifeos-draft.ts; lifeos-draft.test.ts covers those questions): the ones they didn't want, as declined.
+ */
+export const settled = (params: Record<string, unknown>) => ({
+  durationSeconds: null,
+  recurrence: null,
+  notifications: [],
+  ...(params.category === "irl" ? { locations: [], expenses: null } : {}),
+  ...params,
+});

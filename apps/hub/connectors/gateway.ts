@@ -1399,7 +1399,8 @@ export function createConnectors(deps: {
     let call = checked.call;
     let prepared: Prepared | null = null;
     if (action.prepare) {
-      const reached = await reach(call, (ctx) => action.prepare!(data, ctx), false, LOOKUP_ERROR_MAX);
+      const conversation = { threadId: caller.threadId ?? null, agent: caller.agent ?? null };
+      const reached = await reach(call, (ctx) => action.prepare!(data, { ...ctx, conversation }), false, LOOKUP_ERROR_MAX);
       sawOutside(caller, adapter.manifest.id);
       if (action.readsText && reached.ok) sawText(caller, adapter.manifest.id);
       if (!reached.ok) return refuse(reached.failed && !reached.timedOut ? REFUSALS.lookupFailed(reached.error) : reached.content);

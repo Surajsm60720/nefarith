@@ -287,7 +287,7 @@ describe("LifeOS: changes", () => {
     const dinner = { title: "Dinner", category: "irl", start: "2026-12-10T20:00", expenses: { lines: [{ title: "Food", amount: 900 }] } };
     assert.match((await change("add_event", { ...dinner, location: "Cafe Blue" })).prepared.summary, /^Add “Dinner”, Thu 10 Dec 20:00, IRL, at Cafe Blue, expenses Food 900;/);
     await refused(change("add_event", { ...dinner, recurrence: { frequency: "weekly", daysOfWeek: [2] } }), /Expenses only go on IRL events that don't repeat/);
-    await refused(change("add_event", { title: "x", category: "irl", start: "2026-12-10", recurrence: { frequency: "fortnightly" } }), /isn't a repeat LifeOS knows/);
+    await refused(change("add_event", { title: "x", category: "irl", start: "2026-12-10", recurrence: { frequency: "hourly" } }), /isn't a repeat LifeOS knows/);
     assert.deepEqual(pendingFiles(), []);
   });
 

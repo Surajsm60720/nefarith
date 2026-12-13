@@ -917,7 +917,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     let connectorsLine: string | undefined;
     try {
-      connectorsLine = [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine()].filter(Boolean).join("\n") || undefined;
+      connectorsLine = [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine(), connectorsBox.lifeosLine()].filter(Boolean).join("\n") || undefined;
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }

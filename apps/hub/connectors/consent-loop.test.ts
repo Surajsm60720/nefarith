@@ -6,7 +6,7 @@ import { afterAll, describe, it } from "vitest";
 import type { ToolCall } from "../memory-tools.ts";
 import { createLifeosConnector } from "./builtin/lifeos.ts";
 import { confirmAnswer, declines, offeredKinds, requestedKinds, sameTitle } from "./consent.ts";
-import { macCalendar, scriptedHub } from "./turn-harness.ts";
+import { macCalendar, scriptedHub, settled } from "./turn-harness.ts";
 import type { ConnectorAdapter } from "./types.ts";
 
 /**
@@ -59,7 +59,7 @@ function lifeosHub(name: string) {
   const add = (params: Record<string, unknown>, connector = "lifeos"): ToolCall => ({
     id: `toolu_${connector}_${(tag += 1)}`,
     name: "connector_invoke",
-    input: { connector, action: connector === "lifeos" ? "add_event" : "add", params },
+    input: { connector, action: connector === "lifeos" ? "add_event" : "add", params: connector === "lifeos" ? settled(params) : params },
   });
   const sent = (): Intent[] => {
     const dir = join(folder, "intents", "pending");

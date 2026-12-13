@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, it } from "vitest";
+import type { ToolCall } from "../memory-tools.ts";
+import { createLifeosConnector } from "./builtin/lifeos.ts";
+import { scriptedHub } from "./turn-harness.ts";
+
+/**
+ * 13 Dec (owner): "I want to add an event to LifeOS" starts a question flow, one short question at a time,
+ * until the event is complete; then one read-back, and after the yes one complete intent. Dry run on a temp
+ * folder with a made-up snapshot: never the owner's real LifeOS.
+ */
+
+const FIXTURE = readFileSync(join(import.meta.dirname, "builtin", "fixtures", "lifeos-snapshot.json"), "utf8");
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), "nef-lifeos-questions-")));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+const folder = join(base, "Sync");
+mkdirSync(folder);
+writeFileSync(join(folder, "snapshot.json"), FIXTURE);
+const pending = () => (existsSync(join(folder, "intents", "pending")) ? readdirSync(join(folder, "intents", "pending")) : []);
+
+/** Tue 8 Dec 2026, 11:30 in Kolkata: "tomorrow" is Wed 9 Dec. */
+const lifeos = createLifeosConnector({ now: () => Date.parse("2026-12-08T06:00:00Z"), timeZone: () => "Asia/Kolkata" });
+let tag = 0;
+const add = (params: Record<string, unknown>): ToolCall => ({ id: `toolu_q_${(tag += 1)}`, name: "connector_invoke", input: { connector: "lifeos", action: "add_event", params } });
+
+describe("adding a LifeOS event, one question at a time", () => {
+  const hub = scriptedHub([lifeos], "lifeos-questions");
+  const { db, script, rounds, trailing } = hub;
+  assert.ok(db.connectors.patch("lifeos", { config: { folder } }, { native: true }).ok);
+  assert.ok(db.connectors.patch("lifeos", { enabled: true, allowChanges: true }, { native: true }).ok);
+  const thread = db.createThread("lifeos-q", "New chat", new Date().toISOString(), "nef");
+  const turn = async (content: string, call: ToolCall | null, words: string) => {
+    script.push({ calls: call ? [call] : [], words: `mood calm 0.4\n${words}` });
+    const before = rounds.length;
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
+    return { results: rounds.slice(before).flatMap((round) => round.results), context: trailing.at(-1) ?? "" };
+  };
+
+  it("starts on “I want to add an event to LifeOS”, asks one thing at a time, and sends one complete entry after the yes", async () => {
+    const start = await turn("I want to add an event to LifeOS", add({}), "What's it called?");
+    assert.match(start.context, /\[context\] They want to add an event to LifeOS/);
+    assert.match(start.results[0]!.content, /Ask them only this, in a few words of your own: “What's it called\?”/);
+
+    const named = await turn("Ley line", add({ title: "Ley line" }), "Game, IRL or something to watch?");
+    assert.match(named.context, /filling in a LifeOS event/);
+    assert.match(named.results[0]!.content, /“Is it an IRL plan, a game event, or something to watch or read\?”/);
+
+    // The game alone says it's a game event.
+    const kind = await turn("Genshin, an in-game event", add({ subCategory: "genshin", eventType: "in-game event" }), "When?");
+    assert.match(kind.results[0]!.content, /“When does it start/);
+
+    const when = await turn("tomorrow at 6pm", add({ start: "2026-12-09 6pm" }), "How long?");
+    assert.match(when.results[0]!.content, /“How long does it last\?”/);
+
+    const long = await turn("an hour", add({ duration: "1h" }), "Does it repeat?");
+    assert.match(long.results[0]!.content, /“Does it repeat/);
+
+    // A bare "no" answers the question; the add carries on. She forgets to send the "no": it isn't asked again.
+    const once = await turn("no", add({}), "Want a reminder?");
+    assert.doesNotMatch(once.results[0]!.content, /not asked|haven't asked/i);
+    assert.match(once.results[0]!.content, /“Want a reminder for it\?/);
+
+    const readBack = await turn("30 minutes before", add({ reminders: "30 minutes before" }), "Shall I?");
+    assert.equal(readBack.results[0]!.status, "pending");
+    assert.match(readBack.results[0]!.content, /Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, a reminder 30 min before the start; LifeOS adds it when it next opens/);
+    assert.deepEqual(pending(), []);
+
+    await turn("yep that's right", null, "Sent.");
+    const files = pending();
+    assert.equal(files.length, 1);
+    const intent = JSON.parse(readFileSync(join(folder, "intents", "pending", files[0]!), "utf8"));
+    assert.deepEqual(intent.fields, {
+      title: "Ley line",
+      category: "game",
+      subCategory: "Genshin Impact",
+      eventType: "inGameEvents",
+      start: "2026-12-09T12:30:00Z",
+      isAllDay: false,
+      durationSeconds: 3600,
+      notes: "",
+      locations: [],
+      expenses: null,
+      recurrence: null,
+      notifications: [{ triggerKind: "relativeToStart", triggerInterval: -1800, messageTemplate: "Reminder: {title}", isActive: true }],
+    });
+  });
+
+  it("“never mind” ends it; a new start begins fresh", async () => {
+    await turn("I want to add something to my LifeOS", add({}), "What's it called?");
+    const stopped = await turn("never mind", null, "Okay.");
+    assert.doesNotMatch(stopped.context, /filling in a LifeOS event/);
+    const again = await turn("add an event to LifeOS", add({ title: "Dentist", category: "irl", start: "2026-12-10T10:00", durationSeconds: 1800 }), "Repeat?");
+    assert.match(again.results[0]!.content, /“Does it repeat/);
+  });
+});

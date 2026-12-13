@@ -1,4 +1,5 @@
 import type { ToolCall, ToolDefinition, ToolOutcome } from "../memory-tools.ts";
+import { lifeosDrafts, startsLifeosAdd } from "./builtin/lifeos-draft.ts";
 import { CLOCK_SKEW_MS, confirmAnswer, declines, isPlainQuestion, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
 import type { ChangeKind } from "./types.ts";
@@ -66,6 +67,48 @@ const statusOf = (outcome: InvokeOutcome): ToolOutcome["status"] => {
   return outcome.kind === "refused" ? "refused" : "declined";
 };
 
+/** "no", "nope", "none", "no thanks": the answer to a question about one detail, not the end of the event. */
+const BARE_NO = /^(?:no|nope|nah|none|not really|no thanks?|no thank you|no need|nothing|nah thanks?)[.!]*$/i;
+
+/**
+ * This turn and a LifeOS event being filled in: whether their message adds to it (it carries the add on, with
+ * their words from every answer), and her context line for it.
+ */
+function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: string) {
+  const starts = Boolean(ownerText) && startsLifeosAdd(ownerText);
+  let draft = lifeosDrafts.get(threadId, agentId);
+  if (draft && !starts && declines(ownerText) && !BARE_NO.test(ownerText.trim())) {
+    lifeosDrafts.clear(threadId, agentId);
+    draft = null;
+  }
+  if (starts) {
+    lifeosDrafts.start(threadId, agentId, ownerText);
+    draft = lifeosDrafts.get(threadId, agentId);
+  }
+  const answering = Boolean(draft?.last) && !isPlainQuestion(ownerText);
+  const adding = starts || answering;
+  const words = adding ? lifeosDrafts.heard(threadId, agentId, ownerText) : [];
+  return {
+    adding,
+    words,
+    line(connectors: Connectors): string | undefined {
+      if (!adding) return undefined;
+      let view: ReturnType<Connectors["view"]> = null;
+      try {
+        view = connectors.view("lifeos");
+      } catch {
+        view = null;
+      }
+      if (!view?.enabled) return undefined;
+      if (!view.allowChanges) return "[context] They want to add a LifeOS event, but changes are off for LifeOS: tell them to turn on Allow changes in Settings › Connections › LifeOS.";
+      if (starts) {
+        return '[context] They want to add an event to LifeOS. Before you answer, call connector_invoke {"connector": "lifeos", "action": "add_event", "params": {…}} with whatever they have said about it (even nothing): the hub answers with the one short question to ask next. Ask only that question, in a few words, and nothing else. After each answer call add_event again, until the hub reads the event back.';
+      }
+      return "[context] You're filling in a LifeOS event with them, and this message answers your last question about it. Call add_event again now with their answer (the hub keeps what they said before); ask only the next question the hub gives you, or read it back when the hub does.";
+    },
+  };
+}
+
 /** One reply's connector calls, through the gateway. */
 export function createConnectorToolbox(args: {
   connectors: Connectors;
@@ -121,8 +164,16 @@ export function createConnectorToolbox(args: {
     heldKinds = [];
   }
   const yesToHeld = heldKinds.length > 0 && confirmAnswer(args.ownerText ?? "", heldKinds) === "yes";
-  const ownerAsks = yesToHeld ? [...new Set([...request.kinds, ...heldKinds])] : request.kinds;
+  let ownerAsks = yesToHeld ? [...new Set([...request.kinds, ...heldKinds])] : request.kinds;
   if (yesToHeld && !request.words.length) request.words = [args.ownerText!];
+  // A new LifeOS event filled in one question at a time (lifeos-draft.ts): "I want to add an event to LifeOS"
+  // starts it, and each answer ("an hour", "no", "weekly") carries the add on, a bare "no" included; only a
+  // "never mind" ends it.
+  const lifeos = lifeosTurn(args.threadId, args.agentId, args.ownerText ?? "");
+  if (lifeos.adding) {
+    ownerAsks = [...new Set([...ownerAsks, "add" as ChangeKind])];
+    request.words = [...new Set([...request.words, ...lifeos.words])];
+  }
   const caller: Caller = {
     threadId: args.threadId,
     agent: args.agentId,
@@ -224,6 +275,8 @@ export function createConnectorToolbox(args: {
      * Her turn's line about a change she read back that this message answers: its id, and that
      * connector_confirm runs it only on a clear yes. Undefined when nothing waits on her.
      */
+    /** Her line while a LifeOS event is being filled in (or they just asked to add one). */
+    lifeosLine: () => lifeos.line(args.connectors),
     awaitingLine(): string | undefined {
       if (!args.ownerMessage) return undefined;
       let waiting: { id: string; summary: string; count: number } | null = null;

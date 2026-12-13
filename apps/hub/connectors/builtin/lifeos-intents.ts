@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { withAliases } from "../params.ts";
-import { addDays, dayOf, dayWords, isDay, readTime, spanWords, startOfDay, timeText } from "./calendar-shared.ts";
+import { addDays, clockWords, dayOf, dayWords, isDay, readTime, spanWords, startOfDay, timeText } from "./calendar-shared.ts";
 import { LifeosRefused } from "./lifeos-folder.ts";
+import { clockText, durationSecondsOf, recurrenceOfInput, remindersOfInput, timeTextOf } from "./lifeos-normalise.ts";
 import { EVENT_TYPE_GAMES, matchEnum, typeWords, type Enums, type LifeEvent } from "./lifeos-snapshot.ts";
 
 /**
@@ -39,6 +40,20 @@ const recurrenceInput = withAliases(
   { weekdays: "daysOfWeek", days: "daysOfWeek", every: "interval", until: "end", count: "occurrenceCount" },
 );
 
+/** LifeOS's reminder triggers (its NotificationTriggerKind), as an intent's `notifications` names them. */
+export const TRIGGER_KINDS = ["fixedTime", "relativeToStart", "ifNotCompletedBy", "fixedDateTime", "relativeToEnd"] as const;
+const reminderInput = z
+  .object({
+    triggerKind: z.enum(TRIGGER_KINDS),
+    at: z.string().trim().max(40).optional(),
+    triggerInterval: z.number().int().min(-30 * 86_400).max(86_400).optional(),
+    messageTemplate: z.string().trim().max(200).regex(/^[^\r\n]*$/, "must be one line").optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+/** The most reminders one event takes from here. */
+const REMINDERS_MAX = 5;
+
 /** The fields both actions take. `intentId` and `readBack` are the hub's own, set when the change is read back. */
 const fieldShape = {
   title: line(200).optional(),
@@ -53,6 +68,8 @@ const fieldShape = {
   locations: z.array(placeInput).max(5).optional(),
   expenses: expensesInput.nullable().optional(),
   recurrence: recurrenceInput.nullable().optional(),
+  /** Reminders LifeOS fires for it ([] = none, the owner said no). */
+  notifications: z.array(reminderInput).max(REMINDERS_MAX).optional(),
   intentId: z.uuid().optional(),
   readBack: z.string().max(600).optional(),
 };
@@ -94,7 +111,21 @@ function shapeInput(raw: unknown, ctx: z.RefinementCtx): unknown {
   move("game", "subCategory");
   move("type", "eventType");
   move("allDay", "isAllDay");
+  move("allday", "isAllDay");
   move("description", "notes");
+  move("note", "notes");
+  move("repeat", "recurrence");
+  move("repeats", "recurrence");
+  move("recurring", "recurrence");
+  move("rrule", "recurrence");
+  move("reminders", "notifications");
+  move("reminder", "notifications");
+  move("alerts", "notifications");
+  move("alert", "notifications");
+  move("startTime", "start");
+  move("startsAt", "start");
+  move("endTime", "end");
+  move("endsAt", "end");
   // The event's ref, under the names she may give it (the intent's own `entryId` is the full id, set after the read-back).
   move("entryId", "ref");
   move("id", "ref");
@@ -107,15 +138,32 @@ function shapeInput(raw: unknown, ctx: z.RefinementCtx): unknown {
   if (out.locations && !Array.isArray(out.locations) && typeof out.locations === "object") out.locations = [out.locations];
   const date = typeof out.date === "string" ? out.date.trim() : "";
   if (isDay(date)) {
-    const clock = (value: unknown) => typeof value === "string" && /^\s*\d{1,2}:\d{2}\s*$/.test(value);
-    if (out.start === undefined && clock(out.time)) {
-      out.start = `${date}T${String(out.time).trim().padStart(5, "0")}`;
+    // "18:00", "6pm", "6:30 pm" beside a day.
+    const clockOf = (value: unknown) => (typeof value === "string" ? clockText(value) : null);
+    if (out.start === undefined && clockOf(out.time)) {
+      out.start = `${date}T${clockOf(out.time)}`;
       delete out.time;
     } else if (out.start === undefined) out.start = date;
-    else if (clock(out.start)) out.start = `${date}T${String(out.start).trim().padStart(5, "0")}`;
-    if (clock(out.end)) out.end = `${date}T${String(out.end).trim().padStart(5, "0")}`;
+    else if (clockOf(out.start)) out.start = `${date}T${clockOf(out.start)}`;
+    if (clockOf(out.end)) out.end = `${date}T${clockOf(out.end)}`;
     delete out.date;
   }
+  // Times in the one form the checks read ("2026-12-09 6pm" → "2026-12-09T18:00").
+  if (out.start !== undefined) out.start = timeTextOf(out.start);
+  if (out.end !== undefined) out.end = timeTextOf(out.end);
+  // A length in words or minutes, under the names she reaches for.
+  for (const [key, unit] of [["duration", "minutes"], ["durationMinutes", "minutes"], ["minutes", "minutes"], ["durationHours", "hours"], ["hours", "hours"], ["length", "minutes"]] as const) {
+    if (!(key in out)) continue;
+    if (out.durationSeconds === undefined) {
+      const seconds = out[key] === null ? null : durationSecondsOf(out[key], unit);
+      if (seconds !== undefined) out.durationSeconds = seconds;
+    }
+    delete out[key];
+  }
+  if (typeof out.durationSeconds === "string") out.durationSeconds = durationSecondsOf(out.durationSeconds, "seconds") ?? out.durationSeconds;
+  if ("recurrence" in out) out.recurrence = recurrenceOfInput(out.recurrence);
+  if ("notifications" in out) out.notifications = remindersOfInput(out.notifications);
+  if (out.locations === null) out.locations = [];
   return out;
 }
 
@@ -151,7 +199,16 @@ export type IntentFields = {
   locations?: { name: string; latitude?: number; longitude?: number }[];
   expenses?: { lines: { title: string; amount: string }[]; balances: { person: string; amount: string }[] } | null;
   recurrence?: { frequency: string; interval: number; daysOfWeek?: number[]; end?: string; occurrenceCount?: number } | null;
-  notifications?: [];
+  notifications?: IntentReminder[];
+};
+
+/** One reminder as LifeOS's intent reads it (NefarithIntentApplier `notificationKeys`). */
+export type IntentReminder = {
+  triggerKind: (typeof TRIGGER_KINDS)[number];
+  triggerDate?: string;
+  triggerInterval?: number;
+  messageTemplate: string;
+  isActive: boolean;
 };
 
 /** The event as it would be once LifeOS applies the change: what's checked and read back. */
@@ -167,6 +224,8 @@ type Whole = {
   locations: NonNullable<IntentFields["locations"]>;
   expenses: IntentFields["expenses"] | null;
   recurrence: IntentFields["recurrence"] | null;
+  /** Reminders as LifeOS reads them; undefined on an edit that doesn't change them. */
+  notifications?: IntentReminder[];
 };
 
 const refuse = (why: string): never => {
@@ -219,7 +278,9 @@ function timing(input: { start?: string; end?: string; isAllDay?: boolean; durat
     if (!(endMs > startMs)) refuse("The end has to be after the start.");
     durationSeconds = Math.round((endMs - startMs) / 1000);
   }
-  return { startMs, isAllDay, durationSeconds, startGiven: given !== null };
+  // An all-day event starts at their midnight, whatever time came with it (LifeOS moves it there too).
+  const dayStart = isAllDay && Number.isFinite(startMs) ? startOfDay(dayOf(startMs, timeZone), timeZone) : startMs;
+  return { startMs: dayStart, isAllDay, durationSeconds, startGiven: given !== null };
 }
 
 /** LifeOS's own checks (NefarithIntentApplier): anything it would turn down is refused here first. */
@@ -235,7 +296,62 @@ function checkWhole(whole: Whole, enums: Enums): void {
   if (whole.recurrence) {
     whole.recurrence.frequency = matchEnum(whole.recurrence.frequency, enums.recurrence) ?? refuse(`“${whole.recurrence.frequency}” isn't a repeat LifeOS knows. It's ${list(enums.recurrence)}.`);
     if (whole.recurrence.daysOfWeek?.length && whole.recurrence.frequency !== "weekly") refuse("Days of the week only go with a weekly repeat.");
+    if (whole.recurrence.end && Date.parse(whole.recurrence.end) < whole.startMs) refuse("The repeat has to end after the event starts.");
+    if (whole.recurrence.end && whole.recurrence.occurrenceCount) refuse("Give the repeat an end day or a number of times, not both.");
   }
+  const reminders = whole.notifications ?? [];
+  if (reminders.length) {
+    const game = whole.category === "game" ? whole.subCategory : null;
+    const allowed = whole.category === "irl" || (game !== null && (EVENT_TYPE_GAMES as readonly string[]).includes(game));
+    if (!allowed) refuse(`LifeOS reminders are only for IRL plans and ${list([...EVENT_TYPE_GAMES])} events. Leave notifications out for this one.`);
+    for (const reminder of reminders) {
+      if (reminder.triggerKind === "ifNotCompletedBy" && whole.category !== "game") refuse("“If not done by” reminders are only for game events LifeOS tracks as done. Use a reminder at a time instead.");
+      if (reminder.triggerKind === "relativeToEnd") {
+        if (whole.recurrence || (whole.durationSeconds ?? 0) < 86_400) refuse("A reminder before the end needs an event that runs more than a day and doesn't repeat.");
+      }
+      if (reminder.triggerKind === "relativeToStart" && Math.abs(reminder.triggerInterval ?? 0) > 86_400) refuse("A reminder before or after the start can be at most a day away.");
+    }
+  }
+}
+
+/**
+ * Reminders as LifeOS reads them: a clock time is put on the event's first day on their clock (LifeOS uses its
+ * hour and minute), a date and time becomes an exact time, offsets are seconds (whole days before the end).
+ */
+function remindersOf(value: z.infer<typeof reminderInput>[] | undefined, startMs: number, timeZone: string): IntentReminder[] | undefined {
+  if (value === undefined) return undefined;
+  const day = Number.isFinite(startMs) ? dayOf(startMs, timeZone) : null;
+  return value.map((reminder) => {
+    const out: IntentReminder = { triggerKind: reminder.triggerKind, messageTemplate: reminder.messageTemplate || "Reminder: {title}", isActive: reminder.isActive ?? true };
+    const clock = reminder.at ? clockText(reminder.at) : null;
+    switch (reminder.triggerKind) {
+      case "fixedTime":
+      case "ifNotCompletedBy":
+        if (!clock || !day) refuse(`Say what time the reminder goes off (like 21:00).`);
+        out.triggerDate = iso(readTime(`${day}T${clock}`, timeZone).ms);
+        break;
+      case "fixedDateTime": {
+        const when = reminder.at && !clock ? timeTextOf(reminder.at) : null;
+        if (typeof when !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(when)) refuse("Say the reminder's day and time (like 2026-12-09T09:00).");
+        try {
+          out.triggerDate = iso(readTime(when as string, timeZone).ms);
+        } catch (error) {
+          refuse((error as Error).message);
+        }
+        break;
+      }
+      case "relativeToStart":
+        out.triggerInterval = reminder.triggerInterval ?? 0;
+        break;
+      case "relativeToEnd": {
+        const days = Math.round((reminder.triggerInterval ?? 0) / 86_400);
+        out.triggerInterval = Math.min(0, Math.max(-30, days)) * 86_400;
+        if (clock && day) out.triggerDate = iso(readTime(`${day}T${clock}`, timeZone).ms);
+        break;
+      }
+    }
+    return out;
+  });
 }
 
 const placesOf = (places: z.infer<typeof placeInput>[] | undefined) =>
@@ -246,11 +362,22 @@ const expensesOf = (value: z.infer<typeof expensesInput> | null | undefined): Wh
   const balances = (value.balances ?? []).map((entry) => ({ person: entry.person, amount: amountText(entry.amount) }));
   return lines.length || balances.length ? { lines, balances } : null;
 };
-const recurrenceOf = (value: z.infer<typeof recurrenceInput> | null | undefined): Whole["recurrence"] => {
+/**
+ * A repeat as LifeOS reads it. Its end goes as an exact time (LifeOS reads only "2026-12-31T18:29:59Z"): a day is
+ * the end of that day on their clock.
+ */
+const recurrenceOf = (value: z.infer<typeof recurrenceInput> | null | undefined, timeZone: string): Whole["recurrence"] => {
   if (!value) return null;
   const out: NonNullable<Whole["recurrence"]> = { frequency: value.frequency, interval: value.interval ?? 1 };
-  if (value.daysOfWeek?.length) out.daysOfWeek = [...new Set(value.daysOfWeek)].sort();
-  if (value.end) out.end = value.end;
+  if (value.daysOfWeek?.length) out.daysOfWeek = [...new Set(value.daysOfWeek)].sort((a, b) => a - b);
+  if (value.end) {
+    try {
+      const end = readTime(value.end, timeZone);
+      out.end = iso(end.date !== undefined ? startOfDay(addDays(end.date, 1), timeZone) - 1000 : end.ms);
+    } catch (error) {
+      refuse((error as Error).message);
+    }
+  }
   if (value.occurrenceCount) out.occurrenceCount = value.occurrenceCount;
   return out;
 };
@@ -283,7 +410,8 @@ export function addFields(input: AddParams, enums: Enums, timeZone: string): { f
     notes: input.notes ?? "",
     locations: placesOf(input.locations),
     expenses: expensesOf(input.expenses),
-    recurrence: recurrenceOf(input.recurrence),
+    recurrence: recurrenceOf(input.recurrence, timeZone),
+    notifications: remindersOf(input.notifications, when.startMs, timeZone) ?? [],
   };
   checkWhole(whole, enums);
   const fields: IntentFields = {
@@ -298,7 +426,7 @@ export function addFields(input: AddParams, enums: Enums, timeZone: string): { f
     locations: whole.locations,
     expenses: whole.expenses ?? null,
     recurrence: whole.recurrence ?? null,
-    notifications: [],
+    notifications: whole.notifications ?? [],
   };
   return { fields, whole };
 }
@@ -345,7 +473,8 @@ export function editFields(input: EditParams, event: LifeEvent, enums: Enums, ti
     notes: input.notes ?? before.notes,
     locations: input.locations !== undefined ? placesOf(input.locations) : before.locations,
     expenses: input.expenses !== undefined ? expensesOf(input.expenses) : before.expenses,
-    recurrence: input.recurrence !== undefined ? recurrenceOf(input.recurrence) : before.recurrence,
+    recurrence: input.recurrence !== undefined ? recurrenceOf(input.recurrence, timeZone) : before.recurrence,
+    notifications: remindersOf(input.notifications, when.startMs, timeZone),
   };
   if (cat !== "irl" && input.locations === undefined) whole.locations = [];
   if ((cat !== "irl" || whole.recurrence) && input.expenses === undefined) whole.expenses = null;
@@ -362,6 +491,7 @@ export function editFields(input: EditParams, event: LifeEvent, enums: Enums, ti
   if (!same(whole.locations, before.locations)) fields.locations = whole.locations;
   if (!same(whole.expenses, before.expenses)) fields.expenses = whole.expenses ?? null;
   if (!same(whole.recurrence, before.recurrence)) fields.recurrence = whole.recurrence ?? null;
+  if (whole.notifications !== undefined) fields.notifications = whole.notifications;
   if (!Object.keys(fields).length) refuse(`Nothing to change: “${before.title}” already looks like that in LifeOS, so nothing was sent. LifeOS changes can't delete an event: if they want it gone, they delete it in LifeOS on their phone. Say so in one sentence; don't try again.`);
   return { fields, whole, before };
 }
@@ -402,12 +532,40 @@ const clip = (text: string, max: number) => {
 const expenseWords = (expenses: Whole["expenses"]) =>
   expenses ? [...expenses.lines.map((entry) => `${entry.title || "a line"} ${entry.amount}`), ...expenses.balances.map((entry) => `${entry.person} owes ${entry.amount}`)].join(", ") : "";
 
+/** "a reminder 30 min before", "a reminder at 21:00 if not done", "a reminder 1 day before it ends". */
+export function reminderWords(reminders: readonly IntentReminder[] | undefined, timeZone: string): string {
+  if (!reminders?.length) return "";
+  const one = (reminder: IntentReminder) => {
+    const at = reminder.triggerDate ? clockWords(Date.parse(reminder.triggerDate), timeZone) : "";
+    switch (reminder.triggerKind) {
+      case "relativeToStart": {
+        const minutes = Math.round((reminder.triggerInterval ?? 0) / 60);
+        if (minutes === 0) return "at the start";
+        const size = Math.abs(minutes) % 60 === 0 ? `${Math.abs(minutes) / 60} h` : `${Math.abs(minutes)} min`;
+        return `${size} ${minutes < 0 ? "before" : "after"} the start`;
+      }
+      case "fixedTime":
+        return `at ${at}`;
+      case "ifNotCompletedBy":
+        return `at ${at} if not done`;
+      case "fixedDateTime":
+        return reminder.triggerDate ? `on ${dayWords(dayOf(Date.parse(reminder.triggerDate), timeZone))} ${at}` : "once";
+      case "relativeToEnd": {
+        const days = Math.round(-(reminder.triggerInterval ?? 0) / 86_400);
+        return `${days ? `${days} day${days === 1 ? "" : "s"} before it ends` : "on its last day"}${at ? ` at ${at}` : ""}`;
+      }
+    }
+  };
+  return `${reminders.length === 1 ? "a reminder" : "reminders"} ${reminders.map(one).join(" and ")}`;
+}
+
 /** A new event, read back in one sentence: title, when, kind, and any place, expenses, repeat and notes. */
 export function addReadBack(whole: Whole, timeZone: string): string {
   const parts = [`Add ${quote(whole.title)}, ${whenWords(whole, timeZone)}`, kindWords(whole)];
   if (whole.locations.length) parts.push(`at ${placeWords(whole.locations)}`);
   if (whole.expenses) parts.push(`expenses ${expenseWords(whole.expenses)}`);
   if (whole.recurrence) parts.push(`repeating ${repeatWords(whole.recurrence)}`);
+  if (whole.notifications?.length) parts.push(reminderWords(whole.notifications, timeZone));
   if (whole.notes) parts.push(`note ${quote(clip(whole.notes, 80))}`);
   return parts.join(", ");
 }
@@ -422,6 +580,7 @@ export function editReadBack(fields: IntentFields, whole: Whole, before: Whole, 
   if (fields.expenses !== undefined) changes.push(whole.expenses ? `expenses ${expenseWords(whole.expenses)}` : "no expenses");
   if (fields.recurrence !== undefined) changes.push(whole.recurrence ? `repeat ${repeatWords(whole.recurrence)}` : "no repeat");
   if (fields.notes !== undefined) changes.push(whole.notes ? `note ${quote(clip(whole.notes, 80))}` : "no notes");
+  if (fields.notifications !== undefined) changes.push(fields.notifications.length ? reminderWords(fields.notifications, timeZone) : "no reminders");
   return `Change ${quote(before.title)} (${whenWords(before, timeZone)}): ${changes.join("; ")}`;
 }
 

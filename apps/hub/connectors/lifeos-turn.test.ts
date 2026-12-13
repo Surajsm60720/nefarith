@@ -12,7 +12,7 @@ import { createConnectors } from "./gateway.ts";
 import { registerConnectorRoutes } from "./routes.ts";
 import { createConnectorSecrets } from "./secrets.ts";
 import { createConnectorStore } from "./store.ts";
-import { scriptedHub } from "./turn-harness.ts";
+import { scriptedHub, settled } from "./turn-harness.ts";
 
 /**
  * LifeOS through whole turns, on a temp folder with a made-up snapshot: a question is answered from the
@@ -30,7 +30,11 @@ const pending = () => (existsSync(join(folder, "intents", "pending")) ? readdirS
 
 /** Tue 8 Dec 2026, 11:30 in Kolkata: "tomorrow" is Wed 9 Dec. */
 const lifeos = createLifeosConnector({ now: () => Date.parse("2026-12-08T06:00:00Z"), timeZone: () => "Asia/Kolkata" });
-const call = (action: string, params: Record<string, unknown>, tag = ""): ToolCall => ({ id: `toolu_lifeos_${action}${tag}`, name: "connector_invoke", input: { connector: "lifeos", action, params } });
+const call = (action: string, params: Record<string, unknown>, tag = ""): ToolCall => ({
+  id: `toolu_lifeos_${action}${tag}`,
+  name: "connector_invoke",
+  input: { connector: "lifeos", action, params: action === "add_event" ? settled(params) : params },
+});
 
 describe("LifeOS, through whole turns", () => {
   const hub = scriptedHub([lifeos], "lifeos-turn");

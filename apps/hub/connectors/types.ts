@@ -268,6 +268,8 @@ export type AdapterContext = {
   signal: AbortSignal;
   /** Files only (`usesFolders`): the folders the owner picked and the hub's limits. */
   files?: FilesAccess;
+  /** For `prepare` only: the chat and companion the change comes from (LifeOS keeps a new event's answers per chat). */
+  conversation?: { threadId: string | null; agent: string | null };
 };
 
 export type CheckResult = { ok: true; detail?: string } | { ok: false; error: string };
