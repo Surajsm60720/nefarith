@@ -39,7 +39,7 @@ export function ConnectionsTab() {
         <Header
           symbol="powerplug.fill"
           title="Connections"
-          subtitle="What they can look up for you"
+          subtitle="What they can look up and do for you"
           tint={controlTint(her)}
           trailing={<Button title="Add" symbol="plus" small prominent tint={controlTint(her)} disabled={!online} onPress={() => navigation.push('AddConnector')} />}
         />

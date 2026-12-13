@@ -106,19 +106,6 @@ export type ManifestPreview = {
   actions: { id: string; description: string; request: string; sends: string[] }[]
 }
 
-/**
- * Why the phone can't save this address for an MCP server, or null. The hub checks the same
- * (`phoneServerProblem`): https, on another machine. Servers that run a command stay on the Mac.
- */
-export function phoneAddressProblem(raw: string): string | null {
-  const text = raw.trim()
-  if (!text) return 'Type the server’s address.'
-  if (!/^https:\/\//i.test(text)) return 'The address must start with https://.'
-  const host = text.replace(/^https:\/\//i, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
-  if (!host) return 'Type the server’s address.'
-  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0' || /^127\./.test(host)) return 'A server on the Mac itself is added in the Mac app.'
-  return null
-}
 export type ConnectorList = { master: { enabled: boolean; source: string }; connectors: Connector[] }
 
 export type Loaded<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string }

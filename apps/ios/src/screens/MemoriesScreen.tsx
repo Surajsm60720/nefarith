@@ -3,7 +3,7 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Chips, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, SymbolTile, useOnStage, usePalette, useTap } from '../components/ui'
+import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, SymbolTile, useOnStage, usePalette, useConfirm, useTap } from '../components/ui'
 import { filterMemories, friendshipFill, kindLabel, kindSymbol, loadFriendship, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, resetFriendship, useLive, type Friendship, type Memory, type MemoryFilter, type MemoryKind } from '../library'
 import { agentFor, useApp } from '../state'
 import { hex, space, withAlpha } from '../theme'
@@ -108,7 +108,7 @@ function FriendshipCard() {
   const capella = useApp((s) => s.agents.find((agent) => agent.id === 'capella'))
   const fetcher = useCallback(() => loadFriendship(), [turns])
   const { load, set } = useLive<Friendship>(fetcher, ['memory', 'memories', 'names'])
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const friendship = load.kind === 'ready' ? load.value : null

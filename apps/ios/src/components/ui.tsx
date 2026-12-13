@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { GestureRecognizerState, Image, LongPressGestureRecognizer, ScrollView, ScrollViewContent, TapGestureRecognizer, Text, useColorScheme, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { ImageFactory, type Image as NativeImage } from 'nitro-ui-renderer/hybrids'
@@ -516,3 +516,17 @@ export function relativeTime(iso: string | null | undefined, now = Date.now()): 
   return `${date.getDate()} ${months[date.getMonth()]}`
 }
 
+
+/**
+ * A "tap again to …" state that drops back by itself after `ms`, so a button left armed doesn't
+ * do it on a tap much later. Same shape as `useState(false)`.
+ */
+export function useConfirm(ms = 4000): [boolean, (next: boolean) => void] {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const timer = setTimeout(() => setArmed(false), ms)
+    return () => clearTimeout(timer)
+  }, [armed, ms])
+  return [armed, setArmed]
+}

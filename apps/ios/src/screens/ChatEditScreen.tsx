@@ -3,7 +3,7 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Field, Label, SheetPage } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Footnote, Row, useOnStage, usePalette } from '../components/ui'
+import { Button, Callout, Card, controlTint, Footnote, Row, useConfirm, useOnStage, usePalette } from '../components/ui'
 import { hubJson } from '../hub'
 import { CHAT_TITLE_MAX, chats as api, chatsOlderThan, messageOf, PRUNE_CHOICES, useLive } from '../library'
 import { ensureThread, getState } from '../state'
@@ -19,7 +19,7 @@ export function ChatEditScreen({ route }: { route: { params: RootRoutes['ChatEdi
   const her = useOnStage()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const [title, setTitle] = useState(route.params.title)
-  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useConfirm()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -96,7 +96,7 @@ export function ChatsCleanupScreen() {
   const fetcher = useCallback(async () => (await hubJson<{ threads: ThreadLite[] }>('/api/threads')).threads, [])
   const { load } = useLive(fetcher, ['threads'])
   const [days, setDays] = useState<number>(30)
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useConfirm()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -146,7 +146,7 @@ export function ChatsCleanupScreen() {
       </Card>
       {error ? <Callout symbol="exclamationmark.triangle.fill" text={error} color={palette.warn} /> : null}
       <Button
-        title={count === 0 ? 'Delete Chats' : confirm ? `Tap Again to Delete ${count} ${noun}` : `Delete ${count} ${noun}`}
+        title={count === 0 ? 'Delete Chats' : confirm ? `Tap again to delete ${count} ${noun}` : `Delete ${count} ${noun}`}
         symbol="trash"
         destructive
         prominent={confirm}

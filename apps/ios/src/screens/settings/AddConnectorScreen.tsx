@@ -6,7 +6,8 @@ import { Chips, Field, Label, SheetPage } from '../../components/library-ui'
 import { Button, Callout, controlTint, Footnote, Row, Section, useOnStage, usePalette } from '../../components/ui'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
-import { messageOf, phoneAddressProblem, useHubResource, type Connector, type ConnectorList, type ManifestPreview } from './shared'
+import { headerNames as parseHeaderNames, headerNamesProblem, phoneAddressProblem } from './mcpForm'
+import { messageOf, useHubResource, type Connector, type ConnectorList, type ManifestPreview } from './shared'
 
 /**
  * Adding a connection from the iPhone, as the Mac's Connections › Add does: an MCP server at a
@@ -65,14 +66,12 @@ function McpServerForm({ existing }: { existing?: Connector }) {
   const [touched, setTouched] = useState(false)
 
   const problem = phoneAddressProblem(url)
-  const headerNames = headers
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const headerNames = parseHeaderNames(headers)
+  const headersProblem = headerNamesProblem(headerNames)
 
   const save = async () => {
     setTouched(true)
-    if (problem || !name.trim()) return
+    if (problem || headersProblem || !name.trim()) return
     setSaving(true)
     setError('')
     try {
@@ -111,7 +110,11 @@ function McpServerForm({ existing }: { existing?: Connector }) {
       <View layout={{ gap: space.s }}>
         <Label>Headers it sends (optional)</Label>
         <Field multiline minHeight={88} placeholder="Authorization" defaultValue={existing?.mcp?.headers?.join('\n')} onChange={setHeaders} />
-        <Footnote>One name per line. Their values are secrets: add them on your Mac, in Settings › Connections.</Footnote>
+        {headersProblem ? (
+          <Footnote>{headersProblem}</Footnote>
+        ) : (
+          <Footnote>One name per line. Their values are secrets: add them on your Mac, in Settings › Connections.</Footnote>
+        )}
       </View>
       {error ? <Callout symbol="exclamationmark.triangle.fill" text={error} color={palette.warn} /> : null}
       <Button
@@ -119,13 +122,13 @@ function McpServerForm({ existing }: { existing?: Connector }) {
         prominent
         large
         tint={controlTint(her)}
-        disabled={saving || !name.trim() || !url.trim()}
+        disabled={saving || !name.trim() || !url.trim() || headersProblem !== null}
         onPress={() => void save()}
       />
       <Footnote>
         {existing
           ? 'Its connection starts again the next time she uses it.'
-          : 'Only servers at an https address can be added here. Servers that run a command on your Mac are added in the Mac app. It starts off: turn it on, and its tools, on its page.'}
+          : 'Only servers at an https address can be added here. Servers that run a command on your Mac are added in the Mac app. It’s added switched off. Turn it on, and pick its tools, on its page.'}
       </Footnote>
     </>
   )

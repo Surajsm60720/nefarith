@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, usePalette, type Palette } from '../../components/ui'
+import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, useConfirm, usePalette, type Palette } from '../../components/ui'
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
@@ -190,7 +190,8 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
 
 /**
  * An MCP server: where it is, its tools (each on or off), Test to list them again and, for a
- * server at a web address, Edit. One that runs a command on the Mac is changed and tested there.
+ * server at a web address, Edit. One that runs a command on the Mac is changed and tested there;
+ * the phone can still remove it (RemoveSection), since that only takes access away.
  */
 function McpSection({ connector, mcp, onChanged, onReload }: { connector: Connector; mcp: ConnectorMcp; onChanged: (next: Connector) => void; onReload: () => void }) {
   const palette = usePalette()
@@ -269,7 +270,7 @@ function McpSection({ connector, mcp, onChanged, onReload }: { connector: Connec
 function RemoveSection({ connector }: { connector: Connector }) {
   const palette = usePalette()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useConfirm()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
