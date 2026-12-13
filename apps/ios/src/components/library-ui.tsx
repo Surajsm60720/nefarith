@@ -1,6 +1,6 @@
-import { useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { LiquidGlassView } from 'nitro-ui-glass'
-import { Keyboard, ScrollView, ScrollViewContent, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type TextInputRef } from 'nitro-ui-renderer'
+import { Keyboard, ScrollView, ScrollViewContent, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type TextInputRef, type ViewRef } from 'nitro-ui-renderer'
 import { night, space } from '../theme'
 import { Backdrop, Icon, useOnStage, usePalette, useTap } from './ui'
 
@@ -44,7 +44,14 @@ export function SheetPage({ children }: { children: ReactNode }) {
   )
 }
 
-/** Filter chips in a row that scrolls sideways. The chosen one is filled with `tint`. */
+/**
+ * Filter chips in a row that scrolls sideways. The chosen one is filled with `tint`.
+ *
+ * NitroUI's layout gives a scroll view's content (and a row inside it) the scroll view's own
+ * width even when the chips need more, so they overflowed without the scroll view knowing it
+ * could scroll. A marker after the last chip says where they really end; once laid out, that
+ * width is given to the content.
+ */
 export function Chips<T extends string>({
   options,
   value,
@@ -59,19 +66,40 @@ export function Chips<T extends string>({
   /** A count shown on one chip (Needs OK). */
   badge?: { value: T; count: number }
 }) {
+  const end = useRef<ViewRef>(null)
+  const [width, setWidth] = useState<number | undefined>(undefined)
+  const shape = `${options.map((option) => option.label).join('|')}|${value}|${badge?.count ?? 0}`
+  useEffect(() => {
+    // After this layout pass: the row's own width is what it needs.
+    const timer = setTimeout(() => {
+      try {
+        const frame = end.current?.getFrame()
+        // The marker sits after the last chip (and a gap); the row's side padding goes after it.
+        const needed = frame ? frame.x - space.s + 16 : 0
+        if (needed > 0) setWidth((current) => (current !== undefined && Math.abs(current - needed) < 0.5 ? current : needed))
+      } catch {
+        // Not laid out yet: the next change measures again.
+      }
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [shape])
   return (
     <ScrollView layout={{ flex: 0, flexDirection: 'row', marginHorizontal: -16 }} showsHorizontalScrollIndicator={false} contentInsetAdjustmentBehavior="never">
-      <ScrollViewContent layout={{ flexDirection: 'row', flexShrink: 0, gap: space.s, paddingHorizontal: 16 }}>
-        {options.map((option) => (
-          <Chip
-            key={option.value}
-            label={option.label}
-            on={option.value === value}
-            tint={tint}
-            count={badge && badge.value === option.value && badge.count > 0 ? badge.count : undefined}
-            onPress={() => onChange(option.value)}
-          />
-        ))}
+      <ScrollViewContent layout={{ flexDirection: 'row', ...(width !== undefined ? { width } : null) }}>
+        <View layout={{ flexDirection: 'row', flexShrink: 0, alignSelf: 'flex-start', gap: space.s, paddingHorizontal: 16 }}>
+          {options.map((option) => (
+            <Chip
+              key={option.value}
+              label={option.label}
+              on={option.value === value}
+              tint={tint}
+              count={badge && badge.value === option.value && badge.count > 0 ? badge.count : undefined}
+              onPress={() => onChange(option.value)}
+            />
+          ))}
+          {/* Where the last chip ends: the row's real width. */}
+          <View ref={end} layout={{ width: 0, height: 1 }} />
+        </View>
       </ScrollViewContent>
     </ScrollView>
   )
