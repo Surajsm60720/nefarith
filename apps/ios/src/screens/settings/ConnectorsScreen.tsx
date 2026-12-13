@@ -2,14 +2,14 @@ import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Callout, Row, Section, SymbolTile, Toggle, usePalette } from '../../components/ui'
+import { Callout, controlTint, Header, Page, Row, Section, SymbolTile, Toggle, useOnStage, usePalette } from '../../components/ui'
 import { RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { CONNECTOR_TILE, ConnectorIcon, QUIET_TILE } from './ConnectorIcon'
 import { grouped, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
 
 /**
- * Settings › Connections: the master switch and every connector by kind, as on the Mac. Tap one
+ * Connections (its own tab): the master switch and every connector by kind, as on the Mac. Tap one
  * for its page. Tokens and sign-ins are added on the Mac.
  */
 
@@ -20,7 +20,26 @@ export function connectorLine(connector: Connector): string {
   return connector.statusText
 }
 
+/** The Connections tab: the same list under a page header, as Chats and Settings have. */
+export function ConnectionsTab() {
+  const her = useOnStage()
+  return (
+    <Page header={<Header symbol="powerplug.fill" title="Connections" subtitle="What they can look up for you" tint={controlTint(her)} />}>
+      <ConnectorsList />
+    </Page>
+  )
+}
+
+/** Connections pushed on the stack (from a link elsewhere). */
 export function ConnectorsScreen() {
+  return (
+    <SubPage>
+      <ConnectorsList />
+    </SubPage>
+  )
+}
+
+function ConnectorsList() {
   const palette = usePalette()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const list = useHubResource<ConnectorList>('/api/connectors', ['connectors', 'settings'])
@@ -41,16 +60,12 @@ export function ConnectorsScreen() {
   }
 
   if (list.state.kind !== 'ready') {
-    return (
-      <SubPage>
-        {list.state.kind === 'failed' ? (
-          <Callout symbol="wifi.exclamationmark" text={list.state.message} color={palette.warn} />
-        ) : (
-          <View layout={{ padding: 16 }}>
-            <RowNote text="Loading…" tone="quiet" />
-          </View>
-        )}
-      </SubPage>
+    return list.state.kind === 'failed' ? (
+      <Callout symbol="wifi.exclamationmark" text={list.state.message} color={palette.warn} />
+    ) : (
+      <View layout={{ padding: 16 }}>
+        <RowNote text="Loading…" tone="quiet" />
+      </View>
     )
   }
 
@@ -58,7 +73,7 @@ export function ConnectorsScreen() {
   const forced = master.source === 'env'
 
   return (
-    <SubPage>
+    <>
       <Section
         footer={forced ? 'Turned off where the hub runs (NEF_CONNECTORS=0).' : 'Each one stays off until you turn it on. Tokens and sign-ins stay on your Mac.'}
       >
@@ -91,6 +106,6 @@ export function ConnectorsScreen() {
           </Section>
         ))
       )}
-    </SubPage>
+    </>
   )
 }

@@ -9,14 +9,13 @@ import { hubFetch } from '../hub'
 import { refreshConnection, setSpeakReplies, unlink, useApp } from '../state'
 import { talk } from '../talk'
 import { hex, space } from '../theme'
-import { languageTitle, useHubResource, type CastMember, type ConnectorList, type SharedSettings } from './settings/shared'
+import { languageTitle, useHubResource, type CastMember, type SharedSettings } from './settings/shared'
 import { TalkOverSection } from './settings/TalkOverSection'
 
 /**
  * The phone's settings: which Mac it talks to and how well, talking, the reply language and
- * nicknames (shared with the Mac), the Action button, and connectors. Language, nicknames and
- * connectors live on the hub, so a change here shows on the Mac and the web, and theirs here.
- * Tokens and sign-ins stay on the Mac.
+ * nicknames (shared with the Mac) and the Action button. Language and nicknames live on the
+ * hub, so a change here shows on the Mac and the web, and theirs here. Connections has its own tab.
  */
 
 /** Tile colours, as in the Mac's Settings sidebar. */
@@ -27,7 +26,6 @@ const TILE = {
   speak: hex('#FF9F0A'),
   action: hex('#8E8E93'),
   actionSet: hex('#30D158'),
-  connector: hex('#30B0C7'),
   language: hex('#0A84FF'),
   names: hex('#BF5AF2'),
 }
@@ -44,7 +42,6 @@ export function SettingsScreen() {
   const [checking, setChecking] = useState(false)
   const settings = useHubResource<SharedSettings>('/api/settings', ['settings'])
   const cast = useHubResource<{ agents: CastMember[] }>('/api/agents', ['names'])
-  const list = useHubResource<ConnectorList>('/api/connectors', ['connectors', 'settings'])
   const actionUsed = useActionButtonLastUsed()
 
   const check = async () => {
@@ -86,16 +83,6 @@ export function SettingsScreen() {
   const online = connection.state === 'online'
   const language = settings.state.kind === 'ready' ? languageTitle(settings.state.value.replyLanguage.value) : undefined
   const names = cast.state.kind === 'ready' ? cast.state.value.agents.map((a) => a.shortName).join(', ') : undefined
-  const connectors = list.state.kind === 'ready' ? list.state.value : null
-  const onCount = connectors?.connectors.filter((c) => c.enabled && c.status === 'ready').length ?? 0
-  const needsSetup = connectors?.connectors.filter((c) => c.enabled && c.status !== 'ready').length ?? 0
-  const connectorsLine = !connectors
-    ? online
-      ? 'Loading…'
-      : 'Shown when your Mac is reachable'
-    : !connectors.master.enabled
-      ? 'Turned off'
-      : [`${onCount} on`, needsSetup ? `${needsSetup} need${needsSetup === 1 ? 's' : ''} setup` : null].filter(Boolean).join(' · ')
   const timings = timing
     ? [
         timing.heard !== undefined ? `Heard you in ${seconds(timing.heard)}` : null,
@@ -170,13 +157,6 @@ export function SettingsScreen() {
           detail={names ?? (online ? 'Loading…' : 'Shown when your Mac is reachable')}
           chevron
           onPress={online ? () => navigation.push('Nicknames') : undefined}
-        />
-        <Row
-          icon={<SymbolTile name="powerplug.fill" color={TILE.connector} />}
-          title="Connections"
-          detail={connectorsLine}
-          chevron
-          onPress={online ? () => navigation.push('Connectors') : undefined}
           last
         />
       </Section>

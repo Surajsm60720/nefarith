@@ -12,7 +12,7 @@ import { PairScreen } from './screens/PairScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { StageScreen } from './screens/StageScreen'
 import { ConnectorScreen } from './screens/settings/ConnectorScreen'
-import { ConnectorsScreen } from './screens/settings/ConnectorsScreen'
+import { ConnectionsTab, ConnectorsScreen } from './screens/settings/ConnectorsScreen'
 import { LanguageScreen } from './screens/settings/LanguageScreen'
 import { NicknamesScreen } from './screens/settings/NicknamesScreen'
 import type { MemoryFilter, MemoryKind } from './library'
@@ -44,10 +44,12 @@ const Tab = createBottomTabNavigator()
 
 function Home() {
   return (
-    <Tab.Navigator>
-      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'sparkles' } }} />
+    // Stage in the middle, where the thumb rests, and where the app opens.
+    <Tab.Navigator initialRouteName="Stage">
       <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats', tabBarIcon: { sfSymbol: 'bubble.left.and.bubble.right' } }} />
       <Tab.Screen name="Library" component={LibraryScreen} options={{ title: 'Library', tabBarIcon: { sfSymbol: 'books.vertical' } }} />
+      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'sparkles' } }} />
+      <Tab.Screen name="Connections" component={ConnectionsTab} options={{ title: 'Connections', tabBarIcon: { sfSymbol: 'powerplug' } }} />
       <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings', tabBarIcon: { sfSymbol: 'gearshape' } }} />
     </Tab.Navigator>
   )
