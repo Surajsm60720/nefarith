@@ -235,6 +235,8 @@ final class VoiceInstaller {
     private(set) var current: String?
     private var process: ManagedProcess?
     private var cancelled = false
+    /// Models already given the automatic file check this session (tried once each).
+    private var autoChecked: Set<String> = []
 
     nonisolated static func python(_ repo: URL) -> URL { repo.appending(path: "tmp/kokoro/venv/bin/python") }
     nonisolated static func script(_ repo: URL) -> String { repo.appending(path: "services/voice/models.py").path }
@@ -258,6 +260,23 @@ final class VoiceInstaller {
         let result = await Shell.run(exe, ["-I", Self.script(repo), "status", "--json", "--hub", Services.hubURL.absoluteString],
                                      cwd: repo, environment: env, timeout: 20)
         status = VoiceStatus.parse(result.output) ?? status ?? VoiceStatus.fallback(repo: repo)
+        await checkUnchecked(repo: repo, exe: exe, env: env)
+    }
+
+    /// A model the voice server fetched itself (Irodori does, on first Japanese reply) is on
+    /// disk with no check on record, so its row had no green tick. Check its files once,
+    /// offline and without loading it, so it shows the same as the others.
+    private func checkUnchecked(repo: URL, exe: String, env: [String: String]) async {
+        guard environmentReady, !phase.isBusy else { return }
+        let keys = items.filter { $0.state == "installed" && $0.check == nil && !autoChecked.contains($0.key) }.map(\.key)
+        guard !keys.isEmpty else { return }
+        autoChecked.formUnion(keys)
+        var args = ["-I", Self.script(repo), "verify", "--json", "--offline"]
+        keys.forEach { args += ["--model", $0] }
+        _ = await Shell.run(exe, args, cwd: repo, environment: env, timeout: 60)
+        let again = await Shell.run(exe, ["-I", Self.script(repo), "status", "--json", "--hub", Services.hubURL.absoluteString],
+                                    cwd: repo, environment: env, timeout: 20)
+        if let fresh = VoiceStatus.parse(again.output) { status = fresh }
     }
 
     /// Every model the voices need (one set: English, Japanese and speech recognition).
