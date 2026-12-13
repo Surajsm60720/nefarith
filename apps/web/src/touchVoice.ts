@@ -50,8 +50,11 @@ export function readingMs(line: string): number {
   return Math.min(5000, Math.max(1800, line.length * 70));
 }
 
-/** The voice gets this long to start; after that she just shows the line. */
-export const TOUCH_VOICE_WAIT_MS = 6000;
+/**
+ * The voice gets this long to start; after that she just shows the line. Long
+ * enough for a clip the hub is still rendering (a line not yet on disk).
+ */
+export const TOUCH_VOICE_WAIT_MS = 15_000;
 
 /**
  * Play her line's clip, calling `onFrame` every animation frame with her

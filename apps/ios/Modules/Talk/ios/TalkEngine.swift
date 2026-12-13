@@ -799,6 +799,52 @@ final class TalkEngine {
         }
     }
 
+    // MARK: Touch lines out loud
+
+    /// She was touched on stage and has a line for it (the stage page fetched it): her clip
+    /// plays here, through the same player and session as her replies, so the silent switch
+    /// doesn't mute it, nothing fights over the audio session, and her mouth follows it
+    /// (`MouthBus`). Only while nothing else is going on. `done(true)` once it has played,
+    /// `done(false)` if it never started (no clip, the hub too slow, something else began).
+    func sayTouch(path: String, agentId: String, line: String, done: @escaping @MainActor (Bool) -> Void) {
+        guard phase == .idle, !conversing, path.hasPrefix("/api/stage/touch-clip/") else { return done(false) }
+        gen += 1
+        let token = gen
+        speechChain = Task { [weak self] in
+            var started = false
+            defer { done(started) }
+            guard let self, let hub = HubStore.load() else { return }
+            guard var request = try? await HubHTTP.request(hub, path) else { return }
+            // The hub may still be rendering it (a voice not yet cached): give it time.
+            request.timeoutInterval = 20
+            guard let (data, response) = try? await HubHTTP.data(request) else {
+                TalkDiagnostics.log("touch: clip didn't come")
+                return
+            }
+            guard token == self.gen, self.phase == .idle, response.statusCode == 200, !data.isEmpty else {
+                TalkDiagnostics.log("touch: no audio (\(response.statusCode))")
+                return
+            }
+            do { try AudioSessionSetup.activate(recording: false) } catch {
+                TalkDiagnostics.log("touch: audio session refused: \((error as NSError).code)")
+                return
+            }
+            let type = (response.value(forHTTPHeaderField: "content-type") ?? "").lowercased()
+            let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
+            let player = self.ensurePlayer(talkOver: false)
+            guard player.scheduleFile(data, fileExtension: ext) else { return }
+            started = true
+            TalkDiagnostics.log("touch: playing \(path) (\(data.count) bytes)")
+            self.set(.speaking, agentId: agentId)
+            self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "touch": true])
+            await player.drain()
+            guard token == self.gen else { return }
+            self.speechChain = nil
+            MouthBus.shared.clear()
+            self.endSession()
+        }
+    }
+
     /// One held during a conversation, if it went off in the last two minutes.
     private func sayHeldReminder() {
         heldReminders.removeAll { Date().timeIntervalSince($0.at) > 120 }

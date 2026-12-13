@@ -22,9 +22,12 @@ import "./stage.css";
  * it plays for lip sync.
  *
  * Touching her (stageTouch.ts) is the one thing the page does on its own: her
- * face reacts here, her line comes from the hub, and the page plays that
- * line's clip itself (sound unlocked inside the tap) and tells the app the
- * words as a `touchLine` status, so the app shows them where her lines go.
+ * face reacts here, her line comes from the hub, and the page tells the app
+ * the words as a `touchLine` status, so the app shows them where her lines go.
+ * The app plays the line's clip itself (`touchClip`, when it says so with
+ * `window.nefNative.touchAudio`), through its own player: no gesture unlock,
+ * the silent switch doesn't mute it, and her mouth follows it like a reply.
+ * An older app leaves it to the page (sound unlocked inside the tap).
  */
 
 const Live2DStage = lazy(async () => {
@@ -47,7 +50,15 @@ type NativeBridge = { postMessage(message: unknown): void };
 
 declare global {
   interface Window {
-    nefStage?: { set(input: StageInput): void; feed(pcm16Base64: string): void; clear(): void };
+    nefStage?: {
+      set(input: StageInput): void;
+      feed(pcm16Base64: string): void;
+      clear(): void;
+      /** The app finished (or never started) the touch clip it was asked for. */
+      touchDone?(id: number, played: boolean): void;
+    };
+    /** Set by the app before the page loads. */
+    nefNative?: { touchAudio?: number };
   }
 }
 
@@ -77,6 +88,34 @@ const voice = {
     return touchFrame ?? feed.frame(performance.now());
   },
 };
+
+/** The app plays touch clips (TalkEngine) rather than the page. */
+const nativeTouchAudio = Boolean(window.nefNative?.touchAudio);
+
+/** Touch clips the app is playing, by id: resolved when it says it's done. */
+const nativeTouches = new Map<number, (played: boolean) => void>();
+let nativeTouchSeq = 0;
+
+/**
+ * Ask the app to play her line's clip. Resolves true once it has played, false if
+ * it never started. If the app never answers, the line still clears in time.
+ */
+function playTouchNatively(clip: string, agentId: string, line: string): Promise<boolean> {
+  const id = ++nativeTouchSeq;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(false), NATIVE_TOUCH_GIVE_UP_MS);
+    function finish(played: boolean) {
+      clearTimeout(timer);
+      nativeTouches.delete(id);
+      resolve(played);
+    }
+    nativeTouches.set(id, finish);
+    post({ type: "touchClip", id, url: clip, agentId, line });
+  });
+}
+
+/** Rendering (20 s at most in the app) plus the longest line. */
+const NATIVE_TOUCH_GIVE_UP_MS = 45_000;
 
 let audio: AudioContext | null = null;
 /** Inside a tap: start (or resume) the page's sound, which WebKit allows only from a gesture. */
@@ -139,6 +178,9 @@ function StagePage() {
       clear() {
         feed.clear();
       },
+      touchDone(id, played) {
+        nativeTouches.get(id)?.(played);
+      },
     };
     post({ type: "boot" });
     return () => {
@@ -168,7 +210,10 @@ function StagePage() {
       post({ type: "status", status: "touchLine", detail: JSON.stringify({ agentId: touch.agentId, line: said.line, gloss: said.gloss }) });
       shown = true;
       let spoke = false;
-      if (said.clip && audio?.state === "running") {
+      if (said.clip && nativeTouchAudio) {
+        // The app plays it; its own `speaking` shows on this page as the activity.
+        spoke = await playTouchNatively(said.clip, touch.agentId, said.line);
+      } else if (said.clip && audio?.state === "running") {
         setTouchSpeaking(true);
         spoke = await playTouchClip(
           audio,
@@ -210,7 +255,7 @@ function StagePage() {
                 activity={activity}
                 onStatus={onStatus}
                 onTouch={(touch) => void onTouch(touch)}
-                onGesture={unlockAudio}
+                onGesture={nativeTouchAudio ? undefined : unlockAudio}
               />
             </Suspense>
           ) : agent && figure === "missing" ? (

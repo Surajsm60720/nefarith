@@ -38,6 +38,8 @@ export type Voice = {
   conversing: boolean
   /** What the hub heard you say. */
   heard: string
+  /** Her voice now is a touch line (she was touched on stage), not a reply. */
+  touch: boolean
   notice: Notice | null
   timing: Timing | null
 }
@@ -78,7 +80,7 @@ const FALLBACK_AGENTS: Agent[] = [
 
 const storage = new MMKV({ id: 'nefarith' })
 
-const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', conversing: false, heard: '', notice: null, timing: null }
+const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', conversing: false, heard: '', touch: false, notice: null, timing: null }
 
 const initialHub = currentHub()
 
@@ -173,7 +175,7 @@ talk.addOnEventListener((name, data) => {
       if (phase === 'idle' || phase === 'listening') voiceOver()
       if (phase === 'listening') {
         streaming = ''
-        setVoice({ phase, heard: '', caption: '', conversing: true })
+        setVoice({ phase, heard: '', caption: '', conversing: true, touch: false })
       } else {
         setVoice({ phase, ...(payload.agentId ? { agentId: String(payload.agentId) } : {}) })
       }
@@ -214,7 +216,12 @@ talk.addOnEventListener((name, data) => {
       const id = payload.agentId ? String(payload.agentId) : ''
       if (id) speakingAgent = id
       voiceComing = true
-      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default'), ...(id ? { agentId: id } : {}) })
+      if (payload.touch) {
+        // A touch line: the stage page sent its words (touchLine); it leaves no caption behind.
+        setVoice({ caption: '', touch: true, emotion: 'default', ...(id ? { agentId: id } : {}) })
+        break
+      }
+      setVoice({ caption: String(payload.text ?? ''), emotion: String(payload.emotion ?? 'default'), touch: false, ...(id ? { agentId: id } : {}) })
       break
     }
     case 'done': {
@@ -237,7 +244,7 @@ talk.addOnEventListener((name, data) => {
       break
     case 'ended':
       voiceOver()
-      setVoice({ phase: 'idle', conversing: false })
+      setVoice({ phase: 'idle', conversing: false, touch: false })
       break
     case 'link':
       if (linkHandlers.size) {

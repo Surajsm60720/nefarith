@@ -83,7 +83,9 @@ final class StageFiles: NSObject, WKURLSchemeHandler {
         // Ask the hub (conditionally when a copy is on disk).
         do {
             var hubRequest = try await HubHTTP.request(hub, path, method: method == "HEAD" ? "HEAD" : "GET")
-            hubRequest.timeoutInterval = kind == .live ? 8 : 30
+            // A touch line's clip may still be rendering on the hub: it gets as long as a model file.
+            let clip = path.hasPrefix("/api/stage/touch-clip/")
+            hubRequest.timeoutInterval = kind == .live && !clip ? 8 : 30
             if let cached, method != "HEAD" {
                 if let etag = cached.meta.etag { hubRequest.setValue(etag, forHTTPHeaderField: "If-None-Match") }
                 if let modified = cached.meta.lastModified { hubRequest.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
@@ -107,7 +109,12 @@ final class StageFiles: NSObject, WKURLSchemeHandler {
                 cache.store(path, data: data, meta: meta)
                 if kind == .model { markFresh(path) }
             }
-            let response = StageCache.response(for: url, status: http.statusCode, type: type, length: http.expectedContentLength >= 0 ? Int(http.expectedContentLength) : data.count)
+            // The hub's own headers the page reads (X-Nef-Clip-Text, X-Nef-Emotion, X-Nef-Sample-Rate…) pass through.
+            var extra: [String: String] = [:]
+            for (key, value) in http.allHeaderFields {
+                if let name = key as? String, name.lowercased().hasPrefix("x-nef-"), let value = value as? String { extra[name] = value }
+            }
+            let response = StageCache.response(for: url, status: http.statusCode, type: type, length: http.expectedContentLength >= 0 ? Int(http.expectedContentLength) : data.count, extra: extra)
             return Reply(result: .success((response, method == "HEAD" ? Data() : data)))
         } catch is CancellationError {
             return Reply(result: .failure(URLError(.cancelled)))
@@ -199,18 +206,15 @@ struct StageCache {
         }
     }
 
-    static func response(for url: URL, status: Int, type: String, length: Int) -> URLResponse {
-        HTTPURLResponse(
-            url: url,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: [
-                "Content-Type": type,
-                "Content-Length": String(length),
-                "Cache-Control": "no-store",
-                "Access-Control-Allow-Origin": "*",
-            ]
-        ) ?? URLResponse(url: url, mimeType: type, expectedContentLength: length, textEncodingName: nil)
+    static func response(for url: URL, status: Int, type: String, length: Int, extra: [String: String] = [:]) -> URLResponse {
+        var fields = extra
+        fields["Content-Type"] = type
+        fields["Content-Length"] = String(length)
+        fields["Cache-Control"] = "no-store"
+        fields["Access-Control-Allow-Origin"] = "*"
+        if !extra.isEmpty { fields["Access-Control-Expose-Headers"] = extra.keys.sorted().joined(separator: ", ") }
+        return HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: fields)
+            ?? URLResponse(url: url, mimeType: type, expectedContentLength: length, textEncodingName: nil)
     }
 
     static func guessType(_ path: String) -> String {

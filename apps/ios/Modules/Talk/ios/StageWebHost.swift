@@ -91,6 +91,8 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.suppressesIncrementalRendering = true
         config.userContentController.add(WeakMessageHandler(self), name: "nefStage")
+        // Tells the page the app plays her touch lines itself (`touchClip` below).
+        config.userContentController.addUserScript(WKUserScript(source: "window.nefNative = { touchAudio: 1 };", injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         let web = WKWebView(frame: bounds, configuration: config)
         web.isOpaque = false
@@ -180,6 +182,15 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         case "status":
             let status = body["status"] as? String ?? ""
             report(status, body["detail"] as? String ?? "")
+        case "touchClip":
+            // Her touch line's voice: played by the app (TalkEngine), and the page told when it's over.
+            let url = body["url"] as? String ?? ""
+            let agentId = body["agentId"] as? String ?? state.agentId
+            let line = body["line"] as? String ?? ""
+            let id = (body["id"] as? NSNumber)?.intValue ?? 0
+            TalkEngine.shared.sayTouch(path: url, agentId: agentId, line: line) { [weak self] played in
+                self?.webView?.evaluateJavaScript("window.nefStage && window.nefStage.touchDone && window.nefStage.touchDone(\(id), \(played))", completionHandler: nil)
+            }
         default:
             break
         }

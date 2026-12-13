@@ -28,7 +28,7 @@ export function StageScreen() {
   const mood = useStageMood()
   const audioRoute = useAudioRoute()
   const [stageStatus, setStageStatus] = useState<StageStatus | null>(null)
-  /** What she said when touched, while she says it (the page plays her voice). */
+  /** What she said when touched, while she says it (the app plays her voice; an older page plays it itself). */
   const [touchLine, setTouchLine] = useState<StageTouchLine | null>(null)
 
   const agent = agentFor(activeId)
@@ -54,8 +54,9 @@ export function StageScreen() {
   const stale = voice.phase === 'idle' && voice.agentId !== null && voice.agentId !== activeId
   const caption = stale ? '' : voice.caption.trim()
   const heard = stale ? '' : voice.heard.trim()
-  // Her touch line, only while nothing else is going on and she's still the one on stage.
-  const touched = voice.phase === 'idle' && touchLine && touchLine.agentId === activeId ? touchLine : null
+  // Her touch line, while she says it (the app plays it: phase speaking with `touch`) or, with no
+  // voice, while it's up to read; never over a reply, and only while she's still the one on stage.
+  const touched = (voice.phase === 'idle' || (voice.phase === 'speaking' && voice.touch)) && touchLine && touchLine.agentId === activeId ? touchLine : null
   const showLine = voice.phase !== 'idle' || caption.length > 0 || touched !== null
   const line =
     touched?.line ||
