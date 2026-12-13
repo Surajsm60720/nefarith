@@ -268,20 +268,34 @@ const EN_YES_WORDS = new Set([
   "do", "it", "go", "ahead", "for", "that's", "thats", "fine", "good", "great", "perfect", "correct", "right", "sounds", "confirm", "confirmed",
   "thanks", "thank", "you", "yes,", "now", "just", "send", "add", "make", "that", "one", "looks", "all", "set", "proceed", "thing", "save",
   "on", "of", "course", "let's", "lets",
+  // 13 Dec (owner: "more lenient"): everyday yeses.
+  "k", "kk", "fine", "by", "me", "works", "cool", "lgtm", "mhm", "mm", "uh", "huh", "exactly", "approved", "got", "why", "then", "to", "is",
+  "looks", "right", "everything's", "everything", "it's", "its", "totally", "yess", "yesss", "yeh", "yah", "yas", "aye", "affirmative", "roger",
 ]);
 /** At least one of these must be there: "that one" alone isn't a yes. */
-const EN_YES_CORE = new Set(["yes", "yeah", "yep", "yup", "yea", "ya", "sure", "ok", "okay", "alright", "absolutely", "definitely", "certainly", "confirm", "confirmed", "proceed", "perfect", "correct"]);
+const EN_YES_CORE = new Set([
+  "yes", "yeah", "yep", "yup", "yea", "ya", "sure", "ok", "okay", "alright", "absolutely", "definitely", "certainly", "confirm", "confirmed", "proceed", "perfect", "correct",
+  "k", "kk", "fine", "lgtm", "mhm", "exactly", "approved", "go", "please", "right", "yess", "yesss", "yeh", "yah", "yas", "aye", "affirmative", "roger", "totally",
+]);
 const EN_YES_PHRASES = [
   "go ahead", "do it", "go for it", "sounds good", "looks good", "that's right", "thats right", "send it", "add it", "save it", "sure thing",
   "please do", "yes please", "go on", "do that", "let's do it", "lets do it", "of course",
+  "that works", "works for me", "fine by me", "sounds right", "looks right", "looks good to me",
+  "you got it", "why not", "that's it", "thats it", "all correct", "all right", "uh huh", "that's all correct", "everything's right", "everything is right",
+  "it's right", "its right", "it's correct", "is right", "is correct",
 ];
 /** Soft words that are a yes alone ("ok", "sure") but, with thanks, close the subject ("ok thanks", "sure, thanks"). */
-const EN_SOFT_YES = new Set(["ok", "okay", "sure", "alright"]);
+const EN_SOFT_YES = new Set(["ok", "okay", "sure", "alright", "k", "kk", "fine", "please", "mhm", "right"]);
+/** A thumbs-up or a tick is a yes; a thumbs-down or a cross is a no. */
+const EMOJI_YES = /^(?:\s*(?:👍(?:[\u{1F3FB}-\u{1F3FF}])?|👌(?:[\u{1F3FB}-\u{1F3FF}])?|✅|✔️?|🙆(?:\u200d?[♀♂]️?)?|💯))+\s*$/u;
+const EMOJI_NO = /^(?:\s*(?:👎(?:[\u{1F3FB}-\u{1F3FF}])?|❌|✖️?|🙅(?:\u200d?[♀♂]️?)?|🚫))+\s*$/u;
+/** "Sure, why not" agrees: its "not" isn't a no. */
+const WHY_NOT = /\bwhy\s+not\b/gi;
 const EN_NO = /\b(?:no|nope|nah|not|don't|dont|do not|never|stop|cancel|wait|hold on|hang on|but|instead|change|actually|rather|except|only if|unless|later|maybe|hmm+|wrong)\b/i;
 
 // Bare いいです can mean "no, thanks"; いいですよ is a yes.
 const JP_YES =
-  /^(?:(?:うん|うんうん|はい|ええ|いいよ|いいね|いいですよ|お願い(?:します|ね)?|おねがい(?:します)?|よろしく(?:ね|お願いします)?|どうぞ|やって|やっていいよ|進めて|すすめて|それで(?:いい|お願い)(?:よ|です|します)?|オッケー|おっけー|ok|okay|yes)(?:ー|〜)*)+$/;
+  /^(?:(?:うん|うんうん|はい|ええ|いいよ|いいね|いいですよ|お願い(?:します|ね)?|おねがい(?:します)?|よろしく(?:ね|お願いします)?|どうぞ|やって|やっていいよ|進めて|すすめて|それで(?:いい|お願い)(?:よ|です|します)?|オッケー|おっけー|ok|okay|yes|了解(?:です)?|りょうかい|そうして|そうしよう|頼む|たのむ|頼んだ|ぜひ|是非|もちろん|それで|うんうん|はーい|いいですね|そう(?:です|だよ|だね)?)(?:ー|〜|よ|ね)*)+$/;
 const JP_NO = /いや|いいえ|ううん|やめ|だめ|ダメ|待って|まって|違う|ちがう|じゃなくて|でも|けど|変えて|やっぱり|キャンセル|取り消|いらない/;
 
 const words = (text: string) =>
@@ -381,8 +395,13 @@ export function confirmAnswer(text: string, kinds: readonly ChangeKind[] = []): 
     if (compact.length <= 16 && JP_YES.test(compact)) return "yes";
     return null;
   }
-  const addressed = withoutAddress(given);
-  const trimmed = withoutRepeat(addressed, kinds);
+  if (EMOJI_YES.test(given)) return "yes";
+  if (EMOJI_NO.test(given)) return "no";
+  // "Never mind", "forget it", "leave it", "hold off": a clear no, said any way.
+  if (declines(given)) return "no";
+  // Emoji beside words don't change them ("yes 👍", "do it!! 🙏").
+  const addressed = withoutAddress(given.replace(/\p{Extended_Pictographic}|\u{FE0F}|[\u{1F3FB}-\u{1F3FF}]/gu, " ").replace(/\s+/g, " ").trim());
+  const trimmed = withoutRepeat(addressed, kinds).replace(WHY_NOT, "sure");
   // The change said again on its own ("add them", "delete both") agrees to it.
   if (!/[\p{L}\p{N}]/u.test(trimmed)) return trimmed !== addressed ? "yes" : null;
   if (EN_NO.test(trimmed.replace(/[’]/g, "'"))) return "no";
@@ -508,6 +527,8 @@ function enYes(trimmed: string): "yes" | null {
   const strong = tokens.some((word) => EN_YES_CORE.has(word) && !EN_SOFT_YES.has(word));
   const core = tokens.some((word) => EN_YES_CORE.has(word)) || phrase;
   if (!strong && !phrase && tokens.some((word) => word === "thanks" || word === "thank")) return null;
+  // "That's fine", "it's fine", "all good" alone often mean "no need": not a yes without a yes word beside them.
+  if (!strong && !phrase && /^(?:that'?s|thats|it'?s|its|all)\s+(?:fine|good)$/.test(tokens.join(" "))) return null;
   return core && tokens.every((word) => EN_YES_WORDS.has(word)) ? "yes" : null;
 }
 
@@ -559,7 +580,7 @@ const EN_DECLINE = new RegExp(
     String.raw`\bnever\s*mind\b`,
     String.raw`\bnvm\b`,
     String.raw`\bforget\s+(?:it|that|about\s+(?:it|that))\b`,
-    String.raw`\bscratch\s+that\b`,
+    String.raw`\b(?:scratch|scrap)\s+that\b`,
     String.raw`\bchanged\s+my\s+mind\b`,
     String.raw`\b(?:don't|dont|do\s+not)\s+worry(?:\s+about\s+(?:it|that))?\b`,
     String.raw`\bnot\s+needed\b`,
