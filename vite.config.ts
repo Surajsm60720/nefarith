@@ -1,10 +1,24 @@
-import { createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import react from "@vitejs/plugin-react";
+import { parse as parseEnv } from "dotenv";
 import { defineConfig, type Plugin } from "vite";
 
 // The Live2D runtime and built models (gitignored), served at /live2d/ as the hub does.
 const live2dRoot = resolve(import.meta.dirname, process.env.NEF_LIVE2D_DIR?.trim() || "assets/live2d");
+
+/** The hub's port, as the hub finds it: the environment, then the repo's .env, then 8787. */
+function hubPort(): string {
+  const fromEnv = process.env.NEF_PORT?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const fromFile = parseEnv(readFileSync(resolve(import.meta.dirname, ".env"))).NEF_PORT?.trim();
+    if (fromFile) return fromFile;
+  } catch {
+    // No .env: the default.
+  }
+  return "8787";
+}
 
 const live2dTypes: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
@@ -55,7 +69,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8787",
+        target: `http://127.0.0.1:${hubPort()}`,
         changeOrigin: true,
       },
     },

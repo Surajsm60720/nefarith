@@ -85,7 +85,7 @@ apps/
   hub/        Fastify hub (TypeScript, tests beside the code)
   web/        Vite + React client, also the client macOS and iOS will load
   macos/      Mac app (Swift): menu bar, setup, Settings, shortcuts; shows the web client
-  ios/        planned: the web client converted with Nitro UI (README only)
+  ios/        iPhone app (Nitro UI): a remote for the hub that records, plays her voice and draws the stage
 services/
   voice/      local speech server (Python): Qwen3-TTS, Irodori-TTS, Qwen3-ASR
 tools/
@@ -163,7 +163,7 @@ npm run dev                                          # hub + page
 
 | When | Run |
 | --- | --- |
-| After pulling changes | `npm install`, then restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. With `npm start` or the Mac app, also run `npm run build`. |
+| After pulling changes | `npm install`, then restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. With `npm start`, also run `npm run build`; the Mac app rebuilds the page itself when it's out of date. |
 | Voices missing or broken | `npm run voices`, then `npm run voices:download` |
 | After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
 | A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |

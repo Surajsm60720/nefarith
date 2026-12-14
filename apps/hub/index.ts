@@ -49,9 +49,12 @@ setTimeout(() => {
     console.warn("Turn warm-up failed:", error);
   }
 }, 1500).unref();
-if (!existsSync(resolve(cfg.webDir, "index.html"))) {
-  console.log("Page: http://127.0.0.1:5173");
-}
+// The page the hub serves, once built. (npm run dev serves its own at :5173 and doesn't need this one.)
+console.log(
+  existsSync(resolve(cfg.webDir, "index.html"))
+    ? `Page: http://127.0.0.1:${cfg.port}`
+    : "No page built yet: run npm run build",
+);
 // NEF_TRUST_LOOPBACK=0 (self-hosted, no Mac app): nobody is "this machine", so codes are printed
 // here, at start and on `kill -USR2 <pid>`.
 if (!trustsLoopback()) {

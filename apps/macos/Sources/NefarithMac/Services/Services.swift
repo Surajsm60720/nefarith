@@ -99,7 +99,7 @@ final class Services {
             hub = .failed("Node.js isn't installed.")
             return
         }
-        if !FileManager.default.fileExists(atPath: repo.appending(path: "dist/web/index.html").path) {
+        if Self.webBuildStale(repo: repo) {
             let npm = await Shell.which("npm")
             if let npm {
                 _ = await Shell.run(npm, ["run", "build"], cwd: repo, environment: await Shell.loginEnvironment(), timeout: 300)
@@ -108,6 +108,8 @@ final class Services {
         var env = await Shell.loginEnvironment()
         env.merge(hubEnvironment()) { _, new in new }
         env["NEF_LAUNCHER"] = "mac"
+        // The app talks to its hub on 8787 only: a port in .env must not move it.
+        env["NEF_PORT"] = String(Self.hubURL.port ?? 8787)
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         let launch = await Self.hubLaunch(node: node, repo: repo, environment: env)
         env.merge(launch.environment) { _, new in new }
@@ -140,6 +142,23 @@ final class Services {
             try? await Task.sleep(for: .milliseconds(500))
         }
         hub = .failed("The hub didn't answer within 30 seconds. Details are in the hub log.")
+    }
+
+    /// Is dist/web missing, or older than its sources (after a `git pull`)? Compares the build's
+    /// index.html, rewritten by every `npm run build`, with the newest file the page is built from:
+    /// a couple of hundred file dates, so a start with nothing changed stays fast.
+    nonisolated static func webBuildStale(repo: URL) -> Bool {
+        let fm = FileManager.default
+        let key: URLResourceKey = .contentModificationDateKey
+        func modified(_ url: URL) -> Date? { try? url.resourceValues(forKeys: [key]).contentModificationDate }
+        guard let built = modified(repo.appending(path: "dist/web/index.html")) else { return true }
+        let files = ["apps/web/index.html", "apps/web/stage.html", "vite.config.ts", "package-lock.json"]
+        for file in files where (modified(repo.appending(path: file)) ?? .distantPast) > built { return true }
+        for folder in ["apps/web/src", "apps/web/public"] {
+            guard let walk = fm.enumerator(at: repo.appending(path: folder), includingPropertiesForKeys: [key]) else { continue }
+            for case let url as URL in walk where (modified(url) ?? .distantPast) > built { return true }
+        }
+        return false
     }
 
     /// Node's heap limits for the hub: a small young generation (it idles most of the day) and a

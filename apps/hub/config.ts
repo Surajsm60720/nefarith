@@ -2,9 +2,11 @@ import { config as loadEnv } from "dotenv";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-loadEnv();
-
 const root = resolve(import.meta.dirname, "../..");
+
+// The repo's .env, found from this file (apps/hub/, or dist/hub/ when bundled), not the folder the
+// hub was started in. Variables already in the environment win: dotenv never overrides them.
+loadEnv({ path: resolve(root, ".env") });
 
 export type Config = {
   root: string;

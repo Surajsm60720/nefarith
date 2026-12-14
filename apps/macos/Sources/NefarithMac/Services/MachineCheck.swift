@@ -117,7 +117,7 @@ struct MachineFacts: Sendable {
 
         items.append(CheckItem(
             id: "chip", title: "Apple silicon",
-            detail: f.appleSilicon ? f.chipName : "Local voices need Apple silicon. You can still use cloud voices.",
+            detail: f.appleSilicon ? f.chipName : "Voices need Apple silicon. Without it, replies show as text.",
             status: f.appleSilicon ? .ok : .warning, fix: nil, blocking: false))
 
         items.append(CheckItem(

@@ -36,6 +36,12 @@ All three servers listen on `127.0.0.1` only. Other devices can't reach them unt
 
 Without the voice server everything else works: you type, and replies show as text.
 
+On Linux, these limits stay as they are for now:
+
+- **No voice server.** `requirements.lock` pins `mlx-metal`, which only installs on Apple Silicon, so `pip install` fails.
+- **Voices only on the hub's own machine.** The voice server listens on `127.0.0.1` only, so a Mac can't lend its voices to a hub running on a Linux server.
+- **Network access may not open.** The hub listens on `127.0.0.1` and opens its network listener on `::` on the same port. Linux can refuse that pair, depending on its IPv6 settings. If `/api/devices/access` shows an `error` after you turn network access on, reach the hub through a reverse proxy or an SSH tunnel instead (see [Reaching the hub from other devices](#reaching-the-hub-from-other-devices)).
+
 You need:
 
 - **Node.js 24 or later.** The repository has an `.nvmrc` for nvm.
@@ -90,7 +96,9 @@ cp .env.example .env
 
 Open `.env` and set the key for your chat model. Never commit `.env`; git already ignores it.
 
-The hub reads `.env` from the folder it is started in, so start it from the repository folder. The voice server does **not** read `.env`: set its variables in the shell that starts it.
+The hub reads the `.env` in the repository folder, wherever it's started from. A variable already set in the environment wins over the same one in `.env`. The voice server does **not** read `.env`: set its variables in the shell that starts it.
+
+`.env.example` lists every hub variable below, with the optional ones commented out.
 
 ### Hub variables
 
@@ -129,7 +137,7 @@ Only the chat key is required. Everything else has a working default.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `NEF_PORT` | `8787` | The hub's port. The development page and the Mac app expect 8787, so change it only when running the built hub (`npm start`). |
+| `NEF_PORT` | `8787` | The hub's port. The development page (`npm run dev`) sends its API calls to it. The Mac app always runs its hub on 8787 and ignores this. |
 | `NEF_PHONE_ACCESS` | off | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. |
 | `NEF_ALLOWED_HOSTS` | none | Extra host names the hub accepts, comma-separated, such as a domain on your reverse proxy. Private addresses, `.local`, `.lan`, `.home.arpa`, `.ts.net` and bare machine names are always accepted. |
 | `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. |
@@ -258,7 +266,7 @@ npm start                                              # terminal 2: the hub
 
 Open **http://127.0.0.1:8787**.
 
-`npm start` bundles the hub into `dist/hub/index.mjs` (well under a second) and runs it on plain Node. Without `npm run build` first there's no page to open, only the API.
+`npm start` bundles the hub into `dist/hub/index.mjs` (well under a second) and runs it on plain Node. Its start message shows the page's address, or "No page built yet: run npm run build" when there's only the API.
 
 On Linux, skip the voice server.
 
@@ -272,7 +280,7 @@ This runs the hub from source with live reload, plus the web app with hot reload
 
 ### Keeping it running on a server
 
-To keep the hub up without a terminal, run `npm start` (or `node dist/hub/index.mjs` after `npm run build:hub`) from the repository folder under your system's service manager, such as systemd on Linux or launchd on a Mac. Set the working directory to the repository so `.env` is found, and restart the service after updating.
+To keep the hub up without a terminal, run `npm start` (or `node dist/hub/index.mjs` after `npm run build:hub`) under your system's service manager, such as systemd on Linux or launchd on a Mac. The hub finds the repository's `.env` on its own, so the working directory doesn't matter. Restart the service after updating.
 
 ### Check it works
 
@@ -372,17 +380,17 @@ npm run voices                                                         # when a 
 npm run build
 ```
 
-Then restart the voice server and the hub. With the Mac app, quit and reopen it: it rebuilds the hub each time it starts. It builds the web app only when there's none, so run `npm run build` yourself after pulling. Rebuild the Mac app itself with `apps/macos/scripts/build-app.sh` when its code changed.
+Then restart the voice server and the hub. With the Mac app, quit and reopen it: it rebuilds the hub each time it starts, and the web app when its files are newer than the last build. Rebuild the Mac app itself with `apps/macos/scripts/build-app.sh` when its code changed.
 
 If you changed a Live2D model, run `npm run live2d:rigs` and reload the page.
 
 ## Troubleshooting
 
-**"ANTHROPIC_API_KEY is not set"** when the hub starts. `.env` is missing, the key is empty, or the hub was started from another folder. Start it from the repository folder.
+**"ANTHROPIC_API_KEY is not set"** when the hub starts. `.env` is missing from the repository folder, or the key in it is empty.
 
-**The page doesn't open at 8787, or `/` answers with an error.** The web app isn't built. Run `npm run build`, then reload. (The hub's start message points at `http://127.0.0.1:5173`; that address only works while `npm run dev` runs.)
+**The page doesn't open at 8787, or `/` answers with an error.** The web app isn't built; the hub's start message says "No page built yet". Run `npm run build`, then reload.
 
-**Port 8787 is already in use.** Another hub is running, perhaps one the Mac app started, or one from `npm run dev`. Stop it, or run this one with `NEF_PORT`.
+**Port 8787 is already in use.** Another hub is running, perhaps one the Mac app started, or one from `npm run dev`. Stop it, or run this one with `NEF_PORT` (in `.env`, or `NEF_PORT=8788 npm start`).
 
 **She doesn't speak.** Check `curl -s http://127.0.0.1:8792/health`. If nothing answers, start the voice server. If a model shows as missing, run `npm run voices`, then `npm run voices:download`. Without the right model, the server answers 503 and the reply still shows as text.
 
