@@ -53,6 +53,20 @@ public struct ClipPrefetch<Clip: Sendable> {
 
     /// The clip fetched ahead, if any (for tests).
     public var aheadIndex: Int? { ahead?.index }
+
+    /// The fetch already under way for `index`, taken; nil when it wasn't fetched ahead (anything
+    /// else fetched ahead is dropped). For `take(_:every:giveUp:)` (ReplyEnd.swift).
+    mutating func aheadTask(for index: Int) -> Task<Clip?, Never>? {
+        if let ahead, ahead.index == index {
+            self.ahead = nil
+            return ahead.task
+        }
+        cancel()
+        return nil
+    }
+
+    var fetcher: Fetch { fetch }
+    var discarder: @Sendable (Clip) -> Void { discard }
 }
 
 /// Underruns while a reply plays: each time the next audio arrived after the last had finished.

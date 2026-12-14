@@ -112,6 +112,10 @@ final class TalkEngine {
     private var volumeRamp: Task<Void, Never>?
     /// Each clip of this turn's replies as it was queued, for what was heard when she's cut off.
     private var clipMarks: [ClipMark] = []
+    /// The reply playing now: when its voice is over (`ReplyEnd`, apps/shared/TalkCore).
+    private var speechEnd: ReplyEnd?
+    /// The turn's SSE is still open: her words may still be coming (a tool call can hold them up).
+    private var turnWordsOpen = false
     /// Goes with the owner's next message (`x-nef-interrupted`): what she was saying when they cut in.
     private var pendingInterrupt: InterruptPayload?
     /// The turn in flight is a voice turn (talk-over only runs in those).
@@ -390,12 +394,20 @@ final class TalkEngine {
         let token = gen
         turnTask = Task { [weak self] in
             guard let self else { return }
+            self.turnWordsOpen = true
             let outcome = await self.readTurn(token: token, spoken: spoken, build)
+            // Her words are all written: from here, a clip that doesn't come is waited for only so long.
+            self.turnWordsOpen = false
+            self.speechEnd?.progress(CACurrentMediaTime())
             // Her voice finishes before the turn counts as over. Each reply's clips are queued as
             // they arrive, so the next companion's first clip is fetched while this one still plays.
             await self.speechChain?.value
             if token == self.gen { await self.player?.drain() }
             guard token == self.gen else { return }
+            if self.gaps.endsAt > 0 {
+                // Every buffer has been played back at the output: listening may come back after the tail.
+                TalkDiagnostics.log(String(format: "her voice played out %.0f ms after its last audio was due", (CACurrentMediaTime() - self.gaps.endsAt) * 1000))
+            }
             self.turnEnded(outcome)
         }
     }
@@ -510,7 +522,13 @@ final class TalkEngine {
     }
 
     /// Queues one reply's clips on the player as they stream in, fetching clip n+1 while clip n
-    /// arrives. Returns once every clip is scheduled (not played): the turn drains the player.
+    /// arrives. Returns once every clip is scheduled (not played): the turn drains the player
+    /// (every buffer played back at the output), then listening waits a short tail.
+    ///
+    /// Her voice is over only at the hub's end marker (`ReplyEnd`): a slow Japanese render between
+    /// clips is a wait, never the end. A clip that couldn't be voiced is skipped; a hub that isn't
+    /// ready or can't be reached is asked again; with nothing new 30 s after her words were all
+    /// written, it stops waiting and logs why.
     private func play(_ id: String, agentId: String?, token: Int) async {
         guard let hub = HubStore.load() else { return }
         let player = ensurePlayer(talkOver: true)
@@ -522,22 +540,32 @@ final class TalkEngine {
                 return ClipResponse(bytes, response)
             },
             discard: { $0.bytes.task.cancel() })
+        speechEnd = ReplyEnd(now: CACurrentMediaTime())
+        defer { speechEnd = nil }
         var index = 0
-        var failures = 0
         while token == gen {
             let asked = CACurrentMediaTime()
-            guard let clip = await clips.take(index), token == gen else { break }
-            if index > 0 { clipWaitMs += Int((CACurrentMediaTime() - asked) * 1000) }
-            let (bytes, response) = (clip.bytes, clip.response)
-            if response.statusCode == 204 || response.statusCode == 404 { break }
-            if response.statusCode != 200 {
-                // One sentence failed to voice: skip it. Anything else (unlinked, hub trouble) ends the reply.
-                failures += 1
-                guard response.statusCode == 502, response.value(forHTTPHeaderField: "x-nef-clip-failed") != nil, failures < 4 else { break }
+            guard let taken = await clips.take(index, giveUp: { [weak self] in await self?.clipOverdue() ?? true }), token == gen else {
+                if token == gen { TalkLog.write("her voice (\(id)): no end of speech from the hub \(Int(ReplyEnd.giveUpAfter)) s after the last clip; listening again") }
+                break
+            }
+            let response = taken?.response
+            let reply = ClipReply(status: response?.statusCode, header: { response?.value(forHTTPHeaderField: $0) })
+            let step = speechEnd?.step(reply, now: CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? .end
+            if step == .end, let why = speechEnd?.reason, why != "end" { TalkLog.write("her voice (\(id)): \(why); listening again") }
+            if step == .end { break }
+            if step == .next {
+                // One sentence couldn't be voiced: skip it, the rest still play.
                 index += 1
                 continue
             }
-            failures = 0
+            if step == .retry {
+                try? await Task.sleep(for: .seconds(ReplyEnd.retryDelay))
+                continue
+            }
+            guard let clip = taken, let response else { break }
+            if index > 0 { clipWaitMs += Int((CACurrentMediaTime() - asked) * 1000) }
+            let bytes = clip.bytes
             // This clip is coming: ask for the next one now, so it's waiting when this one ends.
             clips.prefetch(index + 1)
             let text = (response.value(forHTTPHeaderField: "x-nef-clip-text") ?? "").removingPercentEncoding ?? ""
@@ -589,9 +617,15 @@ final class TalkEngine {
                     announce(gaps.schedule(seconds: 1, now: CACurrentMediaTime()))
                 }
             }
+            speechEnd?.progress(CACurrentMediaTime())
             index += 1
         }
         clips.cancel()
+    }
+
+    /// Waiting on a clip: has it gone on too long (`ReplyEnd.overdue`)?
+    private func clipOverdue() -> Bool {
+        speechEnd?.overdue(CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? true
     }
 
     /// Shows her line and mood when the clip actually starts sounding.
