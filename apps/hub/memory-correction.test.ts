@@ -324,7 +324,7 @@ describe("fix through a turn", () => {
     const now = new Date().toISOString();
     const pref = db.memory.add({ content: "The owner likes jazz.", kind: "preference", key: "music.likes", now });
     const fact = db.memory.add({ content: "The owner's sister Meera's birthday is 14 March.", kind: "fact", now });
-    const seen = await say("when is Meera's birthday", "14 March!");
+    const seen = await say("when is Meera's birthday, and what jazz should I play?", "14 March!");
     assert.match(seen.context, new RegExp(`\\[memory preference #${pref.id}\\] The owner likes jazz\\.`));
     assert.match(seen.context, new RegExp(`\\[memory fact #${fact.id}\\] The owner's sister Meera's birthday`));
   });

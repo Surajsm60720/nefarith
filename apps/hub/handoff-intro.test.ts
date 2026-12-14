@@ -345,9 +345,11 @@ describe("intentional memory", () => {
     assert.equal(turn.done.remembered[0].kind, "preference");
     const [saved] = await memories("?kind=preference");
     assert.equal(saved.key, "music.likes");
-    // Preferences come along even when nothing in the message matches.
-    const next = await say("what's for dinner", "Something warm.");
+    // A preference comes along when the message bears on it, not into every turn (reply-shape.ts relevantMemories).
+    const next = await say("put some music on", "Something warm.");
     assert.match(next.context, /\[memory preference #\d+\] The owner loves jazz\./);
+    const dinner = await say("what's for dinner", "Something warm.");
+    assert.doesNotMatch(dinner.context, /The owner loves jazz/);
   });
 
   it("holds a companion's own idea until the owner says yes out loud", async () => {
@@ -406,8 +408,8 @@ describe("intentional memory", () => {
     const water = await say("night", "Night. Remember to drink water!");
     assert.equal(water.done.content, "Night. Remember to drink water!");
     assert.deepEqual(water.done.remembered, []);
-    const line = await say("bye", "Bye.\nremember to drink water");
-    assert.match(line.done.content, /remember to drink water/);
+    const line = await say("bye", "Bye.\nremember to stretch");
+    assert.match(line.done.content, /remember to stretch/);
     assert.deepEqual(line.done.remembered, []);
   });
 

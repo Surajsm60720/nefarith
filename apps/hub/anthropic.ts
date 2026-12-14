@@ -123,6 +123,8 @@ export type StreamHandlers = {
     followUp?: boolean;
     /** Which request the first words came in (2 means she called a tool before saying anything). */
     firstTextRound?: number | null;
+    /** Why the last spoken request ended; "max_tokens" means her words were cut off at the cap. */
+    stopReason?: string | null;
   }) => void;
   onError: (error: Error, timing?: { latencyMs: number; ttftMs: number | null; requests?: Array<RequestTokens & { ttlAssumed?: true }> }) => void;
 };
@@ -313,6 +315,11 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       image?: LookAttachment;
       /** Calls the request off (the owner hung up on a turn that carries a picture). */
       signal?: AbortSignal;
+      /**
+       * The output cap for each request with thinking off (reply-shape.ts `replyTokenCap`): a backstop with
+       * headroom, sized to the turn. Thinking turns keep their own caps; unset, 4096.
+       */
+      maxTokens?: number;
       handlers: StreamHandlers;
     }): Promise<void> {
       if (!cfg.anthropicApiKey) {
@@ -360,6 +367,10 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
        */
       let quiet: null | "handoff" | "tools" = null;
       let firstTextRound: number | null = null;
+      /** How the last request she spoke in ended. */
+      let stopReason: string | null = null;
+      // A smaller cap only where nothing thinks: thinking tokens count against it too.
+      const cap = plan.mode === "full" ? 16000 : args.maxTokens && canForceTool(thinkingFields(plan, model)) ? args.maxTokens : 4096;
       /** The quiet follow-up must make a call (`EndTurnNote.requireTool`). */
       let forceTool = false;
       /** The request in flight: if it dies mid-stream, what it read in was billed all the same. */
@@ -374,7 +385,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           // stay byte-stable between turns; the tool list never changes.
           const stream = client.messages.stream({
             model,
-            max_tokens: plan.mode === "full" ? 16000 : 4096,
+            max_tokens: cap,
             system: ownCache
               ? [{ type: "text", text: args.system, cache_control: { type: "ephemeral" } }]
               : args.system,
@@ -415,6 +426,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
             usage.cacheWrite += used.cache_creation_input_tokens ?? 0;
           }
           if (silent === "handoff" && quietText) args.onQuietText?.(quietText);
+          if (!silent) stopReason = final.stop_reason ?? null;
           const calls: ToolCall[] = final.content.flatMap((block) =>
             block.type === "tool_use" ? [{ id: block.id, name: block.name, input: block.input }] : [],
           );
@@ -506,6 +518,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           toolCalls,
           followUp,
           firstTextRound,
+          stopReason,
         });
       } catch (error) {
         if (gatewayHistoryMark && !ownCache && refusesCacheMarks(error)) {

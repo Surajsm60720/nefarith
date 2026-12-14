@@ -246,6 +246,13 @@ export function turnContext(args: {
   connectors?: string;
   /** They cut her last reply off (interrupt.ts `interruptedNote`), already worded. */
   interrupted?: string;
+  /**
+   * A calm turn's guard against repeats and stale topics (reply-shape.ts `focusLine`), already worded.
+   * Hard moments leave it out: their own hints govern.
+   */
+  focus?: string;
+  /** How long this reply should be, from the shape of their message (reply-shape.ts `shapeLine`). */
+  length?: string | null;
 }): string | undefined {
   const lines: string[] = [];
   if (args.arrival) lines.push(`[context] ${args.arrival}`);
@@ -383,6 +390,9 @@ export function turnContext(args: {
     // the last while already on stage, copying her own earlier reply.
     lines.push("[context] You don't know their name, so it's just \"you\". Never call them Nefarith, Nef or any of the cast's names: those are yours and the others', not theirs.");
   }
+  // Near the end, so it outweighs a long chat's habits; light hints above (a joke, jealousy) set their own length.
+  if (args.focus) lines.push(args.focus);
+  if (args.length) lines.push(`[context] ${args.length}`);
   // Last, so it's the freshest thing she reads before writing.
   if (args.moodLine) {
     lines.push("[context] First line, on its own, starting with the word mood: `mood <one of the moods> <0–1>` for how the owner's newest message makes you feel. Then your reply.");

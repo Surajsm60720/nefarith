@@ -1,7 +1,8 @@
 import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropPlans, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
+import { dropsAsEcho, mayEcho, trimOpenSentence, type EarlierLine } from "./reply-shape.ts";
+import { dropMetaLead, dropNarratedLines, dropPlans, dropSentencesWhere, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -137,7 +138,16 @@ function minOf(a: number | null, b: number | null): number | null {
   return a == null ? b : b == null ? a : Math.min(a, b);
 }
 
-export function createDirectiveGate(options: { moodFor?: string } = {}) {
+export function createDirectiveGate(
+  options: {
+    moodFor?: string;
+    /**
+     * Sentences from the chat's recent replies (reply-shape.ts `earlierLines`): one of hers that says one
+     * of them again, nearly word for word, is dropped before it's shown, spoken or kept (`dropsAsEcho`).
+     */
+    earlier?: EarlierLine[];
+  } = {},
+) {
   let raw = "";
   /**
    * With `moodFor` (the speaker's id) the reply is expected to open with a
@@ -174,6 +184,10 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
   let planHoldAt: number | null = null;
   let heard: Set<string>[] = [];
   let repeatHoldAt: number | null = null;
+  /** An open sentence held until it ends: it may say again a line from a recent reply. */
+  let echoHoldAt: number | null = null;
+  /** The reply hit the token cap: at the end, her words stop at the last finished sentence. */
+  let cut = false;
   /**
    * Directive lines lifted out of the text between tool rounds: a summon
    * written before a tool call must stay the last line, not get buried (and
@@ -212,6 +226,13 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const filtered = dropMetaLead(dropNarration(dropNarratedLines(firstPersonSelf(stripSelfLabels(dropToolCallText(found.text, final), names), names, final), final), final), final, names);
     // Ids are stripped outside directive lines only: `done #12` and `fix #3 …` must still parse.
     clean = stripUuidsOutsideDirectives(stripIdsOutsideDirectives(filtered), final);
+    // First of the sentence filters, from the start: every offset taken later (tool rounds, a refusal) sits after it.
+    echoHoldAt = null;
+    if (options.earlier?.length) {
+      const echoes = dropSentencesWhere(clean, final, 0, (sentence) => !isDirective(sentence) && dropsAsEcho(sentence, options.earlier!, names), (open) => mayEcho(open, options.earlier!, names));
+      clean = echoes.text;
+      echoHoldAt = echoes.hold;
+    }
     // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
     planHoldAt = null;
     // The client ends a round's words with a newline (`closeLine`); the mood-line reader holds it, but the line is done.
@@ -233,6 +254,8 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
       clean = refusal.text;
       refusalHoldAt = refusal.hold;
     }
+    // Cut off at the cap: no half sentence is shown, spoken or kept.
+    if (final && cut) clean = trimOpenSentence(clean);
     mood = found.mood;
     written = found.written;
   }
@@ -261,7 +284,7 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), planHoldAt), firstPersonHold(clean, names)));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     // The end that could still become a UUID (or its "is", its "ID") waits: any companion, any connector.
@@ -282,7 +305,9 @@ export function createDirectiveGate(options: { moodFor?: string } = {}) {
       refresh(false);
       return release(false);
     },
-    finish(): string {
+    /** The reply is over. `cutOff`: it stopped at the token cap, so it ends at her last finished sentence. */
+    finish(cutOff = false): string {
+      cut = cutOff;
       refresh(true);
       return release(true);
     },

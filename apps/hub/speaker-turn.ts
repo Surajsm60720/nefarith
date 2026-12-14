@@ -49,6 +49,7 @@ import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./
 import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
+import { asksAgain, asksRepeat, earlierLines, focusLine, refersBack, relevantMemories, replyTokenCap, shapeLine, toolRoundLength, turnShape, type TurnShape } from "./reply-shape.ts";
 import type { CameraMode } from "./camera-mode.ts";
 import { createFillTool, screenFields as hubScreenFields, type ScreenFields } from "./form-fill.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
@@ -279,6 +280,8 @@ type ReplyTiming = {
   firstTextRound?: number | null;
   ok?: boolean;
   errorDetail?: string;
+  /** Her words stopped at the token cap (and were ended at her last finished sentence). */
+  cutAtCap?: boolean;
 };
 
 export function forClient(message: Message) {
@@ -440,8 +443,21 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let assembled = "";
     let finished = false;
     let turnAction: HandoffAction | null = null;
+    /**
+     * The reply's shape (reply-shape.ts): how long it should be, and the guards against saying again what was
+     * just said or dragging in old topics. A hard moment, heavy news or a care note keeps her full behaviour:
+     * no length line, no cap below the usual, no sentence dropped.
+     */
+    const calm = care.level === "calm" && !hints.moment && !hints.notes.length && !heavyNews;
+    const shape: TurnShape = calm ? turnShape(content) : "emotional";
+    /** The replies just before the owner's message, and this round's before hers. */
+    const lately = [...history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "assistant").slice(-4).map((message) => message.content), ...roundSoFar];
+    /** Their messages just before this one: asked again, the same answer stands. */
+    const ownerBefore = history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "user").slice(-3).map((message) => message.content);
+    const earlier = calm && !asksRepeat(content) && !asksAgain(content, ownerBefore) ? earlierLines(lately) : [];
+    const newGate = () => createDirectiveGate({ moodFor: speaker.id, earlier });
     let reader = createSpeechReader();
-    let gate = createDirectiveGate({ moodFor: speaker.id });
+    let gate = newGate();
     /** Once the gate knows whether the reply opened with a mood line: fix the mood and tell the stage, before any words. */
     const settleMood = () => {
       if (moodSource) return;
@@ -751,6 +767,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           ...(requests.length > 1 ? { requests: compactRequests(requests) } : {}),
           ...(requests.some((request) => request.ttlAssumed) ? { cacheTtlAssumed: true } : {}),
           firstTextRound: timing?.firstTextRound ?? null,
+          // The turn's shape (reply-shape.ts) and whether her words hit its token cap.
+          shape,
+          ...(timing?.cutAtCap ? { cutAtCap: true } : {}),
           // ms from the owner's turn start: context built, model asked, first text, first sentence, first audio.
           phases: trace.phases(),
           memoryCheck: memoryCheck ? { ...memoryCheck, missed } : null,
@@ -824,7 +843,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       log.warn({ err: error }, "notes sync failed");
     }
     const gushedAbout = gushesAbout(speaker.id, content);
-    const recalled = db.memory.recallForTurn(recallText, { include: recallAlso });
+    // Only what bears on this message (or everything, when they point back): an old like or plan doesn't come up out of nowhere.
+    const recalled = relevantMemories(db.memory.recallForTurn(recallText, { include: recallAlso }), recallText, { include: recallAlso, ownerText: content });
     // This owner message's turn, as the gateway keys what it read: every companion answering it shares it.
     const outsideTurn = { ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null, replyMessage: assistantId };
     /** Text anyone could have written reached this turn (a file, the screen), asked when she saves. */
@@ -1059,6 +1079,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           : undefined,
       connectors: connectorsLine,
       interrupted: input.interrupted,
+      focus: calm ? focusLine({ refersBack: refersBack(content) }) : undefined,
+      // A joke, a playful scare, jealousy and a roundtable seat set their own length.
+      length: calm && !arrival?.table && !looksLikeJoke(content) && !playfulScare(content) && !gushedAbout ? shapeLine(shape) : null,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(replyModel())
@@ -1156,7 +1179,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       const line = replySaved ? null : connectorsBox.hubLine();
       if (!line) return false;
       reader = createSpeechReader();
-      gate = createDirectiveGate({ moodFor: speaker.id });
+      gate = newGate();
       emitStep(reader.push(line));
       const final = reader.finish();
       emitStep(final);
@@ -1198,6 +1221,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Any reply is called off when they interrupt it (interrupt.ts).
       signal: lookImage && input.signal ? (input.cancel ? AbortSignal.any([input.signal, input.cancel]) : input.signal) : input.cancel,
       tools: toolsFor(bridges, systemControls),
+      maxTokens: replyTokenCap(shape, content),
       forceToolFirst: forceToolFirst && !retry,
       onToolCalls: async (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.
@@ -1256,7 +1280,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const next = settled ? (handedOn || !handoffPlausible ? "stop" : "quiet") : "speak";
         const answers = lookupPass && next === "speak" && calls.some((call) => connectorsBox.handles(call.name));
         const last = results.length - 1;
-        results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}` };
+        // A short turn stays short after a tool: the result is far from the length line.
+        const keepShort = next === "speak" && calm ? toolRoundLength(shape) : null;
+        results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}${keepShort ? ` ${keepShort}` : ""}` };
         return { results, next: answers ? ("answer" as const) : next };
       },
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
@@ -1365,7 +1391,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         },
         onDone: ({ model, latencyMs, ttftMs, inputTokens, outputTokens, ...extra }) => {
           finished = true;
-          const rest = gate.finish();
+          const cutAtCap = extra.stopReason === "max_tokens";
+          const rest = gate.finish(cutAtCap);
           settleMood();
           // Nothing but a mood line: no empty bubble, no empty speech. Its tokens were billed: kept for the retry's log.
           if (!gate.raw().trim()) {
@@ -1375,13 +1402,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           }
           if (rest) emitStep(reader.push(rest));
           const closing = closeReply(parseHandoffDirective(gate.raw()).cleanText);
-          const final = reader.finish();
+          const final = reader.finish(cutAtCap);
           emitStep(final);
           persistAssistant(
             final.text,
             final.allSentences,
             model,
             {
+              cutAtCap,
               latencyMs,
               ttftMs,
               inputTokens,
@@ -1474,7 +1502,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       finished = false;
       assembled = "";
       reader = createSpeechReader();
-      gate = createDirectiveGate({ moodFor: speaker.id });
+      gate = newGate();
       await attempt(true);
       if (onlyMood) {
         // Both tries were billed: their tokens go on this event, so a hub line saved below has none left to count twice.

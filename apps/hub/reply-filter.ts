@@ -881,7 +881,14 @@ const HAS_WORDS = /[\p{L}\p{N}]/u;
  * came; everything before it is already out), and where to hold an open
  * sentence. Never empties a reply.
  */
-function dropSentencesAfter(text: string, from: number, final: boolean, drop: (sentence: string) => boolean): { out: string; hold: number | null } {
+function dropSentencesAfter(
+  text: string,
+  from: number,
+  final: boolean,
+  drop: (sentence: string) => boolean,
+  /** Whether an open sentence, as far as it's come, could still be dropped; unset, any open sentence with words is held. */
+  mayDrop?: (open: string) => boolean,
+): { out: string; hold: number | null } {
   const tail = text.slice(from);
   const spans = refusalSpans(tail, final);
   const dropped: [number, number][] = [];
@@ -892,7 +899,7 @@ function dropSentencesAfter(text: string, from: number, final: boolean, drop: (s
     const sentence = tail.slice(start + lead, end);
     if (!closed) {
       // An open sentence after a refusal waits until it ends: it may be one.
-      if (HAS_WORDS.test(sentence)) hold = from + start + lead;
+      if (HAS_WORDS.test(sentence) && (!mayDrop || mayDrop(sentence))) hold = from + start + lead;
       continue;
     }
     if (drop(sentence)) dropped.push([start + lead, end + (/^[ \t]*/.exec(tail.slice(end))![0].length)]);
@@ -920,6 +927,21 @@ function dropSentencesAfter(text: string, from: number, final: boolean, drop: (s
  */
 export function dropRefusalNarration(text: string, final: boolean, from = 0): { text: string; hold: number | null } {
   const { out, hold } = dropSentencesAfter(text, from, final, reportsRefusal);
+  return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
+}
+
+/**
+ * Drop whole sentences after `from` that `drop` picks (reply-shape.ts uses it for lines said in recent
+ * replies); `hold` as in `dropRefusalNarration`. Never empties a reply.
+ */
+export function dropSentencesWhere(
+  text: string,
+  final: boolean,
+  from: number,
+  drop: (sentence: string) => boolean,
+  mayDrop?: (open: string) => boolean,
+): { text: string; hold: number | null } {
+  const { out, hold } = dropSentencesAfter(text, from, final, drop, mayDrop);
   return { text: out, hold: final || hold == null ? null : Math.min(hold, out.length) };
 }
 

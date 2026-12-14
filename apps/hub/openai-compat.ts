@@ -312,6 +312,8 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
       /** Same meaning as in anthropic.ts: "handoff" keeps only a summon line, "tools" only tool calls. */
       let quiet: null | "handoff" | "tools" = null;
       let firstTextRound: number | null = null;
+      /** How the last request she spoke in ended ("max_tokens" when a server caps it). */
+      let stopReason: string | null = null;
       try {
         for (;;) {
           rounds += 1;
@@ -388,6 +390,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
               args.handlers.onText("\n");
             }
           };
+          if (!silent) stopReason = finish === "length" ? "max_tokens" : finish;
           if (silent === "handoff") break;
           // A cut-off or filtered reply may hold a half-written call: never run it.
           const complete = finish !== "length" && finish !== "content_filter";
@@ -448,6 +451,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
           toolCalls,
           followUp,
           firstTextRound,
+          stopReason,
         });
       } catch (error) {
         args.handlers.onError(error instanceof Error ? error : new Error(String(error)), {

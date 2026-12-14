@@ -283,6 +283,18 @@ function displayDelta(previous: string, next: string): string {
   return "";
 }
 
+/**
+ * Her words up to the last finished sentence: a reply cut off at the token cap
+ * ends cleanly instead of mid-word. A text with no finished sentence is kept as it is.
+ */
+export function trimOpenSentence(text: string): string {
+  const trimmed = text.replace(/\s+$/, "");
+  let end = -1;
+  for (const match of trimmed.matchAll(/[.!?…]+["”’)\]」』]*(?=\s|$)|[。！？]+[」』）]*/g)) end = match.index + match[0].length;
+  if (end <= 0 || end === trimmed.length) return trimmed;
+  return trimmed.slice(0, end);
+}
+
 export function createSpeechReader() {
   let raw = "";
   let sentText = "";
@@ -325,7 +337,9 @@ export function createSpeechReader() {
       raw += delta;
       return step(false);
     },
-    finish() {
+    /** The reply is over. `cutOff`: it stopped at the token cap, so a sentence it left open is dropped, never spoken. */
+    finish(cutOff = false) {
+      if (cutOff) raw = trimOpenSentence(raw);
       return step(true);
     },
     /**
