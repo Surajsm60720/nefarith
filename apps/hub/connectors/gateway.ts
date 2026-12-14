@@ -1564,8 +1564,8 @@ export function createConnectors(deps: {
     if (undoBlock(call.action, call.data, prepared?.before)) return "it can't be put back exactly";
     if (!target) return "it couldn't be matched to their words";
     // Every word of their go-ahead (and the detail answers after it) is a safe one or the event's own.
-    const vocabulary = [target.title, target.set?.title, target.set?.location, target.set?.notes, ...(target.details ?? [])].filter((text): text is string => Boolean(text));
-    if (!goAheadClear(ahead.left, vocabulary)) return "their go-ahead had words that aren't about this event";
+    const words = [target.title, target.set?.title, target.set?.location, target.set?.notes].filter((text): text is string => Boolean(text));
+    if (!goAheadClear(ahead, words, target.details ?? [])) return "their go-ahead had words that aren't about this event";
     // Her offer they said yes to names the event only when the reply it came in read nothing from outside.
     const offerOk = ahead.offer.length > 0 && !(ahead.offerReply && outsideSources({ replyMessage: ahead.offerReply }).size > 0);
     if (!namesTarget(target, [...ahead.upTo, ...(offerOk ? ahead.offer : [])], kind)) return "the go-ahead came before the event was named";

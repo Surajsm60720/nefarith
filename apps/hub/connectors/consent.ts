@@ -637,9 +637,9 @@ const bare = (text: string) => text.trim().replace(/[\s。．.!！?？…~〜ー
 const FIELD_NOUNS = String.raw`(?:reminders?|notifications?|alerts?|alarms?|notes?|descriptions?|locations?|places?|venues?|costs?|expenses?|repeats?|recurrences?|end\s+times?|durations?|guests?|invites?|invitations?)`;
 const EN_FIELD_NO = new RegExp(
   [
-    String.raw`\b(?:there\s+is\s+|there's\s+|there\s+are\s+)?no\s+need\s+(?:for|of)\s+(?:a|an|any|the)?\s*(?:such\s+)?(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b`,
-    String.raw`\bno\s+(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b(?:\s+(?:needed|necessary|required|please))?`,
-    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:need|want|add|set|put)\s+(?:a|an|any|the)?\s*(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b`,
+    String.raw`\b(?:there\s+is\s+|there's\s+|there\s+are\s+)?no\s+need\s+(?:for|of)\s+(?:a|an|any|the)?\s*(?:such\s+)?(?:(?:more|extra|other)\s+)?${FIELD_NOUNS}\b`,
+    String.raw`\bno\s+(?:(?:any|the|a|an|more|extra)\s+)?${FIELD_NOUNS}\b(?:\s+(?:needed|necessary|required|please))?`,
+    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:need|want|add|set|put)\s+(?:a|an|any|the)?\s*(?:(?:more|extra|other)\s+)?${FIELD_NOUNS}\b`,
     String.raw`\bwithout\s+(?:a|an|any)?\s*${FIELD_NOUNS}\b`,
     String.raw`\b${FIELD_NOUNS}\s+(?:aren't|isn't|are\s+not|is\s+not|not)\s+(?:needed|necessary|required)\b`,
     String.raw`\b(?:it\s+)?(?:doesn't|does\s+not|won't|will\s+not|never)\s+repeats?\b`,
@@ -847,11 +847,11 @@ const EN_NO_GO =
 /** A wait said with a length: "go ahead in a bit", "in an hour", "one sec", "a minute". */
 const EN_DELAY = /\b(?:in|after)\s+(?:a|an|one|two|few|couple|\d+)\b(?:\s+[\p{L}]+){0,2}?\s+(?:bit|while|sec(?:ond)?s?|min(?:ute)?s?|moments?|hours?|hrs?)\b|\b(?:a|one|1)\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)\b|\bin\s+a\s+(?:bit|while|sec|moment)\b/iu;
 /** Phrases that say go ahead, or nothing at all. */
-const EN_SAFE_PHRASES = /\b(?:just\s+)?go\s+ahead\b|\bgo\s+for\s+it\b|\b(?:just\s+)?do\s+it\b|\bproceed\b|\b(?:just\s+)?send\s+it\b|\bsure,?\s+why\s+not\b|\bsounds?\s+(?:good|great|fine)\b|\bthat'?s\s+(?:all|it)\b|\bi\s+think\b|\breal\s+quick\b|\b(?:one[- ]off|one[- ]time)\b|\bit'?s\s+not\s+(?:a\s+)?(?:repeating|recurring)(?:\s+(?:one|event|thing))?\b|\bnot\s+(?:repeating|recurring)\b/giu;
+const EN_SAFE_PHRASES = /\b(?:just\s+)?go\s+ahead\b|\bgo\s+for\s+it\b|\b(?:just\s+)?do\s+it\b|\bproceed\b|\b(?:just\s+)?send\s+it\b|\bsure,?\s+why\s+not\b|\bsounds?\s+(?:good|great|fine)\b|\bthat'?s\s+(?:all|it)\b|\bi\s+think\b|\bi\s+trust\s+you\b|\breal\s+quick\b|\b(?:one[- ]off|one[- ]time)\b|\bit'?s\s+not\s+(?:a\s+)?(?:repeating|recurring)(?:\s+(?:one|event|thing))?\b|\bnot\s+(?:repeating|recurring)\b/giu;
 /** Words that say nothing that could hold a go-ahead back, in any message. */
 const SAFE_WORDS = new Set([
   // Go-ahead and yes words.
-  "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "alright", "please", "pls", "thanks", "thank", "you", "cool", "great", "perfect",
+  "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "alright", "please", "pls", "thanks", "thank", "cheers", "you", "cool", "great", "perfect",
   // Fillers.
   "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "oh", "hey", "hi", "so", "and", "just", "quickly", "quick", "obviously", "now", "then", "well", "also", "too", "as", "such",
   // Small words.
@@ -861,8 +861,23 @@ const SAFE_WORDS = new Set([
 ]);
 /** Request verbs: only in the go-ahead message itself ("add lunch… go ahead"). Later, "make it the 17th" is a change. */
 const REQUEST_WORDS = new Set(["add", "put", "schedule", "book", "create", "make", "set", "save", "enter", "log", "pencil", "block"]);
-/** Only in a later detail answer: "If that is one of the subcategories present" (14 Dec). */
-const LATER_WORDS = new Set(["if", "present", "available", "valid", "one", "options", "option", "list", "listed"]);
+/** Only in a later detail answer: "If that is one of the subcategories present" (14 Dec), its "if that is" taken out first (`LATER_IF`). */
+const LATER_WORDS = new Set(["present", "available", "valid", "one", "options", "option", "list", "listed"]);
+/** The one "if" a detail answer may hold: about the answer being on her list, never a condition on the change. */
+const LATER_IF = /\bif\s+(?:that|it|this)(?:\s+is|'s|\s+was)\s+(?:one\s+of|available|valid|present|listed|an?\s+option)\b/giu;
+/**
+ * "after", "before", "from", "until" only as a time: "after work", "after 6pm", "until June", "30 minutes before".
+ * Bare, they're a condition ("go ahead after Sam"), so they're never safe (`NEVER_WORDS`).
+ */
+const TIME_NEXT = String.raw`(?:\d|noon\b|midnight\b|work\b|school\b|class\b|today\b|tonight\b|tomorrow\b|morning\b|afternoon\b|evening\b|the\s+\d|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)`;
+const EN_TIMED = new RegExp(
+  [
+    String.raw`\b(?:after|before|from)\s+(?=${TIME_NEXT})`,
+    String.raw`\b(?:until|till)\s+(?=(?:the\s+)?\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|next\b|end\b)`,
+    String.raw`\b(?:\d+|a|an|one|two|three|four|five|ten|fifteen|twenty|thirty|forty[- ]?five|half\s+an?)\s+(?:sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?|days?|weeks?)\s+(?:before|ahead|early|earlier|prior)\b`,
+  ].join("|"),
+  "giu",
+);
 /** Event details: days, dates, times, lengths, repeats, reminders, which calendar, a LifeOS category. */
 const DETAIL_WORDS = new Set([
   "today", "tonight", "tomorrow", "tmrw", "tmr", "morning", "afternoon", "evening", "night", "noon", "midnight", "next", "coming",
@@ -876,14 +891,19 @@ const DETAIL_WORDS = new Set([
   "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "hundred",
   "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth",
   "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth",
-  "from", "until", "till", "before", "after", "all", "whole", "time", "long", "lasts", "duration", "hour", "hours", "hr", "hrs", "minute", "minutes", "min", "mins",
-  "repeat", "repeats", "repeating", "recurring", "recurrence", "weekly", "daily", "monthly", "yearly", "annually", "fortnightly", "every", "each", "other", "once", "single",
+  "from", "all", "whole", "time", "long", "lasts", "duration", "hour", "hours", "hr", "hrs", "minute", "minutes", "min", "mins",
+  "repeat", "repeats", "repeating", "recurring", "recurrence", "weekly", "daily", "monthly", "yearly", "annually", "fortnightly", "every", "each", "other", "single",
   "remind", "reminder", "reminders", "notification", "notifications", "notify", "alert", "alerts", "alarm", "alarms",
   "home", "work", "personal", "family",
   "category", "categories", "subcategory", "subcategories", "type", "kind", "game", "games", "irl", "entertainment",
 ]);
 /** Never excused, not even as a word of the event's own title: "go ahead stop" with an event called "Stop". */
-const NEVER_WORDS = new Set(["no", "not", "don't", "dont", "never", "wait", "stop", "hold", "pause", "abort", "cancel", "later", "yet", "if", "unless", "maybe", "but", "or", "first", "check", "confirm", "ask", "read", "back"]);
+const NEVER_WORDS = new Set([
+  "no", "not", "don't", "dont", "never", "wait", "stop", "hold", "hang", "sec", "secs", "minute", "moment", "moments", "pause", "abort", "cancel", "later", "yet",
+  "if", "unless", "once", "after", "before", "until", "till", "maybe", "but", "or", "first", "check", "confirm", "ask", "read", "back",
+]);
+/** Marks where the go-ahead phrase starts: the words after it may be only safe ones and details, never the event's. */
+const GO_MARK = "\u2063";
 
 /** Japanese: phrases that say go ahead or yes, request verbs (the go-ahead message only), and event details. */
 const JP_SAFE_PHRASES = /そのまま(?:入れ|いれ|追加し|登録し|進め)て(?:ください|くれ|ちょうだい|おいて)?|(?:進め|すすめ)て(?:ください|くれ)?|お願い(?:します|ね|ー)?|おねがい(?:します)?|よろしく(?:ね|お願いします)?|いいよ|いいです|大丈夫(?:です|だよ)?|うん|はい|ええ|それで|ください/g;
@@ -901,56 +921,73 @@ const isNumber = (token: string) => /^\d+(?:[.:]\d+)*(?:st|nd|rd|th|am|pm|a\.m|p
 
 /**
  * What's left of one message once everything known to be safe is taken out: words that must be the event's own
- * (its title, place, notes or LifeOS details) for the go-ahead to stand. Null: something in it holds the go-ahead
- * back outright, whatever the event: a question, a no to it, a wait, a word that's never safe.
+ * (its title, place, notes or LifeOS details) for the go-ahead to stand. In the go-ahead message only words before
+ * the go-ahead phrase can be the event's; after it, only safe words and details may stand ("go ahead hang on",
+ * "go ahead, Sam might bail"). A yes to her offer with no phrase has no "before". Null: something in it holds the
+ * go-ahead back outright, whatever the event: a question, a no to it, a wait, a word that's never safe.
  */
 function goAheadLeft(text: string, about: readonly string[], role: "go" | "later"): { left: string[]; detail: boolean } | null {
   const said = text.normalize("NFKC").replace(/[’‘]/g, "'");
   if (/[?？]/.test(said)) return null;
   // Only answers about details ("No, no reminders", 「通知はいらない」).
   if (role === "later" && onlyFieldAnswers(said, about)) return { left: [], detail: true };
-  const kept = said.replace(EN_KEEP_FIRST, " ");
+  let kept = said.replace(EN_KEEP_FIRST, " ");
   if (EN_NO_GO.test(kept) || EN_DELAY.test(kept)) return null;
-  const answered = withoutFieldAnswers(kept, about);
-  let detail = answered !== kept.replace(/\s+/g, " ").trim();
-  const phrased = withoutNames(answered).replace(EN_SAFE_PHRASES, (match) => {
-    if (/one|repeat|recurr/i.test(match)) detail = true;
-    return " ";
-  });
-  // A clause that opens like a question, its "?" lost to speech: "is it ok to…", "do you think…".
-  const parts = sentences(phrased).flatMap((sentence) => sentence.split(/\s*[,;:]\s*/));
-  if (parts.some((part) => EN_ASKS_OPEN.test(part.trim()))) return null;
-  const left: string[] = [];
-  // Japanese: phrases, details and particles out; anything else is left (and checked against the event's words).
-  let latin = phrased;
-  if (hasJapanese(phrased)) {
-    if (JP_NEVER.test(phrased.replace(/\s+/g, ""))) return null;
-    let japanese = phrased.replace(/\s+/g, "").replace(JP_FIELD_NO, () => ((detail = true), " "));
-    japanese = japanese.replace(JP_SAFE_PHRASES, " ").replace(JP_DETAILS, () => ((detail = true), " "));
-    if (role === "go") japanese = japanese.replace(JP_REQUEST, " ");
-    // Latin words and numbers inside it are checked as English.
-    latin = japanese.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+/gu, (run) => {
-      left.push(run);
-      return " ";
-    });
-  }
-  for (const token of enTokens(latin)) {
-    const parts = token.includes("-") ? token.split("-").filter(Boolean) : [token];
-    for (const part of parts) {
-      if (NEVER_WORDS.has(part) && !(role === "later" && LATER_WORDS.has(part))) return null;
-      if (DETAIL_WORDS.has(part) || isNumber(part)) detail = true;
-      else if (SAFE_WORDS.has(part) || (role === "go" && REQUEST_WORDS.has(part)) || (role === "later" && LATER_WORDS.has(part))) continue;
-      else left.push(part);
+  if (role === "go") {
+    const starts = [EN_GO_AHEAD.exec(kept)?.index, JP_GO_AHEAD.exec(kept)?.index].filter((index): index is number => index !== undefined);
+    if (starts.length) {
+      const index = Math.min(...starts);
+      kept = `${kept.slice(0, index)}${GO_MARK}${kept.slice(index)}`;
     }
   }
-  return { left, detail: detail || left.length > 0 };
+  const answered = withoutFieldAnswers(kept, about);
+  let detail = answered !== kept.replace(/\s+/g, " ").trim();
+  let phrased = withoutNames(answered)
+    .replace(EN_SAFE_PHRASES, (match) => {
+      if (/one|repeat|recurr/i.test(match)) detail = true;
+      return " ";
+    })
+    .replace(EN_TIMED, () => ((detail = true), " "));
+  if (role === "later") phrased = phrased.replace(LATER_IF, " ");
+  // A clause that opens like a question, its "?" lost to speech: "is it ok to…", "do you think…".
+  const clauses = sentences(phrased.split(GO_MARK).join("")).flatMap((sentence) => sentence.split(/\s*[,;:]\s*/));
+  if (clauses.some((part) => EN_ASKS_OPEN.test(part.trim()))) return null;
+  if (hasJapanese(phrased) && JP_NEVER.test(phrased.replace(/\s+/g, ""))) return null;
+  /** One side of the go-ahead phrase: what's left in it, or null for a word that's never safe. */
+  const side = (part: string): string[] | null => {
+    const left: string[] = [];
+    let latin = part;
+    if (hasJapanese(part)) {
+      let japanese = part.replace(/\s+/g, "").replace(JP_FIELD_NO, () => ((detail = true), " "));
+      japanese = japanese.replace(JP_SAFE_PHRASES, " ").replace(JP_DETAILS, () => ((detail = true), " "));
+      if (role === "go") japanese = japanese.replace(JP_REQUEST, " ");
+      // Latin words and numbers inside it are checked as English; particles alone say nothing.
+      latin = japanese.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+/gu, (run) => {
+        if (!JP_PARTICLES.has(run)) left.push(run);
+        return " ";
+      });
+    }
+    for (const token of enTokens(latin)) {
+      for (const word of token.includes("-") ? token.split("-").filter(Boolean) : [token]) {
+        if (NEVER_WORDS.has(word)) return null;
+        if (DETAIL_WORDS.has(word) || isNumber(word)) detail = true;
+        else if (SAFE_WORDS.has(word) || (role === "go" && REQUEST_WORDS.has(word)) || (role === "later" && LATER_WORDS.has(word))) continue;
+        else left.push(word);
+      }
+    }
+    return left;
+  };
+  const marked = phrased.indexOf(GO_MARK);
+  const before = role === "later" ? phrased : marked >= 0 ? phrased.slice(0, marked) : "";
+  const after = role === "later" ? "" : marked >= 0 ? phrased.slice(marked + GO_MARK.length) : phrased;
+  const early = side(before);
+  const late = side(after);
+  if (!early || !late || late.length) return null;
+  return { left: early, detail: detail || early.length > 0 };
 }
 
-/**
- * The leftovers all belong to this event: each English word is one of its words (title, place, notes, LifeOS
- * details), and each Japanese run is only its words and particles. `vocabulary`: those words.
- */
-export function goAheadClear(left: readonly string[], vocabulary: readonly string[]): boolean {
+/** Each leftover is one of these words: an English word of theirs, or a Japanese run that's only theirs and particles. */
+function allKnown(left: readonly string[], vocabulary: readonly string[]): boolean {
   const known = new Set(vocabulary.flatMap((text) => enTokens(text).flatMap((token) => [token, ...token.split("-")])));
   const runs = vocabulary
     .flatMap((text) => text.normalize("NFKC").match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{2,}/gu) ?? [])
@@ -964,6 +1001,15 @@ export function goAheadClear(left: readonly string[], vocabulary: readonly strin
       .filter(Boolean)
       .every((piece) => JP_PARTICLES.has(piece));
   });
+}
+
+/**
+ * The leftovers all belong to this event. Those before the go-ahead phrase may be its title, place or notes
+ * (`words`) or its LifeOS details (`details`); those in a later answer only its details: a later answer that
+ * names the title ("hang on" with an event called "Hang out") excuses nothing.
+ */
+export function goAheadClear(ahead: Pick<GoAhead, "left" | "laterLeft">, words: readonly string[], details: readonly string[] = []): boolean {
+  return allKnown(ahead.left, [...words, ...details]) && allKnown(ahead.laterLeft, details);
 }
 
 /** A clause that opens like a question: "is it ok…", "do you think…", "did you…", "or is it too early". */
@@ -1007,8 +1053,10 @@ export type GoAhead = {
   said: string[];
   /** Her offer's clauses, when the go-ahead is a yes to it in their latest message: theirs only if that reply read nothing from outside. */
   offer: string[];
-  /** Words in the go-ahead message and the detail answers after it that must be the event's own (`goAheadClear`). */
+  /** Words in the go-ahead message, before its go-ahead phrase, that must be the event's own (`goAheadClear`). */
   left: string[];
+  /** Words in the detail answers after it that must be the event's LifeOS details. */
+  laterLeft: string[];
 };
 
 /**
@@ -1025,6 +1073,7 @@ export function goAheadFrom(lines: readonly { text: string; replyBefore?: string
   let at = -1;
   let offer: string[] = [];
   let left: string[] = [];
+  let laterLeft: string[] = [];
   lines.forEach((line, index) => {
     const offered = line.replyBefore ? changeOffer(line.replyBefore) : [];
     const yesToOffer = offered.length > 0 && confirmAnswer(line.text, line.replyBefore ? offeredKinds(line.replyBefore) : []) === "yes";
@@ -1034,6 +1083,7 @@ export function goAheadFrom(lines: readonly { text: string; replyBefore?: string
       at = go ? index : -1;
       offer = go && yesToOffer ? offered : [];
       left = go ? go.left : [];
+      laterLeft = [];
       return;
     }
     if (at < 0) return;
@@ -1046,19 +1096,20 @@ export function goAheadFrom(lines: readonly { text: string; replyBefore?: string
       at = -1;
       offer = [];
       left = [];
+      laterLeft = [];
       return;
     }
-    left = [...left, ...later.left];
+    laterLeft = [...laterLeft, ...later.left];
   });
   if (at < 0) return null;
   // Her offer counts only when the go-ahead is the latest message's yes to it.
-  return { upTo: about.slice(0, at + 1), said: about, offer: at === lines.length - 1 ? offer : [], left };
+  return { upTo: about.slice(0, at + 1), said: about, offer: at === lines.length - 1 ? offer : [], left, laterLeft };
 }
 
-/** `goAheadFrom`'s words up to the go-ahead, when its leftovers are all `vocabulary` (the event's words). */
-export function goAheadWords(lines: readonly { text: string; replyBefore?: string }[], vocabulary: readonly string[] = []): string[] | null {
+/** `goAheadFrom`'s words up to the go-ahead, when its leftovers are all the event's (`goAheadClear`). */
+export function goAheadWords(lines: readonly { text: string; replyBefore?: string }[], words: readonly string[] = [], details: readonly string[] = []): string[] | null {
   const ahead = goAheadFrom(lines);
-  return ahead && goAheadClear(ahead.left, vocabulary) ? [...ahead.upTo, ...ahead.offer] : null;
+  return ahead && goAheadClear(ahead, words, details) ? [...ahead.upTo, ...ahead.offer] : null;
 }
 
 /**

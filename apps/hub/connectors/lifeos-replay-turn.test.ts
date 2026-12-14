@@ -446,6 +446,39 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
     });
   }
 
+  // Final review of 10eb2b5 (14 Dec): conditions dressed as details, title words after the go-ahead, a no in a detail.
+  for (const [text, title] of [
+    ["add lunch with Sam tomorrow at 1pm, go ahead once Sam is in", "Lunch with Sam"],
+    ["add lunch with Sam tomorrow at 1pm, go ahead after Sam", "Lunch with Sam"],
+    ["add hang out with Sam tomorrow at 1pm go ahead hang on", "Hang out with Sam"],
+    ["add lunch with Sam tomorrow at 1pm, go ahead, Sam might bail", "Lunch with Sam (might bail)"],
+    ["add lunch with Sam tomorrow at 1pm go ahead no wait reminders", "Lunch with Sam"],
+  ] as const) {
+    it(`final review, holds: “${text}”`, async () => {
+      const { apple, say } = setUp(`final-go-${text.length}-${text.slice(-8).replace(/\W/g, "")}`);
+      const results = await say(text, [{ ...lunch, title }], "Shall I?");
+      assert.notEqual(results[0]?.status, "read");
+      assert.equal(apple.added.length, 0);
+    });
+  }
+
+  for (const text of ["Home, if Sam is in", "Home if that's ok with Sam", "Home, once Sam is in", "hang on"]) {
+    it(`final review, holds: “${text}” after the go-ahead`, async () => {
+      const { apple, say } = setUp(`final-later-${text.length}-${text.slice(-6).replace(/\W/g, "")}`);
+      await say("add lunch with Sam tomorrow at 1pm, go ahead", [], "Which calendar?");
+      const results = await say(text, [{ ...lunch, calendar: "Home" }], "Shall I?");
+      assert.notEqual(results[0]?.status, "read");
+      assert.equal(apple.added.length, 0);
+    });
+  }
+
+  it("final review, runs: thanks and trust beside the go-ahead", async () => {
+    const { apple, say } = setUp("final-thanks");
+    const results = await say("add lunch with Sam tomorrow at 1pm, yep go ahead, I trust you, cheers", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
   it("M5: a yes to “add lunch with Sam?” never borrows the board review's 4pm", async () => {
     const { apple, say } = setUp("rev-m5");
     await say("My boss moved the board review to 4pm", [], "Got it. Want me to add lunch with Sam?");
