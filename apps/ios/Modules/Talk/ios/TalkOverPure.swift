@@ -321,26 +321,46 @@ enum TouchClipPath {
 }
 
 /// What a touch line does with the talk engine as it is (TalkEngine.sayTouch). She says it whenever
-/// she isn't answering: idle, or listening in a conversation (the mic waits while she says it, then
-/// listens again). A reply in progress (sending, thinking, speaking) wins: the touch gets her face only.
+/// she isn't answering: idle, or listening in a conversation (the mic goes on listening while her clip
+/// comes, waits while she says it, then listens again). A reply in progress (sending, thinking,
+/// speaking) wins: the touch gets her face only. So does the owner starting to talk.
 enum TouchTurn: Equatable {
-    /// Play it now. `listenAgain`: she was listening (a conversation, or one press): listen again after.
-    /// `sameTurn`: that listen was cut short for it, so it carries on as the same turn.
-    case play(listenAgain: Bool, sameTurn: Bool)
+    /// Fetch her clip and say it (`whenReady` decides again once it's here).
+    case play
     /// Her last touch line is still on its way or playing: this one follows it.
     case queue
     /// Not said, and why.
     case skip(String)
 
-    /// `phase`: TalkEngine.Phase's raw value. `ownerTalking`: the listen has heard them start.
-    static func decide(phase: String, handsFree: Bool, ownerTalking: Bool, touchPlaying: Bool) -> TouchTurn {
+    /// `phase`: TalkEngine.Phase's raw value. `ownerTalking`: see `ownerTalking(heard:quietMs:)`.
+    static func decide(phase: String, ownerTalking: Bool, touchPlaying: Bool) -> TouchTurn {
         if touchPlaying { return .queue }
         switch phase {
-        case "idle": return .play(listenAgain: handsFree, sameTurn: false)
-        case "listening": return ownerTalking ? .skip("you were talking") : .play(listenAgain: true, sameTurn: true)
+        case "idle": return .play
+        case "listening": return ownerTalking ? .skip("you were talking") : .play
         default: return .skip("she's answering")
         }
     }
+
+    /// Her clip has come. `cutListen`: a listen is under way; it stops while she says the line, then goes on.
+    enum Ready: Equatable {
+        case play(cutListen: Bool)
+        case skip(String)
+    }
+
+    static func whenReady(phase: String, ownerTalking: Bool) -> Ready {
+        switch phase {
+        case "idle": return .play(cutListen: false)
+        case "listening": return ownerTalking ? .skip("you were talking") : .play(cutListen: true)
+        default: return .skip("she's answering")
+        }
+    }
+
+    /// A sound loud enough to be speech this recently is a word just begun: the line doesn't take the mic.
+    static let onsetGraceMs: Double = 500
+
+    /// The owner is talking: speech heard in this listen, or a loud sound in the last half second.
+    static func ownerTalking(heard: Bool, quietMs: Double) -> Bool { heard || quietMs < onsetGraceMs }
 
     /// A touch that waited behind another is said only this soon after it (seconds): later, her face answered it.
     static let queueMaxAge: Double = 8

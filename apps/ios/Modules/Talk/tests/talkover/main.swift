@@ -166,16 +166,22 @@ expect(!TouchClipPath.isAllowed("/api/stage/touch-clip/a/b"), "touch clip: one s
 expect(!TouchClipPath.isAllowed("/api/threads/x"), "touch clip: other routes")
 
 // Touch lines: said whenever she isn't answering.
-expect(TouchTurn.decide(phase: "idle", handsFree: false, ownerTalking: false, touchPlaying: false) == .play(listenAgain: false, sameTurn: false), "touch: idle plays")
-expect(TouchTurn.decide(phase: "idle", handsFree: true, ownerTalking: false, touchPlaying: false) == .play(listenAgain: true, sameTurn: false), "touch: between conversation turns plays, then listens")
-expect(TouchTurn.decide(phase: "listening", handsFree: true, ownerTalking: false, touchPlaying: false) == .play(listenAgain: true, sameTurn: true), "touch: listening in a conversation plays, then the same turn listens again")
-expect(TouchTurn.decide(phase: "listening", handsFree: false, ownerTalking: false, touchPlaying: false) == .play(listenAgain: true, sameTurn: true), "touch: one press listening plays, then listens again")
-expect(TouchTurn.decide(phase: "listening", handsFree: true, ownerTalking: true, touchPlaying: false) == .skip("you were talking"), "touch: the owner mid-sentence isn't cut off")
-expect(TouchTurn.decide(phase: "speaking", handsFree: true, ownerTalking: false, touchPlaying: true) == .queue, "touch: behind her last touch line, queued")
-expect(TouchTurn.decide(phase: "idle", handsFree: false, ownerTalking: false, touchPlaying: true) == .queue, "touch: while the last one is still coming, queued")
+expect(TouchTurn.decide(phase: "idle", ownerTalking: false, touchPlaying: false) == .play, "touch: idle plays")
+expect(TouchTurn.decide(phase: "listening", ownerTalking: false, touchPlaying: false) == .play, "touch: listening, nothing said yet, plays")
+expect(TouchTurn.decide(phase: "listening", ownerTalking: true, touchPlaying: false) == .skip("you were talking"), "touch: the owner mid-sentence isn't cut off")
+expect(TouchTurn.decide(phase: "speaking", ownerTalking: false, touchPlaying: true) == .queue, "touch: behind her last touch line, queued")
+expect(TouchTurn.decide(phase: "idle", ownerTalking: false, touchPlaying: true) == .queue, "touch: while the last one is still coming, queued")
 for phase in ["sending", "thinking", "speaking"] {
-    expect(TouchTurn.decide(phase: phase, handsFree: true, ownerTalking: false, touchPlaying: false) == .skip("she's answering"), "touch: a reply in progress (\(phase)) wins")
+    expect(TouchTurn.decide(phase: phase, ownerTalking: false, touchPlaying: false) == .skip("she's answering"), "touch: a reply in progress (\(phase)) wins")
+    expect(TouchTurn.whenReady(phase: phase, ownerTalking: false) == .skip("she's answering"), "touch: a reply that started while the clip came (\(phase)) wins")
 }
+expect(TouchTurn.whenReady(phase: "idle", ownerTalking: false) == .play(cutListen: false), "touch ready: idle plays")
+expect(TouchTurn.whenReady(phase: "listening", ownerTalking: false) == .play(cutListen: true), "touch ready: the listen waits while she says it")
+expect(TouchTurn.whenReady(phase: "listening", ownerTalking: true) == .skip("you were talking"), "touch ready: they started talking while it came")
+expect(TouchTurn.ownerTalking(heard: true, quietMs: .infinity), "owner talking: speech heard")
+expect(TouchTurn.ownerTalking(heard: false, quietMs: 120), "owner talking: a word just begun")
+expect(!TouchTurn.ownerTalking(heard: false, quietMs: 900), "owner talking: quiet for a while")
+expect(!TouchTurn.ownerTalking(heard: false, quietMs: .infinity), "owner talking: nothing loud yet")
 
 // A touch or reminder clip clears the last reply's ids, so talking over it sends no interrupt.
 expect(InterruptPayload.build(marks: [], speechIds: [], now: 10) == nil, "aside clip: nothing to report")

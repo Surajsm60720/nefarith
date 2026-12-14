@@ -67,6 +67,8 @@ public struct VoiceActivity {
 
     public private(set) var heard = false
     public private(set) var elapsed: Double = 0
+    /// The level speech starts at right now (the room's floor, raised).
+    public var threshold: Float { Swift.max(minLevel, floor * overFloor) }
     private var floor: Float
     private var loudMs: Double = 0
     private var quietMs: Double = 0

@@ -92,7 +92,9 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         config.suppressesIncrementalRendering = true
         config.userContentController.add(WeakMessageHandler(self), name: "nefStage")
         // Tells the page the app plays her touch lines itself (`touchClip` below).
-        config.userContentController.addUserScript(WKUserScript(source: "window.nefNative = { touchAudio: 1 };", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // `touchTest` only for the simulator check (`-NefTouchTest`): the page's test hook exists only then.
+        let touchTest = UserDefaults.standard.integer(forKey: "NefTouchTest") > 0 ? ", touchTest: 1" : ""
+        config.userContentController.addUserScript(WKUserScript(source: "window.nefNative = { touchAudio: 1\(touchTest) };", injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
         let web = WKWebView(frame: bounds, configuration: config)
         web.isOpaque = false
