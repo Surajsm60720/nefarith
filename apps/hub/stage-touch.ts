@@ -273,8 +273,10 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
   app.post("/api/stage/touch-result", async (request, reply) => {
     const parsed = TouchResultBody.safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "outcome must be played, skipped or failed" });
-    const body = parsed.data;
-    const clip = body.clip?.replace(/^\/api\/stage\/touch-clip\//, "");
+    // Control characters (a newline, an escape) would let a report forge or garble log lines.
+    const plain = (text: string | undefined) => text?.replace(/[\u0000-\u001f\u007f]/g, " ");
+    const body = { ...parsed.data, reason: plain(parsed.data.reason) };
+    const clip = plain(body.clip)?.replace(/^\/api\/stage\/touch-clip\//, "");
     const result: TouchResult = { ...body, clip, at: Date.now(), from: fromOf(request) };
     results.push(result);
     if (results.length > RESULTS_KEPT) results.splice(0, results.length - RESULTS_KEPT);

@@ -207,11 +207,13 @@ describe("touch routes", () => {
       expect((await post({ outcome: "skipped", reason: "she's answering" })).statusCode).toBe(200);
       expect((await post({ clip: "nef.arm.1.0.en", outcome: "failed", reason: "no sound" })).statusCode).toBe(200);
       expect((await post({ outcome: "maybe" })).statusCode).toBe(400);
+      expect((await post({ clip: "nef.face.1.0.en\n[stage] forged", outcome: "failed", reason: "a\u001b[2Jb" })).statusCode).toBe(200);
       const lines = log.mock.calls.map((call) => String(call[0]));
       expect(lines).toContain("[stage] touch result played nef.pat.1.0.en via app from mac 1200ms");
       expect(lines).toContain("[stage] touch result skipped: she's answering (no line) via page from mac");
+      expect(lines).toContain("[stage] touch result failed: a [2Jb nef.face.1.0.en [stage] forged via page from mac");
       const got = (await app.inject({ method: "GET", url: `/api/stage/touch-results?since=${since}` })).json();
-      expect(got.counts).toEqual({ played: 1, skipped: 1, failed: 1 });
+      expect(got.counts).toEqual({ played: 1, skipped: 1, failed: 2 });
       expect(got.results[0]).toMatchObject({ clip: "nef.pat.1.0.en", outcome: "played", via: "app", from: "mac" });
       const later = (await app.inject({ method: "GET", url: `/api/stage/touch-results?since=${Date.now() + 1000}` })).json();
       expect(later.counts).toEqual({ played: 0, skipped: 0, failed: 0 });
