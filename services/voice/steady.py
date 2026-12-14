@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
 import numpy as np
@@ -26,13 +26,21 @@ FRAME_S = 0.04
 HOP_S = 0.01
 
 
-def f0_track(audio: np.ndarray, rate: int) -> np.ndarray:
+# A frame quieter than this share of the piece's loud frames (their 95th percentile RMS, -20 dB) is
+# skipped. It used to be half the clip's RMS, which dropped a quieter sentence whole: a stretch
+# spoken softly in another register was never measured.
+QUIET_SHARE = 0.1
+
+
+def f0_track(audio: np.ndarray, rate: int, gate: float | None = None) -> np.ndarray:
     """Pitch per 10 ms frame (40 ms long), in Hz; 0 where a frame is quiet or unvoiced.
 
     Autocorrelation, all frames at once by FFT (a few ms for a sentence). A
-    frame quieter than half the clip's RMS is skipped; a voiced frame takes the
-    shortest lag whose overlap-normalised correlation is within 10% of the best,
-    so a high voice isn't read an octave low (see dsp.median_f0, which uses this).
+    frame quieter than QUIET_SHARE of the loud frames is skipped (`gate`: the
+    old rule instead, frames under `gate` x the clip's RMS, which
+    dsp.median_f0 keeps so references are chosen as they always were); a
+    voiced frame takes the shortest lag whose overlap-normalised correlation is
+    within 10% of the best, so a high voice isn't read an octave low.
     """
     audio = np.asarray(audio, dtype=np.float32).reshape(-1)
     frame, hop = int(rate * FRAME_S), int(rate * HOP_S)
@@ -41,9 +49,12 @@ def f0_track(audio: np.ndarray, rate: int) -> np.ndarray:
     if count == 0:
         return out
     lo, hi = max(2, int(rate / F0_MAX_HZ)), int(rate / F0_MIN_HZ)
-    level = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
     frames = np.lib.stride_tricks.sliding_window_view(audio, frame)[::hop][:count].astype(np.float64)
-    loud = np.sqrt(np.mean(frames**2, axis=1)) >= 0.5 * level
+    rms = np.sqrt(np.mean(frames**2, axis=1))
+    if gate is None:
+        loud = (rms > 0) & (rms >= QUIET_SHARE * float(np.percentile(rms, 95)))
+    else:
+        loud = rms >= gate * float(np.sqrt(np.mean(audio.astype(np.float64) ** 2)))
     idx = np.nonzero(loud)[0]
     if idx.size == 0:
         return out
@@ -78,25 +89,54 @@ def semitones(hz: float, baseline_hz: float) -> float:
 
 @dataclass(frozen=True)
 class Band:
-    """How far a piece may sit from her baseline before it is rendered again.
+    """How far a piece, or a phrase in it, may sit from her baseline before it is rendered again.
 
-    `piece_st`: the whole piece's median pitch. `window_st`: any one stretch
-    of `window_s` seconds (a piece that goes off partway), over windows with
-    at least `window_min` voiced frames. Semitones, so one band fits Nef at
-    ~200 Hz and Sonora at ~400 Hz alike. Pieces with fewer than `min_voiced`
-    voiced frames (a breath, "Mm.") aren't judged.
+    `piece_st`: the whole piece's median pitch. `phrase_st`: one phrase (a
+    stretch between pauses, a sentence or a clause, with at least
+    `phrase_min` voiced frames: about a second and a half of speech) against
+    her baseline; `contrast_st`: that phrase against the rest of the piece, in
+    the same direction as it is off her baseline (a sentence that jumped
+    register while the others stayed hers). `window_st`: any 1 s stretch,
+    the last backstop for a jump inside one long phrase. Semitones, so one
+    band fits Nef at ~200 Hz and Sonora at ~400 Hz alike. Pieces with fewer
+    than `min_voiced` voiced frames (a breath, "Mm.") aren't judged.
 
-    Measured over 180 English takes of the cast (14 Dec 2026): a normal piece
-    sits within about 2.5 st of her baseline, and its 1 s stretches swing up to
-    7-8 st with intonation (Yuri and Sonora the most), so the stretch band is
-    wide and catches only a whole clause in another register.
+    `band_for` widens `piece_st` and `phrase_st` for a voice whose own
+    calibration lines spread wider (Yuri's ten English lines span 13
+    semitones); `contrast_st` stays, so a sentence that moves inside a piece is
+    still caught in the widest voice.
     """
 
     piece_st: float = float(os.environ.get("NEF_STEADY_PIECE_ST", "3.5"))
+    phrase_st: float = float(os.environ.get("NEF_STEADY_PHRASE_ST", "4.5"))
+    contrast_st: float = float(os.environ.get("NEF_STEADY_CONTRAST_ST", "3.5"))
+    contrast_min_st: float = 3.0
+    rest_st: float = 2.0
     window_st: float = float(os.environ.get("NEF_STEADY_WINDOW_ST", "8.0"))
     window_s: float = 1.0
     window_min: int = 30
     min_voiced: int = 25
+    phrase_min: int = 80
+
+
+# The widest a voice's own spread may open her bands (semitones).
+MAX_PIECE_ST = 5.5
+MAX_PHRASE_ST = 6.5
+
+
+def band_for(lines_hz: Sequence[float], baseline_hz: float, base: Band = Band()) -> Band:
+    """Her band, from how far her own calibration lines sit from her baseline: wide enough for all but
+    her furthest line (one line may be an off take itself), never narrower than `base`, never wider
+    than MAX_PIECE_ST / MAX_PHRASE_ST. The contrast and window bands are the same for everyone."""
+    offs = sorted(abs(semitones(hz, baseline_hz)) for hz in lines_hz if hz > 0)
+    if baseline_hz <= 0 or len(offs) < 5:
+        return base
+    spread = offs[-2] + 0.5
+    return replace(
+        base,
+        piece_st=round(min(MAX_PIECE_ST, max(base.piece_st, spread)), 1),
+        phrase_st=round(min(MAX_PHRASE_ST, max(base.phrase_st, spread + 1.0)), 1),
+    )
 
 
 @dataclass(frozen=True)
@@ -105,11 +145,11 @@ class Verdict:
 
     hz: float  # the piece's median pitch (0: nothing voiced)
     off_st: float  # the piece's distance from the baseline, signed semitones
-    worst_hz: float  # the stretch furthest from the baseline (0: none long enough)
-    worst_st: float
+    worst_hz: float  # the phrase or stretch furthest out (0: none long enough)
+    worst_st: float  # ... its distance from the baseline
     voiced: int  # voiced frames measured
     ok: bool
-    reason: str  # "" when ok; else "piece", "window" or "silent"
+    reason: str  # "" when ok; else "piece", "phrase", "contrast", "window", "silent" or "unjudged"
 
     @property
     def miss(self) -> float:
@@ -117,16 +157,68 @@ class Verdict:
         worst stretch's when that is larger (a stretch swings further with intonation alone)."""
         return max(abs(self.off_st), abs(self.worst_st) * 0.6)
 
+    @property
+    def silent(self) -> bool:
+        """Nothing (or next to nothing) voiced: never the closest take while another has a voice."""
+        return self.reason == "silent" or (self.hz <= 0 and self.reason != "unjudged")
 
-def fold_octaves(track: np.ndarray, centre_hz: float) -> np.ndarray:
-    """Frames read an octave off (past 1.8x or under 1/1.8 of the piece's median) moved back by an
-    octave: autocorrelation slips to a double or half period on creaky or breathy frames, and a voice
-    doesn't really leap an octave for a stretch."""
+
+OCTAVE_NEAR_ST = 1.5
+OCTAVE_CONTEXT_S = 0.3
+OCTAVE_RUN_S = 0.15
+
+
+def fold_octaves(track: np.ndarray, centre_hz: float = 0.0) -> np.ndarray:
+    """Frames read an octave off moved back: a frame within OCTAVE_NEAR_ST of 12 semitones from the
+    median of the voiced frames around it (OCTAVE_CONTEXT_S each side). Autocorrelation slips to a
+    double or half period on a creaky or breathy frame, and only for a few frames, so its
+    neighbours still sit where the voice is; a whole stretch in another register is its own
+    neighbourhood and is left as it is (`centre_hz` is unused, kept for callers)."""
     out = track.copy()
-    if centre_hz <= 0:
+    idx = np.nonzero(out > 0)[0]
+    if idx.size < 5:
         return out
-    high = out > centre_hz * 1.8
-    low = (out > 0) & (out < centre_hz / 1.8)
+    logs = np.log2(out[idx].astype(np.float64)) * 12
+    reach = int(round(OCTAVE_CONTEXT_S / HOP_S))
+    lo = np.searchsorted(idx, idx - reach)
+    hi = np.searchsorted(idx, idx + reach, side="right")
+    jumps = np.zeros(idx.size, dtype=np.int8)
+    for k in range(idx.size):
+        # A slip sits an octave from the frames on both sides of it; the first frame of a stretch
+        # in another register sits apart from one side only.
+        sides = [side for side in (logs[lo[k] : k], logs[k + 1 : hi[k]]) if side.size >= 3]
+        if not sides:
+            continue
+        found = {int(np.sign(jump)) for jump in (logs[k] - float(np.median(side)) for side in sides) if abs(abs(jump) - 12) <= OCTAVE_NEAR_ST}
+        if len(found) == 1 and sum(1 for side in sides if abs(abs(logs[k] - float(np.median(side))) - 12) <= OCTAVE_NEAR_ST) == len(sides):
+            jumps[k] = found.pop()
+    # Only short runs are slips; a run longer than OCTAVE_RUN_S is a stretch really sung up there.
+    longest = int(round(OCTAVE_RUN_S / HOP_S))
+    k = 0
+    while k < idx.size:
+        if not jumps[k]:
+            k += 1
+            continue
+        j = k
+        while j < idx.size and jumps[j] == jumps[k] and (j == k or idx[j] - idx[j - 1] <= 2):
+            j += 1
+        if j - k <= longest:
+            out[idx[k:j]] = out[idx[k:j]] / 2 if jumps[k] > 0 else out[idx[k:j]] * 2
+        k = j
+    return out
+
+
+def fold_from(track: np.ndarray, centre_hz: float = 0.0, ratio: float = 1.8) -> np.ndarray:
+    """Every frame past `ratio` times (or under 1/`ratio` of) the centre moved back an octave: the
+    centre is the track's median unless given. Blunt: a stretch really an octave off is folded too,
+    so only the 1 s backstop uses it; stretches use fold_octaves."""
+    out = track.copy()
+    voiced = out[out > 0]
+    centre = centre_hz or (float(np.median(voiced)) if voiced.size else 0.0)
+    if centre <= 0:
+        return out
+    high = out > centre * ratio
+    low = (out > 0) & (out < centre / ratio)
     out[high] /= 2
     out[low] *= 2
     return out
@@ -145,9 +237,68 @@ def window_medians(track: np.ndarray, window_s: float = 0.6, min_frames: int = 1
     return out
 
 
+PAUSE_S = 0.15
+
+
+def phrases(track: np.ndarray, min_voiced: int = 40) -> list[tuple[int, int]]:
+    """Frame spans of the voice between pauses (PAUSE_S or more with nothing voiced): sentences and
+    clauses. A span with fewer than `min_voiced` voiced frames joins the neighbour it is closer to."""
+    idx = np.nonzero(track > 0)[0]
+    if idx.size == 0:
+        return []
+    breaks = np.nonzero(np.diff(idx) > int(round(PAUSE_S / HOP_S)))[0]
+    starts = [int(idx[0]), *(int(i) for i in idx[breaks + 1])]
+    ends = [*(int(i) + 1 for i in idx[breaks]), int(idx[-1]) + 1]
+    spans = list(zip(starts, ends))
+
+    def voiced(span: tuple[int, int]) -> int:
+        return int(np.count_nonzero(track[span[0] : span[1]] > 0))
+
+    while len(spans) > 1:
+        small = [k for k, span in enumerate(spans) if voiced(span) < min_voiced]
+        if not small:
+            break
+        k = small[0]
+        gap_before = spans[k][0] - spans[k - 1][1] if k > 0 else None
+        gap_after = spans[k + 1][0] - spans[k][1] if k + 1 < len(spans) else None
+        j = k - 1 if gap_after is None or (gap_before is not None and gap_before <= gap_after) else k + 1
+        a, b = sorted((k, j))
+        spans[a : b + 1] = [(spans[a][0], spans[b][1])]
+    return spans
+
+
+RUN_MAX_S = 4.5
+
+
+def stretches(track: np.ndarray, min_voiced: int = 80, max_s: float = RUN_MAX_S) -> list[tuple[int, int, float, int]]:
+    """Every run of consecutive phrases (`phrases`: speech between pauses) holding at least
+    `min_voiced` voiced frames and lasting at most `max_s`, as (start, end, median Hz, voiced
+    frames): a sentence, a clause or two. A sentence that jumped register keeps its own
+    intonation, so its clauses sit apart from one another as much as from her; some run of
+    them is out, wherever its edges fall."""
+    spans = phrases(track, 1)
+    limit = int(round(max_s / HOP_S))
+    out: list[tuple[int, int, float, int]] = []
+    for a in range(len(spans)):
+        for b in range(a, len(spans)):
+            start, end = spans[a][0], spans[b][1]
+            if end - start > limit and b > a:
+                break
+            seg = track[start:end]
+            seg = seg[seg > 0]
+            if seg.size >= min_voiced:
+                out.append((start, end, float(np.median(seg)), int(seg.size)))
+    return out
+
+
 def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band()) -> Verdict:
-    """Measure a piece against her baseline. No baseline: always ok."""
-    track = f0_track(audio, rate)
+    """Measure a piece against her baseline. No baseline: always ok.
+
+    In order: the piece's median (`piece`); each phrase against her baseline
+    (`phrase`) and against the rest of the piece (`contrast`), so one
+    sentence that jumped register inside a longer piece is caught though the
+    piece's median barely moves; any 1 s stretch (`window`)."""
+    track = fold_octaves(f0_track(audio, rate))
     voiced = track[track > 0]
     hz = float(np.median(voiced)) if voiced.size else 0.0
     if baseline_hz <= 0:
@@ -158,17 +309,43 @@ def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band())
         long = audio.size / rate > 2.5
         return Verdict(hz, semitones(hz, baseline_hz), 0.0, 0.0, int(voiced.size), not long, "silent" if long else "")
     off = semitones(hz, baseline_hz)
-    windows = window_medians(fold_octaves(track, hz), band.window_s, band.window_min)
-    worst_hz, worst = 0.0, 0.0
-    for w in windows:
+    worst_hz, worst, reason = 0.0, 0.0, ""
+
+    def note(stretch_hz: float, st: float, why: str) -> None:
+        nonlocal worst_hz, worst, reason
+        if why and not reason:
+            worst_hz, worst, reason = stretch_hz, st, why
+        elif not reason and (not worst_hz or abs(st) > abs(worst)):
+            worst_hz, worst = stretch_hz, st
+
+    for start, end, stretch_hz, count in stretches(track, band.phrase_min):
+        st = semitones(stretch_hz, baseline_hz)
+        rest = np.concatenate([track[:start], track[end:]])
+        rest = rest[rest > 0]
+        rest_hz = float(np.median(rest)) if rest.size >= band.phrase_min else 0.0
+        contrast = semitones(stretch_hz, rest_hz)
+        if abs(st) > band.phrase_st:
+            note(stretch_hz, st, "phrase")
+        elif (
+            abs(st) >= band.contrast_min_st
+            and abs(contrast) > band.contrast_st
+            and contrast * st > 0
+            and abs(semitones(rest_hz, baseline_hz)) <= band.rest_st
+        ):
+            note(stretch_hz, st, "contrast")
+        else:
+            note(stretch_hz, st, "")
+    # The 1 s backstop as it always was: her louder frames only (a sentence's quiet tail falls and
+    # creaks 9 st below her, no drift; a whole quiet stretch is a phrase above), and any frame past
+    # an octave from the piece's median folded back (the tracker can read half pitch for a while;
+    # a real jump that far is a stretch above).
+    loud = fold_from(f0_track(audio, rate, gate=0.5))
+    for w in window_medians(loud, band.window_s, band.window_min):
         st = semitones(w, baseline_hz)
-        if not worst_hz or abs(st) > abs(worst):
-            worst_hz, worst = w, st
+        note(w, st, "window" if abs(st) > band.window_st else "")
     if abs(off) > band.piece_st:
         return Verdict(hz, off, worst_hz, worst, int(voiced.size), False, "piece")
-    if abs(worst) > band.window_st:
-        return Verdict(hz, off, worst_hz, worst, int(voiced.size), False, "window")
-    return Verdict(hz, off, worst_hz, worst, int(voiced.size), True, "")
+    return Verdict(hz, off, worst_hz, worst, int(voiced.size), not reason, reason)
 
 
 @dataclass(eq=False)
@@ -259,5 +436,5 @@ def log_line(who: str, lang: str, verdict: Verdict, baseline_hz: float, band: Ba
     return (
         f"voice-steady {outcome}: {who} {lang_name} take={attempt + 1}{seed_part} "
         f"median={verdict.hz:.0f}Hz ({verdict.off_st:+.1f} st) worst={verdict.worst_hz:.0f}Hz ({verdict.worst_st:+.1f} st) "
-        f"baseline={baseline_hz:.0f}Hz band=±{band.piece_st:g}/±{band.window_st:g} st reason={verdict.reason or 'ok'}"
+        f"baseline={baseline_hz:.0f}Hz band=±{band.piece_st:g}/±{band.phrase_st:g}/±{band.window_st:g} st reason={verdict.reason or 'ok'}"
     )

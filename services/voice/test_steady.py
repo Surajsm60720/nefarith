@@ -13,7 +13,23 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import median_f0  # noqa: E402
-from steady import Band, Take, Verdict, f0_track, fold_octaves, judge, log_line, pick_take, report_lines, semitones, short_seeds, window_medians  # noqa: E402
+from steady import (  # noqa: E402
+    Band,
+    Take,
+    Verdict,
+    band_for,
+    f0_track,
+    fold_from,
+    fold_octaves,
+    judge,
+    log_line,
+    phrases,
+    pick_take,
+    report_lines,
+    semitones,
+    short_seeds,
+    window_medians,
+)
 
 RATE = 24000
 BAND = Band(piece_st=3.0, window_st=6.0, window_s=0.6, window_min=15, min_voiced=25)
@@ -36,6 +52,24 @@ def voice(seconds: float, f0, seed: int = 0) -> np.ndarray:
 
 def shifted(hz: float, st: float) -> float:
     return hz * 2 ** (st / 12)
+
+
+def sentence(seconds: float, hz: float, seed: int = 0, fall_st: float = 2.0, gain: float = 1.0) -> np.ndarray:
+    """A sentence: her pitch falling `fall_st` semitones from start to end (declination)."""
+    n = int(RATE * seconds)
+    f0 = hz * 2 ** ((fall_st / 2 - fall_st * np.arange(n) / n) / 12)
+    return voice(seconds, f0, seed) * gain
+
+
+def piece(*parts: np.ndarray, pause_s: float = 0.35) -> np.ndarray:
+    """Sentences with a pause between them, as the clone renders a multi-sentence piece."""
+    gap = np.zeros(int(RATE * pause_s), dtype=np.float32)
+    out: list[np.ndarray] = []
+    for k, part in enumerate(parts):
+        if k:
+            out.append(gap)
+        out.append(part)
+    return np.concatenate(out)
 
 
 def looped_median_f0(audio: np.ndarray, rate: int) -> float:
@@ -88,21 +122,89 @@ class Track(unittest.TestCase):
 
 
 class Octaves(unittest.TestCase):
-    def test_octave_slips_are_folded_back(self):
-        track = np.array([0, 200, 400, 100, 210, 0], dtype=np.float32)
-        self.assertEqual(fold_octaves(track, 200).tolist(), [0, 200, 200, 200, 210, 0])
+    def test_a_short_slip_is_folded_back(self):
+        track = f0_track(voice(3, 200.0), RATE)
+        voiced = np.nonzero(track > 0)[0]
+        slip = voiced[100:108]  # 80 ms read an octave high
+        track[slip] *= 2
+        folded = fold_octaves(track)
+        self.assertLess(max(abs(semitones(float(f), 200)) for f in folded[slip]), 1.5)
+
+    def test_a_long_stretch_up_there_is_kept(self):
+        # Eleven semitones up for a whole sentence is her voice going somewhere else, not the tracker.
+        x = piece(sentence(2.5, 200, 1), sentence(2.5, shifted(200, 11), 2), sentence(2.5, 200, 3))
+        track = f0_track(x, RATE)
+        folded = fold_octaves(track)
+        middle = folded[int(3.0 / 0.01) : int(4.9 / 0.01)]
+        self.assertGreater(semitones(float(np.median(middle[middle > 0])), 200), 9)
 
     def test_a_real_shift_under_an_octave_is_kept(self):
-        track = np.array([200, 320, 140], dtype=np.float32)
-        self.assertEqual(fold_octaves(track, 200).tolist(), [200, 320, 140])
+        track = np.array([200] * 20 + [300] * 20 + [160] * 20, dtype=np.float32)
+        self.assertEqual(fold_octaves(track).tolist(), track.tolist())
 
-    def test_an_octave_slip_alone_is_not_a_shift(self):
-        # A stretch the tracker read an octave high is not her going off.
-        x = voice(3, 200.0)
-        track = f0_track(x, RATE)
-        track[track.size // 2 :][track[track.size // 2 :] > 0] *= 2
-        windows = window_medians(fold_octaves(track, 200), 0.6)
-        self.assertLess(max(abs(semitones(w, 200)) for w in windows), 1.0)
+    def test_the_backstop_folds_against_the_piece(self):
+        track = np.array([0, 200, 400, 100, 210, 0], dtype=np.float32)
+        self.assertEqual(fold_from(track, 200).tolist(), [0, 200, 200, 200, 210, 0])
+
+
+class Phrases(unittest.TestCase):
+    def test_pauses_split_sentences(self):
+        track = f0_track(piece(sentence(2, 200, 1), sentence(2, 200, 2), sentence(2, 200, 3), pause_s=0.4), RATE)
+        self.assertEqual(len(phrases(track, 40)), 3)
+
+    def test_quiet_sentence_is_measured(self):
+        # A sentence at 30% of the level fell whole under the old gate (half the clip's RMS).
+        x = piece(sentence(3, 200, 1), sentence(2.5, 200, 2, gain=0.3), sentence(3, 200, 3))
+        quiet = slice(335, 585)
+        self.assertGreater(np.count_nonzero(f0_track(x, RATE)[quiet] > 0), 120)
+        self.assertLess(np.count_nonzero(f0_track(x, RATE, gate=0.5)[quiet] > 0), 120)
+
+
+class PartialDrift(unittest.TestCase):
+    """The owner's symptom: one sentence of a longer piece in another register, the rest hers.
+    An 8.5 s piece whose 2.5 s middle sentence is moved; its median barely moves."""
+
+    def drifted(self, st: float, gain: float = 1.0, hz: float = 220.0) -> np.ndarray:
+        return piece(sentence(3, hz, 1), sentence(2.5, shifted(hz, st), 2, gain=gain), sentence(3, hz, 3))
+
+    def test_each_probe_is_caught(self):
+        for st, gain in ((4, 1.0), (5, 1.0), (7, 1.0), (11, 1.0), (-4, 1.0), (-6, 0.4), (-6, 0.3)):
+            with self.subTest(st=st, gain=gain):
+                verdict = judge(self.drifted(st, gain), RATE, 220.0)
+                self.assertFalse(verdict.ok, verdict)
+                self.assertIn(verdict.reason, ("phrase", "contrast"))
+                self.assertLess(abs(verdict.off_st), Band().piece_st)
+
+    def test_a_piece_that_stays_hers_passes(self):
+        # Each sentence falls 2 st, and they sit a little apart: intonation, not drift.
+        x = piece(sentence(3, shifted(220, 1.5), 1), sentence(2.5, shifted(220, -1), 2), sentence(3, 220, 3))
+        self.assertTrue(judge(x, RATE, 220.0).ok)
+
+    def test_two_sentences_either_side_of_her_pass(self):
+        # One a little up and one a little down: neither is off her, so neither is the drift.
+        x = piece(sentence(3, shifted(220, 2), 1), sentence(3, shifted(220, -2), 2))
+        self.assertTrue(judge(x, RATE, 220.0).ok)
+
+    def test_a_wide_voice_still_catches_a_moved_sentence(self):
+        # Her lines spread 12 st, so her piece band opens; a sentence moving inside one piece is still out.
+        band = band_for([220 * 2 ** (k / 12) for k in (-6, -4, -2, 0, 0, 1, 2, 3, 5, 6)], 220.0)
+        self.assertGreater(band.piece_st, Band().piece_st)
+        self.assertFalse(judge(self.drifted(5), RATE, 220.0, band).ok)
+
+
+class BandFor(unittest.TestCase):
+    def test_narrow_voice_keeps_the_default(self):
+        self.assertEqual(band_for([220, 225, 215, 230, 210, 220], 220.0), Band())
+
+    def test_wide_voice_opens_but_is_capped(self):
+        band = band_for([220 * 2 ** (k / 12) for k in (-9, -8, 0, 0, 1, 8, 9)], 220.0)
+        self.assertLessEqual(band.piece_st, 5.5)
+        self.assertGreater(band.piece_st, 3.5)
+        self.assertEqual(band.contrast_st, Band().contrast_st)
+
+    def test_too_few_lines_or_no_baseline(self):
+        self.assertEqual(band_for([300, 400], 220.0), Band())
+        self.assertEqual(band_for([300] * 8, 0.0), Band())
 
 
 class Defaults(unittest.TestCase):
@@ -144,7 +246,7 @@ class Judge(unittest.TestCase):
         f0 = np.where(np.arange(n) < n * 2 // 3, 200.0, shifted(200, 8))
         verdict = judge(voice(3, f0), RATE, 200, BAND)
         self.assertFalse(verdict.ok)
-        self.assertEqual(verdict.reason, "window")
+        self.assertIn(verdict.reason, ("phrase", "contrast", "window"))
         self.assertGreater(verdict.worst_st, 6)
         self.assertLess(abs(verdict.off_st), BAND.piece_st)
 
@@ -164,7 +266,7 @@ class Judge(unittest.TestCase):
     def test_log_line_has_everything(self):
         verdict = judge(voice(2.5, shifted(200, 5)), RATE, 200, BAND)
         line = log_line("nef", "en", verdict, 200, BAND, "off", 0, 7)
-        for part in ("voice-steady off", "nef en", "take=1", "seed=7", "baseline=200Hz", "band=±3/±6 st", "reason=piece"):
+        for part in ("voice-steady off", "nef en", "take=1", "seed=7", "baseline=200Hz", "band=±3/±4.5/±6 st", "reason=piece"):
             self.assertIn(part, line)
         self.assertIn("ja", log_line("nef", "j", verdict, 200, BAND, "repaired", 1, 11))
 

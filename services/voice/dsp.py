@@ -247,11 +247,12 @@ def median_f0(audio: np.ndarray, rate: int = SAMPLE_RATE) -> float:
     multiple of the period, so a search capped at 400 Hz reads a 530 Hz voice
     as 265 Hz (an octave low): that is how Sonora's first reference, chosen
     as "closest to 300 Hz", came out at ~530 Hz. The frames are measured by
-    steady.f0_track, the same track the pitch check on every piece uses.
+    steady.f0_track, the same track the pitch check on every piece uses (with
+    its old quiet gate, half the clip's RMS, so references are chosen as before).
     """
     from steady import f0_track
 
-    track = f0_track(audio, rate)
+    track = f0_track(audio, rate, gate=0.5)
     voiced = track[track > 0]
     return float(np.median(voiced)) if voiced.size else 0.0
 
