@@ -3,7 +3,7 @@
 // the Mac app runs it before every hub start, so the bundle is never older than the source.
 //
 //   node tools/hub/build.mjs          # build
-//   node dist/hub/index.mjs           # run (npm start does both)
+//   node --enable-source-maps dist/hub/index.mjs   # run (npm start does both); stack traces name apps/hub/*.ts
 //
 // Development keeps tsx (npm run dev:server), which reloads on save.
 import { build } from "esbuild";
@@ -21,6 +21,7 @@ await build({
   target: "node24",
   packages: "external",
   sourcemap: "linked",
+  sourcesContent: false,
   logLevel: "warning",
   // config.ts finds the repo two folders up from its own file: dist/hub/ keeps that true.
 });

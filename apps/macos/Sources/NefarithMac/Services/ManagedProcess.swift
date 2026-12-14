@@ -89,6 +89,13 @@ final class ManagedProcess: @unchecked Sendable {
         lines.forEach(onLine)
     }
 
+    /// One line of the app's own in this process's log (e.g. how it was started).
+    func note(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        log?.write(Data("[app] \(line)\n".utf8))
+    }
+
     private static func openLog(_ name: String) -> FileHandle? {
         let dir = logsDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

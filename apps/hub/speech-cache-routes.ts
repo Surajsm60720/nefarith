@@ -16,7 +16,7 @@ export type SpeechCacheStats = {
     /** Per companion and spoken language ("en", "ja"). */
     groups: { agentId: string; lang: string; clips: number; mb: number }[];
   } | null;
-  /** Replies' audio held in memory until the hub restarts. */
+  /** Recent replies' audio held in memory (bounded, least recently played go first). */
   memory: { clips: number; mb: number; limitMB: number };
 };
 

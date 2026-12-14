@@ -69,7 +69,7 @@ struct SpeechPanel: View {
                             .confirmationDialog("Clear saved speech?", isPresented: $confirmClear) {
                                 Button("Clear", role: .destructive) { clearCache() }
                             } message: {
-                                Text("Each line is made again the next time she says it, so the first play takes a moment.")
+                                Text("Her lines are made again in the background while she's idle. Use this if lines sound wrong after a voice change.")
                             }
                     }
                 }
@@ -129,8 +129,7 @@ struct SpeechPanel: View {
         let lines = disk.clips == 1 ? "1 line" : "\(disk.clips) lines"
         var line = "\(lines) · \(Self.megabytes(disk.mb)) of \(Self.megabytes(disk.limitMB))"
         if stats.memory.clips > 0 {
-            let replies = stats.memory.clips == 1 ? "1 reply" : "\(stats.memory.clips) replies"
-            line += "\nPlus \(replies) in memory (\(Self.megabytes(stats.memory.mb))) until Nefarith restarts."
+            line += "\nPlus \(stats.memory.clips == 1 ? "1 recent reply" : "\(stats.memory.clips) recent replies") in memory (\(Self.megabytes(stats.memory.mb)))."
         }
         return line
     }
@@ -148,6 +147,9 @@ struct SpeechPanel: View {
             defer { clearing = false }
             do {
                 cacheStats = try await SharedSettings.clearSpeechCache()
+                // Read again a moment later: a line that was finishing as it cleared shows up.
+                try? await Task.sleep(for: .seconds(2))
+                cacheStats = (try? await SharedSettings.speechCacheStats()) ?? cacheStats
             } catch {
                 cacheError = "Couldn't clear it: Nefarith's hub isn't answering. Try again in a moment."
             }
@@ -161,6 +163,8 @@ struct SpeechPanel: View {
         Task {
             do {
                 try await SharedSettings.setVoiceCacheMB(mb)
+                // A smaller space drops the oldest lines at once.
+                cacheStats = (try? await SharedSettings.speechCacheStats()) ?? cacheStats
             } catch {
                 cacheMB = before
                 cacheError = "Couldn't change it: Nefarith's hub isn't answering. Try again in a moment."

@@ -97,7 +97,8 @@ enum SharedSettings {
 
     /// Delete every saved line (`POST /api/speech-cache/clear`). Returns what's left (nothing, or a line that just landed).
     static func clearSpeechCache() async throws -> SpeechCacheStats {
-        var request = URLRequest.hub("api/speech-cache/clear", timeout: 30, method: "POST")
+        // The hub first waits for a render in flight to finish, which can take a while for a long reply.
+        var request = URLRequest.hub("api/speech-cache/clear", timeout: 120, method: "POST")
         request.json([:])
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't clear saved speech.") }

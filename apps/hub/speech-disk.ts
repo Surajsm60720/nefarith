@@ -19,6 +19,8 @@ import type { SpeechResult } from "./voice.ts";
  */
 
 const SUFFIX = ".clip";
+/** The longest clip header read back for its key. */
+const MAX_HEADER_BYTES = 64 * 1024;
 /** Only files this cache wrote: a clip (sha1 name) or a clip's temp file. Nothing else in the folder is ever removed. */
 const OWN_FILE = /^[0-9a-f]{40}\.clip(\.\d+\.tmp)?$/;
 
@@ -157,6 +159,8 @@ export function createSpeechDisk(options: { dir: string; maxBytes: () => number 
       const read = readSync(fd, head, 0, head.length, 0);
       if (read < 4) return null;
       const length = head.readUInt32BE(0);
+      // A header is a few hundred bytes; anything past this is a corrupt file, not one to read.
+      if (length > MAX_HEADER_BYTES) return null;
       const json = length + 4 <= read ? head.subarray(4, 4 + length) : (() => {
         const full = Buffer.alloc(length);
         readSync(fd!, full, 0, length, 4);

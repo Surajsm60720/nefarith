@@ -109,9 +109,11 @@ final class Services {
         env.merge(hubEnvironment()) { _, new in new }
         env["NEF_LAUNCHER"] = "mac"
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        let launch = await Self.hubLaunch(node: node, repo: repo, environment: env)
+        env.merge(launch.environment) { _, new in new }
         let process = ManagedProcess(
             name: "hub", executable: node,
-            arguments: await Self.hubArguments(node: node, repo: repo, environment: env),
+            arguments: launch.arguments,
             cwd: repo, environment: env)
         do {
             try process.start { [weak self] status in
@@ -125,6 +127,7 @@ final class Services {
             hub = .failed("Couldn't start the hub: \(error.localizedDescription)")
             return
         }
+        if let note = launch.note { process.note(note) }
         hubProcess = process
         defaults.set(Int(process.pid), forKey: "hub.lastPid")
         for _ in 0..<60 {
@@ -141,18 +144,31 @@ final class Services {
 
     /// Node's heap limits for the hub: a small young generation (it idles most of the day) and a
     /// ceiling far above its ~40 MB working heap, so a leak ends in a restartable crash, not gigabytes.
-    static let hubNodeFlags = ["--max-semi-space-size=4", "--max-old-space-size=1024"]
+    static let hubHeapFlags = ["--max-semi-space-size=4", "--max-old-space-size=1024"]
+
+    /// How the hub is started: arguments, extra environment, and a line for its log when it isn't the usual way.
+    struct HubLaunch {
+        var arguments: [String]
+        var environment: [String: String] = [:]
+        var note: String?
+    }
 
     /// The hub runs as one prebuilt file on plain node (tools/hub/build.mjs, well under a second):
     /// no tsx wrapper process, no transform cache. Built before every start, so it always matches
-    /// the source. If the build fails, the hub runs from source through tsx as before.
-    static func hubArguments(node: String, repo: URL, environment: [String: String]) async -> [String] {
+    /// the source; source maps make its stack traces name apps/hub/*.ts. If the build fails, the
+    /// hub runs from source through tsx as before, with the heap flags in NODE_OPTIONS so they
+    /// reach the hub itself, not only tsx's wrapper.
+    static func hubLaunch(node: String, repo: URL, environment: [String: String]) async -> HubLaunch {
         let built = await Shell.run(node, ["tools/hub/build.mjs"], cwd: repo, environment: environment, timeout: 60)
         if built.status == 0, FileManager.default.fileExists(atPath: repo.appending(path: "dist/hub/index.mjs").path) {
-            return hubNodeFlags + ["dist/hub/index.mjs"]
+            return HubLaunch(arguments: ["--enable-source-maps"] + hubHeapFlags + ["dist/hub/index.mjs"])
         }
-        NSLog("Nefarith: hub build failed, running from source: %@", built.output)
-        return hubNodeFlags + ["node_modules/tsx/dist/cli.mjs", "apps/hub/index.ts"]
+        let reason = built.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? "exit \(built.status)"
+        let options = ([environment["NODE_OPTIONS"]].compactMap { $0 } + hubHeapFlags).joined(separator: " ")
+        return HubLaunch(
+            arguments: ["node_modules/tsx/dist/cli.mjs", "apps/hub/index.ts"],
+            environment: ["NODE_OPTIONS": options],
+            note: "Running the hub from source (tsx): building dist/hub failed: \(reason)")
     }
 
     // MARK: Voice

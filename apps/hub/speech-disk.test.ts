@@ -110,4 +110,15 @@ describe("speech cache with a disk", () => {
     expect(disk.stats().clips).toBe(0);
     expect(readdirSync(dir)).toEqual(["notes.txt"]);
   });
+
+  it("counts a clip whose header claims to be huge without reading it", () => {
+    const dir = tempDir();
+    const disk = createSpeechDisk({ dir, maxBytes: () => 1_000_000 });
+    const bogus = Buffer.alloc(16);
+    bogus.writeUInt32BE(0xffffffff, 0);
+    writeFileSync(join(dir, `${"a".repeat(40)}.clip`), bogus);
+    const stats = disk.stats();
+    expect(stats.clips).toBe(1);
+    expect(stats.groups).toEqual([{ agentId: "?", lang: "?", clips: 1, bytes: 16 }]);
+  });
 });
