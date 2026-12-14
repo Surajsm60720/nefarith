@@ -282,6 +282,28 @@ describe("pairing routes", () => {
     await limited.close();
   });
 
+  it("takes a change on this machine from the Mac app, curl or its own page, never from another page", async () => {
+    const post = (headers: Record<string, string>) => app.inject({ method: "POST", url: "/api/devices/pairing", headers: { host: "127.0.0.1:8787", ...headers } });
+    // Native clients and curl: no Origin, no Sec-Fetch-Site.
+    assert.equal((await post({})).statusCode, 200);
+    assert.equal((await post({ "x-nef-client": "macos" })).statusCode, 200);
+    // The page this hub served, and the development page proxied from :5173.
+    assert.equal((await post({ origin: "http://127.0.0.1:8787", "sec-fetch-site": "same-origin" })).statusCode, 200);
+    assert.equal((await post({ origin: "http://127.0.0.1:5173", "sec-fetch-site": "same-origin" })).statusCode, 200);
+    // Another page open in a browser on this Mac: another local server, a LAN device's page.
+    for (const headers of <Record<string, string>[]>[
+      { origin: "http://localhost:3000", "sec-fetch-site": "same-site" },
+      { origin: "http://192.168.1.1", "sec-fetch-site": "cross-site" },
+      { origin: "http://localhost:3000" },
+      { "sec-fetch-site": "cross-site" },
+    ]) {
+      const res = await post(headers);
+      assert.equal(res.statusCode, 403, JSON.stringify(headers));
+    }
+    // Reading stays open to this machine.
+    assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { host: "127.0.0.1:8787", origin: "http://localhost:3000", "sec-fetch-site": "same-site" } })).statusCode, 200);
+  });
+
   it("knows which routes are open and which stay on this machine", () => {
     assert.ok(isOpenRoute("GET", "/api/health"));
     assert.ok(isOpenRoute("POST", "/api/pair"));

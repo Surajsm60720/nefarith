@@ -104,6 +104,24 @@ function sameOrigin(request: FastifyRequest): boolean {
   }
 }
 
+/**
+ * A change from this machine: a native client (no Origin, no Sec-Fetch-Site: the Mac app, curl) or a
+ * page this hub served. Any page open in a browser on this Mac also comes from 127.0.0.1, so a page
+ * from somewhere else (another local server, a router's page) is refused. The Mac app's header
+ * counts too: a page can't add it to another site's request without a preflight the hub never answers.
+ * The page in development (vite on :5173, proxied) names its own origin, so Sec-Fetch-Site
+ * "same-origin" counts as well.
+ */
+export function localChangeAllowed(request: Pick<FastifyRequest, "method" | "headers">): boolean {
+  if (SAFE_METHODS.has(request.method)) return true;
+  const origin = request.headers.origin;
+  const site = request.headers["sec-fetch-site"];
+  if (origin === undefined && site === undefined) return true;
+  if (typeof request.headers["x-nef-client"] === "string" && request.headers["x-nef-client"] !== "") return true;
+  if (site === "same-origin") return true;
+  return sameOrigin(request as FastifyRequest);
+}
+
 export function registerDeviceAuth(app: FastifyInstance, deps: { devices: DeviceStore; now?: () => Date }) {
   const now = deps.now ?? (() => new Date());
   app.decorateRequest("device", null);
@@ -114,7 +132,10 @@ export function registerDeviceAuth(app: FastifyInstance, deps: { devices: Device
       request.device = device;
       deps.devices.touch(device, requestAddress(request), now());
     }
-    if (isLocalRequest(request)) return;
+    if (isLocalRequest(request)) {
+      if (!localChangeAllowed(request)) return reply.code(403).send({ error: "Blocked a change from another page." });
+      return;
+    }
     for (const name of CLIENT_HEADERS) delete request.headers[name];
     if (device) request.headers["x-nef-client"] = device.platform;
     const route = request.routeOptions.url;
