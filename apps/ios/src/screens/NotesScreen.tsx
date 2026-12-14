@@ -29,11 +29,10 @@ export function NotesScreen() {
   const { load, reload } = useLive(fetcher, ['notes'])
 
   const list = load.kind === 'ready' ? load.value.notes : []
-  const total = load.kind === 'ready' ? load.value.total : 0
 
   return (
     <StackPage>
-      {total > 0 ? <SearchField placeholder="Search notes" onChange={setQuery} /> : null}
+      <SearchField placeholder="Search notes" onChange={setQuery} />
       <Button title="New Note" symbol="square.and.pencil" onPress={() => navigation.push('NoteEdit', {})} />
       {load.kind === 'loading' ? (
         <Card padded>
