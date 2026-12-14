@@ -233,6 +233,38 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
     assert.equal(apple.added.length, 1);
   });
 
+  it("details over two messages, the go-ahead with the time: runs at once", async () => {
+    const { apple, say } = setUp("cal-two");
+    await say("add lunch with Sam tomorrow", [], "What time?");
+    const results = await say("at 1pm, go ahead", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("a yes to her offer, with the details from the messages before, runs at once", async () => {
+    const { apple, say } = setUp("cal-offer");
+    await say("lunch with Sam tomorrow at 1pm, can you put it in my calendar?", [], "Want me to add it?");
+    const results = await say("yeah", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("a yes to her offer about what they just told her runs at once", async () => {
+    const { apple, say } = setUp("cal-told");
+    await say("I've got lunch with Sam tomorrow at 1pm", [], "Want me to add it to your calendar?");
+    const results = await say("yes please", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("「はい、お願い」 to her offer runs it", async () => {
+    const { apple, say } = setUp("cal-jp");
+    await say("明日13時にサムとランチの予定を入れて", [], "明日13時に「Lunch with Sam」を追加しようか？");
+    const results = await say("はい、お願い", [lunch], "追加したよ。");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
   it("a go-ahead never covers a time they didn't say", async () => {
     const { apple, say } = setUp("cal-other");
     const results = await say("add lunch with Sam tomorrow at 1pm, go ahead", [{ ...lunch, start: "2026-12-07T14:00:00", end: "2026-12-07T15:00:00" }], "Shall I?");

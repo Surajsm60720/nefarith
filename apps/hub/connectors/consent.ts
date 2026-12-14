@@ -147,7 +147,8 @@ function namesSomething(clause: string): boolean {
 }
 
 function enKinds(sentence: string, files = true): ChangeKind[] {
-  const polite = EN_POLITE.test(sentence);
+  // "Lunch with Sam tomorrow at 1, can you put it in my calendar?": a polite ask in any clause is a request.
+  const polite = EN_POLITE.test(sentence) || clauses(sentence).some((clause) => EN_POLITE.test(clause));
   // A question asks for information, never a change; "can you add…?" is still a request.
   if (!polite && (/\?\s*$/.test(sentence) || EN_QUESTION.test(sentence))) return [];
   // Her name in front: "Nef, add lunch at 1."
@@ -877,7 +878,18 @@ export function standingRequest(args: StandingArgs): { kinds: ChangeKind[]; word
   const who = args.speaker ? { speaker: args.speaker, arrivedFrom: args.arrivedFrom ?? null } : undefined;
   const standing = standingFrom(args.earlier, args.nowMs ?? Date.now(), args.settledAt ?? null, who);
   if (own.length) {
-    if (!standing.kinds.some((kind) => own.includes(kind))) return { kinds: own, words: ownWords(args.ownerText, args.previousReply), goAhead: goAheadWords([latest]) };
+    if (!standing.kinds.some((kind) => own.includes(kind))) {
+      // A yes to her offer: the message her offer answered is theirs too ("lunch with Sam at 1 tomorrow" → "Want me
+      // to add it?" → "yeah"), when it's recent and didn't ask or refuse anything else.
+      const asked = args.earlier.at(-1);
+      const fromOffer = !requestedKinds(args.ownerText).length;
+      const nowMs = args.nowMs ?? Date.now();
+      const before =
+        fromOffer && asked && Number.isFinite(asked.at) && nowMs - asked.at <= STANDING_MS && !(args.settledAt != null && asked.at <= args.settledAt) && !changesAsked(asked.text, asked.replyBefore).length && !declines(asked.text) && !isPlainQuestion(asked.text)
+          ? [asked]
+          : [];
+      return { kinds: own, words: [...before.map((line) => line.text), ...ownWords(args.ownerText, args.previousReply)], goAhead: goAheadWords([...before, latest]) };
+    }
     const lines = [...standing.lines, latest];
     return { kinds: own, words: [...standing.words, ...ownWords(args.ownerText, args.previousReply)], goAhead: goAheadWords(lines) };
   }
