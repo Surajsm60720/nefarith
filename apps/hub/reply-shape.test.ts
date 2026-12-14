@@ -66,6 +66,9 @@ describe("turnShape", () => {
     assert.match(shapeLine("greeting")!, /one short sentence/);
     assert.match(shapeLine("detail")!, /in full/);
     assert.equal(shapeLine("emotional"), null);
+    // A follow-up voice in a group round adds only her own line or two.
+    assert.match(shapeLine("chat", { chimeIn: true })!, /line or two/);
+    assert.equal(shapeLine("emotional", { chimeIn: true }), null);
   });
 
   it("caps tokens with headroom, never below what a tool call needs", () => {

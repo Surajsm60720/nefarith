@@ -1081,7 +1081,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       interrupted: input.interrupted,
       focus: calm ? focusLine({ refersBack: refersBack(content) }) : undefined,
       // A joke, a playful scare, jealousy and a roundtable seat set their own length.
-      length: calm && !arrival?.table && !looksLikeJoke(content) && !playfulScare(content) && !gushedAbout ? shapeLine(shape) : null,
+      length: calm && !arrival?.table && !looksLikeJoke(content) && !playfulScare(content) && !gushedAbout ? shapeLine(shape, { chimeIn }) : null,
     });
     // Sonnet 5.5's words before a tool call can come back as an empty thinking block: on such a model, tools first.
     const toolsFirst = hidesWordsBetweenTools(replyModel())

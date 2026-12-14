@@ -101,8 +101,14 @@ export function turnShape(ownerText: string): TurnShape {
   return "chat";
 }
 
-/** The trailing line that sets her length for this turn; null where her usual range stays (feelings, detail asked for). */
-export function shapeLine(shape: TurnShape): string | null {
+/**
+ * The trailing line that sets her length for this turn; null where her usual range stays (feelings, detail asked for).
+ * `chimeIn`: someone in the cast already answered this message, and she's adding her own line after them.
+ */
+export function shapeLine(shape: TurnShape, args: { chimeIn?: boolean } = {}): string | null {
+  if (args.chimeIn && shape !== "emotional" && shape !== "detail") {
+    return "Length this turn: someone already answered them, so add only what's yours, in a line or two. Don't repeat or sum up what the others said, and don't bring in a new topic.";
+  }
   switch (shape) {
     case "greeting":
       return "Length this turn: it's a greeting. Greet them back in one short sentence, two at most, in your own voice. No catch-up on earlier topics, no rundown of what you can do.";
