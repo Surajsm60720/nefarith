@@ -1,9 +1,18 @@
+import type { ClipResult } from "./replyEnd.ts";
 import { visemesFor, type Visemes } from "./visemes.ts";
 
 /** What a clip is: its line (for the dialogue box) and mood (for the face). */
 export type ClipMeta = { text: string; emotion: string };
 
-export type ClipOutcome = "played" | "end" | "missing" | "failed" | "stopped";
+/**
+ * How a clip request came back: played; "end" (the hub said her speech is over); "pending" (the hub
+ * stopped waiting while the reply was still being written: ask again); "missing" (no such reply);
+ * "failed" (that clip couldn't be voiced: skip it); "unreachable" (no answer: ask again); "stopped".
+ */
+export type ClipOutcome = ClipResult;
+
+/** Longest output latency counted when waiting for her last sound to leave the speakers. */
+const MAX_OUTPUT_LATENCY = 0.5;
 
 /** How far ahead a piece is scheduled when nothing is playing: quick to start. */
 export const START_LEAD = 0.04;
@@ -63,6 +72,9 @@ export class StreamPlayer {
   private streaming = false;
   /** Audio-clock time the pending fade-out at the end of what's queued begins, if any. */
   private fadeOutAt: number | null = null;
+  private waiting = false;
+  /** How many clips the hub said the reply had, from its end marker (null until then, or from an older hub). */
+  clipCount: number | null = null;
 
   constructor(private readonly ctx: AudioContext) {
     this.analyser = ctx.createAnalyser();
@@ -85,6 +97,11 @@ export class StreamPlayer {
   /** The lead a piece gets when the audio has run dry. */
   get currentLead(): number {
     return this.lead;
+  }
+
+  /** A clip has been asked for and the hub hasn't answered yet (it holds the request until the clip exists). */
+  get awaitingClip(): boolean {
+    return this.waiting;
   }
 
   /** Audio-clock time when everything scheduled so far finishes. */
@@ -169,16 +186,32 @@ export class StreamPlayer {
    * Fetch one clip and schedule its audio as it streams in. `onStart` gets
    * the audio-clock time the clip will begin and its line and mood.
    */
-  async playClip(url: string, onStart: (at: number, meta: ClipMeta) => void): Promise<ClipOutcome> {
+  async playClip(url: string, onStart: (at: number, meta: ClipMeta) => void, signal?: AbortSignal): Promise<ClipOutcome> {
     if (this.stopped) return "stopped";
     let res: Response;
+    // `signal` gives up on this one request (the caller stopped waiting for it); stop() gives up on all.
+    const request = new AbortController();
+    const abort = () => request.abort();
+    this.abort.signal.addEventListener("abort", abort);
+    signal?.addEventListener("abort", abort);
+    this.waiting = true;
     try {
-      res = await fetch(url, { cache: "no-store", signal: this.abort.signal });
+      res = await fetch(url, { cache: "no-store", signal: request.signal });
     } catch {
-      return this.stopped ? "stopped" : "failed";
+      return this.stopped ? "stopped" : "unreachable";
+    } finally {
+      this.waiting = false;
+      this.abort.signal.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
     }
     if (res.status === 404) return "missing";
-    if (res.status === 204) return "end";
+    if (res.status === 204) {
+      if (res.headers.get("X-Nef-Speech-Pending") === "1") return "pending";
+      const count = Number(res.headers.get("X-Nef-Clip-Count"));
+      this.clipCount = res.headers.has("X-Nef-Clip-Count") && Number.isInteger(count) ? count : null;
+      return "end";
+    }
+    // A clip the hub couldn't voice (502, x-nef-clip-failed), or any other refusal: skip it.
     if (!res.ok || !res.body) return "failed";
 
     let text = "";
@@ -247,10 +280,14 @@ export class StreamPlayer {
     }
   }
 
-  /** Resolve once everything scheduled has finished playing (or playback stops). */
+  /**
+   * Resolve once everything scheduled has finished playing (or playback stops): out of the speakers,
+   * not just rendered, so the output latency is waited out too.
+   */
   async finished(): Promise<void> {
-    while (!this.stopped && this.ctx.currentTime < this.nextStart) {
-      const left = (this.nextStart - this.ctx.currentTime) * 1000;
+    const latency = outputLatency(this.ctx);
+    while (!this.stopped && this.ctx.currentTime < this.nextStart + latency) {
+      const left = (this.nextStart + latency - this.ctx.currentTime) * 1000;
       await new Promise((resolve) => setTimeout(resolve, Math.min(Math.max(left, 20), 250)));
     }
   }
@@ -296,6 +333,13 @@ function arrivalRate(arrival: ClipArrival | undefined, now: number, current: num
   const elapsed = now - arrival.first;
   if (elapsed < 0.25) return null;
   return (arrival.seconds - arrival.firstSeconds + current) / elapsed;
+}
+
+/** Seconds from the audio clock to the speakers (where the browser says), capped. */
+export function outputLatency(ctx: BaseAudioContext): number {
+  const audio = ctx as BaseAudioContext & { outputLatency?: number; baseLatency?: number };
+  const seconds = audio.outputLatency || audio.baseLatency || 0;
+  return Number.isFinite(seconds) ? Math.min(MAX_OUTPUT_LATENCY, Math.max(0, seconds)) : 0;
 }
 
 /** About how much of the clip is still to come, from its text; null without text. */

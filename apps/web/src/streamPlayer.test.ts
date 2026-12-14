@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FADE, MAX_REBUFFER, MIN_REBUFFER, rebufferLead, START_LEAD, StreamPlayer } from "./streamPlayer.ts";
 
@@ -269,5 +270,69 @@ describe("StreamPlayer", () => {
     clip.end();
     await done;
     expect(player.sounding).toBe(false);
+  });
+});
+
+describe("StreamPlayer: the end of her speech", () => {
+  it("reads the hub's end marker and clip count, and tells a pending wait and an unreachable hub apart", async () => {
+    const ctx = new FakeContext();
+    const player = new StreamPlayer(ctx as unknown as AudioContext);
+    const responses: (() => Promise<Response>)[] = [
+      async () => new Response(null, { status: 204, headers: { "X-Nef-Speech-Pending": "1" } }),
+      async () => {
+        throw new TypeError("Load failed");
+      },
+      async () => new Response("{}", { status: 502, headers: { "X-Nef-Clip-Failed": "1" } }),
+      async () => new Response(null, { status: 204, headers: { "X-Nef-Speech-End": "1", "X-Nef-Clip-Count": "3" } }),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => responses.shift()!()));
+    assert.equal(await player.playClip("/c/1", () => {}), "pending");
+    assert.equal(await player.playClip("/c/1", () => {}), "unreachable");
+    assert.equal(await player.playClip("/c/1", () => {}), "failed");
+    assert.equal(player.clipCount, null);
+    assert.equal(await player.playClip("/c/2", () => {}), "end");
+    assert.equal(player.clipCount, 3);
+  });
+
+  it("an older hub's bare 204 is still the end", async () => {
+    const player = new StreamPlayer(new FakeContext() as unknown as AudioContext);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    assert.equal(await player.playClip("/c/0", () => {}), "end");
+    assert.equal(player.clipCount, null);
+  });
+
+  it("waits on a clip the hub is still rendering, and a caller can give up on that one request", async () => {
+    const player = new StreamPlayer(new FakeContext() as unknown as AudioContext);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+      ),
+    );
+    const giveUp = new AbortController();
+    const outcome = player.playClip("/c/1", () => {}, giveUp.signal);
+    await settle();
+    assert.equal(player.awaitingClip, true);
+    giveUp.abort();
+    assert.equal(await outcome, "unreachable");
+    assert.equal(player.awaitingClip, false);
+  });
+
+  it("finishes only once the last audio has left the speakers (output latency counted)", async () => {
+    const { ctx, clip, player, done } = setup();
+    Object.assign(ctx, { outputLatency: 0.1 });
+    clip.push(1);
+    clip.end();
+    assert.equal(await done, "played");
+    const end = player.endTime;
+    let finished = false;
+    const waiting = player.finished().then(() => (finished = true));
+    ctx.currentTime = end;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(finished, false, "rendered, but not yet out of the speakers");
+    ctx.currentTime = end + 0.1;
+    await waiting;
+    assert.equal(finished, true);
   });
 });

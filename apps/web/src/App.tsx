@@ -59,7 +59,8 @@ import { emotionAt, type PacedSentence } from "./pace.ts";
 
 import { Notice, ReminderChipLine, Script } from "./Script.tsx";
 import { Stage, type PresenceState, type StageStatus, type VoiceFrame } from "./Stage.tsx";
-import { StreamPlayer } from "./streamPlayer.ts";
+import { createReplyEnd, RETRY_MS } from "./replyEnd.ts";
+import { StreamPlayer, type ClipOutcome } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { stageAgentFor } from "./stageHold.ts";
 import type { StageTouch } from "./stageTouch.ts";
@@ -1251,30 +1252,53 @@ export default function App() {
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
+    // Her voice is over only when the hub says so and every clip has played (replyEnd.ts): a slow
+    // Japanese render between clips is a wait, never the end.
+    const ending = createReplyEnd(performance.now());
+    let turnWasOpen = streamingRef.current;
     try {
-      for (let index = 0; ; index += 1) {
-        const outcome = await player.playClip(`/api/speech/${id}/${index}`, (at, meta) => {
-          // Switch the dialogue line and mood exactly when this clip starts sounding.
-          const wait = Math.max(0, (at - ctx.currentTime) * 1000);
-          window.setTimeout(() => {
-            if (token !== speechToken.current) return;
-            mood = meta.emotion;
-            setCaption(meta.text);
-            playingIdRef.current = id;
-            heardClips.current.set(id, [...(heardClips.current.get(id) ?? []), meta.text]);
-            if (!lit) {
-              lit = true;
-              setSpeaking(true);
-              if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
-            }
-          }, wait);
-          played = true;
-        });
-        if (token !== speechToken.current || outcome === "stopped") return true;
+      for (let index = 0; ; ) {
+        // While a clip is asked for and her words are all written, a watch: nothing for GIVE_UP_MS, stop waiting.
+        const giveUp = new AbortController();
+        const watch = window.setInterval(() => {
+          const open = streamingRef.current;
+          // Her last words just came: count from then.
+          if (turnWasOpen && !open) ending.progress(performance.now());
+          turnWasOpen = open;
+          if (player.awaitingClip && ending.overdue(performance.now(), open)) giveUp.abort();
+        }, 500);
+        let outcome: ClipOutcome;
+        try {
+          outcome = await player.playClip(`/api/speech/${id}/${index}`, (at, meta) => {
+            // Switch the dialogue line and mood exactly when this clip starts sounding.
+            const wait = Math.max(0, (at - ctx.currentTime) * 1000);
+            window.setTimeout(() => {
+              if (token !== speechToken.current) return;
+              mood = meta.emotion;
+              setCaption(meta.text);
+              playingIdRef.current = id;
+              heardClips.current.set(id, [...(heardClips.current.get(id) ?? []), meta.text]);
+              if (!lit) {
+                lit = true;
+                setSpeaking(true);
+                if (agentId && isCastAgentId(agentId)) setSpeakingAgentId(agentId);
+              }
+            }, wait);
+            played = true;
+          }, giveUp.signal);
+        } finally {
+          window.clearInterval(watch);
+        }
+        if (token !== speechToken.current) return true;
+        const step = ending.step(outcome, performance.now(), streamingRef.current);
+        if (step === "stop") return true;
         if (outcome === "missing") return played;
-        if (outcome === "end") break;
-        // "failed": skip that clip and keep going.
+        if (step === "end") break;
+        // "next" after a clip played or couldn't be voiced (skipped); "retry" asks for the same one again.
+        if (step === "next") index += 1;
+        else await new Promise((resolve) => window.setTimeout(resolve, RETRY_MS));
       }
+      if (ending.reason !== "end") console.warn(`[talk] her voice: ${ending.reason}; listening again`);
       await player.finished();
     } finally {
       cancelAnimationFrame(frame);
