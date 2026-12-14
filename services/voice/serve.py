@@ -453,6 +453,10 @@ FIRST_PIECE_CHARS = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS", "40"))
 # Irodori's first piece is longer: it costs about 1.3 s a piece whatever its length (and 0.036 s per
 # spoken character), so short Japanese pieces each ended before the next was ready, a gap at every join.
 FIRST_PIECE_CHARS_JA = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS_JA", "60"))
+# How soon she should start (the owner's budget): a first piece may be tried again while her first
+# audio still lands within this of the reply's start.
+FIRST_BUDGET_S = float(os.environ.get("NEF_STEADY_FIRST_BUDGET_S", "3.0"))
+FIRST_BUDGET_S_JA = float(os.environ.get("NEF_STEADY_FIRST_BUDGET_S_JA", "5.0"))
 
 
 def reply_pieces(text: str, streamed: bool, checked: bool = True, first_chars: int = FIRST_PIECE_CHARS, pace: Pace = QWEN_PACE) -> list[str]:
@@ -847,7 +851,7 @@ def _stream_audio(segments: list[dict], lang: str, design: dict, cancelled=None,
     text = reply_text(segments)
     key = str(design.get("key") or "voice")
     # She is speaking now: retries are paced so she neither starts late nor stops mid-reply.
-    pacing = Pacing(live=True)
+    pacing = Pacing(live=True, first_budget_s=FIRST_BUDGET_S_JA if ja is not None else FIRST_BUDGET_S)
     if ja is not None:
         for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled), streamed=True, checked=checked, pacing=pacing):
             yield samples, "irodori"

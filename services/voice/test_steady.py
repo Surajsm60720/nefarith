@@ -212,6 +212,15 @@ class PacingRules(unittest.TestCase):
     def test_a_clip_for_later_is_not_paced(self):
         self.assertTrue(Pacing(live=False).allows(30.0, 10.0))
 
+    def test_first_piece_may_use_her_languages_budget(self):
+        now = [0.0]
+        pacing = Pacing(first_budget_s=5.0, clock=lambda: now[0])
+        now[0] = 1.8  # a Japanese first take took 1.8 s
+        self.assertTrue(pacing.allows(0.0, 1.8))  # she starts at 3.6 s: within 5
+        now[0] = 3.6
+        self.assertFalse(pacing.allows(1.8, 1.8))  # 5.4 s: past it
+        self.assertTrue(pacing.allows(1.8, 1.8, far=True))  # unless the closest sounds like someone else
+
     def test_someone_else_is_worth_a_longer_wait(self):
         pacing = Pacing()
         self.assertFalse(pacing.allows(0.0, 2.5))

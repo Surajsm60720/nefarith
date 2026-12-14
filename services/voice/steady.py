@@ -451,7 +451,8 @@ class Pacing:
     """Whether another take of a piece is worth its time, in a reply she is speaking now.
 
     Before anything is sent (the first piece), retries may add at most `first_extra_s` to
-    when she starts. Once audio is going out, a retry must finish before what was sent has
+    when she starts, or more while she still starts within `first_budget_s` of the reply's
+    start (her language's budget: a Japanese take costs 3 s, so 1.5 s alone allows none). Once audio is going out, a retry must finish before what was sent has
     played (from the first audio sent, at real time) plus `margin_s`; otherwise the closest
     take stands, rather than a silence mid-reply. A take that sounds like someone else (`far`)
     is worth `far_extra_s` more of either: a short wait over another voice. A whole clip
@@ -463,9 +464,12 @@ class Pacing:
         first_extra_s: float = 1.5,
         margin_s: float = 0.3,
         far_extra_s: float = 1.5,
+        first_budget_s: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.live = live
+        self.first_budget_s = first_budget_s
+        self.started = clock()
         self.first_extra_s = first_extra_s
         self.margin_s = margin_s
         self.far_extra_s = far_extra_s
@@ -483,7 +487,10 @@ class Pacing:
             return True
         more = self.far_extra_s if far else 0.0
         if self.first_sent is None:
-            return extra_s + cost_s <= self.first_extra_s + more
+            return (
+                extra_s + cost_s <= self.first_extra_s + more
+                or self.clock() - self.started + cost_s <= self.first_budget_s + more
+            )
         return self.clock() + cost_s <= self.first_sent + self.sent_s + self.margin_s + more
 
 
