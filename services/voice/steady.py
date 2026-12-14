@@ -113,8 +113,8 @@ class Verdict:
 
     @property
     def miss(self) -> float:
-        """How far out it is, for picking the closest take: the larger of the two
-        distances past their own bands (0 when in band), then the raw distance."""
+        """How far out it is, for picking the closest take: the piece's distance, or 0.6 of its
+        worst stretch's when that is larger (a stretch swings further with intonation alone)."""
         return max(abs(self.off_st), abs(self.worst_st) * 0.6)
 
 
