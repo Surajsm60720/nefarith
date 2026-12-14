@@ -271,11 +271,12 @@ async function touchOnce(b, kind, scene) {
   };
   if (kind === "face") await tap(mid(z.face));
   else if (kind === "chest") await tap(mid(z.chest));
-  else if (kind === "belly") await tap(mid(z.belly));
-  // Her arm: beside her body, at chest height.
-  else if (kind === "arm") await tap({ x: (z.arm.left + z.chest.left) / 2, y: (z.chest.top + z.chest.bottom) / 2 });
-  // A tap on her head is a short pat.
-  else if (kind === "pat") await tap(mid(z.head));
+  // High on her stomach: the box runs off the bottom of the window.
+  else if (kind === "belly") await tap({ x: (z.belly.left + z.belly.right) / 2, y: z.belly.top + (z.belly.bottom - z.belly.top) * 0.15 });
+  // Her arm: just beside her body, at chest height (further out misses the slimmer models).
+  else if (kind === "arm") await tap({ x: z.arm.left + (z.chest.left - z.arm.left) * 0.95, y: (z.chest.top + z.chest.bottom) / 2 });
+  // A tap on her head is a short pat: low on the head box, on her hair (its middle is above some of them).
+  else if (kind === "pat") await tap({ x: (z.head.left + z.head.right) / 2, y: z.head.top + (z.head.bottom - z.head.top) * 0.8 });
   else if (kind === "drag") {
     const { x, y } = mid(z.chest);
     await b.mouse("mouseMoved", x, y);
