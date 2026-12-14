@@ -44,6 +44,7 @@ import { registerSpeakerRoutes, stopCancelsReadBack } from "./speaker-routes.ts"
 import { registerNoteRoutes } from "./note-routes.ts";
 import { registerLiveChanges } from "./live-changes.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
+import { registerSpeechCacheRoutes } from "./speech-cache-routes.ts";
 import { registerStageTouchRoutes } from "./stage-touch.ts";
 import { fetchLoadedModel } from "./touch-prerender.ts";
 import { registerConnectorRoutes } from "./connectors/routes.ts";
@@ -64,6 +65,7 @@ import { designFor } from "./delivery.ts";
 import { createVoiceModels, registerVoiceModelRoutes, type VoiceModels } from "./voice-models.ts";
 import { applyInterrupt, interruptedNote, interruptSchema, type Interrupt } from "./interrupt.ts";
 import type { TakeThread } from "./listen.ts";
+import { localTimeZone } from "./intl-cache.ts";
 
 /** `roundtable`: "Invite everyone", a chat where all five are present (roundtable.ts). */
 const threadBody = z.object({ title: z.string().optional(), roundtable: z.boolean().optional() });
@@ -209,7 +211,7 @@ const zodError = (error: z.ZodError) =>
   error.issues.map((issue) => (issue.path.length ? `${issue.path.join(".")}: ${issue.message}` : issue.message)).join("; ");
 
 function hubPresence(agents: Map<AgentId, AgentRecord>) {
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const zone = localTimeZone();
   const cue = presenceFor(new Date(), zone);
   // Each companion's own idle line for this time of day.
   const lines = Object.fromEntries([...agents.values()].map((agent) => [agent.id, agent.idleLines[cue.slot]]));
@@ -1189,6 +1191,16 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     }
   });
 
+  // Saved speech in Settings › Voice: counts, and clearing it (speech-cache-routes.ts).
+  let speechClearing = false;
+  registerSpeechCacheRoutes(app, {
+    speechCache,
+    pause: (paused) => {
+      speechClearing = paused;
+    },
+    asLive: speech.live,
+  });
+
   // Touching her on stage: a line from her table and her voice for it, never saved to a chat (stage-touch.ts).
   registerStageTouchRoutes(app, {
     agents,
@@ -1200,7 +1212,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       ? {
           engine: () => cfg.speech,
           loadedModel: () => fetchLoadedModel(cfg.kokoroUrl),
-          idle: () => !turnLock.anyBusy() && speech.liveIdle(5_000),
+          idle: () => !speechClearing && !turnLock.anyBusy() && speech.liveIdle(5_000),
           room: () => ({ used: speechCache.disk!.usedBytes(), max: speechCache.disk!.maxBytes() }),
           log: (line) => console.log(line),
         }

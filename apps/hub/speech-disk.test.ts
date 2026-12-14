@@ -90,4 +90,24 @@ describe("speech cache with a disk", () => {
     await after.getOrSpeak("m1:en:qwen", "Reply.", speak);
     expect(readdirSync(dir)).toHaveLength(1);
   });
+
+  it("counts clips per companion and language, and clears only its own files", () => {
+    const dir = tempDir();
+    const disk = createSpeechDisk({ dir, maxBytes: () => 1_000_000 });
+    disk.put("touch.nef.pat.1.0.en:en:qwen:abcd1234", clip(100));
+    disk.put("touch.nef.face.1.0.en:en:qwen:abcd1234", clip(50));
+    disk.put("touch.yuri.pat.1.0.jp:ja:qwen:abcd1234", clip(30));
+    writeFileSync(join(dir, "notes.txt"), "keep me");
+    const stats = disk.stats();
+    expect(stats.clips).toBe(3);
+    expect(stats.maxBytes).toBe(1_000_000);
+    expect(stats.groups.map((g) => [g.agentId, g.lang, g.clips])).toEqual([
+      ["nef", "en", 2],
+      ["yuri", "ja", 1],
+    ]);
+    expect(stats.bytes).toBe(stats.groups.reduce((sum, g) => sum + g.bytes, 0));
+    expect(disk.clear()).toBe(3);
+    expect(disk.stats().clips).toBe(0);
+    expect(readdirSync(dir)).toEqual(["notes.txt"]);
+  });
 });
