@@ -407,6 +407,30 @@ describe("streamReply with tools", () => {
     assert.equal(seen.done?.inputTokens, 20);
   });
 
+  it("asks once more at 4096 when a small cap cuts a tool call, without saying her words twice", async () => {
+    const draft = { name: "save_memory", input: { kind: "fact", content: "A long draft." } };
+    const { client, requests } = fakeClient([
+      { text: ["mood happy 0.5\n", "Sure, saving it."], tools: [{ name: "save_memory", input: { kind: "fact" } }], stop: "max_tokens" },
+      { text: ["mood happy 0.5\n", "Sure, saving it.", " Here goes."], tools: [draft] },
+      { text: ["Done."] },
+    ]);
+    const { seen, handlers: h } = handlers();
+    const inputs: unknown[] = [];
+    await createAnthropic(gateway, client).streamReply({
+      system: "sys",
+      history,
+      tools: MEMORY_TOOLS,
+      maxTokens: 1024,
+      onToolCalls: (list) => ({ results: list.map((c) => (inputs.push(c.input), { content: "Saved.", status: "saved" as const })) }),
+      handlers: h,
+    });
+    assert.equal(seen.error, null);
+    assert.deepEqual(requests.map((r) => r.max_tokens), [1024, 4096, 4096]);
+    // The cut call never ran; the retry's whole call did.
+    assert.deepEqual(inputs, [draft.input]);
+    assert.equal(seen.text, "mood happy 0.5\nSure, saving it. Here goes.\nDone.");
+  });
+
   it("puts a newline after a mood line the model broke off at to call a tool", async () => {
     const { client } = fakeClient([{ text: ["mood happy 0.5"], tools: [{ name: "save_memory", input: {} }] }, { text: ["Okay."] }]);
     const { seen, handlers: h } = handlers();

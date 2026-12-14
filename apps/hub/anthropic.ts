@@ -370,7 +370,14 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
       /** How the last request she spoke in ended. */
       let stopReason: string | null = null;
       // A smaller cap only where nothing thinks: thinking tokens count against it too.
-      const cap = plan.mode === "full" ? 16000 : args.maxTokens && canForceTool(thinkingFields(plan, model)) ? args.maxTokens : 4096;
+      let cap = plan.mode === "full" ? 16000 : args.maxTokens && canForceTool(thinkingFields(plan, model)) ? args.maxTokens : 4096;
+      /**
+       * A request cut at a small cap in the middle of a tool call (a long draft for the clipboard or a note)
+       * is asked once more at 4096, never dropped. The words she already said in it aren't said again:
+       * the retry's text is passed on only where it carries on past them (`redoSaid`).
+       */
+      let capRetried = false;
+      let redoSaid: string | null = null;
       /** The quiet follow-up must make a call (`EndTurnNote.requireTool`). */
       let forceTool = false;
       /** The request in flight: if it dies mid-stream, what it read in was billed all the same. */
@@ -381,6 +388,11 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           /** A quiet round (after a settled save, or the consistency check's follow-up) is never shown or spoken. */
           const silent = quiet;
           let quietText = "";
+          /** What this request said out loud, and (on a cap retry) what the retry has written so far. */
+          let roundSaid = "";
+          let redoText = "";
+          const redo: string | null = redoSaid;
+          redoSaid = null;
           // Cache the per-agent system prompt and the conversation so far. Both
           // stay byte-stable between turns; the tool list never changes.
           const stream = client.messages.stream({
@@ -406,6 +418,14 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
               quietText += delta;
               return;
             }
+            if (redo != null) {
+              const before = redoText;
+              redoText += delta;
+              // Still inside what she already said, or gone another way: nothing new to pass on.
+              if (redoText.length <= redo.length || !redoText.startsWith(redo)) return;
+              delta = before.length >= redo.length ? delta : redoText.slice(redo.length);
+            }
+            roundSaid += delta;
             if (ttftMs == null) {
               ttftMs = Math.round(performance.now() - started);
               firstTextRound = rounds;
@@ -430,6 +450,12 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
           const calls: ToolCall[] = final.content.flatMap((block) =>
             block.type === "tool_use" ? [{ id: block.id, name: block.name, input: block.input }] : [],
           );
+          if (!silent && final.stop_reason === "max_tokens" && calls.length && !capRetried && cap < 4096) {
+            capRetried = true;
+            cap = 4096;
+            redoSaid = (redo ?? "") + roundSaid;
+            continue;
+          }
           /**
            * The round ends here for the owner: close the last line now, so the
            * gate and the speech reader let go of her last sentence instead of
