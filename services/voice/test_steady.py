@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import median_f0  # noqa: E402
-from steady import Band, Take, Verdict, f0_track, fold_octaves, judge, log_line, pick_take, report_lines, semitones, window_medians  # noqa: E402
+from steady import Band, Take, Verdict, f0_track, fold_octaves, judge, log_line, pick_take, report_lines, semitones, short_seeds, window_medians  # noqa: E402
 
 RATE = 24000
 BAND = Band(piece_st=3.0, window_st=6.0, window_s=0.6, window_min=15, min_voiced=25)
@@ -195,6 +195,30 @@ class PickTake(unittest.TestCase):
         self.assertEqual(rendered, [7, 11])
         self.assertEqual(best.seed, 11)
         self.assertTrue(best.good)
+
+    def test_short_piece_gets_more_seeds_when_all_miss(self):
+        more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
+        best, takes, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.5, 99: 0.0}, more=more)
+        self.assertEqual(rendered, [7, 11, 23, 42])
+        self.assertEqual(best.seed, 42)
+
+    def test_more_seeds_wait_until_the_usual_ones_miss(self):
+        more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
+        _, _, rendered = self.run_pick({7: 6.0, 11: 0.0, 23: 0.0, 42: 0.0, 99: 0.0}, more=more)
+        self.assertEqual(rendered, [7, 11])
+
+    def test_long_piece_gets_no_more_seeds(self):
+        # 10 samples at 10 Hz is 1 s: past a 0.5 s limit.
+        more = lambda takes: short_seeds(takes, rate=10, seconds=0.5, seeds=(42, 99))
+        best, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more)
+        self.assertEqual(rendered, [7, 11, 23])
+        self.assertEqual(best.seed, 11)
+
+    def test_more_seeds_still_stop_at_the_deadline(self):
+        more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
+        calls = iter([True, True, False])
+        _, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more, may_retry=lambda: next(calls))
+        self.assertEqual(rendered, [7, 11, 23])
 
     def test_all_off_keeps_the_closest(self):
         best, takes, rendered = self.run_pick({7: 6.0, 11: -4.0, 23: 8.0})

@@ -192,20 +192,28 @@ def pick_take(
     measure: Callable[[np.ndarray], Verdict],
     may_retry: Callable[[], bool] = lambda: True,
     settle: Callable[[Verdict], bool] = lambda verdict: True,
+    more: Callable[[list[Take]], Sequence[int]] = lambda takes: (),
 ) -> tuple[Take, list[Take]]:
     """Render a piece with each seed in turn until a take is in band; return the
     take to send and every take made.
 
     `render(seed)` returns (audio, ran_to_cap). A take is good when its pitch is
     in band and it didn't run to its cap; `settle` may ask more of it (a caption
-    voice with a pitch target keeps trying for one within a few Hz). Retries
-    stop early when `may_retry()` says the reply's time is running out. When no
+    voice with a pitch target keeps trying for one within a few Hz). When every
+    seed is spent with no good take, `more(takes)` may name further seeds (a
+    short piece is cheap to render again). Retries stop early when
+    `may_retry()` says the reply's time is running out. When no
     take is good, the closest one is sent: uncapped before capped, then the
     smallest miss.
     """
     takes: list[Take] = []
     best: Take | None = None
-    for attempt, seed in enumerate(seeds):
+
+    def attempts():
+        yield from seeds
+        yield from more(takes)
+
+    for attempt, seed in enumerate(attempts()):
         if attempt and not may_retry():
             break
         audio, capped = render(seed)
@@ -217,6 +225,15 @@ def pick_take(
             break
     assert best is not None, "pick_take needs at least one seed"
     return best, takes
+
+
+def short_seeds(takes: Sequence[Take], rate: int, seconds: float, seeds: Sequence[int]) -> tuple[int, ...]:
+    """The extra seeds for a piece whose every take so far was shorter than `seconds`: a word or two
+    swings further in pitch than a sentence, and another take of it costs little; a long piece is
+    not tried again past its usual seeds, so a reply never waits on several long renders."""
+    if takes and all(take.audio.size < seconds * rate for take in takes):
+        return tuple(seed for seed in seeds if seed not in {take.seed for take in takes})
+    return ()
 
 
 def report_lines(who: str, lang: str, best: Take, takes: list[Take], baseline_hz: float, band: Band) -> list[str]:

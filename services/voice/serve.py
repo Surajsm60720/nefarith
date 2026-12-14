@@ -47,7 +47,7 @@ from render_guard import (  # noqa: E402
     ramp_pieces,
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
-from steady import Band, Take, f0_track, judge, pick_take, report_lines  # noqa: E402
+from steady import Band, Take, f0_track, judge, pick_take, report_lines, short_seeds  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
 from models import configure_cache, model as voice_model, reference_name  # noqa: E402
 
@@ -143,6 +143,10 @@ QWEN_CLONE_TEMPERATURE: float | None = float(_clone_temp) if _clone_temp else No
 # renders again (no buffering, no retries), and nothing is checked.
 STEADY = os.environ.get("NEF_STEADY", "1") != "0"
 STEADY_BAND = Band()
+# A piece whose takes are all shorter than this gets SHORT_SEEDS too when its usual seeds all miss:
+# the cast's short lines ("Mm.", "うん。") were the ones still out of band after three takes.
+SHORT_TAKE_S = float(os.environ.get("NEF_STEADY_SHORT_S", "3.0"))
+SHORT_SEEDS = (42, 99)
 # Japanese replies for the companions whose Japanese voice is Irodori (picked by ear,
 # 10 Dec 2026). It speaks at 48 kHz; its audio is resampled to SAMPLE_RATE.
 IRODORI_ID = voice_model("irodori").repo
@@ -542,6 +546,7 @@ def clone_chunks(
                 QWEN_CLONE_SEEDS,
                 lambda audio: judge(audio, SAMPLE_RATE, baseline_hz, STEADY_BAND),
                 may_retry=lambda: may_retry(guard),
+                more=lambda takes: short_seeds(takes, SAMPLE_RATE, SHORT_TAKE_S, SHORT_SEEDS),
             )
             report(who, lang, best, takes, baseline_hz)
             for chunk in sliced(best.audio, interval_s):
@@ -810,6 +815,7 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
             lambda audio: judge(audio, IRODORI_RATE, baseline_hz, STEADY_BAND),
             may_retry=lambda: may_retry(guard),
             settle=settle,
+            more=(lambda takes: short_seeds(takes, IRODORI_RATE, SHORT_TAKE_S, SHORT_SEEDS)) if check else (lambda takes: ()),
         )
         if check:
             report(key, "j", best, takes, baseline_hz)
