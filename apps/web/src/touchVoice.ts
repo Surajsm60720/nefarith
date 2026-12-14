@@ -86,42 +86,91 @@ export const TOUCH_VOICE_WAIT_MS = 30_000;
 /** A touch that waited for the line before it is said only this soon after it: later, her face answered it. */
 export const TOUCH_WAIT_MAX_MS = 8_000;
 
+/** Her voice for a line, fetched: a local URL to play it from (as often as needed), and to let it go. */
+export type TouchClipAudio = { url: string; release: () => void };
+
+/**
+ * Fetch her line's clip, waiting while the hub renders it (up to
+ * TOUCH_VOICE_WAIT_MS). Null if it never came. Played from the bytes fetched
+ * here, so a fallback player doesn't fetch it again.
+ */
+export async function fetchTouchClip(clip: string, signal?: AbortSignal): Promise<TouchClipAudio | null> {
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), TOUCH_VOICE_WAIT_MS);
+  const stop = () => timeout.abort();
+  signal?.addEventListener("abort", stop);
+  try {
+    const res = await fetch(clip, { cache: "no-store", signal: timeout.signal });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.size) return null;
+    const typed = blob.type ? blob : new Blob([blob], { type: res.headers.get("content-type") ?? "audio/wav" });
+    const url = URL.createObjectURL(typed);
+    return { url, release: () => URL.revokeObjectURL(url) };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+/** Her voice's usual loudness (RMS) going out, for talk-over, while an audio element plays it unmeasured. */
+export const TOUCH_MEDIA_LEVEL = 0.08;
+
+/** A touch line playing through an audio element: to stop it, turn it down, and ask if it's sounding. */
+export type TouchMediaHandle = { stop: () => void; volume: (level: number) => void; sounding: () => boolean };
+
 /**
  * Play her line's clip through a plain audio element: the fallback when the
  * page's Web Audio won't start (a browser that wants a tap first, a context
- * stuck suspended). No lip sync. Resolves true once it has played through.
- * `onStop` gets a function that stops it.
+ * stuck suspended). No lip sync. Resolves true if it played (to the end, or
+ * until it was stopped or the sound broke off after starting), false if it
+ * never started. Always settles: on an error, a pause, a stall or an abort,
+ * and at the latest the clip's length plus two seconds after it started.
  */
-export function playTouchMedia(url: string, onStop?: (stop: () => void) => void): Promise<boolean> {
+export function playTouchMedia(url: string, onHandle?: (handle: TouchMediaHandle) => void): Promise<boolean> {
   return new Promise((resolve) => {
     let started = false;
     let settled = false;
+    let ceiling: ReturnType<typeof setTimeout> | null = null;
     const el = new Audio();
-    const finish = (played: boolean) => {
+    const finish = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      el.onended = el.onerror = el.onplaying = null;
-      if (!played) {
-        el.pause();
-        el.removeAttribute("src");
-      }
-      resolve(played);
+      clearTimeout(startTimer);
+      if (ceiling) clearTimeout(ceiling);
+      el.onended = el.onerror = el.onplaying = el.onpause = el.onstalled = el.onabort = null;
+      el.pause();
+      el.removeAttribute("src");
+      resolve(started);
     };
-    const timer = setTimeout(() => {
-      if (!started) finish(false);
-    }, TOUCH_VOICE_WAIT_MS);
-    onStop?.(() => finish(false));
+    // Never started: the same wait as the Web Audio path.
+    const startTimer = setTimeout(finish, TOUCH_VOICE_WAIT_MS);
+    onHandle?.({
+      stop: finish,
+      volume: (level) => {
+        el.volume = Math.max(0, Math.min(1, level));
+      },
+      sounding: () => started && !settled && !el.paused,
+    });
     el.onplaying = () => {
+      if (started) return;
       started = true;
+      clearTimeout(startTimer);
+      const seconds = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : TOUCH_VOICE_WAIT_MS / 1000;
+      ceiling = setTimeout(finish, (seconds + 2) * 1000);
     };
-    el.onended = () => finish(started);
-    el.onerror = () => finish(false);
+    el.onended = finish;
+    el.onerror = finish;
+    el.onpause = finish;
+    el.onstalled = finish;
+    el.onabort = finish;
     el.src = url;
     try {
-      void el.play().catch(() => finish(false));
+      void el.play().catch(finish);
     } catch {
-      finish(false);
+      finish();
     }
   });
 }

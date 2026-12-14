@@ -14,10 +14,12 @@ import type { StreamPlayer } from "./streamPlayer.ts";
 import {
   fetchTouchLine,
   playTouchClip,
+  fetchTouchClip,
   playTouchMedia,
   readingMs,
   reportTouchResult,
   TOUCH_WAIT_MAX_MS,
+  type TouchMediaHandle,
   type TouchResultReport,
 } from "./touchVoice.ts";
 import "./stage.css";
@@ -66,7 +68,7 @@ declare global {
       touchDone?(id: number, played: boolean): void;
     };
     /** Set by the app before the page loads. */
-    nefNative?: { touchAudio?: number };
+    nefNative?: { touchAudio?: number; touchTest?: number };
     /** Simulator check: `count` touches through the page's own touch path. */
     nefTouchTest?: (count: number, gapMs?: number, start?: number) => Promise<void>;
   }
@@ -120,16 +122,24 @@ function playTouchNatively(clip: string, agentId: string, line: string): Promise
       resolve(played);
     }
     nativeTouches.set(id, finish);
+    ownTouchLine = true;
     post({ type: "touchClip", id, url: clip, agentId, line });
   });
 }
+
+/**
+ * The app is saying (or about to say) a touch line this page asked for. Its `speaking` is that line,
+ * not a reply, until the app says it's doing something else: `touchDone` comes back before the app's
+ * phase does, so a touch queued behind the line mustn't take that `speaking` for a reply.
+ */
+let ownTouchLine = false;
 
 /**
  * She's answering: thinking about a reply or saying one. A touch line then gives way (her face still
  * reacts). Listening isn't answering: in a conversation she says it, and the app's mic waits.
  */
 function answering(activity: Activity): boolean {
-  return activity === "thinking" || activity === "speaking";
+  return activity === "thinking" || (activity === "speaking" && !ownTouchLine);
 }
 
 /** What became of a touch line, to the hub: through the app when there is one (this page can only GET there). */
@@ -167,8 +177,8 @@ function StagePage() {
   const [touchSpeaking, setTouchSpeaking] = useState(false);
   const touchBusy = useRef(false);
   const touchPlayer = useRef<StreamPlayer | null>(null);
-  /** Stops a touch line playing through an audio element (the fallback), if one is. */
-  const touchMediaStop = useRef<(() => void) | null>(null);
+  /** A touch line playing through an audio element (the fallback), if one is. */
+  const touchMedia = useRef<TouchMediaHandle | null>(null);
   /** The app started something of its own while her touch line played here: it gave way. */
   const touchStopped = useRef(false);
   const activityRef = useRef(input.activity);
@@ -191,6 +201,11 @@ function StagePage() {
             setStageMood({ agentId: next.mood.agentId ?? next.agentId, mood: next.mood.mood, intensity: next.mood.intensity });
           }
         }
+        if (next.activity) {
+          activityRef.current = next.activity;
+          // The app moved on from the touch line it was saying: its next `speaking` is a reply.
+          if (next.activity !== "speaking") ownTouchLine = false;
+        }
         setInput((current) => ({
           agentId: next.agentId && isCastAgentId(next.agentId) ? next.agentId : current.agentId,
           emotion: next.emotion ?? current.emotion,
@@ -198,10 +213,10 @@ function StagePage() {
         }));
         if (next.activity && next.activity !== "speaking") feed.clear();
         // The app started a reply of its own: her touch line gives way.
-        if (next.activity && answering(next.activity) && (touchPlayer.current || touchMediaStop.current)) {
+        if (next.activity && answering(next.activity) && (touchPlayer.current || touchMedia.current)) {
           touchStopped.current = true;
           touchPlayer.current?.stop();
-          touchMediaStop.current?.();
+          touchMedia.current?.stop();
         }
       },
       feed(pcm) {
@@ -211,6 +226,8 @@ function StagePage() {
         feed.clear();
       },
       touchDone(id, played) {
+        // Never started: the app's `speaking`, if any, isn't this line.
+        if (!played) ownTouchLine = false;
         nativeTouches.get(id)?.(played);
       },
     };
@@ -263,38 +280,50 @@ function StagePage() {
         // The app plays it (and says what became of it); its own `speaking` shows on this page as the activity.
         spoke = await playTouchNatively(said.clip, touch.agentId, said.line);
       } else {
-        setTouchSpeaking(true);
+        // In a browser (no app): this page plays it, from bytes fetched once.
+        const voice = await fetchTouchClip(said.clip);
         let via = "web audio";
-        if (audio?.state === "running") {
-          spoke = await playTouchClip(
-            audio,
-            said.clip,
-            (frame) => {
-              touchFrame = frame.amp > 0 || frame.mouth ? frame : null;
-            },
-            (player) => {
-              touchPlayer.current = player;
-            },
-            reduced.matches,
-          );
+        if (!voice) {
+          report({ clip: said.clip, outcome: "failed", reason: "the clip didn't come", ms: ms() });
+        } else if (answering(activityRef.current)) {
+          report({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
+        } else {
+          setTouchSpeaking(true);
+          try {
+            if (audio?.state === "running") {
+              spoke = await playTouchClip(
+                audio,
+                voice.url,
+                (frame) => {
+                  touchFrame = frame.amp > 0 || frame.mouth ? frame : null;
+                },
+                (player) => {
+                  touchPlayer.current = player;
+                },
+                reduced.matches,
+              );
+            }
+            if (!spoke && !touchStopped.current) {
+              // Web Audio wouldn't start: a plain audio element still can (no lip sync).
+              via = `audio element, web audio ${audio?.state ?? "not started"}`;
+              spoke = await playTouchMedia(voice.url, (handle) => {
+                touchMedia.current = handle;
+              });
+            }
+          } finally {
+            voice.release();
+          }
+          if (spoke) report({ clip: said.clip, outcome: "played", reason: via === "web audio" ? undefined : via, ms: ms() });
+          else if (touchStopped.current) report({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
+          else report({ clip: said.clip, outcome: "failed", reason: `didn't play (${via})`, ms: ms() });
         }
-        if (!spoke && !touchStopped.current) {
-          // Web Audio wouldn't start: a plain audio element still can (no lip sync).
-          via = `audio element, web audio ${audio?.state ?? "not started"}`;
-          spoke = await playTouchMedia(said.clip, (stop) => {
-            touchMediaStop.current = stop;
-          });
-        }
-        if (spoke) report({ clip: said.clip, outcome: "played", reason: via === "web audio" ? undefined : via, ms: ms() });
-        else if (touchStopped.current) report({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
-        else report({ clip: said.clip, outcome: "failed", reason: `didn't play (${via})`, ms: ms() });
       }
       if (!spoke) await new Promise((resolve) => setTimeout(resolve, readingMs(said.line)));
     } finally {
       if (shown) post({ type: "status", status: "touchLine", detail: "" });
       touchFrame = null;
       touchPlayer.current = null;
-      touchMediaStop.current = null;
+      touchMedia.current = null;
       touchStopped.current = false;
       touchBusy.current = false;
       setTouchSpeaking(false);
@@ -302,7 +331,7 @@ function StagePage() {
       touchWaiting.current = null;
       if (next) {
         // A touch from a while ago is stale: her face answered it at the time.
-        if (performance.now() - next.at < TOUCH_WAIT_MAX_MS) void onTouch(next.touch, next.at);
+        if (performance.now() - next.at < TOUCH_WAIT_MAX_MS) setTimeout(() => void onTouchRef.current(next.touch, next.at), 0);
         else report({ outcome: "skipped", reason: "waited too long", ms: performance.now() - next.at });
       }
     }
@@ -311,14 +340,17 @@ function StagePage() {
   onTouchRef.current = onTouch;
 
   useEffect(() => {
-    // Simulator check (`-NefTouchTest <n>`, apps/ios StageWebHost): touches of every kind on each companion,
-    // one after another, through the same path as a finger on her.
+    // Simulator check (`-NefTouchTest <n>`, apps/ios StageWebHost, which sets `nefNative.touchTest`): touches
+    // of every kind on each companion, through the same path as a finger on her. Not there otherwise.
+    if (!window.nefNative?.touchTest && !import.meta.env.DEV) return;
     window.nefTouchTest = async (count: number, gapMs = 1200, start = 0) => {
       const agents = ["nef", "amethyst", "sonora", "yuri", "capella"];
       const kinds = ["face", "arm", "chest", "belly", "drag", "pat"] as const;
       for (let i = start; i < start + count; i += 1) {
         const kind = kinds[i % kinds.length]!;
-        await onTouchRef.current({ agentId: agents[Math.floor(i / kinds.length) % agents.length]!, kind, level: 1 + (i % 2) });
+        const touched = onTouchRef.current({ agentId: agents[Math.floor(i / kinds.length) % agents.length]!, kind, level: 1 + (i % 2) });
+        // A gap under a second is rapid fire: the next touch lands while this line is still going.
+        if (gapMs >= 1000) await touched;
         await new Promise((resolve) => setTimeout(resolve, gapMs));
       }
     };

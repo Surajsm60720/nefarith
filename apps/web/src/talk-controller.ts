@@ -8,6 +8,8 @@ import { MAX_CLIP_SECONDS } from "./wav.ts";
 const MIN_SECONDS = 0.3;
 /** Pause after a companion stops before listening resumes, so her last word isn't caught. */
 export const REOPEN_MS = 350;
+/** A touch line doesn't take the mic within this long of a sound loud enough to be speech. */
+export const ONSET_GRACE_MS = 500;
 
 /** The part of a mic session the controller uses (see mic.ts). */
 export type Mic = {
@@ -117,6 +119,8 @@ export class TalkController {
   private interrupt: InterruptPayload | null = null;
   /** The owner has started talking in this capture (the detector heard speech). */
   private heard = false;
+  /** How long the mic has been below the speech threshold, ms: a word just begun isn't "heard" yet. */
+  private quietFor = Infinity;
   /** A touch line is playing in conversation mode: the mic stays shut until it's done (`lineDone`). */
   private lineHold = false;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -265,14 +269,15 @@ export class TalkController {
   }
 
   /**
-   * She was touched and has a line while conversation mode listens: stop this listen (nothing has been
-   * said yet), so her mic doesn't take her line for the owner, and keep it shut until `lineDone`.
-   * Then it listens again as after a reply. False when the owner is already talking: the line waits
-   * for nothing and isn't said. True (and nothing to do) when the mic isn't listening.
+   * Her touch line is ready to play while conversation mode listens: stop this listen (nothing has
+   * been said yet), so her mic doesn't take her line for the owner, and keep it shut until `lineDone`.
+   * Then it listens again as after a reply. False when the owner is talking, or a sound loud enough
+   * to be speech came in the last half second (a word just begun): the line isn't said, and their
+   * words go on being heard. True (and nothing to do) when the mic isn't listening.
    */
   holdForLine(): boolean {
     if (this.isCapturing()) {
-      if (this.heard || this.holding) return false;
+      if (this.heard || this.holding || this.quietFor < ONSET_GRACE_MS) return false;
       this.cancel();
     }
     this.lineHold = true;
@@ -469,6 +474,7 @@ export class TalkController {
       this.deps.meter(level);
       const event = vad.push(level, ms);
       if (event === "speech") this.heard = true;
+      this.quietFor = level >= vad.threshold ? 0 : this.quietFor + ms;
       if (this.capture && this.capture.seconds >= MAX_CLIP_SECONDS) {
         void this.finish();
         return;
@@ -487,6 +493,7 @@ export class TalkController {
     this.stopWatch();
     const gen = ++this.gen;
     this.heard = false;
+    this.quietFor = Infinity;
     // "Didn't catch that" stays up while conversation mode listens again.
     const keep = mode === "conversation" && this.state.notice === "silence";
     this.set({ mode, phase: "opening", notice: keep ? "silence" : null });

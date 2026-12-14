@@ -514,6 +514,19 @@ describe("conversation mode", () => {
     assert.equal(submitted.length, 1);
   });
 
+  it("a touch line as the owner starts talking (not yet heard as speech) isn't said", async () => {
+    const { controller, mics, state } = setup();
+    controller.tap();
+    await tick();
+    mics[0]!.feed(0.002, 400);
+    mics[0]!.feed(0.08, 60); // a word just begun: too short to count as speech yet
+    assert.equal(controller.holdForLine(), false);
+    assert.equal(state().phase, "listening");
+    mics[0]!.feed(0.002, 600); // half a second of quiet: the line may go
+    assert.equal(controller.holdForLine(), true);
+    assert.equal(state().phase, "idle");
+  });
+
   it("a touch line outside conversation mode holds nothing open", async () => {
     const { controller, advance, state } = setup();
     assert.equal(controller.holdForLine(), true);

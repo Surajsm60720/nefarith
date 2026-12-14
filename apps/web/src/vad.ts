@@ -49,6 +49,10 @@ export function createVad(options: Partial<VadOptions> = {}) {
     get heard() {
       return speaking;
     },
+    /** The level speech starts at right now (the room's floor, raised). */
+    get threshold() {
+      return Math.max(opts.minLevel, floor * opts.overFloor);
+    },
     /** One chunk of `ms` milliseconds at loudness `level` (RMS, 0..1). */
     push(level: number, ms: number): VadEvent | null {
       if (done) return null;
