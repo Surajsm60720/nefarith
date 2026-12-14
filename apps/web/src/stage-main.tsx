@@ -11,7 +11,7 @@ import { setStageMood } from "./stageMood.ts";
 import { StageSigil } from "./StageSigil.tsx";
 import type { StageTouch } from "./stageTouch.ts";
 import type { StreamPlayer } from "./streamPlayer.ts";
-import { fetchTouchLine, playTouchClip, readingMs } from "./touchVoice.ts";
+import { fetchTouchLine, playTouchClip, readingMs, reportTouchResult, type TouchResultReport } from "./touchVoice.ts";
 import "./stage.css";
 
 /**
@@ -59,6 +59,8 @@ declare global {
     };
     /** Set by the app before the page loads. */
     nefNative?: { touchAudio?: number };
+    /** Simulator check: `count` touches through the page's own touch path. */
+    nefTouchTest?: (count: number, gapMs?: number) => Promise<void>;
   }
 }
 
@@ -112,6 +114,12 @@ function playTouchNatively(clip: string, agentId: string, line: string): Promise
     nativeTouches.set(id, finish);
     post({ type: "touchClip", id, url: clip, agentId, line });
   });
+}
+
+/** What became of a touch line, to the hub: through the app when there is one (this page can only GET there). */
+function report(result: TouchResultReport) {
+  if (window.webkit?.messageHandlers && nativeTouchAudio) post({ type: "touchResult", ...result });
+  else reportTouchResult(result);
 }
 
 /** Rendering (20 s at most in the app) plus the longest line. */
@@ -201,17 +209,21 @@ function StagePage() {
 
   /** She was touched and has a line for it: words to the app, voice played here. */
   async function onTouch(touch: StageTouch) {
-    if (touchBusy.current || activityRef.current !== "idle") return;
+    const at = performance.now();
+    const ms = () => performance.now() - at;
+    if (touchBusy.current) return report({ outcome: "skipped", reason: "a line was already on its way", ms: ms() });
+    if (activityRef.current !== "idle") return report({ outcome: "skipped", reason: `she was ${activityRef.current}`, ms: ms() });
     touchBusy.current = true;
     let shown = false;
     try {
       const said = await fetchTouchLine(touch, "auto");
-      if (!said || activityRef.current !== "idle") return;
+      if (!said) return report({ outcome: "failed", reason: "no line from the hub", ms: ms() });
+      if (activityRef.current !== "idle") return report({ clip: said.clip, outcome: "skipped", reason: `she was ${activityRef.current}`, ms: ms() });
       post({ type: "status", status: "touchLine", detail: JSON.stringify({ agentId: touch.agentId, line: said.line, gloss: said.gloss }) });
       shown = true;
       let spoke = false;
       if (said.clip && nativeTouchAudio) {
-        // The app plays it; its own `speaking` shows on this page as the activity.
+        // The app plays it; its own `speaking` shows on this page as the activity. It reports what became of it.
         spoke = await playTouchNatively(said.clip, touch.agentId, said.line);
       } else if (said.clip && audio?.state === "running") {
         setTouchSpeaking(true);
@@ -226,6 +238,9 @@ function StagePage() {
           },
           reduced.matches,
         );
+        report({ clip: said.clip, outcome: spoke ? "played" : "failed", reason: spoke ? undefined : "the clip didn't play", ms: ms() });
+      } else if (!nativeTouchAudio) {
+        report({ clip: said.clip, outcome: "failed", reason: said.clip ? `sound ${audio?.state ?? "not started"}` : "no clip", ms: ms() });
       }
       if (!spoke) await new Promise((resolve) => setTimeout(resolve, readingMs(said.line)));
     } finally {
@@ -236,6 +251,25 @@ function StagePage() {
       setTouchSpeaking(false);
     }
   }
+  const onTouchRef = useRef(onTouch);
+  onTouchRef.current = onTouch;
+
+  useEffect(() => {
+    // Simulator check (`-NefTouchTest <n>`, apps/ios StageWebHost): touches of every kind on each companion,
+    // one after another, through the same path as a finger on her.
+    window.nefTouchTest = async (count: number, gapMs = 1200) => {
+      const agents = ["nef", "amethyst", "sonora", "yuri", "capella"];
+      const kinds = ["face", "arm", "chest", "belly", "drag", "pat"] as const;
+      for (let i = 0; i < count; i += 1) {
+        const kind = kinds[i % kinds.length]!;
+        await onTouchRef.current({ agentId: agents[Math.floor(i / kinds.length) % agents.length]!, kind, level: 1 + (i % 2) });
+        await new Promise((resolve) => setTimeout(resolve, gapMs));
+      }
+    };
+    return () => {
+      delete window.nefTouchTest;
+    };
+  }, []);
 
   useEffect(() => {
     if (agent && figure === "missing") post({ type: "status", status: "missing", detail: "No 2D model" });

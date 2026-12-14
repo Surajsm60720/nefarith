@@ -7,6 +7,7 @@
  * reaches the hub through a file handler that forwards only that.
  */
 
+import { clientHeaders } from "./nativeBridge.ts";
 import type { StageTouch } from "./stageTouch.ts";
 import { StreamPlayer } from "./streamPlayer.ts";
 import type { VoiceFrame } from "./Stage.tsx";
@@ -42,6 +43,32 @@ export async function fetchTouchLine(touch: StageTouch, locale: "en" | "jp" | "a
     return parseTouchSaid(await res.json());
   } catch {
     return null;
+  }
+}
+
+/** What became of a touch line here: the hub logs it (`POST /api/stage/touch-result`). */
+export type TouchResultReport = {
+  clip?: string | null;
+  outcome: "played" | "skipped" | "failed";
+  reason?: string;
+  /** Who decided: this page, or the app's own player. */
+  via?: "page" | "app";
+  /** From the touch to the result. */
+  ms?: number;
+};
+
+/** Tell the hub what became of a touch line. Best effort: a report that can't be sent is dropped. */
+export function reportTouchResult(report: TouchResultReport): void {
+  const body = { ...report, clip: report.clip ?? undefined, ms: report.ms === undefined ? undefined : Math.max(0, Math.round(report.ms)) };
+  try {
+    void fetch("/api/stage/touch-result", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...clientHeaders() },
+      body: JSON.stringify(body),
+      keepalive: true,
+    }).catch(() => undefined);
+  } catch {
+    // No fetch (a test page): nothing to tell.
   }
 }
 

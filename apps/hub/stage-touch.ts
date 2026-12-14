@@ -1,4 +1,5 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
 import { isAgentId, requireAgent, type AgentId, type AgentRecord, type VoiceLocale } from "./agents.ts";
 import { getSpeechError } from "./voice.ts";
 import type { createSpeechCache } from "./speech-cache.ts";
@@ -99,6 +100,32 @@ export function parseTouchClipId(id: string): TouchClip | null {
   return { agentId, kind, level, index, locale };
 }
 
+/**
+ * What became of a touch line on the device: it played, it was skipped on
+ * purpose (she was mid-reply), or it failed. The page or the app reports it
+ * (`POST /api/stage/touch-result`), so the hub's log shows every line's fate.
+ */
+export const TOUCH_OUTCOMES = ["played", "skipped", "failed"] as const;
+export type TouchOutcome = (typeof TOUCH_OUTCOMES)[number];
+
+const TouchResultBody = z.object({
+  /** The clip id or its path; absent when no line was fetched. */
+  clip: z.string().max(200).optional(),
+  outcome: z.enum(TOUCH_OUTCOMES),
+  reason: z.string().max(120).optional(),
+  /** Who decided: the stage page, or the app's own player. */
+  via: z.enum(["page", "app"]).optional(),
+  /** From the touch to the result, ms. */
+  ms: z.number().int().min(0).max(600_000).optional(),
+});
+
+export type TouchResult = z.infer<typeof TouchResultBody> & { at: number; from: "phone" | "mac" };
+
+/** Kept for `GET /api/stage/touch-results`, newest last. */
+const RESULTS_KEPT = 500;
+
+const fromOf = (request: FastifyRequest): "phone" | "mac" => (request.device?.id ? "phone" : "mac");
+
 export type StageTouchDeps = {
   agents: Map<AgentId, AgentRecord>;
   speech: SpeechJobs;
@@ -187,12 +214,12 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
     if (level === null) return reply.code(400).send({ error: "level must be 1 or more" });
     const locale: VoiceLocale = params.locale === "en" || params.locale === "jp" ? params.locale : deps.houseLocale();
 
-    console.log(`[stage] touch ${agentId} ${kind} ${level} from ${request.device?.id ? "phone" : "mac"}`);
     const lines = touchLines(agentId, kind, level);
     const key = bagKey(agentId, kind, level, locale);
     const index = picker.next(key, lines.length);
     const line = lines[index]!;
     const clip: TouchClip = { agentId, kind, level, index, locale };
+    console.log(`[stage] touch ${agentId} ${kind} ${level} line ${touchClipId(clip)} from ${fromOf(request)}`);
     // Start her voice now, ahead of anything queued: by the time the page asks for the clip it's on its way, or done.
     const now = job(clip);
     deps.speechCache.prepare(now.spoken.key, now.text, now.spoken.speak);
@@ -217,8 +244,15 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
     const clip = parseTouchClipId((request.params as { id: string }).id);
     if (!clip) return reply.code(404).send({ error: "No such line" });
     const { text, spoken } = job(clip);
+    const id = touchClipId(clip);
+    const started = Date.now();
+    // Where the voice came from, for the log: kept on disk, in memory, a render already under way, or rendered now.
+    const before = deps.speechCache.status(spoken.key).status;
+    const source =
+      before === "ready" ? (deps.speechCache.disk?.has(spoken.key) ? "disk" : "memory") : before === "pending" ? "rendering, waited" : "rendered now";
     try {
       const result = await deps.speechCache.getOrSpeak(spoken.key, text, spoken.speak);
+      console.log(`[stage] clip ${id} ${source} ${Date.now() - started}ms from ${fromOf(request)}`);
       return reply
         .header("content-type", result.contentType)
         .header("cache-control", "no-store")
@@ -228,7 +262,34 @@ export function registerStageTouchRoutes(app: FastifyInstance, deps: StageTouchD
         .send(result.audio);
     } catch (error) {
       const mapped = getSpeechError(error);
+      console.log(`[stage] clip ${id} failed (${source}): ${mapped.message} ${Date.now() - started}ms from ${fromOf(request)}`);
       return reply.code(502).header("x-nef-clip-failed", "1").send({ error: mapped.message });
     }
+  });
+
+  const results: TouchResult[] = [];
+
+  /** One touch line's fate on the device: logged, and kept for the touch check (tools/checks/touch-voice.mjs). */
+  app.post("/api/stage/touch-result", async (request, reply) => {
+    const parsed = TouchResultBody.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "outcome must be played, skipped or failed" });
+    const body = parsed.data;
+    const clip = body.clip?.replace(/^\/api\/stage\/touch-clip\//, "");
+    const result: TouchResult = { ...body, clip, at: Date.now(), from: fromOf(request) };
+    results.push(result);
+    if (results.length > RESULTS_KEPT) results.splice(0, results.length - RESULTS_KEPT);
+    const reason = body.reason ? `: ${body.reason}` : "";
+    const ms = body.ms === undefined ? "" : ` ${body.ms}ms`;
+    console.log(`[stage] touch result ${body.outcome}${reason} ${clip ?? "(no line)"} via ${body.via ?? "page"} from ${result.from}${ms}`);
+    return { ok: true };
+  });
+
+  /** The results reported since `since` (ms since the epoch), with counts: what the touch check reads. */
+  app.get("/api/stage/touch-results", async (request) => {
+    const since = Number((request.query as { since?: string }).since) || 0;
+    const recent = results.filter((result) => result.at >= since);
+    const counts = { played: 0, skipped: 0, failed: 0 };
+    for (const result of recent) counts[result.outcome] += 1;
+    return { counts, results: recent };
   });
 }

@@ -63,7 +63,7 @@ import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { stageAgentFor } from "./stageHold.ts";
 import type { StageTouch } from "./stageTouch.ts";
-import { fetchTouchLine, playTouchClip, readingMs } from "./touchVoice.ts";
+import { fetchTouchLine, playTouchClip, readingMs, reportTouchResult } from "./touchVoice.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
@@ -1465,17 +1465,27 @@ export default function App() {
    * nothing else is going on; anything that starts speaking stops it.
    */
   async function onStageTouch(touch: StageTouch) {
-    if (touchSaying.current || speechBusy.current() || nudgeSpeech.current.size() > 0) return;
-    if (touch.agentId !== stageAgentRef.current) return;
+    const at = performance.now();
+    const ms = () => performance.now() - at;
+    if (touchSaying.current || speechBusy.current() || nudgeSpeech.current.size() > 0) {
+      const why = touchSaying.current ? "a line was already on its way" : talk.phase === "listening" ? "listening" : "busy";
+      return reportTouchResult({ outcome: "skipped", reason: why, ms: ms() });
+    }
+    if (touch.agentId !== stageAgentRef.current) return reportTouchResult({ outcome: "skipped", reason: "not the one on stage", ms: ms() });
     touchSaying.current = true;
     const token = speechToken.current;
     try {
       const said = await fetchTouchLine(touch, voiceLocale);
-      if (!said || token !== speechToken.current || speechBusy.current()) return;
+      if (!said) return reportTouchResult({ outcome: "failed", reason: "no line from the hub", ms: ms() });
+      if (token !== speechToken.current || speechBusy.current()) return reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "busy", ms: ms() });
       setTouchSaid({ line: said.line, gloss: said.gloss });
       setCaption(said.line);
       let spoke = false;
       const ctx = said.clip && voiceOnRef.current && voiceHereRef.current ? await audioIfAllowed() : null;
+      if (!ctx) {
+        const why = !said.clip ? "no clip" : !voiceOnRef.current ? "voice off" : !voiceHereRef.current ? "voice on another device" : `sound ${audioCtx.current?.state ?? "not started"}`;
+        reportTouchResult({ clip: said.clip, outcome: "failed", reason: why, ms: ms() });
+      }
       if (ctx && said.clip && token === speechToken.current) {
         setSpeaking(true);
         if (isCastAgentId(touch.agentId)) setSpeakingAgentId(touch.agentId);
@@ -1492,6 +1502,7 @@ export default function App() {
           },
           reduced,
         );
+        reportTouchResult({ clip: said.clip, outcome: spoke ? "played" : "failed", reason: spoke ? undefined : "the clip didn't play", ms: ms() });
       }
       // No voice (off, elsewhere, or too slow): the line stays up long enough to read.
       if (!spoke && token === speechToken.current) await new Promise((resolve) => setTimeout(resolve, readingMs(said.line)));

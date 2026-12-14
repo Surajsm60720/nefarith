@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AGENT_IDS, loadAgents } from "./agents.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import type { SpeechJobs } from "./speech-job.ts";
@@ -176,5 +176,48 @@ describe("touch routes", () => {
     expect(clip.statusCode).toBe(502);
     expect(clip.headers["x-nef-clip-failed"]).toBe("1");
     await app.close();
+  });
+
+  it("logs where each clip came from and how long it took", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const { app } = await makeApp();
+      const body = (await app.inject({ method: "GET", url: "/api/stage/touch/nef/face/1/en" })).json();
+      const id = body.clip.split("/").pop();
+      await app.inject({ method: "GET", url: body.clip });
+      await app.inject({ method: "GET", url: body.clip });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines).toContain(`[stage] touch nef face 1 line ${id} from mac`);
+      // The line request starts her voice: the first ask waits on that render, the next is from memory.
+      expect(lines.some((line) => new RegExp(`^\\[stage\\] clip ${id} (rendering, waited|memory) \\d+ms from mac$`).test(line))).toBe(true);
+      expect(lines.some((line) => new RegExp(`^\\[stage\\] clip ${id} memory \\d+ms from mac$`).test(line))).toBe(true);
+      await app.close();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps and logs what became of each line on the device", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const { app } = await makeApp();
+      const since = Date.now();
+      const post = (payload: unknown) => app.inject({ method: "POST", url: "/api/stage/touch-result", payload: payload as object });
+      expect((await post({ clip: "/api/stage/touch-clip/nef.pat.1.0.en", outcome: "played", via: "app", ms: 1200 })).statusCode).toBe(200);
+      expect((await post({ outcome: "skipped", reason: "she's answering" })).statusCode).toBe(200);
+      expect((await post({ clip: "nef.arm.1.0.en", outcome: "failed", reason: "no sound" })).statusCode).toBe(200);
+      expect((await post({ outcome: "maybe" })).statusCode).toBe(400);
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      expect(lines).toContain("[stage] touch result played nef.pat.1.0.en via app from mac 1200ms");
+      expect(lines).toContain("[stage] touch result skipped: she's answering (no line) via page from mac");
+      const got = (await app.inject({ method: "GET", url: `/api/stage/touch-results?since=${since}` })).json();
+      expect(got.counts).toEqual({ played: 1, skipped: 1, failed: 1 });
+      expect(got.results[0]).toMatchObject({ clip: "nef.pat.1.0.en", outcome: "played", via: "app", from: "mac" });
+      const later = (await app.inject({ method: "GET", url: `/api/stage/touch-results?since=${Date.now() + 1000}` })).json();
+      expect(later.counts).toEqual({ played: 0, skipped: 0, failed: 0 });
+      await app.close();
+    } finally {
+      log.mockRestore();
+    }
   });
 });
