@@ -22,10 +22,46 @@ export type CachedSpeech = SpeechResult & {
  * `disk` + `persist`: keys that `persist` accepts (the touch lines) are kept on
  * disk (speech-disk.ts) instead of in memory, so they survive a restart.
  */
-export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: string) => boolean } = {}) {
+/**
+ * Replies' audio held in memory, at most this much: past it, the clips played longest ago go first
+ * (a reply asked for again is simply rendered again). Without a bound a long day of talk kept every
+ * clip, hundreds of MB.
+ */
+export const MEMORY_MAX_BYTES = 32 * 1024 * 1024;
+
+export function createSpeechCache(
+  options: { disk?: SpeechDisk; persist?: (key: string) => boolean; memoryMaxBytes?: number } = {},
+) {
   const entries = new Map<string, CacheEntry>();
   const disk = options.disk;
   const persisted = (key: string) => !!disk && (options.persist?.(key) ?? false);
+  const memoryMax = options.memoryMaxBytes ?? MEMORY_MAX_BYTES;
+  /** Bytes of audio in ready entries. */
+  let memoryBytes = 0;
+
+  /** Keep a ready clip, newest last (Map order), and drop the oldest past the bound. */
+  function keep(key: string, result: SpeechResult) {
+    drop(key);
+    entries.set(key, { status: "ready", result });
+    memoryBytes += result.audio.byteLength;
+    for (const [oldKey, entry] of entries) {
+      if (memoryBytes <= memoryMax) break;
+      if (entry.status === "ready" && oldKey !== key) drop(oldKey);
+    }
+  }
+
+  /** Forget one entry, keeping the byte count right. */
+  function drop(key: string) {
+    const entry = entries.get(key);
+    if (entry?.status === "ready") memoryBytes -= entry.result.audio.byteLength;
+    entries.delete(key);
+  }
+
+  /** A hit moves the clip to the end, so the least recently played goes first. */
+  function touch(key: string, entry: CacheEntry) {
+    entries.delete(key);
+    entries.set(key, entry);
+  }
 
   function status(messageId: string): {
     status: SpeechStatus;
@@ -59,7 +95,7 @@ export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: 
         if (!stillWanted()) return result;
         // A clip saved to disk is served from there; memory holds only what couldn't be saved.
         if (persisted(messageId) && disk!.put(messageId, result)) entries.delete(messageId);
-        else entries.set(messageId, { status: "ready", result });
+        else keep(messageId, result);
         return result;
       })
       .catch((error: unknown) => {
@@ -85,6 +121,7 @@ export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: 
   ): Promise<CachedSpeech> {
     const existing = entries.get(messageId);
     if (existing?.status === "ready") {
+      touch(messageId, existing);
       return { ...existing.result, cache: "hit" };
     }
     if (existing?.status === "pending") {
@@ -132,12 +169,40 @@ export function createSpeechCache(options: { disk?: SpeechDisk; persist?: (key: 
     let dropped = 0;
     for (const key of [...entries.keys()]) {
       if (ids.has(key.split(":", 1)[0]!)) {
-        entries.delete(key);
+        drop(key);
         dropped += 1;
       }
     }
     return dropped;
   }
 
-  return { status, prepare, getOrSpeak, forget, disk };
+  /** What memory holds now: ready clips and their audio bytes. */
+  function memoryStats(): { entries: number; bytes: number; maxBytes: number } {
+    let ready = 0;
+    for (const entry of entries.values()) if (entry.status === "ready") ready += 1;
+    return { entries: ready, bytes: memoryBytes, maxBytes: memoryMax };
+  }
+
+  /**
+   * Drop every finished clip in memory (ready or failed). Renders in flight are left to finish;
+   * they land as usual. Returns how many went.
+   */
+  function clearMemory(): number {
+    let dropped = 0;
+    for (const [key, entry] of [...entries]) {
+      if (entry.status === "pending") continue;
+      drop(key);
+      dropped += 1;
+    }
+    return dropped;
+  }
+
+  /** Resolves once every render in flight now has finished or stopped. */
+  async function settled(): Promise<void> {
+    const pending: Promise<unknown>[] = [];
+    for (const entry of entries.values()) if (entry.status === "pending") pending.push(entry.promise);
+    await Promise.allSettled(pending);
+  }
+
+  return { status, prepare, getOrSpeak, forget, memoryStats, clearMemory, settled, disk };
 }

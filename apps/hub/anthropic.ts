@@ -6,6 +6,7 @@ import type { SpokenSentence } from "./sentences.ts";
 import type { ToolCall, ToolDefinition, ToolRound } from "./memory-tools.ts";
 import { buildModelMessages, type TurnSpeaker } from "./turn.ts";
 import type { RequestTokens } from "./pricing.ts";
+import { localTimeZone } from "./intl-cache.ts";
 
 /** Anthropic's `usage` block, as much of it as the hub reads. */
 type ApiUsage = {
@@ -327,7 +328,7 @@ export function createAnthropic(cfg: Config, client: ReplyClient = clientFor(cfg
         light: args.lightThinking,
         latestUserText: latestUser?.content ?? "",
       });
-      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const zone = localTimeZone();
       const built = buildModelMessages(args.history, new Date(), zone, args.speaker);
       // The API needs the turn to end on the user side; a summon leaves the
       // previous companion's reply last, so the hub's note closes the turn.

@@ -5,6 +5,7 @@ import { clockLine, firedContextLine, reminderContextLine, type Reminder } from 
 import type { Note } from "./note-store.ts";
 import { noteLine } from "./note-tools.ts";
 import { NOW_PLAYING_TELL } from "./system-controls.ts";
+import { dateFormat } from "./intl-cache.ts";
 
 export const FRIENDSHIP_DAILY_CAP = 5;
 
@@ -42,7 +43,7 @@ export function friendshipLevel(points: number): FriendshipLevel & { next: numbe
 
 /** Local calendar day, used for the friendship daily cap. */
 export function localDay(now: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { Emotion } from "./sentences.ts";
+import { dateFormat } from "./intl-cache.ts";
 
 export type DaySlot = "morning" | "afternoon" | "evening" | "night";
 
@@ -34,7 +35,7 @@ const CUES: Record<DaySlot, { emotion: Emotion; line: string; mood: string }> = 
 
 /** e.g. "29 Nov 2026, 9:40 pm". No weekday: companions over-mentioned it. */
 function localTime(now: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
+  return dateFormat("en-GB", {
     timeZone,
     day: "numeric",
     month: "short",
@@ -46,7 +47,7 @@ function localTime(now: Date, timeZone: string): string {
 }
 
 export function hourInTimeZone(now: Date, timeZone: string): number {
-  const hour = new Intl.DateTimeFormat("en-US", {
+  const hour = dateFormat("en-US", {
     timeZone,
     hour: "numeric",
     hourCycle: "h23",
@@ -116,13 +117,13 @@ export function withTimeNotes<
     const when = Number.isNaN(sent.getTime()) ? now : sent;
     // An ISO date and a full weekday in brackets: "Wed 2 Dec" right after a comma
     // read like the start of a sentence and leaked into replies ("Oh, Wed…").
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(when);
+    const day = dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(when);
     // The weekday rides along with the date so nobody has to guess it ("a Saturday night" on a Monday).
-    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long" }).format(when);
+    const weekday = dateFormat("en-GB", { timeZone, weekday: "long" }).format(when);
     const slot = presenceFor(when, timeZone).slot;
     // Part of day, not the clock: an exact "8:56 pm" got read out loud. Only
     // late at night does the hour itself matter (2 a.m. means sleep).
-    const hour = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", hour12: true })
+    const hour = dateFormat("en-US", { timeZone, hour: "numeric", hour12: true })
       .format(when)
       .toLowerCase()
       .replace(/\s+/g, " ");
@@ -131,7 +132,7 @@ export function withTimeNotes<
     // A message asking the time or day carries the exact clock. It depends only
     // on that message, so its note never changes and the prompt cache holds.
     const exact = ASKS_TIME.test(message.content)
-      ? ` They asked: it was ${new Intl.DateTimeFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}${day !== lastDay ? "" : ` [date ${day} (${weekday})]`}.`
+      ? ` They asked: it was ${dateFormat("en-GB", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(when)}${day !== lastDay ? "" : ` [date ${day} (${weekday})]`}.`
       : "";
     const note = `sent ${at}${day !== lastDay ? ` [date ${day} (${weekday})]` : ""}.${late}${exact}`;
     lastDay = day;

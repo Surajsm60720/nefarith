@@ -54,7 +54,8 @@ export class LiveClip {
 const FIRST_CLIP_CHARS = 40;
 const CLIP_CHARS = 160;
 const MAX_CLIP_CHARS = 240;
-const KEEP_SESSIONS = 40;
+/** Replies whose spoken clips stay for a replay (an older one is rendered again). Each holds its whole audio. */
+const KEEP_SESSIONS = 16;
 const WAIT_MS = 90_000;
 /** A render that sends no audio for this long is given up, so one stuck clip can't hold up every reply. */
 const STALL_MS = 15_000;

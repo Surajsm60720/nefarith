@@ -60,4 +60,22 @@ describe("speech cache", () => {
     assert.equal(spoken.cache, "miss");
     assert.equal(calls, 1);
   });
+
+  it("keeps memory under its bound, dropping the clip played longest ago", async () => {
+    const cache = createSpeechCache({ memoryMaxBytes: 25 });
+    const clip = (bytes: number) => async () => ({ ...fakeResult(1), audio: Buffer.alloc(bytes) });
+    await cache.getOrSpeak("a", "A", clip(10));
+    await cache.getOrSpeak("b", "B", clip(10));
+    // Playing "a" again makes "b" the oldest.
+    assert.equal((await cache.getOrSpeak("a", "A", clip(10))).cache, "hit");
+    await cache.getOrSpeak("c", "C", clip(10));
+    assert.equal(cache.status("b").status, "idle");
+    assert.equal(cache.status("a").status, "ready");
+    assert.equal(cache.status("c").status, "ready");
+    assert.deepEqual(cache.memoryStats(), { entries: 2, bytes: 20, maxBytes: 25 });
+    cache.forget(["a"]);
+    assert.deepEqual(cache.memoryStats(), { entries: 1, bytes: 10, maxBytes: 25 });
+    assert.equal(cache.clearMemory(), 1);
+    assert.deepEqual(cache.memoryStats(), { entries: 0, bytes: 0, maxBytes: 25 });
+  });
 });

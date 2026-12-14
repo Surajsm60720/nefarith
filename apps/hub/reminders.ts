@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isAgentId, normalizeVoiceLocale, type VoiceLocale } from "./agents.ts";
 import type { Db, Message } from "./db.ts";
 import type { ToolCall, ToolDefinition, ToolOutcome } from "./memory-tools.ts";
+import { dateFormat, localTimeZone } from "./intl-cache.ts";
 
 /**
  * Reminders: "remind me to call mum at 6". The store, the time parser, the
@@ -248,13 +249,13 @@ export type ReminderStore = ReturnType<typeof createReminderStore>;
 
 /** The owner's time zone: the Mac's, as everywhere else in the hub. */
 export function ownerTimeZone(): string {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  return localTimeZone();
 }
 
 type Wall = { year: number; month: number; day: number; hour: number; minute: number };
 
 function wallClock(ms: number, timeZone: string): Wall {
-  const parts = new Intl.DateTimeFormat("en-US", {
+  const parts = dateFormat("en-US", {
     timeZone,
     year: "numeric",
     month: "numeric",
@@ -391,7 +392,7 @@ export function resolveApiTime(at: string, nowMs: number, timeZone: string): Rem
 const sameDay = (a: Wall, b: Wall) => a.year === b.year && a.month === b.month && a.day === b.day;
 
 function clockWords(ms: number, timeZone: string): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true })
+  return dateFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true })
     .format(new Date(ms))
     .replace(/ |\s+/g, " ")
     .toLowerCase();
@@ -412,9 +413,9 @@ export function localWhen(ms: number, nowMs: number, timeZone: string): string {
   if (days === 1) return `tomorrow at ${clock}`;
   if (days === -1) return `yesterday at ${clock}`;
   const date = new Date(ms);
-  if (days > 1 && days < 7) return `on ${new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long" }).format(date)} at ${clock}`;
+  if (days > 1 && days < 7) return `on ${dateFormat("en-GB", { timeZone, weekday: "long" }).format(date)} at ${clock}`;
   const sameYear = wallClock(ms, timeZone).year === wallClock(nowMs, timeZone).year;
-  const day = new Intl.DateTimeFormat("en-GB", {
+  const day = dateFormat("en-GB", {
     timeZone,
     weekday: "short",
     day: "numeric",
@@ -441,16 +442,16 @@ export function inWords(deltaMs: number): string {
 
 /** Japanese: "今日 18:00", "12月3日 18:00". */
 function localWhenJa(ms: number, nowMs: number, timeZone: string): string {
-  const clock = new Intl.DateTimeFormat("ja-JP", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+  const clock = dateFormat("ja-JP", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
   if (sameDay(wallClock(ms, timeZone), wallClock(nowMs, timeZone))) return `今日の${clock}`;
-  const day = new Intl.DateTimeFormat("ja-JP", { timeZone, month: "long", day: "numeric" }).format(new Date(ms));
+  const day = dateFormat("ja-JP", { timeZone, month: "long", day: "numeric" }).format(new Date(ms));
   return `${day}${clock}`;
 }
 
 /** The exact clock for the model: "Thursday 3 December 2026, 3:50 pm (2026-12-03T15:50)". */
 export function clockLine(nowMs: number, timeZone: string): string {
   const date = new Date(nowMs);
-  const day = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric" })
+  const day = dateFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric" })
     .format(date)
     .replace(",", "");
   const wall = wallClock(nowMs, timeZone);

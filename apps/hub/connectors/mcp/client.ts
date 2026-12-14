@@ -1,8 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createGuardedFetch, type GuardOptions } from "../builtin/http.ts";
 import type { McpServerConfig, McpToolInfo } from "./config.ts";
@@ -19,6 +17,31 @@ import { shortText, simplifySchema } from "./schema.ts";
 
 /** From the hub's own environment, only these reach a server (enough to find programs and a home folder). */
 const BASE_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "LC_ALL"] as const;
+/**
+ * The MCP SDK (and the schema checker it brings) is loaded on the first connection, not at hub
+ * start: about 25 MB the hub doesn't need until an MCP server is used.
+ */
+let sdk: Promise<{
+  Client: typeof import("@modelcontextprotocol/sdk/client/index.js").Client;
+  SSEClientTransport: typeof import("@modelcontextprotocol/sdk/client/sse.js").SSEClientTransport;
+  StdioClientTransport: typeof import("@modelcontextprotocol/sdk/client/stdio.js").StdioClientTransport;
+  StreamableHTTPClientTransport: typeof import("@modelcontextprotocol/sdk/client/streamableHttp.js").StreamableHTTPClientTransport;
+}> | null = null;
+function loadSdk() {
+  sdk ??= Promise.all([
+    import("@modelcontextprotocol/sdk/client/index.js"),
+    import("@modelcontextprotocol/sdk/client/sse.js"),
+    import("@modelcontextprotocol/sdk/client/stdio.js"),
+    import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+  ]).then(([index, sse, stdio, http]) => ({
+    Client: index.Client,
+    SSEClientTransport: sse.SSEClientTransport,
+    StdioClientTransport: stdio.StdioClientTransport,
+    StreamableHTTPClientTransport: http.StreamableHTTPClientTransport,
+  }));
+  return sdk;
+}
+
 export const CONNECT_TIMEOUT_MS = 30_000;
 export const LIST_TIMEOUT_MS = 15_000;
 /** A server unused this long is closed; the next call starts it again. */
@@ -155,7 +178,7 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
 
   const missing = () => [...config.env.map((key) => `env_${key}`), ...config.headers.map((key) => `header_${key}`)].filter((key) => !opts.secret(key));
 
-  function stdioTransport(): StdioClientTransport {
+  function stdioTransport({ StdioClientTransport }: Awaited<ReturnType<typeof loadSdk>>): StdioClientTransport {
     const own: McpEnv = {};
     for (const key of config.env) own[key] = opts.secret(`env_${key}`) ?? "";
     try {
@@ -201,9 +224,11 @@ export function createMcpClient(config: Pick<McpServerConfig, "name" | "transpor
       stopChild(child);
       return true;
     };
+    const loaded = await loadSdk();
+    const { Client, SSEClientTransport, StreamableHTTPClientTransport } = loaded;
     const made = new Client({ name: "nefarith", version: "1.0.0" }, { capabilities: {} });
     if (config.transport === "stdio") {
-      const stdio = stdioTransport();
+      const stdio = stdioTransport(loaded);
       starting = stdio;
       try {
         await withDeadline(made.connect(stdio, { timeout }), timeout + 1000, "The server");

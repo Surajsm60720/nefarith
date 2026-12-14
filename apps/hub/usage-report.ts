@@ -1,5 +1,6 @@
 import { addParts, priceFor, priceTable, promptTokens, ZERO_PARTS, type CostParts, type PriceTier } from "./pricing.ts";
 import { eventCost, eventRequests, ttsBillable, type UsageEventInput } from "./usage.ts";
+import { dateFormat, localTimeZone } from "./intl-cache.ts";
 
 /**
  * The Logs' numbers for a time range: totals, the breakdowns (day, month, companion, chat, model,
@@ -135,7 +136,7 @@ const formatters = new Map<string, Intl.DateTimeFormat>();
 function parts(iso: string, timeZone: string) {
   let format = formatters.get(timeZone);
   if (!format) {
-    format = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
+    format = dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" });
     formatters.set(timeZone, format);
   }
   const got: Record<string, string> = {};
@@ -160,10 +161,10 @@ function hourKey(iso: string, timeZone: string): string {
 
 /** Whether a time zone name is one Intl knows; the hub's own zone otherwise. */
 export function safeTimeZone(name: string | null | undefined): string {
-  const fallback = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const fallback = localTimeZone();
   if (!name) return fallback;
   try {
-    new Intl.DateTimeFormat("en-CA", { timeZone: name });
+    dateFormat("en-CA", { timeZone: name });
     return name;
   } catch {
     return fallback;
@@ -427,7 +428,7 @@ function cell(value: unknown): string {
 
 /** Every event in the range as one CSV row, oldest first, with the same costs the Logs show. */
 export function usageCsv(events: readonly Event[], timeZone: string, names: { agent: (id: string) => string; chat: (id: string) => string | null }): string {
-  const local = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  const local = dateFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
   const rows = [CSV_COLUMNS.join(",")];
   for (const event of events) {
     const detail = eventDetail(event);

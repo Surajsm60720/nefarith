@@ -3,6 +3,7 @@ import { parseReply } from "./emotion.ts";
 import type { ToolCall, ToolDefinition } from "./memory-tools.ts";
 import type { ChatProvider } from "./settings.ts";
 import { buildModelMessages } from "./turn.ts";
+import { localTimeZone } from "./intl-cache.ts";
 
 /**
  * Chat through any server that speaks the OpenAI chat-completions API
@@ -276,7 +277,7 @@ export function createOpenAICompat(target: CompatTarget, fetchImpl: Fetch = fetc
         return;
       }
       const model = modelFor();
-      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const zone = localTimeZone();
       const built = buildModelMessages(args.history, new Date(), zone, args.speaker);
       const messages: unknown[] = [
         { role: "system", content: args.system },

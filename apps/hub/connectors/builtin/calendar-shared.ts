@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { localToUtc, ownerTimeZone } from "../../reminders.ts";
 import type { ChangeTarget } from "../types.ts";
+import { dateFormat } from "../../intl-cache.ts";
 
 /**
  * What Google Calendar and Apple Calendar share: the action inputs, reading the times she writes
@@ -253,7 +254,7 @@ export function readTime(value: string, timeZone = ownerTimeZone()): When {
 
 /** The day "YYYY-MM-DD" a moment falls on, on the owner's clock. */
 export function dayOf(ms: number, timeZone = ownerTimeZone()): string {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const parts = dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
   const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
@@ -272,21 +273,21 @@ export function startOfDay(date: string, timeZone = ownerTimeZone()): number {
 /** "Tue 9 Dec". */
 export function dayWords(date: string): string {
   const ms = Date.parse(`${date}T12:00:00Z`);
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).formatToParts(new Date(ms));
+  const parts = dateFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).formatToParts(new Date(ms));
   const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
   return `${part("weekday")} ${part("day")} ${part("month")}`;
 }
 
 /** "10:00" on the owner's clock. */
 export function clockWords(ms: number, timeZone = ownerTimeZone()): string {
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
+  const parts = dateFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
   const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
   return `${part("hour")}:${part("minute")}`;
 }
 
 /** "2026-12-09T10:00+05:30": a moment on the owner's clock, with its offset. */
 export function localStamp(ms: number, timeZone = ownerTimeZone()): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
+  const parts = dateFormat("en-CA", {
     timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "longOffset",
   }).formatToParts(new Date(ms));
   const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";

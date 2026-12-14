@@ -37,6 +37,7 @@ import {
 import { createCameraMode } from "./camera-mode.ts";
 import { macRequests } from "./mac-requests.ts";
 import { formFacts, screenFields } from "./form-fill.ts";
+import { localTimeZone } from "./intl-cache.ts";
 
 type MemoryNote = { id: number; content: string };
 
@@ -596,7 +597,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         });
       }
       if (answered.accepted.length || answered.rejected.length) emit("memory", answered);
-      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const zone = localTimeZone();
       // Capella warms up when the owner talks to her or hands her a job.
       const warmCapella = () => db.memory.friendship.bump(localDay(new Date(), zone), FRIENDSHIP_DAILY_CAP);
       if (table) await roundtable(thread.id, table, emit, turn, putOnStage, warmCapella);
