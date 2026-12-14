@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS } from "./consent.ts";
+import { confirmAnswer, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -125,7 +125,7 @@ export type Caller = {
    * no correction after it (consent.ts `goAheadWords`): a change these words name, and whose details are all
    * theirs, runs with no read-back even with "Ask me first" on (14 Dec, owner: a yes already given counts).
    */
-  goAhead?: readonly string[] | null;
+  goAhead?: (GoAhead & { offerReply?: string | null }) | null;
 };
 /**
  * A turn, for `flagOutsideData`: the owner's message it answers (every companion answering it, in a
@@ -1404,6 +1404,8 @@ export function createConnectors(deps: {
     // Text anyone could write that reached this turn before this call (its own look-up below doesn't count:
     // her params were set before it): a change held from earlier then waits for a read-back as usual.
     const readBefore = textRead(caller);
+    // Anything from outside (mail, a calendar, a file) this turn before this call's own look-up: no change runs on a go-ahead then.
+    const outsideBefore = outsideSources(caller).size > 0;
     // A change to something already there is looked up first: the read-back says what it really touches.
     let call = checked.call;
     let prepared: Prepared | null = null;
@@ -1449,7 +1451,7 @@ export function createConnectors(deps: {
     }
     // They already said go ahead, once the event was named, and every detail is theirs: it runs now, with no
     // read-back (14 Dec: four yeses for one LifeOS event).
-    if (goAheadBlock(call, kind, target, prepared, caller, readBefore) === null) return runNow(call, caller, summary, prepared?.before, undefined, "ahead");
+    if (goAheadBlock(call, kind, target, prepared, caller, readBefore, outsideBefore) === null) return runNow(call, caller, summary, prepared?.before, undefined, "ahead");
     // "Ask me first" off: a change they asked for, naming its event, runs now.
     const quick = quickBlock(call, kind, target, prepared, caller);
     if (quick === null) return runNow(call, caller, summary, prepared?.before);
@@ -1552,16 +1554,22 @@ export function createConnectors(deps: {
    * (`alwaysAsk`) both met by the go-ahead itself: one event, put back exactly, nothing read from text anyone
    * could write, their words naming the event by the go-ahead, and every detail it sets from their words.
    */
-  function goAheadBlock(call: Checked, kind: ChangeKind, target: ChangeTarget | undefined, prepared: Prepared | null, caller: Caller, readBefore: string | null): string | null {
-    const words = caller.goAhead;
-    if (!words?.length) return "no go-ahead";
+  function goAheadBlock(call: Checked, kind: ChangeKind, target: ChangeTarget | undefined, prepared: Prepared | null, caller: Caller, readBefore: string | null, outsideBefore: boolean): string | null {
+    const ahead = caller.goAhead;
+    if (!ahead?.upTo.length) return "no go-ahead";
     if (kind !== "add" && kind !== "edit" && kind !== "delete") return "not an add, edit or delete";
     if (call.action.anyAsk) return "its kind can't be read from their words";
-    if (readBefore || textRead(caller)) return "this turn read outside text";
+    if (readBefore || outsideBefore || textRead(caller)) return "this turn read outside data";
     if ((prepared?.scope ?? "one") !== "one") return "it touches more than one event";
     if (undoBlock(call.action, call.data, prepared?.before)) return "it can't be put back exactly";
-    if (!target || !namesTarget(target, words, kind)) return "the go-ahead came before the event was named";
-    if (quickWhy(kind, target, caller.ownerWords ?? [])) return "a detail isn't from their words";
+    if (!target) return "it couldn't be matched to their words";
+    // Her offer they said yes to names the event only when the reply it came in read nothing from outside.
+    const offerOk = ahead.offer.length > 0 && !(ahead.offerReply && outsideSources({ replyMessage: ahead.offerReply }).size > 0);
+    if (!namesTarget(target, [...ahead.upTo, ...(offerOk ? ahead.offer : [])], kind)) return "the go-ahead came before the event was named";
+    // Every detail from their own messages, never her words.
+    if (quickWhy(kind, target, ahead.said, { named: true })) return "a detail isn't from their words";
+    const details = goAheadDetailsWhy(kind, target, ahead.said);
+    if (details) return details;
     if (recentRuns(caller.threadId ?? null, QUICK_WINDOW_MS) >= QUICK_RATE) return "too many changes ran in this chat just now";
     return null;
   }

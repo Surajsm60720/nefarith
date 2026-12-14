@@ -78,8 +78,16 @@ const BARE_NO = /^(?:no|nope|nah|none|not really|no thanks?|no thank you|no need
 export function answersDraftQuestion(text: string): boolean {
   const said = text.trim();
   if (!said || isPlainQuestion(said) || /[?？]\s*$/.test(said)) return false;
-  return said.split(/\s+/).length <= 60;
+  const count = said.split(/\s+/).length;
+  if (count > 60) return false;
+  // A longer message keeps the draft open only when it talks about the event's details (review, 14 Dec: a long
+  // message about something else isn't an answer).
+  return count <= 8 || DRAFT_TALK.test(said) || (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(said) && JP_DRAFT_TALK.test(said));
 }
+/** Words about a LifeOS event's details: when, how long, a repeat, a reminder, the kind, the game, a place, a cost, a go-ahead. */
+const DRAFT_TALK =
+  /\b(?:repeats?|repeating|one[- ]?off|once|every|daily|weekly|monthly|weekdays?|remind(?:er|ers)?|notifications?|alarms?|alerts?|before|hours?|hrs?|minutes?|mins?|long|all[- ]?day|time|am|pm|noon|midnight|o'?clock|today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan(?:uary)?|feb(?:ruary)?|march|april|may|june|july|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|irl|game|games|anime|manga|manhwa|book|show|genshin|gen\s?impact|impact|star\s?rail|honkai|wuwa|wuthering|event|type|banner|update|release|livestream|stream|patch|title|called|named|place|location|where|cost|price|free|category|subcategory|go\s+ahead|launch)\b|\d/i;
+const JP_DRAFT_TALK = /予定|イベント|日|時|分|曜|繰り返|毎|一回|通知|リマインド|原神|スターレイル|鳴潮|アップデート|ガチャ|配信|場所|費用|終日|お願い|うん|はい/;
 
 /**
  * This turn and a LifeOS event being filled in: whether their message adds to it (it carries the add on, with
@@ -91,7 +99,7 @@ function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: 
   // A new owner message: what she asks from here is asked in this turn (an answer left out of a call in the same
   // turn isn't a no yet).
   if (draft) lifeosDrafts.newTurn(draft);
-  if (draft && !starts && declines(ownerText) && !BARE_NO.test(ownerText.trim())) {
+  if (draft && !starts && declines(ownerText, draft.words) && !BARE_NO.test(ownerText.trim())) {
     lifeosDrafts.clear(threadId, agentId);
     draft = null;
   }
@@ -194,7 +202,8 @@ export function createConnectorToolbox(args: {
     ownerAsks,
     ...(lifeos.adding ? { connectorAsks: { lifeos: ["add" as ChangeKind] } } : {}),
     ownerWords: request.words,
-    goAhead: request.goAhead,
+    // Her offer they said yes to came in the reply just before their message: its id tells whether it read outside data.
+    goAhead: request.goAhead ? { ...request.goAhead, offerReply: args.lastReply?.id ?? null } : null,
     ownerMessage: args.ownerMessage ?? null,
     replyMessage: args.replyMessage ?? null,
     replySpeech: args.replySpeech ?? null,

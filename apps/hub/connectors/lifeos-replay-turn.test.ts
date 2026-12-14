@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import type { ToolCall, ToolOutcome } from "../memory-tools.ts";
 import { createLifeosConnector } from "./builtin/lifeos.ts";
-import { macCalendar, scriptedHub } from "./turn-harness.ts";
+import type { MacEvent } from "./builtin/applecalendar.ts";
+import { event, macCalendar, scriptedHub } from "./turn-harness.ts";
 
 /**
  * 14 Dec (owner): "consent is still too strict". Their LifeOS add took four yeses and asked the repeat and the
@@ -90,14 +91,15 @@ describe("14 Dec, replayed: the 7.3 launch in LifeOS", { timeout: 30_000 }, () =
       [CALL_188, { ...CALL_188, recurrence: null }],
       "Adding that now.\nQuick question before I add it: does it repeat, or is it a one-off?\nWant a reminder for it? Say 30 minutes before, or 9 pm that day, or no reminder.\nNothing was changed yet.",
     );
-    const first = t3.results[0]!.content;
+    // Her two calls join the draft in order: the first is asked everything at once.
+    const first = t3.results.map((result) => result.content).join("\n");
     assert.match(first, /Ask them all of this at once, as one short question/);
     assert.match(first, /“Is that Genshin Impact\?”/);
     assert.match(first, /“Is it an update release, or another kind of event\?”/);
     assert.match(first, /“Does it repeat/);
     assert.match(first, /“Want a reminder for it\?/);
     // Her second call in the same reply, with the repeat she made up: the reminder isn't taken as declined yet.
-    assert.match(t3.results[1]!.content, /“Want a reminder for it\?/);
+    for (const result of t3.results) assert.match(result.content, /“Want a reminder for it\?/);
     assert.deepEqual(sent(), []);
 
     // 5. One-off, "no need for any reminders", "just go ahead": an answer, never a no to the event. She made no call.
@@ -204,13 +206,19 @@ describe("variants of the same add", { timeout: 30_000 }, () => {
 
 describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000 }, () => {
   const lunch = { title: "Lunch with Sam", start: "2026-12-07T13:00:00", end: "2026-12-07T14:00:00" };
-  const setUp = (name: string) => {
-    const apple = macCalendar("applecalendar", "Apple Calendar", []);
+  const setUp = (name: string, events: MacEvent[] = []) => {
+    const apple = macCalendar("applecalendar", "Apple Calendar", events);
     const hub = scriptedHub([apple.adapter], name);
     const thread = hub.db.createThread(name, "New chat", new Date().toISOString(), "nef");
     let tag = 0;
+    /** Each call: the params of an add, or `{action, params}` for another action. */
     const say = async (content: string, calls: Record<string, unknown>[], words: string) => {
-      hub.script.push({ calls: calls.map((params): ToolCall => ({ id: `toolu_cal_${name}_${(tag += 1)}`, name: "connector_invoke", input: { connector: "applecalendar", action: "add", params } })), words: `mood calm 0.4\n${words}` });
+      const toCall = (entry: Record<string, unknown>): ToolCall => {
+        const action = typeof entry.action === "string" && entry.params ? entry.action : "add";
+        const params = action === "add" && !entry.params ? entry : (entry.params as Record<string, unknown>);
+        return { id: `toolu_cal_${name}_${(tag += 1)}`, name: "connector_invoke", input: { connector: "applecalendar", action, params } };
+      };
+      hub.script.push({ calls: calls.map(toCall), words: `mood calm 0.4\n${words}` });
       const before = hub.rounds.length;
       await hub.runTurn({ thread: hub.db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
       return hub.rounds.slice(before).flatMap((round) => round.results);
@@ -278,4 +286,96 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
     assert.equal(results[0]!.status, "pending");
     assert.equal(apple.added.length, 0);
   });
+
+  // Review of 1340e59 and 7db54a4 (14 Dec): every hole they found, through whole turns.
+  it("H1: “…but I don't want you to go ahead yet” is no go-ahead", async () => {
+    const { apple, say } = setUp("rev-h1");
+    const results = await say("add lunch with Sam tomorrow at 1pm, but I don't want you to go ahead yet", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("H2: a question with its “?” lost is no go-ahead", async () => {
+    const { apple, say } = setUp("rev-h2");
+    const results = await say("add lunch with Sam tomorrow at 1pm. Do you think I should go ahead, or is it too early", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("H3: “go ahead no wait” is no go-ahead", async () => {
+    const { apple, say } = setUp("rev-h3");
+    const results = await say("add lunch with Sam tomorrow at 1pm go ahead no wait", [lunch], "Shall I?");
+    assert.notEqual(results[0]?.status, "read");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("H4: 「進めてはダメ」 is no go-ahead", async () => {
+    const { apple, say } = setUp("rev-h4");
+    const results = await say("明日13時にサムとランチの予定を入れて。進めてはダメ", [lunch], "いい？");
+    assert.notEqual(results[0]?.status, "read");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("H5: “not yet” after the go-ahead takes it back", async () => {
+    const { apple, say } = setUp("rev-h5");
+    await say("add lunch with Sam tomorrow at 1pm, go ahead", [], "Which calendar, Home?");
+    const results = await say("not yet", [lunch], "Okay.");
+    assert.notEqual(results[0]?.status, "read");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M1: a time she made up never runs on the go-ahead", async () => {
+    const { apple, say } = setUp("rev-m1");
+    const results = await say("add lunch with Sam tomorrow, go ahead", [{ ...lunch, start: "2026-12-07T22:00:00", end: "2026-12-07T23:30:00" }], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M2: “cancel tomorrow's dentist, go ahead” never deletes the 8th's", async () => {
+    const eighth = (clock: string) => new Date(Date.parse(`2026-12-08T${clock}:00+05:30`)).toISOString();
+    const { apple, say } = setUp("rev-m2", [{ ...event("d8|1", "Dentist", "10:00", "11:00", "Home"), start: eighth("10:00"), end: eighth("11:00") }]);
+    const results = await say("cancel tomorrow's dentist, go ahead", [{ action: "delete", params: { title: "Dentist", date: "2026-12-08" } }], "Shall I?");
+    assert.notEqual(results[0]?.status, "read");
+    assert.equal(apple.removed.length, 0);
+  });
+
+  it("M3: a calendar read this turn holds the go-ahead back", async () => {
+    const { apple, say } = setUp("rev-m3-read");
+    const results = await say("what's on tomorrow? and add lunch with Sam tomorrow at 1pm, go ahead", [{ action: "agenda", params: { date: "2026-12-07" } }, lunch], "Shall I?");
+    assert.equal(results[1]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M3: her offer from a turn that read outside data isn't their words", async () => {
+    const { apple, say } = setUp("rev-m3-offer");
+    await say("what's on tomorrow?", [{ action: "agenda", params: { date: "2026-12-07" } }], "Nothing yet. Want me to add “Team offsite” tomorrow at 3pm?");
+    const results = await say("yeah", [{ title: "Team offsite", start: "2026-12-07T15:00:00", end: "2026-12-07T16:00:00" }], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M4: a yes to a one-detail question isn't a go-ahead for the event", async () => {
+    const { apple, say } = setUp("rev-m4");
+    await say("add lunch with Sam tomorrow at 1pm", [], "Should I add a reminder 30 minutes before?");
+    const results = await say("yes", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M4: a bare yes to “Work calendar or Home?” takes an earlier go-ahead back", async () => {
+    const { apple, say } = setUp("rev-m4-choice");
+    await say("add lunch with Sam tomorrow at 1pm, go ahead", [], "Work calendar or Home?");
+    const results = await say("yeah", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("M5: a yes to “add lunch with Sam?” never borrows the board review's 4pm", async () => {
+    const { apple, say } = setUp("rev-m5");
+    await say("My boss moved the board review to 4pm", [], "Got it. Want me to add lunch with Sam?");
+    const results = await say("yeah", [{ ...lunch, start: "2026-12-07T16:00:00", end: "2026-12-07T17:00:00" }], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
 });
+

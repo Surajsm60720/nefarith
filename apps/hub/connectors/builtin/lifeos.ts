@@ -388,6 +388,22 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     throw new LifeosRefused("There's no LifeOS event with that ref in its last snapshot. Look it up with events and use the ref it gives (don't say it to them), then call again.");
   }
 
+  /**
+   * What she filled in that their words never mention: a repeat, a reminder, a cost, a length (review, 14 Dec). A
+   * change with any of these never runs on a go-ahead; it's read back.
+   */
+  function unsaidExtras(input: AddParams, words: readonly string[]): string[] {
+    const text = words.join("\n");
+    const unsaid: string[] = [];
+    const has = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0) && value !== "";
+    if (has(input.recurrence) && !/\b(?:repeat\w*|every|daily|weekly|monthly|yearly|each|weekdays?|weekends?|recurring)\b|毎|繰り返/i.test(text)) unsaid.push("repeat");
+    if (has(input.notifications) && !/\b(?:remind\w*|notif\w*|alerts?|alarms?|before|ahead)\b|リマインド|通知|前/i.test(text)) unsaid.push("reminder");
+    if (has(input.expenses) && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
+    const timed = input.isAllDay !== true && !/^\d{4}-\d{2}-\d{2}$/.test(input.start ?? "");
+    if (timed && (has(input.durationSeconds) || has(input.end)) && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分|まで/i.test(text)) unsaid.push("length");
+    return unsaid;
+  }
+
   const WAITS = "LifeOS adds it when it next opens";
   const WAITS_EDIT = "LifeOS changes it when it next opens";
 
@@ -397,10 +413,11 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
    * the owner would name it (`target`), so a go-ahead they already gave can send it with no second ask.
    */
   async function prepareAdd(params: unknown, ctx: AdapterContext) {
-    const { enums } = await enumsFor(ctx);
     const chat = ctx.conversation;
     const words = chat?.ownerWords ?? [];
+    // Merged before anything is awaited: two calls in one reply join the draft in the order she made them.
     const { params: merged, draft } = chat?.threadId ? drafts.merge(chat.threadId, chat.agent, params as Record<string, unknown>, words) : { params: params as Record<string, unknown>, draft: null };
+    const { enums } = await enumsFor(ctx);
     const reparsed = addEventInput.safeParse(merged);
     if (!reparsed.success) throw new LifeosRefused("Not read back: those details didn't fit together. Call add_event again with every detail they've given.");
     const input: AddParams = { ...reparsed.data, category: impliedCategory(reparsed.data, enums) ?? reparsed.data.category };
@@ -419,6 +436,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
       today: dayOf(now(), tz()),
       day: dayOf(whole.startMs, tz()),
       ...(whole.isAllDay ? {} : { clock: clockWords(whole.startMs, tz()) }),
+      ...(unsaidExtras(input, words).length ? { unsaid: unsaidExtras(input, words) } : {}),
       ...(whole.notes.trim() || whole.locations.length ? { set: { ...(whole.notes.trim() ? { notes: whole.notes } : {}), ...(whole.locations.length ? { location: whole.locations.map((place) => place.name).join(", ") } : {}) } } : {}),
     };
     return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` }, target };

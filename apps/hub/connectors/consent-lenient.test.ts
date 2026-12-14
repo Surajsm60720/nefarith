@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { confirmAnswer, declines, goAheadWords } from "./consent.ts";
+import { answersDraftQuestion } from "./tools.ts";
+import { saidNo } from "./builtin/lifeos-draft.ts";
+import { confirmAnswer, declines, goAheadWords, requestedKinds, standingRequest } from "./consent.ts";
 import { createHeldChanges, MAX_ASKS } from "./held.ts";
 
 /**
@@ -128,7 +130,128 @@ describe("their go-ahead (14 Dec)", () => {
     expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("actually make it the 17th")])).toBeNull();
     expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("no wait")])).toBeNull();
     expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("やっぱり17日にして")])).toBeNull();
-    // Corrected, then go ahead again: the later one stands.
-    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("actually make it the 17th, go ahead")])).not.toBeNull();
+    // Corrected and "go ahead" in the same breath: the correction holds it back, so it's read back once.
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("actually make it the 17th, go ahead")])).toBeNull();
+    // Corrected, then go ahead again in a later message: that one stands.
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("make it the 17th"), line("ok go ahead")])).not.toBeNull();
+  });
+});
+
+describe("review of the go-ahead (14 Dec): anything that holds it back means no go-ahead", () => {
+  const line = (text: string, replyBefore?: string) => ({ text, ...(replyBefore ? { replyBefore } : {}) });
+  const request = line("add lunch with Sam tomorrow at 1pm");
+  const ahead = line("add lunch with Sam tomorrow at 1pm, go ahead");
+
+  it("H1: a negated or conditional go-ahead", () => {
+    for (const text of [
+      "add lunch with Sam tomorrow at 1pm, but I don't want you to go ahead yet",
+      "I'll tell you when to go ahead",
+      "wait for me to say go ahead",
+      "I'd rather you didn't go ahead yet",
+      "Don't you dare go ahead",
+      "if Sam agrees go ahead",
+      "Only go ahead if it's free",
+      "No need to go ahead",
+    ]) {
+      expect(goAheadWords([request, line(text)]), text).toBeNull();
+      expect(goAheadWords([line(text)]), text).toBeNull();
+    }
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    expect(standingRequest({ ownerText: "No need to go ahead", earlier: [{ text: "add lunch with Sam tomorrow at 1pm", at: now - 10_000 }], nowMs: now }).goAhead).toBeNull();
+    expect(standingRequest({ ownerText: "add lunch at 1, no need to go ahead" }).goAhead).toBeNull();
+  });
+
+  it("H2: a question, with or without its “?”", () => {
+    for (const text of ["Do you think I should go ahead, or is it too early?", "Do you think I should go ahead, or is it too early", "Is it ok to go ahead", "Did you go ahead, or not?", "should I go ahead", "whether to go ahead"]) {
+      expect(goAheadWords([request, line(text)]), text).toBeNull();
+    }
+  });
+
+  it("H3: a correction or a wait in the same clause", () => {
+    for (const text of ["add lunch with Sam tomorrow at 1pm go ahead no wait", "add lunch with Sam tomorrow at 1pm go ahead hold on", "go ahead, actually make it 2"]) {
+      expect(goAheadWords([line(text)]), text).toBeNull();
+    }
+  });
+
+  it("H4: Japanese negatives and questions", () => {
+    for (const text of ["進めてはダメ", "入れずに待って", "入れたらだめ", "それでいいか分からない", "進めていいかな", "そのまま入れていいか"]) {
+      expect(goAheadWords([line("明日13時にランチを入れて"), line(text)]), text).toBeNull();
+      expect(goAheadWords([line("そのまま入れて"), line(text)]), text).toBeNull();
+    }
+    expect(goAheadWords([line("そのまま入れて")])).not.toBeNull();
+  });
+
+  it("H5: a later wait, stop or “not yet” takes it back", () => {
+    for (const text of ["Not yet", "not now", "Don't.", "Hold up", "one sec", "let me think", "hmm let me check first", "ちょっと考えさせて", "まだ"]) {
+      expect(goAheadWords([ahead, line(text)]), text).toBeNull();
+    }
+    // Answers that only fill details keep it.
+    for (const text of ["it's a one-off, no need for any reminders", "No, no reminders", "If that is one of the subcategories present.", "通知はいらない"]) {
+      expect(goAheadWords([ahead, line(text)]), text).not.toBeNull();
+    }
+  });
+
+  it("H6: a no to the detail they're adding is a no to the change", () => {
+    const about = ["add a reminder to call mom at 6"];
+    for (const text of ["Don't add a reminder", "I don't need the reminder", "no need for the reminder"]) {
+      expect(declines(text, about), text).toBe(true);
+    }
+    expect(declines("I don't want the alarm", ["set an alarm for 7"])).toBe(true);
+    expect(declines("メモはいらない", ["メモを追加して"])).toBe(true);
+    // About an event, it's an answer about one detail.
+    expect(declines("Don't add a reminder", ["add lunch with Sam tomorrow at 1"])).toBe(false);
+    expect(declines("no need for the reminder", ["add the 7.3 launch to LifeOS"])).toBe(false);
+  });
+
+  it("M4: a yes to a one-detail question, or to a choice, is no go-ahead", () => {
+    expect(goAheadWords([request, line("yes", "Should I add a reminder 30 minutes before?")])).toBeNull();
+    expect(goAheadWords([request, line("yeah", "Work calendar or Home?")])).toBeNull();
+    expect(goAheadWords([ahead, line("yeah", "Work calendar or Home?")])).toBeNull();
+    expect(goAheadWords([request, line("yes", "Want me to add it?")])).not.toBeNull();
+  });
+
+  it("M5: a yes to her offer borrows only the message her offer is about, made to her", () => {
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    const boss = standingRequest({ ownerText: "yeah", previousReply: "Got it. Want me to add lunch with Sam?", earlier: [{ text: "My boss moved the board review to 4pm", at: now - 10_000, answeredBy: ["nef"] }], nowMs: now, speaker: "nef" });
+    expect(boss.words).not.toContain("My boss moved the board review to 4pm");
+    const told = standingRequest({ ownerText: "yeah", previousReply: "Want me to add it?", earlier: [{ text: "I've got lunch with Sam tomorrow at 1pm", at: now - 10_000, answeredBy: ["nef"] }], nowMs: now, speaker: "nef" });
+    expect(told.words).toContain("I've got lunch with Sam tomorrow at 1pm");
+    const other = standingRequest({ ownerText: "yeah", previousReply: "Want me to add it?", earlier: [{ text: "I've got lunch with Sam tomorrow at 1pm", at: now - 10_000, answeredBy: ["yuri"] }], nowMs: now, speaker: "nef" });
+    expect(other.words).not.toContain("I've got lunch with Sam tomorrow at 1pm");
+  });
+
+  it("L1: “No, no reminders” keeps a held change", () => {
+    const call = { connector: "applecalendar", action: "add", kind: "add" as const, title: "Lunch with Sam" };
+    const held = createHeldChanges(() => 0);
+    held.asked("t1", "nef", call, "Add “Lunch with Sam”?", "r1");
+    held.ownerSaid("t1", "o1", "No, no reminders", { id: "r1", agent: "nef" }, "Add “Lunch with Sam”?");
+    expect(held.find("t1", "nef", call)).toBeDefined();
+  });
+
+  it("L2: “I'm free at 3” says nothing about costs", () => {
+    expect(saidNo(["I'm free at 3"])).not.toContain("expenses");
+    expect(saidNo(["it's free, no costs"])).toContain("expenses");
+  });
+
+  it("L3: a long message about something else isn't an answer to her question", () => {
+    expect(answersDraftQuestion("honestly I've been thinking a lot about whether my sister should move out of her flat and into somewhere closer")).toBe(false);
+    expect(answersDraftQuestion("Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead put the event so that I can quickly see it in my Life OS application.")).toBe(true);
+    expect(answersDraftQuestion("an hour")).toBe(true);
+  });
+
+  it("L4: a polite ask beside a question counts only for itself", () => {
+    expect(requestedKinds("Did Sam add lunch, could you look?")).toEqual([]);
+    expect(requestedKinds("Did Sam add lunch tomorrow, could you check")).toEqual([]);
+    expect(requestedKinds("Lunch with Sam tomorrow at 1, can you put it in my calendar?")).toEqual(["add"]);
+  });
+
+  it("the 14 Dec go-aheads still count", () => {
+    const lines = [
+      line("Hey Nef, uh, can you go ahead and add an event for me in Live OS real quick."),
+      line("Okay, so it's the seven point three launch, on Wednesday, the sixteenth December, twenty twenty six. There is no time for it. It's a all day event. So, go ahead and put that. And obviously the category is games, and the subcategory is Gen GenImpact."),
+      line("Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead put the event so that I can quickly see it in my Life OS application."),
+      line("Ah yeah, the game is Genshin Impact, and the type of event is going to be a update release. If that is one of the subcategories present."),
+    ];
+    expect(goAheadWords(lines)).toEqual(lines.slice(0, 3).map((item) => item.text));
   });
 });
