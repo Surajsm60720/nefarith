@@ -23,6 +23,7 @@ a caption Japanese voice is its `pitchHz` when it has one, else the baseline the
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import subprocess
 import sys
@@ -131,6 +132,26 @@ def baseline(base: str, design: dict, lang: str) -> tuple[float, str]:
 
 
 def speak(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float]:
+    """speak_once, again after a dropped stream (the app restarting its voice server, say)."""
+    for attempt in range(3):
+        try:
+            return speak_once(base, text, lang, design, checked)
+        except (http.client.HTTPException, urllib.error.URLError, OSError) as exc:
+            if attempt == 2:
+                raise
+            print(f"  stream dropped ({exc!r}); waiting for the server and trying again", file=sys.stderr, flush=True)
+            for _ in range(120):
+                time.sleep(1)
+                try:
+                    with urllib.request.urlopen(f"{base}/health", timeout=3) as res:
+                        if json.loads(res.read()).get("ok"):
+                            break
+                except (urllib.error.URLError, OSError, ValueError):
+                    pass
+    raise AssertionError("unreachable")
+
+
+def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float]:
     """Stream one sentence; returns audio, seconds to first audio, seconds in all. Unchecked
     ("steady": false), the server sends its first take with no pitch check, as before the check."""
     payload = {"input": text, "lang_code": "j" if lang == "ja" else "en", "design": design}
