@@ -1,6 +1,6 @@
 # Connector logo sources
 
-Copied unchanged from `apps/macos/Support/ConnectorLogos` (fetched 2026-12-06); see `apps/web/public/connectors/SOURCES.md` for where each came from. The build compiles the SVGs into the app's asset catalog as vectors, so nothing is rendered to PNG here.
+Copied from `apps/macos/Support/ConnectorLogos` (fetched 2026-12-06); see `apps/web/public/connectors/SOURCES.md` for where each came from. The build compiles the SVGs into the app's asset catalog as vectors, so nothing is rendered to PNG here. One change: each SVG's `width`/`height` is set to 48 (its `viewBox` and drawing are untouched). The asset catalog also stores bitmaps at 1×, 2× and 3× that size, and the logos are drawn at 48 pt at most; at Uptime Kuma's own 640 px those bitmaps alone were 0.76 MB of the app.
 
 | File | Source |
 |---|---|
