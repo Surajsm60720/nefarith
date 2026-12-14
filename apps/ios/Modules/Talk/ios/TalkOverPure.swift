@@ -319,3 +319,29 @@ enum TouchClipPath {
             && !lower.contains("%2f") && !lower.contains("/") && !lower.contains("\\")
     }
 }
+
+/// What a touch line does with the talk engine as it is (TalkEngine.sayTouch). She says it whenever
+/// she isn't answering: idle, or listening in a conversation (the mic waits while she says it, then
+/// listens again). A reply in progress (sending, thinking, speaking) wins: the touch gets her face only.
+enum TouchTurn: Equatable {
+    /// Play it now. `listenAgain`: she was listening (a conversation, or one press): listen again after.
+    /// `sameTurn`: that listen was cut short for it, so it carries on as the same turn.
+    case play(listenAgain: Bool, sameTurn: Bool)
+    /// Her last touch line is still on its way or playing: this one follows it.
+    case queue
+    /// Not said, and why.
+    case skip(String)
+
+    /// `phase`: TalkEngine.Phase's raw value. `ownerTalking`: the listen has heard them start.
+    static func decide(phase: String, handsFree: Bool, ownerTalking: Bool, touchPlaying: Bool) -> TouchTurn {
+        if touchPlaying { return .queue }
+        switch phase {
+        case "idle": return .play(listenAgain: handsFree, sameTurn: false)
+        case "listening": return ownerTalking ? .skip("you were talking") : .play(listenAgain: true, sameTurn: true)
+        default: return .skip("she's answering")
+        }
+    }
+
+    /// A touch that waited behind another is said only this soon after it (seconds): later, her face answered it.
+    static let queueMaxAge: Double = 8
+}

@@ -64,6 +64,9 @@ final class TalkEngine {
     private var claimSeqKnown = false
     /// Reminders that went off during a conversation, said once it ends.
     private var heldReminders: [HeldReminder] = []
+    /// A touch line is on its way or playing (`sayTouch`), and the one waiting behind it.
+    private var touchPlaying = false
+    private var touchQueued: PendingTouch?
     struct HeldReminder {
         var threadId: String, messageId: String, agentId: String, line: String, reminderId: Int, dueAt: String, at: Date
     }
@@ -673,6 +676,13 @@ final class TalkEngine {
     /// `reason` "moved" when her voice went to another device: a read-back still waits for the yes there.
     private func cutOff(reason: String? = nil, keepTalkOverMic: Bool = false) {
         gen += 1
+        // A touch line gives way to whatever cut in; one waiting behind it isn't said.
+        touchPlaying = false
+        if let waiting = touchQueued {
+            touchQueued = nil
+            reportTouch(clip: waiting.path, outcome: "skipped", reason: "something else started", ms: waiting.ms)
+            waiting.done(false)
+        }
         stopMic()
         turnTask?.cancel()
         turnTask = nil
@@ -807,47 +817,133 @@ final class TalkEngine {
     /// She was touched on stage and has a line for it (the stage page fetched it): her clip
     /// plays here, through the same player and session as her replies, so the silent switch
     /// doesn't mute it, nothing fights over the audio session, and her mouth follows it
-    /// (`MouthBus`). Only while nothing else is going on. `done(true)` once it has played,
-    /// `done(false)` if it never started (no clip, the hub too slow, something else began).
+    /// (`MouthBus`). Said whenever she isn't answering (`TouchTurn`): idle, or listening in a
+    /// conversation, when the mic waits while she says it and listens again after. Behind her
+    /// last touch line it waits its turn. `done(true)` once it has played, `done(false)` if it
+    /// never started (she was answering, the hub too slow, something else began).
     func sayTouch(path: String, agentId: String, line: String, done: @escaping @MainActor (Bool) -> Void) {
-        guard phase == .idle, !conversing, TouchClipPath.isAllowed(path) else { return done(false) }
+        let touch = PendingTouch(path: path, agentId: agentId, line: line, asked: CACurrentMediaTime(), done: done)
+        guard TouchClipPath.isAllowed(path) else {
+            reportTouch(clip: path, outcome: "failed", reason: "not a touch clip", ms: touch.ms)
+            return done(false)
+        }
+        let ownerTalking = phase == .listening && vad.heard
+        switch TouchTurn.decide(phase: phase.rawValue, handsFree: handsFree, ownerTalking: ownerTalking, touchPlaying: touchPlaying) {
+        case .skip(let why):
+            reportTouch(clip: path, outcome: "skipped", reason: why, ms: touch.ms)
+            done(false)
+        case .queue:
+            // Only the newest waits: an older one waiting was answered by her face.
+            if let older = touchQueued {
+                reportTouch(clip: older.path, outcome: "skipped", reason: "a newer touch came", ms: older.ms)
+                older.done(false)
+            }
+            touchQueued = touch
+        case .play(let listenAgain, let sameTurn):
+            playTouch(touch, listenAgain: listenAgain, sameTurn: sameTurn)
+        }
+    }
+
+    /// One touch line asked for, with who to tell when it's over.
+    private struct PendingTouch {
+        let path: String
+        let agentId: String
+        let line: String
+        let asked: CFTimeInterval
+        let done: @MainActor (Bool) -> Void
+        var ms: Int { Int((CACurrentMediaTime() - asked) * 1000) }
+    }
+
+    private func playTouch(_ touch: PendingTouch, listenAgain: Bool, sameTurn: Bool) {
+        if phase == .listening {
+            // The mic waits while she says it: her own line mustn't be taken for the owner's words.
+            TalkDiagnostics.log("touch: listening waits for her line")
+            stopMic()
+            set(.idle)
+        }
         gen += 1
         let token = gen
+        touchPlaying = true
         speechChain = Task { [weak self] in
             var started = false
-            defer { done(started) }
+            var failure = "stopped"
+            defer {
+                touch.done(started)
+                self?.reportTouch(clip: touch.path, outcome: started ? "played" : "failed", reason: started ? nil : failure, ms: touch.ms)
+            }
             guard let self, let hub = HubStore.load() else { return }
-            guard var request = try? await HubHTTP.request(hub, path) else { return }
+            defer { if token == self.gen { self.touchFinished(token: token, listenAgain: listenAgain, sameTurn: sameTurn) } }
+            guard var request = try? await HubHTTP.request(hub, touch.path) else { failure = "hub out of reach"; return }
             // The hub may still be rendering it (a voice not yet cached): give it time.
-            request.timeoutInterval = 20
+            request.timeoutInterval = 30
             guard let (data, response) = try? await HubHTTP.data(request) else {
-                TalkDiagnostics.log("touch: clip didn't come")
+                failure = "the clip didn't come"
                 return
             }
-            guard token == self.gen, self.phase == .idle, response.statusCode == 200, !data.isEmpty else {
-                TalkDiagnostics.log("touch: no audio (\(response.statusCode))")
+            guard token == self.gen else { failure = "something else started"; return }
+            guard response.statusCode == 200, !data.isEmpty else {
+                failure = "no audio (\(response.statusCode))"
                 return
             }
             do { try AudioSessionSetup.activate(recording: false) } catch {
-                TalkDiagnostics.log("touch: audio session refused: \((error as NSError).code)")
+                failure = "audio session refused (\((error as NSError).code))"
                 return
             }
             let type = (response.value(forHTTPHeaderField: "content-type") ?? "").lowercased()
             let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
-            let player = self.ensurePlayer(talkOver: false)
-            guard player.scheduleFile(data, fileExtension: ext) else { return }
+            // In a conversation on the speaker, through the talk-over engine: the echo canceller hears
+            // her, so the owner can talk over her line and her own voice isn't taken for theirs.
+            let player = self.ensurePlayer(talkOver: self.duplex != nil)
+            guard player.scheduleFile(data, fileExtension: ext) else { failure = "the player refused the clip"; return }
             started = true
-            TalkDiagnostics.log("touch: playing \(path) (\(data.count) bytes)")
+            TalkDiagnostics.log("touch: playing \(touch.path) (\(data.count) bytes)")
             // Not a reply: talking over it must not report the last reply as cut off.
             self.clipMarks = []
             self.turnSpeechIds = []
-            self.set(.speaking, agentId: agentId)
-            self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "touch": true])
+            self.set(.speaking, agentId: touch.agentId)
+            self.emit("clip", ["text": touch.line, "emotion": "default", "agentId": touch.agentId, "touch": true])
             await player.drain()
-            guard token == self.gen else { return }
-            self.speechChain = nil
-            MouthBus.shared.clear()
-            self.endSession()
+        }
+    }
+
+    /// Her touch line is over: the one waiting behind it, else listening again (a conversation, or
+    /// the listen it cut short), else the session ends as before.
+    private func touchFinished(token: Int, listenAgain: Bool, sameTurn: Bool) {
+        touchPlaying = false
+        speechChain = nil
+        MouthBus.shared.clear()
+        if let next = touchQueued {
+            touchQueued = nil
+            if CACurrentMediaTime() - next.asked < TouchTurn.queueMaxAge {
+                return playTouch(next, listenAgain: listenAgain || handsFree, sameTurn: sameTurn)
+            }
+            reportTouch(clip: next.path, outcome: "skipped", reason: "waited too long", ms: next.ms)
+            next.done(false)
+        }
+        guard listenAgain || handsFree else { return endSession() }
+        // Her voice's tail in the room mustn't start the next turn.
+        set(.idle)
+        // The listen her line cut short carries on as the same turn (the same wait for the owner to start).
+        if sameTurn { turnInSession = max(0, turnInSession - 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, token == self.gen, !self.touchPlaying, self.phase == .idle else { return }
+            TalkDiagnostics.log("touch: listening again")
+            self.startListening()
+        }
+    }
+
+    /// What became of a touch line, for the hub's log (`POST /api/stage/touch-result`). Best effort.
+    func reportTouch(clip: String?, outcome: String, reason: String?, via: String = "app", ms: Int? = nil) {
+        guard let hub = HubStore.load() else { return }
+        var body: [String: Any] = ["outcome": outcome, "via": via]
+        if let clip, !clip.isEmpty { body["clip"] = clip }
+        if let reason, !reason.isEmpty { body["reason"] = String(reason.prefix(120)) }
+        if let ms { body["ms"] = max(0, ms) }
+        TalkDiagnostics.log("touch: \(outcome)\(reason.map { ": \($0)" } ?? "") \(clip ?? "")")
+        Task.detached {
+            guard let data = try? JSONSerialization.data(withJSONObject: body),
+                  let request = try? await HubHTTP.request(hub, "/api/stage/touch-result", method: "POST", body: data, contentType: "application/json") else { return }
+            _ = try? await HubHTTP.data(request)
         }
     }
 

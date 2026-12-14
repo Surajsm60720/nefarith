@@ -179,6 +179,7 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
             retries = 0
             push()
             show()
+            startTouchTest()
         case "status":
             let status = body["status"] as? String ?? ""
             report(status, body["detail"] as? String ?? "")
@@ -191,8 +192,33 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
             TalkEngine.shared.sayTouch(path: url, agentId: agentId, line: line) { [weak self] played in
                 self?.webView?.evaluateJavaScript("window.nefStage && window.nefStage.touchDone && window.nefStage.touchDone(\(id), \(played))", completionHandler: nil)
             }
+        case "touchResult":
+            // What became of a touch line the page handled itself: to the hub's log (this page can only GET there).
+            TalkEngine.shared.reportTouch(
+                clip: body["clip"] as? String,
+                outcome: body["outcome"] as? String ?? "failed",
+                reason: body["reason"] as? String,
+                via: "page",
+                ms: (body["ms"] as? NSNumber)?.intValue)
         default:
             break
+        }
+    }
+
+    /// Simulator check: `-NefTouchTest <n>` touches her n times through the page's own touch path, once a
+    /// launch, a few seconds after the stage first loads (tools/checks/touch-voice.mjs counts the results).
+    private static var touchTestRan = false
+    private func startTouchTest() {
+        let count = UserDefaults.standard.integer(forKey: "NefTouchTest")
+        guard count > 0, !Self.touchTestRan else { return }
+        Self.touchTestRan = true
+        let gap = max(200, UserDefaults.standard.integer(forKey: "NefTouchTestGapMs"))
+        let delay = Double(max(0, UserDefaults.standard.integer(forKey: "NefTouchTestDelay")))
+        // Where in the cycle of companions and kinds to begin, so short runs still cover them all.
+        let start = max(0, UserDefaults.standard.integer(forKey: "NefTouchTestStart"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + (delay > 0 ? delay : 8)) { [weak self] in
+            NSLog("[nef] touch test: %d touches", count)
+            self?.webView?.evaluateJavaScript("window.nefTouchTest && window.nefTouchTest(\(count), \(gap), \(start)); true", completionHandler: nil)
         }
     }
 
