@@ -124,8 +124,14 @@ describe("summon intro", () => {
     for (const id of ids) {
       for (let i = 0; ; i += 1) {
         const clip = await liveApp.inject({ method: "GET", url: `/api/speech/${id}/${i}` });
-        if (clip.statusCode === 204) break;
+        if (clip.statusCode === 204) {
+          // The end of her speech, said outright, with how many clips the reply had.
+          assert.equal(clip.headers["x-nef-speech-end"], "1");
+          assert.equal(Number(clip.headers["x-nef-clip-count"]), i);
+          break;
+        }
         assert.equal(clip.statusCode, 200);
+        assert.equal(clip.headers["x-nef-clip-index"], String(i));
         heard.push(clip.body);
       }
     }

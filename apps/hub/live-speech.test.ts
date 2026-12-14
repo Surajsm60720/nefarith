@@ -206,3 +206,49 @@ describe("clause splitting", () => {
     assert.equal(splitAtClause("Short one.", 60), null);
   });
 });
+
+describe("the end of a reply's speech", () => {
+  it("is known only once the reply is finished: a slow clip is a wait, never an end", async () => {
+    const live = createLiveSpeech();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The second clip renders slowly, like Irodori rendering a Japanese piece whole.
+    const slow: RenderClip = async (text, emotion, onStart, onChunk, signal) => {
+      if (text.startsWith("Second")) await gate;
+      return fake(text, emotion, onStart, onChunk, signal);
+    };
+    const session = live.start("jp", slow);
+    session.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    assert.deepEqual(live.status("jp"), { done: false, count: 1 });
+    await read(await live.get("jp", 0));
+    // Clip 1 isn't written yet: asking for it waits rather than ending.
+    let settled = false;
+    const next = live.get("jp", 1).then((clip) => {
+      settled = true;
+      return clip;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(settled, false);
+    session.push({ text: LONG, emotion: "default" });
+    session.finish();
+    assert.deepEqual(live.status("jp"), { done: true, count: 2 });
+    const clip1 = await next;
+    release();
+    assert.match(await read(clip1), /^Second clip/);
+    assert.equal(await live.get("jp", 2), null);
+    assert.equal(live.status("nope"), undefined);
+  });
+
+  it("gives up waiting after waitMs while the reply is still going, and says it isn't over", async () => {
+    const live = createLiveSpeech({ waitMs: 15 });
+    const session = live.start("long-tool", fake);
+    session.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    await read(await live.get("long-tool", 0));
+    assert.equal(await live.get("long-tool", 1), null);
+    assert.deepEqual(live.status("long-tool"), { done: false, count: 1 }, "not done: the client should ask again");
+    session.finish();
+    assert.deepEqual(live.status("long-tool"), { done: true, count: 1 });
+  });
+});

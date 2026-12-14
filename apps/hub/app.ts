@@ -925,7 +925,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   /**
    * One live clip of a reply, streamed as it renders: raw 16-bit PCM
    * (audio/pcm, rate in x-nef-sample-rate) or a whole file for cloud voices.
-   * 204 once the reply has no more clips.
+   * The request waits until clip n exists, so a slow render is a wait, never an end.
+   *
+   * 204 once the reply has no more clips: the end of her speech, with `x-nef-speech-end: 1` and
+   * the reply's clip count in `x-nef-clip-count`. A 204 with `x-nef-speech-pending: 1` instead
+   * means the hub gave up waiting while the reply was still being written (WAIT_MS): newer clients
+   * ask for the same clip again; older ones took any 204 as the end, as before.
+   * 502 with `x-nef-clip-failed: 1`: that clip couldn't be voiced; skip it, the next may play.
    */
   app.get("/api/speech/:id/:index", async (request, reply) => {
     const { id, index } = request.params as { id: string; index: string };
@@ -933,9 +939,17 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!Number.isInteger(n) || n < 0) return reply.code(400).send({ error: "Bad clip index" });
     const clip = await liveSpeech.get(id, n);
     if (clip === undefined) return reply.code(404).send({ error: "No live speech for this reply" });
-    if (clip === null) return reply.code(204).send();
+    if (clip === null) {
+      const status = liveSpeech.status(id);
+      // Gone (stopped, forgotten) counts as ended: nothing more will come for it.
+      if (status && !status.done) return reply.code(204).header("x-nef-speech-pending", "1").send();
+      reply.header("x-nef-speech-end", "1");
+      if (status) reply.header("x-nef-clip-count", String(status.count));
+      return reply.code(204).send();
+    }
     await clipReady(clip);
     if (!clip.format) {
+      console.warn(`[speech] clip ${n} of ${id} failed: ${clip.error ?? "no audio"}`);
       return reply.code(502).header("x-nef-clip-failed", "1").send({ error: clip.error ?? "Voice failed" });
     }
     reply.hijack();
@@ -943,6 +957,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       "content-type": clip.format.contentType,
       "cache-control": "no-store",
       "x-nef-sample-rate": String(clip.format.sampleRate ?? ""),
+      "x-nef-clip-index": String(n),
       "x-nef-emotion": clip.emotion,
       // Shown as the dialogue line while this clip plays; encoded for Japanese.
       "x-nef-clip-text": encodeURIComponent(clip.text),
@@ -957,6 +972,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     } finally {
       if (!reply.raw.writableEnded) reply.raw.end();
     }
+    // Cut short (given up after a stall, or the voice failed mid-clip): she said only part of it.
+    if (clip.error && !reply.raw.destroyed) console.warn(`[speech] clip ${n} of ${id} cut short: ${clip.error}`);
   });
 
   const memoryId = (request: { params: unknown }) => {

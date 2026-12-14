@@ -96,8 +96,9 @@ type Session = {
  * arrive; they are grouped into clips and rendered one at a time, in order.
  * The page reads clip 0, 1, 2… and plays audio as soon as it exists.
  */
-export function createLiveSpeech(opts: { stallMs?: number } = {}) {
+export function createLiveSpeech(opts: { stallMs?: number; waitMs?: number } = {}) {
   const stallMs = opts.stallMs ?? STALL_MS;
+  const waitMs = opts.waitMs ?? WAIT_MS;
   const sessions = new Map<string, Session>();
   const aliases = new Map<string, string>();
   /** Sessions stopped or whose chat was deleted: nothing more renders for them. */
@@ -323,11 +324,23 @@ export function createLiveSpeech(opts: { stallMs?: number } = {}) {
       return this.stop(ids);
     },
 
-    /** Clip `index`, waiting for it to be queued; null once the reply has no more. */
+    /**
+     * Where a reply's speech stands: `done` once no more clips can come (its text is complete, or it
+     * was stopped), and how many clips it has. Undefined for a reply the hub doesn't know (or forgot).
+     */
+    status(id: string): { done: boolean; count: number } | undefined {
+      const session = sessions.get(aliases.get(id) ?? id);
+      return session ? { done: session.done, count: session.clips.length } : undefined;
+    },
+
+    /**
+     * Clip `index`, waiting for it to be queued; null once the reply has no more, or after a long wait
+     * with the reply still going (`status` tells which).
+     */
     async get(id: string, index: number): Promise<LiveClip | null | undefined> {
       const session = sessions.get(aliases.get(id) ?? id);
       if (!session) return undefined;
-      const deadline = Date.now() + WAIT_MS;
+      const deadline = Date.now() + waitMs;
       while (index >= session.clips.length) {
         if (session.done) return null;
         const left = deadline - Date.now();
