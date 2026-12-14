@@ -19,7 +19,7 @@ export type VoiceMood = "quiet" | "bright" | "concerned";
  * caption, made fresh on every line ("caption") or cloned from one reference Irodori made from
  * it ("clone").
  */
-/** `pitchHz`: with a caption voice, pieces far from it are rendered again with another seed (serve.py steady_take). */
+/** `pitchHz`: with a caption voice, pieces far from it are rendered again with another seed (serve.py japanese_setup, steady.py). */
 export type JapaneseVoice = { engine: "irodori"; mode: "caption" | "clone"; caption: string; pitchHz?: number };
 
 /** Plain-language voice for Qwen3-TTS VoiceDesign, plus how each mood changes it. */

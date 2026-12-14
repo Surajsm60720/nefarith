@@ -7,6 +7,13 @@ import type { createSpeechCache } from "./speech-cache.ts";
 import { isMostlyJapanese } from "./turn-context.ts";
 import type { createVoice, StreamStart } from "./voice.ts";
 
+/**
+ * Part of every speech cache key: a new value retires every kept clip (the touch lines on disk) once, so
+ * they are rendered again. "steady-1" (14 Dec 2026): every piece is seeded and pitch-checked by the voice
+ * server (services/voice/steady.py), and a clip kept from before could hold a piece in the wrong pitch.
+ */
+export const SPEECH_RENDER_REVISION = "steady-1";
+
 type SpeechMessage = Pick<Message, "id" | "content" | "sentences" | "mood" | "mood_intensity"> & { thread_id?: string };
 
 /** One reply's audio actually rendered (a cache miss): what a paid voice bills for. */
@@ -77,9 +84,12 @@ export function createSpeechJobs(deps: {
       .digest("hex")
       .slice(0, 8);
     // Kept clips (touch lines, on disk) are keyed by their words too: an edited or reordered line never replays
-    // the old audio. NEF_VOICE_REVISION (any tag) retires every kept clip, e.g. after a voice reference is remade.
+    // the old audio. NEF_VOICE_REVISION (any tag) retires every kept clip, e.g. after a voice reference is remade;
+    // SPEECH_RENDER_REVISION does the same when the voice server's rendering changes.
     const textHash = createHash("sha1")
-      .update(`${message.content}\u0000${message.sentences ?? ""}\u0000${process.env.NEF_VOICE_REVISION?.trim() ?? ""}`)
+      .update(
+        `${message.content}\u0000${message.sentences ?? ""}\u0000${process.env.NEF_VOICE_REVISION?.trim() ?? ""}\u0000${SPEECH_RENDER_REVISION}`,
+      )
       .digest("hex")
       .slice(0, 10);
     return {
