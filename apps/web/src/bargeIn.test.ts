@@ -167,3 +167,45 @@ describe("talking over her inside the Mac app", () => {
     assert.equal(talkOverEnabled(false), true);
   });
 });
+
+/**
+ * Her voice with pauses, as Irodori says a Japanese line ("……え、いきなり何それ。"): 300 ms of voice, 350 ms
+ * of quiet, over and over. While she talks, echo cancelling leaves little of her; her echo arrives late, so
+ * the tail of each phrase comes in for 300 ms after she has stopped, and the canceller lets more of it
+ * through. `owner` adds them talking at that level from `ownerFrom` ms.
+ */
+function herLine(detector: ReturnType<typeof createBargeIn>, ms: number, opts: { owner?: number; ownerFrom?: number } = {}) {
+  const events: { event: BargeInEvent; at: number }[] = [];
+  const voice = 0.2;
+  const echo = 0.025;
+  let lastVoice = -Infinity;
+  for (let t = 0; t < ms; t += FRAME) {
+    const speaking = t % 650 < 300;
+    if (speaking) lastVoice = t;
+    const out = speaking ? voice : 0;
+    // What's left of her while she talks; then the late tail of her last word, still coming in.
+    const heardEcho = speaking ? 0.008 : t - lastVoice <= 300 ? echo : 0.002;
+    const owner = opts.owner !== undefined && t >= (opts.ownerFrom ?? 0) ? opts.owner : 0;
+    const event = detector.push(Math.max(heardEcho, owner), FRAME, out);
+    if (event) events.push({ event, at: t });
+  }
+  return events;
+}
+
+describe("talking over her: her own echo", () => {
+  it("the late echo in her pauses never turns her down or cuts her off", () => {
+    assert.deepEqual(herLine(createBargeIn(), 10_000), []);
+  });
+
+  it("without holding her level, those pauses cut her off within a couple of seconds (the bug)", () => {
+    const events = herLine(createBargeIn({ echoHoldMs: 0 }), 10_000);
+    assert.deepEqual(events.map((e) => e.event).slice(0, 2), ["duck", "cut"]);
+    assert.ok(events[1]!.at < 2000, `cut at ${events[1]!.at} ms`);
+  });
+
+  it("the owner talking over the same line still cuts her off at once", () => {
+    const events = herLine(createBargeIn(), 6000, { owner: 0.1, ownerFrom: 2000 });
+    assert.deepEqual(events.map((e) => e.event), ["duck", "cut"]);
+    assert.ok(events[1]!.at - 2000 <= 500, `cut ${events[1]!.at - 2000} ms after they started`);
+  });
+});

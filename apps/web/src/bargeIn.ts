@@ -12,6 +12,13 @@ export type BargeInOptions = {
   overFloor: number;
   /** And louder than this share of her own voice going out (what echo cancelling leaves of it is far less). */
   echoRatio: number;
+  /**
+   * Her level for that comparison is the loudest of the last this-many ms, not just this frame's: her echo
+   * reaches the mic late (output and input latency, the room), so the tail of a word is still coming in
+   * after she has gone quiet. Without it every pause in her line ("……", a breath between phrases) looked
+   * like the owner talking, and enough of them cut her off (the Mac and iPhone hold her level the same way).
+   */
+  echoHoldMs: number;
   /** The first moments set the room's level. */
   calibrateMs: number;
   /** Speech for this long (short gaps bridged) turns her down. */
@@ -31,6 +38,7 @@ export const BARGE_IN: BargeInOptions = {
   minLevel: 0.015,
   overFloor: 3,
   echoRatio: 0.15,
+  echoHoldMs: 400,
   calibrateMs: 150,
   duckAfterMs: 300,
   bridgeMs: 300,
@@ -79,6 +87,15 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
   let quietMs = 0;
   let ducked = false;
   let done = false;
+  /** Her recent output levels, newest last, with when (elapsed ms): the echo reference is their loudest. */
+  const outs: { at: number; level: number }[] = [];
+  const heldOut = (level: number) => {
+    outs.push({ at: elapsed, level });
+    while (outs.length > 1 && outs[0]!.at <= elapsed - opts.echoHoldMs) outs.shift();
+    let loudest = 0;
+    for (const out of outs) loudest = Math.max(loudest, out.level);
+    return loudest;
+  };
 
   return {
     get ducked() {
@@ -88,11 +105,12 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
     push(level: number, ms: number, outLevel = 0): BargeInEvent | null {
       if (done) return null;
       elapsed += ms;
+      const out = heldOut(outLevel);
       if (elapsed <= opts.calibrateMs) {
         floor = Math.min(elapsed === ms ? level : floor, level, opts.minLevel);
         return null;
       }
-      const threshold = Math.max(opts.minLevel, floor * opts.overFloor, outLevel * opts.echoRatio);
+      const threshold = Math.max(opts.minLevel, floor * opts.overFloor, out * opts.echoRatio);
       const speech = level >= threshold;
       if (!speech) floor = level < floor ? floor * 0.7 + level * 0.3 : floor * 0.98 + level * 0.02;
 
