@@ -16,6 +16,10 @@ enum HubHTTP {
         config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Nothing here is read back from a URL cache (the policy above), so none is written:
+        // voice clips and stage files would otherwise fill Library/Caches and memory twice over
+        // (the stage keeps its own files in StageCache).
+        config.urlCache = nil
         return URLSession(configuration: config)
     }()
 
