@@ -111,7 +111,7 @@ final class Services {
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         let process = ManagedProcess(
             name: "hub", executable: node,
-            arguments: ["node_modules/tsx/dist/cli.mjs", "apps/hub/index.ts"],
+            arguments: await Self.hubArguments(node: node, repo: repo, environment: env),
             cwd: repo, environment: env)
         do {
             try process.start { [weak self] status in
@@ -137,6 +137,22 @@ final class Services {
             try? await Task.sleep(for: .milliseconds(500))
         }
         hub = .failed("The hub didn't answer within 30 seconds. Details are in the hub log.")
+    }
+
+    /// Node's heap limits for the hub: a small young generation (it idles most of the day) and a
+    /// ceiling far above its ~40 MB working heap, so a leak ends in a restartable crash, not gigabytes.
+    static let hubNodeFlags = ["--max-semi-space-size=4", "--max-old-space-size=1024"]
+
+    /// The hub runs as one prebuilt file on plain node (tools/hub/build.mjs, well under a second):
+    /// no tsx wrapper process, no transform cache. Built before every start, so it always matches
+    /// the source. If the build fails, the hub runs from source through tsx as before.
+    static func hubArguments(node: String, repo: URL, environment: [String: String]) async -> [String] {
+        let built = await Shell.run(node, ["tools/hub/build.mjs"], cwd: repo, environment: environment, timeout: 60)
+        if built.status == 0, FileManager.default.fileExists(atPath: repo.appending(path: "dist/hub/index.mjs").path) {
+            return hubNodeFlags + ["dist/hub/index.mjs"]
+        }
+        NSLog("Nefarith: hub build failed, running from source: %@", built.output)
+        return hubNodeFlags + ["node_modules/tsx/dist/cli.mjs", "apps/hub/index.ts"]
     }
 
     // MARK: Voice

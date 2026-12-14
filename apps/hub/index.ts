@@ -77,7 +77,7 @@ async function shutdown() {
 // Started by the Mac app: exit if it goes away, so a crash never leaves an orphan hub on the port.
 const parentPid = Number(process.env.NEF_PARENT_PID);
 if (Number.isInteger(parentPid) && parentPid > 1) {
-  // tsx runs this file in a child process, so check the app's pid itself rather than our parent.
+  // Under tsx (development, or a failed build) this file runs in a child process, so check the app's pid itself rather than our parent.
   setInterval(() => {
     try {
       process.kill(parentPid, 0);
