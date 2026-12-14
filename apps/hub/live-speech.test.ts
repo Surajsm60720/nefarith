@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { createLiveSpeech, followClip, splitAtClause, type RenderClip } from "./live-speech.ts";
+import { createLiveSpeech, followClip, speechAfterWait, splitAtClause, type RenderClip } from "./live-speech.ts";
 
 /** Streams the text back in two pieces, like a model producing audio as it goes. */
 const fake: RenderClip = async (text, _emotion, onStart, onChunk) => {
@@ -250,5 +250,44 @@ describe("the end of a reply's speech", () => {
     assert.deepEqual(live.status("long-tool"), { done: false, count: 1 }, "not done: the client should ask again");
     session.finish();
     assert.deepEqual(live.status("long-tool"), { done: true, count: 1 });
+  });
+  it("a last clip queued just after the wait ran out is pending, never the end", async () => {
+    const live = createLiveSpeech({ waitMs: 15 });
+    const session = live.start("race", fake);
+    session.push({ text: "First clip here, long enough to flush alone.", emotion: "default" });
+    await read(await live.get("race", 0));
+    assert.equal(await live.get("race", 1), null);
+    // Before the route reads the status, the reply finishes with one more clip.
+    session.push({ text: LONG, emotion: "default" });
+    session.finish();
+    assert.equal(live.afterWait("race", 1), "pending", "clip 1 exists now: asked again, it plays");
+    assert.equal(live.afterWait("race", 2), "end");
+    assert.equal(live.afterWait("nope", 0), undefined);
+    assert.equal(speechAfterWait({ done: false, count: 0 }, 0), "pending");
+    assert.equal(speechAfterWait({ done: true, count: 3 }, 2), "pending");
+    assert.equal(speechAfterWait({ done: true, count: 3 }, 3), "end");
+  });
+
+  it("a shorter wait asked by the client is kept, never a longer one", async () => {
+    const live = createLiveSpeech({ waitMs: 200 });
+    live.start("short", fake);
+    const started = Date.now();
+    assert.equal(await live.get("short", 0, { waitMs: 20 }), null);
+    assert.ok(Date.now() - started < 150, "gave up after the client's wait");
+    const longer = Date.now();
+    assert.equal(await live.get("short", 0, { waitMs: 60_000 }), null);
+    assert.ok(Date.now() - longer < 1000, "capped at the hub's own wait");
+  });
+
+  it("stops waiting as soon as the asker gives up", async () => {
+    const live = createLiveSpeech({ waitMs: 60_000 });
+    live.start("gone", fake);
+    const asker = new AbortController();
+    const started = Date.now();
+    const waiting = live.get("gone", 0, { signal: asker.signal });
+    setTimeout(() => asker.abort(), 10);
+    assert.equal(await waiting, null);
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(await live.get("gone", 0, { signal: asker.signal }), null, "already given up: no wait");
   });
 });

@@ -381,7 +381,7 @@ function pauseFor(ms: number, signal?: AbortSignal): Promise<void> {
 export function createSpeakerTurn(deps: SpeakerTurnDeps) {
   const { cfg, db, anthropic, agents, liveSpeech, speech, logUsage, log } = deps;
 
-  return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
+  async function speakerTurnOnce(input: SpeakerTurnInput, opened: { finish(): void }[]): Promise<HandoffAction | null> {
     // Read per turn: the owner can rename a companion at any time.
     const names = Object.fromEntries([...agents.values()].map((a) => [a.id, a.shortName]));
     const { thread, content, speaker, arrival, voiceLocale, speakLive, emit, recallAlso, savedThisTurn, doneThisTurn } = input;
@@ -538,6 +538,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           thread.id,
         )
       : null;
+    if (live) opened.push(live);
 
     // The reply's mood, not the model's own tags, sets every sentence's (legacy) emotion.
     const withMood = <T extends { emotion: Emotion }>(sentence: T): T => ({
@@ -1561,6 +1562,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (!replySaved) saveHubLine("no reply");
     live?.finish();
     return turnAction;
+  }
+
+  return async function speakerTurn(input: SpeakerTurnInput): Promise<HandoffAction | null> {
+    const opened: { finish(): void }[] = [];
+    try {
+      return await speakerTurnOnce(input, opened);
+    } finally {
+      // A turn that threw still ends its speech: a listener waiting on the next clip hears the end.
+      for (const live of opened) live.finish();
+    }
   };
 }
 

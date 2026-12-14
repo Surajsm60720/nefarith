@@ -334,22 +334,56 @@ export function createLiveSpeech(opts: { stallMs?: number; waitMs?: number } = {
     },
 
     /**
-     * Clip `index`, waiting for it to be queued; null once the reply has no more, or after a long wait
-     * with the reply still going (`status` tells which).
+     * Clip `index`, waiting for it to be queued; null once the reply has no more, after a long wait
+     * with the reply still going, or when the asker gives up (`signal`). `afterWait` tells which.
      */
-    async get(id: string, index: number): Promise<LiveClip | null | undefined> {
+    async get(
+      id: string,
+      index: number,
+      opts: { waitMs?: number; signal?: AbortSignal } = {},
+    ): Promise<LiveClip | null | undefined> {
       const session = sessions.get(aliases.get(id) ?? id);
       if (!session) return undefined;
-      const deadline = Date.now() + waitMs;
+      const deadline = Date.now() + Math.min(opts.waitMs ?? waitMs, waitMs);
+      const { signal } = opts;
       while (index >= session.clips.length) {
-        if (session.done) return null;
+        if (session.done || signal?.aborted) return null;
         const left = deadline - Date.now();
         if (left <= 0) return null;
-        await Promise.race([session.changed, new Promise((resolve) => setTimeout(resolve, left))]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+          await Promise.race([
+            session.changed,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, left);
+              onAbort = () => resolve(undefined);
+              signal?.addEventListener("abort", onAbort, { once: true });
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+          if (onAbort) signal?.removeEventListener("abort", onAbort);
+        }
       }
       return session.clips[index] ?? null;
     },
+
+    /**
+     * After `get` gave no clip `index`: "end" only once the reply is done and has fewer clips,
+     * else "pending" (still being written, or the last clip arrived just after the wait ended).
+     * Undefined for a reply the hub doesn't know.
+     */
+    afterWait(id: string, index: number): "end" | "pending" | undefined {
+      const status = this.status(id);
+      return status ? speechAfterWait(status, index) : undefined;
+    },
   };
+}
+
+/** Whether a clip that wasn't there yet is the end of the reply's speech or still to come. */
+export function speechAfterWait(status: { done: boolean; count: number }, index: number): "end" | "pending" {
+  return status.done && index >= status.count ? "end" : "pending";
 }
 
 export type LiveSpeech = ReturnType<typeof createLiveSpeech>;

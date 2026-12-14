@@ -929,20 +929,37 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
    *
    * 204 once the reply has no more clips: the end of her speech, with `x-nef-speech-end: 1` and
    * the reply's clip count in `x-nef-clip-count`. A 204 with `x-nef-speech-pending: 1` instead
-   * means the hub gave up waiting while the reply was still being written (WAIT_MS): newer clients
-   * ask for the same clip again; older ones took any 204 as the end, as before.
+   * means the hub gave up waiting while the reply was still being written (WAIT_MS, or `?wait=` ms
+   * if shorter): newer clients ask for the same clip again; older ones took any 204 as the end.
    * 502 with `x-nef-clip-failed: 1`: that clip couldn't be voiced; skip it, the next may play.
    */
   app.get("/api/speech/:id/:index", async (request, reply) => {
     const { id, index } = request.params as { id: string; index: string };
     const n = Number(index);
     if (!Number.isInteger(n) || n < 0) return reply.code(400).send({ error: "Bad clip index" });
-    const clip = await liveSpeech.get(id, n);
+    // `wait` (ms): a client whose fetch gives up sooner (WKWebView, about 60 s) asks for a shorter hold.
+    const wait = Number((request.query as { wait?: string } | undefined)?.wait);
+    const gaveUp = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) gaveUp.abort();
+    };
+    reply.raw.on("close", onClose);
+    let clip;
+    try {
+      clip = await liveSpeech.get(id, n, {
+        waitMs: Number.isFinite(wait) && wait > 0 ? Math.max(1000, wait) : undefined,
+        signal: gaveUp.signal,
+      });
+    } finally {
+      reply.raw.off("close", onClose);
+    }
+    if (gaveUp.signal.aborted) return reply;
     if (clip === undefined) return reply.code(404).send({ error: "No live speech for this reply" });
     if (clip === null) {
+      // Gone between the wait and now (stopped, forgotten) counts as ended: nothing more will come.
+      // A last clip queued just after the wait ended is pending: asked again, it plays.
+      if (liveSpeech.afterWait(id, n) === "pending") return reply.code(204).header("x-nef-speech-pending", "1").send();
       const status = liveSpeech.status(id);
-      // Gone (stopped, forgotten) counts as ended: nothing more will come for it.
-      if (status && !status.done) return reply.code(204).header("x-nef-speech-pending", "1").send();
       reply.header("x-nef-speech-end", "1");
       if (status) reply.header("x-nef-clip-count", String(status.count));
       return reply.code(204).send();

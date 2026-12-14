@@ -812,3 +812,48 @@ describe("a companion who comes in partway (4 Dec)", () => {
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
   });
 });
+
+describe("her live speech when a turn throws", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nef-live-throw-"));
+  const testCfg = { ...cfg, dataDir: dir, dbPath: join(dir, "test.sqlite") };
+  let db: Db;
+  beforeAll(() => {
+    db = openDb(testCfg);
+  });
+  afterAll(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("is still ended, so a client waiting on the next clip hears the end, not a long wait", async () => {
+    const anthropic = {
+      health: async () => ({ ok: true, detail: "scripted" }),
+      async streamReply(args: Parameters<ReturnType<typeof createAnthropic>["streamReply"]>[0]) {
+        args.handlers.onText("mood happy 0.4\nFirst she says this much, out loud and in full. ");
+        throw new Error("the hub broke mid-turn");
+      },
+    } as unknown as ReturnType<typeof createAnthropic>;
+    const liveSpeech = createLiveSpeech();
+    const started: string[] = [];
+    const start = liveSpeech.start.bind(liveSpeech);
+    liveSpeech.start = (id, ...rest) => (started.push(id), start(id, ...rest));
+    const runTurn = createTurnRunner({
+      cfg: testCfg,
+      db,
+      anthropic,
+      agents,
+      liveSpeech,
+      speech: createSpeechJobs({ cfg: testCfg, voice: createVoice({ ...testCfg, kokoroUrl: "http://127.0.0.1:59999" }), speechCache: createSpeechCache() }),
+      logUsage: createUsageLog(db),
+      log: { warn: () => {} },
+    });
+    db.createThread("lt1", "New chat", new Date().toISOString(), "nef");
+    // The page's own handler throws on her first sentence: nothing in the turn catches that.
+    const emit = (event: string) => {
+      if (event === "sentence") throw new Error("the page went away");
+    };
+    await runTurn({ thread: db.getThread("lt1")!, content: "Hey Nef.", source: "voice", speak: true, client: "web", emit }).catch(() => {});
+    assert.ok(started.length >= 1, "she started speaking");
+    for (const id of started) assert.equal(liveSpeech.status(id)?.done, true, `speech ${id} ended`);
+  });
+});
