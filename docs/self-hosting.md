@@ -1,0 +1,422 @@
+# Self-hosting Nefarith
+
+> **Keeping this current** (for maintainers; leave this note out when copying the guide to the website). This page is the source of truth for setting Nefarith up on a new machine. Update it in the same commit when you change any of these:
+>
+> - an npm script in `package.json`, or how the hub, web app or voice server is started (`tools/dev/`, `tools/hub/build.mjs`, the Mac app's `Services.swift`);
+> - an environment variable the hub or the voice server reads (`apps/hub/config.ts`, `settings.ts`, `chat-backend.ts`, `services/voice/*.py`), or its default;
+> - a port, or what a server listens on;
+> - the voice models, their sizes, the Python version or `requirements.lock`;
+> - the Live2D steps (`tools/live2d/`), where data is kept, or how a phone pairs.
+>
+> Then check that the README's quick start still matches.
+
+Nefarith runs on your own computer. Your chats, memories, notes and reminders stay in one file on that machine, the voices are generated there, and only the chat itself goes to the model provider you pick.
+
+This guide takes you from a clean machine to the web app talking out loud.
+
+## What you're setting up
+
+| Part | What it does | Address |
+| --- | --- | --- |
+| Hub | The server: chats, memory, reminders, model calls, and the web app once it's built | `http://127.0.0.1:8787` |
+| Web app | The stage and chat, in a browser | served by the hub, or `http://127.0.0.1:5173` while developing |
+| Voice server | Speaks replies and turns your speech into text, on the same machine | `http://127.0.0.1:8792` |
+| Mac app (optional) | Menu bar item, setup, Settings, global shortcuts; starts the hub and voice server for you | — |
+| iPhone app (optional) | A remote for the hub: records, plays her voice and draws the stage | — |
+
+All three servers listen on `127.0.0.1` only. Other devices can't reach them until you turn that on (see [Reaching the hub from other devices](#reaching-the-hub-from-other-devices)).
+
+## Requirements
+
+| | Mac | Linux |
+| --- | --- | --- |
+| Hub and web app | Yes | Yes |
+| Voice server (voices and speech recognition) | Apple Silicon only | No |
+| Mac app | macOS 26 or later, Xcode 26 to build it | No |
+
+Without the voice server everything else works: you type, and replies show as text.
+
+You need:
+
+- **Node.js 24 or later.** The repository has an `.nvmrc` for nvm.
+- **Git.**
+- **An API key for a chat model**, or a local model server (see [Choosing the chat model](#choosing-the-chat-model)).
+- **For voices:** an Apple Silicon Mac, **Python 3.11** (the voice packages are pinned and tested on 3.11; Homebrew: `brew install python@3.11`), and:
+
+| | Disk | Memory |
+| --- | --- | --- |
+| Node packages | about 200 MB | |
+| Voice Python environment | about 1.7 GB | |
+| Voice models | about 6.9 GB (four models, below) | |
+| Voice server while running | | about 3 GB with the English voice and speech recognition loaded |
+| Hub while running | | about 70–160 MB |
+| Live2D models, built | about 130 MB | |
+
+16 GB of memory is recommended for the voices. Keep about 10 GB of disk free before you start.
+
+## 1. Get the code
+
+```bash
+git clone https://github.com/Surajsm60720/nefarith.git
+cd nefarith
+```
+
+Every command in this guide runs from this folder.
+
+## 2. Install dependencies
+
+Node packages:
+
+```bash
+nvm use        # or any Node 24+ on your PATH
+npm install
+```
+
+The voice environment (Mac with Apple Silicon only). It lives in `tmp/kokoro/venv`, which git ignores. The folder name is left over from an earlier voice model.
+
+```bash
+python3.11 -m venv tmp/kokoro/venv
+tmp/kokoro/venv/bin/pip install -U pip
+tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock
+```
+
+`requirements.lock` pins every package version, so your voices sound the same as the ones they were tuned on.
+
+## 3. Configure
+
+```bash
+cp .env.example .env
+```
+
+Open `.env` and set the key for your chat model. Never commit `.env`; git already ignores it.
+
+The hub reads `.env` from the folder it is started in, so start it from the repository folder. The voice server does **not** read `.env`: set its variables in the shell that starts it.
+
+### Hub variables
+
+Only the chat key is required. Everything else has a working default.
+
+**Chat**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | none | Key for Claude, the default chat model. |
+| `NEF_MODEL_FAST` | `claude-haiku-5-5` | The Claude model every reply runs on. |
+| `NEF_MODEL_GLOSS` | `claude-haiku-5-5` | The Claude model that writes the small English line under Japanese replies. |
+| `NEF_ANTHROPIC_BASE_URL` | `ANTHROPIC_BASE_URL`, then `https://api.anthropic.com` | Send Claude calls through a gateway or proxy. |
+| `NEF_GATEWAY_HISTORY_MARK` | on | Through a gateway, the hub marks the conversation so far for caching. `0` turns that off. |
+| `NEF_CHAT_PROVIDER` | `anthropic` | Another chat backend: `openai`, `openrouter`, `gemini`, `ollama`, `lmstudio` or `custom`. |
+| `NEF_CHAT_MODEL` | none | The model for that backend. Required for anything but `anthropic`. |
+| `NEF_CHAT_BASE_URL` | the provider's own | Server address, for `ollama`, `lmstudio` and `custom` only. |
+| `OPENAI_API_KEY` | none | Key for `openai`. |
+| `OPENROUTER_API_KEY` | none | Key for `openrouter`. |
+| `GEMINI_API_KEY` | none | Key for `gemini`. |
+| `NEF_CUSTOM_LLM_KEY` | none | Key for `custom`. Optional. |
+| `NEF_CUSTOM_LLM_BASE_URL` | none | The `custom` key is sent only to this address. Set it to the same address as `NEF_CHAT_BASE_URL`. |
+
+**Voice**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_SPEECH` | `qwen` | `qwen` uses the local voice server. |
+| `NEF_KOKORO_URL` | `http://127.0.0.1:8792` | Where the hub finds the voice server. |
+| `NEF_KOKORO_HOME` | `tmp/kokoro` | Where the voice environment and models live. Set the same value for the voice server. |
+| `NEF_VOICE_PYTHON` | `$NEF_KOKORO_HOME/venv/bin/python` | The Python the hub uses to report which voice models are installed. |
+| `NEF_MOOD_DELIVERY` | `tuned` | `classic` brings back the first table of how mood changes pace, pitch and volume. |
+| `NEF_VOICE_REVISION` | none | Any new value retires every saved voice clip, for example after a voice was remade. |
+
+**Network and devices**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_PORT` | `8787` | The hub's port. The development page and the Mac app expect 8787, so change it only when running the built hub (`npm start`). |
+| `NEF_PHONE_ACCESS` | off | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. |
+| `NEF_ALLOWED_HOSTS` | none | Extra host names the hub accepts, comma-separated, such as a domain on your reverse proxy. Private addresses, `.local`, `.lan`, `.home.arpa`, `.ts.net` and bare machine names are always accepted. |
+| `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. |
+
+**Data and switches**
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_DATA_DIR` | `data` | Where the database and saved speech live, relative to the repository. |
+| `NEF_LIVE2D_DIR` | `assets/live2d` | Where the Live2D runtime and built models are. |
+| `NEF_BRIDGES` | on | `0` keeps app and window control off, whatever any app sets. |
+| `NEF_SYSTEM_CONTROLS` | on | `0` keeps volume, brightness and music control off. |
+| `NEF_CONNECTORS` | on | `0` keeps every connector off. |
+| `NEF_CONNECTOR_<ID>_<KEY>` | none | A connector's token or setting, such as `NEF_CONNECTOR_GRAFANA_TOKEN`. The browser's Settings tab shows each name under Connections. Connectors you sign in to (Google, GitHub) are set up only in the Mac app. |
+| `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`, `ELEVENLABS_BASE_URL` | none | Cloud voices. Not offered in the apps at the moment; leave them empty. |
+
+The Mac app sets `NEF_PARENT_PID` and `NEF_LAUNCHER` itself. Don't set them.
+
+### Voice server variables
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_KOKORO_PORT` | `8792` | The voice server's port. If you change it, set `NEF_KOKORO_URL` for the hub to match. |
+| `NEF_KOKORO_HOME` | `tmp/kokoro` | Same as for the hub. |
+| `NEF_STT` | `1` | `0` turns speech recognition off and frees the memory it uses. You can still type. |
+| `NEF_VOICE_ALLOW_DOWNLOAD` | off | `1` lets the server download a missing model when it starts. Normally you download with `npm run voices:download`. |
+| `NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL` | pinned | Use a different model. This drops the pinned version unless you also set the matching `…_REVISION`. |
+
+### Choosing the chat model
+
+Claude is the default: set `ANTHROPIC_API_KEY` and you're done.
+
+To use another backend, set it in `.env`:
+
+```bash
+# A hosted provider
+NEF_CHAT_PROVIDER=openrouter
+NEF_CHAT_MODEL=your-model-id
+OPENROUTER_API_KEY=your-key-here
+
+# Or a local model with Ollama
+NEF_CHAT_PROVIDER=ollama
+NEF_CHAT_MODEL=your-model-name
+NEF_CHAT_BASE_URL=http://127.0.0.1:11434
+```
+
+With Ollama, start it with a context of at least 16384 tokens (`OLLAMA_CONTEXT_LENGTH=16384 ollama serve`). Ollama cuts longer prompts silently, and the hub warns about this in its health check.
+
+A choice made in the Mac app's Settings wins over `.env`. If your `.env` change doesn't take, clear the saved choice:
+
+```bash
+curl -X PATCH http://127.0.0.1:8787/api/settings \
+  -H 'content-type: application/json' -d '{"chat": null}'
+```
+
+Keys only ever come from the environment (or the Mac app's Keychain). They're never saved in the database.
+
+## 4. Install the voice models
+
+Mac with Apple Silicon only. Downloads go to `tmp/kokoro/hf-home/hub`.
+
+```bash
+npm run voices:download    # about 6.9 GB; resumes and repairs if interrupted
+npm run voices             # what's installed, what's missing, free disk
+npm run voices:verify      # checks every file; add -- --load to load each model once
+```
+
+| Model | Size | Used for |
+| --- | --- | --- |
+| Qwen3-TTS VoiceDesign | 2.7 GB | Makes each companion's English voice from a description of her, once |
+| Qwen3-TTS (clone) | 1.7 GB | Speaks every English reply in her voice |
+| Irodori-TTS | 1.5 GB | Speaks every Japanese reply |
+| Qwen3-ASR | 1.0 GB | Turns what you say into text |
+
+To fetch one model: `npm run voices:download -- --model KEY`, where `KEY` is `qwen-design`, `qwen-clone`, `irodori` or `qwen-asr`.
+
+The voice server keeps **one speech model in memory at a time**. Switching between English and Japanese replies unloads one model and loads the other, so the first Japanese reply after English ones (or the reverse) takes a moment longer. Speech recognition is separate and stays loaded.
+
+The first time each companion speaks English, the server designs her voice and saves it in `tmp/voices/`. These five small files are what make her sound like herself. Back them up: if one is lost, a new voice is designed and she'll sound different.
+
+## 5. Add the Live2D models (optional)
+
+The companions appear on stage as 2D Live2D models. The models are sold by their creators and licensed per person, so they're not in the repository and must never be committed. Without them, each companion shows as her initial; chat and voice work the same.
+
+The list of which model each companion uses and where to get it is in the [README](../README.md#companions-on-stage-live2d). Buy or download your own copies, then:
+
+1. Put each model in `assets/live2d/models/`, as its zip or as the unpacked folder (`strawberry-angel`, `alexia`, `cincau-cincai`, `icegirl`, `tubasa-014`).
+2. Run:
+
+   ```bash
+   npm run live2d:import   # unpacks zips safely and checks each model
+   npm run live2d:fetch    # downloads the Live2D Cubism runtime for the web
+   npm run live2d:rigs     # builds each companion's recoloured model
+   ```
+
+`live2d:rigs` uses Pillow, numpy and scipy from the voice environment (`tmp/kokoro/venv`), or `python3` if that doesn't exist. On Linux, make a small venv at that path with just those three: `python3 -m venv tmp/kokoro/venv && tmp/kokoro/venv/bin/pip install pillow numpy scipy`.
+
+The models are tuned for the listed ones. Another model placed in a companion's folder may load, but her movements and colours won't fit it.
+
+Everything under `assets/live2d/` is ignored by git.
+
+## 6. Run it
+
+### With the Mac app
+
+Build it once:
+
+```bash
+apps/macos/scripts/build-app.sh
+open apps/macos/build/Nefarith.app
+```
+
+Its setup checks Node, installs packages, builds the web app, creates the voice environment and downloads the voices if you haven't already, and asks for your chat key, which it keeps in the Keychain. From then on it starts the voice server and the hub when it opens and stops them when it quits. Logs are in `~/Library/Logs/Nefarith/`.
+
+If a hub or voice server is already running in a terminal, the app uses it instead of starting its own.
+
+### Without the Mac app
+
+Build the web app once, then start the two servers in two terminals:
+
+```bash
+npm run build                                          # builds the web app into dist/web
+tmp/kokoro/venv/bin/python services/voice/serve.py     # terminal 1: voices (Mac only)
+npm start                                              # terminal 2: the hub
+```
+
+Open **http://127.0.0.1:8787**.
+
+`npm start` bundles the hub into `dist/hub/index.mjs` (well under a second) and runs it on plain Node. Without `npm run build` first there's no page to open, only the API.
+
+On Linux, skip the voice server.
+
+### For development
+
+```bash
+npm run dev
+```
+
+This runs the hub from source with live reload, plus the web app with hot reload at **http://127.0.0.1:5173**. `npm run dev:server` runs only the hub, `npm run dev:web` only the page. The voice server doesn't reload: restart it yourself after changing it.
+
+### Keeping it running on a server
+
+To keep the hub up without a terminal, run `npm start` (or `node dist/hub/index.mjs` after `npm run build:hub`) from the repository folder under your system's service manager, such as systemd on Linux or launchd on a Mac. Set the working directory to the repository so `.env` is found, and restart the service after updating.
+
+### Check it works
+
+```bash
+curl -s http://127.0.0.1:8787/api/health
+curl -s http://127.0.0.1:8792/health     # voice server
+```
+
+The hub's health shows whether the chat model and the voice server answer. The voice server's shows which models are ready.
+
+## Pairing an iPhone and other devices
+
+Any device other than the hub's own machine pairs once and gets its own token. Nothing is reachable from other devices until you turn on network access.
+
+### Reaching the hub from other devices
+
+Pick what fits your network:
+
+- **Home network.** In the Mac app: Settings › iPhone, "Let your iPhone connect". Without the Mac app, set `NEF_PHONE_ACCESS=lan` in `.env`. The hub then also listens on your network addresses, on the same port, and accepts only private addresses (`192.168.x.x`, `10.x.x.x`, `172.16–31.x.x`). Traffic on a home network isn't encrypted.
+- **Tailscale or another private network.** `NEF_PHONE_ACCESS=tailnet` accepts devices on your Tailscale network (100.64.0.0/10). Use `tailnet,lan` for both.
+- **A reverse proxy or tunnel.** Put your own proxy in front of `127.0.0.1:8787`. Requests that come through it with forwarding headers (`X-Forwarded-For`) must pair like any other device. If it reaches the hub under a public domain, add the name to `NEF_ALLOWED_HOSTS`. If your tunnel can't add forwarding headers, set `NEF_TRUST_LOOPBACK=0` so nothing is trusted just for arriving on this machine.
+- **An SSH tunnel for yourself.** `ssh -L 8787:127.0.0.1:8787 your-server` from your laptop, then open `http://127.0.0.1:8787` there. The hub treats you as its own machine.
+
+A browser on another device can open the page but can't use the microphone over plain `http://`: browsers only allow it on `https://` pages or on `127.0.0.1`. Typing works either way. To talk from another device's browser, serve the hub over HTTPS through your proxy, or use the iPhone app.
+
+### Getting a pairing code
+
+- **Mac app:** Settings › iPhone shows a QR code, a 6-digit code and a link.
+- **A browser on the hub's machine:** the Settings tab shows the same.
+- **A server without a screen:** run this on the server:
+
+  ```bash
+  curl -s -X POST http://127.0.0.1:8787/api/devices/pairing
+  ```
+
+  It answers with the 6-digit `code`, the `link` and the addresses a phone can use. A code lasts 10 minutes; asking again returns the same code while it has over 2 minutes left. With `NEF_TRUST_LOOPBACK=0`, the hub prints a code when it starts, and again when you run `kill -USR2 <hub pid>`.
+
+### Pairing
+
+- **iPhone:** open the iPhone app and scan the QR code, or open the `nefarith://pair` link on the phone. The iPhone app is built from source with Xcode; see [apps/ios/README.md](../apps/ios/README.md). It's set up for the project's own Apple developer team, so you'll pick your own team in Xcode when signing.
+- **Another browser:** open the hub's address. You'll be sent to a pairing page; enter the 6-digit code.
+
+Remove a device from Settings › iPhone on the Mac or in a browser on the hub's machine.
+
+## Your data
+
+Everything you'd miss lives in a few places in the repository folder:
+
+| Path | What's in it |
+| --- | --- |
+| `data/nefarith.sqlite` (with `-wal` and `-shm` files beside it) | Chats, memories, notes added in the app, reminders, settings, paired devices, logs |
+| `data/speech-cache/` | Saved voice clips (rebuilt on its own; no need to back up) |
+| `data/file-backups/`, `data/mcp/` | Copies of files a companion changed, so they can be undone; the working folder for MCP servers |
+| `tmp/voices/` | Each companion's designed voice |
+| `notes/` | Markdown notes you dropped in for the companions to search |
+| `.env` | Your keys and settings |
+| `assets/live2d/models/` | The Live2D models you bought |
+
+To move to another machine, set it up with this guide, stop the hub on both, and copy these over.
+
+### Backups
+
+The database is written while the hub runs, so either stop the hub and copy the `data/` folder, or take a consistent copy while it runs (needs the `sqlite3` command, built into macOS):
+
+```bash
+sqlite3 data/nefarith.sqlite ".backup 'nefarith-backup.sqlite'"
+```
+
+Copying only `nefarith.sqlite` while the hub runs can miss recent changes that are still in the `-wal` file.
+
+Keep `.env` backups somewhere private: it holds your keys.
+
+## Saved speech
+
+When you touch a companion on stage, she answers with a short line. Those lines are rendered ahead of time, while the hub is idle, and kept in `data/speech-cache/` so they play at once, even after a restart. Replies are kept in memory only.
+
+The folder is capped at **512 MB** by default (any whole number from 32 to 8192 MB). When it's full, the clips played least recently go first.
+
+- **Mac app:** Settings › Voice › Saved speech shows how much is used, changes the limit, and clears it.
+- **Without the Mac app:**
+
+  ```bash
+  curl -X PATCH http://127.0.0.1:8787/api/settings \
+    -H 'content-type: application/json' -d '{"voiceCacheMB": 1024}'
+  curl -s http://127.0.0.1:8787/api/speech-cache/stats
+  ```
+
+Lowering the limit removes the oldest clips at once. To start the saved lines over after a voice change, set `NEF_VOICE_REVISION` to any new value and restart the hub.
+
+## Updating
+
+```bash
+git pull
+npm install
+tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock   # when it changed
+npm run voices                                                         # when a model changed, then voices:download
+npm run build
+```
+
+Then restart the voice server and the hub. With the Mac app, quit and reopen it: it rebuilds the hub each time it starts. It builds the web app only when there's none, so run `npm run build` yourself after pulling. Rebuild the Mac app itself with `apps/macos/scripts/build-app.sh` when its code changed.
+
+If you changed a Live2D model, run `npm run live2d:rigs` and reload the page.
+
+## Troubleshooting
+
+**"ANTHROPIC_API_KEY is not set"** when the hub starts. `.env` is missing, the key is empty, or the hub was started from another folder. Start it from the repository folder.
+
+**The page doesn't open at 8787, or `/` answers with an error.** The web app isn't built. Run `npm run build`, then reload. (The hub's start message points at `http://127.0.0.1:5173`; that address only works while `npm run dev` runs.)
+
+**Port 8787 is already in use.** Another hub is running, perhaps one the Mac app started, or one from `npm run dev`. Stop it, or run this one with `NEF_PORT`.
+
+**She doesn't speak.** Check `curl -s http://127.0.0.1:8792/health`. If nothing answers, start the voice server. If a model shows as missing, run `npm run voices`, then `npm run voices:download`. Without the right model, the server answers 503 and the reply still shows as text.
+
+**The first Japanese reply is slow.** The server is swapping from the English model to the Japanese one. Later replies in the same language are quicker.
+
+**A companion's voice changed.** Her file in `tmp/voices/` is gone, so a new voice was designed. Restore it from a backup and set `NEF_VOICE_REVISION` to a new value so old clips aren't replayed.
+
+**Models download to the wrong place.** If `HF_HOME` or `HF_HUB_CACHE` is set in your shell, the voice tools use it instead of `tmp/kokoro/hf-home`. Unset it, or keep it consistent for the downloads and the voice server.
+
+**`pip install` fails on Linux or an Intel Mac.** The voice packages need Apple Silicon. Run Nefarith without voices there.
+
+**"Her 2D model isn't built yet."** Run `npm run live2d:fetch` and `npm run live2d:rigs`, then reload. `live2d:rigs` says which model it couldn't find.
+
+**`live2d:fetch` refuses the runtime.** Live2D released a new version and its checksum changed. Read their release notes, then run `npm run live2d:fetch -- --accept-core-update`.
+
+**A blank stage.** WebGL is off or the graphics context was lost. Use Try again, or look for `[live2d]` lines in the browser console.
+
+**The chat model I set in `.env` isn't used.** A choice saved from the Mac app wins. Clear it (see [Choosing the chat model](#choosing-the-chat-model)).
+
+**A phone can't connect.** Check that network access is on (`curl -s http://127.0.0.1:8787/api/devices/access` on the hub's machine shows `"listening": "network"`), that the phone is on the same network or tailnet, and that no firewall blocks port 8787. If the status shows an `error`, something else holds the port on the network addresses.
+
+**"Blocked a change from another page."** The hub refuses changes from other web pages open on the same machine. Use the hub's own page, or `curl` without an `Origin` header.
+
+**Ollama replies forget the start of the chat.** Its context is too small: restart it with `OLLAMA_CONTEXT_LENGTH=16384`.
+
+## Uninstalling
+
+1. Quit the Mac app, or stop the hub and voice server (Ctrl-C, or your service manager).
+2. Back up anything you want to keep (see [Your data](#your-data)).
+3. Delete the repository folder. That removes the database, voice models, voice environment and Live2D files.
+4. If you used the Mac app, also remove:
+   - the app, if you copied it elsewhere (it's built into `apps/macos/build/`);
+   - its logs: `~/Library/Logs/Nefarith/`;
+   - its preferences: `defaults delete com.nefarith.mac`;
+   - its saved keys: in Keychain Access, search for `com.nefarith` and delete the entries;
+   - its permissions, in System Settings › Privacy & Security (Microphone, Accessibility, Speech Recognition and any others you granted).
+5. On the iPhone, delete the app.

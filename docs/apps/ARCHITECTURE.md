@@ -2,6 +2,8 @@
 
 How the Nefarith surfaces fit together, which folder owns what, and the rules for changing them. Read this before editing anything under `apps/`, `services/` or `assets/brand/`.
 
+Setting Nefarith up on a new machine (requirements, every environment variable, ports, voice models, running with or without the Mac app, pairing, backups): [`docs/self-hosting.md`](../self-hosting.md) is the source of truth. Change it in the same commit as anything that changes setup.
+
 ## Surfaces
 
 | Surface | Stack | Status | Owns |

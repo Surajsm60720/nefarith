@@ -99,66 +99,42 @@ character/    companion notes
 assets/       brand/ icon sources; live2d/ local models and runtime (gitignored)
 ```
 
-## Requirements
+## Self-hosting
 
-- Node **24+** (see `.nvmrc`)
-- Anthropic API key for chat
-- For local voices: Python 3.11+, Apple Silicon (MLX)
+Everything runs on your own machine. The full guide, with every setting, pairing a phone, backups, updating, troubleshooting and uninstalling, is **[docs/self-hosting.md](docs/self-hosting.md)**. The short version:
 
-## Setup
+**You need** Node 24+, Git, and a chat model key (Claude by default; OpenAI, OpenRouter, Gemini, Ollama, LM Studio or any OpenAI-style server also work). For voices: an Apple Silicon Mac, Python 3.11, about 9 GB of disk and 16 GB of memory. On Linux the hub and web app run, without voices.
 
 ```bash
-git clone git@github.com:Surajsm60720/nefarith.git
+git clone https://github.com/Surajsm60720/nefarith.git
 cd nefarith
-nvm use            # Node 24, from .nvmrc
+nvm use                     # Node 24, from .nvmrc
 npm install
-cp .env.example .env
-```
+cp .env.example .env        # then set ANTHROPIC_API_KEY (or another backend)
 
-In `.env`, set `ANTHROPIC_API_KEY`. If your calls go through a gateway, set `NEF_ANTHROPIC_BASE_URL` too. The other values have working defaults.
-
-### Local voices (recommended)
-
-Weights and the Python venv stay under `tmp/` (gitignored). Do not commit model files.
-
-```bash
+# Voices (Apple Silicon Mac only; skip on Linux)
 python3.11 -m venv tmp/kokoro/venv
 tmp/kokoro/venv/bin/pip install -U pip
 tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock
-npm run voices:download
-tmp/kokoro/venv/bin/python services/voice/serve.py
+npm run voices:download     # about 6.9 GB
+
+npm run build               # the web app, into dist/web
 ```
 
-Keep the server running in its own terminal. It listens on `http://127.0.0.1:8792`.
+Then run the voice server and the hub in two terminals, and open http://127.0.0.1:8787:
 
-#### Voices
+```bash
+tmp/kokoro/venv/bin/python services/voice/serve.py   # voices and speech recognition, on :8792
+npm start                                            # the hub and the built page, on :8787
+```
 
-`requirements.lock` pins the exact package versions, and `services/voice/models.py` pins each model to a revision, so a fresh install sounds the same as the one it was tuned on (`requirements.txt` is the loose list the lock was made from).
+Or build the Mac app (`apps/macos/scripts/build-app.sh`, then open `apps/macos/build/Nefarith.app`): its setup does the steps above and starts both servers for you.
 
-| Command | What it does |
-| --- | --- |
-| `npm run voices` | What's downloaded, partly downloaded or missing, the folder, and disk space |
-| `npm run voices:download` | Downloads every model (resumes, and repairs broken files). `-- --model KEY` fetches one |
-| `npm run voices:verify` | Checks every file's size against the pinned list. Add `-- --load` to load each model once |
+For development, `npm run dev` runs the hub from source and the page with hot reload at http://127.0.0.1:5173.
 
-| Model | What it does |
-| --- | --- |
-| Qwen3-TTS VoiceDesign (`…-1.7B-VoiceDesign-6bit`, 2.7 GB) | Makes each companion's English reference clip from her description, once |
-| Qwen3-TTS clone (`…-0.6B-Base-4bit`, 1.7 GB) | Speaks every English reply in her designed voice |
-| Irodori-TTS v4.1 (`mlx-community/Irodori-TTS-v4.1-Small-MF-8bit`, 1.5 GB) | Speaks every Japanese reply |
-| Qwen3-ASR (`mlx-community/Qwen3-ASR-0.6B-8bit`, 1.0 GB) | Turns what you say into text |
+The companions' 2D models are bought separately; until you add them, each shows as her initial. See below.
 
-Weights go to `tmp/kokoro/hf-home/hub` (or `$NEF_KOKORO_HOME/hf-home/hub`). Each companion's designed voice is saved in `tmp/voices/`; those aren't models, and nothing above deletes or remakes them. If one is missing, the server designs a new voice the first time she speaks, and she'll sound different; `npm run voices` says so. Overriding a model (`NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL`) drops its pin unless you also set the matching `*_REVISION`.
-
-Every request carries the companion's voice design; without one the server answers 400. If the model a reply needs isn't downloaded (the Qwen clone for English, Irodori for Japanese), it answers 503 and says so; the text reply still shows. (`tmp/kokoro` and the `NEF_KOKORO_*` variables are names kept from an earlier voice model, so existing downloads stay where they are.)
-
-The server also transcribes speech: `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`, with Qwen3-ASR loading in the background; `/health` shows it under `stt`. Turn transcription off with `NEF_STT=0`.
-
-Without the voice server, chat still works; **Say that** has nothing to play.
-
-With transcription ready you can talk instead of typing: tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type in the box; tap it again, press Escape or leave the tab to stop. Outside that, hold Space while the message box is empty to say one thing (once it has text, Space types). Speech is heard as English or Japanese only, and calling a companion by her full or short name ("Hey Amy", "can I talk to Yuri", "Capella, look", 「ユリ、ちょっと見て」) brings her on stage, and so does a short name you picked. What you say is saved as your message, marked with a small mic; the audio isn't kept.
-
-### Companions on stage (Live2D)
+## Companions on stage (Live2D)
 
 The cast appears on stage as 2D Live2D models, driven by moods, gaze, blink, breathing, and lip sync; each model is recoloured to its companion's design when it's built (how each one should look is in [`character/appearance.md`](character/appearance.md)). Until her model is built, a companion shows as her initial with a note saying how to build it; chat and voice work either way.
 
@@ -174,37 +150,9 @@ The models aren't in this repository and are never committed: each one is licens
 
 Credits: [`apps/web/src/live2d/README.md`](apps/web/src/live2d/README.md).
 
-Set up, with the voice venv's Python available (the build uses Pillow, numpy, and scipy from it):
+Put them in `assets/live2d/models/`, then run `npm run live2d:import`, `npm run live2d:fetch` and `npm run live2d:rigs`. Steps and fixes: [docs/self-hosting.md › Add the Live2D models](docs/self-hosting.md#5-add-the-live2d-models-optional). Everything under `assets/live2d/` is gitignored.
 
-1. Put each model in `assets/live2d/models/<folder>/`, either as the unpacked folder (`strawberry-angel`, `alexia`, `cincau-cincai`, `icegirl`, `tubasa-014`) or as the zip, then run `npm run live2d:import`. It unpacks zips safely (nothing in them is run) and writes a `report.json` per model listing its files and whether it loads.
-2. `npm run live2d:fetch` downloads the Live2D Cubism Core for Web and the Cubism Web Framework into `assets/live2d/vendor/`.
-3. `npm run live2d:rigs` builds each companion's recoloured model into `assets/live2d/build/`.
-
-Everything under `assets/live2d/` is gitignored.
-
-Troubleshooting:
-
-- **"Her 2D model isn't built yet":** `assets/live2d/build/index.json` doesn't list her, or the Core is missing. Run `npm run live2d:fetch` and `npm run live2d:rigs`, then reload; `live2d:rigs` says which model it couldn't find under `models/` and why.
-- **`live2d:fetch` refuses the Core:** Live2D updated it and its checksum changed. Check their release notes, then run `npm run live2d:fetch -- --accept-core-update`.
-- **"Her 2D model didn't load" / a blank stage:** WebGL is off or the GPU context was lost; use **Try again**, or check the browser console for `[live2d]` lines.
-
-### Run the hub
-
-```bash
-npm run dev
-```
-
-- Page: http://127.0.0.1:5173/
-- API: http://127.0.0.1:8787/
-
-Production-shaped serve:
-
-```bash
-npm run build
-npm start
-```
-
-### Quick reference
+## Quick reference
 
 Everyday start, in two terminals:
 
@@ -215,7 +163,7 @@ npm run dev                                          # hub + page
 
 | When | Run |
 | --- | --- |
-| After pulling changes | Restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. |
+| After pulling changes | `npm install`, then restart both of the above. The hub and page reload on their own while running, but the voice server doesn't. With `npm start` or the Mac app, also run `npm run build`. |
 | Voices missing or broken | `npm run voices`, then `npm run voices:download` |
 | After adding or changing a 2D model in `assets/live2d/models/` | `npm run live2d:rigs`, then reload the page |
 | A downloaded model is a zip | Put it in `assets/live2d/models/`, then `npm run live2d:import` and `npm run live2d:rigs` |
@@ -227,6 +175,8 @@ npm run dev                                          # hub + page
 | Personality check (costs a few cents) | `node --import tsx tools/personality/check.mjs --judge` |
 | Before pushing | `npm test`, `npm run typecheck`, `npm run build` |
 
+The voice server's own API, for checks: `GET /health` shows which models are ready (`stt` for speech recognition). `POST /v1/audio/transcribe?lang=en|ja` with a 16 kHz mono 16-bit WAV returns `{text, lang, ms}`. A speech request without the companion's voice design gets 400; one whose model isn't downloaded (the Qwen clone for English, Irodori for Japanese) gets 503, and the reply still shows as text.
+
 ## Usage
 
 1. Open the Mac app (or the page) and talk to Nefarith, or tap a companion on the cast strip. Each one greets you in her own way.
@@ -235,6 +185,7 @@ npm run dev                                          # hub + page
 4. Drop markdown files into `notes/`. The companions search them when your message matches.
 5. Replies are spoken as they arrive; the Script view replays any line in the speaker's voice.
 6. **EN | JP** switches reply language and voices. **Logs** shows timing, tokens, and cost.
+7. To talk instead of typing (once the voice server's speech recognition is ready), tap the mic beside the message box and talk hands-free. It sends when you pause, listens again after each reply, and pauses while you type; tap it again, press Escape or leave the tab to stop. Or hold Space while the message box is empty to say one thing. Speech is heard as English or Japanese, and calling a companion by her full or short name ("Hey Amy", "Capella, look", 「ユリ、ちょっと見て」) brings her on stage. What you say is saved as your message, marked with a small mic; the audio isn't kept.
 
 ## Checks
 
