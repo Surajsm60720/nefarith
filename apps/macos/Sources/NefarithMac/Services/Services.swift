@@ -155,13 +155,14 @@ final class Services {
 
     /// The hub runs as one prebuilt file on plain node (tools/hub/build.mjs, well under a second):
     /// no tsx wrapper process, no transform cache. Built before every start, so it always matches
-    /// the source; source maps make its stack traces name apps/hub/*.ts. If the build fails, the
+    /// the source. No source maps here (they cost ~30 MB over a long run); `npm start` has them for
+    /// debugging. If the build fails, the
     /// hub runs from source through tsx as before, with the heap flags in NODE_OPTIONS so they
     /// reach the hub itself, not only tsx's wrapper.
     static func hubLaunch(node: String, repo: URL, environment: [String: String]) async -> HubLaunch {
         let built = await Shell.run(node, ["tools/hub/build.mjs"], cwd: repo, environment: environment, timeout: 60)
         if built.status == 0, FileManager.default.fileExists(atPath: repo.appending(path: "dist/hub/index.mjs").path) {
-            return HubLaunch(arguments: ["--enable-source-maps"] + hubHeapFlags + ["dist/hub/index.mjs"])
+            return HubLaunch(arguments: hubHeapFlags + ["dist/hub/index.mjs"])
         }
         let reason = built.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? "exit \(built.status)"
         let options = ([environment["NODE_OPTIONS"]].compactMap { $0 } + hubHeapFlags).joined(separator: " ")
