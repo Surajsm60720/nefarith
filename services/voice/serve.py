@@ -447,12 +447,15 @@ PIECE_GAP_S = 0.12
 # once it is rendered whole, so this is the wait before she speaks. Later pieces may each be 1.5 times the
 # one before (render_guard.ramp_pieces), so each is ready before the one playing ends.
 FIRST_PIECE_CHARS = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS", "40"))
+# Irodori's first piece is longer: it costs about 1.3 s a piece whatever its length (and 0.036 s per
+# spoken character), so short Japanese pieces each ended before the next was ready, a gap at every join.
+FIRST_PIECE_CHARS_JA = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS_JA", "60"))
 
 
-def reply_pieces(text: str, streamed: bool, checked: bool = True) -> list[str]:
+def reply_pieces(text: str, streamed: bool, checked: bool = True, first_chars: int = FIRST_PIECE_CHARS) -> list[str]:
     """The pieces a reply is rendered in: short first when it streams through the pitch check."""
     if streamed and checked:
-        return ramp_pieces(text, PIECE_CHARS, FIRST_PIECE_CHARS)
+        return ramp_pieces(text, PIECE_CHARS, first_chars)
     return clone_pieces(text, PIECE_CHARS)
 
 
@@ -799,7 +802,7 @@ def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: 
     model = tts.get("irodori")
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
     check = (STEADY and checked) or bool(target)
-    pieces = reply_pieces(text, streamed, STEADY and checked)
+    pieces = reply_pieces(text, streamed, STEADY and checked, FIRST_PIECE_CHARS_JA)
     settle = (lambda verdict: abs(verdict.hz - target) <= IRODORI_BAND_HZ) if target else (lambda verdict: True)
     for index, piece in enumerate(pieces):
         if index:
