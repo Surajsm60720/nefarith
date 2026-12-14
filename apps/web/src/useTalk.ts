@@ -132,5 +132,8 @@ export function useTalk(options: Options) {
     /** Stop listening, as Escape does. */
     stop: () => controller.escape(),
     dismissNotice: () => controller.dismissNotice(),
+    /** A touch line wants her voice: conversation mode stops listening until `lineDone` (false: the owner is talking). */
+    holdForLine: () => controller.holdForLine(),
+    lineDone: () => controller.lineDone(),
   };
 }

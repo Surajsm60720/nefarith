@@ -480,6 +480,51 @@ describe("conversation mode", () => {
     assert.equal(mics.length, 1); // the same mic, no new prompt
   });
 
+  it("a touch line stops the listen before anything's said, and listening comes back once it's done", async () => {
+    const { controller, mics, submitted, advance, state } = setup();
+    controller.tap();
+    await advance(REOPEN_MS);
+    assert.equal(state().phase, "listening");
+    mics[0]!.feed(0.002, 400); // the room, nobody talking yet
+    assert.equal(controller.holdForLine(), true);
+    assert.equal(state().phase, "idle");
+    assert.equal(state().conversation, true);
+    assert.equal(mics[0]!.recording, false);
+    // Her line plays for a while: the mic stays shut, however long.
+    await advance(REOPEN_MS * 20);
+    assert.equal(state().phase, "idle");
+    controller.lineDone();
+    await advance(REOPEN_MS);
+    assert.equal(state().phase, "listening");
+    assert.equal(mics.length, 1); // the same held mic
+    assert.equal(submitted.length, 0); // nothing of the line was sent as the owner's words
+  });
+
+  it("a touch line while the owner is talking isn't said: their words go on being heard", async () => {
+    const { controller, mics, submitted, state } = setup();
+    controller.tap();
+    await tick();
+    mics[0]!.feed(0.002, 300);
+    mics[0]!.feed(0.08, 600); // they've started
+    assert.equal(controller.holdForLine(), false);
+    assert.equal(state().phase, "listening");
+    mics[0]!.feed(0.08, 400);
+    mics[0]!.feed(0.002, 900);
+    await tick();
+    assert.equal(submitted.length, 1);
+  });
+
+  it("a touch line outside conversation mode holds nothing open", async () => {
+    const { controller, advance, state } = setup();
+    assert.equal(controller.holdForLine(), true);
+    await advance(REOPEN_MS * 3);
+    assert.equal(state().phase, "idle");
+    controller.lineDone();
+    await advance(REOPEN_MS * 3);
+    assert.equal(state().phase, "idle");
+    assert.equal(state().conversation, false);
+  });
+
   it("closes a mic that opens after conversation mode was turned off", async () => {
     const opening = deferred<Mic>();
     const { controller, advance, state } = setup({ openMic: () => opening.promise });

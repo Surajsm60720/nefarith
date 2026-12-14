@@ -115,6 +115,10 @@ export class TalkController {
   private watchGen = 0;
   /** What the next message says she was cut off from. */
   private interrupt: InterruptPayload | null = null;
+  /** The owner has started talking in this capture (the detector heard speech). */
+  private heard = false;
+  /** A touch line is playing in conversation mode: the mic stays shut until it's done (`lineDone`). */
+  private lineHold = false;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (id: unknown) => void;
 
@@ -257,7 +261,30 @@ export class TalkController {
   /** Conversation mode may listen now. */
   private mayListen() {
     const { busy, paused, canTalk, visible, typing } = this.ctx;
-    return !busy && !paused && canTalk && visible && !typing;
+    return !busy && !paused && canTalk && visible && !typing && !this.lineHold;
+  }
+
+  /**
+   * She was touched and has a line while conversation mode listens: stop this listen (nothing has been
+   * said yet), so her mic doesn't take her line for the owner, and keep it shut until `lineDone`.
+   * Then it listens again as after a reply. False when the owner is already talking: the line waits
+   * for nothing and isn't said. True (and nothing to do) when the mic isn't listening.
+   */
+  holdForLine(): boolean {
+    if (this.isCapturing()) {
+      if (this.heard || this.holding) return false;
+      this.cancel();
+    }
+    this.lineHold = true;
+    this.sync();
+    return true;
+  }
+
+  /** Her touch line is over (played or not): conversation mode may listen again. */
+  lineDone() {
+    if (!this.lineHold) return;
+    this.lineHold = false;
+    this.sync();
   }
 
   dismissNotice() {
@@ -383,6 +410,9 @@ export class TalkController {
     this.watchGen += 1;
     this.interrupt = this.deps.cutOff?.() ?? null;
     this.state = { ...this.state, ducked: false };
+    // Talking over her: they're talking now, whatever she was saying.
+    this.heard = true;
+    this.lineHold = false;
     // A reply still streaming in is let go: its outcome no longer decides anything here.
     this.sending = null;
     this.clearReopen();
@@ -438,6 +468,7 @@ export class TalkController {
       if (gen !== this.gen) return;
       this.deps.meter(level);
       const event = vad.push(level, ms);
+      if (event === "speech") this.heard = true;
       if (this.capture && this.capture.seconds >= MAX_CLIP_SECONDS) {
         void this.finish();
         return;
@@ -455,6 +486,7 @@ export class TalkController {
     if (this.state.phase !== "idle") return;
     this.stopWatch();
     const gen = ++this.gen;
+    this.heard = false;
     // "Didn't catch that" stays up while conversation mode listens again.
     const keep = mode === "conversation" && this.state.notice === "silence";
     this.set({ mode, phase: "opening", notice: keep ? "silence" : null });

@@ -63,7 +63,7 @@ import { StreamPlayer } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { stageAgentFor } from "./stageHold.ts";
 import type { StageTouch } from "./stageTouch.ts";
-import { fetchTouchLine, playTouchClip, readingMs, reportTouchResult } from "./touchVoice.ts";
+import { fetchTouchLine, playTouchClip, playTouchMedia, readingMs, reportTouchResult, TOUCH_WAIT_MAX_MS } from "./touchVoice.ts";
 import { isTalkError, talkLine, type SubmitFailure, type SubmitResult } from "./talk.ts";
 import { MicButton } from "./TalkControls.tsx";
 import { parseCameraModeEvent, showCameraButton, stopCameraMode } from "./cameraMode.ts";
@@ -1197,6 +1197,7 @@ export default function App() {
     }
     playerRef.current?.stop();
     playerRef.current = null;
+    touchMediaStop.current?.();
     playingIdRef.current = null;
     heardClips.current.clear();
     setDucked(false);
@@ -1406,6 +1407,8 @@ export default function App() {
 
   /** Something is speaking or about to (a reply, a replay, a turn on its way): a nudge waits. */
   const speechBusy = useRef<() => boolean>(() => false);
+  /** Her reply (or a reminder) is under way: words coming, being said, or the owner's being caught. Not listening. */
+  const replyBusy = useRef<() => boolean>(() => false);
 
   /**
    * One speaker at a time: this machine plays her voice only while it's the device the owner
@@ -1458,56 +1461,79 @@ export default function App() {
   /** Her line for a touch on stage, while it's up: shown in the dialogue box, never saved to the chat. */
   const [touchSaid, setTouchSaid] = useState<{ line: string; gloss: string | null } | null>(null);
   const touchSaying = useRef(false);
+  /** A touch that came while her last line was still on its way: said right after it (the newest one). */
+  const touchWaiting = useRef<{ touch: StageTouch; at: number } | null>(null);
 
   /**
    * She was touched on stage (stageTouch.ts) and wants to say something: her
-   * line from the hub's table, in her voice when Voice is on here. Only while
-   * nothing else is going on; anything that starts speaking stops it.
+   * line from the hub's table, in her voice when Voice is on. Every touch line
+   * is said, on this Mac (it was touched here, wherever her replies go), unless
+   * she's answering: a reply in progress wins, and the touch gets only her face.
+   * In conversation mode the mic waits while she says it, then listens again.
+   * Anything that starts speaking stops it.
    */
-  async function onStageTouch(touch: StageTouch) {
-    const at = performance.now();
+  async function onStageTouch(touch: StageTouch, at = performance.now()) {
     const ms = () => performance.now() - at;
-    if (touchSaying.current || speechBusy.current() || nudgeSpeech.current.size() > 0) {
-      const why = touchSaying.current ? "a line was already on its way" : talk.phase === "listening" ? "listening" : "busy";
-      return reportTouchResult({ outcome: "skipped", reason: why, ms: ms() });
-    }
     if (touch.agentId !== stageAgentRef.current) return reportTouchResult({ outcome: "skipped", reason: "not the one on stage", ms: ms() });
+    if (touchSaying.current) {
+      // Her last line is still coming or playing: this one follows it.
+      if (touchWaiting.current) reportTouchResult({ outcome: "skipped", reason: "a newer touch came", ms: performance.now() - touchWaiting.current.at });
+      touchWaiting.current = { touch, at };
+      return;
+    }
+    if (replyBusy.current() || nudgeSpeech.current.size() > 0) return reportTouchResult({ outcome: "skipped", reason: "she's answering", ms: ms() });
+    // Conversation mode listening: the mic waits while she says it (unless the owner has started talking).
+    if (!talk.holdForLine()) return reportTouchResult({ outcome: "skipped", reason: "you were talking", ms: ms() });
     touchSaying.current = true;
     const token = speechToken.current;
     try {
       const said = await fetchTouchLine(touch, voiceLocale);
       if (!said) return reportTouchResult({ outcome: "failed", reason: "no line from the hub", ms: ms() });
-      if (token !== speechToken.current || speechBusy.current()) return reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "busy", ms: ms() });
+      if (token !== speechToken.current || replyBusy.current()) {
+        return reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
+      }
       setTouchSaid({ line: said.line, gloss: said.gloss });
       setCaption(said.line);
       let spoke = false;
-      const ctx = said.clip && voiceOnRef.current && voiceHereRef.current ? await audioIfAllowed() : null;
-      if (!ctx) {
-        const why = !said.clip ? "no clip" : !voiceOnRef.current ? "voice off" : !voiceHereRef.current ? "voice on another device" : `sound ${audioCtx.current?.state ?? "not started"}`;
-        reportTouchResult({ clip: said.clip, outcome: "failed", reason: why, ms: ms() });
-      }
-      if (ctx && said.clip && token === speechToken.current) {
+      if (!said.clip) reportTouchResult({ outcome: "failed", reason: "no voice for the line", ms: ms() });
+      else if (!voiceOnRef.current) reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "voice is off", ms: ms() });
+      else {
         setSpeaking(true);
         if (isCastAgentId(touch.agentId)) setSpeakingAgentId(touch.agentId);
-        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        spoke = await playTouchClip(
-          ctx,
-          said.clip,
-          (frame) => {
-            if (token !== speechToken.current) return;
-            if (frame.amp > 0 || frame.mouth) showPresence({ state: "speaking", emotion: "default", line: "Speaking…", amp: frame.amp, mouth: frame.mouth });
-          },
-          (player) => {
-            playerRef.current = player;
-          },
-          reduced,
-        );
-        reportTouchResult({ clip: said.clip, outcome: spoke ? "played" : "failed", reason: spoke ? undefined : "the clip didn't play", ms: ms() });
+        const ctx = await audioIfAllowed();
+        if (ctx && token === speechToken.current) {
+          const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          spoke = await playTouchClip(
+            ctx,
+            said.clip,
+            (frame) => {
+              if (token !== speechToken.current) return;
+              if (frame.amp > 0 || frame.mouth) showPresence({ state: "speaking", emotion: "default", line: "Speaking…", amp: frame.amp, mouth: frame.mouth });
+            },
+            (player) => {
+              playerRef.current = player;
+            },
+            reduced,
+          );
+        }
+        // Web Audio wouldn't start (no tap yet, or the page's sound is stuck): a plain audio element still can.
+        let via = "web audio";
+        if (!spoke && token === speechToken.current) {
+          via = ctx ? "audio element, after web audio didn't start" : `audio element, web audio ${audioCtx.current?.state ?? "not started"}`;
+          spoke = await playTouchMedia(said.clip, (stop) => {
+            touchMediaStop.current = stop;
+          });
+          touchMediaStop.current = null;
+        }
+        if (spoke) reportTouchResult({ clip: said.clip, outcome: "played", reason: via === "web audio" ? undefined : via, ms: ms() });
+        else if (token !== speechToken.current) reportTouchResult({ clip: said.clip, outcome: "skipped", reason: "she's answering", ms: ms() });
+        else reportTouchResult({ clip: said.clip, outcome: "failed", reason: `didn't play (${via})`, ms: ms() });
       }
-      // No voice (off, elsewhere, or too slow): the line stays up long enough to read.
+      // No voice (off, or it never came): the line stays up long enough to read.
       if (!spoke && token === speechToken.current) await new Promise((resolve) => setTimeout(resolve, readingMs(said.line)));
     } finally {
       touchSaying.current = false;
+      talk.lineDone();
       if (token === speechToken.current) {
         setCaption("");
         setTouchSaid(null);
@@ -1517,8 +1543,17 @@ export default function App() {
       } else {
         setTouchSaid(null);
       }
+      const next = touchWaiting.current;
+      touchWaiting.current = null;
+      if (next) {
+        // A touch from a while ago is stale: her face answered it at the time.
+        if (performance.now() - next.at < TOUCH_WAIT_MAX_MS) void onStageTouch(next.touch, next.at);
+        else reportTouchResult({ outcome: "skipped", reason: "waited too long", ms: performance.now() - next.at });
+      }
     }
   }
+  /** Stops a touch line playing through an audio element (the fallback), if one is. */
+  const touchMediaStop = useRef<(() => void) | null>(null);
 
   /** Run `go` on the owner's next click, tap or key press, with sound unlocked inside it. */
   const waitingForGesture = useRef<(() => void)[]>([]);
@@ -2001,16 +2036,13 @@ export default function App() {
   }, [talk.conversation]);
 
   talkSendingRef.current = talk.phase === "sending";
+  replyBusy.current = () =>
+    streaming || talkSendingRef.current || talk.transcribing || pendingSpeech.current > 0 || sourceRef.current !== null || speaking;
   speechBusy.current = () =>
-    streaming ||
-    talkSendingRef.current ||
+    replyBusy.current() ||
     // Hands-free listening counts too: she waits rather than talk into the open mic.
     talk.phase === "listening" ||
-    talk.phase === "opening" ||
-    talk.transcribing ||
-    pendingSpeech.current > 0 ||
-    sourceRef.current !== null ||
-    speaking;
+    talk.phase === "opening";
   const busyNow = streaming || talk.phase === "sending";
   /** Seats at the table still waiting their turn this round. */
   const tableWaiting = roundtable ? waitingSeats(round, voiceOn) : [];

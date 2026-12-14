@@ -31,10 +31,22 @@ const count = Number(opt("count", "30"));
 const scenes = opt("scenes", "idle,conversation").split(",");
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Set when the hub was out of reach (the app was reopened): results kept before it are gone, so that batch is done again. */
+let restarted = false;
+
 async function results(since) {
-  const res = await fetch(`${base}/api/stage/touch-results?since=${since}`);
-  if (!res.ok) throw new Error(`touch-results: ${res.status} (is the hub new enough?)`);
-  return res.json();
+  // The hub may be restarting (the app was reopened): wait for it rather than give up.
+  for (let i = 0; ; i++) {
+    if (i > 0) restarted = true;
+    try {
+      const res = await fetch(`${base}/api/stage/touch-results?since=${since}`);
+      if (res.status === 404) throw new Error("touch-results: 404 (is the hub new enough?)");
+      if (res.ok) return await res.json();
+    } catch (error) {
+      if (String(error).includes("404") || i > 150) throw error;
+    }
+    await wait(2000);
+  }
 }
 
 /** A silent 16-bit mono WAV, for a microphone that hears nothing. */
@@ -196,10 +208,16 @@ async function web() {
         if (scene === "conversation") await conversationOn(b);
         const kind = plan[step++ % plan.length];
         attempts += 1;
+        restarted = false;
         const row = { agent, ...(await touchOnce(b, kind, scene)) };
+        if (restarted) {
+          console.log(`${scene.padEnd(12)} ${agent.padEnd(9)} ${kind.padEnd(6)} (the hub restarted meanwhile: not counted)`);
+          attempts -= 1;
+          continue;
+        }
         rows.push(row);
         if (row.asked) asked += 1;
-        console.log(`${scene.padEnd(12)} ${String(row.agent).padEnd(9)} ${kind.padEnd(6)} ${row.asked ? (row.played ? "played" : `NOT played: ${row.why}`) : "no line asked (her face only)"}`);
+        console.log(`${scene.padEnd(12)} ${String(row.agent).padEnd(9)} ${kind.padEnd(6)} mic ${String(row.mic ?? "?").padEnd(9)} ${row.asked ? (row.played ? "played" : `NOT played: ${row.why}`) : "no line asked (her face only)"}`);
         await wait(3000);
       }
       if (scene === "conversation") await conversationOff(b);
@@ -240,6 +258,8 @@ async function touchOnce(b, kind, scene) {
   const z = await b.evalJs(`JSON.parse(JSON.stringify(window.__moodStage?.zones ?? null))`);
   if (!z) return { asked: false };
   const mark = await b.evalJs(`({ t: performance.now(), sounds: window.__touchCheck.sounds.length, asks: window.__touchCheck.asks.length })`);
+  // What the mic was doing as she was touched: the conversation scene's touches land while it listens.
+  const mic = (await micState(b))?.phase ?? "?";
   const since = Date.now();
   const mid = (box) => ({ x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 });
   const tap = async ({ x, y }) => {
@@ -252,19 +272,11 @@ async function touchOnce(b, kind, scene) {
   if (kind === "face") await tap(mid(z.face));
   else if (kind === "chest") await tap(mid(z.chest));
   else if (kind === "belly") await tap(mid(z.belly));
-  else if (kind === "arm") await tap({ x: z.arm.left + (z.arm.right - z.arm.left) * 0.06, y: z.arm.top + (z.chest.top - z.arm.top) * 0.5 });
-  else if (kind === "pat") {
-    // A rub over her head.
-    const { x, y } = mid(z.head);
-    const w = (z.head.right - z.head.left) * 0.3;
-    await b.mouse("mouseMoved", x, y);
-    await b.mouse("mousePressed", x, y, 1);
-    for (let i = 0; i < 40; i++) {
-      await b.mouse("mouseMoved", x + (i % 2 ? w : -w), y, 1);
-      await wait(30);
-    }
-    await b.mouse("mouseReleased", x, y);
-  } else if (kind === "drag") {
+  // Her arm: beside her body, at chest height.
+  else if (kind === "arm") await tap({ x: (z.arm.left + z.chest.left) / 2, y: (z.chest.top + z.chest.bottom) / 2 });
+  // A tap on her head is a short pat.
+  else if (kind === "pat") await tap(mid(z.head));
+  else if (kind === "drag") {
     const { x, y } = mid(z.chest);
     await b.mouse("mouseMoved", x, y);
     await b.mouse("mousePressed", x, y, 1);
@@ -283,15 +295,15 @@ async function touchOnce(b, kind, scene) {
     result = got.results.find((r) => r.from === "mac") ?? null;
     if (!result && i === 12) {
       const asks = await b.evalJs(`window.__touchCheck.asks.length`);
-      if (asks === mark.asks) return { kind, scene, asked: false };
+      if (asks === mark.asks) return { kind, scene, mic, asked: false };
     }
   }
   const sounds = await b.evalJs(`window.__touchCheck.sounds.slice(${mark.sounds}).filter((s) => s.seconds >= 0.3)`);
-  if (!result) return { kind, scene, asked: true, played: false, why: "nothing reported" };
+  if (!result) return { kind, scene, mic, asked: true, played: false, why: "nothing reported" };
   const heard = sounds.some((s) => s.state === "running" || s.state === "media");
   const played = result.outcome === "played" && heard;
   const why = result.outcome === "played" && !heard ? "reported played but no sound started" : `${result.outcome}${result.reason ? `: ${result.reason}` : ""}`;
-  return { kind, scene, asked: true, played, why, byDesign: /answering|reply/.test(result.reason ?? "") };
+  return { kind, scene, mic, asked: true, played, why, byDesign: /answering|reply/.test(result.reason ?? "") };
 }
 
 // ---------------- ios: the iPhone app in the simulator ----------------
@@ -314,32 +326,46 @@ async function ios() {
   const perScene = Math.ceil(count / scenes.length);
   try {
     for (const scene of scenes) {
-      try {
-        sim("terminate", udid, app);
-      } catch {}
-      const launch = ["launch", udid, app, "-NefDevHub", base, "-NefTouchTest", String(perScene), "-NefTouchTestGapMs", "2600", "-NefTouchTestDelay", "14"];
-      if (scene === "conversation") {
-        const thread = opt("thread", null) ?? (await firstThread());
-        launch.push("-NefTalkThread", thread, "-NefTalkTestWav", silentWav(600));
-      }
-      const since = Date.now();
-      sim(...launch);
-      // Each touch: the line, her voice (a few seconds), the gap.
-      const deadline = Date.now() + 40_000 + perScene * 15_000;
-      let got = { results: [] };
-      while (Date.now() < deadline) {
-        await wait(1500);
-        got = await results(since);
-        if (got.results.length >= perScene) break;
-      }
-      for (const r of got.results.slice(0, perScene)) {
-        const row = { scene, agent: r.clip?.split(".")[0] ?? "?", kind: r.clip?.split(".")[1] ?? "?", asked: true, played: r.outcome === "played", why: `${r.outcome}${r.reason ? `: ${r.reason}` : ""} (via ${r.via})`, byDesign: /answering|reply/.test(r.reason ?? "") };
-        rows.push(row);
-        console.log(`${scene.padEnd(12)} ${row.agent.padEnd(9)} ${row.kind.padEnd(6)} ${row.played ? "played" : `NOT played: ${row.why}`}`);
-      }
-      for (let i = got.results.length; i < perScene; i++) {
-        rows.push({ scene, asked: true, played: false, why: "nothing reported" });
-        console.log(`${scene.padEnd(12)} ?         ?      NOT played: nothing reported`);
+      // A conversation's first listen waits 30 s for the owner to start, then ends: its touches come in
+      // launches of five, each starting right after the conversation does.
+      const batch = scene === "conversation" ? 5 : perScene;
+      for (let done = 0, tries = 0; done < perScene; done += batch) {
+        const n = Math.min(batch, perScene - done);
+        restarted = false;
+        try {
+          sim("terminate", udid, app);
+        } catch {}
+        const launch = ["launch", udid, app, "-NefDevHub", base, "-NefTouchTest", String(n), "-NefTouchTestGapMs", "1500", "-NefTouchTestStart", String(scenes.indexOf(scene) * 7 + done)];
+        if (scene === "conversation") {
+          const thread = opt("thread", null) ?? (await firstThread());
+          launch.push("-NefTouchTestDelay", "4", "-NefTalkThread", thread, "-NefTalkTestWav", silentWav(600));
+        } else {
+          launch.push("-NefTouchTestDelay", "10");
+        }
+        const since = Date.now();
+        sim(...launch);
+        // Each touch: the line, her voice (a few seconds), the gap.
+        const deadline = Date.now() + 45_000 + n * 15_000;
+        let got = { results: [] };
+        while (Date.now() < deadline) {
+          await wait(1500);
+          got = await results(since);
+          if (got.results.length >= n) break;
+        }
+        if (restarted && tries++ < 4) {
+          console.log(`${scene.padEnd(12)} (the hub restarted meanwhile: this batch again)`);
+          done -= batch;
+          continue;
+        }
+        for (const r of got.results.slice(0, n)) {
+          const row = { scene, agent: r.clip?.split(".")[0] ?? "?", kind: r.clip?.split(".")[1] ?? "?", asked: true, played: r.outcome === "played", why: `${r.outcome}${r.reason ? `: ${r.reason}` : ""} (via ${r.via ?? "page"})`, byDesign: /answering|reply/.test(r.reason ?? "") };
+          rows.push(row);
+          console.log(`${scene.padEnd(12)} ${row.agent.padEnd(9)} ${row.kind.padEnd(6)} ${row.played ? "played" : `NOT played: ${row.why}`}`);
+        }
+        for (let i = got.results.length; i < n; i++) {
+          rows.push({ scene, asked: true, played: false, why: "nothing reported" });
+          console.log(`${scene.padEnd(12)} ?         ?      NOT played: nothing reported`);
+        }
       }
     }
   } finally {

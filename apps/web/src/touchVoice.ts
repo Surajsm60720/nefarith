@@ -81,7 +81,50 @@ export function readingMs(line: string): number {
  * The voice gets this long to start; after that she just shows the line. Long
  * enough for a clip the hub is still rendering (a line not yet on disk).
  */
-export const TOUCH_VOICE_WAIT_MS = 15_000;
+export const TOUCH_VOICE_WAIT_MS = 30_000;
+
+/** A touch that waited for the line before it is said only this soon after it: later, her face answered it. */
+export const TOUCH_WAIT_MAX_MS = 8_000;
+
+/**
+ * Play her line's clip through a plain audio element: the fallback when the
+ * page's Web Audio won't start (a browser that wants a tap first, a context
+ * stuck suspended). No lip sync. Resolves true once it has played through.
+ * `onStop` gets a function that stops it.
+ */
+export function playTouchMedia(url: string, onStop?: (stop: () => void) => void): Promise<boolean> {
+  return new Promise((resolve) => {
+    let started = false;
+    let settled = false;
+    const el = new Audio();
+    const finish = (played: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      el.onended = el.onerror = el.onplaying = null;
+      if (!played) {
+        el.pause();
+        el.removeAttribute("src");
+      }
+      resolve(played);
+    };
+    const timer = setTimeout(() => {
+      if (!started) finish(false);
+    }, TOUCH_VOICE_WAIT_MS);
+    onStop?.(() => finish(false));
+    el.onplaying = () => {
+      started = true;
+    };
+    el.onended = () => finish(started);
+    el.onerror = () => finish(false);
+    el.src = url;
+    try {
+      void el.play().catch(() => finish(false));
+    } catch {
+      finish(false);
+    }
+  });
+}
 
 /**
  * Play her line's clip, calling `onFrame` every animation frame with her
