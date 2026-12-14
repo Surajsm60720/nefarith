@@ -10,6 +10,7 @@ import { refreshConnection, setSpeakReplies, unlink, useApp } from '../state'
 import { talk } from '../talk'
 import { hex, space } from '../theme'
 import { languageTitle, useHubResource, type CastMember, type SharedSettings } from './settings/shared'
+import { SavedSpeechSection } from './settings/SavedSpeechSection'
 import { TalkOverSection } from './settings/TalkOverSection'
 
 /**
@@ -160,6 +161,8 @@ export function SettingsScreen() {
           last
         />
       </Section>
+
+      <SavedSpeechSection />
 
       <ActionButtonCard lastUsed={actionUsed} />
 

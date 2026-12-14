@@ -35,6 +35,22 @@ struct HubSettings: Decodable, Sendable {
     let voiceCacheMB: ResolvedInt?
 }
 
+/// Saved speech: touch lines on disk, replies in memory.
+struct SpeechCacheStats: Decodable, Sendable {
+    struct Disk: Decodable, Sendable {
+        let clips: Int
+        let mb: Double
+        let limitMB: Double
+    }
+    struct Memory: Decodable, Sendable {
+        let clips: Int
+        let mb: Double
+    }
+    /// Nil when the hub keeps no speech on disk.
+    let disk: Disk?
+    let memory: Memory
+}
+
 enum SharedSettings {
     static func fetch() async throws -> HubSettings {
         let request = URLRequest.hub("api/settings", timeout: 4)
@@ -70,6 +86,22 @@ enum SharedSettings {
             // Only if nothing newer was chosen meanwhile.
             model.prefs.unsentSettings.subtract(sentAndCurrent([key: value], model.prefs))
         }
+    }
+
+    /// What saved speech holds now (`GET /api/speech-cache/stats`, apps/hub/speech-cache-routes.ts).
+    static func speechCacheStats() async throws -> SpeechCacheStats {
+        let (data, response) = try await URLSession.shared.data(for: URLRequest.hub("api/speech-cache/stats", timeout: 4))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't say what speech it has saved.") }
+        return try JSONDecoder().decode(SpeechCacheStats.self, from: data)
+    }
+
+    /// Delete every saved line (`POST /api/speech-cache/clear`). Returns what's left (nothing, or a line that just landed).
+    static func clearSpeechCache() async throws -> SpeechCacheStats {
+        var request = URLRequest.hub("api/speech-cache/clear", timeout: 30, method: "POST")
+        request.json([:])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw HubClient.Failure(message: "The hub didn't clear saved speech.") }
+        return try JSONDecoder().decode(SpeechCacheStats.self, from: data)
     }
 
     /// How much disk the hub may use for saved voice clips, in MB (32–8192).

@@ -9,6 +9,10 @@ struct SpeechPanel: View {
     /// The hub's voice clip cache size in MB; nil until the hub answers.
     @State private var cacheMB: Int?
     @State private var cacheError: String?
+    /// What's saved now; nil until the hub answers.
+    @State private var cacheStats: SpeechCacheStats?
+    @State private var confirmClear = false
+    @State private var clearing = false
 
     /// The sizes offered, in MB. The hub takes 32–8192; 512 is its default.
     private static let cacheSizes = [128, 256, 512, 1024, 2048, 4096]
@@ -34,7 +38,7 @@ struct SpeechPanel: View {
 
             if showsCache {
                 SettingsCard(title: "Saved speech", footer: cacheError ?? "Lines she has said before are kept on this Mac, so they play at once, even after a restart. When it's full, the ones used longest ago go first.") {
-                    CardRow(divider: false) {
+                    CardRow(divider: true) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Space for saved speech")
                             Text(cacheMB == nil ? "Available once Nefarith has started." : "More space keeps more lines ready.")
@@ -51,6 +55,22 @@ struct SpeechPanel: View {
                         .labelsHidden()
                         .fixedSize()
                         .disabled(cacheMB == nil)
+                    }
+                    CardRow(divider: false) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Saved now")
+                            Text(savedLine)
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } trailing: {
+                        Button("Clear…") { confirmClear = true }
+                            .disabled((cacheStats?.disk?.clips ?? 0) == 0 && (cacheStats?.memory.clips ?? 0) == 0 || clearing)
+                            .confirmationDialog("Clear saved speech?", isPresented: $confirmClear) {
+                                Button("Clear", role: .destructive) { clearCache() }
+                            } message: {
+                                Text("Each line is made again the next time she says it, so the first play takes a moment.")
+                            }
                     }
                 }
                 .task { await loadCache() }
@@ -96,8 +116,42 @@ struct SpeechPanel: View {
     }
 
     private func loadCache() async {
+        async let stats = try? SharedSettings.speechCacheStats()
         guard let hub = try? await SharedSettings.fetch() else { return }
         cacheMB = hub.voiceCacheMB?.value
+        cacheStats = await stats
+    }
+
+    /// "183 lines · 30 MB of 512 MB", plus replies held in memory.
+    private var savedLine: String {
+        guard let stats = cacheStats else { return "Available once Nefarith has started." }
+        guard let disk = stats.disk else { return "Nothing is kept on disk." }
+        let lines = disk.clips == 1 ? "1 line" : "\(disk.clips) lines"
+        var line = "\(lines) · \(Self.megabytes(disk.mb)) of \(Self.megabytes(disk.limitMB))"
+        if stats.memory.clips > 0 {
+            let replies = stats.memory.clips == 1 ? "1 reply" : "\(stats.memory.clips) replies"
+            line += "\nPlus \(replies) in memory (\(Self.megabytes(stats.memory.mb))) until Nefarith restarts."
+        }
+        return line
+    }
+
+    private static func megabytes(_ mb: Double) -> String {
+        if mb >= 1024 { return String(format: mb.truncatingRemainder(dividingBy: 1024) == 0 ? "%.0f GB" : "%.1f GB", mb / 1024) }
+        if mb > 0 && mb < 1 { return "under 1 MB" }
+        return "\(Int(mb.rounded())) MB"
+    }
+
+    private func clearCache() {
+        clearing = true
+        cacheError = nil
+        Task {
+            defer { clearing = false }
+            do {
+                cacheStats = try await SharedSettings.clearSpeechCache()
+            } catch {
+                cacheError = "Couldn't clear it: Nefarith's hub isn't answering. Try again in a moment."
+            }
+        }
     }
 
     private func setCache(_ mb: Int) {
