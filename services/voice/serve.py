@@ -44,8 +44,10 @@ from render_guard import (  # noqa: E402
     locked as locked_by,
     max_tokens_for,
     piece_max_tokens,
+    ramp_pieces,
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
+from steady import Band, Take, f0_track, judge, pick_take, report_lines  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
 from models import configure_cache, model as voice_model, reference_name  # noqa: E402
 
@@ -130,6 +132,17 @@ REF_SEEDS = [7, 11, 23, 42, 99, 123]
 QWEN_TEMPERATURE = float(os.environ.get("NEF_QWEN_TEMPERATURE", "0.5"))
 # A fixed seed per render keeps a designed voice from drifting between lines.
 QWEN_SEED = int(os.environ.get("NEF_QWEN_SEED", "7"))
+# Every reply piece is cloned with a fixed seed (it used to be whatever the random state was, so the
+# same line came out at a different pitch each time; Yuri swung from -3 to +8 semitones). A piece out
+# of her pitch band is rendered again with the next seed (steady.py).
+QWEN_CLONE_SEEDS = (QWEN_SEED, 11, 23)
+# Sampling temperature for the clone (the model's own default is 0.9). None keeps the model default.
+_clone_temp = os.environ.get("NEF_QWEN_CLONE_TEMPERATURE", "").strip()
+QWEN_CLONE_TEMPERATURE: float | None = float(_clone_temp) if _clone_temp else None
+# The pitch check on every piece (steady.py). NEF_STEADY=0 turns it off: English streams as it
+# renders again (no buffering, no retries), and nothing is checked.
+STEADY = os.environ.get("NEF_STEADY", "1") != "0"
+STEADY_BAND = Band()
 # Japanese replies for the companions whose Japanese voice is Irodori (picked by ear,
 # 10 Dec 2026). It speaks at 48 kHz; its audio is resampled to SAMPLE_RATE.
 IRODORI_ID = voice_model("irodori").repo
@@ -143,6 +156,9 @@ IRODORI_SEED = 7
 IRODORI_BAND_HZ = float(os.environ.get("NEF_IRODORI_BAND_HZ", "12"))
 # In this order: seed 11 lands nearest a low target most often (5 of 8 lines near 212 Hz, against 2 for seed 7).
 IRODORI_STEADY_SEEDS = (11, IRODORI_SEED, 23)
+# Every other Japanese voice: her usual seed first (the take she was picked by ear with), then these
+# when a piece is out of her pitch band.
+IRODORI_SEEDS = (IRODORI_SEED, 11, 23)
 IRODORI_REF_TEXT = "うん、ちゃんと聞いてるよ。今日あったこと、ゆっくり話して。次にどうするか、一緒に考えよう。"
 TTS_REPOS = {
     "qwen": (QWEN_CLONE_ID, QWEN_CLONE_REV),
@@ -423,54 +439,105 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
 # and a missed end token babbled to the reply's cap). 0 renders a reply whole.
 PIECE_CHARS = int(os.environ.get("NEF_QWEN_PIECE_CHARS", "140"))
 PIECE_GAP_S = 0.12
+# A streamed reply's first piece, in spoken_len characters: with the pitch check a piece is sent only
+# once it is rendered whole, so this is the wait before she speaks. Later pieces may each be twice the
+# one before (render_guard.ramp_pieces), so each is ready before the one playing ends.
+FIRST_PIECE_CHARS = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS", "40"))
 
 
-def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s: float, retry_capped: bool = False):
-    """Qwen clone audio in streamed chunks, piece by piece, bounded by the
-    guard: each piece stops at its own token cap, and the reply's deadline or
-    a hang-up is checked between chunks (closing the model generator, which
-    frees both locks).
+def reply_pieces(text: str, streamed: bool) -> list[str]:
+    """The pieces a reply is rendered in: short first when it streams through the pitch check."""
+    if streamed and STEADY:
+        return ramp_pieces(text, PIECE_CHARS, FIRST_PIECE_CHARS)
+    return clone_pieces(text, PIECE_CHARS)
 
-    With `retry_capped` (the whole-clip path, which nobody hears until it is
-    done) a piece that ran to its cap, so babbled past its end, is rendered
-    once more and the shorter take kept."""
+
+def may_retry(guard: RenderGuard) -> bool:
+    """Retries never risk the reply's deadline: past half of it, the closest take so far stands."""
+    return guard.clock() - guard.started <= guard.deadline_s / 2
+
+
+def report(who: str, lang: str, best: Take, takes: list[Take], baseline_hz: float) -> None:
+    """One voice.log line per take out of band, and one for how the piece ended (steady.report_lines)."""
+    for line in report_lines(who, lang, best, takes, baseline_hz, STEADY_BAND):
+        print(line, flush=True)
+
+
+def sliced(audio: np.ndarray, seconds: float):
+    """A checked piece handed on in stream-sized chunks, as it would have streamed."""
+    step = max(1, int(SAMPLE_RATE * seconds))
+    for start in range(0, audio.size, step):
+        yield audio[start : start + step]
+
+
+def clone_chunks(
+    text: str, ref: Path, lang: str, guard: RenderGuard, interval_s: float, who: str = "voice", baseline_hz: float = 0.0, streamed: bool = False
+):
+    """Qwen clone audio in chunks, piece by piece, bounded by the guard: each
+    piece stops at its own token cap, and the reply's deadline or a hang-up is
+    checked between chunks (closing the model generator, which frees both locks).
+
+    Each piece is cloned with a fixed seed, whole, and checked before any of it
+    is handed on (steady.py): a piece out of her pitch band, or one that ran to
+    its cap (babbled past its end), is rendered again with the next seed and
+    the closest take is sent. With NEF_STEADY=0 a piece streams as it renders,
+    unchecked."""
+    import mlx.core as mx
+
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
-    pieces = clone_pieces(text, PIECE_CHARS)
+    pieces = reply_pieces(text, streamed)
     clone = tts.get("qwen")
+    options = {} if QWEN_CLONE_TEMPERATURE is None else {"temperature": QWEN_CLONE_TEMPERATURE}
 
-    def render(piece: str, cap: int):
-        gen = clone.generate(
-            text=piece,
-            ref_audio=str(ref),
-            ref_text=REF_TEXT,
-            lang_code="japanese" if lang == "j" else "english",
-            split_pattern="",
-            max_tokens=cap,
-            stream=True,
-            streaming_interval=interval_s,
-        )
-        for result in guard.watch(locked(gen)):
+    def render(piece: str, cap: int, seed: int, interval: float):
+        def seeded():
+            # Seeded inside the first locked step, so nothing else on the GPU moves the random state in between.
+            mx.random.seed(seed)
+            yield from clone.generate(
+                text=piece,
+                ref_audio=str(ref),
+                ref_text=REF_TEXT,
+                lang_code="japanese" if lang == "j" else "english",
+                split_pattern="",
+                max_tokens=cap,
+                stream=True,
+                streaming_interval=interval,
+                **options,
+            )
+
+        for result in guard.watch(locked(seeded())):
             yield np.asarray(result.audio, dtype=np.float32).reshape(-1)
 
     for index, piece in enumerate(pieces):
         if index:
             yield gap
         cap = min(guard.max_tokens, piece_max_tokens(piece) if PIECE_CHARS > 0 else max_tokens_for(piece))
-        audio = render(piece, cap)
-        if retry_capped and PIECE_CHARS > 0:
-            take = list(audio)
-            if sum(c.size for c in take) >= (cap - 1) / TOKENS_PER_S * SAMPLE_RATE:
-                print(f"clone piece ran to its cap ({cap} tokens), rendering it again", flush=True)
-                again = list(render(piece, cap))
-                take = min(take, again, key=lambda t: sum(c.size for c in t))
-            audio = iter(take)
         # Trim the model's own silence where pieces meet, so a join pauses like
         # a sentence break; a reply's outer edges stay as rendered.
         edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
-        for chunk in audio:
-            samples = edges.push(chunk)
-            if samples.size:
-                yield samples
+        if not STEADY:
+            for chunk in render(piece, cap, QWEN_CLONE_SEEDS[0], interval_s):
+                samples = edges.push(chunk)
+                if samples.size:
+                    yield samples
+        else:
+            def take(seed: int, piece=piece, cap=cap) -> tuple[np.ndarray, bool]:
+                # Decoded in long chunks (fewer decoder joins): nobody hears it until it is checked.
+                parts = list(render(piece, cap, seed, WHOLE_INTERVAL_S))
+                audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+                return audio, PIECE_CHARS > 0 and audio.size >= (cap - 1) / TOKENS_PER_S * SAMPLE_RATE
+
+            best, takes = pick_take(
+                take,
+                QWEN_CLONE_SEEDS,
+                lambda audio: judge(audio, SAMPLE_RATE, baseline_hz, STEADY_BAND),
+                may_retry=lambda: may_retry(guard),
+            )
+            report(who, lang, best, takes, baseline_hz)
+            for chunk in sliced(best.audio, interval_s):
+                samples = edges.push(chunk)
+                if samples.size:
+                    yield samples
         tail = edges.flush()
         if tail.size:
             yield tail
@@ -481,8 +548,8 @@ def clone_chunks(text: str, ref: Path, lang: str, guard: RenderGuard, interval_s
 WHOLE_INTERVAL_S = 2.0
 
 
-def synth_clone(text: str, ref: Path, lang: str, guard: RenderGuard | None = None) -> np.ndarray:
-    chunks = list(clone_chunks(text, ref, lang, guard or RenderGuard(text), WHOLE_INTERVAL_S, retry_capped=True))
+def synth_clone(text: str, ref: Path, lang: str, guard: RenderGuard | None = None, who: str = "voice", baseline_hz: float = 0.0) -> np.ndarray:
+    chunks = list(clone_chunks(text, ref, lang, guard or RenderGuard(text), WHOLE_INTERVAL_S, who, baseline_hz))
     if not chunks:
         raise RuntimeError("Qwen3-TTS produced no audio")
     return np.concatenate(chunks)
@@ -582,53 +649,150 @@ def irodori_reference(key: str, caption: str, target_hz: float = 0.0) -> Path:
     return path
 
 
-def steady_take(model, piece: str, voice: dict, target: float, guard: RenderGuard) -> np.ndarray:
-    """One piece, re-rendered with other seeds while its pitch is outside the band; the closest take."""
-    best: tuple[float, np.ndarray] | None = None
-    for attempt, seed in enumerate(IRODORI_STEADY_SEEDS):
-        # Retries never risk the reply's deadline: past half of it, the closest take so far stands.
-        if attempt and guard.clock() - guard.started > guard.deadline_s / 2:
-            break
-        parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in guard.watch(locked(model.generate(text=piece, seed=seed, **voice)))]
-        audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
-        f0 = median_f0(audio, IRODORI_RATE) if audio.size else 0.0
-        miss = abs(f0 - target) if f0 else float("inf")
-        if attempt:
-            print(f"irodori: seed {seed} {f0:.0f} Hz (target {target:.0f})", flush=True)
-        if best is None or miss < best[0]:
-            best = (miss, audio)
-        if miss <= IRODORI_BAND_HZ:
-            break
-    assert best is not None
-    return best[1]
+# Her baseline pitch, per voice: the median pitch of these everyday lines rendered in that voice with
+# its first seed, measured once and kept beside her reference (tmp/voices/<voice>.steady.json). Her
+# reference clip is a calm read, and most voices speak replies higher than it (Capella and Yuri by
+# 2-3 semitones), so the clip itself is a poor centre for the band.
+CALIBRATION_LINES = {
+    "en": (
+        "Okay. I'm here, so tell me what's going on.",
+        "That sounds like a long day. Do you want to talk about it?",
+        "Sure, I'll add it to the list and remind you tomorrow morning.",
+        "Mm, fair enough. Let's start with the easy part first.",
+        "Good morning. Did you sleep at all, or were you up again?",
+    ),
+    "j": (
+        "うん、ちゃんと聞いてるよ。",
+        "今日は長い一日だったね。少し話そうか。",
+        "わかった、明日の朝に教えるね。",
+        "じゃあ、簡単なところから始めよう。",
+        "おはよう。昨日はよく眠れた？",
+    ),
+}
+# Bump to measure every baseline again (a change to the calibration lines or to how a voice renders).
+BASELINE_VERSION = 1
+_baselines: dict[str, float] = {}
 
 
-def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard):
-    """Irodori audio piece by piece (it renders a piece whole), resampled to SAMPLE_RATE."""
-    from scipy.signal import resample_poly
+def voice_baseline(name: str, lang: str, render, rate: int, tag: str = "") -> float:
+    """Her baseline pitch for the voice `name` (a file stem), measured once with `render(text) -> audio`
+    at `rate` and kept on disk; `tag` names anything else the renders depend on (a temperature)."""
+    cache_key = f"{name}|{tag}"
+    if cache_key in _baselines:
+        return _baselines[cache_key]
+    path = VOICES_DIR / f"{name}.steady.json"
+    hz = 0.0
+    try:
+        data = json.loads(path.read_text())
+        if data.get("version") == BASELINE_VERSION and data.get("tag", "") == tag:
+            hz = float(data.get("hz") or 0)
+    except (OSError, ValueError, TypeError):
+        pass
+    if not hz:
+        started = time.perf_counter()
+        medians: list[float] = []
+        for line in CALIBRATION_LINES["j" if lang == "j" else "en"]:
+            track = f0_track(render(line), rate)
+            voiced = track[track > 0]
+            if voiced.size >= STEADY_BAND.min_voiced:
+                medians.append(float(np.median(voiced)))
+        hz = float(np.median(medians)) if medians else 0.0
+        if hz:
+            VOICES_DIR.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"version": BASELINE_VERSION, "tag": tag, "hz": round(hz, 1), "lines": [round(m, 1) for m in medians]}))
+        print(
+            f"voice-steady baseline: {name} {'ja' if lang == 'j' else 'en'} {hz:.0f}Hz from {len(medians)} lines "
+            f"({', '.join(f'{m:.0f}' for m in medians)}) in {time.perf_counter() - started:.1f}s",
+            flush=True,
+        )
+    _baselines[cache_key] = hz
+    return hz
 
+
+def english_baseline(ref: Path) -> float:
+    """Her English baseline (caller holds tts_lock)."""
+    if not STEADY:
+        return 0.0
+    import mlx.core as mx
+
+    clone = tts.get("qwen")
+    options = {} if QWEN_CLONE_TEMPERATURE is None else {"temperature": QWEN_CLONE_TEMPERATURE}
+
+    def render(line: str) -> np.ndarray:
+        with lock:
+            mx.random.seed(QWEN_CLONE_SEEDS[0])
+            parts = [
+                np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                for r in clone.generate(
+                    text=line, ref_audio=str(ref), ref_text=REF_TEXT, lang_code="english", split_pattern="",
+                    max_tokens=piece_max_tokens(line), **options,
+                )
+            ]
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+    return voice_baseline(ref.stem, "en", render, SAMPLE_RATE, f"t={QWEN_CLONE_TEMPERATURE or 'model'}")
+
+
+def japanese_setup(key: str, ja: dict) -> tuple[dict, tuple[int, ...], float, float]:
+    """Her Japanese voice as Irodori arguments, the seeds to try in order, her baseline pitch (Hz), and
+    the pitch target a caption voice settles near (0: none). Caller holds tts_lock."""
     caption = str(ja.get("caption") or "").strip()
     target = float(ja.get("pitchHz") or 0)
     ref = irodori_reference(key, caption, target) if ja.get("mode") == "clone" else None
+    voice = {"ref_audio": str(ref)} if ref else {"caption": caption}
+    if ref is None and target:
+        # A caption voice with a pitch target: steered to within IRODORI_BAND_HZ of it (seed 11 first).
+        return voice, IRODORI_STEADY_SEEDS, target, target
+    if not STEADY:
+        return voice, IRODORI_SEEDS, 0.0, 0.0
+    model = tts.get("irodori")
+
+    def render(line: str) -> np.ndarray:
+        with lock:
+            parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in model.generate(text=line, seed=IRODORI_SEED, **voice)]
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+    name = ref.stem if ref else Path(reference_name(f"{key}-ja-caption", caption)).stem
+    return voice, IRODORI_SEEDS, voice_baseline(name, "j", render, IRODORI_RATE), 0.0
+
+
+def irodori_chunks(text: str, key: str, ja: dict, guard: RenderGuard, streamed: bool = False):
+    """Irodori audio piece by piece (it renders a piece whole), resampled to SAMPLE_RATE.
+
+    Each piece is checked against her pitch band before it is handed on (steady.py) and rendered
+    again with the next seed when it is out; a caption voice with a pitch target also keeps trying
+    for a take within IRODORI_BAND_HZ of it."""
+    from scipy.signal import resample_poly
+
+    voice, seeds, baseline_hz, target = japanese_setup(key, ja)
+    # Making her reference or measuring her baseline (once per voice) doesn't count against this reply's deadline.
+    guard.started = guard.clock()
     model = tts.get("irodori")
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
-    pieces = clone_pieces(text, PIECE_CHARS)
+    pieces = reply_pieces(text, streamed)
+    settle = (lambda verdict: abs(verdict.hz - target) <= IRODORI_BAND_HZ) if target else (lambda verdict: True)
+    check = STEADY or bool(target)
     for index, piece in enumerate(pieces):
         if index:
             yield gap
-        voice = {"ref_audio": str(ref)} if ref else {"caption": caption}
+
+        def take(seed: int, piece=piece) -> tuple[np.ndarray, bool]:
+            parts = [np.asarray(r.audio, dtype=np.float32).reshape(-1) for r in guard.watch(locked(model.generate(text=piece, seed=seed, **voice)))]
+            return (np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)), False
+
+        best, takes = pick_take(
+            take,
+            seeds if check else seeds[:1],
+            lambda audio: judge(audio, IRODORI_RATE, baseline_hz, STEADY_BAND),
+            may_retry=lambda: may_retry(guard),
+            settle=settle,
+        )
+        if check:
+            report(key, "j", best, takes, baseline_hz)
         edges = EdgeTrim(trim_lead=index > 0, trim_tail=index < len(pieces) - 1)
-        if target and not ref:
-            audio = steady_take(model, piece, voice, target, guard)
-            samples = edges.push(resample_poly(audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
-            if samples.size:
-                yield samples
-        else:
-            for result in guard.watch(locked(model.generate(text=piece, seed=IRODORI_SEED, **voice))):
-                audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
-                samples = edges.push(resample_poly(audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
-                if samples.size:
-                    yield samples
+        samples = edges.push(resample_poly(best.audio, SAMPLE_RATE, IRODORI_RATE).astype(np.float32))
+        if samples.size:
+            yield samples
         tail = edges.flush()
         if tail.size:
             yield tail
@@ -639,10 +803,14 @@ def _stream_audio(segments: list[dict], lang: str, design: dict, cancelled=None)
     text = reply_text(segments)
     key = str(design.get("key") or "voice")
     if ja is not None:
-        for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled)):
+        for samples in irodori_chunks(text, key, ja, RenderGuard(text, cancelled), streamed=True):
             yield samples, "irodori"
         return
-    for samples in clone_chunks(text, english_reference(design), lang, RenderGuard(text, cancelled), STREAM_INTERVAL_S):
+    ref = english_reference(design)
+    # Her baseline first: measuring it (once per voice) must not eat into this reply's deadline.
+    baseline_hz = english_baseline(ref)
+    guard = RenderGuard(text, cancelled)
+    for samples in clone_chunks(text, ref, lang, guard, STREAM_INTERVAL_S, key, baseline_hz, streamed=True):
         yield samples, "qwen"
 
 
@@ -699,7 +867,10 @@ def _synth_segments(segments: list[dict], lang: str, design: dict, cancelled=Non
         if not chunks:
             raise RuntimeError("Irodori produced no audio")
         return np.concatenate(chunks), "irodori"
-    return synth_clone(text, english_reference(design), lang, RenderGuard(text, cancelled)), "qwen"
+    ref = english_reference(design)
+    key = str(design.get("key") or "voice")
+    baseline_hz = english_baseline(ref)
+    return synth_clone(text, ref, lang, RenderGuard(text, cancelled), key, baseline_hz), "qwen"
 
 
 def wav_bytes(samples: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
@@ -711,6 +882,13 @@ def wav_bytes(samples: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
         handle.setframerate(rate)
         handle.writeframes(pcm)
     return buf.getvalue()
+
+
+def log_failure(what: str, exc: BaseException) -> None:
+    """A render that failed with a 500: the traceback goes to voice.log, so it can be found."""
+    import traceback
+
+    print(f"{what} failed: {exc!r}\n{''.join(traceback.format_exception(exc)).rstrip()}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -750,6 +928,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(refused.status, {"error": str(refused)})
             return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            log_failure("stream", exc)
             self._json(500, {"error": str(exc)})
             return
         self.send_response(200)
@@ -893,10 +1072,41 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms, "detected": detected})
 
+    def _baseline(self) -> None:
+        """POST /v1/voice/baseline?lang=en|ja with {design}: her baseline pitch for the pitch check,
+        {hz, band_st, window_st}, measured now if it never was (a few renders, once per voice).
+        tools/checks/voice-steady.py reads it."""
+        lang = "j" if (parse_qs(urlsplit(self.path).query).get("lang") or ["en"])[0] in ("j", "ja") else "en"
+        length = self._length(200_000)
+        if length is None:
+            return
+        try:
+            payload = json.loads(self.rfile.read(length))
+        except (json.JSONDecodeError, UnicodeError):
+            payload = None
+        design = payload.get("design") if isinstance(payload, dict) and isinstance(payload.get("design"), dict) else None
+        try:
+            ja = check_request(lang, design)
+            with tts_lock:
+                if ja is not None:
+                    hz = japanese_setup(str(design.get("key") or "voice"), ja)[2]  # type: ignore[union-attr]
+                else:
+                    hz = english_baseline(english_reference(design))  # type: ignore[arg-type]
+        except SpeechRefused as refused:
+            self._json(refused.status, {"error": str(refused)})
+            return
+        except Exception as exc:  # noqa: BLE001 — surface model errors to the caller
+            self._json(500, {"error": str(exc)})
+            return
+        self._json(200, {"hz": round(hz, 1), "steady": STEADY, "band_st": STEADY_BAND.piece_st, "window_st": STEADY_BAND.window_st})
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         if path == "/v1/audio/transcribe":
             self._transcribe()
+            return
+        if path == "/v1/voice/baseline":
+            self._baseline()
             return
         if path not in ("/v1/audio/speech", "/speak", "/v1/audio/stream"):
             self.close_connection = True
@@ -947,6 +1157,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(refused.status, {"error": str(refused)})
             return
         except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+            log_failure("speech", exc)
             self._json(500, {"error": str(exc)})
             return
         wall_ms = str(round((time.perf_counter() - started) * 1000))

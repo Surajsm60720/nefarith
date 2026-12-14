@@ -239,10 +239,6 @@ class EdgeTrim:
         return tail if not self.in_lead else tail[:0]
 
 
-F0_MIN_HZ = 70.0
-F0_MAX_HZ = 1000.0
-
-
 def median_f0(audio: np.ndarray, rate: int = SAMPLE_RATE) -> float:
     """Median pitch of voiced frames, by autocorrelation. 0 if nothing is voiced.
 
@@ -250,31 +246,14 @@ def median_f0(audio: np.ndarray, rate: int = SAMPLE_RATE) -> float:
     correlation is close to the best one. Autocorrelation peaks at every
     multiple of the period, so a search capped at 400 Hz reads a 530 Hz voice
     as 265 Hz (an octave low): that is how Sonora's first reference, chosen
-    as "closest to 300 Hz", came out at ~530 Hz.
+    as "closest to 300 Hz", came out at ~530 Hz. The frames are measured by
+    steady.f0_track, the same track the pitch check on every piece uses.
     """
-    audio = np.asarray(audio, dtype=np.float32).reshape(-1)
-    frame, hop = int(rate * 0.04), int(rate * 0.01)
-    lo, hi = max(2, int(rate / F0_MAX_HZ)), int(rate / F0_MIN_HZ)
-    level = np.sqrt(np.mean(audio**2)) if audio.size else 0.0
-    pitches: list[float] = []
-    for start in range(0, max(0, audio.size - frame), hop):
-        x = audio[start : start + frame]
-        if np.sqrt(np.mean(x**2)) < 0.5 * level:
-            continue
-        x = x - x.mean()
-        corr = np.correlate(x, x, mode="full")[frame - 1 :]
-        if corr[0] <= 0:
-            continue
-        # Normalise for the shrinking overlap so long lags aren't favoured or penalised.
-        norm = corr[lo:hi] / (frame - np.arange(lo, hi))
-        best = float(norm.max())
-        if best <= 0 or corr[lo + int(np.argmax(norm))] / corr[0] <= 0.45:
-            continue
-        # Local maxima within 10% of the best: the first one is the period.
-        peaks = np.where((norm[1:-1] >= norm[:-2]) & (norm[1:-1] >= norm[2:]) & (norm[1:-1] >= 0.9 * best))[0] + 1
-        lag = lo + int(peaks[0] if peaks.size else np.argmax(norm))
-        pitches.append(rate / lag)
-    return float(np.median(pitches)) if pitches else 0.0
+    from steady import f0_track
+
+    track = f0_track(audio, rate)
+    voiced = track[track > 0]
+    return float(np.median(voiced)) if voiced.size else 0.0
 
 
 def clamp_delivery(value: object) -> tuple[float, float, float]:

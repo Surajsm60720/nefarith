@@ -28,6 +28,7 @@ from render_guard import (  # noqa: E402
     _sentence_cuts,
     max_tokens_for,
     piece_max_tokens,
+    ramp_pieces,
     spoken_len,
 )
 
@@ -206,6 +207,35 @@ class Pieces(unittest.TestCase):
         self.assertEqual(clone_pieces("Okay. Sure!", 140), ["Okay. Sure!"])
         self.assertEqual(clone_pieces(self.EN, 0), [" ".join(self.EN.split())])
         self.assertEqual(clone_pieces("   ", 140), [])
+
+
+class Ramp(unittest.TestCase):
+    """Streamed replies send a piece only once it is checked whole: the first is short, each later one at most twice the last."""
+
+    def test_keeps_every_word_in_order(self):
+        for text in (Pieces.EN, Pieces.JP, Pieces.QUOTES, "word " * 98, "あいうえお" * 60):
+            pieces = ramp_pieces(text, 140, 40)
+            self.assertGreater(len(pieces), 1)
+            self.assertEqual("".join("".join(pieces).split()), "".join(text.split()))
+
+    def test_first_short_then_growing(self):
+        for text in (Pieces.EN, Pieces.JP):
+            lengths = [spoken_len(p) for p in ramp_pieces(text, 140, 40)]
+            self.assertLessEqual(lengths[0], 40 * 1.3)
+            cap = 40
+            for length in lengths:
+                self.assertLessEqual(length, cap * 1.3)
+                cap = min(140, cap * 2)
+
+    def test_first_piece_ends_at_a_sentence_or_clause(self):
+        first = ramp_pieces("Hey. You're up late, or early, depending on how you count it.", 140, 40)[0]
+        self.assertIn(first[-1], ".,")
+
+    def test_short_reply_stays_whole_and_off_is_clone_pieces(self):
+        self.assertEqual(ramp_pieces("Okay. Sure!", 140, 40), ["Okay. Sure!"])
+        self.assertEqual(ramp_pieces(Pieces.EN, 140, 0), clone_pieces(Pieces.EN, 140))
+        self.assertEqual(ramp_pieces(Pieces.EN, 0, 40), clone_pieces(Pieces.EN, 0))
+        self.assertEqual(ramp_pieces("   ", 140, 40), [])
 
 
 class LockRule(unittest.TestCase):

@@ -265,3 +265,32 @@ def clone_pieces(text: str, max_chars: int) -> list[str]:
         else:
             pieces.append(unit)
     return pieces
+
+
+def ramp_pieces(text: str, max_chars: int, first_chars: int) -> list[str]:
+    """clone_pieces, but the first piece holds at most about `first_chars` and each
+    later one at most twice the one before (up to `max_chars`).
+
+    A checked piece is sent only once it is rendered whole (steady.py), so the
+    first piece's length is the wait before she speaks; and a piece renders in
+    about half its own length, so a piece up to twice the one playing is ready
+    before that one ends. Splits are the same kinds as clone_pieces (sentence,
+    then clause, then space). Nothing is dropped."""
+    text = " ".join(text.split())
+    if max_chars <= 0 or first_chars <= 0 or first_chars >= max_chars:
+        return clone_pieces(text, max_chars)
+    pieces: list[str] = []
+    cap = first_chars
+    while text:
+        head = clone_pieces(text, cap)[0] if spoken_len(text) > cap else text
+        pieces.append(head)
+        # Step past the head's characters in the text (pieces drop only spaces).
+        need = len(head.replace(" ", ""))
+        at = 0
+        while need and at < len(text):
+            if text[at] != " ":
+                need -= 1
+            at += 1
+        text = text[at:].strip()
+        cap = min(max_chars, cap * 2)
+    return pieces
