@@ -624,7 +624,7 @@ const EN_DECLINE = new RegExp(
 /** A refusal that is the whole message: "no", "nope, thanks", "not now", "stop", "nah". */
 const EN_DECLINE_WORDS = new Set(["no", "nope", "nah", "not", "now", "thanks", "thank", "you", "stop", "please", "it", "that", "ok", "okay", "oh", "um", "actually", "dont", "don't"]);
 const EN_DECLINE_CORE = new Set(["no", "nope", "nah", "stop"]);
-const JP_DECLINE = /やっぱり(?:いい|いらない|やめ)|やっぱなし|やめて|やめとく|やめよう|やめた|いらない|しなくていい|しないで|なしで|キャンセルで|取り消しで|もういい|^いいえ|^いや(?:$|[、,]|だ|です)|結構|大丈夫|^なし$/;
+const JP_DECLINE = /やっぱり(?:いい|いらない|やめ)|やっぱなし|やめて|やめとく|やめよう|やめた|いらない|しなくていい|しないで|なしで|キャンセル(?!し|お願い|する)|ストップ|保留|取り消しで|もういい|^いいえ|^いや(?:$|[、,]|だ|です)|結構|(?<![てで])大丈夫|^なし$/;
 
 /** Trailing punctuation off, so "Cancel." and 「なし。」 meet the anchored forms. */
 const bare = (text: string) => text.trim().replace(/[\s。．.!！?？…~〜ー]+$/u, "").trim();
@@ -695,7 +695,10 @@ export function onlyFieldAnswers(text: string, about: readonly string[] = []): b
  * The message ends what they asked for: a no, "never mind", "cancel that", 「やっぱりいい」. A no about one detail
  * ("no reminder") doesn't, unless that detail is what they asked to add (`about`, the words behind the request).
  */
-export function declines(text: string, about: readonly string[] = []): boolean {
+export function declines(given: string, about: readonly string[] = []): boolean {
+  // "No need to read it back", "don't ask me again": about her asking, never a no to the change.
+  const text = given.replace(/[’‘]/g, "'").replace(EN_KEEP_FIRST, " ");
+  if (!/[\p{L}\p{N}]/u.test(text)) return false;
   if (onlyFieldAnswers(text, about)) return false;
   // A no to the very thing being added ("add a reminder to call mom" → "I don't need the reminder").
   const said = text.replace(/[’‘]/g, "'");
@@ -823,53 +826,150 @@ function ownWords(ownerText: string, previousReply?: string): string[] {
 /**
  * "Go ahead" said outright (14 Dec, owner: "put maximum effort into sending on the first clear yes"): "so, go
  * ahead and put that", "just go ahead put the event", "go for it", "just do it", "proceed", 「そのまま入れて」「進めて」.
- * The phrase alone is never enough: the whole message must be free of anything that holds it back
- * (`goAheadTainted`). A wrong "no" here only costs one read-back, so it leans that way (review, 14 Dec).
+ * The phrase only makes the message a candidate: the rest of it must be built from words known to be safe
+ * (`goAheadLeft`). A wrong "no" here only costs one read-back, so anything unknown means no (review, 14 Dec).
  */
 const EN_GO_AHEAD = /\b(?:go\s+ahead|go\s+for\s+it|(?:just\s+)?do\s+it|proceed|(?:just\s+)?send\s+it|just\s+(?:add|put|save|book|schedule|send|make)\s+(?:it|that|this|them|the\s+(?:event|entry|change|changes))|(?:add|put|save|book|send)\s+(?:it|that|them)\s+(?:in\s+)?now)\b/iu;
 const JP_GO_AHEAD = /進めて|すすめて|そのまま(?:入れ|いれ|追加|登録|進め|お願い)|(?:入れ|いれ|追加し|登録し)ちゃって|それで(?:お願い|いい(?:よ|です)?|大丈夫)/;
 
 /**
- * Anything in a go-ahead message that holds it back, anywhere in it: a no or a "not" ("I don't want you to go ahead
- * yet", "Don't you dare go ahead"), a condition or a wait ("only go ahead if it's free", "wait for me to say go
- * ahead", "I'll tell you when"), a hedge ("I'd rather you didn't", "maybe"), a question, even with its "?" lost to
- * speech ("Is it ok to go ahead", "Do you think I should go ahead, or is it too early"), 「進めてはダメ」「入れずに待って」
- * 「進めていいかな」. Answers about one detail ("no need for any reminders") are taken out first.
+ * The allowlist (review, 14 Dec: "invert the rule so the safe outcome is the default"). A go-ahead message, with
+ * its event details taken out, may hold only these; a later message keeps the go-ahead only when it's wholly a
+ * detail answer made of them. Anything else (a word not here, a question, a no) means one read-back.
+ *
+ * First, whole phrases: the ones that keep it ("don't ask me again", "no need to read it back"), taken out before
+ * the check for the ones that make it a no ("No need to go ahead", "don't go ahead").
  */
-const EN_HOLDS_BACK =
-  /\b(?:not|no|nope|nah|never|none|nothing|cannot|without|dont|wont|cant|didnt|isnt|shouldnt|wouldnt|if|unless|until|till|only|when|whenever|once|after|before|first|later|yet|maybe|perhaps|probably|possibly|might|rather|prefer|wait|waiting|hold|hang|sec|moment|hmm+|hm|um+|uh+m|unsure|think|thinking|wonder|whether|check|dare|instead|actually|except|provided|assuming|depends|depending|hesitate|careful|tell\s+you|let\s+me|lemme|ok(?:ay)?\s+to|alright\s+to|fine\s+to|safe\s+to)\b|n't\b|\?/iu;
-/** A clause that opens like a question: "is it ok…", "do you think…", "did you…", "or is it too early". */
-const EN_ASKS_OPEN = /^(?:(?:and|or|but|so|well|um+|uh+|hey|ok(?:ay)?|like)[\s,]+)*(?:do|does|did|is|are|was|were|should|shall|can|could|would|will|may|might|am|have|has|had|what|when|where|why|how|which|who|whose|isn't|aren't|doesn't|don't|didn't|won't|wouldn't|shouldn't)\b/i;
-const JP_HOLDS_BACK = /ない|ず(?:に|で|と)|だめ|ダメ|駄目|まだ|待|考え|かな|かしら|か[。．.!！…]*$|か[、,]|分から|わから|でも|けど|けれど|もし|なら|たら|れば|ても|やっぱ|後で|あとで|ちょっと|一旦|いったん|確認|迷|[?？]/;
+const EN_KEEP_FIRST = /\b(?:and\s+)?(?:please\s+)?(?:(?:don'?t|do\s+not)\s+(?:ask|check\s+with)\s+me\s+(?:again|twice)|no\s+need\s+to\s+(?:ask\s+me\s+again|read\s+(?:it|that|this|them)\s+back)|(?:don'?t|do\s+not)\s+(?:bother\s+)?read(?:ing)?\s+(?:it|that|this|them)\s+back)\b/giu;
+/** Their go-ahead turned down outright, or asked about: "No need to go ahead", "don't go ahead", "is it ok to go ahead". */
+const EN_NO_GO =
+  /\b(?:no\s+need\s+(?:for\s+you\s+)?to|not|don'?t|dont|never|didn'?t|won'?t|wouldn'?t|shouldn'?t|can'?t|without)\s+(?:[\p{L}'’]+\s+){0,3}?(?:go(?:ing)?\s+ahead|proceed(?:ing)?|do(?:ing)?\s+it)\b|\b(?:ok(?:ay)?|alright|fine|safe|good|right)\s+to\s+(?:go\s+ahead|proceed|do\s+it)\b/iu;
+/** A wait said with a length: "go ahead in a bit", "in an hour", "one sec", "a minute". */
+const EN_DELAY = /\b(?:in|after)\s+(?:a|an|one|two|few|couple|\d+)\b(?:\s+[\p{L}]+){0,2}?\s+(?:bit|while|sec(?:ond)?s?|min(?:ute)?s?|moments?|hours?|hrs?)\b|\b(?:a|one|1)\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)\b|\bin\s+a\s+(?:bit|while|sec|moment)\b/iu;
+/** Phrases that say go ahead, or nothing at all. */
+const EN_SAFE_PHRASES = /\b(?:just\s+)?go\s+ahead\b|\bgo\s+for\s+it\b|\b(?:just\s+)?do\s+it\b|\bproceed\b|\b(?:just\s+)?send\s+it\b|\bsure,?\s+why\s+not\b|\bsounds?\s+(?:good|great|fine)\b|\bthat'?s\s+(?:all|it)\b|\bi\s+think\b|\breal\s+quick\b|\b(?:one[- ]off|one[- ]time)\b|\bit'?s\s+not\s+(?:a\s+)?(?:repeating|recurring)(?:\s+(?:one|event|thing))?\b|\bnot\s+(?:repeating|recurring)\b/giu;
+/** Words that say nothing that could hold a go-ahead back, in any message. */
+const SAFE_WORDS = new Set([
+  // Go-ahead and yes words.
+  "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "alright", "please", "pls", "thanks", "thank", "you", "cool", "great", "perfect",
+  // Fillers.
+  "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "oh", "hey", "hi", "so", "and", "just", "quickly", "quick", "obviously", "now", "then", "well", "also", "too", "as", "such",
+  // Small words.
+  "the", "a", "an", "it", "it's", "its", "that", "that's", "this", "there", "there's", "is", "be", "going", "to", "i", "me", "my", "for", "of", "with", "in", "on", "at", "can", "see",
+  // Where it goes.
+  "lifeos", "life", "os", "app", "application", "calendar", "event", "events", "entry",
+]);
+/** Request verbs: only in the go-ahead message itself ("add lunch… go ahead"). Later, "make it the 17th" is a change. */
+const REQUEST_WORDS = new Set(["add", "put", "schedule", "book", "create", "make", "set", "save", "enter", "log", "pencil", "block"]);
+/** Only in a later detail answer: "If that is one of the subcategories present" (14 Dec). */
+const LATER_WORDS = new Set(["if", "present", "available", "valid", "one", "options", "option", "list", "listed"]);
+/** Event details: days, dates, times, lengths, repeats, reminders, which calendar, a LifeOS category. */
+const DETAIL_WORDS = new Set([
+  "today", "tonight", "tomorrow", "tmrw", "tmr", "morning", "afternoon", "evening", "night", "noon", "midnight", "next", "coming",
+  "week", "weeks", "weekend", "weekends", "weekday", "weekdays", "day", "days", "month", "months", "year", "years",
+  "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
+  "mondays", "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays",
+  "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+  "am", "pm", "a.m", "p.m", "o'clock", "oclock", "half", "quarter", "past", "point",
+  "zero", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+  "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "ninety", "hundred",
+  "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth",
+  "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth", "thirtieth",
+  "from", "until", "till", "before", "after", "all", "whole", "time", "long", "lasts", "duration", "hour", "hours", "hr", "hrs", "minute", "minutes", "min", "mins",
+  "repeat", "repeats", "repeating", "recurring", "recurrence", "weekly", "daily", "monthly", "yearly", "annually", "fortnightly", "every", "each", "other", "once", "single",
+  "remind", "reminder", "reminders", "notification", "notifications", "notify", "alert", "alerts", "alarm", "alarms",
+  "home", "work", "personal", "family",
+  "category", "categories", "subcategory", "subcategories", "type", "kind", "game", "games", "irl", "entertainment",
+]);
+/** Never excused, not even as a word of the event's own title: "go ahead stop" with an event called "Stop". */
+const NEVER_WORDS = new Set(["no", "not", "don't", "dont", "never", "wait", "stop", "hold", "pause", "abort", "cancel", "later", "yet", "if", "unless", "maybe", "but", "or", "first", "check", "confirm", "ask", "read", "back"]);
 
-/** The message holds a go-ahead back (see EN_HOLDS_BACK), anywhere in it. `about`: the words behind the request. */
-export function goAheadTainted(text: string, about: readonly string[] = []): boolean {
-  const answered = withoutFieldAnswers(text, about);
-  if (hasJapanese(answered) && JP_HOLDS_BACK.test(answered.replace(/\s+/g, ""))) return true;
-  if (EN_HOLDS_BACK.test(answered)) return true;
-  const parts = sentences(answered).flatMap((sentence) => sentence.split(/\s*[,;:]\s*|\s+(?=(?:or|and|but)\s)/i));
-  return parts.some((part) => EN_ASKS_OPEN.test(part.trim()));
+/** Japanese: phrases that say go ahead or yes, request verbs (the go-ahead message only), and event details. */
+const JP_SAFE_PHRASES = /そのまま(?:入れ|いれ|追加し|登録し|進め)て(?:ください|くれ|ちょうだい|おいて)?|(?:進め|すすめ)て(?:ください|くれ)?|お願い(?:します|ね|ー)?|おねがい(?:します)?|よろしく(?:ね|お願いします)?|いいよ|いいです|大丈夫(?:です|だよ)?|うん|はい|ええ|それで|ください/g;
+const JP_REQUEST = /(?:入れ|いれ|追加し|登録し|入れとい|追加しとい)て|(?:追加|登録)お願い/g;
+const JP_DETAILS =
+  /\d{1,4}年|\d{1,2}月\d{1,2}日|\d{1,2}日|明後日|あさって|明日|あした|今日|今夜|今晩|今週|来週|再来週|毎(?:日|週|月|年)|[月火水木金土日]曜日?|(?:午前|午後)?\d{1,2}時(?:半|\d{1,2}分)?|\d{1,2}:\d{2}|\d+分前|\d+時間|\d+分|終日|一日中|繰り返し(?:なし|無し)?|単発|一回(?:だけ|きり)?|通知|リマインダー|リマインド|予定|イベント|カレンダー|まで|から|前/g;
+/** What may stand alone between the details once they're out: particles and the like. */
+const JP_PARTICLES = new Set(["に", "を", "の", "で", "が", "は", "と", "へ", "も", "ね", "よ", "には", "では", "とは", "にも", "の日", "で、", "って"]);
+/** A no or a wait in Japanese that nothing excuses: 「そのまま入れるな」「進めてと言うまで入れるな」「嫌」「反対」. */
+const JP_NEVER = /な(?:[。.!！、]|$)|ない|ず|ダメ|だめ|駄目|嫌|いや|反対|待|まだ|保留|ストップ|キャンセル|やめ|止め|後で|あとで|かな|か[。.!！?？、]*$|[?？]/;
+
+const enTokens = (text: string) =>
+  (text.toLowerCase().normalize("NFKC").replace(/[’‘]/g, "'").match(/[a-z0-9][a-z0-9'.:-]*/g) ?? []).map((token) => token.replace(/[.:'-]+$/, ""));
+const isNumber = (token: string) => /^\d+(?:[.:]\d+)*(?:st|nd|rd|th|am|pm|a\.m|p\.m|h|hr|hrs|m|min|mins)?$/.test(token);
+
+/**
+ * What's left of one message once everything known to be safe is taken out: words that must be the event's own
+ * (its title, place, notes or LifeOS details) for the go-ahead to stand. Null: something in it holds the go-ahead
+ * back outright, whatever the event: a question, a no to it, a wait, a word that's never safe.
+ */
+function goAheadLeft(text: string, about: readonly string[], role: "go" | "later"): { left: string[]; detail: boolean } | null {
+  const said = text.normalize("NFKC").replace(/[’‘]/g, "'");
+  if (/[?？]/.test(said)) return null;
+  // Only answers about details ("No, no reminders", 「通知はいらない」).
+  if (role === "later" && onlyFieldAnswers(said, about)) return { left: [], detail: true };
+  const kept = said.replace(EN_KEEP_FIRST, " ");
+  if (EN_NO_GO.test(kept) || EN_DELAY.test(kept)) return null;
+  const answered = withoutFieldAnswers(kept, about);
+  let detail = answered !== kept.replace(/\s+/g, " ").trim();
+  const phrased = withoutNames(answered).replace(EN_SAFE_PHRASES, (match) => {
+    if (/one|repeat|recurr/i.test(match)) detail = true;
+    return " ";
+  });
+  // A clause that opens like a question, its "?" lost to speech: "is it ok to…", "do you think…".
+  const parts = sentences(phrased).flatMap((sentence) => sentence.split(/\s*[,;:]\s*/));
+  if (parts.some((part) => EN_ASKS_OPEN.test(part.trim()))) return null;
+  const left: string[] = [];
+  // Japanese: phrases, details and particles out; anything else is left (and checked against the event's words).
+  let latin = phrased;
+  if (hasJapanese(phrased)) {
+    if (JP_NEVER.test(phrased.replace(/\s+/g, ""))) return null;
+    let japanese = phrased.replace(/\s+/g, "").replace(JP_FIELD_NO, () => ((detail = true), " "));
+    japanese = japanese.replace(JP_SAFE_PHRASES, " ").replace(JP_DETAILS, () => ((detail = true), " "));
+    if (role === "go") japanese = japanese.replace(JP_REQUEST, " ");
+    // Latin words and numbers inside it are checked as English.
+    latin = japanese.replace(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]+/gu, (run) => {
+      left.push(run);
+      return " ";
+    });
+  }
+  for (const token of enTokens(latin)) {
+    const parts = token.includes("-") ? token.split("-").filter(Boolean) : [token];
+    for (const part of parts) {
+      if (NEVER_WORDS.has(part) && !(role === "later" && LATER_WORDS.has(part))) return null;
+      if (DETAIL_WORDS.has(part) || isNumber(part)) detail = true;
+      else if (SAFE_WORDS.has(part) || (role === "go" && REQUEST_WORDS.has(part)) || (role === "later" && LATER_WORDS.has(part))) continue;
+      else left.push(part);
+    }
+  }
+  return { left, detail: detail || left.length > 0 };
 }
 
 /**
- * A later message takes a go-ahead back: a no, a stop, a wait or a "not yet" ("Not yet", "not now", "Don't.",
- * "Hold up", "one sec", "let me think", "hmm let me check first", 「ちょっと考えさせて」「まだ」), a correction ("actually
- * make it the 17th", "no wait"), or a question. Answers about one detail don't ("it's a one-off, no need for any
- * reminders"), and neither does a condition about a detail ("If that is one of the subcategories present").
+ * The leftovers all belong to this event: each English word is one of its words (title, place, notes, LifeOS
+ * details), and each Japanese run is only its words and particles. `vocabulary`: those words.
  */
-const EN_TAKES_BACK =
-  /\b(?:not|no|nope|nah|never|dont|wont|cant|didnt|wait|waiting|hold|hang|stop|sec|moment|minute|hmm+|hm|later|yet|let\s+me|lemme|rather|instead|actually|unless|until|till|before|think|unsure|cancel|scrap|change|move|switch|sorry|correction|meant|mean)\b|n't\b|\?/iu;
-const JP_TAKES_BACK = /まだ|待|考え|やっぱ|ちょっと|だめ|ダメ|駄目|ない|ずに|後で|あとで|かな|かしら|か[。．.!！…]*$|じゃなくて|ではなく|変え|変更|訂正|[?？]/;
-export function takesGoAheadBack(text: string, about: readonly string[] = [], replyBefore?: string): boolean {
-  if (onlyFieldAnswers(text, about)) return false;
-  const answered = withoutFieldAnswers(text, about);
-  if (!/[\p{L}\p{N}]/u.test(answered)) return false;
-  if (declines(text, about)) return true;
-  if (hasJapanese(answered) ? JP_TAKES_BACK.test(answered.replace(/\s+/g, "")) : EN_TAKES_BACK.test(answered)) return true;
-  if (sentences(answered).flatMap((sentence) => sentence.split(/\s*[,;:]\s*|\s+(?=(?:or|but)\s)/i)).some((part) => EN_ASKS_OPEN.test(part.trim()))) return true;
-  // A bare yes to a choice ("Work calendar or Home?" → "yeah") says neither: it doesn't keep a go-ahead.
-  return Boolean(replyBefore && CHOICE.test(replyBefore) && confirmAnswer(text) === "yes");
+export function goAheadClear(left: readonly string[], vocabulary: readonly string[]): boolean {
+  const known = new Set(vocabulary.flatMap((text) => enTokens(text).flatMap((token) => [token, ...token.split("-")])));
+  const runs = vocabulary
+    .flatMap((text) => text.normalize("NFKC").match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{2,}/gu) ?? [])
+    .sort((a, b) => b.length - a.length);
+  return left.every((item) => {
+    if (!hasJapanese(item)) return known.has(item);
+    let rest = item;
+    for (const run of runs) rest = rest.split(run).join(" ");
+    return rest
+      .split(/[\s、。,.!！・「」『』]+/)
+      .filter(Boolean)
+      .every((piece) => JP_PARTICLES.has(piece));
+  });
 }
+
+/** A clause that opens like a question: "is it ok…", "do you think…", "did you…", "or is it too early". */
+const EN_ASKS_OPEN = /^(?:(?:and|or|but|so|well|um+|uh+|hey|ok(?:ay)?|like)[\s,]+)*(?:do|does|did|is|are|was|were|should|shall|can|could|would|will|may|might|am|have|has|had|what|when|where|why|how|which|who|whose|isn't|aren't|doesn't|don't|didn't|won't|wouldn't|shouldn't)\b/i;
+/** Her question asks for something, not a yes: "Which calendar?", "What time?", 「何時？」. */
+const OPEN_QUESTION = /^(?:[\p{L}'’]+,\s+)?(?:what|which|when|where|who|how|why)\b|何|いつ|どこ|どれ|どの|誰|どう/iu;
 /** Her reply asks them to pick: "Work calendar or Home?". */
 const CHOICE = /\b[\p{L}\p{N}'’-]+\s+or\s+[\p{L}\p{N}'’-]+[^.!?。]*[?？]/iu;
 
@@ -886,6 +986,19 @@ function changeOffer(reply: string): string[] {
   return offers.map((offer) => offer.text);
 }
 
+/** The days and start times the text names (the reference day only places "tomorrow"-style words). */
+const REFERENCE_DAY = "2026-01-05";
+const whenOf = (texts: readonly string[]) => ({
+  days: texts.flatMap((text) => namedDays(text, REFERENCE_DAY) ?? []),
+  clocks: texts.flatMap((text) => clockMentions(text).filter((mention) => !mention.end).flatMap((mention) => mention.clocks)),
+});
+/** A later message names a day or a time other than the ones said up to the go-ahead: a correction. */
+function corrects(text: string, before: readonly string[]): boolean {
+  const now = whenOf([text]);
+  const then = whenOf(before);
+  return (then.days.length > 0 && now.days.some((day) => !then.days.includes(day))) || (then.clocks.length > 0 && now.clocks.some((clock) => !then.clocks.includes(clock)));
+}
+
 /** What their go-ahead stands on. */
 export type GoAhead = {
   /** The owner's own messages up to and with the go-ahead (never her words). */
@@ -894,45 +1007,58 @@ export type GoAhead = {
   said: string[];
   /** Her offer's clauses, when the go-ahead is a yes to it in their latest message: theirs only if that reply read nothing from outside. */
   offer: string[];
+  /** Words in the go-ahead message and the detail answers after it that must be the event's own (`goAheadClear`). */
+  left: string[];
 };
 
 /**
- * Their go-ahead for what's been asked, from the request on (oldest first): a message that says go ahead outright,
- * or is a clear yes to her offer of the change itself, with nothing anywhere in it holding back (`goAheadTainted`),
- * and no later message taking it back (`takesGoAheadBack`). Later messages that only fill in details ("it's a
- * one-off", "no reminder", "it's an update release") keep it. Null when there's none. The gateway still checks the
- * change against it (`goAheadDetailsWhy`, `namesTarget`, `quickWhy`).
+ * Their go-ahead for what's been asked, from the request on (oldest first): the latest message that says go ahead
+ * outright, or is a clear yes to her offer of the change itself, built only from safe words and the event's details
+ * (`goAheadLeft`). Every message after it must be wholly a detail answer ("it's a one-off, no need for any
+ * reminders", "Home, and remind me 30 minutes before", "weekly, until June"): anything else takes it back, as
+ * does a new day or time when one was already said (a correction), or a bare yes to her "Work or Home?". Null when
+ * there's none. The gateway still checks `left` against the event's words and the change against their words
+ * (`goAheadClear`, `goAheadDetailsWhy`, `namesTarget`, `quickWhy`).
  */
 export function goAheadFrom(lines: readonly { text: string; replyBefore?: string }[]): GoAhead | null {
   const about = lines.map((line) => line.text);
   let at = -1;
   let offer: string[] = [];
+  let left: string[] = [];
   lines.forEach((line, index) => {
     const offered = line.replyBefore ? changeOffer(line.replyBefore) : [];
     const yesToOffer = offered.length > 0 && confirmAnswer(line.text, line.replyBefore ? offeredKinds(line.replyBefore) : []) === "yes";
     const outright = sentences(line.text).some((sentence) => (hasJapanese(sentence) ? JP_GO_AHEAD.test(sentence.replace(/\s+/g, "")) : EN_GO_AHEAD.test(sentence.replace(/[’‘]/g, "'"))));
     if (yesToOffer || outright) {
-      if (goAheadTainted(line.text, about)) {
-        at = -1;
-        offer = [];
-      } else {
-        at = index;
-        offer = yesToOffer ? offered : [];
-      }
-    } else if (takesGoAheadBack(line.text, about, line.replyBefore)) {
+      const go = declines(line.text, about) || isPlainQuestion(line.text) ? null : goAheadLeft(line.text, about, "go");
+      at = go ? index : -1;
+      offer = go && yesToOffer ? offered : [];
+      left = go ? go.left : [];
+      return;
+    }
+    if (at < 0) return;
+    const later = declines(line.text, about) || isPlainQuestion(line.text) ? null : goAheadLeft(line.text, about, "later");
+    // A bare yes to her pending yes-or-no question ("Is that Genshin Impact?") answers it; to a choice ("Work or
+    // Home?") or an open question ("Which calendar?") it says nothing.
+    const asked = line.replyBefore ? sentences(line.replyBefore).filter((sentence) => /[?？]\s*$/.test(sentence)).at(-1) : undefined;
+    const answersHer = Boolean(asked && !CHOICE.test(asked) && !OPEN_QUESTION.test(asked) && confirmAnswer(line.text) === "yes");
+    if (!later || corrects(line.text, about.slice(0, at + 1)) || !(later.detail || answersHer)) {
       at = -1;
       offer = [];
+      left = [];
+      return;
     }
+    left = [...left, ...later.left];
   });
   if (at < 0) return null;
   // Her offer counts only when the go-ahead is the latest message's yes to it.
-  return { upTo: about.slice(0, at + 1), said: about, offer: at === lines.length - 1 ? offer : [] };
+  return { upTo: about.slice(0, at + 1), said: about, offer: at === lines.length - 1 ? offer : [], left };
 }
 
-/** `goAheadFrom`'s words up to the go-ahead, as before (tests and callers that only need the words). */
-export function goAheadWords(lines: readonly { text: string; replyBefore?: string }[]): string[] | null {
+/** `goAheadFrom`'s words up to the go-ahead, when its leftovers are all `vocabulary` (the event's words). */
+export function goAheadWords(lines: readonly { text: string; replyBefore?: string }[], vocabulary: readonly string[] = []): string[] | null {
   const ahead = goAheadFrom(lines);
-  return ahead ? [...ahead.upTo, ...ahead.offer] : null;
+  return ahead && goAheadClear(ahead.left, vocabulary) ? [...ahead.upTo, ...ahead.offer] : null;
 }
 
 /**

@@ -437,6 +437,7 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
       day: dayOf(whole.startMs, tz()),
       ...(whole.isAllDay ? {} : { clock: clockWords(whole.startMs, tz()) }),
       ...(unsaidExtras(input, words).length ? { unsaid: unsaidExtras(input, words) } : {}),
+      details: [whole.category, whole.subCategory ?? "", whole.eventType ?? "", whole.eventType ? typeWords(whole.eventType) : ""].filter(Boolean),
       ...(whole.notes.trim() || whole.locations.length ? { set: { ...(whole.notes.trim() ? { notes: whole.notes } : {}), ...(whole.locations.length ? { location: whole.locations.map((place) => place.name).join(", ") } : {}) } } : {}),
     };
     return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` }, target };

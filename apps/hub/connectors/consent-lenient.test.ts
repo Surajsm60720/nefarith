@@ -110,8 +110,10 @@ describe("a no about one detail is an answer, not a no (14 Dec)", () => {
 describe("their go-ahead (14 Dec)", () => {
   const line = (text: string, replyBefore?: string) => ({ text, ...(replyBefore ? { replyBefore } : {}) });
   it("counts “go ahead” said outright, with the details or after them, and a yes to her offer", () => {
-    expect(goAheadWords([line("add lunch with Sam tomorrow at 1, go ahead")])).toEqual(["add lunch with Sam tomorrow at 1, go ahead"]);
-    expect(goAheadWords([line("Okay, so it's the 7.3 launch. So, go ahead and put that.")])).not.toBeNull();
+    expect(goAheadWords([line("add lunch with Sam tomorrow at 1, go ahead")], ["Lunch with Sam"])).toEqual(["add lunch with Sam tomorrow at 1, go ahead"]);
+    // Words that aren't the event's own, or safe ones, mean no go-ahead.
+    expect(goAheadWords([line("add lunch with Sam tomorrow at 1, go ahead")], ["Dinner"])).toBeNull();
+    expect(goAheadWords([line("Okay, so it's the 7.3 launch. So, go ahead and put that.")], ["7.3 Launch"])).not.toBeNull();
     expect(goAheadWords([line("So just go ahead put the event so that I can see it")])).not.toBeNull();
     expect(goAheadWords([line("add the launch"), line("Yeah, go ahead.", "Want me to add it now?")])).toEqual(["add the launch", "Yeah, go ahead.", "add it now"]);
     expect(goAheadWords([line("うん、お願い", "LifeOSに追加しようか？")])).not.toBeNull();
@@ -119,7 +121,7 @@ describe("their go-ahead (14 Dec)", () => {
   });
 
   it("answers that only fill details after it keep it", () => {
-    const words = goAheadWords([line("add the launch Wednesday, go ahead"), line("it's a one-off, no need for any reminders"), line("the type is an update release")]);
+    const words = goAheadWords([line("add the launch Wednesday, go ahead"), line("it's a one-off, no need for any reminders"), line("the type is an update release")], ["7.3 Launch", "update release"]);
     expect(words).toEqual(["add the launch Wednesday, go ahead"]);
   });
 
@@ -187,7 +189,7 @@ describe("review of the go-ahead (14 Dec): anything that holds it back means no 
     }
     // Answers that only fill details keep it.
     for (const text of ["it's a one-off, no need for any reminders", "No, no reminders", "If that is one of the subcategories present.", "通知はいらない"]) {
-      expect(goAheadWords([ahead, line(text)]), text).not.toBeNull();
+      expect(goAheadWords([ahead, line(text)], ["Lunch with Sam"]), text).not.toBeNull();
     }
   });
 
@@ -252,6 +254,73 @@ describe("review of the go-ahead (14 Dec): anything that holds it back means no 
       line("Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead put the event so that I can quickly see it in my Life OS application."),
       line("Ah yeah, the game is Genshin Impact, and the type of event is going to be a update release. If that is one of the subcategories present."),
     ];
-    expect(goAheadWords(lines)).toEqual(lines.slice(0, 3).map((item) => item.text));
+    expect(goAheadWords(lines, ["7.3 Launch", "Genshin Impact", "update release"])).toEqual(lines.slice(0, 3).map((item) => item.text));
+    // Without the event's own words ("Genshin Impact", "update release"), the answer after it holds it back.
+    expect(goAheadWords(lines, ["7.3 Launch"])).toBeNull();
+  });
+});
+
+describe("the go-ahead allowlist (re-review, 14 Dec): only known safe words, the rest means one read-back", () => {
+  const line = (text: string, replyBefore?: string) => ({ text, ...(replyBefore ? { replyBefore } : {}) });
+  const lunch = ["Lunch with Sam"];
+  const ahead = line("add lunch with Sam tomorrow at 1pm, go ahead");
+
+  it("counts fillers and safe phrases beside the go-ahead", () => {
+    for (const text of [
+      "Um, yeah, add lunch with Sam tomorrow at 1pm, go ahead",
+      "add lunch with Sam tomorrow at 1pm, I think that's all, go ahead",
+      "add lunch with Sam tomorrow at 1pm, go ahead, don't ask me again",
+      "add lunch with Sam tomorrow at 1pm, go ahead, no need to read it back",
+      "So, add lunch with Sam tomorrow at 1pm real quick, sounds good, go ahead please",
+    ]) {
+      expect(goAheadWords([line(text)], lunch), text).not.toBeNull();
+    }
+    expect(goAheadWords([line("add gym after work tomorrow at 6pm, go ahead")], ["Gym"])).not.toBeNull();
+    expect(goAheadWords([line("I've got lunch with Sam tomorrow at 1pm"), line("sure, why not", "Want me to add it to your calendar?")], lunch)).not.toBeNull();
+    expect(goAheadWords([line("明日13時にサムとランチの予定を入れて。そのまま入れて大丈夫")], ["サムとランチ"])).not.toBeNull();
+    // "No need to read it back" and "don't ask me again" are about her asking, never a no to the change.
+    expect(declines("go ahead, no need to read it back")).toBe(false);
+    expect(declines("go ahead, don't ask me again")).toBe(false);
+  });
+
+  it("anything else in the go-ahead message means no go-ahead", () => {
+    for (const text of [
+      "add lunch with Sam tomorrow at 1pm, go ahead but read it back to me",
+      "add lunch with Sam tomorrow at 1pm, go ahead but confirm with me",
+      "add lunch with Sam tomorrow at 1pm go ahead stop",
+      "add lunch with Sam tomorrow at 1pm, go ahead, abort abort",
+      "add lunch with Sam tomorrow at 1pm, go ahead in a bit",
+      "add lunch with Sam tomorrow at 1pm, go ahead in an hour",
+      "add lunch with Sam tomorrow at 1pm, go ahead, one second",
+      "add lunch with Sam tomorrow at 1pm, go ahead, Sam might cancel",
+      "No need to go ahead",
+      "add lunch with Sam tomorrow at 1pm, no need to go ahead",
+    ]) {
+      expect(goAheadWords([line(text)], lunch), text).toBeNull();
+    }
+    for (const text of ["そのまま入れるな", "進めてと言うまで入れるな", "そのまま入れるのは嫌", "そのまま入れるのは反対", "明日13時にサムとランチの予定を入れて。いや、そのまま入れて大丈夫"]) {
+      expect(goAheadWords([line("明日13時にサムとランチの予定を入れて"), line(text)], ["サムとランチ"]), text).toBeNull();
+      expect(goAheadWords([line(text)], ["サムとランチ"]), text).toBeNull();
+    }
+  });
+
+  it("detail answers after it keep it", () => {
+    for (const text of ["Home, and remind me 30 minutes before", "weekly, until June", "it's not repeating", "Home", "1 hour", "it's a one-off"]) {
+      expect(goAheadWords([ahead, line(text, "Which calendar, and a reminder?")], lunch), text).not.toBeNull();
+    }
+    expect(goAheadWords([line("add lunch with Sam tomorrow, go ahead"), line("at 1pm", "What time?")], lunch)).not.toBeNull();
+  });
+
+  it("anything else after it takes it back", () => {
+    for (const text of ["キャンセル", "ストップ", "保留で", "pause", "abort", "let's see", "I need to ask Sam first", "I'll ask Sam and get back to you", "the 17th", "at 2pm", "okay", "Home? or Work"]) {
+      expect(goAheadWords([ahead, line(text, "Which calendar, and a reminder?")], lunch), text).toBeNull();
+    }
+    expect(goAheadWords([ahead, line("okay", "Done.")], lunch)).toBeNull();
+  });
+
+  it("キャンセル, ストップ and 保留 refuse even with no go-ahead", () => {
+    for (const text of ["キャンセル", "ストップ", "保留で", "やっぱりキャンセル"]) expect(declines(text), text).toBe(true);
+    // A delete asked for in Japanese stays one.
+    expect(declines("ヨガをキャンセルして")).toBe(false);
   });
 });

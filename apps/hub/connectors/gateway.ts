@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
+import { confirmAnswer, goAheadClear, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -122,7 +122,7 @@ export type Caller = {
   ownerWords?: readonly string[];
   /**
    * Their words up to a go-ahead they gave since the request ("so, go ahead and put that", a yes to her offer), with
-   * no correction after it (consent.ts `goAheadWords`): a change these words name, and whose details are all
+   * nothing after it but detail answers (consent.ts `goAheadFrom`): a change these words name, and whose details are all
    * theirs, runs with no read-back even with "Ask me first" on (14 Dec, owner: a yes already given counts).
    */
   goAhead?: (GoAhead & { offerReply?: string | null }) | null;
@@ -1563,6 +1563,9 @@ export function createConnectors(deps: {
     if ((prepared?.scope ?? "one") !== "one") return "it touches more than one event";
     if (undoBlock(call.action, call.data, prepared?.before)) return "it can't be put back exactly";
     if (!target) return "it couldn't be matched to their words";
+    // Every word of their go-ahead (and the detail answers after it) is a safe one or the event's own.
+    const vocabulary = [target.title, target.set?.title, target.set?.location, target.set?.notes, ...(target.details ?? [])].filter((text): text is string => Boolean(text));
+    if (!goAheadClear(ahead.left, vocabulary)) return "their go-ahead had words that aren't about this event";
     // Her offer they said yes to names the event only when the reply it came in read nothing from outside.
     const offerOk = ahead.offer.length > 0 && !(ahead.offerReply && outsideSources({ replyMessage: ahead.offerReply }).size > 0);
     if (!namesTarget(target, [...ahead.upTo, ...(offerOk ? ahead.offer : [])], kind)) return "the go-ahead came before the event was named";

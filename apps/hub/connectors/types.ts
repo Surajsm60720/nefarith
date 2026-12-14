@@ -39,6 +39,8 @@ export type ChangeTarget = {
   set?: { title?: string; location?: string; notes?: string; moves?: boolean; clock?: string; day?: string };
   /** Details she filled in that the owner's words never mention (LifeOS: a repeat, a reminder, a cost, a length): never run on a go-ahead. */
   unsaid?: string[];
+  /** Other words of what it sets (LifeOS: the game, the type, the category): a go-ahead message may hold these (consent.ts `goAheadClear`). */
+  details?: string[];
 };
 
 /** How much a change touches: one event (or one occurrence), every repeat, or this one and every later one. */

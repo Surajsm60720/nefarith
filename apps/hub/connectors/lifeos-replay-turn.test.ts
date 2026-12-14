@@ -370,6 +370,82 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
     assert.equal(apple.added.length, 0);
   });
 
+  // Re-review (14 Dec): the go-ahead is an allowlist. Only safe words and the event's own may stand beside it.
+  for (const text of [
+    "Um, yeah, add lunch with Sam tomorrow at 1pm, go ahead",
+    "add lunch with Sam tomorrow at 1pm, I think that's all, go ahead",
+    "add lunch with Sam tomorrow at 1pm, go ahead, don't ask me again",
+    "add lunch with Sam tomorrow at 1pm, go ahead, no need to read it back",
+  ]) {
+    it(`allowlist, runs: “${text}”`, async () => {
+      const { apple, say } = setUp(`allow-${text.length}-${text.slice(-6).replace(/\W/g, "")}`);
+      const results = await say(text, [lunch], "Done.");
+      assert.equal(results[0]!.status, "read");
+      assert.equal(apple.added.length, 1);
+    });
+  }
+
+  it("allowlist, runs: “add gym after work tomorrow at 6pm, go ahead”", async () => {
+    const { apple, say } = setUp("allow-gym");
+    const results = await say("add gym after work tomorrow at 6pm, go ahead", [{ title: "Gym", start: "2026-12-07T18:00:00", end: "2026-12-07T19:00:00" }], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("allowlist, runs: “sure, why not” to her offer", async () => {
+    const { apple, say } = setUp("allow-why-not");
+    await say("I've got lunch with Sam tomorrow at 1pm", [], "Want me to add it to your calendar?");
+    const results = await say("sure, why not", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("allowlist, runs: a detail answer after the go-ahead (“Home, and remind me 30 minutes before”)", async () => {
+    const { apple, say } = setUp("allow-detail");
+    await say("add lunch with Sam tomorrow at 1pm, go ahead", [], "Which calendar, and want a reminder?");
+    const results = await say("Home, and remind me 30 minutes before", [{ ...lunch, calendar: "Home" }], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("allowlist, read back once: 「…。いや、そのまま入れて大丈夫」 (いや could be a no)", async () => {
+    const { apple, say } = setUp("allow-iya");
+    const results = await say("明日13時にサムとランチの予定を入れて。いや、そのまま入れて大丈夫", [lunch], "いい？");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+    await say("はい", [], "追加したよ。");
+    assert.equal(apple.added.length, 1);
+  });
+
+  for (const text of ["キャンセル", "ストップ", "保留で", "pause", "abort", "let's see", "I need to ask Sam first", "I'll ask Sam and get back to you"]) {
+    it(`allowlist, holds: “${text}” after the go-ahead`, async () => {
+      const { apple, say } = setUp(`hold-later-${text.length}-${encodeURIComponent(text).slice(-8)}`);
+      await say("add lunch with Sam tomorrow at 1pm, go ahead", [], "Want a reminder too?");
+      const results = await say(text, [lunch], "Okay.");
+      assert.notEqual(results[0]?.status, "read");
+      assert.equal(apple.added.length, 0);
+    });
+  }
+
+  for (const text of [
+    "明日13時にサムとランチの予定を入れて。そのまま入れるな",
+    "明日13時にサムとランチの予定を入れて。進めてと言うまで入れるな",
+    "明日13時にサムとランチの予定を入れて。そのまま入れるのは嫌",
+    "明日13時にサムとランチの予定を入れて。そのまま入れるのは反対",
+    "add lunch with Sam tomorrow at 1pm, go ahead but read it back to me",
+    "add lunch with Sam tomorrow at 1pm, go ahead but confirm with me",
+    "add lunch with Sam tomorrow at 1pm go ahead stop",
+    "add lunch with Sam tomorrow at 1pm, go ahead, abort abort",
+    "add lunch with Sam tomorrow at 1pm, go ahead in a bit",
+  ]) {
+    it(`allowlist, holds: “${text}”`, async () => {
+      const { apple, say } = setUp(`hold-go-${text.length}-${encodeURIComponent(text).slice(-8)}`);
+      const results = await say(text, [lunch], "Shall I?");
+      assert.notEqual(results[0]?.status, "read");
+      assert.equal(apple.added.length, 0);
+    });
+  }
+
   it("M5: a yes to “add lunch with Sam?” never borrows the board review's 4pm", async () => {
     const { apple, say } = setUp("rev-m5");
     await say("My boss moved the board review to 4pm", [], "Got it. Want me to add lunch with Sam?");
