@@ -5,9 +5,15 @@ import WebKit
 
 /// The UIKit side of `StageView`: a transparent web view showing the hub's stage page.
 ///
-/// The page loads when the view first reaches a window and stays loaded; WebKit stops its
-/// frames while the view is off screen or the app is in the background. While she speaks a
-/// 25 Hz timer hands the page what the player played (`MouthBus`) as 16 kHz PCM.
+/// The page loads when the view reaches a window. WebKit stops its frames while the view is off
+/// screen or the app is in the background, but the page's memory stays (WebContent, GPU and
+/// Networking processes, about 230 MB in the simulator; the WebContent part, about 110 MB, ends
+/// once the web view is gone). So the web view is let go 25 s into the background (the app is
+/// suspended soon after, so it holds a background task that long) or 5 minutes after the view
+/// leaves its window (another tab, a screen pushed over Home), and it loads again, from the files
+/// on disk, when she's back on screen. Starting WebKit again isn't free (the simulator takes
+/// seconds), so a quick look at another tab keeps her loaded. While she
+/// speaks a 25 Hz timer hands the page what the player played (`MouthBus`) as 16 kHz PCM.
 final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
     struct State: Equatable {
         var agentId = "nef"
@@ -36,6 +42,13 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
     private var retries = 0
     private var observers: [any NSObjectProtocol] = []
     private var active = UIApplication.shared.applicationState != .background
+    /// Away this long, the web view is let go (see above).
+    static let releaseOffScreen: TimeInterval = 300
+    static let releaseInBackground: TimeInterval = 25
+    private var releaseTimer: Timer?
+    private var releaseTask: UIBackgroundTaskIdentifier = .invalid
+    private var releaseTimerInBackground = false
+    private var visible: Bool { window != nil && active }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -48,13 +61,11 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.active = false
-            self?.updateMouth()
+            self?.visibilityChanged()
         })
         observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.active = true
-            if self.failed { self.reload() }
-            self.updateMouth()
+            self?.active = true
+            self?.visibilityChanged()
         })
     }
 
@@ -65,6 +76,8 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         mouthTimer?.invalidate()
         retryTimer?.invalidate()
+        releaseTimer?.invalidate()
+        if releaseTask != .invalid { UIApplication.shared.endBackgroundTask(releaseTask) }
         files.cancelAll()
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "nefStage")
     }
@@ -76,9 +89,61 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, webView == nil { makeWebView() }
-        if window != nil, failed { reload() }
-        updateMouth()
+        visibilityChanged()
+    }
+
+    /// On screen and in front: the page (made again if it was let go). Away: let it go later.
+    private func visibilityChanged() {
+        defer { updateMouth() }
+        // Already counting down for this kind of away (another tab, or the background): keep it.
+        if !visible, releaseTimer != nil, releaseTimerInBackground == !active { return }
+        releaseTimer?.invalidate()
+        releaseTimer = nil
+        if visible {
+            endReleaseTask()
+            if webView == nil { makeWebView() } else if failed { reload() }
+        } else if webView != nil {
+            releaseTimerInBackground = !active
+            if !active, releaseTask == .invalid {
+                // Out of time before the timer: let it go now rather than keep it suspended.
+                releaseTask = UIApplication.shared.beginBackgroundTask(withName: "nef.stage.release") { [weak self] in
+                    self?.releaseWebView()
+                    self?.endReleaseTask()
+                }
+            }
+            let timer = Timer(timeInterval: active ? Self.releaseOffScreen : Self.releaseInBackground, repeats: false) { [weak self] _ in
+                guard let self else { return }
+                self.releaseTimer = nil
+                if !self.visible { self.releaseWebView() }
+                self.endReleaseTask()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            releaseTimer = timer
+        }
+    }
+
+    private func endReleaseTask() {
+        guard releaseTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(releaseTask)
+        releaseTask = .invalid
+    }
+
+    /// Drops the page and its WebKit processes; `makeWebView` brings her back.
+    private func releaseWebView() {
+        guard let webView else { return }
+        NSLog("[nef] stage released while away")
+        retryTimer?.invalidate()
+        retryTimer = nil
+        files.cancelAll()
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "nefStage")
+        webView.removeFromSuperview()
+        self.webView = nil
+        booted = false
+        failed = false
+        shown = false
+        retries = 0
     }
 
     // MARK: Web view
@@ -162,9 +227,10 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // WebKit dropped the page (memory pressure in the background): load it again.
-        NSLog("[nef] stage web content process ended; reloading")
-        reload()
+        // WebKit dropped the page (memory pressure in the background). Load it again only while
+        // she's on screen; away, let it go, so the memory iOS just took back stays free.
+        NSLog("[nef] stage web content process ended")
+        if visible { reload() } else { releaseWebView() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
