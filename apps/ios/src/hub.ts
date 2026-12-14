@@ -119,7 +119,3 @@ export async function hubJson<T>(path: string, init: { method?: Method; body?: u
   const res = await hubFetch(path, init)
   return (await res.json()) as unknown as T
 }
-
-export function forgetBase() {
-  base = null
-}

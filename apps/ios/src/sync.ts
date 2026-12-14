@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { currentHub, hubFetch } from './hub'
 
 /**
@@ -211,16 +211,6 @@ export function onHubEvent(listener: Listener): () => void {
   return () => {
     listeners.delete(listener)
   }
-}
-
-export function useSyncState(): SyncState {
-  return useSyncExternalStore(
-    (listener) => {
-      stateListeners.add(listener)
-      return () => stateListeners.delete(listener)
-    },
-    () => state,
-  )
 }
 
 /**
