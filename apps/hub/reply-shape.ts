@@ -209,7 +209,8 @@ const TOPIC_TRIGGERS: { memory: RegExp; asked: RegExp }[] = [
   },
   {
     memory: /^schedule\b|\bsleep/i,
-    asked: /\b(?:sleep|sleeping|bed|bedtime|tired|wake|waking|alarm|morning|night|schedule|today|tonight|tomorrow|plans?|evening|afternoon)\b|寝|起き|予定/i,
+    // Not "tonight" or "the evening": on 14 Dec "what's the plan for tonight?" brought back their peak hours unasked.
+    asked: /\b(?:sleep|sleeping|bed|bedtime|wake|waking|alarm|schedule|routine|peak hours?)\b|寝|起き/i,
   },
 ];
 

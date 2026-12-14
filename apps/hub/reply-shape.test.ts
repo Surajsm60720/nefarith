@@ -107,6 +107,11 @@ describe("relevantMemories", () => {
     assert.deepEqual(ids("what should I cook for dinner?"), [3, 4]);
   });
 
+  it("leaves their schedule out of an evening chat, in for sleep talk", () => {
+    assert.deepEqual(ids("what's the plan for tonight?"), [3]);
+    assert.deepEqual(ids("I can't get to bed on time"), [2, 3]);
+  });
+
   it("brings in open tasks when they talk about tasks", () => {
     assert.deepEqual(ids("what's left to do?"), [3, 5]);
   });
