@@ -8,14 +8,20 @@
  *
  * The safety valves: a clip the hub couldn't voice is skipped (the rest still play); a hub that can't
  * be reached is asked again; and when nothing new has come for GIVE_UP_MS after her reply's words were
- * all written (or the hub has been out of reach that long), the page stops waiting and says why.
+ * all written (or the hub has been out of reach that long, counted from the first failed request), the
+ * page stops waiting and says why. A reply the hub forgot mid-way (stopped from another device, a hub
+ * restart) ends like any other: what was scheduled plays out, then listening comes back.
  */
 
 /** How one clip request came back (StreamPlayer.playClip). */
 export type ClipResult = "played" | "end" | "pending" | "missing" | "failed" | "unreachable" | "stopped";
 
-/** What to do next: the next clip, the same one again (after RETRY_MS), or stop asking. */
-export type ReplyStep = "next" | "retry" | "end" | "stop";
+/**
+ * What to do next: the next clip, the same one again (after RETRY_MS), the end (play out what's
+ * scheduled, then listen), a stop (cut off), or "fallback": the hub never had live clips for this
+ * reply, so nothing played and the caller speaks the whole message instead.
+ */
+export type ReplyStep = "next" | "retry" | "end" | "stop" | "fallback";
 
 /** No new clip for this long after her words were all written: stop waiting for the end marker. */
 export const GIVE_UP_MS = 30_000;
@@ -23,10 +29,23 @@ export const GIVE_UP_MS = 30_000;
 export const RETRY_MS = 500;
 /** Clips in a row that couldn't be voiced before the rest of the reply is given up. */
 export const MAX_FAILED_IN_A_ROW = 4;
+/**
+ * How long the page asks the hub to hold a clip request (`?wait=`): under WKWebView's own fetch
+ * timeout (about 60 s with no bytes), so the hub answers "pending" and the page asks again.
+ */
+export const CLIP_WAIT_MS = 45_000;
+
+/** The clip count the hub gave at the end, against the clips asked for: a warning when they differ. */
+export function clipCountMismatch(asked: number, count: number | null): string | null {
+  return count === null || count === asked ? null : `the hub said ${count} clips, the page asked for ${asked}`;
+}
 
 export function createReplyEnd(now: number) {
   let lastProgress = now;
   let failedInARow = 0;
+  let anyPlayed = false;
+  /** When the hub first couldn't be reached, in this run of failed requests; null while it answers. */
+  let unreachableSince: number | null = null;
   let why: string | null = null;
   const stale = (at: number) => at - lastProgress >= GIVE_UP_MS;
   const end = (reason: string): ReplyStep => {
@@ -54,11 +73,14 @@ export function createReplyEnd(now: number) {
     },
 
     step(result: ClipResult, at: number, turnOpen: boolean): ReplyStep {
+      // Any answer from the hub ends a run of unreachable requests.
+      if (result !== "unreachable" && result !== "stopped") unreachableSince = null;
       switch (result) {
         case "stopped":
           return "stop";
         case "played":
           failedInARow = 0;
+          anyPlayed = true;
           lastProgress = Math.max(lastProgress, at);
           return "next";
         case "failed":
@@ -69,14 +91,16 @@ export function createReplyEnd(now: number) {
         case "end":
           return end("end");
         case "missing":
-          return end("the hub doesn't know this reply");
+          // Never known: the caller falls back. Forgotten mid-way: what played so far plays out.
+          if (!anyPlayed) return "fallback";
+          return end("the hub no longer knows this reply (stopped elsewhere, forgotten, or restarted)");
         case "pending":
           // The hub stopped waiting while her reply was still being written: ask again.
           return !turnOpen && stale(at) ? end(`no end of speech from the hub ${GIVE_UP_MS / 1000} s after the last clip`) : "retry";
         case "unreachable":
-          if (stale(at)) {
-            return end(turnOpen ? `the hub was out of reach for ${GIVE_UP_MS / 1000} s` : `no end of speech from the hub ${GIVE_UP_MS / 1000} s after the last clip`);
-          }
+          unreachableSince ??= at;
+          if (at - unreachableSince >= GIVE_UP_MS) return end(`the hub was out of reach for ${GIVE_UP_MS / 1000} s`);
+          if (!turnOpen && stale(at)) return end(`no end of speech from the hub ${GIVE_UP_MS / 1000} s after the last clip`);
           return "retry";
       }
     },

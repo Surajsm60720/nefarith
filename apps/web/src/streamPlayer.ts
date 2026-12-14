@@ -211,6 +211,8 @@ export class StreamPlayer {
       this.clipCount = res.headers.has("X-Nef-Clip-Count") && Number.isInteger(count) ? count : null;
       return "end";
     }
+    // A proxy in front of the hub (vite in development) answering for a hub it can't reach: ask again.
+    if ([502, 503, 504].includes(res.status) && !res.headers.has("X-Nef-Clip-Failed")) return "unreachable";
     // A clip the hub couldn't voice (502, x-nef-clip-failed), or any other refusal: skip it.
     if (!res.ok || !res.body) return "failed";
 

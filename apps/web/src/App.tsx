@@ -59,7 +59,7 @@ import { emotionAt, type PacedSentence } from "./pace.ts";
 
 import { Notice, ReminderChipLine, Script } from "./Script.tsx";
 import { Stage, type PresenceState, type StageStatus, type VoiceFrame } from "./Stage.tsx";
-import { createReplyEnd, RETRY_MS } from "./replyEnd.ts";
+import { CLIP_WAIT_MS, clipCountMismatch, createReplyEnd, RETRY_MS } from "./replyEnd.ts";
 import { StreamPlayer, type ClipOutcome } from "./streamPlayer.ts";
 import { clearStageMood, resetStageMoods, setStageMood, type StageMoodInput } from "./stageMood.ts"; // stage mood
 import { stageAgentFor } from "./stageHold.ts";
@@ -1269,7 +1269,7 @@ export default function App() {
         }, 500);
         let outcome: ClipOutcome;
         try {
-          outcome = await player.playClip(`/api/speech/${id}/${index}`, (at, meta) => {
+          outcome = await player.playClip(`/api/speech/${id}/${index}?wait=${CLIP_WAIT_MS}`, (at, meta) => {
             // Switch the dialogue line and mood exactly when this clip starts sounding.
             const wait = Math.max(0, (at - ctx.currentTime) * 1000);
             window.setTimeout(() => {
@@ -1292,8 +1292,13 @@ export default function App() {
         if (token !== speechToken.current) return true;
         const step = ending.step(outcome, performance.now(), streamingRef.current);
         if (step === "stop") return true;
-        if (outcome === "missing") return played;
-        if (step === "end") break;
+        // The hub never had live clips for it: nothing played, the caller speaks the whole message.
+        if (step === "fallback") return false;
+        if (step === "end") {
+          const mismatch = ending.reason === "end" ? clipCountMismatch(index, player.clipCount) : null;
+          if (mismatch) console.warn(`[talk] her voice: ${mismatch}`);
+          break;
+        }
         // "next" after a clip played or couldn't be voiced (skipped); "retry" asks for the same one again.
         if (step === "next") index += 1;
         else await new Promise((resolve) => window.setTimeout(resolve, RETRY_MS));

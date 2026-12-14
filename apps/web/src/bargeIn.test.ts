@@ -208,4 +208,28 @@ describe("talking over her: her own echo", () => {
     assert.deepEqual(events.map((e) => e.event), ["duck", "cut"]);
     assert.ok(events[1]!.at - 2000 <= 500, `cut ${events[1]!.at - 2000} ms after they started`);
   });
+
+  it("a quiet owner (0.035, her at 0.2) talking over the same line still cuts her off within 0.6 s", () => {
+    for (const from of [2000, 2150, 2300, 2450]) {
+      const events = herLine(createBargeIn(), 6000, { owner: 0.035, ownerFrom: from });
+      assert.deepEqual(events.map((e) => e.event), ["duck", "cut"], `from ${from} ms`);
+      assert.ok(events[1]!.at - from <= 600, `cut ${events[1]!.at - from} ms after they started at ${from}`);
+    }
+  });
+
+  it("once she's turned down, her level counts at her new volume: an owner who goes quieter still cuts her off", () => {
+    // 0.04 is enough to turn her down; then they trail off to 0.02, under her full level's bar (0.2 x 0.15)
+    // but over her ducked one. Her echo while ducked is quieter too.
+    const run = (detector: ReturnType<typeof createBargeIn>) => {
+      const events: BargeInEvent[] = [];
+      for (let t = 0; t < 3000; t += FRAME) {
+        const owner = t < 300 ? 0 : t < 700 ? 0.04 : 0.02;
+        const event = detector.push(Math.max(detector.ducked ? 0.002 : 0.004, owner), FRAME, 0.2);
+        if (event) events.push(event);
+      }
+      return events;
+    };
+    assert.deepEqual(run(createBargeIn()), ["duck", "cut"]);
+    assert.deepEqual(run(createBargeIn({ duckLevel: 1 })), ["duck", "restore"], "read before her volume, the quieter owner is lost");
+  });
 });

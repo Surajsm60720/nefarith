@@ -16,9 +16,16 @@ export type BargeInOptions = {
    * Her level for that comparison is the loudest of the last this-many ms, not just this frame's: her echo
    * reaches the mic late (output and input latency, the room), so the tail of a word is still coming in
    * after she has gone quiet. Without it every pause in her line ("……", a breath between phrases) looked
-   * like the owner talking, and enough of them cut her off (the Mac and iPhone hold her level the same way).
+   * like the owner talking, and enough of them cut her off. The Mac and iPhone hold her level too, over
+   * 150 ms before to 120 ms after each mic frame on the playback clock; the page only has the level as
+   * it's scheduled, not when it leaves the speakers, so it looks further back to cover the output latency.
    */
   echoHoldMs: number;
+  /**
+   * Her volume while turned down (DUCK_LEVEL): her level is read before that volume (lip sync stays
+   * the same), so while ducked it's scaled by this, and the bar drops with her as on the Mac and iPhone.
+   */
+  duckLevel: number;
   /** The first moments set the room's level. */
   calibrateMs: number;
   /** Speech for this long (short gaps bridged) turns her down. */
@@ -34,11 +41,15 @@ export type BargeInOptions = {
   restoreAfterMs: number;
 };
 
+/** Her volume while turned down. */
+export const DUCK_LEVEL = 0.4;
+
 export const BARGE_IN: BargeInOptions = {
   minLevel: 0.015,
   overFloor: 3,
   echoRatio: 0.15,
-  echoHoldMs: 400,
+  echoHoldMs: 300,
+  duckLevel: DUCK_LEVEL,
   calibrateMs: 150,
   duckAfterMs: 300,
   bridgeMs: 300,
@@ -48,8 +59,6 @@ export const BARGE_IN: BargeInOptions = {
   restoreAfterMs: 500,
 };
 
-/** Her volume while turned down. */
-export const DUCK_LEVEL = 0.4;
 /** Recorded before the moment she's cut off, so the owner's first word isn't lost. */
 export const PRE_ROLL_MS = 400;
 /** What the mic keeps while watching: the cut window plus the pre-roll. */
@@ -105,7 +114,7 @@ export function createBargeIn(options: Partial<BargeInOptions> = {}) {
     push(level: number, ms: number, outLevel = 0): BargeInEvent | null {
       if (done) return null;
       elapsed += ms;
-      const out = heldOut(outLevel);
+      const out = heldOut(ducked ? outLevel * opts.duckLevel : outLevel);
       if (elapsed <= opts.calibrateMs) {
         floor = Math.min(elapsed === ms ? level : floor, level, opts.minLevel);
         return null;

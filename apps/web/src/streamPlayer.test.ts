@@ -294,6 +294,15 @@ describe("StreamPlayer: the end of her speech", () => {
     assert.equal(player.clipCount, 3);
   });
 
+  it("a proxy's 502 for a hub it can't reach is an unreachable hub, not a clip to skip", async () => {
+    const player = new StreamPlayer(new FakeContext() as unknown as AudioContext);
+    const responses = [new Response("Bad Gateway", { status: 502 }), new Response("", { status: 504 }), new Response("{}", { status: 500 })];
+    vi.stubGlobal("fetch", vi.fn(async () => responses.shift()!));
+    assert.equal(await player.playClip("/c/1", () => {}), "unreachable");
+    assert.equal(await player.playClip("/c/1", () => {}), "unreachable");
+    assert.equal(await player.playClip("/c/1", () => {}), "failed");
+  });
+
   it("an older hub's bare 204 is still the end", async () => {
     const player = new StreamPlayer(new FakeContext() as unknown as AudioContext);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));

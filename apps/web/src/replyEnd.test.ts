@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { createReplyEnd, GIVE_UP_MS, MAX_FAILED_IN_A_ROW, RETRY_MS } from "./replyEnd.ts";
+import { clipCountMismatch, createReplyEnd, GIVE_UP_MS, MAX_FAILED_IN_A_ROW, RETRY_MS } from "./replyEnd.ts";
 
 describe("the end of her reply", () => {
   it("is the hub's end marker, however long the gaps between clips", () => {
@@ -48,13 +48,37 @@ describe("the end of her reply", () => {
     assert.equal(end.overdue(95_000 + GIVE_UP_MS, false), true);
   });
 
-  it("an unreachable hub is given up even mid-turn, and a stop is a stop", () => {
+  it("an unreachable hub is given up even mid-turn, counted from the first failed request", () => {
     const end = createReplyEnd(0);
-    assert.equal(end.step("unreachable", GIVE_UP_MS, true), "end");
-    assert.match(end.reason ?? "", /out of reach/);
+    assert.equal(end.step("played", 1_000, true), "next");
+    // A 40 s tool call: one failed request well after the last clip is asked again, not the end.
+    assert.equal(end.step("unreachable", 41_000, true), "retry");
+    assert.equal(end.step("unreachable", 41_000 + GIVE_UP_MS - 1, true), "retry");
+    assert.equal(end.step("unreachable", 41_000 + GIVE_UP_MS, true), "end");
+    assert.match(end.reason ?? "", /out of reach for 30 s/);
+  });
+
+  it("an answer from the hub starts the out-of-reach count again", () => {
+    const end = createReplyEnd(0);
+    assert.equal(end.step("unreachable", 1_000, true), "retry");
+    assert.equal(end.step("pending", 20_000, true), "retry");
+    assert.equal(end.step("unreachable", 25_000, true), "retry");
+    assert.equal(end.step("unreachable", 25_000 + GIVE_UP_MS - 1, true), "retry");
+    assert.equal(end.step("unreachable", 25_000 + GIVE_UP_MS, true), "end");
+  });
+
+  it("a stop is a stop; a reply the hub never knew falls back, one it forgot mid-way plays out and ends", () => {
     assert.equal(createReplyEnd(0).step("stopped", 1, false), "stop");
-    const missing = createReplyEnd(0);
-    assert.equal(missing.step("missing", 1, false), "end");
-    assert.match(missing.reason ?? "", /doesn't know/);
+    assert.equal(createReplyEnd(0).step("missing", 1, false), "fallback");
+    const forgotten = createReplyEnd(0);
+    assert.equal(forgotten.step("played", 1, true), "next");
+    assert.equal(forgotten.step("missing", 2, true), "end");
+    assert.match(forgotten.reason ?? "", /no longer knows/);
+  });
+
+  it("warns when the hub's clip count differs from the clips asked for", () => {
+    assert.equal(clipCountMismatch(3, 3), null);
+    assert.equal(clipCountMismatch(3, null), null);
+    assert.match(clipCountMismatch(2, 3) ?? "", /hub said 3 clips, the page asked for 2/);
   });
 });
