@@ -72,7 +72,7 @@ export function App() {
   // so the app connects on its own soon after the Mac wakes or the hub starts; never in the
   // background.
   useEffect(() => {
-    const checks = startConnectionChecks(refreshConnection)
+    const checks = startConnectionChecks(() => refreshConnection({ periodic: true }))
     // The live stream got through while the app still thought the hub was away: check now.
     const unsubscribe = onSyncState(() => {
       if (getSyncState() === 'live' && getConnectionState() !== 'online') checks.checkNow()

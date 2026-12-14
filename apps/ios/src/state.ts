@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { MMKV } from 'nitro-mmkv'
 import { checkConnection, currentHub, hubJson, type Connection } from './hub'
 import { stageAgentFor } from './components/stage/stageHold'
+import { onHubEvent } from './sync'
 import { talk } from './talk'
 
 /**
@@ -271,24 +272,44 @@ export function onLink(handler: () => void): () => void {
 
 // MARK: Actions
 
-export async function refreshConnection(): Promise<Connection> {
+/**
+ * Asks the hub whether it answers. `periodic` (the 30 s check in connectionCheck.ts) only loads
+ * the cast and the chat when the hub has just come back; while it stays online the live channel
+ * says when they change (`names`, `threads`, `resync` below), so the check costs one round trip.
+ */
+export async function refreshConnection(options: { periodic?: boolean } = {}): Promise<Connection> {
   const hub = currentHub()
   if (!hub) {
     set({ connection: { state: 'unpaired' } })
     return state.connection
   }
+  const wasOnline = state.connection.state === 'online'
   // Offline stays offline while it checks again (every few seconds), so the pill doesn't flicker.
   if (state.connection.state !== 'online' && state.connection.state !== 'offline') set({ connection: { state: 'checking', hub } })
   const connection = await checkConnection(hub)
   // Unpaired (or paired elsewhere) while this check was out: its answer is about the old hub.
   if (currentHub()?.token !== hub.token) return state.connection
   set({ connection })
-  if (connection.state === 'online') {
+  if (connection.state === 'online' && (!options.periodic || !wasOnline)) {
     void loadAgents()
     void ensureThread()
   }
   return connection
 }
+
+// The cast and the chat follow the hub's live channel while it's online: nicknames changed, this
+// chat changed (someone was called in on the Mac) or went away, or the stream was down a while.
+onHubEvent((event) => {
+  if (state.connection.state !== 'online') return
+  if (event.name === 'names' || event.name === 'resync') void loadAgents()
+  if (event.name === 'resync') {
+    void ensureThread()
+  } else if (event.name === 'threads') {
+    const data = event.data as { changed?: string[]; removed?: string[] } | null
+    const id = state.threadId
+    if (id && (data?.changed?.includes(id) || data?.removed?.includes(id))) void ensureThread()
+  }
+})
 
 type AgentsResponse = { agents: { id: string; displayName: string; shortName: string; accent: string }[] }
 
