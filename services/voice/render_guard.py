@@ -289,7 +289,71 @@ QWEN_PACE = Pace(0.3, 0.48 / 15, 1 / 15)
 IRODORI_PACE = Pace(1.3, 0.036, 0.095)
 
 
-def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5, pace: Pace = QWEN_PACE) -> list[str]:
+# Where a long first sentence may be split once (ramp_pieces `first_split`): after a comma or
+# semicolon that a clause follows (a joining word or a subject), or before a joining word with no
+# comma. "Okay, I'll add it as an all-day event on Wednesday the 16th of December." has none past
+# its opening word, so it stays whole.
+_JOINERS = {"which", "who", "whose", "where", "when", "while", "but", "so", "because", "since", "though",
+            "although", "unless", "until", "if", "then", "yet"}
+_SUBJECTS = {"i", "i'll", "i'm", "i've", "i'd", "you", "you're", "you'll", "you've", "you'd", "it", "it's", "it'll",
+             "we", "we're", "we'll", "we've", "she", "she's", "he", "he's", "they", "they're", "they'll", "that's",
+             "there's", "this", "let's", "and"}
+_BARE_JOINERS = {"which", "but", "because", "so"}
+_CLAUSE_WORD = re.compile(r"([,;])?\s+([A-Za-z']+)")
+# The first half must be long enough to be worth sending alone, the second long enough to be a clause.
+SPLIT_HEAD_MIN, SPLIT_TAIL_MIN = 20, 16
+SPLIT_GAP_S = 0.4
+
+
+def _word(raw: str) -> str:
+    return raw.lower().replace("’", "'")
+
+
+def clause_breaks(sentence: str) -> list[int]:
+    """Indexes in an English sentence where a clause begins: after ", " / "; " when a joining word or
+    a subject follows, or before a bare joining word (which, but, because, "so" + a subject)."""
+    out = []
+    for m in _CLAUSE_WORD.finditer(sentence):
+        punct, word = m.group(1), _word(m.group(2))
+        if punct:
+            if word in _JOINERS or word in _SUBJECTS:
+                after = sentence[m.end():].split()[:1]
+                # ", and" only before a subject ("..., and I'll ..."), not in a list ("..., and plums").
+                if word != "and" or (after and _word(after[0]) in _SUBJECTS - {"and"}):
+                    out.append(m.start(2))
+        elif word in _BARE_JOINERS:
+            after = sentence[m.end():].split()[:1]
+            if word != "so" or (after and _word(after[0]) in _SUBJECTS - {"and"}):
+                out.append(m.start(2))
+    return out
+
+
+def ends_sentence(piece: str) -> bool:
+    """Whether a piece ends where a sentence does (else the next piece finishes its sentence)."""
+    m = None
+    for m in _SENTENCE_END.finditer(piece.rstrip()):
+        pass
+    return m is not None and m.end() == len(piece.rstrip())
+
+
+def _split_first(prefix: str, sentence: str, pace: Pace) -> tuple[str, str] | None:
+    """The clause break to split a long first sentence at: the earliest whose second half is
+    rendered by the time the first has played (give or take SPLIT_GAP_S); none if every break would
+    leave a pause mid-sentence (a longer wait before she starts is better than that)."""
+    for cut in clause_breaks(sentence):
+        head, tail = sentence[:cut].strip(), sentence[cut:].strip()
+        whole = f"{prefix} {head}".strip()
+        if spoken_len(whole) < SPLIT_HEAD_MIN or spoken_len(tail) < SPLIT_TAIL_MIN:
+            continue
+        gap = pace.fixed_s + pace.per_char_s * spoken_len(tail) - pace.audio_s * spoken_len(whole)
+        if gap <= SPLIT_GAP_S:
+            return head, tail
+    return None
+
+
+def ramp_pieces(
+    text: str, max_chars: int, first_chars: int, growth: float = 1.5, pace: Pace = QWEN_PACE, first_split: int = 0
+) -> list[str]:
     """clone_pieces, but short first: the first piece holds the reply's first sentences up to about
     `first_chars`, and each later piece at most `growth` times the one before (up to `max_chars`).
 
@@ -299,12 +363,16 @@ def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5
     sentence would be ready in time (`pace`), else that sentence joins it ("Hey."
     alone would leave a pause while the next sentence renders).
 
-    Pieces are whole sentences: a first sentence longer than `first_chars` is
-    one piece, whole. Each piece is cloned on its own, so halves of one
-    sentence could sit semitones apart with a pause between ("Okay, I'll add it
-    as an all-day event" | "on Wednesday the 16th of December."). Only a
+    Pieces are whole sentences: each piece is cloned on its own, so halves of
+    one sentence could sit semitones apart with a pause between ("Okay, I'll
+    add it as an all-day event" | "on Wednesday the 16th of December."). Only a
     sentence too long for any piece (past 1.3 x `max_chars`) is cut, at a
-    clause break where it has one (clone_pieces). Nothing is dropped."""
+    clause break where it has one (clone_pieces). One exception, for how soon
+    she starts: with `first_split`, a first piece longer than that is split
+    once at a clause break of its last sentence (`clause_breaks`: "It's
+    waiting for LifeOS," | "which adds it ..."), never mid-phrase; with no
+    clause break it stays whole. The second half is judged against the first
+    (serve.py). Nothing is dropped."""
     text = " ".join(text.split())
     if max_chars <= 0 or first_chars <= 0 or first_chars >= max_chars:
         return clone_pieces(text, max_chars)
@@ -313,20 +381,34 @@ def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5
     bounds = [0, *_sentence_cuts(text), len(text)]
     sentences = [text[a:b].strip() for a, b in zip(bounds, bounds[1:]) if text[a:b].strip()]
     units = [unit for sentence in sentences for unit in _split_long(sentence, max_chars)]
-    pieces: list[str] = []
-    cap = first_chars
 
     def joined(head: str, unit: str) -> str:
         return f"{head}{'' if _is_wide(head[-1]) or _is_wide(unit[0]) else ' '}{unit}"
 
-    for unit in units:
-        if pieces:
-            merged = joined(pieces[-1], unit)
-            fits = spoken_len(merged) <= cap
-            late = not pace.ready(pieces[-1], unit) and spoken_len(merged) <= max_chars
-            if fits or late:
-                pieces[-1] = merged
-                continue
-            cap = min(max_chars, round(max(cap, spoken_len(pieces[-1])) * growth))
-        pieces.append(unit)
+    def grow(units: list[str], pieces: list[str], cap: int, closed: bool) -> list[str]:
+        for unit in units:
+            if pieces:
+                if not closed:
+                    merged = joined(pieces[-1], unit)
+                    fits = spoken_len(merged) <= cap
+                    late = not pace.ready(pieces[-1], unit) and spoken_len(merged) <= max_chars
+                    if fits or late:
+                        pieces[-1] = merged
+                        continue
+                closed = False
+                cap = min(max_chars, round(max(cap, spoken_len(pieces[-1])) * growth))
+            pieces.append(unit)
+        return pieces
+
+    pieces = grow(units, [], first_chars, False)
+    if first_split and len(units) and spoken_len(pieces[0]) > first_split:
+        taken, head = 0, ""
+        while taken < len(units) and head != pieces[0]:
+            head = joined(head, units[taken]) if head else units[taken]
+            taken += 1
+        prefix = " ".join(units[: taken - 1])
+        split = _split_first(prefix, units[taken - 1], pace)
+        if split:
+            first = joined(prefix, split[0]) if prefix else split[0]
+            return grow([split[1], *units[taken:]], [first], first_chars, True)
     return pieces

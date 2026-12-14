@@ -153,7 +153,7 @@ class Verdict:
     worst_st: float  # ... its distance from the baseline
     voiced: int  # voiced frames measured
     ok: bool
-    reason: str  # "" when ok; else "piece", "phrase", "contrast", "window", "silent" or "unjudged"
+    reason: str  # "" when ok; else "piece", "phrase", "contrast", "join", "window", "silent" or "unjudged"
     over_st: float = 0.0  # how far past its band the failing measure lies (0 when ok)
 
     @property
@@ -370,6 +370,18 @@ class Take:
     @property
     def good(self) -> bool:
         return self.verdict.ok and not self.capped
+
+
+def judge_join(verdict: Verdict, head_hz: float, band: Band = Band()) -> Verdict:
+    """The second half of a sentence split in two (render_guard.ramp_pieces `first_split`), against
+    the first half too: in her band, and within her phrase band of the first half's median, else
+    "join" (half a sentence in another voice is the very drift the check is for)."""
+    if not verdict.ok or head_hz <= 0 or verdict.hz <= 0:
+        return verdict
+    st = semitones(verdict.hz, head_hz)
+    if abs(st) <= band.phrase_st:
+        return verdict
+    return Verdict(verdict.hz, verdict.off_st, head_hz, st, verdict.voiced, False, "join", round(abs(st) - band.phrase_st, 2))
 
 
 UNJUDGED = Verdict(0.0, 0.0, 0.0, 0.0, 0, True, "unjudged")

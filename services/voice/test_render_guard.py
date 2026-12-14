@@ -23,8 +23,10 @@ from render_guard import (  # noqa: E402
     RenderGuard,
     audio_cap_s,
     client_gone,
+    clause_breaks,
     clone_pieces,
     deadline_s_for,
+    ends_sentence,
     locked,
     TOKENS_PER_S,
     _sentence_cuts,
@@ -209,6 +211,45 @@ class Pieces(unittest.TestCase):
         self.assertEqual(clone_pieces("Okay. Sure!", 140), ["Okay. Sure!"])
         self.assertEqual(clone_pieces(self.EN, 0), [" ".join(self.EN.split())])
         self.assertEqual(clone_pieces("   ", 140), [])
+
+
+class FirstSplit(unittest.TestCase):
+    """A long English first sentence may split once at a clause break, so she starts sooner."""
+
+    def ramp(self, text: str) -> list[str]:
+        return ramp_pieces(text, 140, 40, pace=QWEN_PACE, first_split=70)
+
+    def test_no_clause_break_stays_whole(self):
+        text = "Okay, I'll add it as an all-day event on Wednesday the 16th of December."
+        self.assertEqual(self.ramp(text), [text])
+        self.assertEqual(self.ramp(text + " Quick question first: does it repeat?")[0], text)
+
+    def test_splits_at_a_joining_word(self):
+        pieces = self.ramp("Done. It's waiting for LifeOS, which adds it the next time the app opens on your phone. Want a reminder?")
+        self.assertEqual(pieces[:2], ["Done. It's waiting for LifeOS,", "which adds it the next time the app opens on your phone."])
+        self.assertFalse(ends_sentence(pieces[0]))
+        self.assertTrue(ends_sentence(pieces[1]))
+
+    def test_list_commas_are_not_clause_breaks(self):
+        text = "I picked up apples, pears, oranges, bananas, grapes, and plums from the market on the way home today."
+        self.assertEqual(self.ramp(text), [text])
+        self.assertEqual(clause_breaks("You're up late, or early, depending on how you count it."), [])
+
+    def test_no_split_that_would_leave_a_pause(self):
+        # "I moved the gym to six" plays 1.5 s; the rest takes 2.9 s to render: whole is better.
+        text = "I moved the gym to six because lunch is with your sister and the slides still need the budget page done."
+        self.assertEqual(self.ramp(text), [text])
+
+    def test_short_first_sentences_and_japanese_never_split(self):
+        text = "Hey. You're up late, or early, depending on how you count it. What's on your mind?"
+        self.assertTrue(all(ends_sentence(p) for p in self.ramp(text)))
+        ja = "わかった、リストに入れておくね、九時になったら教えるよ、だからほかに何かあったら言ってね、ゆっくりでいいから。"
+        self.assertTrue(all(ends_sentence(p) for p in ramp_pieces(ja, 140, 60, pace=IRODORI_PACE)))
+
+    def test_clause_breaks(self):
+        sentence = "Sure, I can do that for you, but it might take a while because the sync is slow, so I'll ping you."
+        words = [sentence[i:].split()[0] for i in clause_breaks(sentence)]
+        self.assertEqual(words, ["I", "but", "because", "so"])
 
 
 class Ramp(unittest.TestCase):

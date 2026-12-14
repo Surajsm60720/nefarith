@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import median_f0  # noqa: E402
 from steady import (  # noqa: E402
     Band,
+    judge_join,
     Pacing,
     Take,
     Verdict,
@@ -319,6 +320,20 @@ class Judge(unittest.TestCase):
 def verdict(off: float, ok: bool | None = None) -> Verdict:
     ok = abs(off) <= 3 if ok is None else ok
     return Verdict(200 * 2 ** (off / 12), off, 0.0, 0.0, 100, ok, "" if ok else "piece")
+
+
+class JudgeJoin(unittest.TestCase):
+    def test_second_half_against_the_first(self):
+        band = Band()
+        near = Verdict(220.0, 1.6, 0.0, 0.0, 100, True, "")
+        self.assertIs(judge_join(near, 200.0, band), near)  # +1.6 st from the first half
+        far = Verdict(270.0, 3.0, 0.0, 0.0, 100, True, "")  # in her band, but +5.2 st from the first half
+        joined = judge_join(far, 200.0, band)
+        self.assertFalse(joined.ok)
+        self.assertEqual(joined.reason, "join")
+        self.assertAlmostEqual(joined.worst_st, 5.2, places=1)
+        self.assertGreater(joined.over_st, 0)
+        self.assertIs(judge_join(far, 0.0, band), far)  # first half unmeasured: her band only
 
 
 class PickTake(unittest.TestCase):

@@ -41,6 +41,7 @@ from render_guard import (  # noqa: E402
     RenderGuard,
     client_gone,
     clone_pieces,
+    ends_sentence,
     locked as locked_by,
     max_tokens_for,
     piece_max_tokens,
@@ -51,7 +52,7 @@ from render_guard import (  # noqa: E402
 )
 from asr_lang import LanguageGate, clean_names, looks_like_echo  # noqa: E402
 from baselines import Activity, Baseline, Busy, Calibrator, file_digest  # noqa: E402
-from steady import Band, Pacing, Take, judge, pick_take, report_lines, short_seeds  # noqa: E402
+from steady import Band, Pacing, Take, judge, judge_join, pick_take, report_lines, short_seeds  # noqa: E402
 # One list of models, revisions and cache paths for the server, the CLI, the app and the hub.
 from models import configure_cache, model as voice_model, reference_name  # noqa: E402
 
@@ -457,12 +458,18 @@ FIRST_PIECE_CHARS_JA = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS_JA", "60
 # audio still lands within this of the reply's start.
 FIRST_BUDGET_S = float(os.environ.get("NEF_STEADY_FIRST_BUDGET_S", "3.0"))
 FIRST_BUDGET_S_JA = float(os.environ.get("NEF_STEADY_FIRST_BUDGET_S_JA", "5.0"))
+# An English first piece longer than this (spoken characters) is split once at a clause break, so she
+# starts sooner (render_guard.ramp_pieces first_split); its second half is judged against its first
+# (steady.judge_join). 0 keeps every sentence whole.
+FIRST_SPLIT_CHARS = int(os.environ.get("NEF_STEADY_FIRST_SPLIT_CHARS", "70"))
 
 
-def reply_pieces(text: str, streamed: bool, checked: bool = True, first_chars: int = FIRST_PIECE_CHARS, pace: Pace = QWEN_PACE) -> list[str]:
+def reply_pieces(
+    text: str, streamed: bool, checked: bool = True, first_chars: int = FIRST_PIECE_CHARS, pace: Pace = QWEN_PACE, first_split: int = 0
+) -> list[str]:
     """The pieces a reply is rendered in: short first when it streams through the pitch check."""
     if streamed and checked:
-        return ramp_pieces(text, PIECE_CHARS, first_chars, pace=pace)
+        return ramp_pieces(text, PIECE_CHARS, first_chars, pace=pace, first_split=first_split)
     return clone_pieces(text, PIECE_CHARS)
 
 
@@ -525,7 +532,10 @@ def clone_chunks(
     checked = STEADY and baseline is not None
     pacing = pacing or Pacing(live=False)
     gap = np.zeros(int(SAMPLE_RATE * PIECE_GAP_S), dtype=np.float32)
-    pieces = reply_pieces(text, streamed, checked)
+    pieces = reply_pieces(text, streamed, checked, first_split=FIRST_SPLIT_CHARS if lang != "j" else 0)
+    # A first piece that ends mid-sentence (split at a clause break): the next finishes the sentence
+    # and must sound like the same voice as it, not just sit in her band.
+    head_hz = 0.0
     clone = tts.get("qwen")
     options = {} if QWEN_CLONE_TEMPERATURE is None else {"temperature": QWEN_CLONE_TEMPERATURE}
 
@@ -570,15 +580,23 @@ def clone_chunks(
                 audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
                 return audio, PIECE_CHARS > 0 and audio.size >= (cap - 1) / TOKENS_PER_S * SAMPLE_RATE
 
+            joins = index == 1 and not ends_sentence(pieces[0])
+
+            def measure(audio, band=baseline.band, joins=joins):
+                verdict = judge(audio, SAMPLE_RATE, baseline.hz, band)
+                return judge_join(verdict, head_hz, band) if joins else verdict
+
             best, takes = pick_take(
                 take,
                 QWEN_CLONE_SEEDS,
-                lambda audio, band=baseline.band: judge(audio, SAMPLE_RATE, baseline.hz, band),
+                measure,
                 may_retry=retry_rule(guard, pacing),
                 more=lambda takes: short_seeds(takes, SAMPLE_RATE, SHORT_TAKE_S, SHORT_SEEDS),
                 on_error=check_failed(who, lang),
             )
             report(who, lang, best, takes, baseline)
+            if index == 0:
+                head_hz = best.verdict.hz
             for chunk in sliced(best.audio, interval_s):
                 samples = edges.push(chunk)
                 if samples.size:

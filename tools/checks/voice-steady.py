@@ -18,7 +18,8 @@ and how many unmoved pieces it flags.
 --set calibration renders the lines her baseline is measured from instead (with --compare,
 the unchecked takes are those very renders): how many of her own lines fall outside her band.
 
-Every run also checks the piece layout: no reply is split inside a sentence (render_guard.ramp_pieces).
+Every run also checks the piece layout: no reply is cut mid-phrase (render_guard.ramp_pieces); only a long
+English first sentence may split, once, at a clause break.
 
 Needs the voice server running (the Mac app's, or `tmp/kokoro/venv/bin/python services/voice/serve.py`;
 never two at once). English renders first, then Japanese, so the server swaps its one speech model
@@ -49,12 +50,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from baselines import LINES  # noqa: E402
 from models import reference_name, voices_dir  # noqa: E402
 from pitch_probe import PROBES, moved, triples  # noqa: E402
-from render_guard import IRODORI_PACE, QWEN_PACE, _sentence_cuts, ramp_pieces, spoken_len  # noqa: E402
+from render_guard import IRODORI_PACE, QWEN_PACE, _sentence_cuts, clause_breaks, ramp_pieces, spoken_len  # noqa: E402
 from steady import Band, judge  # noqa: E402
 
 RATE = 24000
 # The server's piece layout for a streamed reply (serve.py PIECE_CHARS, FIRST_PIECE_CHARS[_JA]).
 PIECE_CHARS, FIRST_CHARS = 140, {"en": 40, "ja": 60}
+# serve.py FIRST_SPLIT_CHARS: an English first piece past this may split once at a clause break.
+FIRST_SPLIT = {"en": 70, "ja": 0}
 
 # Real replies (from the chat history), short and long, with the shapes that split oddly:
 # a one-word line, an ellipsis, digits, a dash, a question, two sentences in one clip, and
@@ -229,26 +232,36 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
 
 
 def split_sentences(lines: dict[str, list[str]]) -> list[str]:
-    """Replies the server would cut inside a sentence: a piece ending where no sentence does, for a
-    sentence short enough (1.3 x a piece) to be one piece whole."""
+    """Replies the server would cut mid-phrase: a piece ending where no sentence does, for a
+    sentence short enough (1.3 x a piece) to be one piece whole, unless it is the one split an
+    English first piece may have, at a clause break (render_guard.clause_breaks)."""
     bad = []
     for lang, texts in lines.items():
         pace = IRODORI_PACE if lang == "ja" else QWEN_PACE
         for text in texts:
             text = " ".join(text.split())
             cuts = {0, len(text), *_sentence_cuts(text)}
-            pieces = ramp_pieces(text, PIECE_CHARS, FIRST_CHARS[lang], pace=pace)
+            pieces = ramp_pieces(text, PIECE_CHARS, FIRST_CHARS[lang], pace=pace, first_split=FIRST_SPLIT[lang])
             at = 0
-            for piece in pieces[:-1]:
+            for index, piece in enumerate(pieces[:-1]):
                 at = text.index(piece, at) + len(piece)
                 # Where a piece ends may sit before the space that starts the next sentence.
                 if at in cuts or at + 1 in cuts or at - 1 in cuts:
                     continue
                 start = max(c for c in cuts if c < at)
                 end = min(c for c in cuts if c > at)
-                if spoken_len(text[start:end]) <= PIECE_CHARS * 1.3:
+                sentence = text[start:end].strip()
+                offset = text.index(sentence, start)
+                clause = index == 0 and FIRST_SPLIT[lang] and any(
+                    abs(offset + b - at) <= 1 for b in clause_breaks(sentence)
+                )
+                if spoken_len(sentence) <= PIECE_CHARS * 1.3 and not clause:
                     bad.append(f"{lang}: {' | '.join(pieces)}")
                     break
+    # The review's example has no clause break: it must stay one piece.
+    whole = "Okay, I'll add it as an all-day event on Wednesday the 16th of December."
+    if ramp_pieces(whole, PIECE_CHARS, FIRST_CHARS["en"], pace=QWEN_PACE, first_split=FIRST_SPLIT["en"]) != [whole]:
+        bad.append(f"en: {whole} (split with no clause break)")
     return bad
 
 
