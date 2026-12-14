@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import median_f0  # noqa: E402
 from steady import (  # noqa: E402
     Band,
+    far,
     judge_join,
     Pacing,
     Take,
@@ -334,6 +335,14 @@ class JudgeJoin(unittest.TestCase):
         self.assertAlmostEqual(joined.worst_st, 5.2, places=1)
         self.assertGreater(joined.over_st, 0)
         self.assertIs(judge_join(far, 0.0, band), far)  # first half unmeasured: her band only
+
+    def test_a_join_miss_is_far(self):
+        # Just past her phrase band from the first half (over 0.1 st): still worth the longer wait.
+        joined = judge_join(Verdict(233.0, 2.0, 0.0, 0.0, 100, True, ""), 178.0, Band())  # +4.7 st
+        self.assertEqual(joined.reason, "join")
+        self.assertLess(joined.over_st, 1.5)
+        self.assertTrue(far(Take(np.zeros(1), joined, 7)))
+        self.assertFalse(far(Take(np.zeros(1), Verdict(260.0, 4.0, 0.0, 0.0, 100, False, "piece", 0.5), 7)))
 
 
 class PickTake(unittest.TestCase):

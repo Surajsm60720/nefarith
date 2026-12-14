@@ -394,8 +394,10 @@ def rank(take: "Take") -> tuple:
 
 
 def far(take: "Take | None") -> bool:
-    """A take that sounds like someone else, or nothing: FAR_ST past its band, silent, or run to its cap."""
-    return take is not None and (take.capped or take.verdict.silent or take.verdict.over_st >= FAR_ST)
+    """A take that sounds like someone else, or nothing: FAR_ST past its band, half a sentence off the
+    other half (`join`), silent, or run to its cap."""
+    # Half a sentence in another voice is the very drift the check is for: always worth a retry.
+    return take is not None and (take.capped or take.verdict.silent or take.verdict.reason == "join" or take.verdict.over_st >= FAR_ST)
 
 
 def pick_take(
