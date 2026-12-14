@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import median_f0  # noqa: E402
 from steady import (  # noqa: E402
     Band,
+    Pacing,
     Take,
     Verdict,
     band_for,
@@ -192,6 +193,26 @@ class PartialDrift(unittest.TestCase):
         self.assertFalse(judge(self.drifted(5), RATE, 220.0, band).ok)
 
 
+class PacingRules(unittest.TestCase):
+    def test_first_piece_may_add_about_a_second_and_a_half(self):
+        pacing = Pacing()
+        self.assertTrue(pacing.allows(0.0, 1.4))
+        self.assertFalse(pacing.allows(0.2, 1.4))
+
+    def test_mid_reply_a_retry_must_beat_what_is_playing(self):
+        now = [10.0]
+        pacing = Pacing(clock=lambda: now[0])
+        pacing.sent(3.0)  # 3 s of her voice went out at t=10
+        now[0] = 11.0
+        self.assertTrue(pacing.allows(0.0, 2.0))  # done at 13.0: what was sent ends at 13.0
+        self.assertFalse(pacing.allows(0.0, 2.5))  # done at 13.5: past 13.3
+        pacing.sent(4.0)
+        self.assertTrue(pacing.allows(5.0, 5.0))
+
+    def test_a_clip_for_later_is_not_paced(self):
+        self.assertTrue(Pacing(live=False).allows(30.0, 10.0))
+
+
 class BandFor(unittest.TestCase):
     def test_narrow_voice_keeps_the_default(self):
         self.assertEqual(band_for([220, 225, 215, 230, 210, 220], 220.0), Band())
@@ -319,7 +340,7 @@ class PickTake(unittest.TestCase):
     def test_more_seeds_still_stop_at_the_deadline(self):
         more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
         calls = iter([True, True, False])
-        _, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more, may_retry=lambda: next(calls))
+        _, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more, may_retry=lambda extra, cost: next(calls))
         self.assertEqual(rendered, [7, 11, 23])
 
     def test_all_off_keeps_the_closest(self):
@@ -334,7 +355,7 @@ class PickTake(unittest.TestCase):
         self.assertEqual(best.seed, 11)
 
     def test_no_time_left_stops_retries(self):
-        best, _, rendered = self.run_pick({7: 6.0, 11: 0.0, 23: 0.0}, may_retry=lambda: False)
+        best, _, rendered = self.run_pick({7: 6.0, 11: 0.0, 23: 0.0}, may_retry=lambda extra, cost: False)
         self.assertEqual(rendered, [7])
         self.assertEqual(best.seed, 7)
 
@@ -362,6 +383,55 @@ class PickTake(unittest.TestCase):
         self.assertEqual(report_lines("nef", "en", best, takes, 200, BAND), [])
         best, takes, _ = self.run_pick({7: 0.0, 11: 0.0, 23: 0.0}, capped=(7,))
         self.assertIn("voice-steady capped:", report_lines("nef", "en", best, takes, 200, BAND)[0])
+
+    def test_settle_unmet_asks_for_no_extra_seeds(self):
+        # A good take that only missed the settle doesn't open the short-piece seeds.
+        more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
+        _, _, rendered = self.run_pick({7: 2.0, 11: 1.5, 23: 2.5, 42: 0.0}, settle=lambda v: abs(v.off_st) < 0.5, more=more)
+        self.assertEqual(rendered, [7, 11, 23])
+
+    def test_silent_take_is_never_the_closest(self):
+        def render(seed: int):
+            return np.full(10, float(seed), dtype=np.float32), False
+
+        def measure(audio: np.ndarray) -> Verdict:
+            if audio[0] == 7:
+                return Verdict(0.0, 0.0, 0.0, 0.0, 0, False, "silent")
+            return verdict(6.0)
+
+        best, _ = pick_take(render, (7, 11), measure)
+        self.assertEqual(best.seed, 11)
+
+    def test_a_measurement_that_throws_sends_the_take_unjudged(self):
+        errors: list[BaseException] = []
+
+        def measure(audio: np.ndarray) -> Verdict:
+            raise ValueError("bad track")
+
+        best, takes = pick_take(lambda seed: (np.zeros(10, dtype=np.float32), False), (7, 11), measure, on_error=errors.append)
+        self.assertEqual(len(takes), 1)
+        self.assertEqual(best.verdict.reason, "unjudged")
+        self.assertTrue(best.verdict.ok)
+        self.assertEqual(len(errors), 1)
+        lines = report_lines("nef", "en", best, takes, 200, BAND)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("voice-steady unjudged: nef en take=1", lines[0])
+
+    def test_retry_is_asked_with_the_time_spent_and_a_take_cost(self):
+        now = [0.0]
+        asked: list[tuple[float, float]] = []
+
+        def render(seed: int):
+            now[0] += 2.0  # every take takes 2 s
+            return np.full(10, 6.0, dtype=np.float32), False
+
+        def may_retry(extra: float, cost: float) -> bool:
+            asked.append((extra, cost))
+            return extra + cost <= 3.0
+
+        _, takes = pick_take(render, (7, 11, 23), lambda audio: verdict(float(audio[0])), may_retry=may_retry, clock=lambda: now[0])
+        self.assertEqual(len(takes), 2)
+        self.assertEqual(asked, [(0.0, 2.0), (2.0, 2.0)])
 
     def test_take_good(self):
         self.assertTrue(Take(np.zeros(1), verdict(0), 7).good)

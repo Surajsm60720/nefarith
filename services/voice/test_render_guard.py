@@ -16,7 +16,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsp import Shaper  # noqa: E402
 from render_guard import (  # noqa: E402
+    IRODORI_PACE,
     MAX_TOKENS,
+    QWEN_PACE,
     RenderCut,
     RenderGuard,
     audio_cap_s,
@@ -210,26 +212,44 @@ class Pieces(unittest.TestCase):
 
 
 class Ramp(unittest.TestCase):
-    """Streamed replies send a piece only once it is checked whole: the first is short, each later one at most 1.5 times the last."""
+    """Streamed replies send a piece only once it is checked whole: the first is short, each later one
+    at most 1.5 times the last, every piece whole sentences, and the next one ready in time."""
 
     def test_keeps_every_word_in_order(self):
         for text in (Pieces.EN, Pieces.JP, Pieces.QUOTES, "word " * 98, "あいうえお" * 60):
             pieces = ramp_pieces(text, 140, 40)
-            self.assertGreater(len(pieces), 1)
             self.assertEqual("".join("".join(pieces).split()), "".join(text.split()))
 
-    def test_first_short_then_growing(self):
+    def test_pieces_end_at_sentence_ends(self):
         for text in (Pieces.EN, Pieces.JP):
-            lengths = [spoken_len(p) for p in ramp_pieces(text, 140, 40)]
-            self.assertLessEqual(lengths[0], 40 * 1.3)
-            cap = 40
-            for length in lengths:
-                self.assertLessEqual(length, cap * 1.3)
-                cap = min(140, round(cap * 1.5))
+            for piece in ramp_pieces(text, 140, 40)[:-1]:
+                self.assertIn(piece.rstrip("\"'”’)]」』")[-1], ".!?。！？…", piece)
 
-    def test_first_piece_ends_at_a_sentence_or_clause(self):
-        first = ramp_pieces("Hey. You're up late, or early, depending on how you count it.", 140, 40)[0]
-        self.assertIn(first[-1], ".,")
+    def test_a_long_first_sentence_stays_whole(self):
+        text = "Okay, I'll add it as an all-day event on Wednesday the 16th of December. Quick question first: does it repeat?"
+        self.assertEqual(ramp_pieces(text, 140, 40)[0], "Okay, I'll add it as an all-day event on Wednesday the 16th of December.")
+
+    def test_a_tiny_first_sentence_waits_for_the_next(self):
+        # "Hey." alone would play in half a second while the next sentence takes two to render.
+        pieces = ramp_pieces("Hey. You're up late, or early, depending on how you count it. What's on your mind?", 140, 40)
+        self.assertEqual(pieces[0], "Hey. You're up late, or early, depending on how you count it.")
+
+    def test_each_next_piece_is_ready_in_time(self):
+        for text, pace in ((Pieces.EN, QWEN_PACE), (Pieces.JP, IRODORI_PACE)):
+            pieces = ramp_pieces(text, 140, 40 if pace is QWEN_PACE else 60, pace=pace)
+            for playing, following in zip(pieces, pieces[1:]):
+                if spoken_len(playing) + 1 + spoken_len(following) <= 140:
+                    self.assertTrue(pace.ready(playing, following), (playing, following))
+
+    def test_no_piece_past_the_piece_limit(self):
+        for text in (Pieces.EN, Pieces.JP, "word " * 98):
+            self.assertLessEqual(max(spoken_len(p) for p in ramp_pieces(text, 140, 40)), 140 * 1.3)
+
+    def test_only_a_sentence_too_long_for_any_piece_is_cut(self):
+        long = "This sentence runs on and on, " * 8 + "and then it ends."
+        pieces = ramp_pieces(long, 140, 40)
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(p.endswith(",") or p.endswith(".") for p in pieces), pieces)
 
     def test_short_reply_stays_whole_and_off_is_clone_pieces(self):
         self.assertEqual(ramp_pieces("Okay. Sure!", 140, 40), ["Okay. Sure!"])

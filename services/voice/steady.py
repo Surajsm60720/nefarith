@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
@@ -363,13 +364,24 @@ class Take:
         return self.verdict.ok and not self.capped
 
 
+UNJUDGED = Verdict(0.0, 0.0, 0.0, 0.0, 0, True, "unjudged")
+
+
+def rank(take: "Take") -> tuple:
+    """Lower is closer: in band before out, a voice before silence, whole before babbling past its
+    end, then the smaller miss."""
+    return (not take.good, take.verdict.silent, take.capped, not take.verdict.ok, take.verdict.miss)
+
+
 def pick_take(
     render: Callable[[int], tuple[np.ndarray, bool]],
     seeds: Sequence[int],
     measure: Callable[[np.ndarray], Verdict],
-    may_retry: Callable[[], bool] = lambda: True,
+    may_retry: Callable[[float, float], bool] = lambda extra_s, cost_s: True,
     settle: Callable[[Verdict], bool] = lambda verdict: True,
     more: Callable[[list[Take]], Sequence[int]] = lambda takes: (),
+    on_error: Callable[[BaseException], None] = lambda exc: None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> tuple[Take, list[Take]]:
     """Render a piece with each seed in turn until a take is in band; return the
     take to send and every take made.
@@ -377,31 +389,78 @@ def pick_take(
     `render(seed)` returns (audio, ran_to_cap). A take is good when its pitch is
     in band and it didn't run to its cap; `settle` may ask more of it (a caption
     voice with a pitch target keeps trying for one within a few Hz). When every
-    seed is spent with no good take, `more(takes)` may name further seeds (a
-    short piece is cheap to render again). Retries stop early when
-    `may_retry()` says the reply's time is running out. When no
-    take is good, the closest one is sent: uncapped before capped, then the
-    smallest miss.
+    seed is spent and none was good, `more(takes)` may name further seeds (a
+    short piece is cheap to render again). Before each retry,
+    `may_retry(extra_s, cost_s)` is asked whether there is time: `extra_s`
+    already spent past the first take, `cost_s` what a take has cost so far.
+    When no take is good, the closest is sent (`rank`). A measurement that
+    throws is reported to `on_error` and its take sent unjudged: the check
+    must never cost her a reply.
     """
     takes: list[Take] = []
     best: Take | None = None
+    first_done = 0.0
+    spent: list[float] = []
 
     def attempts():
         yield from seeds
-        yield from more(takes)
+        if not any(take.good for take in takes):
+            yield from more(takes)
 
     for attempt, seed in enumerate(attempts()):
-        if attempt and not may_retry():
+        if attempt and not may_retry(clock() - first_done, float(np.mean(spent))):
             break
+        started = clock()
         audio, capped = render(seed)
-        take = Take(audio, measure(audio), seed, capped)
+        try:
+            verdict = measure(audio)
+        except Exception as exc:  # noqa: BLE001 — sent unjudged, never dropped
+            on_error(exc)
+            take = Take(audio, UNJUDGED, seed, capped)
+            takes.append(take)
+            best = take if best is None or best.verdict.silent or not best.good else best
+            break
+        spent.append(clock() - started)
+        if attempt == 0:
+            first_done = clock()
+        take = Take(audio, verdict, seed, capped)
         takes.append(take)
-        if best is None or (take.capped, not take.verdict.ok, take.verdict.miss) < (best.capped, not best.verdict.ok, best.verdict.miss):
+        if best is None or rank(take) < rank(best):
             best = take
         if take.good and settle(take.verdict):
             break
     assert best is not None, "pick_take needs at least one seed"
     return best, takes
+
+
+class Pacing:
+    """Whether another take of a piece is worth its time, in a reply she is speaking now.
+
+    Before anything is sent (the first piece), retries may add at most `first_extra_s` to
+    when she starts. Once audio is going out, a retry must finish before what was sent has
+    played (from the first audio sent, at real time) plus `margin_s`; otherwise the closest
+    take stands, rather than a silence mid-reply. A whole clip rendered for later (`live`
+    False) isn't paced: nobody is waiting on it."""
+
+    def __init__(self, live: bool = True, first_extra_s: float = 1.5, margin_s: float = 0.3, clock: Callable[[], float] = time.monotonic) -> None:
+        self.live = live
+        self.first_extra_s = first_extra_s
+        self.margin_s = margin_s
+        self.clock = clock
+        self.first_sent: float | None = None
+        self.sent_s = 0.0
+
+    def sent(self, seconds: float) -> None:
+        if self.first_sent is None:
+            self.first_sent = self.clock()
+        self.sent_s += seconds
+
+    def allows(self, extra_s: float, cost_s: float) -> bool:
+        if not self.live:
+            return True
+        if self.first_sent is None:
+            return extra_s + cost_s <= self.first_extra_s
+        return self.clock() + cost_s <= self.first_sent + self.sent_s + self.margin_s
 
 
 def short_seeds(takes: Sequence[Take], rate: int, seconds: float, seeds: Sequence[int]) -> tuple[int, ...]:
@@ -419,9 +478,14 @@ def report_lines(who: str, lang: str, best: Take, takes: list[Take], baseline_hz
     was in band) or `kept-closest` (none was; the closest was sent). Nothing when the first take was good."""
     lines: list[str] = []
     for attempt, take in enumerate(takes):
+        if take.verdict.reason == "unjudged":
+            lines.append(log_line(who, lang, take.verdict, baseline_hz, band, "unjudged", attempt, take.seed))
+            continue
         if not take.good:
             outcome = "off" if not take.verdict.ok else "capped"
             lines.append(log_line(who, lang, take.verdict, baseline_hz, band, outcome, attempt, take.seed))
+    if best.verdict.reason == "unjudged":
+        return lines
     if len(takes) > 1 or not best.good:
         chosen = next(i for i, take in enumerate(takes) if take is best)
         outcome = "repaired" if best.good else "kept-closest"

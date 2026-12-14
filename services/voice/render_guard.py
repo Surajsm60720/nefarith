@@ -22,6 +22,7 @@ import re
 import select
 import socket
 import time
+from dataclasses import dataclass
 from typing import Callable, Iterator
 
 # Qwen3-TTS emits 12.5 codec tokens per second of audio.
@@ -267,32 +268,65 @@ def clone_pieces(text: str, max_chars: int) -> list[str]:
     return pieces
 
 
-def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5) -> list[str]:
-    """clone_pieces, but the first piece holds at most about `first_chars` and each
-    later one at most `growth` times the one before (up to `max_chars`).
+@dataclass(frozen=True)
+class Pace:
+    """How fast an engine renders, for laying out a streamed reply's pieces: a piece of n spoken
+    characters lasts about `audio_s` x n seconds and takes `fixed_s` + `per_char_s` x n to render."""
+
+    fixed_s: float
+    per_char_s: float
+    audio_s: float
+
+    def ready(self, playing: str, following: str) -> bool:
+        """Would `following` be rendered before `playing` has played?"""
+        return self.fixed_s + self.per_char_s * spoken_len(following) <= self.audio_s * spoken_len(playing)
+
+
+# Measured on a quiet Mac (14 Dec 2026): the Qwen clone takes 0.3 s + 0.48 s per second of audio,
+# English runs about 15 spoken characters a second; Irodori about 1.3 s a piece + 0.036 s a
+# character, 0.095 s of audio a character.
+QWEN_PACE = Pace(0.3, 0.48 / 15, 1 / 15)
+IRODORI_PACE = Pace(1.3, 0.036, 0.095)
+
+
+def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5, pace: Pace = QWEN_PACE) -> list[str]:
+    """clone_pieces, but short first: the first piece holds the reply's first sentences up to about
+    `first_chars`, and each later piece at most `growth` times the one before (up to `max_chars`).
 
     A checked piece is sent only once it is rendered whole (steady.py), so the
-    first piece's length is the wait before she speaks; and a piece renders in
-    about half its own length (0.3 s + 0.48 s per second of audio, quiet), so a
-    piece 1.5 times the one playing is ready with about a quarter of it to
-    spare. Twice left no margin: each take's own overhead, or a busy Mac, was a
-    gap in her voice. Splits are the same kinds as clone_pieces (sentence,
-    then clause, then space). Nothing is dropped."""
+    first piece's length is the wait before she speaks, and each piece must be
+    rendered before the one playing ends: a piece is closed only when the next
+    sentence would be ready in time (`pace`), else that sentence joins it ("Hey."
+    alone would leave a pause while the next sentence renders).
+
+    Pieces are whole sentences: a first sentence longer than `first_chars` is
+    one piece, whole. Each piece is cloned on its own, so halves of one
+    sentence could sit semitones apart with a pause between ("Okay, I'll add it
+    as an all-day event" | "on Wednesday the 16th of December."). Only a
+    sentence too long for any piece (past 1.3 x `max_chars`) is cut, at a
+    clause break where it has one (clone_pieces). Nothing is dropped."""
     text = " ".join(text.split())
     if max_chars <= 0 or first_chars <= 0 or first_chars >= max_chars:
         return clone_pieces(text, max_chars)
+    if not text:
+        return []
+    bounds = [0, *_sentence_cuts(text), len(text)]
+    sentences = [text[a:b].strip() for a, b in zip(bounds, bounds[1:]) if text[a:b].strip()]
+    units = [unit for sentence in sentences for unit in _split_long(sentence, max_chars)]
     pieces: list[str] = []
     cap = first_chars
-    while text:
-        head = clone_pieces(text, cap)[0] if spoken_len(text) > cap else text
-        pieces.append(head)
-        # Step past the head's characters in the text (pieces drop only spaces).
-        need = len(head.replace(" ", ""))
-        at = 0
-        while need and at < len(text):
-            if text[at] != " ":
-                need -= 1
-            at += 1
-        text = text[at:].strip()
-        cap = min(max_chars, round(cap * growth))
+
+    def joined(head: str, unit: str) -> str:
+        return f"{head}{'' if _is_wide(head[-1]) or _is_wide(unit[0]) else ' '}{unit}"
+
+    for unit in units:
+        if pieces:
+            merged = joined(pieces[-1], unit)
+            fits = spoken_len(merged) <= cap
+            late = not pace.ready(pieces[-1], unit) and spoken_len(merged) <= max_chars
+            if fits or late:
+                pieces[-1] = merged
+                continue
+            cap = min(max_chars, round(max(cap, spoken_len(pieces[-1])) * growth))
+        pieces.append(unit)
     return pieces
