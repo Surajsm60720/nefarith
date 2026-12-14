@@ -48,6 +48,10 @@ const QUICK =
 const DO =
   /^(?:please\s+)?(?:(?:can|could|would|will) (?:you|u) (?:please |just |go ahead and |try (?:to )?(?:and )?)?)?(?:go ahead and |please )?(?:open|close|quit|force quit|launch|start|stop|play|pause|resume|skip|next|mute|unmute|set|turn|switch|put|move|arrange|tile|maximi[sz]e|minimi[sz]e|resize|show|hide|bring|remind|note|jot|write down|add|remove|delete|cancel|save|remember|forget|copy|paste|send|call|text|check|look|find|search|pull|fetch|get|run|queue|confirm|try|lower|raise|increase|decrease|bring down|bring up|dim|make it|change|rename|mark|clear)\b/i;
 
+/** A yes, a go-ahead or a do-it word: what follows may be a tool call carrying her draft. */
+const SAYS_YES =
+  /^\s*(?:(?:oh|ok(?:ay)?|sure|great|perfect|sounds good|cool|alright)[\s,!.]+)*(?:yes|yeah|yep|yup|ya|sure|ok(?:ay)?|do it|go ahead|go for it|please|send it|save it|copy it|add (?:it|them)|confirm)\b|\b(?:save|copy|send|add|put|paste|fill|update|write|note|queue|keep)\b|はい|うん|お願い|いいよ/i;
+
 /** "Can you tell me…", "can you see…": a question in a request's clothes. */
 const TELL = /^(?:(?:can|could|would) (?:you|u) (?:please |just )?(?:tell|show|see|hear|read|remind me what|let me know))\b/i;
 /** "Can you …" with anything else: something to do. */
@@ -56,6 +60,21 @@ const ASKS_DONE = /^(?:please |(?:can|could|would|will) (?:you|u) (?:please |jus
 /** The owner sounds low, hurt, scared or tender: no length line; the care rules and her own voice decide. */
 const FEELING =
   /\b(?:i(?:'m| am)? (?:so |really |kind of |kinda |a (?:bit|little) |little )?(?:sad|lonely|tired|exhausted|stressed|anxious|nervous|scared|afraid|worried|upset|angry|mad|hurt|bored|down|low|overwhelmed|burn(?:ed|t) out|frustrated|heartbroken|happy|excited|proud)(?! to\b)|i feel|feeling|miss (?:you|him|her|them|my)|love you|like you|hate (?:my|myself|this)|bad day|rough day|long day|broke up|passed away|died|crying|cry|can't sleep|heart)\b|寂しい|悲しい|つらい|辛い|怖い|疲れ|泣|好き|大好き|会いたい/i;
+
+/**
+ * A wide net for a message that may be about ending their life, taking too much, a high place or a
+ * goodbye, read before anything else. The care detector (care.ts) decides what she's told; this only
+ * keeps such a turn out of brevity: no length line, no repeat filter, the full cap. On 14 Dec "i took
+ * some pills", "what's the point" and "bye everyone" read as calm and got a one-line length target.
+ * A false positive only costs a longer reply.
+ */
+const RISK_NET =
+  /\b(?:pills?|tablets?|overdos\w*|od'?d|lethal|deadly|dose|dosage|tylenol|paracetamol|acetaminophen|painkillers?|sleeping (?:pills|tablets)|end (?:it|it all|my life|everything|things)|kill (?:my ?self|me)|kms|unalive|hurt (?:my ?self)|cut (?:my ?self)|want(?:ed)? to die|(?:no|any) point|what'?s the point|point (?:of|in) (?:living|anything|going on)|if i (?:was|were|'m|am) gone|better off without me|without me|(?:nobody|no one|no-one) (?:cares|would (?:care|miss|notice))|can'?t (?:do|take) (?:this|it|any ?more)|give up|giving up|gave up|bridge|roof|rooftop|ledge|edge|tracks|cliff|overpass|balcony|disappear|not (?:be|being) (?:here|around|alive)|never wake up)\b|\b(?:good)?bye\b[\s\S]{0,40}\b(?:everything|forever|everyone|everybody|all of you|for good|guys)\b|\b(?:everything|forever|everyone)\b[\s\S]{0,40}\b(?:good)?bye\b|\bthanks? (?:you )?for everything\b|もういい|もう無理|消えたい|死にたい|死のう|終わりにしたい|さようなら|さよなら|生きてる意味|いなくなりたい|薬/i;
+
+/** Could be about risk (`RISK_NET`): the turn keeps her full behaviour. */
+export function mayBeRisk(ownerText: string): boolean {
+  return RISK_NET.test(ownerText);
+}
 
 /** The owner points back at something said or kept before: earlier topics and memories are fair game. */
 const REFERS_BACK =
@@ -83,7 +102,7 @@ function sizeOf(text: string): number {
 export function turnShape(ownerText: string): TurnShape {
   const raw = ownerText.trim();
   if (!raw) return "chat";
-  if (heavyPersonalNews(raw) || distressed(raw) || panicking(raw)) return "emotional";
+  if (mayBeRisk(raw) || heavyPersonalNews(raw) || distressed(raw) || panicking(raw)) return "emotional";
   const text = plainMessage(raw);
   const size = sizeOf(text || raw);
   if (DETAIL.test(raw) || size > 60 || raw.includes("```") || raw.split("\n").length > 4) return "detail";
@@ -135,7 +154,10 @@ export function shapeLine(shape: TurnShape, args: { chimeIn?: boolean } = {}): s
  * count against it too, so a note's text or a connector call always fits;
  * thinking turns keep their own larger caps (anthropic.ts).
  */
-export function replyTokenCap(shape: TurnShape, ownerText: string): number {
+export function replyTokenCap(shape: TurnShape, ownerText: string, args: { consent?: boolean } = {}): number {
+  // A yes to what she offered, or anything to be done, may carry a long draft into a tool call (a note,
+  // the clipboard, a calendar event): it always gets the full cap.
+  if (args.consent || shape === "instruction" || SAYS_YES.test(ownerText)) return 4096;
   // Whatever they dictate may be copied into a tool call (a note, a calendar event).
   const dictated = Math.ceil(ownerText.length / 2);
   switch (shape) {
@@ -144,8 +166,6 @@ export function replyTokenCap(shape: TurnShape, ownerText: string): number {
     case "yesno":
     case "quick":
       return 1024;
-    case "instruction":
-      return Math.min(4096, 1536 + dictated);
     case "chat":
       return Math.min(4096, 1536 + dictated);
     case "detail":
@@ -174,7 +194,7 @@ function stem(word: string): string {
 }
 
 /** The words of a text that carry its topic: four letters or more, not filler, stemmed. Japanese runs give their 2-character pieces. */
-export function topicWords(text: string): Set<string> {
+export function topicWords(text: string, minLength = 4): Set<string> {
   const out = new Set<string>();
   for (const raw of text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu) ?? []) {
     if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(raw)) {
@@ -182,7 +202,7 @@ export function topicWords(text: string): Set<string> {
       for (let i = 0; i + 2 <= chars.length; i += 1) out.add(chars.slice(i, i + 2).join(""));
       continue;
     }
-    if (raw.length < 4 || STOP.has(raw)) continue;
+    if (raw.length < minLength || STOP.has(raw)) continue;
     out.add(stem(raw));
   }
   return out;
@@ -190,19 +210,31 @@ export function topicWords(text: string): Set<string> {
 
 // ---------- what she remembers ----------
 
-/** Preference keys that are who they are: always in front of her. */
-const ALWAYS_KEYS = new Set(["name", "pronouns", "language"]);
+/** Preference keys that are who they are, or how they want to be spoken to: always in front of her. */
+const ALWAYS_KEY = /^(?:name|pronouns|language|style|tone|replies|reply|answers?|format|address|food\.avoid|diet|health|medical|allerg)/i;
+
+/** Rows about their body, health or what they mustn't eat: always in front of her, whatever the topic. */
+const HEALTH =
+  /allerg|intoleran|\bdiet\b|vegan|vegetarian|halal|kosher|gluten|lactose|celiac|coeliac|medicat|\bmeds\b|warfarin|insulin|diabet|asthma|epilep|pregnan|depress|anxiety|disorder|condition|\bhealth|surgery|chronic|blood pressure|heart|seizure|therap/i;
+
+/** How they want her to talk ("prefers short answers"): always in front of her. */
+const STYLE = /\bprefers?\b|\b(?:short|long|brief|detailed) (?:answers|replies)\b|\bcall(?:s)? (?:them|me)\b|\bdon'?t (?:call|mention|bring up)\b/i;
+
+/** The companions' names and nicknames, never a topic of their own. */
+const COMPANION_NAMES = ["nefarith", "nef", "yuri", "sis", "capella", "ellie", "elle", "amethyst", "amy", "sonora", "sunny"];
+
+/** Days and dates: what's planned (open tasks) bears on them. */
+const WHEN =
+  /\b(?:today|tomorrow|tonight|this (?:morning|afternoon|evening|week|weekend|month)|weekend|next (?:week|month)|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|schedule|plans?|calendar|agenda)\b|今日|明日|週末|来週|予定/i;
+
+/** A correction ("no,", "that's wrong", "actually", "I moved"): the row being corrected must be in front of her. */
+const CORRECTS = /^\s*(?:no|nope|nah|wrong)\b[\s,.!]|\bthat'?s (?:wrong|not right|not true|outdated)\b|\bactually\b|\bi (?:moved|changed|switched|quit|stopped|don'?t \w+ anymore)\b|\bnot anymore\b|\bno longer\b|違う|じゃなくて/i;
 
 /**
- * Words that bring a kind of memory into play though they share no word with it: "what's for dinner"
- * needs "food.avoid" (an allergy), "put something on" needs "music.likes". Keyed by the memory key's
- * first part, or by a word in the memory itself.
+ * Words that bring a kind of memory into play though they share no word with it: "put something on"
+ * needs "music.likes". Keyed by the memory key's first part, or by a word in the memory itself.
  */
 const TOPIC_TRIGGERS: { memory: RegExp; asked: RegExp }[] = [
-  {
-    memory: /^(?:food|diet|drink)\b|allerg|vegan|vegetarian|halal|kosher|gluten|lactose|\bdiet\b/i,
-    asked: /\b(?:food|eat|eating|ate|dinner|lunch|breakfast|brunch|snack|meal|cook|cooking|recipe|hungry|restaurant|order|takeout|takeaway|delivery|drink|coffee|tea|bake|baking|grocer(?:y|ies)|menu|dish|cuisine)\b|食べ|ご飯|ごはん|料理|お腹|飲み/i,
-  },
   {
     memory: /^music\b/i,
     asked: /\b(?:music|song|songs|play|playing|listen|listening|playlist|album|artist|band|spotify|tune|tunes|put (?:something|some|a song) on)\b|音楽|曲|歌/i,
@@ -210,7 +242,8 @@ const TOPIC_TRIGGERS: { memory: RegExp; asked: RegExp }[] = [
   {
     memory: /^schedule\b|\bsleep/i,
     // Not "tonight" or "the evening": on 14 Dec "what's the plan for tonight?" brought back their peak hours unasked.
-    asked: /\b(?:sleep|sleeping|bed|bedtime|wake|waking|alarm|schedule|routine|peak hours?)\b|寝|起き/i,
+    // "Tired" and "exhausted" count only beside a word about sleep or a nap.
+    asked: /\b(?:sleep|sleeping|bed|bedtime|nap|naps|napping|wake|waking|alarm|schedule|routine|peak hours?)\b|寝|起き|昼寝/i,
   },
 ];
 
@@ -219,30 +252,44 @@ export function refersBack(ownerText: string): boolean {
   return REFERS_BACK.test(ownerText);
 }
 
+/** Their message is in Japanese: memories are in English, and word matching can't cross languages yet. */
+function japanese(text: string): boolean {
+  return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text);
+}
+
 /**
- * Of what the house recalled for this turn, what she's shown: who they are, rows
- * this turn must see (`include`), and rows that share a topic word with the
- * message (or the lines a yes answers). With the owner pointing back ("remember…",
- * "my tasks", "what did we…"), everything recalled. Before 14 Dec every active
- * preference, every open task and the newest developments went into every
- * turn, and an old like or plan came up in replies about something else.
+ * Which of the rows the house adds to every turn (preferences, open tasks, the newest developments:
+ * memory-store.ts `recallForTurn`) she's shown. The search's own matches never pass through here.
+ * Kept: who they are and how they want to be spoken to, anything about their health or what they
+ * mustn't eat, rows the turn must see (`include`), open tasks when they talk about tasks or a day,
+ * and rows that share a topic word with the message. Everything, when they point back or correct
+ * something, and for a Japanese message. Before 14 Dec every row went into every turn, and an old
+ * like or plan came up in replies about something else.
  */
-export function relevantMemories(memories: Memory[], recallText: string, args: { include?: number[]; ownerText?: string } = {}): Memory[] {
+export function memoryKeeper(recallText: string, args: { include?: number[]; ownerText?: string } = {}): (memory: Memory) => boolean {
   const owner = args.ownerText ?? recallText;
-  if (refersBack(owner)) return memories;
-  const asked = topicWords(recallText);
+  if (refersBack(owner) || CORRECTS.test(owner) || japanese(owner)) return () => true;
+  const asked = topicWords(recallText, 3);
+  // "Hey Nef": her name isn't a topic, or the wake-phrase rows come in on every turn.
+  for (const name of COMPANION_NAMES) asked.delete(name);
   const include = new Set(args.include ?? []);
-  // "done with the boiler", "finished it", "what's left": tasks are what's being talked about.
-  const taskTalk = /\b(?:tasks?|to-?dos?|done|finished|completed|left to do|open items?)\b/i.test(owner);
-  return memories.filter((memory) => {
+  // "done with the boiler", "finished it", "what's left", "anything this weekend": tasks are what's being talked about.
+  const taskTalk = /\b(?:tasks?|to-?dos?|done|finished|completed|left to do|open items?|appointments?)\b/i.test(owner) || WHEN.test(owner);
+  return (memory) => {
     if (include.has(memory.id)) return true;
-    if (memory.kind === "preference" && memory.key && ALWAYS_KEYS.has(memory.key)) return true;
+    if (memory.key && ALWAYS_KEY.test(memory.key)) return true;
+    if (memory.kind === "preference" && !memory.key) return true;
+    if (HEALTH.test(memory.content) || STYLE.test(memory.content)) return true;
     if (memory.kind === "task" && taskTalk) return true;
-    const words = topicWords(`${memory.content} ${(memory.key ?? "").replace(/[._]/g, " ")}`);
+    const words = topicWords(`${memory.content} ${(memory.key ?? "").replace(/[._]/g, " ")}`, 3);
     for (const word of words) if (asked.has(word)) return true;
-    // A key or a word names the topic too ("food.avoid" for "what should I cook?").
     return TOPIC_TRIGGERS.some((topic) => (topic.memory.test(memory.key ?? "") || topic.memory.test(memory.content)) && topic.asked.test(recallText));
-  });
+  };
+}
+
+/** `memoryKeeper` over a list (tests, probes). */
+export function relevantMemories(memories: Memory[], recallText: string, args: { include?: number[]; ownerText?: string } = {}): Memory[] {
+  return memories.filter(memoryKeeper(recallText, args));
 }
 
 // ---------- not saying it twice ----------
@@ -279,18 +326,26 @@ function echoWords(sentence: string): string[] {
 }
 
 /** A sentence she said before, as its words, for `echoes`. */
-export type EarlierLine = { words: Set<string>; size: number };
+export type EarlierLine = { words: Set<string>; size: number; old?: boolean };
 
 /** The sentences of recent replies (oldest first), each as its words; very short ones ("Mm.", "Hmph.") never count. */
-export function earlierLines(replies: string[], names: string[] = []): EarlierLine[] {
+/**
+ * `old`: from a reply further back than the one just before. A short line said again from there (a
+ * companion's catchphrase, her set goodnight) is hers to say; only from the reply just before, which
+ * the owner would hear twice in a row, does a short echo go.
+ */
+export function earlierLines(replies: string[], names: string[] = [], args: { old?: boolean } = {}): EarlierLine[] {
   const own = new Set(names.map((name) => name.toLowerCase()));
   return replies.flatMap((reply) =>
     splitSentences(reply).flatMap((sentence) => {
       const words = echoWords(sentence).filter((word) => !own.has(word));
-      return words.length >= 4 ? [{ words: new Set(words), size: words.length }] : [];
+      return words.length >= 4 ? [{ words: new Set(words), size: words.length, ...(args.old ? { old: true } : {}) }] : [];
     }),
   );
 }
+
+/** A line from further back counts as an echo only when the sentence is this long (`EarlierLine.old`). */
+const OLD_ECHO_WORDS = 9;
 
 /**
  * Says again, nearly word for word, a sentence from a recent reply: at least
@@ -306,6 +361,7 @@ export function echoes(sentence: string, earlier: EarlierLine[], names: string[]
   if (words.length < 4) return false;
   const mine = new Set(words);
   return earlier.some((line) => {
+    if (line.old && words.length < OLD_ECHO_WORDS) return false;
     let shared = 0;
     for (const word of mine) if (line.words.has(word)) shared += 1;
     return shared >= 4 && shared / Math.max(mine.size, line.words.size) >= 0.85;
@@ -350,10 +406,13 @@ export function toolRoundLength(shape: TurnShape): string | null {
 
 /** They ask to hear something again ("say that again", "what did you say?"): her own words may be repeated. */
 const ASKS_REPEAT =
-  /\b(?:repeat|say (?:that|it|this) again|again\?|come again|pardon|what (?:did|was|were) (?:you|she|he|they|nef|yuri|ellie|amy|sunny)\b[^?]*\b(?:say|said|saying)|what was the (?:first|last) thing|read (?:it|that) (?:back|again))\b|もう一回|もう一度|何て言った/i;
+  /\b(?:repeat|say (?:that|it|this) again|come again|pardon|what (?:did|was|were) (?:you|she|he|they|nef|yuri|ellie|amy|sunny)\b[^?]*\b(?:say|said|saying)|what was the (?:first|last) thing|read (?:it|that) (?:back|again))\b|もう一回|もう一度|何て言った/i;
+
+/** "…again?", or a bare "what?", "huh?", "sorry?", "pardon?": they didn't catch it. */
+const DIDNT_CATCH = /\bagain\s*\?+\s*$|^\s*(?:what|huh|sorry|pardon|eh|come again|again|what was that)\s*\?+\s*$/i;
 
 export function asksRepeat(ownerText: string): boolean {
-  return ASKS_REPEAT.test(ownerText);
+  return ASKS_REPEAT.test(ownerText) || DIDNT_CATCH.test(ownerText);
 }
 
 /**
@@ -383,4 +442,35 @@ const ASKS_CONSENT = /\b(?:should i|shall i|want me to|do you want me|okay to|ok
 export function dropsAsEcho(sentence: string, earlier: EarlierLine[], names: string[] = []): boolean {
   if (!earlier.length || HELP_SAID.test(sentence) || ASKS_CONSENT.test(sentence) || /\d/.test(sentence) || /["“”「」『』]/.test(sentence)) return false;
   return echoes(sentence, earlier, names);
+}
+
+/** Turns where the repeat filter never runs: a short answer to a short question may well be the same words. */
+export function filtersRepeats(shape: TurnShape): boolean {
+  return shape === "greeting" || shape === "chat" || shape === "instruction" || shape === "detail";
+}
+
+/**
+ * What the repeat filter compares her reply against this turn. Nothing when the moment isn't calm, on a
+ * short answer, or when they ask to hear it again ("what was that again?" after a spoken reminder):
+ * then the same words are the answer. Older replies count only for long sentences (`old`), so a set
+ * sign-off or catchphrase goes only when it was said just before.
+ */
+export function repeatGuard(args: {
+  calm: boolean;
+  shape: TurnShape;
+  ownerText: string;
+  /** Their messages before this one, oldest first. */
+  ownerBefore: string[];
+  /** Her replies before their message, oldest first. */
+  repliesBefore: string[];
+  /** Earlier voices' lines this round (a group round). */
+  roundSoFar?: string[];
+}): EarlierLine[] {
+  if (!args.calm || !filtersRepeats(args.shape) || asksRepeat(args.ownerText) || asksAgain(args.ownerText, args.ownerBefore)) return [];
+  return [...earlierLines(args.repliesBefore.slice(0, -1), [], { old: true }), ...earlierLines([...args.repliesBefore.slice(-1), ...(args.roundSoFar ?? [])])];
+}
+
+/** Her reply just before offered to do something ("want me to save it?"): their yes may carry it out. */
+export function offered(reply: string | null | undefined): boolean {
+  return Boolean(reply && /\b(?:want me to|should i|shall i|i can|i could|do you want|would you like|let me know if)\b[^?]*\?/i.test(reply));
 }

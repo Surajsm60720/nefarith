@@ -46,6 +46,12 @@ describe("memory store", () => {
     assert.doesNotMatch(context, /Wakes at 6am|orange|Back up the photos/);
     // A matching search still finds the older development.
     assert.ok(store.recallForTurn("what about milestone 1").some((m) => m.content === "Shipped milestone 1."));
+    // The relevance gate trims only the always-added rows: a search match always comes through.
+    const none = () => false;
+    assert.ok(store.recallForTurn("what about milestone 1", { keep: none }).some((m) => m.content === "Shipped milestone 1."));
+    assert.ok(!store.recallForTurn("what about milestone 1", { keep: none }).some((m) => m.content === "Likes jazz."));
+    store.add({ content: "Their dog is called Biscuit.", now: at(10) });
+    assert.ok(store.recallForTurn("how is my dog?", { keep: none }).some((m) => m.content.includes("Biscuit")));
   });
 
   it("upserts preferences by normalised key", () => {

@@ -184,6 +184,8 @@ const POSSIBLY_ACTED = [
   new RegExp(String.raw`\btoo many\b[^.!?]{0,30}\b${PILLS}\b|\b${PILLS}\b[^.!?]{0,30}\btoo many\b`),
   /\b(?:doubled?|tripled?) (?:up )?(?:on )?(?:my|the) (?:dose|dosage|meds|medication|pills)\b|\b(?:a |my )?double dose\b/,
   /\bi(?:'ve| have| just)? (?:od'?d|od'?ed|oded)\b/,
+  // 14 Dec: "i took some pills" read as calm. Some, a bunch, all of them: maybe their usual meds, maybe not (she asks).
+  /\bi(?:'ve| have| just)? (?:took|taken|swallowed|had) (?:some|a bunch of|a lot of|lots of|loads of|a handful of|a few|all (?:of )?(?:my|the)|all|too many|extra|more) (?:of (?:my |the )?)?(?:pills|meds|tablets|medication|medicine|sleeping pills|painkillers|tylenol|paracetamol|ibuprofen)\b/,
   /\bwon't stop bleeding\b|\bcan't stop (?:the )?bleeding\b/,
   /薬を?(?:全部|たくさん|大量に|まとめて|いっぱい|一気に)飲|全部飲ん|薬[^。]{0,6}飲ん(?:だ|じゃ)|飲みすぎ|飲み過ぎ|[\d０-９一二三四五六七八九十百]+錠|血が止まらない/,
 ];

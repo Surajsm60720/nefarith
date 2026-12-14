@@ -49,7 +49,7 @@ import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./
 import { extractMoodLines } from "./mood-line.ts";
 import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
-import { asksAgain, asksRepeat, earlierLines, focusLine, refersBack, relevantMemories, replyTokenCap, shapeLine, toolRoundLength, turnShape, type TurnShape } from "./reply-shape.ts";
+import { focusLine, mayBeRisk, memoryKeeper, offered, refersBack, repeatGuard, replyTokenCap, shapeLine, toolRoundLength, turnShape, type TurnShape } from "./reply-shape.ts";
 import type { CameraMode } from "./camera-mode.ts";
 import { createFillTool, screenFields as hubScreenFields, type ScreenFields } from "./form-fill.ts";
 import { LOOK_APP_REFUSAL, lookDroppedNote, lookTaintOutcome, lookTaintRefusal, type Look, type LookKind } from "./capture.ts";
@@ -446,15 +446,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /**
      * The reply's shape (reply-shape.ts): how long it should be, and the guards against saying again what was
      * just said or dragging in old topics. A hard moment, heavy news or a care note keeps her full behaviour:
-     * no length line, no cap below the usual, no sentence dropped.
+     * no length line, no cap below the usual, no sentence dropped. So does anything the wide risk net
+     * catches (`mayBeRisk`), even when care reads it as calm.
      */
-    const calm = care.level === "calm" && !hints.moment && !hints.notes.length && !heavyNews;
+    const calm = care.level === "calm" && !hints.moment && !hints.notes.length && !heavyNews && !mayBeRisk(content);
     const shape: TurnShape = calm ? turnShape(content) : "emotional";
-    /** The replies just before the owner's message, and this round's before hers. */
-    const lately = [...history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "assistant").slice(-4).map((message) => message.content), ...roundSoFar];
+    /** The replies before the owner's message (the one just before apart), and this round's before hers. */
+    const repliesBefore = history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "assistant").slice(-4).map((message) => message.content);
     /** Their messages just before this one: asked again, the same answer stands. */
     const ownerBefore = history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "user").slice(-3).map((message) => message.content);
-    const earlier = calm && !asksRepeat(content) && !asksAgain(content, ownerBefore) ? earlierLines(lately) : [];
+    const earlier = repeatGuard({ calm, shape, ownerText: content, ownerBefore, repliesBefore, roundSoFar });
     const newGate = () => createDirectiveGate({ moodFor: speaker.id, earlier });
     let reader = createSpeechReader();
     let gate = newGate();
@@ -844,7 +845,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     const gushedAbout = gushesAbout(speaker.id, content);
     // Only what bears on this message (or everything, when they point back): an old like or plan doesn't come up out of nowhere.
-    const recalled = relevantMemories(db.memory.recallForTurn(recallText, { include: recallAlso }), recallText, { include: recallAlso, ownerText: content });
+    const recalled = db.memory.recallForTurn(recallText, { include: recallAlso, keep: memoryKeeper(recallText, { include: recallAlso, ownerText: content }) });
     // This owner message's turn, as the gateway keys what it read: every companion answering it shares it.
     const outsideTurn = { ownerMessage: ownerAt >= 0 ? history[ownerAt]!.id : null, replyMessage: assistantId };
     /** Text anyone could have written reached this turn (a file, the screen), asked when she saves. */
@@ -1221,7 +1222,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // Any reply is called off when they interrupt it (interrupt.ts).
       signal: lookImage && input.signal ? (input.cancel ? AbortSignal.any([input.signal, input.cancel]) : input.signal) : input.cancel,
       tools: toolsFor(bridges, systemControls),
-      maxTokens: replyTokenCap(shape, content),
+      // A yes to what she offered may carry her draft into a tool call: the full cap.
+      maxTokens: replyTokenCap(shape, content, { consent: answerToProposal(content) === "yes" || correctionConsent(content, prior) > 0 || offered(prior.lastReply) }),
       forceToolFirst: forceToolFirst && !retry,
       onToolCalls: async (calls, info) => {
         // Her last sentence goes to the voice now, not after the next request.

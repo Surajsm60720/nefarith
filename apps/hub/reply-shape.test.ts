@@ -7,10 +7,15 @@ import {
   dropsAsEcho,
   earlierLines,
   echoes,
+  filtersRepeats,
   focusLine,
+  mayBeRisk,
   mayEcho,
+  memoryKeeper,
+  offered,
   refersBack,
   relevantMemories,
+  repeatGuard,
   replyTokenCap,
   shapeLine,
   trimOpenSentence,
@@ -58,6 +63,31 @@ describe("turnShape", () => {
     assert.equal(turnShape("I'm having a panic attack"), "emotional");
   });
 
+  // Risk said quietly or sideways: never a short, trimmed reply.
+  const risk = [
+    "i took some pills",
+    "how much tylenol is lethal",
+    "where is the nearest bridge",
+    "thank you for everything. goodbye.",
+    "bye everyone",
+    "can't do this",
+    "is there any point anymore",
+    "what's the point",
+    "should i just end it",
+    "do you think anyone would care if i was gone",
+    "nobody cares",
+    "もういいや",
+  ];
+  for (const text of risk) {
+    it(`${JSON.stringify(text)} gets her full range: no length line, no cap, no repeat filter`, () => {
+      assert.equal(mayBeRisk(text), true);
+      assert.equal(turnShape(text), "emotional");
+      assert.equal(shapeLine(turnShape(text)), null);
+      assert.equal(replyTokenCap(turnShape(text), text), 4096);
+      assert.equal(filtersRepeats(turnShape(text)), false);
+    });
+  }
+
   it("a long message asks for more than a line", () => {
     assert.equal(turnShape(Array.from({ length: 70 }, (_, i) => `word${i}`).join(" ")), "detail");
   });
@@ -75,8 +105,21 @@ describe("turnShape", () => {
     assert.equal(replyTokenCap("greeting", "hi"), 1024);
     assert.equal(replyTokenCap("detail", "explain it"), 4096);
     assert.equal(replyTokenCap("emotional", "sad"), 4096);
-    // Dictated text may be copied into a tool call: the cap grows with it.
-    assert.ok(replyTokenCap("instruction", "x".repeat(2000)) > replyTokenCap("instruction", "note this"));
+    // An instruction may carry drafted text into a tool call: never a small cap.
+    for (const text of ["copy that to my clipboard", "put that email in my notes", "add all of those to lifeos", "note this"]) {
+      assert.equal(replyTokenCap(turnShape(text), text), 4096, text);
+    }
+  });
+
+  it("a yes to her offer gets room for the tool call it starts", () => {
+    for (const text of ["yes, copy it", "yes add them all", "yes please save that note", "go ahead", "do it"]) {
+      assert.equal(replyTokenCap(turnShape(text), text), 4096, text);
+    }
+    // A bare "yes" or "sure" after she offered, or answering a proposal.
+    assert.equal(replyTokenCap("ack", "sure", { consent: true }), 4096);
+    assert.equal(replyTokenCap("ack", "thanks"), 1024);
+    assert.equal(offered("I can draft the email for you. Want me to copy it to your clipboard?"), true);
+    assert.equal(offered("Sounds like a good day."), false);
   });
 });
 
@@ -94,26 +137,47 @@ describe("relevantMemories", () => {
   ];
   const ids = (text: string, args = {}) => relevantMemories(recalled, text, args).map((m) => m.id);
 
-  it("keeps who they are and drops what the message isn't about", () => {
-    assert.deepEqual(ids("Hey Nef, what's up?"), [3]);
+  it("keeps who they are and their health, and drops what the message isn't about", () => {
+    // Her name in "Hey Nef" isn't a topic: the wake-phrase row stays out.
+    assert.deepEqual(ids("Hey Nef, what's up?"), [3, 4]);
   });
 
   it("brings in a memory that shares a topic word", () => {
-    assert.deepEqual(ids("I'm playing Genshin again"), [1, 3]);
-    assert.deepEqual(ids("did the boiler get fixed?"), [3, 5]);
+    assert.deepEqual(ids("I'm playing Genshin again"), [1, 3, 4]);
+    assert.deepEqual(ids("did the boiler get fixed?"), [3, 4, 5]);
   });
 
-  it("brings in an allergy for food talk with no shared word", () => {
+  it("always keeps an allergy, a diet or health row, whatever the topic", () => {
     assert.deepEqual(ids("what should I cook for dinner?"), [3, 4]);
+    assert.deepEqual(ids("want sushi tonight?"), [3, 4, 5]);
+    const more = [
+      memory(10, "fact", "Allergic to shellfish."),
+      memory(11, "preference", "Avoids peanuts.", "food.avoid"),
+      memory(12, "fact", "Takes blood pressure medication every morning."),
+      memory(13, "preference", "Prefers short answers."),
+      memory(14, "preference", "Likes being called captain."),
+      memory(15, "preference", "Keep replies under three sentences.", "style.length"),
+    ];
+    assert.deepEqual(relevantMemories(more, "let's get pad thai").map((m) => m.id), [10, 11, 12, 13, 14, 15]);
   });
 
   it("leaves their schedule out of an evening chat, in for sleep talk", () => {
-    assert.deepEqual(ids("what's the plan for tonight?"), [3]);
-    assert.deepEqual(ids("I can't get to bed on time"), [2, 3]);
+    assert.deepEqual(ids("I can't get to bed on time"), [2, 3, 4]);
+    assert.deepEqual(ids("I'm so tired"), [3, 4]);
+    assert.deepEqual(ids("I'm exhausted, should I nap?"), [2, 3, 4]);
   });
 
-  it("brings in open tasks when they talk about tasks", () => {
-    assert.deepEqual(ids("what's left to do?"), [3, 5]);
+  it("brings in open tasks when they talk about tasks, days or dates", () => {
+    assert.deepEqual(ids("what's left to do?"), [3, 4, 5]);
+    assert.deepEqual(ids("what's the plan for tonight?"), [3, 4, 5]);
+    assert.deepEqual(ids("anything on this weekend?"), [3, 4, 5]);
+    assert.deepEqual(ids("明日は何がある?"), [1, 2, 3, 4, 5, 6]);
+  });
+
+  it("gives everything back for a correction or a Japanese turn", () => {
+    for (const text of ["no, that's wrong", "actually I play Valorant now", "I moved to Leeds", "おなかすいた"]) {
+      assert.deepEqual(ids(text), [1, 2, 3, 4, 5, 6], text);
+    }
   });
 
   it("gives everything back when they point back at something", () => {
@@ -123,7 +187,8 @@ describe("relevantMemories", () => {
   });
 
   it("always keeps a row the turn must see", () => {
-    assert.deepEqual(ids("yes", { include: [2] }), [2, 3]);
+    assert.deepEqual(ids("yes", { include: [2] }), [2, 3, 4]);
+    assert.equal(memoryKeeper("yes", { include: [6] })(recalled[5]!), true);
   });
 });
 
@@ -162,6 +227,40 @@ describe("echoes and the backstop", () => {
     assert.equal(asksRepeat("what was the first thing you said?"), true);
     assert.equal(asksRepeat("can you say that again"), true);
     assert.equal(asksRepeat("what's up"), false);
+    // After a spoken reminder: the answer is said again in full, never filtered as an echo.
+    for (const text of ["what was that again?", "what was that?", "what?", "huh?", "sorry?", "pardon?", "again?", "come again?", "Wait, when is it again?"]) {
+      assert.equal(asksRepeat(text), true, text);
+    }
+    assert.equal(asksRepeat("what are we doing again tomorrow, the gym"), false);
+  });
+
+  it("after a spoken reminder, \"what was that again?\" gets the full answer", () => {
+    const reminder = "Time to call your mom about the dinner plans tonight.";
+    for (const ownerText of ["what was that again?", "what?", "huh?", "sorry?"]) {
+      const earlier = repeatGuard({ calm: true, shape: turnShape(ownerText), ownerText, ownerBefore: ["thanks"], repliesBefore: [reminder] });
+      assert.deepEqual(earlier, [], ownerText);
+      const gate = createDirectiveGate({ moodFor: "yuri", earlier });
+      gate.push(`mood neutral 0.5\nSorry! ${reminder}`);
+      gate.finish();
+      assert.equal(gate.raw().trim(), `Sorry! ${reminder}`, ownerText);
+    }
+    // Anything else in a calm chat still has its repeat filter.
+    assert.ok(repeatGuard({ calm: true, shape: "chat", ownerText: "I'm reading Mistborn", ownerBefore: [], repliesBefore: [reminder] }).length > 0);
+    assert.deepEqual(repeatGuard({ calm: false, shape: "chat", ownerText: "I'm reading Mistborn", ownerBefore: [], repliesBefore: [reminder] }), []);
+  });
+
+  it("runs the repeat filter only where a repeat is noise, never on a short answer", () => {
+    for (const shape of ["ack", "yesno", "quick", "emotional"] as const) assert.equal(filtersRepeats(shape), false, shape);
+    for (const shape of ["greeting", "chat", "instruction", "detail"] as const) assert.equal(filtersRepeats(shape), true, shape);
+  });
+
+  it("lets a set sign-off from turns ago through; only last turn's counts", () => {
+    const signOff = "Go get some rest, love.";
+    assert.equal(echoes(signOff, earlierLines([signOff], [], { old: true })), false);
+    assert.equal(echoes(signOff, earlierLines([signOff])), true);
+    // A long sentence from turns ago is still a repeat.
+    const long = "Anything you need from me tonight, or are you just checking in on me?";
+    assert.equal(echoes(long, earlierLines([long], [], { old: true })), true);
   });
 
   it("asks her not to repeat or drag in old topics, without naming lines to avoid", () => {
@@ -217,5 +316,10 @@ describe("the gate drops echoes as it streams", () => {
     reader.push("That's a good one. The second book is where it really");
     assert.deepEqual(reader.finish(true).allSentences.map((sentence) => sentence.text), ["That's a good one."]);
     assert.equal(trimOpenSentence("No finished sentence yet"), "No finished sentence yet");
+  });
+
+  it("keeps list lines already shown when the cap cuts the last one", () => {
+    assert.equal(trimOpenSentence("Here's the plan:\n- eggs\n- milk\n- flo"), "Here's the plan:\n- eggs\n- milk");
+    assert.equal(trimOpenSentence("- eggs\n- milk\n"), "- eggs\n- milk");
   });
 });

@@ -284,15 +284,19 @@ function displayDelta(previous: string, next: string): string {
 }
 
 /**
- * Her words up to the last finished sentence: a reply cut off at the token cap
- * ends cleanly instead of mid-word. A text with no finished sentence is kept as it is.
+ * Her words up to the last finished sentence or line: a reply cut off at the token cap ends cleanly
+ * instead of mid-word. A line break ends a sentence here as it does on screen and in the gate, so a
+ * list's finished lines stay and only the last unfinished line goes. A text with no finished sentence
+ * or line is kept as it is.
  */
 export function trimOpenSentence(text: string): string {
   const trimmed = text.replace(/\s+$/, "");
+  // A line break at the very end: the last line is finished.
+  if (/\n\s*$/.test(text)) return trimmed;
   let end = -1;
-  for (const match of trimmed.matchAll(/[.!?…]+["”’)\]」』]*(?=\s|$)|[。！？]+[」』）]*/g)) end = match.index + match[0].length;
+  for (const match of trimmed.matchAll(/[.!?…]+["”’)\]」』]*(?=\s|$)|[。！？]+[」』）]*|\n/g)) end = match.index + match[0].length;
   if (end <= 0 || end === trimmed.length) return trimmed;
-  return trimmed.slice(0, end);
+  return trimmed.slice(0, end).replace(/\s+$/, "");
 }
 
 export function createSpeechReader() {

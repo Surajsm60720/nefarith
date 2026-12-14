@@ -634,15 +634,18 @@ export function createMemoryStore(db: DatabaseSync) {
      * task, the best active matches for `text` among facts, developments and
      * tasks, then the newest developments. `include` adds rows the turn must
      * see (one the owner just said yes to). Proposed, completed and archived
-     * rows are never recalled.
+     * rows are never recalled. `keep` (reply-shape.ts `memoryKeeper`) picks which of the rows added to
+     * every turn (preferences, open tasks, newest developments) come along; the search's matches and
+     * `include` always do.
      */
-    recallForTurn(text: string, args: { include?: number[] } = {}): Memory[] {
+    recallForTurn(text: string, args: { include?: number[]; keep?: (memory: Memory) => boolean } = {}): Memory[] {
       const out = new Map<number, Memory>();
       const put = (rows: Memory[]) => {
         for (const row of rows) if (!out.has(row.id)) out.set(row.id, row);
       };
+      const always = (rows: Memory[]) => put(args.keep ? rows.filter(args.keep) : rows);
       // The cast's names reach the prompts through the roster; they'd only crowd out the owner's own preferences here.
-      put(
+      always(
         db
           .prepare(
             `SELECT ${COLUMNS} FROM memories WHERE kind = 'preference' AND status = 'active' AND (key IS NULL OR key NOT LIKE 'name.%')
@@ -650,7 +653,7 @@ export function createMemoryStore(db: DatabaseSync) {
           )
           .all(RECALL_CAPS.preferences) as Memory[],
       );
-      put(active("task", RECALL_CAPS.tasks));
+      always(active("task", RECALL_CAPS.tasks));
       const query = ftsQuery(text);
       if (query) {
         put(
@@ -664,7 +667,7 @@ export function createMemoryStore(db: DatabaseSync) {
         );
       }
       put((args.include ?? []).flatMap((id) => get(id) ?? []).filter((row) => row.status === "active"));
-      put(active("development", RECALL_CAPS.developments));
+      always(active("development", RECALL_CAPS.developments));
       return [...out.values()];
     },
 
