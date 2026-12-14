@@ -70,11 +70,15 @@ const statusOf = (outcome: InvokeOutcome): ToolOutcome["status"] => {
 /** "no", "nope", "none", "no thanks": the answer to a question about one detail, not the end of the event. */
 const BARE_NO = /^(?:no|nope|nah|none|not really|no thanks?|no thank you|no need|nothing|nah thanks?)[.!]*$/i;
 
-/** An answer to one question about the event ("an hour", "weekly, until June", "no"): short, and not a question. */
+/**
+ * An answer to her questions about the event ("an hour", "weekly, until June", "no", or several at once, spoken:
+ * "Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead…", 14 Dec):
+ * not a question, and not a whole new subject's worth of words.
+ */
 export function answersDraftQuestion(text: string): boolean {
   const said = text.trim();
   if (!said || isPlainQuestion(said) || /[?？]\s*$/.test(said)) return false;
-  return said.split(/\s+/).length <= 20;
+  return said.split(/\s+/).length <= 60;
 }
 
 /**
@@ -84,6 +88,9 @@ export function answersDraftQuestion(text: string): boolean {
 function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: string) {
   const starts = Boolean(ownerText) && startsLifeosAdd(ownerText);
   let draft = lifeosDrafts.get(threadId, agentId);
+  // A new owner message: what she asks from here is asked in this turn (an answer left out of a call in the same
+  // turn isn't a no yet).
+  if (draft) lifeosDrafts.newTurn(draft);
   if (draft && !starts && declines(ownerText) && !BARE_NO.test(ownerText.trim())) {
     lifeosDrafts.clear(threadId, agentId);
     draft = null;
@@ -163,7 +170,7 @@ export function createConnectorToolbox(args: {
         speaker: args.agentId ?? undefined,
         arrivedFrom: args.arrivedFrom ?? null,
       })
-    : { kinds: [], words: [] };
+    : { kinds: [], words: [], goAhead: null };
   // A yes to her, while changes she read back earlier are held (11 Dec: "Yes, add them" after the read-back
   // and a field error asked for nothing): it asks for those kinds again. What runs is still checked in the gateway.
   let heldKinds: ChangeKind[] = [];
@@ -187,6 +194,7 @@ export function createConnectorToolbox(args: {
     ownerAsks,
     ...(lifeos.adding ? { connectorAsks: { lifeos: ["add" as ChangeKind] } } : {}),
     ownerWords: request.words,
+    goAhead: request.goAhead,
     ownerMessage: args.ownerMessage ?? null,
     replyMessage: args.replyMessage ?? null,
     replySpeech: args.replySpeech ?? null,
@@ -261,6 +269,7 @@ export function createConnectorToolbox(args: {
         caller.ownerAsks = [];
         caller.connectorAsks = undefined;
         caller.ownerWords = [];
+        caller.goAhead = null;
       }
       ranLines = yesOutcomeLines(done.ran, done.dropped);
       const what = done.count > 1 ? `the ${done.count} changes you read back` : "the change you read back";

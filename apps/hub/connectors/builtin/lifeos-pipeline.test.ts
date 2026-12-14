@@ -127,8 +127,10 @@ describe("one question at a time", () => {
     const first = drafts.merge("t1", "nef", { title: "Gym", category: "irl", start: "2026-12-09T07:00" });
     const q1 = nextQuestion(addEventInput.parse(first.params), enums, first.draft!.asked)!;
     assert.equal(q1.field, "durationSeconds");
-    assert.match(questionWords(q1), /If they don't want it, call again with durationSeconds: null/);
-    drafts.asking(first.draft!, q1.field);
+    assert.match(questionWords(q1), /For anything they don't want, call again with durationSeconds: null/);
+    drafts.asking(first.draft!, q1);
+    // Their answer is the next owner turn: a call in it without the field means they didn't want it.
+    drafts.newTurn(first.draft!);
     t += 1000;
     const second = drafts.merge("t1", "nef", {});
     assert.equal(second.params.title, "Gym");

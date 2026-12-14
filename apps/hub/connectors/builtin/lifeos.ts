@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { ownerTimeZone } from "../../reminders.ts";
-import type { AdapterContext, CheckResult, ConnectorAdapter, ConnectorSync, ContextNote, SyncReceipt, Undo } from "../types.ts";
+import type { AdapterContext, ChangeTarget, CheckResult, ConnectorAdapter, ConnectorSync, ContextNote, SyncReceipt, Undo } from "../types.ts";
 import { addDays, clockWords, dayOf, dayWords, isDay, startOfDay } from "./calendar-shared.ts";
 import { ago } from "./http.ts";
 import {
@@ -21,7 +21,7 @@ import {
   type EditParams,
   type IntentFields,
 } from "./lifeos-intents.ts";
-import { impliedCategory, lifeosDrafts, nextQuestion, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
+import { impliedCategory, lifeosDrafts, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
 import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
 
@@ -393,26 +393,35 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
 
   /**
    * A new event: in a chat, what she sends joins what was said before (lifeos-draft.ts), and until it's complete
-   * she's told the one question to ask next. Then it's checked whole and read back.
+   * she's told everything still to ask, as one question. Then it's checked whole and read back, with the event as
+   * the owner would name it (`target`), so a go-ahead they already gave can send it with no second ask.
    */
   async function prepareAdd(params: unknown, ctx: AdapterContext) {
     const { enums } = await enumsFor(ctx);
     const chat = ctx.conversation;
-    const { params: merged, draft } = chat?.threadId ? drafts.merge(chat.threadId, chat.agent, params as Record<string, unknown>) : { params: params as Record<string, unknown>, draft: null };
+    const words = chat?.ownerWords ?? [];
+    const { params: merged, draft } = chat?.threadId ? drafts.merge(chat.threadId, chat.agent, params as Record<string, unknown>, words) : { params: params as Record<string, unknown>, draft: null };
     const reparsed = addEventInput.safeParse(merged);
     if (!reparsed.success) throw new LifeosRefused("Not read back: those details didn't fit together. Call add_event again with every detail they've given.");
     const input: AddParams = { ...reparsed.data, category: impliedCategory(reparsed.data, enums) ?? reparsed.data.category };
     if (draft) {
-      const next = nextQuestion(input, enums, draft.asked);
-      if (next) {
-        drafts.asking(draft, next.field);
-        throw new LifeosRefused(questionWords(next));
+      const asks = drafts.questions(draft, input, enums, words);
+      if (asks.length) {
+        drafts.asking(draft, asks);
+        throw new LifeosRefused(questionWords(asks));
       }
       drafts.complete(draft);
     }
     const { whole } = addFields(input, enums, tz());
     const readBack = addReadBack(whole, tz());
-    return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` } };
+    const target: ChangeTarget = {
+      title: whole.title,
+      today: dayOf(now(), tz()),
+      day: dayOf(whole.startMs, tz()),
+      ...(whole.isAllDay ? {} : { clock: clockWords(whole.startMs, tz()) }),
+      ...(whole.notes.trim() || whole.locations.length ? { set: { ...(whole.notes.trim() ? { notes: whole.notes } : {}), ...(whole.locations.length ? { location: whole.locations.map((place) => place.name).join(", ") } : {}) } } : {}),
+    };
+    return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` }, target };
   }
 
   async function prepareEdit(params: unknown, ctx: AdapterContext) {

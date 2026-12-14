@@ -19,7 +19,7 @@ import type { ChangeKind, ChangeTarget, WriteKind } from "./types.ts";
  */
 
 /** Words that may open a request before its verb: fillers, a polite "can you", her name. */
-const EN_LEAD = String.raw`(?:(?:ok(?:ay)?|hey|hi|so|now|also|and|then|please|pls|plz|just|oh|um+|uh+|right|alright|yeah|yes|yep|sure|actually|quickly|kindly|maybe|go ahead and|can you|could you|would you|will you|can u|could u|you can|you could|i want you to|i'd like you to|i would like you to|i need you to|help me|let'?s|let us)[\s,]+)*`;
+const EN_LEAD = String.raw`(?:(?:ok(?:ay)?|hey|hi|so|now|also|and|then|please|pls|plz|just|oh|um+|uh+|right|alright|yeah|yes|yep|sure|actually|quickly|kindly|maybe|go ahead and|go ahead|can you|could you|would you|will you|can u|could u|you can|you could|i want you to|i'd like you to|i would like you to|i need you to|help me|let'?s|let us)[\s,]+)*`;
 
 /** Not to the owner: "reply to me with…", "write back to me" are her answering them, not a draft. */
 const NOT_ME = String.raw`(?!\s+(?:to\s+)?(?:me|us)\b)`;
@@ -625,9 +625,43 @@ const JP_DECLINE = /やっぱり(?:いい|いらない|やめ)|やっぱなし|�
 /** Trailing punctuation off, so "Cancel." and 「なし。」 meet the anchored forms. */
 const bare = (text: string) => text.trim().replace(/[\s。．.!！?？…~〜ー]+$/u, "").trim();
 
-/** The message ends what they asked for: a no, "never mind", "cancel that", 「やっぱりいい」. */
+/**
+ * A no about one detail of an event, not about the event: "there is no need for any reminders", "no reminder",
+ * "don't need a reminder", "it doesn't repeat", "no time for it", 「リマインダーはいらない」 (14 Dec: "no need for
+ * any reminders" ended the whole LifeOS add, and every detail was asked again).
+ */
+const FIELD_NOUNS = String.raw`(?:reminders?|notifications?|alerts?|alarms?|notes?|descriptions?|locations?|places?|venues?|costs?|expenses?|repeats?|recurrences?|end\s+times?|durations?|guests?|invites?|invitations?)`;
+const EN_FIELD_NO = new RegExp(
+  [
+    String.raw`\b(?:there\s+is\s+|there's\s+|there\s+are\s+)?no\s+need\s+(?:for|of)\s+(?:a|an|any|the)?\s*(?:such\s+)?(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b`,
+    String.raw`\bno\s+(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b(?:\s+(?:needed|necessary|required|please))?`,
+    String.raw`\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:need|want|add|set|put)\s+(?:a|an|any|the)?\s*(?:[\p{L}-]+\s+)?${FIELD_NOUNS}\b`,
+    String.raw`\bwithout\s+(?:a|an|any)?\s*${FIELD_NOUNS}\b`,
+    String.raw`\b${FIELD_NOUNS}\s+(?:aren't|isn't|are\s+not|is\s+not|not)\s+(?:needed|necessary|required)\b`,
+    String.raw`\b(?:it\s+)?(?:doesn't|does\s+not|won't|will\s+not|never)\s+repeats?\b`,
+    String.raw`\bno\s+(?:specific\s+|particular\s+|set\s+)?time\b`,
+  ].join("|"),
+  "giu",
+);
+const JP_FIELD_NO = /(?:リマインダー|リマインド|通知|アラーム|繰り返し|場所|メモ|費用|時間)(?:は|も)?(?:いらない|要らない|なし|無し|不要|なくていい|大丈夫|ない)/g;
+/** The text without its answers about one detail ("no reminder", 「通知はいらない」): what's left may still say no to the event. */
+export function withoutFieldAnswers(text: string): string {
+  return text.replace(/[’‘]/g, "'").replace(EN_FIELD_NO, " ").replace(JP_FIELD_NO, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The message ends what they asked for: a no, "never mind", "cancel that", 「やっぱりいい」. A no about one detail ("no reminder") doesn't. */
 export function declines(text: string): boolean {
-  const trimmed = bare(text.replace(/[’‘]/g, "'"));
+  const said = text.replace(/[’‘]/g, "'");
+  const answered = withoutFieldAnswers(said);
+  // Only details said no to ("No reminder.", "No, no reminders"): an answer, not a no to the event.
+  if (answered !== said.replace(/\s+/g, " ").trim() && words(answered).every((word) => FIELD_ANSWER_FILLER.has(word))) return false;
+  return declinesAll(answered);
+}
+/** What may stand beside a no about a detail and still leave only that answer: "No, no reminders, thanks". */
+const FIELD_ANSWER_FILLER = new Set(["no", "nope", "nah", "and", "so", "ok", "okay", "yeah", "yes", "thanks", "thank", "you", "please", "uh", "um", "ah", "oh", "as", "such", "also", "too", "then", "it's", "its", "that's", "thats", "fine"]);
+
+function declinesAll(text: string): boolean {
+  const trimmed = bare(text);
   if (!trimmed) return false;
   if (hasJapanese(trimmed)) return JP_DECLINE.test(trimmed.replace(/\s+/g, ""));
   if (EN_DECLINE.test(trimmed)) return true;
@@ -696,14 +730,14 @@ export function standingKinds(
   return standingFrom(earlier, nowMs, settledAt, who).kinds;
 }
 
-/** `standingKinds`, with the owner's words from the request on (and the offer a yes in it agreed to). */
+/** `standingKinds`, with the owner's words from the request on (and the offer a yes in it agreed to), and those messages. */
 function standingFrom(
   earlier: readonly OwnerLine[],
   nowMs: number,
   settledAt: number | null,
   who?: { speaker: string; arrivedFrom?: string | null },
-): { kinds: ChangeKind[]; words: string[] } {
-  const none = { kinds: [], words: [] };
+): { kinds: ChangeKind[]; words: string[]; lines: OwnerLine[] } {
+  const none = { kinds: [], words: [], lines: [] };
   if (!Number.isFinite(nowMs)) return none;
   const recent = earlier.slice(-STANDING_MESSAGES);
   for (let index = recent.length - 1; index >= 0; index -= 1) {
@@ -713,8 +747,20 @@ function standingFrom(
     const all = changesAsked(line.text, line.replyBefore);
     const asked = all.filter((kind) => STANDS.includes(kind));
     if (asked.length) {
-      if (who && !handledBy(recent.slice(index), who.speaker, who.arrivedFrom ?? null)) return none;
-      return { kinds: asked, words: [...ownWords(line.text, line.replyBefore), ...recent.slice(index + 1).map((later) => later.text)] };
+      // The same kind asked again ("so just go ahead put the event", a yes to her "want me to add it?") carries on
+      // the request before it: its details were in the messages between (14 Dec).
+      let from = index;
+      for (let older = index - 1; older >= 0; older -= 1) {
+        const earlierLine = recent[older]!;
+        if (!Number.isFinite(earlierLine.at) || nowMs - earlierLine.at > STANDING_MS || (settledAt !== null && earlierLine.at <= settledAt)) break;
+        const kinds = changesAsked(earlierLine.text, earlierLine.replyBefore);
+        if (kinds.some((kind) => !STANDS.includes(kind)) || declines(earlierLine.text)) break;
+        if (kinds.some((kind) => asked.includes(kind))) from = older;
+        else if (kinds.length) break;
+      }
+      if (who && !handledBy(recent.slice(from), who.speaker, who.arrivedFrom ?? null)) return none;
+      const lines = recent.slice(from);
+      return { kinds: asked, words: lines.flatMap((kept) => ownWords(kept.text, kept.replyBefore)), lines };
     }
     // A draft or an undo asked for then is a newer request: what came before it doesn't stand past it.
     if (all.length || declines(line.text)) return none;
@@ -728,6 +774,72 @@ function ownWords(ownerText: string, previousReply?: string): string[] {
   const offered = offeredKinds(previousReply);
   return offered.length && confirmAnswer(ownerText, offered) === "yes" ? [ownerText, ...offerClauses(previousReply).map((offer) => offer.text)] : [ownerText];
 }
+
+/**
+ * "Go ahead" said outright (14 Dec, owner: "put maximum effort into sending on the first clear yes"): "so, go
+ * ahead and put that", "just go ahead put the event", "go for it", "just do it", "proceed", 「そのまま入れて」「進めて」.
+ * Not asked ("can you go ahead and add an event?") and not denied ("don't go ahead yet").
+ */
+const EN_GO_AHEAD = /\b(?:go\s+ahead|go\s+for\s+it|(?:just\s+)?do\s+it|proceed|(?:just\s+)?send\s+it|just\s+(?:add|put|save|book|schedule|send|make)\s+(?:it|that|this|them|the\s+(?:event|entry|change|changes))|(?:add|put|save|book|send)\s+(?:it|that|them)\s+(?:in\s+)?now)\b/giu;
+/** Just before it, a go-ahead is a question or a no: "can you go ahead and…", "should I just do it", "don't go ahead". */
+const EN_GO_ASKED = /\b(?:can|could|would|will|should|shall|may)\s+(?:you|u|i|we)\s+(?:please\s+|just\s+|maybe\s+)*$/i;
+const EN_GO_DENIED = /\b(?:don't|dont|do\s+not|not|never|no|won't|wouldn't|shouldn't|can't|cannot|before\s+you|until\s+you)\s+(?:\S+\s+)?$/i;
+const JP_GO_AHEAD = /進めて|すすめて|そのまま(?:入れ|いれ|追加|登録|進め|お願い)|(?:入れ|いれ|追加し|登録し)ちゃって|それで(?:お願い|いい(?:よ|です)?|大丈夫)/;
+
+/** A sentence of their message says go ahead outright. */
+function sentenceGoesAhead(sentence: string): boolean {
+  if (hasJapanese(sentence)) {
+    const compact = sentence.replace(/\s+/g, "");
+    return !/[?？]$/.test(compact) && JP_GO_AHEAD.test(compact) && !JP_NOT.test(compact);
+  }
+  const plain = sentence.replace(/[’‘]/g, "'");
+  if (/\?\s*$/.test(plain)) return false;
+  for (const match of plain.matchAll(EN_GO_AHEAD)) {
+    const before = plain.slice(0, match.index ?? 0);
+    if (!EN_GO_ASKED.test(before) && !EN_GO_DENIED.test(before)) return true;
+  }
+  return false;
+}
+
+/**
+ * A detail changed or taken back after a go-ahead: "actually make it the 17th", "no wait", "I meant Friday",
+ * 「やっぱり17日にして」. A no about one detail ("no reminder") isn't one: it only answers a question.
+ */
+const EN_CORRECTS = /\b(?:actually|instead|rather|i\s+meant|i\s+mean|sorry|correction|make\s+(?:it|that)|change\s+(?:it|that|the)|move\s+(?:it|that)|switch\s+(?:it|that|to)|not\s+(?:on|at|the)|wait|hold\s+on|hang\s+on|no\s+no)\b/i;
+const JP_CORRECTS = /やっぱり|やっぱ|じゃなくて|ではなく|じゃない|に変えて|変更して|訂正|待って|まって|ちょっと待/;
+function sentenceCorrects(sentence: string): boolean {
+  const answered = withoutFieldAnswers(sentence);
+  if (!/[\p{L}\p{N}]/u.test(answered)) return false;
+  if (hasJapanese(answered)) return JP_CORRECTS.test(answered.replace(/\s+/g, "")) || declines(answered);
+  return EN_CORRECTS.test(answered) || declines(answered);
+}
+
+/**
+ * Their go-ahead for what's been asked, from the request on (oldest first): the owner's words up to and with
+ * the last message that said go ahead (outright, or a clear yes to her offer of the change), when nothing after
+ * it corrected a detail or said no. Later messages that only fill in details ("it's a one-off", "no reminder",
+ * "it's an update release") keep it. Null when there's none. The gateway still checks the change against them
+ * (`namesTarget`, `quickWhy`): a go-ahead given before the event was named never covers it.
+ */
+export function goAheadWords(lines: readonly { text: string; replyBefore?: string }[]): string[] | null {
+  let at = -1;
+  lines.forEach((line, index) => {
+    const offered = line.replyBefore ? offeredKinds(line.replyBefore) : [];
+    if (offered.length && confirmAnswer(line.text, offered) === "yes") {
+      at = index;
+      return;
+    }
+    // In order: a correction takes back a go-ahead before it; a go-ahead after it, in the same message, stands.
+    for (const sentence of sentences(line.text).flatMap((part) => (hasJapanese(part) ? [part] : clausesKeepingOrder(part)))) {
+      if (sentenceGoesAhead(sentence)) at = index;
+      else if (sentenceCorrects(sentence)) at = -1;
+    }
+  });
+  if (at < 0) return null;
+  return lines.slice(0, at + 1).flatMap((line) => ownWords(line.text, line.replyBefore));
+}
+/** A sentence's clauses at commas, in order ("actually make it the 17th, go ahead" → two). */
+const clausesKeepingOrder = (sentence: string) => sentence.split(/\s*[,;]\s*|\s+(?=but\s)/i).map((part) => part.trim()).filter(Boolean);
 
 /**
  * What the owner has asked her to change, as of their latest message: what it asks for itself, or,
@@ -752,15 +864,25 @@ type StandingArgs = {
  * `changesStanding`, with the owner's own words behind it: the latest message, or the standing
  * request's messages from the ask to now (with her offer when the ask was a yes to it). With "Ask me
  * first" off, a change runs straight away only when these words name it (`namesTarget`).
+ * A message that asks again for a kind already standing ("yes, go ahead" to her "want me to add it?", "so
+ * just go ahead put the event") carries the earlier words on (14 Dec: the details were in the messages before).
+ * `goAhead`: their words up to their go-ahead, when they've said go ahead since the request (`goAheadWords`).
  */
-export function standingRequest(args: StandingArgs): { kinds: ChangeKind[]; words: string[] } {
+export function standingRequest(args: StandingArgs): { kinds: ChangeKind[]; words: string[]; goAhead: string[] | null } {
   const own = changesAsked(args.ownerText, args.previousReply);
-  if (own.length || declines(args.ownerText) || isPlainQuestion(args.ownerText) || !args.earlier?.length) {
-    return { kinds: own, words: own.length ? ownWords(args.ownerText, args.previousReply) : [] };
+  const latest = { text: args.ownerText, at: args.nowMs ?? Date.now(), replyBefore: args.previousReply };
+  if (declines(args.ownerText) || isPlainQuestion(args.ownerText) || !args.earlier?.length) {
+    return { kinds: own, words: own.length ? ownWords(args.ownerText, args.previousReply) : [], goAhead: own.length ? goAheadWords([latest]) : null };
   }
   const who = args.speaker ? { speaker: args.speaker, arrivedFrom: args.arrivedFrom ?? null } : undefined;
   const standing = standingFrom(args.earlier, args.nowMs ?? Date.now(), args.settledAt ?? null, who);
-  return standing.kinds.length ? { kinds: standing.kinds, words: [...standing.words, args.ownerText] } : standing;
+  if (own.length) {
+    if (!standing.kinds.some((kind) => own.includes(kind))) return { kinds: own, words: ownWords(args.ownerText, args.previousReply), goAhead: goAheadWords([latest]) };
+    const lines = [...standing.lines, latest];
+    return { kinds: own, words: [...standing.words, ...ownWords(args.ownerText, args.previousReply)], goAhead: goAheadWords(lines) };
+  }
+  if (!standing.kinds.length) return { kinds: [], words: [], goAhead: null };
+  return { kinds: standing.kinds, words: [...standing.words, args.ownerText], goAhead: goAheadWords([...standing.lines, latest]) };
 }
 
 /**

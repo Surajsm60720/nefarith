@@ -430,7 +430,7 @@ describe("what one message asks, and what names a change", () => {
       earlier: [{ text: "delete the gym tomorrow", at: now - 60_000 }, { text: "the one at 7", at: now - 30_000 }],
       nowMs: now,
     });
-    assert.deepEqual(request, { kinds: ["delete"], words: ["delete the gym tomorrow", "the one at 7", "try again"] });
+    assert.deepEqual(request, { kinds: ["delete"], words: ["delete the gym tomorrow", "the one at 7", "try again"], goAhead: null });
     // A yes to her offer: her offer is theirs too.
     assert.deepEqual(standingRequest({ ownerText: "yes", previousReply: "Want me to add “Coffee with Sam” at 4?" }).words, ["yes", "add “Coffee with Sam” at 4"]);
   });

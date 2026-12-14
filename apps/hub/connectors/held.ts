@@ -1,4 +1,4 @@
-import { carriesChange, confirmAnswer, declines, mentionsTitle, sameTitle, saysReadBack } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, mentionsTitle, sameTitle, saysReadBack, withoutFieldAnswers } from "./consent.ts";
 import type { ChangeKind } from "./types.ts";
 
 /**
@@ -137,7 +137,8 @@ export function createHeldChanges(now: () => number) {
     ownerSaid(threadId: string | null, message: string, text: string, lastReply: { id: string; agent: string | null } | null, replyText?: string, speaker?: string | null): void {
       const list = live(threadId);
       if (!list.length) return;
-      if (declines(text) || REFUSES.test(text.trim())) {
+      // "No reminder" answers a detail; it doesn't refuse the change.
+      if (declines(text) || REFUSES.test(withoutFieldAnswers(text))) {
         if (threadId) byThread.delete(threadId);
         return;
       }

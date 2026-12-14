@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmAnswer, declines } from "./consent.ts";
+import { confirmAnswer, declines, goAheadWords } from "./consent.ts";
 import { createHeldChanges, MAX_ASKS } from "./held.ts";
 
 /**
@@ -81,4 +81,54 @@ describe("no false yes from a question or a hesitation (review, 13 Dec)", () => 
   for (const text of ["そうですね…", "そうねー", "そう", "それで", "そうだね"]) it(`「${text}」 is not a yes`, () => expect(confirmAnswer(text, ["add"])).toBeNull());
   for (const text of ["はい", "うん", "お願い", "いいよ", "そうです", "そうして", "yeah, sounds good to me", "go on then", "sure why not", "everything is right", "do it"])
     it(`"${text}" is still a yes`, () => expect(confirmAnswer(text, ["add"])).toBe("yes"));
+});
+
+describe("a no about one detail is an answer, not a no (14 Dec)", () => {
+  const ANSWERS = [
+    "Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead put the event so that I can quickly see it in my Life OS application.",
+    "Yeah, it is a single one-off event on only on that day, and no need for any reminders.",
+    "no reminder", "No, no reminders", "no reminders needed", "don't add a reminder", "I don't need a reminder", "it doesn't repeat",
+    "There is no time for it. It's a all day event.", "without a reminder", "通知はいらない", "リマインダーは不要",
+  ];
+  for (const text of ANSWERS) it(`"${text}" doesn't end the request`, () => expect(declines(text)).toBe(false));
+  // Still a no to the whole thing.
+  for (const text of ["no need", "no need for it", "don't add it", "no thanks", "never mind", "いらない", "やっぱりいい"]) it(`"${text}" still ends it`, () => expect(declines(text)).toBe(true));
+
+  it("a held change survives a no about a detail, and still ends on a real no", () => {
+    const call = { connector: "lifeos", action: "add_event", kind: "add" as const, title: "7.3 Launch" };
+    const held = createHeldChanges(() => 0);
+    held.asked("t1", "nef", call, "Add “7.3 Launch”?", "r1");
+    held.ownerSaid("t1", "o1", "No reminder, it's a one-off", { id: "r1", agent: "nef" }, "Add “7.3 Launch”?");
+    expect(held.find("t1", "nef", call)).toBeDefined();
+    held.ownerSaid("t1", "o2", "no", { id: "r1", agent: "nef" }, "Add “7.3 Launch”?");
+    expect(held.find("t1", "nef", call)).toBeUndefined();
+  });
+});
+
+describe("their go-ahead (14 Dec)", () => {
+  const line = (text: string, replyBefore?: string) => ({ text, ...(replyBefore ? { replyBefore } : {}) });
+  it("counts “go ahead” said outright, with the details or after them, and a yes to her offer", () => {
+    expect(goAheadWords([line("add lunch with Sam tomorrow at 1, go ahead")])).toEqual(["add lunch with Sam tomorrow at 1, go ahead"]);
+    expect(goAheadWords([line("Okay, so it's the 7.3 launch. So, go ahead and put that.")])).not.toBeNull();
+    expect(goAheadWords([line("So just go ahead put the event so that I can see it")])).not.toBeNull();
+    expect(goAheadWords([line("add the launch"), line("Yeah, go ahead.", "Want me to add it now?")])).toEqual(["add the launch", "Yeah, go ahead.", "add it now"]);
+    expect(goAheadWords([line("うん、お願い", "LifeOSに追加しようか？")])).not.toBeNull();
+    expect(goAheadWords([line("そのまま入れて")])).not.toBeNull();
+  });
+
+  it("answers that only fill details after it keep it", () => {
+    const words = goAheadWords([line("add the launch Wednesday, go ahead"), line("it's a one-off, no need for any reminders"), line("the type is an update release")]);
+    expect(words).toEqual(["add the launch Wednesday, go ahead"]);
+  });
+
+  it("never counts a question, a no, or a go-ahead a correction came after", () => {
+    for (const text of ["can you go ahead and add an event for me?", "Hey Nef, uh, can you go ahead and add an event for me in Live OS real quick.", "should I go ahead?", "don't go ahead yet", "add lunch at 1"]) {
+      expect(goAheadWords([line(text)]), text).toBeNull();
+    }
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("actually make it the 17th")])).toBeNull();
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("no wait")])).toBeNull();
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("やっぱり17日にして")])).toBeNull();
+    // Corrected, then go ahead again: the later one stands.
+    expect(goAheadWords([line("add the launch Wednesday, go ahead"), line("actually make it the 17th, go ahead")])).not.toBeNull();
+  });
 });

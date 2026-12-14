@@ -1,0 +1,249 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, it } from "vitest";
+import type { ToolCall, ToolOutcome } from "../memory-tools.ts";
+import { createLifeosConnector } from "./builtin/lifeos.ts";
+import { macCalendar, scriptedHub } from "./turn-harness.ts";
+
+/**
+ * 14 Dec (owner): "consent is still too strict". Their LifeOS add took four yeses and asked the repeat and the
+ * reminder twice. This replays that chat word for word through whole turns, with the calls her model really made
+ * (the hub's connector log for it), and then the variants around it. Dry runs on a temp folder with a made-up
+ * snapshot: never the owner's real LifeOS.
+ *
+ * What counts as asking them again: a read-back waiting for a yes, a refusal that tells her they haven't asked
+ * (she then asks "want me to add it?"), and a question about a detail they had already answered.
+ */
+
+const FIXTURE = readFileSync(join(import.meta.dirname, "builtin", "fixtures", "lifeos-snapshot.json"), "utf8");
+const base = realpathSync.native(mkdtempSync(join(tmpdir(), "nef-lifeos-replay-")));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+/** Mon 14 Dec 2026, 14:25 in Kolkata, as in the real chat: "Wednesday" is the 16th. */
+const NOW = Date.parse("2026-12-14T08:55:00Z");
+
+function lifeosHub(name: string) {
+  const folder = join(base, name);
+  mkdirSync(folder);
+  writeFileSync(join(folder, "snapshot.json"), FIXTURE);
+  const lifeos = createLifeosConnector({ now: () => NOW, timeZone: () => "Asia/Kolkata" });
+  const hub = scriptedHub([lifeos], `lifeos-replay-${name}`);
+  const { db, script, rounds } = hub;
+  assert.ok(db.connectors.patch("lifeos", { config: { folder } }, { native: true }).ok);
+  assert.ok(db.connectors.patch("lifeos", { enabled: true, allowChanges: true }, { native: true }).ok);
+  // As on the owner's Mac: "Ask me first" stays on.
+  assert.equal(db.connectors.view("lifeos")?.askFirst ?? true, true);
+  const thread = db.createThread(`replay-${name}`, "New chat", new Date().toISOString(), "nef");
+  const sent = () => {
+    const dir = join(folder, "intents", "pending");
+    return existsSync(dir) ? readdirSync(dir).map((file) => JSON.parse(readFileSync(join(dir, file), "utf8"))) : [];
+  };
+  /** What the hub made her ask again over the whole chat. */
+  const tally = { readBacks: 0, notAsked: 0, repeated: [] as string[], questions: [] as string[] };
+  const answered = new Set<string>();
+  const QUESTION_FIELDS: [RegExp, string][] = [
+    [/Does it repeat/, "recurrence"],
+    [/Want a reminder/, "notifications"],
+    [/How long does it last/, "durationSeconds"],
+    [/What's it called/, "title"],
+    [/When does it start/, "start"],
+  ];
+  let tag = 0;
+  const say = async (content: string, calls: Record<string, unknown>[], words: string) => {
+    script.push({ calls: calls.map((params): ToolCall => ({ id: `toolu_replay_${(tag += 1)}`, name: "connector_invoke", input: { connector: "lifeos", action: "add_event", params } })), words: `mood calm 0.4\n${words}` });
+    const before = rounds.length;
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "voice", speak: false, emit: () => {} });
+    const results: ToolOutcome[] = rounds.slice(before).flatMap((round) => round.results);
+    const asked = new Set<string>();
+    for (const result of results) {
+      if (result.status === "pending") tally.readBacks += 1;
+      if (/haven't asked you to/.test(result.content)) tally.notAsked += 1;
+      if (/Not read back yet\./.test(result.content)) {
+        tally.questions.push(result.content);
+        for (const [pattern, field] of QUESTION_FIELDS) if (pattern.test(result.content)) asked.add(field);
+      }
+    }
+    // Asked in an earlier turn and answered since, then asked again: a repeated question.
+    for (const field of asked) if (answered.has(field)) tally.repeated.push(field);
+    return { results, saved: db.listMessages(thread.id).filter((message) => message.role === "assistant").at(-1)!.content, asked, answer: (...fields: string[]) => fields.forEach((field) => answered.add(field)) };
+  };
+  return { say, sent, tally, db, threadId: thread.id };
+}
+
+/** The event she sent on the owner's third message (the connector log, 14 Dec 08:55:48). */
+const CALL_188 = { title: "7.3 Launch", category: "game", subCategory: "Genshin Impact", eventType: "updateRelease", start: "2026-12-16", isAllDay: true };
+
+describe("14 Dec, replayed: the 7.3 launch in LifeOS", { timeout: 30_000 }, () => {
+  it("sends on their go-ahead once every detail is theirs: no read-back, no repeated question, no second yes", async () => {
+    const { say, sent, tally } = lifeosHub("real");
+    // 1. Nef asked for the details herself, with no call.
+    const t1 = await say("Hey Nef, uh, can you go ahead and add an event for me in Live OS real quick.", [], "Sure. What's the event: the title, the day, and the time? And which category, irl or a game?");
+    assert.equal(t1.results.length, 0);
+
+    // 3. Title, day, all day, game, "Gen GenImpact", and "go ahead": she sent it (and, in the same reply, again
+    // with no repeat). The hub asks everything still missing in one question: the repeat, the reminder, and a
+    // check on the game and the type she picked, which their words don't say.
+    const t3 = await say(
+      "Okay, so it's the seven point three launch, on Wednesday, the sixteenth December, twenty twenty six. There is no time for it. It's a all day event. So, go ahead and put that. And obviously the category is games, and the subcategory is Gen GenImpact.",
+      [CALL_188, { ...CALL_188, recurrence: null }],
+      "Adding that now.\nQuick question before I add it: does it repeat, or is it a one-off?\nWant a reminder for it? Say 30 minutes before, or 9 pm that day, or no reminder.\nNothing was changed yet.",
+    );
+    const first = t3.results[0]!.content;
+    assert.match(first, /Ask them all of this at once, as one short question/);
+    assert.match(first, /“Is that Genshin Impact\?”/);
+    assert.match(first, /“Is it an update release, or another kind of event\?”/);
+    assert.match(first, /“Does it repeat/);
+    assert.match(first, /“Want a reminder for it\?/);
+    // Her second call in the same reply, with the repeat she made up: the reminder isn't taken as declined yet.
+    assert.match(t3.results[1]!.content, /“Want a reminder for it\?/);
+    assert.deepEqual(sent(), []);
+
+    // 5. One-off, "no need for any reminders", "just go ahead": an answer, never a no to the event. She made no call.
+    const t5 = await say(
+      "Ah yeah, it's a one-off event, and there is no need for any reminders as such. So just go ahead put the event so that I can quickly see it in my Life OS application.",
+      [],
+      "Okay, I'll add it to LifeOS as an all-day event on Wednesday the 16th, under Games, Genshin Impact... wait, you said Gen Impact, so I'll confirm: is that Genshin Impact, and is the event type \"in-game event\"?",
+    );
+    t5.answer("recurrence", "notifications");
+
+    // 7. The game and the type, in their words: every detail is filled and theirs, and they've said go ahead.
+    // Her call (the log's 190) runs at once.
+    const t7 = await say(
+      "Ah yeah, the game is Genshin Impact, and the type of event is going to be a update release. If that is one of the subcategories present.",
+      [CALL_188],
+      "Done. It's waiting for LifeOS.",
+    );
+    assert.equal(t7.results[0]!.status, "read");
+    assert.match(t7.results[0]!.content, /^Done now, with no read-back \(they already told you to go ahead\): Add “7\.3 Launch”, Wed 16 Dec \(all day\), Genshin Impact, update release/);
+    assert.match(t7.saved, /Done: /);
+
+    const intents = sent();
+    assert.equal(intents.length, 1);
+    assert.deepEqual(
+      { ...intents[0].fields },
+      // Wed 16 Dec, all day, on their clock (Kolkata).
+      { title: "7.3 Launch", category: "game", subCategory: "Genshin Impact", eventType: "updateRelease", start: "2026-12-15T18:30:00Z", isAllDay: true, durationSeconds: null, notes: "", locations: [], expenses: null, recurrence: null, notifications: [] },
+    );
+    // Before: 4 yeses, a read-back, two "they haven't asked" refusals, and the repeat and reminder asked twice.
+    // Now: no read-back, no refusal, nothing asked twice.
+    assert.deepEqual({ readBacks: tally.readBacks, notAsked: tally.notAsked, repeated: tally.repeated }, { readBacks: 0, notAsked: 0, repeated: [] });
+  });
+});
+
+/** Every detail settled, as she'd send it once they've answered. */
+const WHOLE = { ...CALL_188, recurrence: null, notifications: [] };
+
+describe("variants of the same add", { timeout: 30_000 }, () => {
+  it("a go-ahead in the first message, with everything in it: sent with no question and no read-back", async () => {
+    const { say, sent, tally } = lifeosHub("first");
+    const once = await say(
+      "Add the 7.3 launch to LifeOS: Genshin Impact, an update release, Wednesday the 16th, all day, one-off, no reminder. Go ahead.",
+      [WHOLE],
+      "Done.",
+    );
+    assert.equal(once.results[0]!.status, "read");
+    assert.equal(sent().length, 1);
+    assert.deepEqual({ readBacks: tally.readBacks, questions: tally.questions.length }, { readBacks: 0, questions: 0 });
+  });
+
+  it("details over three messages, the go-ahead with the last: one question, then sent", async () => {
+    const { say, sent, tally } = lifeosHub("three");
+    await say("add an event to LifeOS", [{}], "What's it called, when is it, and is it a game?");
+    const two = await say("It's the 7.3 launch, a Genshin update release", [{ title: "7.3 Launch", subCategory: "Genshin Impact", eventType: "updateRelease" }], "When is it, does it repeat, and a reminder?");
+    assert.match(two.results[0]!.content, /When does it start/);
+    assert.doesNotMatch(two.results[0]!.content, /Is that Genshin|update release, or another/);
+    const three = await say("Wednesday the 16th, all day, it doesn't repeat, no reminders. Go ahead and put it in.", [{ start: "2026-12-16", isAllDay: true }], "Done.");
+    assert.equal(three.results[0]!.status, "read");
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].fields.recurrence, null);
+    assert.deepEqual(sent()[0].fields.notifications, []);
+    assert.deepEqual({ readBacks: tally.readBacks, repeated: tally.repeated }, { readBacks: 0, repeated: [] });
+  });
+
+  it("the same, with no go-ahead: one read-back, and the first yes sends it", async () => {
+    const { say, sent, tally } = lifeosHub("noahead");
+    const asked = await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day, one-off, no reminder", [WHOLE], "Shall I?");
+    assert.equal(asked.results[0]!.status, "pending");
+    await say("yes", [], "Done.");
+    assert.equal(sent().length, 1);
+    assert.equal(tally.readBacks, 1);
+  });
+
+  it("a correction after the go-ahead (“actually make it the 17th”): read back once, then the yes sends it", async () => {
+    const { say, sent, tally } = lifeosHub("correct");
+    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [{ ...CALL_188 }], "Does it repeat, and want a reminder?");
+    const fixed = await say("actually make it the 17th, and it's a one-off with no reminder", [{ start: "2026-12-17", isAllDay: true }], "Shall I?");
+    assert.equal(fixed.results[0]!.status, "pending");
+    assert.match(fixed.results[0]!.content, /Thu 17 Dec/);
+    assert.deepEqual(sent(), []);
+    await say("yes", [], "Done.");
+    assert.equal(sent().length, 1);
+    assert.match(sent()[0].readBack, /Thu 17 Dec/);
+    assert.equal(tally.readBacks, 1);
+  });
+
+  it("“no wait” after the go-ahead: nothing is sent", async () => {
+    const { say, sent } = lifeosHub("wait");
+    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [{ ...CALL_188 }], "Does it repeat, and want a reminder?");
+    const stopped = await say("no wait", [WHOLE], "Okay, holding off.");
+    assert.notEqual(stopped.results[0]!.status, "read");
+    assert.deepEqual(sent(), []);
+  });
+
+  it("a Japanese yes to her offer sends it", async () => {
+    const { say, sent, tally } = lifeosHub("japanese");
+    await say("LifeOSに予定を追加して。7.3のリリース、原神のアップデート、16日の水曜日、終日。繰り返しなし、通知はいらない。", [], "「7.3 Launch」を16日に原神のアップデートとして追加しようか？");
+    const yes = await say("うん、お願い", [WHOLE], "追加したよ。");
+    assert.equal(yes.results[0]!.status, "read");
+    assert.equal(sent().length, 1);
+    assert.equal(tally.readBacks, 0);
+  });
+});
+
+describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000 }, () => {
+  const lunch = { title: "Lunch with Sam", start: "2026-12-07T13:00:00", end: "2026-12-07T14:00:00" };
+  const setUp = (name: string) => {
+    const apple = macCalendar("applecalendar", "Apple Calendar", []);
+    const hub = scriptedHub([apple.adapter], name);
+    const thread = hub.db.createThread(name, "New chat", new Date().toISOString(), "nef");
+    let tag = 0;
+    const say = async (content: string, calls: Record<string, unknown>[], words: string) => {
+      hub.script.push({ calls: calls.map((params): ToolCall => ({ id: `toolu_cal_${name}_${(tag += 1)}`, name: "connector_invoke", input: { connector: "applecalendar", action: "add", params } })), words: `mood calm 0.4\n${words}` });
+      const before = hub.rounds.length;
+      await hub.runTurn({ thread: hub.db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
+      return hub.rounds.slice(before).flatMap((round) => round.results);
+    };
+    return { apple, say };
+  };
+
+  it("“add lunch with Sam tomorrow at 1, go ahead” runs at once", async () => {
+    const { apple, say } = setUp("cal-ahead");
+    const results = await say("add lunch with Sam tomorrow at 1pm, go ahead", [lunch], "Done.");
+    assert.equal(results[0]!.status, "read");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("with no go-ahead it's read back once, and the yes runs it", async () => {
+    const { apple, say } = setUp("cal-ask");
+    const results = await say("add lunch with Sam tomorrow at 1pm", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    await say("yes", [], "Done.");
+    assert.equal(apple.added.length, 1);
+  });
+
+  it("a go-ahead never covers a time they didn't say", async () => {
+    const { apple, say } = setUp("cal-other");
+    const results = await say("add lunch with Sam tomorrow at 1pm, go ahead", [{ ...lunch, start: "2026-12-07T14:00:00", end: "2026-12-07T15:00:00" }], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+
+  it("“can you go ahead and add…?” is a request, not a go-ahead: read back once", async () => {
+    const { apple, say } = setUp("cal-polite");
+    const results = await say("can you go ahead and add lunch with Sam tomorrow at 1pm?", [lunch], "Shall I?");
+    assert.equal(results[0]!.status, "pending");
+    assert.equal(apple.added.length, 0);
+  });
+});

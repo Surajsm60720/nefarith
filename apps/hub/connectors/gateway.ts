@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, mentionsFiles, quickWhy, requestedKinds, saysReadBack, STANDING_MS } from "./consent.ts";
+import { confirmAnswer, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -120,6 +120,12 @@ export type Caller = {
    * (consent.ts `standingRequest`). With "Ask me first" off, a change runs at once only when these name it.
    */
   ownerWords?: readonly string[];
+  /**
+   * Their words up to a go-ahead they gave since the request ("so, go ahead and put that", a yes to her offer), with
+   * no correction after it (consent.ts `goAheadWords`): a change these words name, and whose details are all
+   * theirs, runs with no read-back even with "Ask me first" on (14 Dec, owner: a yes already given counts).
+   */
+  goAhead?: readonly string[] | null;
 };
 /**
  * A turn, for `flagOutsideData`: the owner's message it answers (every companion answering it, in a
@@ -1402,7 +1408,7 @@ export function createConnectors(deps: {
     let call = checked.call;
     let prepared: Prepared | null = null;
     if (action.prepare) {
-      const conversation = { threadId: caller.threadId ?? null, agent: caller.agent ?? null };
+      const conversation = { threadId: caller.threadId ?? null, agent: caller.agent ?? null, ownerWords: caller.ownerWords ?? [] };
       const reached = await reach(call, (ctx) => action.prepare!(data, { ...ctx, conversation }), false, LOOKUP_ERROR_MAX);
       sawOutside(caller, adapter.manifest.id);
       if (action.readsText && reached.ok) sawText(caller, adapter.manifest.id);
@@ -1441,6 +1447,9 @@ export function createConnectors(deps: {
       if (outcome.ok || outcome.maybe) held.done(known, caller.ownerMessage ?? null);
       return outcome;
     }
+    // They already said go ahead, once the event was named, and every detail is theirs: it runs now, with no
+    // read-back (14 Dec: four yeses for one LifeOS event).
+    if (goAheadBlock(call, kind, target, prepared, caller, readBefore) === null) return runNow(call, caller, summary, prepared?.before, undefined, "ahead");
     // "Ask me first" off: a change they asked for, naming its event, runs now.
     const quick = quickBlock(call, kind, target, prepared, caller);
     if (quick === null) return runNow(call, caller, summary, prepared?.before);
@@ -1537,6 +1546,26 @@ export function createConnectors(deps: {
     return null;
   }
 
+  /**
+   * Why a write can't run on the go-ahead they already gave (`Caller.goAhead`): null when it can. The same bar as
+   * "Ask me first" off (`quickBlock`), with "Ask me first" on and a read-back the connector always wants
+   * (`alwaysAsk`) both met by the go-ahead itself: one event, put back exactly, nothing read from text anyone
+   * could write, their words naming the event by the go-ahead, and every detail it sets from their words.
+   */
+  function goAheadBlock(call: Checked, kind: ChangeKind, target: ChangeTarget | undefined, prepared: Prepared | null, caller: Caller, readBefore: string | null): string | null {
+    const words = caller.goAhead;
+    if (!words?.length) return "no go-ahead";
+    if (kind !== "add" && kind !== "edit" && kind !== "delete") return "not an add, edit or delete";
+    if (call.action.anyAsk) return "its kind can't be read from their words";
+    if (readBefore || textRead(caller)) return "this turn read outside text";
+    if ((prepared?.scope ?? "one") !== "one") return "it touches more than one event";
+    if (undoBlock(call.action, call.data, prepared?.before)) return "it can't be put back exactly";
+    if (!target || !namesTarget(target, words, kind)) return "the go-ahead came before the event was named";
+    if (quickWhy(kind, target, caller.ownerWords ?? [])) return "a detail isn't from their words";
+    if (recentRuns(caller.threadId ?? null, QUICK_WINDOW_MS) >= QUICK_RATE) return "too many changes ran in this chat just now";
+    return null;
+  }
+
   /** The undo row for a change that ran: how to put it back, or why it can't be. */
   function keepUndo(adapter: ConnectorAdapter, action: ConnectorAction, run: { params: unknown; result: unknown; before?: unknown }, rec: { threadId: string | null; agent: string | null; account: string | undefined; summary: string; batch: string }): void {
     if (!rec.threadId) return;
@@ -1580,7 +1609,7 @@ export function createConnectors(deps: {
    * Runs it now, keeps how to undo it, and says what ran: "Ask me first" off (`quick`), or a change the
    * owner already said yes to (`approved`), or one she has asked about too many times (`capped`).
    */
-  async function runNow(call: Checked, caller: Caller, summary: string, before?: unknown, undoRows?: number[], mode: "quick" | "approved" | "capped" = "quick"): Promise<InvokeOutcome> {
+  async function runNow(call: Checked, caller: Caller, summary: string, before?: unknown, undoRows?: number[], mode: "quick" | "approved" | "capped" | "ahead" = "quick"): Promise<InvokeOutcome> {
     const { adapter, action, account } = call;
     // Checked again right before it runs: a stop can land while an earlier change in this reply ran.
     if (stopped(caller)) {
@@ -1619,7 +1648,12 @@ export function createConnectors(deps: {
     const said = readBackText(summary);
     const ran: RanChange = { summary: said, connector: adapter.manifest.id, action: action.id, outcome };
     if (mode !== "quick") {
-      const because = mode === "approved" ? "they already said yes to this change" : `you've asked them about this change ${MAX_ASKS} times and they asked for it again`;
+      const because =
+        mode === "approved"
+          ? "they already said yes to this change"
+          : mode === "ahead"
+            ? "they already told you to go ahead"
+            : `you've asked them about this change ${MAX_ASKS} times and they asked for it again`;
       const head = outcome.ok
         ? `Done now, with no read-back (${because}): ${said} Tell them what ran in a few words; don't ask for a yes again. If it was wrong, they can say "undo".`
         : outcome.maybe

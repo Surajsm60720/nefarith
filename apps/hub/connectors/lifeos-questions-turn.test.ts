@@ -40,31 +40,28 @@ describe("adding a LifeOS event, one question at a time", () => {
     return { results: rounds.slice(before).flatMap((round) => round.results), context: trailing.at(-1) ?? "" };
   };
 
-  it("starts on “I want to add an event to LifeOS”, asks one thing at a time, and sends one complete entry after the yes", async () => {
-    const start = await turn("I want to add an event to LifeOS", add({}), "What's it called?");
+  it("starts on “I want to add an event to LifeOS”, asks what's missing as one question, and sends one complete entry after the yes", async () => {
+    // 14 Dec (owner): one question for everything missing, never one at a time, and never an answered one again.
+    const start = await turn("I want to add an event to LifeOS", add({}), "What's it called, when, and is it IRL or a game?");
     assert.match(start.context, /\[context\] They want to add an event to LifeOS/);
-    assert.match(start.results[0]!.content, /Ask them only this, in a few words of your own: “What's it called\?”/);
+    assert.match(start.results[0]!.content, /Ask them all of this at once, as one short question/);
+    assert.match(start.results[0]!.content, /“What's it called\?” “Is it an IRL plan, a game event, or something to watch or read\?” “When does it start/);
 
-    const named = await turn("Ley line", add({ title: "Ley line" }), "Game, IRL or something to watch?");
+    const named = await turn("Ley line", add({ title: "Ley line" }), "Game, IRL or something to watch? And when?");
     assert.match(named.context, /filling in a LifeOS event/);
-    assert.match(named.results[0]!.content, /“Is it an IRL plan, a game event, or something to watch or read\?”/);
+    assert.doesNotMatch(named.results[0]!.content, /What's it called/);
+    assert.match(named.results[0]!.content, /“Is it an IRL plan, a game event, or something to watch or read\?” “When does it start/);
 
     // The game alone says it's a game event.
     const kind = await turn("Genshin, an in-game event", add({ subCategory: "genshin", eventType: "in-game event" }), "When?");
-    assert.match(kind.results[0]!.content, /“When does it start/);
+    assert.match(kind.results[0]!.content, /Ask them only this, in a few words of your own: “When does it start/);
 
-    const when = await turn("tomorrow at 6pm", add({ start: "2026-12-09 6pm" }), "How long?");
-    assert.match(when.results[0]!.content, /“How long does it last\?”/);
+    // Everything LifeOS supports for it, in one question.
+    const when = await turn("tomorrow at 6pm", add({ start: "2026-12-09 6pm" }), "How long, does it repeat, and a reminder?");
+    assert.match(when.results[0]!.content, /“How long does it last\?” “Does it repeat .*” “Want a reminder for it\?/);
 
-    const long = await turn("an hour", add({ duration: "1h" }), "Does it repeat?");
-    assert.match(long.results[0]!.content, /“Does it repeat/);
-
-    // A bare "no" answers the question; the add carries on. She forgets to send the "no": it isn't asked again.
-    const once = await turn("no", add({}), "Want a reminder?");
-    assert.doesNotMatch(once.results[0]!.content, /not asked|haven't asked/i);
-    assert.match(once.results[0]!.content, /“Want a reminder for it\?/);
-
-    const readBack = await turn("30 minutes before", add({ reminders: "30 minutes before" }), "Shall I?");
+    // She forgets to send the repeat they answered no to: it isn't asked again.
+    const readBack = await turn("an hour, it doesn't repeat, and 30 minutes before", add({ duration: "1h", reminders: "30 minutes before" }), "Shall I?");
     assert.equal(readBack.results[0]!.status, "pending");
     assert.match(readBack.results[0]!.content, /Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, a reminder 30 min before the start; LifeOS adds it when it next opens/);
     assert.deepEqual(pending(), []);
@@ -95,6 +92,7 @@ describe("adding a LifeOS event, one question at a time", () => {
     assert.doesNotMatch(stopped.context, /filling in a LifeOS event/);
     const again = await turn("add an event to LifeOS", add({ title: "Dentist", category: "irl", start: "2026-12-10T10:00", durationSeconds: 1800 }), "Repeat?");
     assert.match(again.results[0]!.content, /“Does it repeat/);
+    assert.doesNotMatch(again.results[0]!.content, /What's it called/);
   });
 });
 
