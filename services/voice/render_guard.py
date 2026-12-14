@@ -267,14 +267,16 @@ def clone_pieces(text: str, max_chars: int) -> list[str]:
     return pieces
 
 
-def ramp_pieces(text: str, max_chars: int, first_chars: int) -> list[str]:
+def ramp_pieces(text: str, max_chars: int, first_chars: int, growth: float = 1.5) -> list[str]:
     """clone_pieces, but the first piece holds at most about `first_chars` and each
-    later one at most twice the one before (up to `max_chars`).
+    later one at most `growth` times the one before (up to `max_chars`).
 
     A checked piece is sent only once it is rendered whole (steady.py), so the
     first piece's length is the wait before she speaks; and a piece renders in
-    about half its own length, so a piece up to twice the one playing is ready
-    before that one ends. Splits are the same kinds as clone_pieces (sentence,
+    about half its own length (0.3 s + 0.48 s per second of audio, quiet), so a
+    piece 1.5 times the one playing is ready with about a quarter of it to
+    spare. Twice left no margin: each take's own overhead, or a busy Mac, was a
+    gap in her voice. Splits are the same kinds as clone_pieces (sentence,
     then clause, then space). Nothing is dropped."""
     text = " ".join(text.split())
     if max_chars <= 0 or first_chars <= 0 or first_chars >= max_chars:
@@ -292,5 +294,5 @@ def ramp_pieces(text: str, max_chars: int, first_chars: int) -> list[str]:
                 need -= 1
             at += 1
         text = text[at:].strip()
-        cap = min(max_chars, cap * 2)
+        cap = min(max_chars, round(cap * growth))
     return pieces

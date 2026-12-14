@@ -444,7 +444,7 @@ def reference_for(key: str, description: str, target_hz: float = 0.0) -> Path:
 PIECE_CHARS = int(os.environ.get("NEF_QWEN_PIECE_CHARS", "140"))
 PIECE_GAP_S = 0.12
 # A streamed reply's first piece, in spoken_len characters: with the pitch check a piece is sent only
-# once it is rendered whole, so this is the wait before she speaks. Later pieces may each be twice the
+# once it is rendered whole, so this is the wait before she speaks. Later pieces may each be 1.5 times the
 # one before (render_guard.ramp_pieces), so each is ready before the one playing ends.
 FIRST_PIECE_CHARS = int(os.environ.get("NEF_STEADY_FIRST_PIECE_CHARS", "40"))
 

@@ -210,7 +210,7 @@ class Pieces(unittest.TestCase):
 
 
 class Ramp(unittest.TestCase):
-    """Streamed replies send a piece only once it is checked whole: the first is short, each later one at most twice the last."""
+    """Streamed replies send a piece only once it is checked whole: the first is short, each later one at most 1.5 times the last."""
 
     def test_keeps_every_word_in_order(self):
         for text in (Pieces.EN, Pieces.JP, Pieces.QUOTES, "word " * 98, "あいうえお" * 60):
@@ -225,7 +225,7 @@ class Ramp(unittest.TestCase):
             cap = 40
             for length in lengths:
                 self.assertLessEqual(length, cap * 1.3)
-                cap = min(140, cap * 2)
+                cap = min(140, round(cap * 1.5))
 
     def test_first_piece_ends_at_a_sentence_or_clause(self):
         first = ramp_pieces("Hey. You're up late, or early, depending on how you count it.", 140, 40)[0]
