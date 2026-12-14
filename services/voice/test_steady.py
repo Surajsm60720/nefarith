@@ -212,6 +212,19 @@ class PacingRules(unittest.TestCase):
     def test_a_clip_for_later_is_not_paced(self):
         self.assertTrue(Pacing(live=False).allows(30.0, 10.0))
 
+    def test_someone_else_is_worth_a_longer_wait(self):
+        pacing = Pacing()
+        self.assertFalse(pacing.allows(0.0, 2.5))
+        self.assertTrue(pacing.allows(0.0, 2.5, far=True))  # her first words in another voice: wait
+        self.assertFalse(pacing.allows(0.0, 3.5, far=True))
+        now = [10.0]
+        pacing = Pacing(clock=lambda: now[0])
+        pacing.sent(3.0)
+        now[0] = 11.0
+        self.assertFalse(pacing.allows(0.0, 2.5))
+        self.assertTrue(pacing.allows(0.0, 2.5, far=True))  # a 1.2 s pause rather than another voice
+        self.assertFalse(pacing.allows(0.0, 4.0, far=True))
+
 
 class BandFor(unittest.TestCase):
     def test_narrow_voice_keeps_the_default(self):
@@ -255,6 +268,8 @@ class Judge(unittest.TestCase):
         self.assertFalse(verdict.ok)
         self.assertEqual(verdict.reason, "piece")
         self.assertGreater(verdict.off_st, 4)
+        self.assertAlmostEqual(verdict.over_st, verdict.off_st - BAND.piece_st, places=1)
+        self.assertEqual(judge(voice(2.5, 210), RATE, 200, BAND).over_st, 0.0)
 
     def test_whole_piece_off_low(self):
         verdict = judge(voice(2.5, shifted(300, -4)), RATE, 300, BAND)
@@ -340,7 +355,7 @@ class PickTake(unittest.TestCase):
     def test_more_seeds_still_stop_at_the_deadline(self):
         more = lambda takes: short_seeds(takes, rate=10, seconds=2.0, seeds=(42, 99))
         calls = iter([True, True, False])
-        _, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more, may_retry=lambda extra, cost: next(calls))
+        _, _, rendered = self.run_pick({7: 6.0, 11: -5.0, 23: 7.0, 42: 0.0, 99: 0.0}, more=more, may_retry=lambda extra, cost, far: next(calls))
         self.assertEqual(rendered, [7, 11, 23])
 
     def test_all_off_keeps_the_closest(self):
@@ -355,7 +370,7 @@ class PickTake(unittest.TestCase):
         self.assertEqual(best.seed, 11)
 
     def test_no_time_left_stops_retries(self):
-        best, _, rendered = self.run_pick({7: 6.0, 11: 0.0, 23: 0.0}, may_retry=lambda extra, cost: False)
+        best, _, rendered = self.run_pick({7: 6.0, 11: 0.0, 23: 0.0}, may_retry=lambda extra, cost, far: False)
         self.assertEqual(rendered, [7])
         self.assertEqual(best.seed, 7)
 
@@ -417,6 +432,21 @@ class PickTake(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("voice-steady unjudged: nef en take=1", lines[0])
 
+    def test_retry_is_told_when_the_closest_is_far_out(self):
+        told: list[bool] = []
+
+        def may_retry(extra: float, cost: float, far: bool) -> bool:
+            told.append(far)
+            return True
+
+        # +4 st past a ±3 band is a near miss (over 1 st); +6 is far (over 3 st).
+        def measure(audio):
+            off = float(audio[0])
+            return Verdict(200.0, off, 0.0, 0.0, 100, abs(off) <= 3, "" if abs(off) <= 3 else "piece", max(0.0, abs(off) - 3))
+
+        pick_take(lambda seed: (np.full(10, {7: 6.0, 11: 4.0, 23: 0.0}[seed], dtype=np.float32), False), (7, 11, 23), measure, may_retry=may_retry)
+        self.assertEqual(told, [True, False])
+
     def test_retry_is_asked_with_the_time_spent_and_a_take_cost(self):
         now = [0.0]
         asked: list[tuple[float, float]] = []
@@ -425,7 +455,7 @@ class PickTake(unittest.TestCase):
             now[0] += 2.0  # every take takes 2 s
             return np.full(10, 6.0, dtype=np.float32), False
 
-        def may_retry(extra: float, cost: float) -> bool:
+        def may_retry(extra: float, cost: float, far: bool) -> bool:
             asked.append((extra, cost))
             return extra + cost <= 3.0
 

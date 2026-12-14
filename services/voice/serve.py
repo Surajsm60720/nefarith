@@ -469,7 +469,7 @@ def may_retry(guard: RenderGuard) -> bool:
 
 def retry_rule(guard: RenderGuard, pacing: Pacing):
     """pick_take's may_retry: within the reply's deadline, and worth the wait (steady.Pacing)."""
-    return lambda extra_s, cost_s: may_retry(guard) and pacing.allows(extra_s, cost_s)
+    return lambda extra_s, cost_s, far: may_retry(guard) and pacing.allows(extra_s, cost_s, far)
 
 
 def report(who: str, lang: str, best: Take, takes: list[Take], baseline: Baseline) -> None:

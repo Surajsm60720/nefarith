@@ -123,6 +123,9 @@ class Band:
 # The widest a voice's own spread may open her bands (semitones).
 MAX_PIECE_ST = 5.5
 MAX_PHRASE_ST = 6.5
+# A take this far past its band (or silent, or babbling past its end) sounds like someone else, not
+# her on a lively line: worth a longer wait for another take than a near miss is (Pacing.far_extra_s).
+FAR_ST = float(os.environ.get("NEF_STEADY_FAR_ST", "1.5"))
 
 
 def band_for(lines_hz: Sequence[float], baseline_hz: float, base: Band = Band()) -> Band:
@@ -151,6 +154,7 @@ class Verdict:
     voiced: int  # voiced frames measured
     ok: bool
     reason: str  # "" when ok; else "piece", "phrase", "contrast", "window", "silent" or "unjudged"
+    over_st: float = 0.0  # how far past its band the failing measure lies (0 when ok)
 
     @property
     def miss(self) -> float:
@@ -308,7 +312,7 @@ def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band())
         # Too little voice to judge. A long piece with almost nothing voiced is
         # a broken render (noise, a hum), not a short word.
         long = audio.size / rate > 2.5
-        return Verdict(hz, semitones(hz, baseline_hz), 0.0, 0.0, int(voiced.size), not long, "silent" if long else "")
+        return Verdict(hz, semitones(hz, baseline_hz), 0.0, 0.0, int(voiced.size), not long, "silent" if long else "", FAR_ST if long else 0.0)
     off = semitones(hz, baseline_hz)
     worst_hz, worst, reason = 0.0, 0.0, ""
 
@@ -345,8 +349,12 @@ def judge(audio: np.ndarray, rate: int, baseline_hz: float, band: Band = Band())
         st = semitones(w, baseline_hz)
         note(w, st, "window" if abs(st) > band.window_st else "")
     if abs(off) > band.piece_st:
-        return Verdict(hz, off, worst_hz, worst, int(voiced.size), False, "piece")
-    return Verdict(hz, off, worst_hz, worst, int(voiced.size), not reason, reason)
+        reason = "piece"
+    over = 0.0
+    if reason:
+        limit = band.window_st if reason == "window" else band.phrase_st
+        over = max(0.0, abs(off) - band.piece_st, abs(worst) - limit)
+    return Verdict(hz, off, worst_hz, worst, int(voiced.size), not reason, reason, round(over, 2))
 
 
 @dataclass(eq=False)
@@ -373,11 +381,16 @@ def rank(take: "Take") -> tuple:
     return (not take.good, take.verdict.silent, take.capped, not take.verdict.ok, take.verdict.miss)
 
 
+def far(take: "Take | None") -> bool:
+    """A take that sounds like someone else, or nothing: FAR_ST past its band, silent, or run to its cap."""
+    return take is not None and (take.capped or take.verdict.silent or take.verdict.over_st >= FAR_ST)
+
+
 def pick_take(
     render: Callable[[int], tuple[np.ndarray, bool]],
     seeds: Sequence[int],
     measure: Callable[[np.ndarray], Verdict],
-    may_retry: Callable[[float, float], bool] = lambda extra_s, cost_s: True,
+    may_retry: Callable[[float, float, bool], bool] = lambda extra_s, cost_s, far: True,
     settle: Callable[[Verdict], bool] = lambda verdict: True,
     more: Callable[[list[Take]], Sequence[int]] = lambda takes: (),
     on_error: Callable[[BaseException], None] = lambda exc: None,
@@ -391,8 +404,9 @@ def pick_take(
     voice with a pitch target keeps trying for one within a few Hz). When every
     seed is spent and none was good, `more(takes)` may name further seeds (a
     short piece is cheap to render again). Before each retry,
-    `may_retry(extra_s, cost_s)` is asked whether there is time: `extra_s`
-    already spent past the first take, `cost_s` what a take has cost so far.
+    `may_retry(extra_s, cost_s, far)` is asked whether there is time: `extra_s`
+    already spent past the first take, `cost_s` what a take has cost so far,
+    `far` whether the closest take so far is far out (`far`).
     When no take is good, the closest is sent (`rank`). A measurement that
     throws is reported to `on_error` and its take sent unjudged: the check
     must never cost her a reply.
@@ -408,7 +422,7 @@ def pick_take(
             yield from more(takes)
 
     for attempt, seed in enumerate(attempts()):
-        if attempt and not may_retry(clock() - first_done, float(np.mean(spent))):
+        if attempt and not may_retry(clock() - first_done, float(np.mean(spent)), far(best)):
             break
         started = clock()
         audio, capped = render(seed)
@@ -439,13 +453,22 @@ class Pacing:
     Before anything is sent (the first piece), retries may add at most `first_extra_s` to
     when she starts. Once audio is going out, a retry must finish before what was sent has
     played (from the first audio sent, at real time) plus `margin_s`; otherwise the closest
-    take stands, rather than a silence mid-reply. A whole clip rendered for later (`live`
-    False) isn't paced: nobody is waiting on it."""
+    take stands, rather than a silence mid-reply. A take that sounds like someone else (`far`)
+    is worth `far_extra_s` more of either: a short wait over another voice. A whole clip
+    rendered for later (`live` False) isn't paced: nobody is waiting on it."""
 
-    def __init__(self, live: bool = True, first_extra_s: float = 1.5, margin_s: float = 0.3, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        live: bool = True,
+        first_extra_s: float = 1.5,
+        margin_s: float = 0.3,
+        far_extra_s: float = 1.5,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.live = live
         self.first_extra_s = first_extra_s
         self.margin_s = margin_s
+        self.far_extra_s = far_extra_s
         self.clock = clock
         self.first_sent: float | None = None
         self.sent_s = 0.0
@@ -455,12 +478,13 @@ class Pacing:
             self.first_sent = self.clock()
         self.sent_s += seconds
 
-    def allows(self, extra_s: float, cost_s: float) -> bool:
+    def allows(self, extra_s: float, cost_s: float, far: bool = False) -> bool:
         if not self.live:
             return True
+        more = self.far_extra_s if far else 0.0
         if self.first_sent is None:
-            return extra_s + cost_s <= self.first_extra_s
-        return self.clock() + cost_s <= self.first_sent + self.sent_s + self.margin_s
+            return extra_s + cost_s <= self.first_extra_s + more
+        return self.clock() + cost_s <= self.first_sent + self.sent_s + self.margin_s + more
 
 
 def short_seeds(takes: Sequence[Take], rate: int, seconds: float, seeds: Sequence[int]) -> tuple[int, ...]:
