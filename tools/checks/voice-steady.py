@@ -1,23 +1,30 @@
-"""Does every companion keep her own pitch, sentence after sentence? Renders a fixed set of
-reply sentences per companion and language through the running voice server (the live
-streaming path the hub uses) and measures each one against her baseline with the server's
-own check (services/voice/steady.py): the whole sentence's median pitch, and every 1 s
-stretch of it, so a sentence that goes off only partway is caught too.
+"""Does every companion keep her own pitch, sentence after sentence? Renders a fixed set of replies
+per companion and language through the running voice server (the live streaming path the hub
+uses) and measures each with the server's own check (services/voice/steady.py) against her
+baseline and band as the server has them (POST /v1/voice/baseline): the whole reply's median
+pitch, each phrase against her and against the rest of the reply (a sentence that drifts inside
+a longer piece), and any 1 s stretch.
 
     tmp/kokoro/venv/bin/python -I tools/checks/voice-steady.py [--base http://127.0.0.1:8792]
-        [--agents nef,yuri,capella,amethyst,sonora] [--langs en,ja] [--repeat 1] [--save DIR] [--json FILE] [--compare]
+        [--agents nef,yuri,capella,amethyst,sonora] [--langs en,ja] [--repeat 1]
+        [--set replies|calibration] [--compare] [--probes] [--save DIR] [--json FILE]
 
---compare also renders each sentence unchecked ("steady": false: the server's first take, sent as
-it renders, as before the check) just before the checked one, and reports both: how often the
-check had to repair, and what it adds to first audio.
+--compare also renders each line unchecked ("steady": false: her first seed, sent as it
+renders, as before the check) just before the checked one, and reports both: how often the
+check repaired, and what it costs in first audio and in gaps mid-reply.
+--probes builds three-sentence pieces from her checked takes, moves the middle sentence
+(+4, +5, +7, +11, -4 semitones, and -6 at 40% level) and reports how many the check catches,
+and how many unmoved pieces it flags.
+--set calibration renders the lines her baseline is measured from instead (with --compare,
+the unchecked takes are those very renders): how many of her own lines fall outside her band.
+
+Every run also checks the piece layout: no reply is split inside a sentence (render_guard.ramp_pieces).
 
 Needs the voice server running (the Mac app's, or `tmp/kokoro/venv/bin/python services/voice/serve.py`;
-never two at once). English renders first, then Japanese, so the server swaps its one speech model once.
-Prints one line per sentence and a summary; exits 1 if any sentence is out of band.
-
-Baselines: her English voice and a cloned Japanese voice are her reference clips' median pitch;
-a caption Japanese voice is its `pitchHz` when it has one, else the baseline the server measured
-(GET /v1/voice/baseline), else the median of this run's sentences for her.
+never two at once). English renders first, then Japanese, so the server swaps its one speech model
+once. A voice not measured yet is measured when the check asks for her baseline (a minute or two).
+Exits 1 if any line is out of band, a companion drifts from her baseline, a probe is missed or a
+layout splits a sentence; 2 if the server or a baseline is unavailable.
 """
 
 from __future__ import annotations
@@ -38,13 +45,20 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "services" / "voice"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from baselines import LINES  # noqa: E402
 from models import reference_name, voices_dir  # noqa: E402
+from pitch_probe import PROBES, moved, triples  # noqa: E402
+from render_guard import IRODORI_PACE, QWEN_PACE, _sentence_cuts, ramp_pieces, spoken_len  # noqa: E402
 from steady import Band, judge  # noqa: E402
 
 RATE = 24000
+# The server's piece layout for a streamed reply (serve.py PIECE_CHARS, FIRST_PIECE_CHARS[_JA]).
+PIECE_CHARS, FIRST_CHARS = 140, {"en": 40, "ja": 60}
 
 # Real replies (from the chat history), short and long, with the shapes that split oddly:
-# a one-word line, an ellipsis, digits, a dash, a question, two sentences in one clip.
+# a one-word line, an ellipsis, digits, a dash, a question, two sentences in one clip, and
+# three-sentence replies whose later pieces hold several sentences (where one can drift alone).
 SENTENCES = {
     "en": [
         "Hey. You're up late, or early, depending on how you count it.",
@@ -59,6 +73,10 @@ SENTENCES = {
         "Got it, one-off, no reminder.",
         "Ah, so you're on your phone and calling me from there. Fair enough, it's a slow way to talk.",
         "Hmph. Fine — I'll do it, but only because you asked nicely.",
+        "Okay, that's on the list. I'll remind you at nine. Anything else before you go? I'm not going anywhere, so take your time.",
+        "So the meeting moved to Thursday. That gives you two more days for the slides. Want me to block out tomorrow afternoon for them?",
+        "Hmm. I don't think that's right. Let me check the calendar again. Yes, it's the twenty-second, not the twentieth.",
+        "Right, here's the plan for tomorrow. You've got the dentist at ten, so leave by half past nine. After that it's the slides, which still need the budget page. I moved the gym to six, since lunch is with your sister. If anything slips, tell me and I'll shuffle the rest. Oh, and the parcel should come before noon.",
     ],
     "ja": [
         "ご飯食べたんだ、よかった。",
@@ -73,6 +91,10 @@ SENTENCES = {
         "今日は十二月十四日、午後二時四十五分だよ。",
         "うん。",
         "大丈夫、一緒にゆっくり考えよう。無理しなくていいからね。",
+        "わかった、リストに入れておくね。九時になったら教えるよ。ほかに何かある？",
+        "会議は木曜日になったんだって。スライドの準備、あと二日あるね。明日の午後、空けておこうか？",
+        "うーん、それは違うと思う。もう一回カレンダーを見てみるね。うん、二十二日だよ。",
+        "じゃあ、明日の予定ね。十時に歯医者さんだから、九時半には出てね。そのあとはスライド、予算のページがまだだよ。お昼はお姉さんとだから、ジムは六時にずらしておいた。何かずれたら教えて、残りを動かすから。あ、荷物はお昼前に届くはずだよ。",
     ],
 }
 
@@ -100,16 +122,34 @@ def wav_f0(path: Path) -> float:
     return float(np.median(voiced)) if voiced.size else 0.0
 
 
-def server_baseline(base: str, design: dict, lang: str) -> float:
-    """The baseline the server checks her pieces against (measured once per voice; 0 on an older server)."""
+class NoBaseline(Exception):
+    pass
+
+
+def baseline(base: str, design: dict, lang: str) -> tuple[float, Band]:
+    """Her baseline and band as the server checks her pieces against them. Raises NoBaseline when the
+    server can't give one: judging against a guess would pass or fail her for nothing."""
     query = urllib.parse.urlencode({"lang": lang})
     request = urllib.request.Request(f"{base}/v1/voice/baseline?{query}", data=json.dumps({"design": design}).encode(),
                                      headers={"content-type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=180) as res:
-            return float(json.loads(res.read()).get("hz") or 0)
-    except (urllib.error.URLError, ValueError, OSError):
-        return 0.0
+        with urllib.request.urlopen(request, timeout=400) as res:
+            data = json.loads(res.read())
+    except urllib.error.HTTPError as exc:
+        raise NoBaseline(f"{design['key']} {lang}: {exc.code} {exc.read().decode(errors='replace')[:200]}") from exc
+    except (urllib.error.URLError, ValueError, OSError) as exc:
+        raise NoBaseline(f"{design['key']} {lang}: {exc!r}") from exc
+    hz = float(data.get("hz") or 0)
+    if not data.get("steady", True) or hz <= 0:
+        raise NoBaseline(f"{design['key']} {lang}: the server's pitch check is off (NEF_STEADY=0)")
+    default = Band()
+    band = Band(
+        piece_st=float(data.get("band_st") or default.piece_st),
+        phrase_st=float(data.get("phrase_st") or default.phrase_st),
+        contrast_st=float(data.get("contrast_st") or default.contrast_st),
+        window_st=float(data.get("window_st") or default.window_st),
+    )
+    return hz, band
 
 
 def reference_hz(design: dict, lang: str) -> float:
@@ -125,13 +165,7 @@ def reference_hz(design: dict, lang: str) -> float:
     return wav_f0(path) if path.is_file() else 0.0
 
 
-def baseline(base: str, design: dict, lang: str) -> tuple[float, str]:
-    """Her baseline pitch and where it came from: the server's, else this run's median (filled in later)."""
-    hz = server_baseline(base, design, lang)
-    return (hz, "server") if hz else (0.0, "run")
-
-
-def speak(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float]:
+def speak(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float, float]:
     """speak_once, again after a dropped stream (the app restarting its voice server, say)."""
     for attempt in range(3):
         try:
@@ -151,9 +185,11 @@ def speak(base: str, text: str, lang: str, design: dict, checked: bool = True) -
     raise AssertionError("unreachable")
 
 
-def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float]:
-    """Stream one sentence; returns audio, seconds to first audio, seconds in all. Unchecked
-    ("steady": false), the server sends its first take with no pitch check, as before the check."""
+def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = True) -> tuple[np.ndarray, float, float, float]:
+    """Stream one reply; returns audio, seconds to first audio, seconds in all, and the silence a
+    listener would sit through mid-reply (played from the first audio, at real time, waiting
+    whenever the next audio hadn't arrived). Unchecked ("steady": false), the server sends her
+    first seed as it renders, as before the check."""
     payload = {"input": text, "lang_code": "j" if lang == "ja" else "en", "design": design}
     if not checked:
         payload["steady"] = False
@@ -162,17 +198,26 @@ def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = Tr
     started = time.perf_counter()
     first = 0.0
     parts: list[bytes] = []
+    arrivals: list[tuple[float, int]] = []
     with urllib.request.urlopen(request, timeout=180) as res:
         while True:
             chunk = res.read1(65536) if hasattr(res, "read1") else res.read(65536)
             if not chunk:
                 break
+            now = time.perf_counter() - started
             if not first:
-                first = time.perf_counter() - started
+                first = now
             parts.append(chunk)
+            arrivals.append((now, len(chunk) // 2))
     raw = b"".join(parts)
     audio = np.frombuffer(raw[: len(raw) // 2 * 2], "<i2").astype(np.float32) / 32768.0
-    return audio, first, time.perf_counter() - started
+    play, gaps = first, 0.0
+    for at, samples in arrivals:
+        if at > play:
+            gaps += at - play
+            play = at
+        play += samples / RATE
+    return audio, first, time.perf_counter() - started, gaps
 
 
 def write_wav(path: Path, audio: np.ndarray) -> None:
@@ -183,16 +228,51 @@ def write_wav(path: Path, audio: np.ndarray) -> None:
         handle.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
 
 
+def split_sentences(lines: dict[str, list[str]]) -> list[str]:
+    """Replies the server would cut inside a sentence: a piece ending where no sentence does, for a
+    sentence short enough (1.3 x a piece) to be one piece whole."""
+    bad = []
+    for lang, texts in lines.items():
+        pace = IRODORI_PACE if lang == "ja" else QWEN_PACE
+        for text in texts:
+            text = " ".join(text.split())
+            cuts = {0, len(text), *_sentence_cuts(text)}
+            pieces = ramp_pieces(text, PIECE_CHARS, FIRST_CHARS[lang], pace=pace)
+            at = 0
+            for piece in pieces[:-1]:
+                at = text.index(piece, at) + len(piece)
+                # Where a piece ends may sit before the space that starts the next sentence.
+                if at in cuts or at + 1 in cuts or at - 1 in cuts:
+                    continue
+                start = max(c for c in cuts if c < at)
+                end = min(c for c in cuts if c > at)
+                if spoken_len(text[start:end]) <= PIECE_CHARS * 1.3:
+                    bad.append(f"{lang}: {' | '.join(pieces)}")
+                    break
+    return bad
+
+
+def median(values: list[float]) -> float:
+    return float(np.median(values)) if values else 0.0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="http://127.0.0.1:8792")
     parser.add_argument("--agents", default="")
     parser.add_argument("--langs", default="en,ja")
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--set", choices=("replies", "calibration"), default="replies")
     parser.add_argument("--save", default="")
     parser.add_argument("--json", default="")
-    parser.add_argument("--compare", action="store_true", help="also render each sentence unchecked, just before, and report both")
+    parser.add_argument("--compare", action="store_true", help="also render each line unchecked, just before, and report both")
+    parser.add_argument("--probes", action="store_true", help="move one sentence of three of her takes and count what is caught")
     args = parser.parse_args()
+
+    lines = {"en": list(LINES["en"]), "ja": list(LINES["j"])} if args.set == "calibration" else SENTENCES
+    layout = split_sentences(SENTENCES)
+    for bad in layout:
+        print(f"SPLIT inside a sentence: {bad}")
 
     try:
         with urllib.request.urlopen(f"{args.base}/health", timeout=3) as res:
@@ -206,58 +286,60 @@ def main() -> int:
 
     wanted = {a for a in args.agents.split(",") if a}
     cast = [d for d in designs() if not wanted or d["key"] in wanted]
-    band = Band()
     save = Path(args.save) if args.save else None
     if save:
         save.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
-    failed = 0
-    for lang in [lang for lang in args.langs.split(",") if lang in SENTENCES]:
+    probe_rows: list[dict] = []
+    for lang in [lang for lang in args.langs.split(",") if lang in lines]:
         for design in cast:
-            hz0, source = baseline(args.base, design, lang)
-            takes: list[tuple[str, int, np.ndarray, float, float]] = []
-            raw_takes: list[tuple[np.ndarray, float]] = []
-            for index, text in enumerate(SENTENCES[lang]):
+            try:
+                hz0, band = baseline(args.base, design, lang)
+            except NoBaseline as exc:
+                print(f"no baseline from the server: {exc}", file=sys.stderr)
+                return 2
+            mine: list[dict] = []
+            for index, text in enumerate(lines[lang]):
                 for rep in range(args.repeat):
+                    row: dict = {"agent": design["key"], "lang": lang, "line": index, "text": text, "baseline_hz": round(hz0, 1),
+                                 "band": [band.piece_st, band.phrase_st, band.contrast_st, band.window_st]}
                     if args.compare:
                         # Back to back, so anything else on the server slows both alike.
-                        audio, first, _ = speak(args.base, text, lang, design, checked=False)
-                        raw_takes.append((audio, first))
-                    audio, first, total = speak(args.base, text, lang, design)
-                    takes.append((text, index, audio, first, total))
-            if not hz0:
-                # No baseline anywhere: the median of her own sentences this run.
-                medians = [judge(a, RATE, 0).hz for _, _, a, _, _ in takes]
-                medians = [m for m in medians if m]
-                hz0 = float(np.median(medians)) if medians else 0.0
-            for rep_index, (text, index, audio, first, total) in enumerate(takes):
-                verdict = judge(audio, RATE, hz0, band)
-                failed += 0 if verdict.ok else 1
-                row = {
-                    "agent": design["key"], "lang": lang, "sentence": index, "text": text,
-                    "baseline_hz": round(hz0, 1), "baseline_from": source, "hz": round(verdict.hz, 1),
-                    "off_st": round(verdict.off_st, 2), "worst_hz": round(verdict.worst_hz, 1),
-                    "worst_st": round(verdict.worst_st, 2), "ok": verdict.ok, "reason": verdict.reason,
-                    "first_s": round(first, 2), "total_s": round(total, 2), "audio_s": round(audio.size / RATE, 2),
-                }
-                if raw_takes:
-                    raw_audio, raw_first = raw_takes[rep_index]
-                    raw = judge(raw_audio, RATE, hz0, band)
-                    row.update(raw_ok=raw.ok, raw_hz=round(raw.hz, 1), raw_off_st=round(raw.off_st, 2), raw_first_s=round(raw_first, 2))
+                        audio, first, _, gaps = speak(args.base, text, lang, design, checked=False)
+                        raw = judge(audio, RATE, hz0, band)
+                        row.update(raw_ok=raw.ok, raw_reason=raw.reason, raw_hz=round(raw.hz, 1), raw_off_st=round(raw.off_st, 2),
+                                   raw_first_s=round(first, 2), raw_gaps_s=round(gaps, 2))
+                        if save:
+                            write_wav(save / f"{design['key']}-{lang}-{index:02d}-{rep:02d}-raw{'' if raw.ok else '-OFF'}.wav", audio)
+                    audio, first, total, gaps = speak(args.base, text, lang, design)
+                    verdict = judge(audio, RATE, hz0, band)
+                    row.update(ok=verdict.ok, reason=verdict.reason, hz=round(verdict.hz, 1), off_st=round(verdict.off_st, 2),
+                               worst_hz=round(verdict.worst_hz, 1), worst_st=round(verdict.worst_st, 2),
+                               first_s=round(first, 2), total_s=round(total, 2), gaps_s=round(gaps, 2), audio_s=round(audio.size / RATE, 2))
+                    row["_audio"] = audio
+                    mine.append(row)
+                    unchecked = f" | unchecked {row['raw_reason'] or 'ok'}" if args.compare else ""
+                    print(
+                        f"{'ok ' if verdict.ok else 'OFF'} {design['key']:9s} {lang} #{index:<2d} {verdict.hz:5.0f} Hz ({verdict.off_st:+5.1f} st) "
+                        f"worst {verdict.worst_hz:5.0f} ({verdict.worst_st:+5.1f}) {verdict.reason or 'ok':8s} base {hz0:4.0f} "
+                        f"first {first:4.2f}s gaps {gaps:4.2f}s{unchecked}  {text[:40]}",
+                        flush=True,
+                    )
                     if save:
-                        write_wav(save / f"{design['key']}-{lang}-{index:02d}-{rep_index:03d}-raw{'' if raw.ok else '-OFF'}.wav", raw_audio)
-                rows.append(row)
-                mark = "ok " if verdict.ok else "OFF"
-                print(
-                    f"{mark} {design['key']:9s} {lang} #{index:<2d} {verdict.hz:5.0f} Hz ({verdict.off_st:+5.1f} st) "
-                    f"worst {verdict.worst_hz:5.0f} ({verdict.worst_st:+5.1f}) base {hz0:4.0f} [{source}] "
-                    f"first {first:4.2f}s total {total:5.2f}s  {text[:40]}",
-                    flush=True,
-                )
-                if save:
-                    write_wav(save / f"{design['key']}-{lang}-{index:02d}-{rep_index:03d}{'' if verdict.ok else '-OFF'}.wav", audio)
+                        write_wav(save / f"{design['key']}-{lang}-{index:02d}-{rep:02d}{'' if verdict.ok else '-OFF'}.wav", audio)
+            if args.probes:
+                takes = [r["_audio"] for r in mine if r["ok"] and r["audio_s"] >= 1.8]
+                for piece, start, length in triples(takes, RATE):
+                    probe = {"agent": design["key"], "lang": lang, "plain_ok": judge(piece, RATE, hz0, band).ok}
+                    for st, gain in PROBES:
+                        probe[f"{st:+d}{'q' if gain < 1 else ''}"] = not judge(moved(piece, RATE, start, length, st, gain), RATE, hz0, band).ok
+                    probe_rows.append(probe)
+            for row in mine:
+                row.pop("_audio")
+            rows.extend(mine)
 
     print()
+    failed = sum(not r["ok"] for r in rows)
     drifted = 0
     for lang in args.langs.split(","):
         for design in cast:
@@ -266,31 +348,45 @@ def main() -> int:
                 continue
             off = sum(not r["ok"] for r in mine)
             firsts = sorted(r["first_s"] for r in mine)
-            centre = float(np.median([r["hz"] for r in mine if r["hz"]] or [0]))
+            centre = median([r["hz"] for r in mine if r["hz"]])
             hz0 = mine[0]["baseline_hz"]
-            ref = reference_hz(design, lang)
             print(
-                f"{design['key']:9s} {lang}: {off}/{len(mine)} out of band, baseline {hz0:.0f} Hz [{mine[0]['baseline_from']}], "
-                f"this run's median {centre:.0f} Hz, reference clip {ref:.0f} Hz, "
-                f"first audio median {firsts[len(firsts) // 2]:.2f}s max {firsts[-1]:.2f}s"
+                f"{design['key']:9s} {lang}: {off}/{len(mine)} out of band, baseline {hz0:.0f} Hz band ±{mine[0]['band'][0]:g}/±{mine[0]['band'][1]:g}, "
+                f"this run's median {centre:.0f} Hz, reference clip {reference_hz(design, lang):.0f} Hz, "
+                f"first audio median {median(firsts):.2f}s max {firsts[-1]:.2f}s, gaps {sum(r['gaps_s'] for r in mine):.1f}s in all"
             )
             if "raw_ok" in mine[0]:
-                raw_off = sum(not r["raw_ok"] for r in mine)
                 raw_firsts = sorted(r["raw_first_s"] for r in mine)
                 print(
-                    f"  unchecked: {raw_off}/{len(mine)} out of band, first audio median {raw_firsts[len(raw_firsts) // 2]:.2f}s "
-                    f"max {raw_firsts[-1]:.2f}s (checked adds {firsts[len(firsts) // 2] - raw_firsts[len(raw_firsts) // 2]:+.2f}s at the median)"
+                    f"  unchecked: {sum(not r['raw_ok'] for r in mine)}/{len(mine)} out of band, first audio median {median(raw_firsts):.2f}s "
+                    f"max {raw_firsts[-1]:.2f}s, gaps {sum(r['raw_gaps_s'] for r in mine):.1f}s "
+                    f"(checked adds {median(firsts) - median(raw_firsts):+.2f}s at the median)"
                 )
             # A baseline far from where she actually speaks would steer every piece wrong: say so.
             if hz0 and centre and abs(12 * np.log2(centre / hz0)) > 1.5:
                 print(f"  WARNING: {design['key']} {lang} speaks {12 * np.log2(centre / hz0):+.1f} st from her baseline this run")
                 drifted += 1
-    if rows and "raw_ok" in rows[0]:
-        print(f"\nunchecked: {sum(not r['raw_ok'] for r in rows)} of {len(rows)} sentences out of band")
-    print(f"\n{failed} of {len(rows)} sentences out of band (piece ±{band.piece_st:g} st, any {band.window_s:g} s ±{band.window_st:g} st)")
+    for lang in args.langs.split(","):
+        mine = [r for r in rows if r["lang"] == lang]
+        if mine:
+            line = f"{lang}: {sum(not r['ok'] for r in mine)}/{len(mine)} out of band, first audio median {median([r['first_s'] for r in mine]):.2f}s, gaps {sum(r['gaps_s'] for r in mine):.1f}s"
+            if "raw_ok" in mine[0]:
+                line += (f"; unchecked {sum(not r['raw_ok'] for r in mine)}/{len(mine)}, first audio median "
+                         f"{median([r['raw_first_s'] for r in mine]):.2f}s, gaps {sum(r['raw_gaps_s'] for r in mine):.1f}s")
+            print(line)
+    missed = 0
+    if probe_rows:
+        print(f"\npartial-drift probes over {len(probe_rows)} three-sentence pieces of her own takes:")
+        print(f"  unmoved pieces flagged: {sum(not p['plain_ok'] for p in probe_rows)}/{len(probe_rows)}")
+        for st, gain in PROBES:
+            name = f"{st:+d}{'q' if gain < 1 else ''}"
+            caught = sum(p[name] for p in probe_rows)
+            missed += len(probe_rows) - caught
+            print(f"  middle sentence {st:+d} st{' at 40% level' if gain < 1 else ''}: caught {caught}/{len(probe_rows)}")
+    print(f"\n{failed} of {len(rows)} lines out of band; {len(layout)} replies split inside a sentence")
     if args.json:
-        Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=1))
-    return 1 if failed or drifted else 0
+        Path(args.json).write_text(json.dumps({"rows": rows, "probes": probe_rows, "layout": layout}, ensure_ascii=False, indent=1))
+    return 1 if failed or drifted or layout or missed else 0
 
 
 if __name__ == "__main__":
