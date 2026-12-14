@@ -136,10 +136,13 @@ final class NativeTalk {
     private var clipMarks: [ClipMark] = []
     /// When her last reply's voice finished playing at the output (for the reopen timing in the log).
     private var playedOutAt: Double?
-    /// The reply playing now: when its voice is over (`ReplyEnd`, apps/shared/TalkCore).
-    private var speechEnd: ReplyEnd?
-    /// The turn's SSE is still open: her words may still be coming (a tool call can hold them up).
-    private var turnWordsOpen = false
+    /// The reply playing now: when its voice is over (`ReplyEnd`, apps/shared/TalkCore). A late
+    /// task from an earlier turn clears only its own.
+    private let speechEnds = ReplyWatches()
+    /// Which turn's SSE is still open: her words may still be coming (a tool call can hold them up).
+    private var turnWords = TurnWords()
+    /// The turn's playback (its replies' clips, then the drain): cancelled with everything else.
+    private var playbackTask: Task<Void, Never>?
     /// Goes with the owner's next clip (`x-nef-interrupted`): what she was saying when they cut in.
     private var pendingInterrupt: InterruptPayload?
     private var volumeRamp: Task<Void, Never>?
@@ -543,11 +546,12 @@ final class NativeTalk {
             self.playedOutAt = CACurrentMediaTime()
             Self.log(String(format: "her voice played out %.0f ms after its last audio was due", (CACurrentMediaTime() - self.clock.endsAt) * 1000))
         }
+        playbackTask = playback
         var parser = SSEParser()
         var tookTurn = false
         var failed = false
-        turnWordsOpen = true
-        defer { turnWordsOpen = false }
+        turnWords.open(gen)
+        defer { turnWords.close(gen) }
         /// The last companion to answer: on stage once the voice is over, even if hers never played.
         var lastAgent: Companion?
         do {
@@ -598,8 +602,8 @@ final class NativeTalk {
         }
         queue.finish()
         // Her words are all written: from here, a clip that doesn't come is waited for only so long.
-        turnWordsOpen = false
-        speechEnd?.progress(CACurrentMediaTime())
+        turnWords.close(gen)
+        if gen == generation { speechEnds.current?.end.progress(CACurrentMediaTime()) }
         await playback.value
         guard gen == generation else { return }
         if let lastAgent { model.onStage = lastAgent }
@@ -645,17 +649,17 @@ final class NativeTalk {
             },
             discard: { $0.bytes.task.cancel() })
         defer { clips.cancel() }
-        speechEnd = ReplyEnd(now: CACurrentMediaTime())
-        defer { speechEnd = nil }
+        let watch = speechEnds.begin(now: CACurrentMediaTime())
+        defer { speechEnds.finish(watch) }
         var index = 0
         while gen == generation, index < 200 {
-            guard let taken = await clips.take(index, giveUp: { [weak self] in await self?.clipOverdue() ?? true }), gen == generation else {
-                if gen == generation { Self.log("her voice (\(id)): \(speechEnd?.reason ?? "no end of speech from the hub \(Int(ReplyEnd.giveUpAfter)) s after the last clip"); listening again") }
+            guard let taken = await clips.take(index, giveUp: { [weak self, watch] in await self?.clipOverdue(watch, gen: gen) ?? true }), gen == generation else {
+                if gen == generation { Self.log("her voice (\(id)): \(watch.end.reason ?? "no end of speech from the hub \(Int(ReplyEnd.giveUpAfter)) s after the last clip"); listening again") }
                 return
             }
             let http = taken?.http
             let reply = ClipReply(status: http.map(\.statusCode), header: { http?.value(forHTTPHeaderField: $0) })
-            switch speechEnd?.step(reply, now: CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? .end {
+            switch watch.end.step(reply, now: CACurrentMediaTime(), turnOpen: turnWords.isOpen(gen)) {
             case .play: break
             case .next:
                 Self.log("clip \(index) of \(id) failed; skipping")
@@ -665,7 +669,8 @@ final class NativeTalk {
                 try? await Task.sleep(for: .seconds(ReplyEnd.retryDelay))
                 continue
             case .end:
-                if let why = speechEnd?.reason, why != "end" { Self.log("her voice (\(id)): \(why); listening again") }
+                if let why = watch.end.reason, why != "end" { Self.log("her voice (\(id)): \(why); listening again") }
+                if let mismatch = ReplyEnd.clipCountMismatch(asked: index, count: watch.end.clipCount) { Self.log("her voice (\(id)): \(mismatch)") }
                 return
             }
             guard let clip = taken else { return }
@@ -689,13 +694,13 @@ final class NativeTalk {
                 // Cut off mid-clip (the connection dropped): what came still plays; the next clip says what's next.
                 Self.log("clip \(index - 1) of \(id): \(error.localizedDescription)")
             }
-            speechEnd?.progress(CACurrentMediaTime())
+            watch.end.progress(CACurrentMediaTime())
         }
     }
 
     /// Waiting on a clip: has it gone on too long (`ReplyEnd.overdue`)?
-    private func clipOverdue() -> Bool {
-        speechEnd?.overdue(CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? true
+    private func clipOverdue(_ watch: ReplyWatch, gen: Int) -> Bool {
+        gen != generation || watch.end.overdue(CACurrentMediaTime(), turnOpen: turnWords.isOpen(gen))
     }
 
     private func streamPCM(_ bytes: URLSession.AsyncBytes, rate: Double, on player: ReplyPlayer, gen: Int) async throws {
@@ -784,6 +789,8 @@ final class NativeTalk {
         endCapture()
         work?.cancel()
         work = nil
+        playbackTask?.cancel()
+        playbackTask = nil
         player?.release()
         player = nil
         speechIds.removeAll()

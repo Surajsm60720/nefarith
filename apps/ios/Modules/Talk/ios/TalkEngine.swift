@@ -112,10 +112,11 @@ final class TalkEngine {
     private var volumeRamp: Task<Void, Never>?
     /// Each clip of this turn's replies as it was queued, for what was heard when she's cut off.
     private var clipMarks: [ClipMark] = []
-    /// The reply playing now: when its voice is over (`ReplyEnd`, apps/shared/TalkCore).
-    private var speechEnd: ReplyEnd?
-    /// The turn's SSE is still open: her words may still be coming (a tool call can hold them up).
-    private var turnWordsOpen = false
+    /// The reply playing now: when its voice is over (`ReplyEnd`, apps/shared/TalkCore). A late
+    /// task from an earlier turn clears only its own.
+    private let speechEnds = ReplyWatches()
+    /// Which turn's SSE is still open: her words may still be coming (a tool call can hold them up).
+    private var turnWords = TurnWords()
     /// Goes with the owner's next message (`x-nef-interrupted`): what she was saying when they cut in.
     private var pendingInterrupt: InterruptPayload?
     /// The turn in flight is a voice turn (talk-over only runs in those).
@@ -394,11 +395,11 @@ final class TalkEngine {
         let token = gen
         turnTask = Task { [weak self] in
             guard let self else { return }
-            self.turnWordsOpen = true
+            self.turnWords.open(token)
             let outcome = await self.readTurn(token: token, spoken: spoken, build)
             // Her words are all written: from here, a clip that doesn't come is waited for only so long.
-            self.turnWordsOpen = false
-            self.speechEnd?.progress(CACurrentMediaTime())
+            self.turnWords.close(token)
+            if token == self.gen { self.speechEnds.current?.end.progress(CACurrentMediaTime()) }
             // Her voice finishes before the turn counts as over. Each reply's clips are queued as
             // they arrive, so the next companion's first clip is fetched while this one still plays.
             await self.speechChain?.value
@@ -540,19 +541,20 @@ final class TalkEngine {
                 return ClipResponse(bytes, response)
             },
             discard: { $0.bytes.task.cancel() })
-        speechEnd = ReplyEnd(now: CACurrentMediaTime())
-        defer { speechEnd = nil }
+        let watch = speechEnds.begin(now: CACurrentMediaTime())
+        defer { speechEnds.finish(watch) }
         var index = 0
         while token == gen {
             let asked = CACurrentMediaTime()
-            guard let taken = await clips.take(index, giveUp: { [weak self] in await self?.clipOverdue() ?? true }), token == gen else {
+            guard let taken = await clips.take(index, giveUp: { [weak self, watch] in await self?.clipOverdue(watch, token: token) ?? true }), token == gen else {
                 if token == gen { TalkLog.write("her voice (\(id)): no end of speech from the hub \(Int(ReplyEnd.giveUpAfter)) s after the last clip; listening again") }
                 break
             }
             let response = taken?.response
             let reply = ClipReply(status: response?.statusCode, header: { response?.value(forHTTPHeaderField: $0) })
-            let step = speechEnd?.step(reply, now: CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? .end
-            if step == .end, let why = speechEnd?.reason, why != "end" { TalkLog.write("her voice (\(id)): \(why); listening again") }
+            let step = watch.end.step(reply, now: CACurrentMediaTime(), turnOpen: turnWords.isOpen(token))
+            if step == .end, let why = watch.end.reason, why != "end" { TalkLog.write("her voice (\(id)): \(why); listening again") }
+            if step == .end, let mismatch = ReplyEnd.clipCountMismatch(asked: index, count: watch.end.clipCount) { TalkLog.write("her voice (\(id)): \(mismatch)") }
             if step == .end { break }
             if step == .next {
                 // One sentence couldn't be voiced: skip it, the rest still play.
@@ -617,15 +619,15 @@ final class TalkEngine {
                     announce(gaps.schedule(seconds: 1, now: CACurrentMediaTime()))
                 }
             }
-            speechEnd?.progress(CACurrentMediaTime())
+            watch.end.progress(CACurrentMediaTime())
             index += 1
         }
         clips.cancel()
     }
 
     /// Waiting on a clip: has it gone on too long (`ReplyEnd.overdue`)?
-    private func clipOverdue() -> Bool {
-        speechEnd?.overdue(CACurrentMediaTime(), turnOpen: turnWordsOpen) ?? true
+    private func clipOverdue(_ watch: ReplyWatch, token: Int) -> Bool {
+        token != gen || watch.end.overdue(CACurrentMediaTime(), turnOpen: turnWords.isOpen(token))
     }
 
     /// Shows her line and mood when the clip actually starts sounding.

@@ -62,10 +62,60 @@ import Testing
         end.progress(95) // her words are all written
         #expect(!end.overdue(95 + ReplyEnd.giveUpAfter - 1, turnOpen: false))
         #expect(end.overdue(95 + ReplyEnd.giveUpAfter, turnOpen: false))
-        // An unreachable hub is given up even mid-turn.
-        var down = ReplyEnd(now: 0)
-        #expect(down.step(.unreachable, now: ReplyEnd.giveUpAfter, turnOpen: true) == .end)
-        #expect(down.reason?.contains("out of reach") == true)
+    }
+
+    @Test func anUnreachableHubIsGivenUpThirtySecondsAfterTheFirstFailedRequest() {
+        var end = ReplyEnd(now: 0)
+        #expect(end.step(.audio, now: 1, turnOpen: true) == .play)
+        // A 40 s tool call: one failed request well after the last clip is asked again, not the end.
+        #expect(end.step(.unreachable, now: 41, turnOpen: true) == .retry)
+        #expect(end.step(.unreachable, now: 41 + ReplyEnd.giveUpAfter - 1, turnOpen: true) == .retry)
+        #expect(end.step(.unreachable, now: 41 + ReplyEnd.giveUpAfter, turnOpen: true) == .end)
+        #expect(end.reason?.contains("out of reach for 30 s") == true)
+        // Any answer starts the count again.
+        var flaky = ReplyEnd(now: 0)
+        #expect(flaky.step(.unreachable, now: 1, turnOpen: true) == .retry)
+        #expect(flaky.step(.pending, now: 20, turnOpen: true) == .retry)
+        #expect(flaky.step(.unreachable, now: 25, turnOpen: true) == .retry)
+        #expect(flaky.step(.unreachable, now: 25 + ReplyEnd.giveUpAfter - 1, turnOpen: true) == .retry)
+        #expect(flaky.step(.unreachable, now: 25 + ReplyEnd.giveUpAfter, turnOpen: true) == .end)
+    }
+
+    @Test func aReplyForgottenMidWayEndsAndSaysWhy() {
+        var end = ReplyEnd(now: 0)
+        #expect(end.step(.audio, now: 1, turnOpen: true) == .play)
+        #expect(end.step(.missing, now: 2, turnOpen: true) == .end)
+        #expect(end.reason?.contains("doesn't know this reply") == true)
+    }
+
+    @Test func warnsWhenTheClipCountDiffers() {
+        #expect(ReplyEnd.clipCountMismatch(asked: 3, count: 3) == nil)
+        #expect(ReplyEnd.clipCountMismatch(asked: 3, count: nil) == nil)
+        #expect(ReplyEnd.clipCountMismatch(asked: 2, count: 3) == "the hub said 3 clips, asked for 2")
+    }
+}
+
+@MainActor
+@Suite struct ReplySharing {
+    @Test func aStaleReplyFinishingLateLeavesTheNewOneAlone() {
+        let watches = ReplyWatches()
+        let old = watches.begin(now: 0)
+        let new = watches.begin(now: 1)
+        watches.finish(old)
+        #expect(watches.current === new)
+        watches.finish(new)
+        #expect(watches.current == nil)
+    }
+
+    @Test func aStaleTurnClosingLeavesTheNewTurnsWordsOpen() {
+        var words = TurnWords()
+        words.open(1)
+        words.open(2)
+        words.close(1)
+        #expect(words.isOpen(2))
+        #expect(!words.isOpen(1))
+        words.close(2)
+        #expect(!words.isOpen(2))
     }
 }
 

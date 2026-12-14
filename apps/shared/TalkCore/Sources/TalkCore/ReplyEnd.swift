@@ -39,8 +39,8 @@ public enum ClipReply: Equatable, Sendable {
 ///
 /// Safety valves: a clip the hub couldn't voice is skipped (the rest still play); a hub that can't be
 /// reached, or isn't ready, is asked again; and when nothing new has come for `giveUpAfter` seconds
-/// after her words were all written (or the hub has been out of reach that long), it stops waiting
-/// and says why. Times are seconds on one clock (`CACurrentMediaTime`). Pure, for tests.
+/// after her words were all written (or the hub has been out of reach that long, counted from the
+/// first failed request), it stops waiting and says why. Times are seconds on one clock (`CACurrentMediaTime`). Pure, for tests.
 public struct ReplyEnd: Sendable, Equatable {
     public enum Step: Equatable, Sendable {
         /// Play this clip, then ask for the next.
@@ -62,6 +62,8 @@ public struct ReplyEnd: Sendable, Equatable {
 
     public private(set) var lastProgress: Double
     public private(set) var failedInARow = 0
+    /// When the hub first couldn't be reached, in this run of failed requests; nil while it answers.
+    public private(set) var unreachableSince: Double?
     /// "end" when the hub said so; otherwise what gave out. Nil while the reply goes on.
     public private(set) var reason: String?
     /// The clip count the hub's end marker gave (nil from an older hub).
@@ -84,6 +86,8 @@ public struct ReplyEnd: Sendable, Equatable {
 
     public mutating func step(_ reply: ClipReply, now: Double, turnOpen: Bool) -> Step {
         let stale = now - lastProgress >= Self.giveUpAfter
+        // Any answer from the hub ends a run of unreachable requests.
+        if reply != .unreachable { unreachableSince = nil }
         switch reply {
         case .audio:
             failedInARow = 0
@@ -98,19 +102,63 @@ public struct ReplyEnd: Sendable, Equatable {
             clipCount = count
             return end("end")
         case .missing:
-            return end("the hub doesn't know this reply")
+            return end("the hub doesn't know this reply (stopped elsewhere, forgotten, or restarted)")
         case .pending:
             return !turnOpen && stale ? end("no end of speech from the hub \(Int(Self.giveUpAfter)) s after the last clip") : .retry
         case .unreachable:
-            guard stale else { return .retry }
-            return end(turnOpen ? "the hub was out of reach for \(Int(Self.giveUpAfter)) s" : "no end of speech from the hub \(Int(Self.giveUpAfter)) s after the last clip")
+            let since = unreachableSince ?? now
+            unreachableSince = since
+            if now - since >= Self.giveUpAfter { return end("the hub was out of reach for \(Int(Self.giveUpAfter)) s") }
+            if !turnOpen && stale { return end("no end of speech from the hub \(Int(Self.giveUpAfter)) s after the last clip") }
+            return .retry
         }
+    }
+
+    /// The hub's clip count at the end against the clips asked for: a line for the log when they differ.
+    public static func clipCountMismatch(asked: Int, count: Int?) -> String? {
+        guard let count, count != asked else { return nil }
+        return "the hub said \(count) clips, asked for \(asked)"
     }
 
     private mutating func end(_ why: String) -> Step {
         reason = why
         return .end
     }
+}
+
+/// One reply's `ReplyEnd`, shared by the code that plays it and the turn that writes its words.
+@MainActor
+public final class ReplyWatch {
+    public var end: ReplyEnd
+    public init(now: Double) { end = ReplyEnd(now: now) }
+}
+
+/// The reply playing now. A reply that finishes late (a stale task after a new turn began) clears
+/// only its own watch, never the one that replaced it.
+@MainActor
+public final class ReplyWatches {
+    public private(set) var current: ReplyWatch?
+    public init() {}
+
+    public func begin(now: Double) -> ReplyWatch {
+        let watch = ReplyWatch(now: now)
+        current = watch
+        return watch
+    }
+
+    public func finish(_ watch: ReplyWatch) {
+        if current === watch { current = nil }
+    }
+}
+
+/// Whether a turn's words are still being written (its SSE open), tied to the turn's generation: a
+/// stale turn closing never closes the new one.
+public struct TurnWords: Sendable, Equatable {
+    private var openGen: Int?
+    public init() {}
+    public mutating func open(_ gen: Int) { openGen = gen }
+    public mutating func close(_ gen: Int) { if openGen == gen { openGen = nil } }
+    public func isOpen(_ gen: Int) -> Bool { openGen == gen }
 }
 
 extension ClipPrefetch {
