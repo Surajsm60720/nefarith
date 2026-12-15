@@ -9,8 +9,6 @@ import { font } from '../typeScale'
  * on the same glass cards and rows as the Settings tab.
  */
 
-/** The stack's navigation bar under the status bar (as on the Chat screen). */
-const NAV_BAR = 54
 
 /** A scrolling page pushed on the stack: the sky, with room for the navigation bar and the keyboard. */
 export function SubPage({ children }: { children: ReactNode }) {
@@ -21,7 +19,7 @@ export function SubPage({ children }: { children: ReactNode }) {
       <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
         <ScrollViewContent
-          layout={{ paddingTop: insets.top + NAV_BAR + space.m, paddingBottom: Math.max(insets.bottom + 96, keyboard + space.xl), paddingHorizontal: 16, gap: space.xl }}
+          layout={{ paddingTop: insets.top + space.s, paddingBottom: Math.max(insets.bottom + 96, keyboard + space.xl), paddingHorizontal: 16, gap: space.xl }}
         >
           {children}
         </ScrollViewContent>

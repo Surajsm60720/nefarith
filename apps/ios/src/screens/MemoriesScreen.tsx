@@ -96,7 +96,7 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
         </Card>
       )}
       {filter === 'proposed' && shown.length ? <Footnote>Nothing a companion asks to keep is used until you OK it.</Footnote> : null}
-      <FriendshipCard />
+      {!agentId || agentId === 'capella' ? <FriendshipCard /> : null}
     </StackPage>
   )
 }
