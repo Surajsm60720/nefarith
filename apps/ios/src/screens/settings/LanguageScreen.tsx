@@ -27,7 +27,7 @@ export function LanguageScreen() {
 
   return (
     <SubPage>
-      <Section header="Replies in" footer="The EN/JP switch above a chat still changes that chat. Your Mac and the web use this too.">
+      <Section header="Replies in" footer="Your Mac and the web use this too. There, the EN/JP switch above a chat changes just that chat.">
         {settings.state.kind === 'ready'
           ? LANGUAGES.map((language, index) => (
               <ChoiceRow
