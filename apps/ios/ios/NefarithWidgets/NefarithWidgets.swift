@@ -29,152 +29,291 @@ struct TalkControl: ControlWidget {
 
 // MARK: The Live Activity
 
+/// Final 2 Live Activity and Dynamic Island: her mark, what you're saying as you say it, a timer
+/// and Stop, over the three-ribbon wave (R1-A) drawn from the mic levels the app pushes about once
+/// a second while listening. One `RibbonWave` in all three places, scaled.
 struct TalkLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TalkActivityAttributes.self) { context in
-            LockScreenPill(state: context.state, hub: context.attributes.hubName)
-                .activityBackgroundTint(Color(red: 0x14 / 255, green: 0x12 / 255, blue: 0x1B / 255).opacity(0.92))
+            LockScreenCard(state: context.state)
+                .activityBackgroundTint(Color(red: 24 / 255, green: 23 / 255, blue: 30 / 255).opacity(0.74))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
-            let glow = Color(hex: CastLook.glow(context.state.agentId))
+            let state = context.state
+            let glow = Color(hex: CastLook.glow(state.agentId))
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PhaseMark(phase: context.state.phase, glow: glow)
-                        .frame(width: 34, height: 34)
+                    HerMark(agentId: state.agentId)
+                        .frame(width: 44, height: 44)
                         .padding(.leading, 4)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.phase != "done" {
-                        Button(intent: StopTalkingIntent()) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(width: 34, height: 34)
-                        }
-                        .buttonStyle(.plain)
-                        .background(Circle().fill(.white.opacity(0.14)))
-                        .accessibilityLabel("Stop")
-                    }
-                }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(CastLook.name(context.state.agentId))
-                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                        .foregroundStyle(glow)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(CastLook.name(state.agentId))
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(headline(state, withName: false))
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    RibbonWave(state: state, glow: glow, cycles: [1, 2, 1])
+                        .frame(width: 92, height: 34)
+                        .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(captionText(context.state))
-                        .font(.callout)
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentTransition(.opacity)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Words(state: state)
+                            .font(.system(size: 17))
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack {
+                            ListenTimer(state: state)
+                            Spacer(minLength: 0)
+                            if state.phase != "done" { StopButton(size: 36) }
+                        }
+                    }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
-                PhaseMark(phase: context.state.phase, glow: glow).frame(width: 22, height: 18)
+                HerMark(agentId: state.agentId).frame(width: 24, height: 24)
             } compactTrailing: {
-                Text(phaseWord(context.state.phase))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(glow)
+                RibbonWave(state: state, glow: glow, cycles: [1, 2, 1]).frame(width: 40, height: 20)
             } minimal: {
-                PhaseMark(phase: context.state.phase, glow: glow).frame(width: 18, height: 16)
+                HerMark(agentId: state.agentId).frame(width: 22, height: 22)
             }
             .keylineTint(glow)
         }
     }
 }
 
-private struct LockScreenPill: View {
+private struct LockScreenCard: View {
     let state: TalkActivityAttributes.ContentState
-    let hub: String
 
     var body: some View {
         let glow = Color(hex: CastLook.glow(state.agentId))
-        HStack(alignment: .center, spacing: 14) {
-            PhaseMark(phase: state.phase, glow: glow).frame(width: 40, height: 36)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(CastLook.name(state.agentId)) · \(phaseWord(state.phase))")
-                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                    .foregroundStyle(glow)
-                Text(captionText(state))
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.92))
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-            if state.phase != "done" {
-                Button(intent: StopTalkingIntent()) {
-                    Image(systemName: "stop.fill").font(.system(size: 13, weight: .semibold)).frame(width: 32, height: 32)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                HerMark(agentId: state.agentId).frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(headline(state, withName: true))
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    ListenTimer(state: state)
                 }
-                .buttonStyle(.plain)
-                .background(Circle().fill(.white.opacity(0.14)))
-                .accessibilityLabel("Stop")
+                Spacer(minLength: 0)
+                if state.phase != "done" { StopButton(size: 44) }
             }
+            Words(state: state)
+                .font(.system(size: 17))
+                .lineLimit(2)
+                .padding(.top, 10)
+                .padding(.horizontal, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            RibbonWave(state: state, glow: glow, cycles: [2, 3, 1])
+                .frame(height: 30)
+                .padding(.top, 6)
         }
-        .padding(16)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 }
 
-/// The presence mark as a still glyph per state (DESIGN-SYSTEM: ribbons listening, lights
-/// thinking, bars speaking), in her colour. Live Activities can't run a continuous animation.
-private struct PhaseMark: View {
-    let phase: String
-    let glow: Color
+/// Her mark: a disc lit in her colour with her initial in night ink (the app's `Emblem`, the
+/// Mac's `CompanionEmblem`). Face stills from the stage can't ship in the app (model licences).
+private struct HerMark: View {
+    let agentId: String
 
     var body: some View {
-        Canvas { context, size in
-            let w = size.width, h = size.height
-            switch phase {
-            case "listening":
-                for (i, amp) in [0.55, 0.9, 0.65].enumerated() {
-                    var path = Path()
-                    let y = h * (0.3 + 0.2 * Double(i))
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addCurve(to: CGPoint(x: w, y: y), control1: CGPoint(x: w * 0.33, y: y - h * 0.28 * amp), control2: CGPoint(x: w * 0.66, y: y + h * 0.28 * amp))
-                    context.stroke(path, with: .color(glow.opacity(1 - Double(i) * 0.25)), lineWidth: max(1.5, h * 0.09))
-                }
-            case "thinking", "sending":
-                let points: [(Double, Double)] = [(0.2, 0.35), (0.45, 0.2), (0.75, 0.4), (0.3, 0.7), (0.6, 0.65), (0.85, 0.8)]
-                for (i, p) in points.enumerated() {
-                    let r = h * (i % 2 == 0 ? 0.11 : 0.08)
-                    context.fill(Path(ellipseIn: CGRect(x: w * p.0 - r, y: h * p.1 - r, width: r * 2, height: r * 2)), with: .color(glow.opacity(i % 2 == 0 ? 1 : 0.6)))
-                }
-            case "speaking":
-                let heights = [0.45, 0.75, 1.0, 0.7, 0.4]
-                let bar = w / 9
-                for (i, height) in heights.enumerated() {
-                    let bh = h * height
-                    let rect = CGRect(x: bar * (Double(i) * 2), y: (h - bh) / 2, width: bar, height: bh)
-                    context.fill(Path(roundedRect: rect, cornerRadius: bar / 2), with: .color(glow))
-                }
-            case "trouble":
-                var path = Path()
-                path.move(to: CGPoint(x: w * 0.3, y: h * 0.3))
-                path.addLine(to: CGPoint(x: w * 0.7, y: h * 0.7))
-                path.move(to: CGPoint(x: w * 0.7, y: h * 0.3))
-                path.addLine(to: CGPoint(x: w * 0.3, y: h * 0.7))
-                context.stroke(path, with: .color(.orange), style: StrokeStyle(lineWidth: max(2, h * 0.1), lineCap: .round))
-            default:
-                var path = Path()
-                path.move(to: CGPoint(x: 0, y: h / 2))
-                path.addLine(to: CGPoint(x: w, y: h / 2))
-                context.stroke(path, with: .color(glow.opacity(0.8)), style: StrokeStyle(lineWidth: max(1.5, h * 0.09), lineCap: .round))
+        let glow = Color(hex: CastLook.glow(agentId))
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            ZStack {
+                Circle().fill(LinearGradient(colors: [glow.mix(with: .white, by: 0.25), glow], startPoint: .top, endPoint: .bottom))
+                Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
+                Text(CastLook.name(agentId).prefix(1))
+                    .font(.system(size: side * 0.44, weight: .bold))
+                    .foregroundStyle(Color(red: 0x14 / 255, green: 0x12 / 255, blue: 0x1B / 255))
+            }
+            .frame(width: side, height: side)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// What you're saying (the newest words dimmer, still settling), what she's saying, or a notice.
+private struct Words: View {
+    let state: TalkActivityAttributes.ContentState
+
+    var body: some View {
+        let text = state.caption
+        if text.isEmpty {
+            Text(state.phase == "listening" ? "Say something…" : headline(state, withName: false))
+                .foregroundStyle(.white.opacity(0.5))
+        } else if state.phase == "listening" {
+            let words = text.split(separator: " ", omittingEmptySubsequences: true)
+            if words.count > 3 {
+                let settling = Text(words.suffix(2).joined(separator: " ")).foregroundStyle(.white.opacity(0.5))
+                Text("\(words.dropLast(2).joined(separator: " ")) \(settling)")
+            } else {
+                Text(text)
+            }
+        } else {
+            Text(text).foregroundStyle(.white.opacity(0.92))
+        }
+    }
+}
+
+/// How long this listen has run; nothing once she's answering.
+private struct ListenTimer: View {
+    let state: TalkActivityAttributes.ContentState
+
+    var body: some View {
+        Group {
+            if let since = state.since, state.phase == "listening" {
+                Text(timerInterval: since...since.addingTimeInterval(15 * 60), countsDown: false)
+                    .monospacedDigit()
+            } else {
+                Text(" ")
             }
         }
-        .accessibilityLabel(phaseWord(phase))
+        .font(.system(size: 15))
+        .foregroundStyle(.white.opacity(0.6))
     }
 }
 
-private func phaseWord(_ phase: String) -> String {
-    switch phase {
-    case "listening": "Listening"
-    case "thinking", "sending": "Thinking"
-    case "speaking": "Speaking"
-    case "trouble": "Stopped"
-    default: "Done"
+private struct StopButton: View {
+    let size: CGFloat
+
+    var body: some View {
+        Button(intent: StopTalkingIntent()) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .background(Circle().fill(.white.opacity(0.16)))
+        .accessibilityLabel("Stop")
     }
 }
 
-private func captionText(_ state: TalkActivityAttributes.ContentState) -> String {
-    state.caption.isEmpty ? phaseWord(state.phase) : state.caption
+// MARK: The ribbon wave
+
+/// Three ribbons (R1-A): sines of different lengths, the front one brightest, rising where your
+/// voice was loud. While listening the pushed levels shape them along their length; while she
+/// thinks they lie low, while she speaks they hold a gentle swell, and when done they rest flat.
+private struct RibbonWave: View {
+    let state: TalkActivityAttributes.ContentState
+    let glow: Color
+    /// Waves across each ribbon, front to back.
+    let cycles: [Double]
+
+    var body: some View {
+        let levels = WaveLevels(shaping(state))
+        // Moves each push, so the ribbons drift as well as rise.
+        let phase = state.levels.reduce(0, +) * 2.3
+        ZStack {
+            RibbonShape(levels: levels, share: 0.36, cycles: cycles[0], phase: phase)
+                .stroke(glow, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+            RibbonShape(levels: levels, share: 0.24, cycles: cycles[1], phase: phase * 0.7 + 1.3)
+                .stroke(glow.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            RibbonShape(levels: levels, share: 0.16, cycles: cycles[2], phase: phase * 1.3 + 2.1)
+                .stroke(glow.opacity(0.35), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
+        }
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.18),
+                                     .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                             startPoint: .leading, endPoint: .trailing))
+        .animation(.easeInOut(duration: 1), value: levels)
+        .accessibilityHidden(true)
+    }
+
+    private func shaping(_ state: TalkActivityAttributes.ContentState) -> [Double] {
+        switch state.phase {
+        case "listening": state.levels.isEmpty ? [0.15] : state.levels.map { min(1, $0 * 1.6) }
+        case "thinking", "sending": [0.12]
+        case "speaking": [0.45, 0.6, 0.5, 0.65, 0.45]
+        default: [0]
+        }
+    }
+}
+
+/// One ribbon: a sine across the width whose height follows the levels along it.
+private struct RibbonShape: Shape {
+    var levels: WaveLevels
+    let share: Double
+    let cycles: Double
+    var phase: Double
+
+    var animatableData: AnimatablePair<WaveLevels, Double> {
+        get { AnimatablePair(levels, phase) }
+        set { levels = newValue.first; phase = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let steps = max(16, Int(rect.width / 3))
+        let mid = rect.midY
+        for s in 0...steps {
+            let u = Double(s) / Double(steps)
+            let energy = 0.14 + 0.86 * levels.at(u)
+            let y = mid + rect.height * share * energy * sin(u * cycles * 2 * .pi + phase)
+            let point = CGPoint(x: rect.minX + rect.width * u, y: y)
+            if s == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
+    }
+}
+
+/// The pushed levels as a fixed-length vector SwiftUI can interpolate between updates.
+private struct WaveLevels: VectorArithmetic {
+    static let count = 16
+    var values: [Double]
+
+    init(_ source: [Double]) {
+        // Stretch whatever came (1...16 values) over 16 slots.
+        let input = source.isEmpty ? [0] : source
+        values = (0..<Self.count).map { i in
+            let x = Double(i) / Double(Self.count - 1) * Double(input.count - 1)
+            let lo = Int(x.rounded(.down)), hi = min(input.count - 1, lo + 1)
+            return input[lo] + (input[hi] - input[lo]) * (x - Double(lo))
+        }
+    }
+
+    private init(values: [Double]) { self.values = values }
+
+    /// Smoothly between slots, at `u` in 0...1.
+    func at(_ u: Double) -> Double {
+        let x = min(1, max(0, u)) * Double(Self.count - 1)
+        let lo = Int(x.rounded(.down)), hi = min(Self.count - 1, lo + 1)
+        let f = x - Double(lo)
+        let eased = f * f * (3 - 2 * f)
+        return values[lo] + (values[hi] - values[lo]) * eased
+    }
+
+    static var zero: WaveLevels { WaveLevels(values: Array(repeating: 0, count: count)) }
+    static func + (a: WaveLevels, b: WaveLevels) -> WaveLevels { WaveLevels(values: zip(a.values, b.values).map(+)) }
+    static func - (a: WaveLevels, b: WaveLevels) -> WaveLevels { WaveLevels(values: zip(a.values, b.values).map(-)) }
+    mutating func scale(by rhs: Double) { values = values.map { $0 * rhs } }
+    var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
+}
+
+/// "Nefarith is listening", "Checking your calendar", "Nefarith is speaking"…
+private func headline(_ state: TalkActivityAttributes.ContentState, withName: Bool) -> String {
+    let name = CastLook.name(state.agentId)
+    switch state.phase {
+    case "listening": return withName ? "\(name) is listening" : "Listening"
+    case "thinking", "sending":
+        if !state.status.isEmpty { return state.status }
+        return withName ? "\(name) is thinking" : "Thinking"
+    case "speaking": return withName ? "\(name) is speaking" : "Speaking"
+    case "trouble": return "Stopped"
+    default: return withName ? name : "Done"
+    }
 }
 
 private extension Color {

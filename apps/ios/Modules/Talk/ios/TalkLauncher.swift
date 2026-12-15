@@ -1,5 +1,6 @@
 public import ActivityKit
 public import Foundation
+import QuartzCore
 import UIKit
 
 /// Talking without the app's screens: the Action button (through the app's intent) starts a
@@ -46,7 +47,7 @@ public enum TalkLauncher {
                 return false
             }
         }
-        TalkEngine.shared.listen(threadId: thread, handsFree: true)
+        TalkEngine.shared.listen(threadId: thread, handsFree: true, haptic: .success)
         return TalkEngine.shared.phase == .listening
     }
 
@@ -73,7 +74,7 @@ public enum TalkLauncher {
     @discardableResult
     private static func startActivity(hubName: String) -> Bool {
         follow()
-        let state = TalkActivityAttributes.ContentState(phase: "listening", caption: "Listening…", agentId: lastAgent)
+        let state = TalkActivityAttributes.ContentState(phase: "listening", caption: "", agentId: lastAgent, since: Date())
         if let activity {
             Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
             return true
@@ -100,29 +101,65 @@ public enum TalkLauncher {
         }
     }
 
-    /// Mirrors the conversation into the Live Activity: phase changes, her lines, notices.
+    /// Mic levels since the last push (the engine sends 15 a second while listening), the last
+    /// 16 kept, and when the last level push went: pushes ride on the level events, about once a
+    /// second, so nothing ticks when nobody is talking.
+    private static var levels: [Double] = []
+    private static var pushedAt: CFTimeInterval = 0
+    private static var liveText = ""
+    private static var listeningSince: Date?
+    static let levelCount = 16
+
+    /// Mirrors the conversation into the Live Activity: phase changes, live words and levels,
+    /// her working status, her lines, notices.
     private static func follow() {
         guard observer == nil else { return }
         observer = TalkObservers.add { name, data in
+            // Levels come 15 times a second: no JSON parse unless a Live Activity is up.
+            guard activity != nil || name == "phase" || name == "agent" else { return }
             let json = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] ?? [:]
             switch name {
             case "phase":
                 let phase = json["phase"] as? String ?? "idle"
                 if let agent = json["agentId"] as? String, !agent.isEmpty { remember(agent) }
                 switch phase {
-                case "listening": update(phase: phase, caption: "Listening…")
-                case "sending", "thinking": update(phase: "thinking", caption: nil)
-                case "speaking": update(phase: phase, caption: nil)
+                case "listening":
+                    levels = []
+                    liveText = ""
+                    listeningSince = Date()
+                    pushedAt = CACurrentMediaTime()
+                    update(phase: phase, caption: "", status: "")
+                case "sending", "thinking":
+                    levels = []
+                    update(phase: "thinking", caption: liveText.isEmpty ? nil : liveText)
+                case "speaking": update(phase: phase, caption: nil, status: "")
                 default: break
                 }
+            case "level":
+                guard let level = json["level"] as? Double else { return }
+                levels.append((min(1, max(0, level)) * 100).rounded() / 100)
+                if levels.count > levelCount { levels.removeFirst(levels.count - levelCount) }
+                let now = CACurrentMediaTime()
+                // ActivityKit throttles faster updates.
+                guard now - pushedAt >= 1 else { return }
+                pushedAt = now
+                update(phase: "listening", caption: liveText)
+            case "liveWords":
+                // Shown with the next level push, not on its own.
+                liveText = json["text"] as? String ?? ""
             case "heard":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: "“\(text)”") }
+                if let text = json["text"] as? String, !text.isEmpty { update(phase: "thinking", caption: text) }
+            case "status":
+                let label = json["label"] as? String ?? ""
+                let japanese = json["labelJa"] as? String ?? ""
+                let shown = LiveWords.locale.identifier.hasPrefix("ja") && !japanese.isEmpty ? japanese : label
+                if !shown.isEmpty { update(phase: "thinking", caption: nil, status: shown) }
             case "agent":
                 if let agent = json["id"] as? String { remember(agent) }
             case "clip":
-                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text) }
+                if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text, status: "") }
             case "notice":
-                if let text = json["text"] as? String { update(phase: "trouble", caption: text) }
+                if let text = json["text"] as? String { update(phase: "trouble", caption: text, status: "") }
             case "ended":
                 end(caption: nil)
             default:
@@ -136,10 +173,18 @@ public enum TalkLauncher {
         UserDefaults.standard.set(agent, forKey: "nef.activeAgentId")
     }
 
-    private static func update(phase: String, caption: String?) {
+    /// `caption`/`status` nil: keep what's shown. Levels go only with listening.
+    private static func update(phase: String, caption: String?, status: String? = nil) {
         guard let activity else { return }
         let current = activity.content.state
-        let state = TalkActivityAttributes.ContentState(phase: phase, caption: caption ?? current.caption, agentId: lastAgent)
+        let state = TalkActivityAttributes.ContentState(
+            phase: phase,
+            caption: caption ?? current.caption,
+            agentId: lastAgent,
+            levels: phase == "listening" ? levels : [],
+            status: status ?? current.status,
+            since: phase == "listening" ? listeningSince : nil
+        )
         guard state != current else { return }
         Task { await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60))) }
     }
@@ -149,6 +194,8 @@ public enum TalkLauncher {
         guard let ending = activity else { return }
         activity = nil
         let state = TalkActivityAttributes.ContentState(phase: "done", caption: caption ?? ending.content.state.caption, agentId: lastAgent)
+        levels = []
+        liveText = ""
         Task { await ending.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(4))) }
     }
 }

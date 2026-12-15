@@ -8,14 +8,24 @@ public struct TalkActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable {
         /// listening, sending, thinking, speaking, done or trouble.
         public var phase: String
-        /// Her line as it plays, what you said, or a short notice.
+        /// Her line as it plays, what you said (live words while listening), or a short notice.
         public var caption: String
         public var agentId: String
+        /// While listening: the last ~16 mic levels (0...1, oldest first), pushed about once a
+        /// second; the widget draws the ribbons from them and iOS animates between pushes.
+        public var levels: [Double]
+        /// While she works: the hub's `status` label ("Checking your calendar").
+        public var status: String
+        /// When this listen began, for the timer.
+        public var since: Date?
 
-        public init(phase: String, caption: String, agentId: String) {
+        public init(phase: String, caption: String, agentId: String, levels: [Double] = [], status: String = "", since: Date? = nil) {
             self.phase = phase
             self.caption = caption
             self.agentId = agentId
+            self.levels = levels
+            self.status = status
+            self.since = since
         }
     }
 
