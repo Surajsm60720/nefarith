@@ -109,6 +109,9 @@ function Pairing() {
 
   const pairing = status.kind === 'pairing'
   const scanning = status.kind === 'scanning'
+  // Typing the address and code: the keyboard would cover the fields (the scroll view can't be
+  // scrolled to them), so the intro and the steps step aside until it goes.
+  const typing = keyboard > 0 && manual && status.kind !== 'confirm' && !scanning
 
   return (
     <View layout={{ flex: 1 }} style={{ background: night.sky }}>
@@ -133,12 +136,14 @@ function Pairing() {
             <Text {...font.largeTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text">
               Nefarith
             </Text>
-            <Text {...font.row} color={night.moonDim} iosRenderer="label">
-              Talk to them from your iPhone. They still think and speak on your Mac; this phone hears you and plays their voices.
-            </Text>
+            {typing ? null : (
+              <Text {...font.row} color={night.moonDim} iosRenderer="label">
+                Talk to them from your iPhone. They still think and speak on your Mac; this phone hears you and plays their voices.
+              </Text>
+            )}
           </View>
 
-          {status.kind === 'confirm' ? (
+          {typing ? null : status.kind === 'confirm' ? (
             <Glass>
               <Text {...font.section} color={night.moon} iosRenderer="label">
                 {`Pair with ${status.invite.name ?? 'this Mac'}?`}
