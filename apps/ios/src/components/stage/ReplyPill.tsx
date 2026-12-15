@@ -118,7 +118,7 @@ function ClosedWords({ text, gloss, japanese, onMore }: { text: string; gloss: s
   }, [text, gloss, japanese])
 
   const words = (lines: number, ref: React.RefObject<ViewRef | null>, hidden: boolean) => (
-    <View ref={ref} isUserInteractionEnabled={!hidden} layout={hidden ? { position: 'absolute', left: 0, right: 0, top: 0 } : { gap: 2 }} style={hidden ? { opacity: 0 } : undefined}>
+    <View ref={ref} layout={{ gap: 2 }}>
       {japanese ? (
         <>
           <Text {...font.japanese} color={night.moon} numberOfLines={lines ? 3 : 0} iosRenderer="label">
@@ -149,7 +149,11 @@ function ClosedWords({ text, gloss, japanese, onMore }: { text: string; gloss: s
   return (
     <View gestureRecognizers={tap} layout={{ flex: 1 }}>
       {words(3, shown, false)}
-      {words(0, full, true)}
+      {/* The full copy sits in a tall box of its own: placed straight in this one, layout caps it at
+          this height, so it could never come out taller than the clamped lines. */}
+      <View isUserInteractionEnabled={false} layout={{ position: 'absolute', left: 0, right: 0, top: 0, height: 2000 }} style={{ opacity: 0 }}>
+        {words(0, full, true)}
+      </View>
     </View>
   )
 }
