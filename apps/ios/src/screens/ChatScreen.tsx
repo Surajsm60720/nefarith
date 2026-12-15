@@ -1,32 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ContextMenu, VoiceWave, type ContextMenuItem } from 'app-talk'
 import { LiquidGlassView } from 'nitro-ui-glass'
-import { createListDataSource, List, Text, useSafeAreaInsets, View, type ListRenderers } from 'nitro-ui-renderer'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
+import { createListDataSource, Image, Keyboard, List, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type ListRenderers, type TextInputRef } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
-import { Backdrop, Button, Callout, controlTint, Dot, Emblem, Icon, usePalette, useTap } from '../components/ui'
+import { Button, Callout, Face, Icon, sfSymbol, useTap } from '../components/ui'
+import { chatTheme, moodBubble, moodInfo, type ChatTheme } from '../companions'
 import { HubError, hubJson } from '../hub'
-import { agentFor, setThread, useApp } from '../state'
+import { loadMemories, loadNotes, loadReminders, memories as memoryApi, messageOf, notes as noteApi, reminders as reminderApi } from '../library'
+import { canCopy, canReadAloud, copyText, haptic, hasNativeControls, readAloud } from '../native'
+import { agentFor, getState, sendTyped, setThread, startTalking, stopTalking, useApp } from '../state'
 import { useHubVersion } from '../sync'
-import { hex, radius, space } from '../theme'
+import { talk } from '../talk'
+import { hex, night, space } from '../theme'
+import { bodyFor, font, isJapanese } from '../typeScale'
+import { buildTimeline, type ChatEvent, type Message, type TimelineItem } from './chatTimeline'
 
 /**
- * One chat, read on the phone. It opens at the newest message (or at the one a search found)
- * and follows new ones while you're at the bottom, like the Mac. Changes made elsewhere arrive
- * over the hub's live channel. "Talk here" makes it the chat the Stage and the Action button use.
+ * One chat, in her theme: her colours behind it, her bubbles, her mood under her name, and cards
+ * where she saved something (a reminder, a memory, a note) with Undo. Hold a message for Copy,
+ * Read aloud, Save to memory and Save to notes. It opens at the newest message (or at the one a
+ * search found) and follows new ones while you're at the bottom. Typing or talking here makes it
+ * the chat the Stage and the Action button use.
  */
 
-type Message = {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  agent_id: string | null
-  source: string | null
-  created_at: string
+type ThreadDetail = { thread: { id: string; title: string; active_agent_id: string | null }; messages: Message[]; glosses?: Record<string, string> }
+
+type Rows = {
+  message: { message: Message; gloss: string | null; found: boolean; theme: ChatTheme; actions: Actions }
+  mood: { mood: string; theme: ChatTheme }
+  event: { event: ChatEvent; theme: ChatTheme; actions: Actions }
 }
 
-type ThreadDetail = { thread: { id: string; title: string; active_agent_id: string | null }; messages: Message[] }
-
-type Rows = { message: { message: Message; showName: boolean; found: boolean } }
+type Actions = {
+  menu: (message: Message, id: string) => void
+  undo: (event: ChatEvent) => void
+}
 
 type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { kind: 'failed'; message: string; gone: boolean }
 
@@ -34,121 +43,226 @@ type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { ki
 const SHOWN = 300
 /** Within this many points of the bottom counts as "at the bottom". */
 const NEAR_BOTTOM = 80
+const HEADER = 56
+const COMPOSER = 52
 
-function createMessages() {
+function createRows() {
   return createListDataSource<Rows>({
     isContentEqualByType: {
-      message: (before, after) =>
-        before.data.message.content === after.data.message.content &&
-        before.data.showName === after.data.showName &&
-        before.data.found === after.data.found &&
-        before.data.message.agent_id === after.data.message.agent_id,
+      message: (a, b) =>
+        a.data.message.content === b.data.message.content &&
+        a.data.gloss === b.data.gloss &&
+        a.data.found === b.data.found &&
+        a.data.message.mood === b.data.message.mood &&
+        a.data.theme === b.data.theme,
+      mood: (a, b) => a.data.mood === b.data.mood && a.data.theme === b.data.theme,
+      event: (a, b) => a.data.event.title === b.data.event.title && a.data.event.text === b.data.event.text && a.data.event.undone === b.data.event.undone && a.data.theme === b.data.theme,
     },
   })
 }
 
+/** Glosses asked for once per message while the app runs. */
+const glossAsked = new Set<string>()
+
 export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } }) {
   const { threadId, messageId } = route.params
-  const palette = usePalette()
   const insets = useSafeAreaInsets()
+  const keyboard = useKeyboardInset()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
-  const current = useApp((s) => s.threadId === threadId)
   const turns = useApp((s) => s.turns)
   const live = useHubVersion(['threads'], (event) => {
     const data = event.data as { changed?: string[]; removed?: string[] } | null
     return Boolean(data?.changed?.includes(threadId) || data?.removed?.includes(threadId))
   })
+  const savedChanged = useHubVersion(['memory', 'memories', 'reminders', 'notes'])
   const [load, setLoad] = useState<Load>({ kind: 'loading' })
-  const [source] = useState(createMessages)
-  const [anchor, setAnchor] = useState<{ key: string; alignment: number } | undefined>(undefined)
+  const [events, setEvents] = useState<ChatEvent[]>([])
+  const [glosses, setGlosses] = useState<Record<string, string>>({})
+  const [source] = useState(createRows)
+  const [anchor, setAnchor] = useState<{ type: keyof Rows; key: string; alignment: number } | undefined>(undefined)
   const [unseen, setUnseen] = useState(false)
+  const [problem, setProblem] = useState('')
 
-  /**
-   * Where the view is: the furthest offset seen is the bottom (content only grows here), once it
-   * has been there: a chat opened at a search hit doesn't know where its bottom is yet.
-   */
   const scroll = useRef({ y: 0, bottom: 0, known: false })
-  const lastKey = useRef<string | null>(null)
+  const lastKey = useRef<{ type: keyof Rows; key: string } | null>(null)
   const title = useRef(route.params.title)
 
   const atBottom = () => scroll.current.known && scroll.current.y >= scroll.current.bottom - NEAR_BOTTOM
 
-  /** Pin the newest message to the bottom. Alternating 1 and 0.9999 re-pins the same row after a drag. */
+  /** Pin the newest row to the bottom. Alternating 1 and 0.9999 re-pins the same row after a drag. */
   const toBottom = useCallback(() => {
     if (!lastKey.current) return
-    const key = lastKey.current
+    const { type, key } = lastKey.current
     scroll.current.known = true
-    setAnchor((previous) => ({ key, alignment: previous?.key === key && previous.alignment === 1 ? 0.9999 : 1 }))
+    setAnchor((previous) => ({ type, key, alignment: previous?.key === key && previous.alignment === 1 ? 0.9999 : 1 }))
     setUnseen(false)
   }, [])
 
   const refresh = useCallback(async () => {
     try {
       const detail = await hubJson<ThreadDetail>(`/api/threads/${threadId}`)
-      const messages = detail.messages.slice(-SHOWN)
-      source.replaceData(
-        messages.map((message, index) => ({
-          type: 'message' as const,
-          key: message.id,
-          data: { message, showName: message.role === 'assistant' && messages[index - 1]?.agent_id !== message.agent_id, found: message.id === messageId },
-        })),
-        lastKey.current !== null,
-      )
-      const newest = messages[messages.length - 1]?.id ?? null
-      const first = lastKey.current === null && newest !== null
-      const grew = newest !== null && newest !== lastKey.current
-      const wasAtBottom = atBottom()
-      lastKey.current = newest
-      if (first) {
-        // Opens at the latest, or at what the search found, a little above the middle.
-        const found = messageId && messages.some((message) => message.id === messageId)
-        scroll.current.known = !found
-        setAnchor(found ? { key: messageId, alignment: 0.35 } : { key: newest, alignment: 1 })
-      } else if (grew) {
-        if (wasAtBottom) setAnchor({ key: newest, alignment: 1 })
-        else setUnseen(true)
-      }
-      if (detail.thread.title && detail.thread.title !== title.current) {
-        title.current = detail.thread.title
-        navigation.setOptions({ title: detail.thread.title })
-      }
+      if (detail.thread.title && detail.thread.title !== title.current) title.current = detail.thread.title
+      setGlosses((current) => ({ ...detail.glosses, ...current }))
       setLoad({ kind: 'ready', detail })
     } catch (error) {
       const gone = error instanceof HubError && error.status === 404
       setLoad((previous) =>
-        previous.kind === 'ready' && !gone
-          ? previous
-          : { kind: 'failed', gone, message: gone ? 'This chat was deleted.' : error instanceof HubError ? error.message : 'Couldn’t open this chat.' },
+        previous.kind === 'ready' && !gone ? previous : { kind: 'failed', gone, message: gone ? 'This chat was deleted.' : error instanceof HubError ? error.message : 'Couldn’t open this chat. Check your Mac is reachable.' },
       )
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, messageId, source, navigation])
+  }, [threadId])
 
   useEffect(() => {
     void refresh()
   }, [refresh, turns, live])
 
-  const agent = agentFor(load.kind === 'ready' ? load.detail.thread.active_agent_id : null)
+  /** What she saved from this chat: memories, reminders and notes, placed where they happened. */
+  const refreshEvents = useCallback(async () => {
+    try {
+      const [memories, reminders, notes] = await Promise.all([loadMemories(), loadReminders(), loadNotes()])
+      const next: ChatEvent[] = []
+      for (const memory of memories) {
+        if (memory.thread_id !== threadId || memory.status === 'archived') continue
+        next.push({ key: `memory-${memory.id}`, kind: 'memory', id: memory.id, title: memory.status === 'proposed' ? 'Wants to keep this' : 'Saved to memory', text: memory.content, at: memory.created_at, agentId: memory.agent_id, messageId: memory.message_id ?? null })
+      }
+      for (const reminder of [...reminders.pending, ...reminders.recent]) {
+        const at = reminder.createdAt
+        if (reminder.threadId !== threadId || !at) continue
+        const due = new Date(reminder.dueAt)
+        const time = Number.isNaN(due.getTime()) ? reminder.dueLocal : `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
+        next.push({ key: `reminder-${reminder.id}`, kind: 'reminder', id: reminder.id, title: `Reminder at ${time}`, text: reminder.text, at, agentId: reminder.agentId, messageId: reminder.messageId ?? null })
+      }
+      for (const note of notes.notes) {
+        if (note.threadId !== threadId) continue
+        next.push({ key: `note-${note.id}`, kind: 'note', id: note.id, title: 'Saved to notes', text: note.text.split('\n')[0] ?? note.text, at: note.createdAt, agentId: note.agentId })
+      }
+      setEvents(next)
+    } catch {
+      // The chat still reads without its cards.
+    }
+  }, [threadId])
 
-  const talkHere = () => {
-    const agentId = load.kind === 'ready' ? load.detail.thread.active_agent_id : null
-    setThread(threadId, agentId)
-    navigation.goBack()
-  }
+  useEffect(() => {
+    void refreshEvents()
+  }, [refreshEvents, savedChanged, turns])
 
-  const count = load.kind === 'ready' ? load.detail.messages.length : 0
-  // The safe area of a pushed screen already reaches below its navigation bar.
-  const top = insets.top + space.m
+  const detail = load.kind === 'ready' ? load.detail : null
+  const agentId = detail?.thread.active_agent_id ?? null
+  const agent = agentFor(agentId)
+  const theme = chatTheme(agent.id)
+
+  // English under her newest Japanese lines, asked for once each.
+  useEffect(() => {
+    if (!detail) return
+    const wanting = detail.messages
+      .filter((message) => message.role === 'assistant' && !glosses[message.id] && !glossAsked.has(message.id) && isJapanese(message.content))
+      .slice(-3)
+    for (const message of wanting) {
+      glossAsked.add(message.id)
+      hubJson<{ gloss?: string | null }>(`/api/messages/${message.id}/gloss`, { method: 'POST', body: {} })
+        .then((body) => {
+          if (body.gloss) setGlosses((current) => ({ ...current, [message.id]: body.gloss! }))
+        })
+        .catch(() => glossAsked.delete(message.id))
+    }
+  }, [detail, glosses])
+
+  const save = useCallback(
+    async (message: Message, where: 'memory' | 'notes') => {
+      setProblem('')
+      try {
+        if (where === 'memory') {
+          await hubJson('/api/memories', { method: 'POST', body: { content: message.content, kind: 'fact', agentId: message.agent_id ?? undefined, threadId, messageId: message.id } })
+        } else {
+          // With the chat and who said it, so the card lands here and the note says whose it is.
+          await hubJson('/api/notes', { method: 'POST', body: { text: message.content, agentId: message.agent_id ?? undefined, threadId } })
+        }
+        haptic('success')
+        void refreshEvents()
+      } catch (error) {
+        setProblem(messageOf(error, where === 'memory' ? 'Couldn’t save that to memory. Check your Mac is reachable.' : 'Couldn’t save that to notes. Check your Mac is reachable.'))
+      }
+    },
+    [threadId, refreshEvents],
+  )
+
+  const latest = useRef({ save, refreshEvents })
+  latest.current = { save, refreshEvents }
+  const actions = useMemo<Actions>(
+    () => ({
+      menu: (message, id) => {
+        if (id === 'copy') {
+          copyText(message.content)
+          haptic('success')
+        } else if (id === 'read') readAloud(threadId, message.id)
+        else if (id === 'memory') void latest.current.save(message, 'memory')
+        else if (id === 'notes') void latest.current.save(message, 'notes')
+      },
+      undo: (event) => {
+        const run = async () => {
+          try {
+            if (event.kind === 'memory') await memoryApi.forget(event.id)
+            else if (event.kind === 'reminder') await reminderApi.remove(event.id)
+            else await noteApi.remove(event.id)
+            haptic('success')
+            setEvents((current) => current.filter((one) => one.key !== event.key))
+            void latest.current.refreshEvents()
+          } catch (error) {
+            setProblem(messageOf(error, 'Couldn’t undo that. Check your Mac is reachable.'))
+          }
+        }
+        void run()
+      },
+    }),
+    [threadId],
+  )
+
+  // The rows: messages, her mood when it turns, and the cards, in time order.
+  useEffect(() => {
+    if (!detail) return
+    const messages = detail.messages.slice(-SHOWN)
+    const timeline = buildTimeline(messages, events)
+    const items = timeline.map((item: TimelineItem) => {
+      if (item.kind === 'message') return { type: 'message' as const, key: item.message.id, data: { message: item.message, gloss: glosses[item.message.id] ?? null, found: item.message.id === messageId, theme, actions } }
+      if (item.kind === 'mood') return { type: 'mood' as const, key: item.key, data: { mood: item.mood, theme } }
+      return { type: 'event' as const, key: item.event.key, data: { event: item.event, theme, actions } }
+    })
+    source.replaceData(items, lastKey.current !== null)
+    const last = items[items.length - 1]
+    const newest = last ? { type: last.type, key: last.key } : null
+    const first = lastKey.current === null && newest !== null
+    const grew = newest !== null && newest.key !== lastKey.current?.key
+    const wasAtBottom = atBottom()
+    lastKey.current = newest
+    if (first) {
+      // Opens at the latest, or at what the search found, a little above the middle.
+      const found = messageId && messages.some((message) => message.id === messageId)
+      scroll.current.known = !found
+      setAnchor(found ? { type: 'message', key: messageId, alignment: 0.35 } : { ...newest, alignment: 1 })
+    } else if (grew && newest) {
+      if (wasAtBottom) setAnchor({ ...newest, alignment: 1 })
+      else setUnseen(true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail, events, glosses, theme, actions, source, messageId])
+
+  // Her mood now: her newest reply's.
+  const mood = useMemo(() => {
+    const last = detail ? [...detail.messages].reverse().find((message) => message.role === 'assistant' && message.mood) : undefined
+    return last?.mood ?? null
+  }, [detail])
+
+  const top = insets.top + HEADER
+  const bottom = Math.max(insets.bottom, keyboard) + COMPOSER + space.l
 
   return (
-    <View layout={{ flex: 1 }}>
-      <Backdrop glow={agent.glow} />
+    <View layout={{ flex: 1 }} style={{ background: { type: 'linear-gradient', colors: theme.sky.map((color) => hex(color)), start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}>
       <List
         dataSource={source}
         renderers={renderers}
-        anchorItem={anchor ? { type: 'message', key: anchor.key, alignment: anchor.alignment } : undefined}
+        anchorItem={anchor}
         estimatedItemSize={64}
-        contentPadding={{ top, bottom: insets.bottom + 96, left: 16, right: 16 }}
+        contentPadding={{ top: top + space.s, bottom: bottom + space.s, left: 14, right: 14 }}
         onScroll={(event) => {
           const y = event.contentOffset.y
           scroll.current.y = y
@@ -157,75 +271,127 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         }}
         layout={{ flex: 1 }}
       />
-      {load.kind !== 'ready' || count === 0 ? (
-        <View layout={{ position: 'absolute', left: 16, right: 16, top: top + space.m }}>
+
+      {load.kind !== 'ready' || load.detail.messages.length === 0 ? (
+        <View layout={{ position: 'absolute', left: 16, right: 16, top: top + space.l }}>
           {load.kind === 'loading' ? (
-            <Text fontSize={15} color={palette.secondary} textAlign="center" iosRenderer="label">
+            <Text {...font.subtitle} color={night.moonDim} textAlign="center" iosRenderer="label">
               Loading…
             </Text>
           ) : load.kind === 'failed' ? (
             <View layout={{ gap: space.m }}>
-              <Callout symbol={load.gone ? 'trash' : 'wifi.exclamationmark'} text={load.message} color={load.gone ? palette.secondary : palette.warn} />
-              {load.gone ? null : <Button title="Try Again" symbol="arrow.clockwise" onPress={() => void refresh()} />}
+              <Callout symbol={load.gone ? 'trash' : 'wifi.exclamationmark'} text={load.message} color={load.gone ? night.moonDim : 0xffb340ff} />
+              {load.gone ? null : <Button title="Try Again" onPress={() => void refresh()} />}
             </View>
           ) : (
-            <View layout={{ alignItems: 'center', gap: space.s, paddingVertical: space.xxl }}>
-              <Icon name="bubble.left.and.text.bubble.right" size={40} color={palette.tertiary} />
-              <Text fontSize={15} color={palette.secondary} textAlign="center" lineHeight={20} iosRenderer="label">
-                Nothing here yet. Tap Talk Here, then say hello on the Stage.
-              </Text>
-            </View>
+            <Text {...font.subtitle} color={night.moonDim} textAlign="center" iosRenderer="label">
+              {`Nothing here yet. Say hello to ${agent.displayName}.`}
+            </Text>
           )}
         </View>
       ) : null}
-      {/* The action floats on glass over the messages, like iOS's bottom bars. */}
-      <View layout={{ position: 'absolute', left: 16, right: 16, bottom: insets.bottom + space.s, gap: space.s, alignItems: 'center' }}>
-        {unseen ? <NewMessages onPress={toBottom} /> : null}
-        <View layout={{ alignSelf: 'stretch', flexDirection: 'row', gap: space.s, alignItems: 'center' }}>
-          {load.kind === 'failed' && load.gone ? null : (
-            <Button
-              title="Rename or delete"
-              symbol="ellipsis"
-              iconOnly
-              large
-              onPress={() => navigation.push('ChatEdit', { threadId, title: load.kind === 'ready' ? load.detail.thread.title : title.current })}
-            />
-          )}
-          <View layout={{ flex: 1 }}>
-          {load.kind === 'failed' && load.gone ? null : current ? (
-            <LiquidGlassView
-              colorScheme={palette.glass}
-              style={{ cornerRadius: 26 }}
-              layout={{ height: 52, flexDirection: 'row', gap: space.s, justifyContent: 'center', alignItems: 'center' }}
-            >
-              <Dot color={palette.good} />
-              <Text fontSize={15} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
-                You’re talking in this chat
-              </Text>
-            </LiquidGlassView>
-          ) : (
-            <Button title="Talk Here" symbol="waveform" prominent tint={controlTint(agent)} large onPress={talkHere} />
-          )}
+
+      <ChatHeader
+        top={insets.top}
+        name={detail?.thread.active_agent_id ? agent.displayName : title.current}
+        agentId={agent.id}
+        mood={mood}
+        onBack={() => navigation.goBack()}
+        onMore={load.kind === 'failed' && load.gone ? undefined : () => navigation.push('ChatEdit', { threadId, title: detail?.thread.title ?? title.current })}
+      />
+
+      <View layout={{ position: 'absolute', left: 14, right: 14, bottom: Math.max(insets.bottom, keyboard) + space.s, gap: space.s }}>
+        {problem ? <Callout symbol="exclamationmark.triangle.fill" text={problem} color={0xffb340ff} /> : null}
+        {unseen ? (
+          <View layout={{ alignItems: 'center' }}>
+            <NewMessages onPress={toBottom} />
           </View>
+        ) : null}
+        {load.kind === 'failed' && load.gone ? null : <Composer threadId={threadId} agentId={agentId} name={agent.displayName} theme={theme} />}
+      </View>
+    </View>
+  )
+}
+
+/** Back, her face, her name with her mood under it, and More (rename or delete). */
+function ChatHeader({ top, name, agentId, mood, onBack, onMore }: { top: number; name: string; agentId: string; mood: string | null; onBack: () => void; onMore?: () => void }) {
+  const agent = agentFor(agentId)
+  const info = moodInfo(mood)
+  return (
+    <View layout={{ position: 'absolute', left: 14, right: 14, top, height: HEADER, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+      <Button title="Back" symbol="chevron.left" iconOnly glass onPress={onBack} />
+      <Face agent={agent} size={38} />
+      <View layout={{ flex: 1, gap: 0 }}>
+        <Text {...font.navTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text">
+          {name}
+        </Text>
+        {mood ? (
+          <Text {...font.gloss} color={hex(info.caption)} numberOfLines={1} iosRenderer="core-text">
+            {info.en}
+          </Text>
+        ) : null}
+      </View>
+      {onMore ? <Button title="Rename or delete" symbol="ellipsis" iconOnly glass onPress={onMore} /> : null}
+    </View>
+  )
+}
+
+/**
+ * Type to her, or tap the mic to talk here. While you talk the field becomes your voice; the button
+ * stops it. Sending makes this the chat the Stage uses.
+ */
+function Composer({ threadId, agentId, name, theme }: { threadId: string; agentId: string | null; name: string; theme: ChatTheme }) {
+  const input = useRef<TextInputRef>(null)
+  const [text, setText] = useState('')
+  const here = useApp((s) => s.threadId === threadId)
+  const phase = useApp((s) => s.voice.phase)
+  const conversing = useApp((s) => s.voice.conversing)
+  const listening = here && phase === 'listening'
+  const busy = here && (phase !== 'idle' || conversing)
+  const typed = text.trim().length > 0
+
+  const press = async () => {
+    if (typed) {
+      if (getState().threadId !== threadId) setThread(threadId, agentId)
+      sendTyped(text)
+      input.current?.setText('')
+      setText('')
+      return
+    }
+    if (listening) return talk.finishListening()
+    if (busy) return stopTalking()
+    void Keyboard.dismiss()
+    if (getState().threadId !== threadId) setThread(threadId, agentId)
+    if (talk.micPermission() === 'undetermined' && !(await talk.requestMic())) return
+    startTalking(true)
+  }
+  const tap = useTap(() => void press())
+  const icon = sfSymbol(typed ? 'arrow.up' : listening || busy ? 'stop.fill' : 'mic.fill')
+
+  return (
+    <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 10, height: COMPOSER }}>
+      <View layout={{ flex: 1, height: 46, paddingHorizontal: 18, justifyContent: 'center' }} style={{ background: 0xffffff21, cornerRadius: 23 }}>
+        <View isUserInteractionEnabled={!listening} style={{ opacity: listening ? 0 : 1 }}>
+          <TextInput ref={input} placeholder={`Message ${name}`} onTextChanged={(change) => setText(change.text)} layout={{ height: 44 }} />
         </View>
+        {listening ? <VoiceWave color={theme.accent} layout={{ position: 'absolute', left: 18, right: 18, top: 8, bottom: 8 }} /> : null}
+      </View>
+      <View gestureRecognizers={tap} layout={{ width: 48, height: 48, justifyContent: 'center', alignItems: 'center' }} style={{ background: hex(theme.accent), cornerRadius: 24 }}>
+        {icon ? <Image image={icon} resizeMode="contain" layout={{ width: 18, height: 18 }} style={{ tintColor: hex(theme.accentInk) }} /> : null}
+        <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
+          {typed ? 'Send' : listening || busy ? 'Stop' : `Talk to ${name}`}
+        </Text>
       </View>
     </View>
   )
 }
 
 function NewMessages({ onPress }: { onPress: () => void }) {
-  const palette = usePalette()
   const tap = useTap(onPress)
   return (
-    <LiquidGlassView
-      interactive
-      colorScheme={palette.glass}
-      gestureRecognizers={tap}
-      style={{ cornerRadius: 17 }}
-      layout={{ height: 34, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-    >
-      <Icon name="arrow.down" size={13} color={palette.label} />
-      <Text fontSize={15} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+    <LiquidGlassView interactive colorScheme="dark" gestureRecognizers={tap} style={{ cornerRadius: 17 }} layout={{ height: 34, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      <Icon name="arrow.down" size={13} color={night.moon} />
+      <Text {...font.button} color={night.moon} numberOfLines={1} iosRenderer="core-text">
         New messages
       </Text>
     </LiquidGlassView>
@@ -233,48 +399,90 @@ function NewMessages({ onPress }: { onPress: () => void }) {
 }
 
 const renderers: ListRenderers<Rows> = {
-  message: ({ item }) => <Bubble message={item.data.message} showName={item.data.showName} found={item.data.found} />,
+  message: ({ item }) => <Bubble message={item.data.message} gloss={item.data.gloss} found={item.data.found} theme={item.data.theme} actions={item.data.actions} />,
+  mood: ({ item }) => <MoodCaption mood={item.data.mood} />,
+  event: ({ item }) => <EventCard event={item.data.event} theme={item.data.theme} actions={item.data.actions} />,
 }
 
-function Bubble({ message, showName, found }: { message: Message; showName: boolean; found: boolean }) {
-  const palette = usePalette()
+const HER_MENU: ContextMenuItem[] = [
+  ...(canCopy ? [{ id: 'copy', title: 'Copy', systemImage: 'doc.on.doc' }] : []),
+  ...(canReadAloud ? [{ id: 'read', title: 'Read aloud', systemImage: 'speaker.wave.2' }] : []),
+  { id: 'memory', title: 'Save to memory', systemImage: 'brain.head.profile' },
+  { id: 'notes', title: 'Save to notes', systemImage: 'note.text.badge.plus' },
+]
+const MY_MENU: ContextMenuItem[] = HER_MENU.filter((item) => item.id !== 'read')
+
+const Bubble = memo(function Bubble({ message, gloss, found, theme, actions }: { message: Message; gloss: string | null; found: boolean; theme: ChatTheme; actions: Actions }) {
   const mine = message.role === 'user'
-  const agent = agentFor(message.agent_id)
   const ring = found ? { borderWidth: 2 } : null
-  const ringColor = found ? palette.warn : undefined
-  if (mine) {
-    return (
-      // Fixed margins, not a percentage width: a list cell measures its text against them.
-      <View layout={{ alignItems: 'flex-end', paddingVertical: space.xs + 2, paddingLeft: 56 }}>
-        <View
-          layout={{ paddingHorizontal: 14, paddingVertical: 9, ...ring }}
-          style={{ background: palette.tint, cornerRadius: radius.panel, cornerCurve: 'continuous', borderColor: ringColor }}
-        >
-          <Text fontSize={16} lineHeight={21} color={0xffffffff} iosRenderer="label">
-            {message.content}
-          </Text>
-        </View>
-      </View>
-    )
-  }
+  const onSelect = useCallback((id: string) => actions.menu(message, id), [actions, message])
+  const bubble = mine ? (
+    <View layout={{ paddingHorizontal: 15, paddingVertical: 10, ...ring }} style={{ background: 0xffffff29, cornerRadius: 21, cornerCurve: 'continuous', borderColor: 0xffc163ff }}>
+      <Text {...bodyFor(message.content)} color={0xffffffff} iosRenderer="label">
+        {message.content}
+      </Text>
+    </View>
+  ) : (
+    <View layout={{ paddingHorizontal: 15, paddingVertical: 10, gap: 3, ...ring }} style={{ background: hex(moodBubble(theme, message.mood)), cornerRadius: 21, cornerCurve: 'continuous', borderColor: 0xffc163ff }}>
+      <Text {...bodyFor(message.content)} color={hex(theme.ink)} iosRenderer="label">
+        {message.content}
+      </Text>
+      {gloss ? (
+        <Text {...font.gloss} color={hex(theme.glossInk)} iosRenderer="label">
+          {gloss}
+        </Text>
+      ) : null}
+    </View>
+  )
   return (
-    <View layout={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.s, paddingVertical: space.xs + 2 }}>
-      <View layout={{ width: 28 }}>{showName ? <Emblem agent={agent} size={28} /> : null}</View>
-      <View layout={{ flex: 1, alignItems: 'flex-start', gap: 4 }}>
-        {showName ? (
-          <Text fontSize={12} fontWeight="semibold" color={hex(palette.dark ? agent.glow : agent.accent)} numberOfLines={1} iosRenderer="core-text" layout={{ paddingHorizontal: space.xs }}>
-            {agent.displayName}
-          </Text>
-        ) : null}
-        <View
-          layout={{ marginRight: 16, paddingHorizontal: 14, paddingVertical: 9, borderWidth: found ? 2 : 0.5 }}
-          style={{ background: palette.surface, borderColor: ringColor ?? palette.surfaceLine, cornerRadius: radius.panel, cornerCurve: 'continuous' }}
-        >
-          <Text fontSize={16} lineHeight={21} color={palette.label} iosRenderer="label">
-            {message.content}
-          </Text>
-        </View>
-      </View>
+    // Fixed margins, not a percentage width: a list cell measures its text against them.
+    <View layout={{ alignItems: mine ? 'flex-end' : 'flex-start', paddingVertical: 3, ...(mine ? { paddingLeft: 64 } : { paddingRight: 48 }) }}>
+      {hasNativeControls ? (
+        <ContextMenu items={mine ? MY_MENU : HER_MENU} onSelect={onSelect} previewCornerRadius={21}>
+          {bubble}
+        </ContextMenu>
+      ) : (
+        bubble
+      )}
+    </View>
+  )
+})
+
+function MoodCaption({ mood }: { mood: string }) {
+  const info = moodInfo(mood)
+  return (
+    <View layout={{ alignItems: 'center', paddingTop: 6, paddingBottom: 2 }}>
+      <Text {...font.caption} fontWeight="semibold" color={hex(info.caption)} numberOfLines={1} iosRenderer="core-text">
+        {info.en}
+      </Text>
     </View>
   )
 }
+
+const EVENT_SYMBOL: Record<ChatEvent['kind'], string> = { memory: 'brain.head.profile', reminder: 'bell.fill', note: 'bookmark.fill' }
+
+/** What she saved, in her colour with an edge all round, and Undo. */
+const EventCard = memo(function EventCard({ event, theme, actions }: { event: ChatEvent; theme: ChatTheme; actions: Actions }) {
+  const accent = hex(theme.accent)
+  const undo = useTap(() => actions.undo(event))
+  return (
+    <View layout={{ alignItems: 'center', paddingVertical: 4 }}>
+      <View layout={{ alignSelf: 'stretch', marginHorizontal: 22, paddingLeft: 12, paddingRight: 8, paddingTop: 8, paddingBottom: 11, borderWidth: 1, gap: 2 }} style={{ background: hex(theme.accent, 0.16), borderColor: hex(theme.accent, 0.55), cornerRadius: 16, cornerCurve: 'continuous' }}>
+        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
+          <Icon name={EVENT_SYMBOL[event.kind]} size={15} color={accent} />
+          <Text {...font.cardTitle} color={accent} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+            {event.title}
+          </Text>
+          <View gestureRecognizers={undo} layout={{ height: 32, paddingHorizontal: 10, justifyContent: 'center' }} style={{ background: 0xffffff24, cornerRadius: 16 }}>
+            <Text {...font.button} color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
+              Undo
+            </Text>
+          </View>
+        </View>
+        <Text {...font.subtitle} color={0xffffffff} iosRenderer="label">
+          {event.text}
+        </Text>
+      </View>
+    </View>
+  )
+})
