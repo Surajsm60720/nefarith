@@ -38,6 +38,7 @@ import {
   type ReminderToolbox,
 } from "./reminders.ts";
 import type { LiveSpeech } from "./live-speech.ts";
+import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
 import { claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
@@ -262,6 +263,8 @@ export type SpeakerTurnInput = {
   cancel?: AbortSignal;
   /** They cut her last reply off: the line saying so (interrupt.ts `interruptedNote`). */
   interrupted?: string;
+  /** The turn's status line (status-labels.ts): "Thinking…", then words before each tool call. */
+  status?: StatusTrack;
 };
 
 /** Usage stamped on a finished reply. */
@@ -823,6 +826,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       speechId: live ? speechId : null,
     });
     emit("mood", { agentId: speaker.id, mood: provisional.mood, intensity: provisional.intensity, provisional: true });
+    // The pill says "Thinking…" for her, unless it already does (the first speaker gets it with the owner's message).
+    input.status?.thinking(speaker.id);
     // A correction ("no, it's April") rarely shares words with the memory it corrects;
     // look again at what was just said so the line she got wrong is in front of her.
     // Before the owner's message: her last reply (a yes may answer "should I change it?") and their message before.
@@ -1234,6 +1239,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const results = await Promise.all(
           calls.map((call) => {
             sentBefore.push(sentToMac.length);
+            // The pill says what she's doing before it runs ("Checking your calendar…").
+            input.status?.say(speaker.id, labelForTool(call.name, call.input, (id, action) => db.connectors.about(id, action)), toolTag(call.name, call.input));
             // fill_fields first: it has its own rule for a turn that saw a picture (only the owner's own words).
             if (fillBox.handles(call.name)) return fillBox.apply((call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>);
             return appBox.handles(call.name)

@@ -38,6 +38,7 @@ import { createCameraMode } from "./camera-mode.ts";
 import { macRequests } from "./mac-requests.ts";
 import { formFacts, screenFields } from "./form-fill.ts";
 import { localTimeZone } from "./intl-cache.ts";
+import { CAPTURE_LABELS, createStatusTrack } from "./status-labels.ts";
 
 type MemoryNote = { id: number; content: string };
 
@@ -471,6 +472,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       interrupted = undefined;
       return given;
     };
+    const status = createStatusTrack(thread.id, emit);
     const turn = async (speaker: AgentRecord, arrival?: Arrival): Promise<HandoffAction | null> =>
       // Interrupted: nobody else speaks in this turn.
       input.cancel?.aborted ? null : speakerTurn({
@@ -507,10 +509,13 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         recallAlso: answered.accepted.map((memory) => memory.id),
         savedThisTurn,
         doneThisTurn,
+        status,
       });
 
     try {
       emit("user", userMessage);
+      // The reply pill's first words, before anything else she does (status-labels.ts).
+      status.thinking(agent.id);
       const waiting: Promise<MacResult | null>[] = [];
       let opensAhead = 0;
       for (const action of macCommand?.carriedOut ? macCommand.actions : []) {
@@ -556,6 +561,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
         });
       }
       if (lookPlan) {
+        status.say(agent.id, CAPTURE_LABELS[lookPlan.kind], `capture:${lookPlan.kind}`);
         look = await takeLook(lookPlan.kind, {
           mac: deps.macRequests ?? macRequests,
           settings: db.settings.resolve(),

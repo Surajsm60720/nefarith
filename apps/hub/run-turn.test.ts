@@ -130,8 +130,12 @@ describe("runTurn without a route", () => {
       emit: (event) => seen.push(event),
     });
     assert.equal(seen[0], "user");
-    assert.equal(seen[1], "agent");
+    // The reply pill's "Thinking…" goes out with the owner's message, before she comes on.
+    assert.equal(seen[1], "status");
+    assert.equal(seen[2], "agent");
     assert.equal(seen.at(-1), "done");
+    // A quick reply: "Thinking…" and nothing more.
+    assert.equal(seen.filter((event) => event === "status").length, 1);
     const messages = db.listMessages(thread.id);
     assert.deepEqual(
       messages.map((m) => [m.role, m.content]),
@@ -558,6 +562,26 @@ describe("a companion who comes in partway (4 Dec)", () => {
     const { events } = await say("j12", "Can you open my reminders and my memories?", "mood happy 0.3\nReminders are open, and memories is the tab beside it.", "macos");
     replyCalls = [];
     assert.deepEqual(events.filter((e) => e.event === "action").map((e) => e.data), [{ type: "open", view: "reminders" }]);
+  });
+
+  it("says what she's doing in order: user, Thinking…, each tool's words, then done (15 Dec)", async () => {
+    db.createThread("st1", "New chat", new Date().toISOString(), "nef");
+    replyCalls = [
+      { name: "add_note", input: { title: "Groceries", body: "milk" } },
+      { name: "made_up_tool", input: {} },
+    ];
+    const { events } = await say("st1", "Write down milk for me.", "mood happy 0.3\nWritten down.");
+    replyCalls = [];
+    const order = events.map((e) => e.event).filter((event) => ["user", "status", "done", "error"].includes(event));
+    assert.deepEqual(order, ["user", "status", "status", "status", "done"]);
+    const statuses = events.filter((e) => e.event === "status").map((e) => e.data);
+    assert.deepEqual(statuses, [
+      { agentId: "nef", threadId: "st1", step: 1, label: "Thinking…", labelJa: "考えてる…" },
+      { agentId: "nef", threadId: "st1", step: 2, label: "Writing it down…", labelJa: "メモしてる…", tool: "add_note" },
+      { agentId: "nef", threadId: "st1", step: 3, label: "Working on it…", labelJa: "やってる…", tool: "made_up_tool" },
+    ]);
+    // Never a tool's id in the words.
+    for (const status of statuses as { label: string }[]) assert.doesNotMatch(status.label, /_/);
   });
 
   // 4 Dec round 4, thread 607bdbc6 14:00–14:06.

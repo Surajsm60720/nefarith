@@ -26,6 +26,7 @@ import {
   type ConnectorConfigField,
   type ConnectorAdapter,
   type ConnectorStatus,
+  type ConnectorTier,
   type ConnectorView,
   type ConnectorsView,
   type MasterSource,
@@ -2018,6 +2019,12 @@ export function createConnectors(deps: {
       return () => listeners.delete(listener);
     },
     has: (id: string) => Boolean(registry.get(id)),
+    /** Its name and one action's tier, for the reply pill's status words (status-labels.ts). No secrets, no store. */
+    about: (id: string, action?: string): { name: string; tier?: ConnectorTier } | null => {
+      const manifest = registry.get(id)?.manifest;
+      if (!manifest) return null;
+      return { name: manifest.name, tier: manifest.actions.find((entry) => entry.id === action)?.tier };
+    },
 
     /**
      * The hub read outside data into this turn (a screen or camera capture, a page): from now on in it, a

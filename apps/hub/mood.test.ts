@@ -160,7 +160,7 @@ describe("mood plumbing through a turn", () => {
     });
 
     const order = events.map((e) => e.event);
-    assert.deepEqual(order.slice(0, 3), ["user", "agent", "mood"]);
+    assert.deepEqual(order.slice(0, 4), ["user", "status", "agent", "mood"]);
     const moods = events.filter((e) => e.event === "mood").map((e) => e.data);
     assert.deepEqual(moods, [
       { agentId: "capella", mood: "tsundere", intensity: 0.8, provisional: true },

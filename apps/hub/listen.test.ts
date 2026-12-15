@@ -191,7 +191,10 @@ describe("POST /api/threads/:id/listen", () => {
     assert.equal(seen[1]?.event, "user");
     assert.equal(seen[1]?.data.content, "おはよう");
     assert.equal(seen[1]?.data.source, "voice");
-    assert.equal(seen[2]?.event, "agent");
+    // The reply pill: heard, then "Thinking…" before she comes on; done ends it.
+    assert.equal(seen[2]?.event, "status");
+    assert.equal(seen[2]?.data.label, "Thinking…");
+    assert.equal(seen[3]?.event, "agent");
     assert.equal(seen.at(-1)?.event, "done");
 
     const thread = await app.inject({ method: "GET", url: `/api/threads/${id}` });
