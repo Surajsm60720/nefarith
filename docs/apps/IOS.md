@@ -73,6 +73,8 @@ The rule for one alert: while this phone has her voice, notifications ring (soun
 
 What the phone can't do (by design or iOS): screen/app control, asking her to look at the Mac's screen or through its camera (refused from any phone; she says so; turning those switches on is Mac-only, a phone can turn them off), notification access, wake words in the background, Apple Calendar/location connectors when no Mac is connected (they run on the Mac), push when the app is closed (no APNs server: reminders ring from the phone's own schedule, which is as fresh as the last time the app was open).
 
+**Reply status** (hub side, 15 Dec). The reply pill reads `status` events from the turn's own SSE stream (`POST /api/threads/:id/messages` or `/listen`): `label` (or `labelJa` for JP), `agentId`, `step`, `tool`. The first is always "Thinking…"; a quick reply sends only that. `done` or `error` clears it. Labels live in `apps/hub/status-labels.ts`. Thread messages from `GET /api/threads/:id` and `done` already carry `mood` and `mood_intensity`.
+
 ## Latency budget (phone on the same network)
 
 Measured on the simulator against the Mac's hub (7 Dec): heard 509 ms, first sentence 1886 ms, first audio 2457 ms.
