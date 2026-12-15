@@ -472,6 +472,21 @@ html[data-native="macos"] .topbar {
   filter: saturate(0.6);
 }
 
+/* The iPhone stage (stage.html?edge=none): no fade at the bottom and no dark edges, so she shows whole. */
+:root[data-edge="none"] .spotlight {
+  background:
+    radial-gradient(ellipse 34% 40% at 50% 34%, color-mix(in oklab, var(--glow) 22%, transparent), transparent 72%),
+    radial-gradient(ellipse 58% 62% at 50% 36%, color-mix(in oklab, var(--accent) 42%, transparent), transparent 76%),
+    radial-gradient(ellipse 30% 6% at 50% 84%, color-mix(in oklab, var(--glow) 26%, transparent), transparent 70%);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+:root[data-edge="none"] .stage-canvas {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 /* She fills the stage; everything else sits over her. */
 .figure {
   position: absolute;

@@ -77,6 +77,8 @@ declare global {
 const params = new URLSearchParams(location.search);
 const fps = Number(params.get("fps"));
 if (fps > 0 && fps < 60) capFrameRate(window, fps);
+// The iPhone draws its own see-through controls over her, so the page adds no fade or dark edge.
+if (params.get("edge") === "none") document.documentElement.dataset.edge = "none";
 
 function post(message: Record<string, unknown>) {
   try {

@@ -195,6 +195,7 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         parts.queryItems = [
             URLQueryItem(name: "fps", value: String(Int(fps.rounded()))),
             URLQueryItem(name: "agent", value: state.agentId),
+            URLQueryItem(name: "edge", value: "none"),
         ]
         guard let url = parts.url else { return }
         report("loading", url.absoluteString)
