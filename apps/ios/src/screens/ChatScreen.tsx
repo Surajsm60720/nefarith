@@ -4,7 +4,7 @@ import { LiquidGlassView } from 'nitro-ui-glass'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { createListDataSource, Image, Keyboard, List, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type ListRenderers, type TextInputRef } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
-import { Button, Callout, Face, Icon, sfSymbol, useTap } from '../components/ui'
+import { Button, Callout, Face, GlassBacking, Icon, sfSymbol, useTap } from '../components/ui'
 import { chatTheme, moodBubble, moodInfo, type ChatTheme } from '../companions'
 import { HubError, hubJson } from '../hub'
 import { loadMemories, loadNotes, loadReminders, memories as memoryApi, messageOf, notes as noteApi, reminders as reminderApi } from '../library'
@@ -275,7 +275,9 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
 
   const top = insets.top + HEADER
   const bottom = Math.max(insets.bottom, keyboard) + COMPOSER + space.l
-  // Where the composer's top edge sits: the sky is solid below it, then fades over FADE.
+  // Where the composer's top edge sits. Below it the sky only softens what passes under the
+  // composer's glass (iOS's scroll edge), so the glass has something to bend; the header keeps a
+  // solid band, since her name and mood aren't on glass.
   const dock = Math.max(insets.bottom, keyboard) + space.s + COMPOSER
 
   return (
@@ -314,7 +316,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         </View>
       ) : null}
 
-      {/* Her sky fades in under the header and the composer, so words never run under them. */}
+      {/* Her sky fades in under the header (solid) and the composer (soft), so words stay clear of both. */}
       <View
         isUserInteractionEnabled={false}
         layout={{ position: 'absolute', left: 0, right: 0, top: 0, height: top + FADE }}
@@ -323,7 +325,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
       <View
         isUserInteractionEnabled={false}
         layout={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: dock + FADE }}
-        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[2], 0), hex(theme.sky[2]), hex(theme.sky[2])], locations: [0, FADE / (dock + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
+        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[2], 0), hex(theme.sky[2], 0.6), hex(theme.sky[2], 0.92)], locations: [0, FADE / (dock + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
       />
       <ChatHeader
         top={insets.top}
@@ -404,7 +406,9 @@ function Composer({ threadId, agentId, name, theme }: { threadId: string; agentI
 
   return (
     <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 10, height: COMPOSER }}>
-      <View layout={{ flex: 1, height: 46, paddingHorizontal: 18, justifyContent: 'center' }} style={{ background: 0xffffff21, cornerRadius: 23 }}>
+      {/* The field floats on glass over her sky, as iOS's message bar does; the button stays her colour. */}
+      <View layout={{ flex: 1, height: 46, paddingHorizontal: 18, justifyContent: 'center' }}>
+        <GlassBacking radius={23} scheme="dark" />
         <View isUserInteractionEnabled={!listening} style={{ opacity: listening ? 0 : 1 }}>
           <TextInput ref={input} placeholder={`Message ${name}`} onTextChanged={(change) => setText(change.text)} layout={{ height: 44 }} />
         </View>
@@ -507,11 +511,12 @@ const EventCard = memo(function EventCard({ event, theme, actions }: { event: Ch
           <Text {...font.cardTitle} color={accent} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
             {event.title}
           </Text>
-          <View gestureRecognizers={undo} layout={{ height: 32, paddingHorizontal: 10, justifyContent: 'center' }} style={{ background: 0xffffff24, cornerRadius: 16 }}>
+          {/* The card is content (no glass); its Undo is a control, so it's a small glass capsule. */}
+          <LiquidGlassView interactive colorScheme="dark" gestureRecognizers={undo} style={{ cornerRadius: 16 }} layout={{ height: 32, paddingHorizontal: 12, justifyContent: 'center' }}>
             <Text {...font.button} color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
               Undo
             </Text>
-          </View>
+          </LiquidGlassView>
         </View>
         <Text {...font.subtitle} color={0xffffffff} iosRenderer="label">
           {event.text}

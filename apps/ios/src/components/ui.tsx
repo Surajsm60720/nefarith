@@ -471,6 +471,23 @@ export const Face = memo(function Face({ agent, size = 40 }: { agent: Agent; siz
   )
 })
 
+/**
+ * Liquid Glass as a layer behind a control's content (a field, a capsule), not its parent: text
+ * and fields inside the glass view lose their own colour. Controls and floating chrome only,
+ * never list rows or content cards (DESIGN-SYSTEM.md › Glass).
+ */
+export function GlassBacking({ radius, scheme, tint }: { radius: number; scheme: 'dark' | 'light'; tint?: number }) {
+  return (
+    <LiquidGlassView
+      colorScheme={scheme}
+      tintColor={tint}
+      isUserInteractionEnabled={false}
+      style={{ cornerRadius: radius }}
+      layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }}
+    />
+  )
+}
+
 /** Two companions for a roundtable row: the speaker over the first of the rest. */
 export function Duo({ first, second, size = 44 }: { first: Agent; second: Agent; size?: number }) {
   const palette = usePalette()

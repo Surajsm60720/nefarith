@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Keyboard, ScrollView, ScrollViewContent, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type TextInputRef, type ViewRef } from 'nitro-ui-renderer'
 import { space } from '../theme'
 import { font } from '../typeScale'
-import { Backdrop, Icon, usePalette, useTap } from './ui'
+import { Backdrop, GlassBacking, Icon, usePalette, useTap } from './ui'
 
 /**
  * Pieces the Library, its lists and their edit sheets share, in the look of ui.tsx: glass
@@ -129,7 +129,7 @@ export function Chip({ label, on, tint, count, onPress, symbol }: { label: strin
 }
 
 /**
- * A search field with a magnifying glass. While it has text, a clear button empties it
+ * A search field with a magnifying glass, on glass like the system's search bar. While it has text, a clear button empties it
  * and puts the keyboard away (pages here can't dismiss it by scrolling).
  */
 export function SearchField({ placeholder, onChange }: { placeholder: string; onChange: (text: string) => void }) {
@@ -143,7 +143,8 @@ export function SearchField({ placeholder, onChange }: { placeholder: string; on
     void Keyboard.dismiss()
   })
   return (
-    <View style={{ cornerRadius: 20, background: palette.fill }} layout={{ height: 40, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: 12 }}>
+    <View layout={{ height: 40, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: 12 }}>
+      <GlassBacking radius={20} scheme={palette.glass} />
       <Icon name="magnifyingglass" size={17} color={palette.secondary} />
       <TextInput
         ref={input}

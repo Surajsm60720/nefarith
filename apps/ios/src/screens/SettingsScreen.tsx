@@ -92,7 +92,7 @@ export function SettingsScreen() {
         <Row
           title="Connection"
           detail={timings ? `Last reply: ${timings}` : 'Check how fast your Mac answers'}
-          right={<Button title={checking ? 'Checking…' : 'Check'} small disabled={checking} onPress={() => void check()} />}
+          right={<Button title={checking ? 'Checking…' : 'Check'} small glass disabled={checking} onPress={() => void check()} />}
           last
         />
       </Section>
@@ -105,7 +105,7 @@ export function SettingsScreen() {
             mic === 'granted' ? (
               <Icon name="checkmark.circle.fill" size={20} color={palette.good} />
             ) : (
-              <Button title={mic === 'denied' ? 'Open Settings' : 'Allow'} small onPress={() => void askMic()} />
+              <Button title={mic === 'denied' ? 'Open Settings' : 'Allow'} small glass onPress={() => void askMic()} />
             )
           }
         />
@@ -147,7 +147,7 @@ export function SettingsScreen() {
   )
 }
 
-/** Her colour marks, overlapping, for the Nicknames row. */
+/** Their faces, overlapping, for the Nicknames row. */
 function FaceStack({ agents }: { agents: Agent[] }) {
   const palette = usePalette()
   return (
@@ -188,7 +188,7 @@ function ActionButtonSection({ lastUsed }: { lastUsed: number }) {
       <Step n={1} text="Open Settings › Action Button." />
       <Step n={2} text="Swipe to Controls, then choose Nefarith › Talk to Nefarith." />
       <View layout={{ flexDirection: 'row' }}>
-        <Button title="Open Settings" small onPress={() => void Linking.openURL('App-prefs:')} />
+        <Button title="Open Settings" small glass onPress={() => void Linking.openURL('App-prefs:')} />
       </View>
     </View>
   )
