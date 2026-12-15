@@ -340,6 +340,14 @@ final class TalkEngine {
         }
         // Sent: a firm tap, like letting go of a walkie-talkie.
         Haptics.play(.rigid)
+        #if DEBUG
+        if TalkTestHook.dry {
+            // Simulator check: the turn ends here, nothing goes to the hub.
+            TalkDiagnostics.log("dry run: \(samples.count) samples not sent")
+            samples = []
+            return endSession()
+        }
+        #endif
         let wav = WAV.encode(samples)
         samples = []
         spokeEndAt = CACurrentMediaTime()
@@ -1309,12 +1317,37 @@ extension TalkEngine {
 /// `-NefTalkTestWav a.wav,b.wav` starts a hands-free conversation a few seconds after launch,
 /// reading the files in place of the mic (one per turn, then silence ends it). Nothing happens
 /// without both.
+///
+/// Debug builds only: `-NefTalkDry YES` ends each turn where it would post to the hub (for
+/// checking live words, haptics and the Live Activity without writing to a real chat), logging
+/// the live words; `-NefTalkActivity YES` starts the way the Action button does, Live Activity
+/// included (`simctl privacy grant microphone` first).
 public enum TalkTestHook {
+    #if DEBUG
+    static let dry = UserDefaults.standard.bool(forKey: "NefTalkDry")
+    #endif
+
     @MainActor public static func start() {
         let defaults = UserDefaults.standard
         guard let thread = defaults.string(forKey: "NefTalkThread"), defaults.string(forKey: "NefTalkTestWav") != nil else { return }
+        #if DEBUG
+        if dry {
+            _ = TalkEngine.shared.addListener { name, data in
+                if name == "liveWords" { TalkDiagnostics.log("dry run: liveWords \(data)") }
+            }
+        }
+        #endif
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            MainActor.assumeIsolated { TalkEngine.shared.listen(threadId: thread, handsFree: true) }
+            MainActor.assumeIsolated {
+                #if DEBUG
+                if defaults.bool(forKey: "NefTalkActivity"), #available(iOS 16.2, *) {
+                    HubStore.threadId = thread
+                    do { try TalkLauncher.startFromIntent(inForeground: true) } catch { TalkDiagnostics.log("test activity: \(error)") }
+                    return
+                }
+                #endif
+                TalkEngine.shared.listen(threadId: thread, handsFree: true)
+            }
         }
     }
 }

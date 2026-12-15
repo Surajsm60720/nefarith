@@ -123,8 +123,8 @@ private struct LockScreenCard: View {
     }
 }
 
-/// Her mark: a disc lit in her colour with her initial in night ink (the app's `Emblem`, the
-/// Mac's `CompanionEmblem`). Face stills from the stage can't ship in the app (model licences).
+/// Her mark: a disc lit in her colour, as the app's screens draw it until faces exist. Face
+/// stills from her model can't ship in the app (the model licences).
 private struct HerMark: View {
     let agentId: String
 
@@ -135,9 +135,6 @@ private struct HerMark: View {
             ZStack {
                 Circle().fill(LinearGradient(colors: [glow.mix(with: .white, by: 0.25), glow], startPoint: .top, endPoint: .bottom))
                 Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
-                Text(CastLook.name(agentId).prefix(1))
-                    .font(.system(size: side * 0.44, weight: .bold))
-                    .foregroundStyle(Color(red: 0x14 / 255, green: 0x12 / 255, blue: 0x1B / 255))
             }
             .frame(width: side, height: side)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -20,7 +20,8 @@ final class LiveWords {
     /// Bumped by every start and stop: late results from an earlier listen are dropped.
     private var serial = 0
     private static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
-    /// `-NefLiveWordsServer YES` (simulator checks only): allow Apple's server where the device has no on-device model.
+    /// `-NefLiveWordsServer YES` (simulator checks only, whose on-device models often fail to
+    /// load): use Apple's server instead.
     private static let allowServer = UserDefaults.standard.bool(forKey: "NefLiveWordsServer")
 
     // MARK: Language
@@ -98,7 +99,7 @@ final class LiveWords {
         let locale = Self.locale
         let made = recognizer?.locale.identifier == locale.identifier ? recognizer : SFSpeechRecognizer(locale: locale)
         guard let made, made.isAvailable else { return }
-        let onDevice = made.supportsOnDeviceRecognition
+        let onDevice = made.supportsOnDeviceRecognition && !Self.allowServer
         guard onDevice || Self.allowServer else {
             TalkDiagnostics.log("live words: no on-device model for \(locale.identifier)")
             return
@@ -112,7 +113,11 @@ final class LiveWords {
         self.request = request
         last = ""
         let token = serial
-        task = made.recognitionTask(with: request) { [weak self] result, _ in
+        task = made.recognitionTask(with: request) { [weak self] result, error in
+            if let error = error as NSError?, error.code != 216, error.code != 301 {
+                // 216/301: cancelled by `stop`. Anything else: say why, never what was said.
+                TalkDiagnostics.log("live words stopped: \(error.domain) \(error.code)")
+            }
             guard let text = result?.bestTranscription.formattedString else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
