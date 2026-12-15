@@ -21,6 +21,21 @@ describe('pairLines', () => {
       { line: '早めに寝ること。', gloss: 'Get to bed early.' },
     ])
   })
+  it('pairs the spoken pieces when the sentences don’t match but the pieces do', () => {
+    const reply = 'おつかれさま。今日は本当に疲れたんだね。 まずは、ごはんを軽くでいいから食べて、水を飲んで。 何か考える必要はないから、今夜はゆっくりしよう。'
+    const gloss = "Good work today. You must have been really tired.\n\nFirst, eat something light, and drink some water.\n\nYou don't have to think about anything. Let's take it easy tonight."
+    expect(pairLines(reply, gloss)).toEqual([
+      { line: 'おつかれさま。今日は本当に疲れたんだね。', gloss: 'Good work today. You must have been really tired.' },
+      { line: 'まずは、ごはんを軽くでいいから食べて、水を飲んで。', gloss: 'First, eat something light, and drink some water.' },
+      { line: '何か考える必要はないから、今夜はゆっくりしよう。', gloss: "You don't have to think about anything. Let's take it easy tonight." },
+    ])
+  })
+  it('keeps spaces inside a Japanese line', () => {
+    expect(pairLines('LifeOS の予定を見たよ。 明日は空いてる。', 'I checked LifeOS.\nTomorrow is free.')).toEqual([
+      { line: 'LifeOS の予定を見たよ。', gloss: 'I checked LifeOS.' },
+      { line: '明日は空いてる。', gloss: 'Tomorrow is free.' },
+    ])
+  })
   it('puts the whole English under the whole reply when they don’t match', () => {
     expect(pairLines('ゆっくりお風呂に入って。早めに寝ること。', 'Have a long bath and get to bed early.')).toEqual([
       { line: 'ゆっくりお風呂に入って。早めに寝ること。', gloss: 'Have a long bath and get to bed early.' },
