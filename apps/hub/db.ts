@@ -39,6 +39,28 @@ export type ThreadSummary = Thread & {
   message_count: number;
 };
 
+/** How much of a chat's newest message the Chats list gets, and how many reply moods. */
+export const PREVIEW_CHARS = 120;
+export const MOOD_STRIP = 12;
+
+/** A chat's last line and mood strip for the Chats list (`threadPreviews`, GET /api/threads). */
+export type ThreadPreview = {
+  preview: string;
+  preview_role: Message["role"];
+  preview_agent_id: string | null;
+  /** The last up-to-12 replies' moods, oldest first. */
+  moods: (string | null)[];
+};
+
+/** One line, at most PREVIEW_CHARS, cut at a word with an ellipsis. */
+export function previewText(content: string): string {
+  const flat = content.replace(/\s+/g, " ").trim();
+  if (flat.length <= PREVIEW_CHARS) return flat;
+  const cut = flat.slice(0, PREVIEW_CHARS - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > PREVIEW_CHARS * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 /** A chat found by search (`searchThreads`): the newest matching message rides along. */
 export type ThreadSearchHit = Thread & {
   last_active_at: string;
@@ -250,6 +272,45 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
            ORDER BY t.updated_at DESC`,
         )
         .all() as ThreadSummary[];
+    },
+
+    /**
+     * For the Chats list, in one query: each chat's newest message (cut to `PREVIEW_CHARS`, its role and
+     * companion) and the moods of its last `MOOD_STRIP` replies, oldest first (null where a reply had none).
+     * Chats with no messages are left out.
+     */
+    threadPreviews(): Map<string, ThreadPreview> {
+      const rows = db
+        .prepare(
+          `WITH ranked AS (
+             SELECT m.thread_id, m.role, m.agent_id, m.content, m.mood, m.created_at, m.rowid AS r,
+                    ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.rowid DESC) AS n,
+                    ROW_NUMBER() OVER (PARTITION BY m.thread_id, m.role ORDER BY m.created_at DESC, m.rowid DESC) AS nr
+             FROM messages m JOIN threads t ON t.id = m.thread_id
+             WHERE t.deleted_at IS NULL
+           )
+           SELECT thread_id, role, agent_id, mood, n, nr,
+                  CASE WHEN n = 1 THEN substr(content, 1, ?) END AS content
+           FROM ranked
+           WHERE n = 1 OR (role = 'assistant' AND nr <= ?)
+           ORDER BY thread_id, created_at ASC, r ASC`,
+        )
+        .all(PREVIEW_CHARS * 2, MOOD_STRIP) as { thread_id: string; role: Message["role"]; agent_id: string | null; mood: string | null; n: number; nr: number; content: string | null }[];
+      const previews = new Map<string, ThreadPreview>();
+      for (const row of rows) {
+        let entry = previews.get(row.thread_id);
+        if (!entry) {
+          entry = { preview: "", preview_role: row.role, preview_agent_id: null, moods: [] };
+          previews.set(row.thread_id, entry);
+        }
+        if (row.n === 1) {
+          entry.preview = previewText(row.content ?? "");
+          entry.preview_role = row.role;
+          entry.preview_agent_id = row.agent_id;
+        }
+        if (row.role === "assistant" && row.nr <= MOOD_STRIP) entry.moods.push(row.mood ?? null);
+      }
+      return previews;
     },
 
     /**

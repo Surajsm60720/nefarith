@@ -181,6 +181,59 @@ describe("fastify routes", () => {
     assert.equal(unquoted.statusCode, 400);
   });
 
+  it("lists each chat with its last line and the moods of its last 12 replies, oldest first (15 Dec)", async () => {
+    const id = (await app.inject({ method: "POST", url: "/api/threads", payload: { title: "Strip" } })).json().thread.id as string;
+    const empty = (await app.inject({ method: "POST", url: "/api/threads", payload: { title: "Empty" } })).json().thread.id as string;
+    const base = Date.parse("2026-12-15T09:00:00.000Z");
+    const at = (i: number) => new Date(base + i * 1000).toISOString();
+    for (let i = 0; i < 14; i++) {
+      db.addMessage({ id: `s-u${i}`, thread_id: id, role: "user", content: `ask ${i}`, emotion: null, model: null, sentences: null, agent_id: null, created_at: at(i * 2) });
+      db.addMessage({ id: `s-a${i}`, thread_id: id, role: "assistant", content: `reply ${i}`, emotion: null, model: null, sentences: null, agent_id: "yuri", mood: i === 13 ? null : `m${i}`, mood_intensity: 0.5, created_at: at(i * 2 + 1) });
+    }
+    const long = `${"word ".repeat(60)}end`;
+    db.addMessage({ id: "s-last", thread_id: id, role: "user", content: long, emotion: null, model: null, sentences: null, agent_id: null, created_at: at(40) });
+    const res = await app.inject({ method: "GET", url: "/api/threads" });
+    type Row = { id: string; title: string; preview: string; preview_role: string | null; preview_agent_id: string | null; moods: (string | null)[] };
+    const rows = (res.json() as { threads: Row[] }).threads;
+    const strip = rows.find((row) => row.id === id)!;
+    assert.equal(strip.title, "Strip");
+    assert.equal(strip.preview_role, "user");
+    assert.equal(strip.preview_agent_id, null);
+    assert.ok(strip.preview.length <= 120 && strip.preview.endsWith("…"), strip.preview);
+    assert.deepEqual(strip.moods, ["m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", null]);
+    assert.deepEqual(
+      (({ preview, preview_role, preview_agent_id, moods }) => ({ preview, preview_role, preview_agent_id, moods }))(rows.find((row) => row.id === empty)!),
+      { preview: "", preview_role: null, preview_agent_id: null, moods: [] },
+    );
+  });
+
+  it("saves a reply to memory with her, the chat and the line, and lists the line it came from (15 Dec)", async () => {
+    const id = (await app.inject({ method: "POST", url: "/api/threads", payload: { title: "Save" } })).json().thread.id as string;
+    db.addMessage({ id: "mem-a1", thread_id: id, role: "assistant", content: "Your sister's birthday is 3 March.", emotion: null, model: null, sentences: null, agent_id: "sonora", created_at: new Date().toISOString() });
+    const saved = await app.inject({
+      method: "POST",
+      url: "/api/memories",
+      payload: { content: "Sister's birthday is 3 March.", agentId: "sonora", threadId: id, messageId: "mem-a1" },
+    });
+    assert.equal(saved.statusCode, 201, saved.body);
+    const memory = (saved.json() as { memory: { id: number; agent_id: string | null; thread_id: string | null } }).memory;
+    assert.equal(memory.agent_id, "sonora");
+    assert.equal(memory.thread_id, id);
+    const listed = (await app.inject({ method: "GET", url: "/api/memories" })).json() as { memories: { id: number; message_id: string | null }[] };
+    assert.equal(listed.memories.find((row) => row.id === memory.id)?.message_id, "mem-a1");
+    // A line from another chat, or one that isn't there, is left off; an unknown companion is refused.
+    const stray = await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Likes oolong.", threadId: id, messageId: "nope" } });
+    assert.equal(stray.statusCode, 201);
+    assert.equal(listed.memories.length >= 1, true);
+    const strayId = (stray.json() as { memory: { id: number } }).memory.id;
+    const again = (await app.inject({ method: "GET", url: "/api/memories" })).json() as { memories: { id: number; message_id: string | null }[] };
+    assert.equal(again.memories.find((row) => row.id === strayId)?.message_id, null);
+    assert.equal((await app.inject({ method: "POST", url: "/api/memories", payload: { content: "x y z", agentId: "nobody" } })).statusCode, 400);
+    // Without them it saves as before: nobody's, no chat.
+    const plain = (await app.inject({ method: "POST", url: "/api/memories", payload: { content: "Prefers tea." } })).json() as { memory: { agent_id: string | null; thread_id: string | null } };
+    assert.deepEqual([plain.memory.agent_id, plain.memory.thread_id], [null, null]);
+  });
+
   it("records handoffs in usage events and daily summary", async () => {
     const created = await app.inject({
       method: "POST",

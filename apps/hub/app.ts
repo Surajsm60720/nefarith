@@ -113,7 +113,15 @@ const memoryQuery = z.object({
   kind: z.preprocess(blankToUndefined, memoryKind.optional()),
   status: z.preprocess(blankToUndefined, z.enum(MEMORY_STATUSES).optional()),
 });
-const memoryBody = z.object({ content: memoryContent, kind: memoryKind.optional(), key: memoryKey.optional() });
+const memoryBody = z.object({
+  content: memoryContent,
+  kind: memoryKind.optional(),
+  key: memoryKey.optional(),
+  // A reply saved from the chat (the iPhone's Save to memory): whose it was, and where.
+  agentId: z.string().trim().refine(isAgentId, "agentId must be a known companion").optional(),
+  threadId: z.string().trim().min(1).max(64).optional(),
+  messageId: z.string().trim().min(1).max(64).optional(),
+});
 const memoryPatch = z
   .object({
     content: memoryContent.optional(),
@@ -551,7 +559,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   });
 
   app.get("/api/threads", async () => {
-    return { threads: db.listThreads() };
+    // Each row with its last line and mood strip for the Chats list (one query for all chats).
+    const previews = db.threadPreviews();
+    const empty = { preview: "", preview_role: null, preview_agent_id: null, moods: [] };
+    return { threads: db.listThreads().map((thread) => ({ ...thread, ...(previews.get(thread.id) ?? empty) })) };
   });
 
   app.post("/api/threads", async (request, reply) => {
@@ -1022,7 +1033,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   app.get("/api/memories", async (request, reply) => {
     const parsed = memoryQuery.safeParse(request.query ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
-    return { memories: db.memory.list(parsed.data) };
+    return { memories: db.memory.listWithMessages(parsed.data) };
   });
 
   app.post("/api/memories", async (request, reply) => {
@@ -1030,6 +1041,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error) });
     const key = keyFor(parsed.data.kind, parsed.data.key);
     if (!key.ok) return reply.code(400).send({ error: key.error });
+    // A chat or line that isn't there (deleted, mistyped) is left off rather than refused.
+    const threadId = parsed.data.threadId && db.getThread(parsed.data.threadId) ? parsed.data.threadId : null;
+    const message = parsed.data.messageId ? db.getMessage(parsed.data.messageId) : undefined;
+    const messageId = message && (!threadId || message.thread_id === threadId) ? message.id : null;
     let saved: SaveResult;
     try {
       saved = db.memory.save({
@@ -1037,7 +1052,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
         kind: key.key ? "preference" : (parsed.data.kind ?? "fact"),
         key: key.key,
         status: "active",
-        agentId: null,
+        agentId: parsed.data.agentId ?? null,
+        threadId: threadId ?? message?.thread_id ?? null,
+        messageId,
         origin: "owner",
         now: new Date().toISOString(),
       });
