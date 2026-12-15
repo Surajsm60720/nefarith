@@ -5,6 +5,7 @@ import { stageAgentFor } from './components/stage/stageHold'
 import { onHubEvent } from './sync'
 import { talk } from './talk'
 import { isJapanese } from './typeScale'
+import { haptic, setLiveWordsLanguage } from './native'
 
 /**
  * The app's state, in one small store the screens read with `useApp`. The voice comes from
@@ -285,6 +286,8 @@ talk.addOnEventListener((name, data) => {
         setVoice({ reply: { text: payload.content, messageId, agentId: author, gloss: null }, status: null, ...(state.voice.phase !== 'speaking' ? { caption: payload.content } : {}) })
         if (messageId) void glossFor(messageId, payload.content)
       }
+      // She set a reminder this turn: a light confirmation, as when you save something.
+      if (Array.isArray((payload.reminders as { set?: unknown[] } | undefined)?.set) && (payload.reminders as { set: unknown[] }).set.length) haptic('success')
       set({ turns: state.turns + 1 })
       break
     }
@@ -380,6 +383,7 @@ export async function refreshConnection(options: { periodic?: boolean } = {}): P
   if (connection.state === 'online' && (!options.periodic || !wasOnline)) {
     void loadAgents()
     void ensureThread()
+    void loadReplyLanguage()
   }
   return connection
 }
@@ -389,6 +393,7 @@ export async function refreshConnection(options: { periodic?: boolean } = {}): P
 onHubEvent((event) => {
   if (state.connection.state !== 'online') return
   if (event.name === 'names' || event.name === 'resync') void loadAgents()
+  if (event.name === 'settings' || event.name === 'resync') void loadReplyLanguage()
   if (event.name === 'resync') {
     void ensureThread()
   } else if (event.name === 'threads') {
@@ -416,6 +421,17 @@ async function loadAgents() {
     }
   } catch {
     // Keep the built-in cast.
+  }
+}
+
+/** Live words listen for the reply language (Settings › Language), kept natively for the Action button too. */
+async function loadReplyLanguage() {
+  try {
+    const body = await hubJson<{ replyLanguage?: { value?: string } }>('/api/settings')
+    const value = body.replyLanguage?.value
+    if (value === 'auto' || value === 'en' || value === 'jp') setLiveWordsLanguage(value)
+  } catch {
+    // The engine keeps the last one.
   }
 }
 
