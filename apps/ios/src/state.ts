@@ -4,6 +4,7 @@ import { checkConnection, currentHub, hubJson, type Connection } from './hub'
 import { stageAgentFor } from './components/stage/stageHold'
 import { onHubEvent } from './sync'
 import { talk } from './talk'
+import { isJapanese } from './typeScale'
 
 /**
  * The app's state, in one small store the screens read with `useApp`. The voice comes from
@@ -25,6 +26,12 @@ export type Notice = { kind: string; text: string; at: number }
 
 export type Timing = { heard?: number; firstSentence?: number; firstAudio?: number; done?: number }
 
+/** Her whole reply, as it streams in and once it's done (`messageId` then), with its English under Japanese. */
+export type Reply = { text: string; messageId: string | null; agentId: string | null; gloss: string | null }
+
+/** What she's doing before her reply starts: the hub's `status` event ("Checking your calendar…"). */
+export type WorkStatus = { agentId: string | null; label: string; labelJa: string | null; step: number; total: number | null }
+
 export type Voice = {
   phase: Phase
   /** Who is talking or about to. */
@@ -43,6 +50,12 @@ export type Voice = {
   touch: boolean
   notice: Notice | null
   timing: Timing | null
+  /** Her latest reply (this turn's as it streams, else the last one in the chat). */
+  reply: Reply | null
+  /** Her working step, from your words arriving until her reply starts. */
+  status: WorkStatus | null
+  /** What you're saying, recognised on the phone while it listens (a preview; `heard` is the real one). */
+  liveWords: string
 }
 
 export type AppState = {
@@ -81,7 +94,20 @@ const FALLBACK_AGENTS: Agent[] = [
 
 const storage = new MMKV({ id: 'nefarith' })
 
-const idleVoice: Voice = { phase: 'idle', agentId: null, caption: '', emotion: 'default', conversing: false, heard: '', touch: false, notice: null, timing: null }
+const idleVoice: Voice = {
+  phase: 'idle',
+  agentId: null,
+  caption: '',
+  emotion: 'default',
+  conversing: false,
+  heard: '',
+  touch: false,
+  notice: null,
+  timing: null,
+  reply: null,
+  status: null,
+  liveWords: '',
+}
 
 const initialHub = currentHub()
 
@@ -176,7 +202,7 @@ talk.addOnEventListener((name, data) => {
       if (phase === 'idle' || phase === 'listening') voiceOver()
       if (phase === 'listening') {
         streaming = ''
-        setVoice({ phase, heard: '', caption: '', conversing: true, touch: false })
+        setVoice({ phase, heard: '', caption: '', conversing: true, touch: false, status: null, liveWords: '' })
       } else {
         // `touch` only lives while a touch line is speaking; any other phase ends it, so it can't
         // linger into a reply.
@@ -185,9 +211,30 @@ talk.addOnEventListener((name, data) => {
       break
     }
     case 'heard':
+      // A new turn: what streams next is her answer to this.
+      streaming = ''
       setVoice({ heard: String(payload.text ?? '') })
       break
+    case 'liveWords':
+      if (state.voice.phase === 'listening' || payload.final) setVoice({ liveWords: String(payload.text ?? '') })
+      break
+    case 'status': {
+      const agentId = payload.agentId ? String(payload.agentId) : null
+      // Only before her reply starts, and only hers while someone else is still on stage.
+      if (!onStageNow(agentId) || (state.voice.reply?.messageId === null && streaming.length > 0)) break
+      setVoice({
+        status: {
+          agentId,
+          label: String(payload.label ?? ''),
+          labelJa: typeof payload.labelJa === 'string' ? payload.labelJa : null,
+          step: typeof payload.step === 'number' ? payload.step : 1,
+          total: typeof payload.total === 'number' ? payload.total : null,
+        },
+      })
+      break
+    }
     case 'user':
+      streaming = ''
       if (typeof payload.content === 'string') setVoice({ heard: payload.content })
       break
     case 'agent': {
@@ -197,7 +244,7 @@ talk.addOnEventListener((name, data) => {
       // Her voice is on its way: she waits for it before taking the stage.
       if (payload.speechId) voiceComing = true
       if (id) {
-        setVoice({ agentId: id })
+        setVoice({ agentId: id, ...(onStageNow(id) ? { reply: { text: '', messageId: null, agentId: id, gloss: null } } : {}) })
         if (id !== state.activeAgentId) setActiveAgent(id)
       }
       break
@@ -212,7 +259,9 @@ talk.addOnEventListener((name, data) => {
       // The reply as it is written, shown until her voice catches up (or when she isn't speaking),
       // and never under someone else still on stage.
       streaming += String(payload.text ?? '')
-      if (state.voice.phase !== 'speaking' && onStageNow(writing)) setVoice({ caption: streaming })
+      if (onStageNow(writing)) {
+        setVoice({ reply: { text: streaming, messageId: null, agentId: writing, gloss: null }, status: null, ...(state.voice.phase !== 'speaking' ? { caption: streaming } : {}) })
+      }
       break
     case 'clip': {
       // The moment her clip starts sounding: she is on stage, with this line and face.
@@ -231,7 +280,11 @@ talk.addOnEventListener((name, data) => {
       const active = payload.activeAgentId ? String(payload.activeAgentId) : null
       if (active && active !== state.activeAgentId) setActiveAgent(active)
       const author = typeof payload.agent_id === 'string' ? payload.agent_id : writing
-      if (state.voice.phase !== 'speaking' && onStageNow(author) && typeof payload.content === 'string') setVoice({ caption: payload.content })
+      if (onStageNow(author) && typeof payload.content === 'string') {
+        const messageId = typeof payload.id === 'string' ? payload.id : null
+        setVoice({ reply: { text: payload.content, messageId, agentId: author, gloss: null }, status: null, ...(state.voice.phase !== 'speaking' ? { caption: payload.content } : {}) })
+        if (messageId) void glossFor(messageId, payload.content)
+      }
       set({ turns: state.turns + 1 })
       break
     }
@@ -247,7 +300,7 @@ talk.addOnEventListener((name, data) => {
       break
     case 'ended':
       voiceOver()
-      setVoice({ phase: 'idle', conversing: false, touch: false })
+      setVoice({ phase: 'idle', conversing: false, touch: false, status: null })
       break
     case 'link':
       if (linkHandlers.size) {
@@ -267,6 +320,40 @@ export function onLink(handler: () => void): () => void {
   linkHandlers.add(handler)
   return () => {
     linkHandlers.delete(handler)
+  }
+}
+
+// MARK: Her last reply, and its English
+
+const glossAsked = new Set<string>()
+
+/** English under a Japanese reply: the hub translates once and keeps it (`POST /api/messages/:id/gloss`). */
+async function glossFor(messageId: string, text: string) {
+  if (!isJapanese(text) || glossAsked.has(messageId)) return
+  glossAsked.add(messageId)
+  try {
+    const body = await hubJson<{ gloss?: string | null }>(`/api/messages/${messageId}/gloss`, { method: 'POST', body: {} })
+    if (body.gloss && state.voice.reply?.messageId === messageId) setVoice({ reply: { ...state.voice.reply, gloss: body.gloss } })
+  } catch {
+    // No English this time; a later look may try again.
+    glossAsked.delete(messageId)
+  }
+}
+
+type ThreadMessages = { messages: { id: string; role: string; content: string; agent_id: string | null }[]; glosses?: Record<string, string> }
+
+/** The pill shows her last reply in this chat until she says something new. */
+async function loadLastReply(threadId: string) {
+  try {
+    const body = await hubJson<ThreadMessages>(`/api/threads/${threadId}`)
+    if (state.threadId !== threadId || state.voice.phase !== 'idle' || state.voice.reply?.text) return
+    const last = [...body.messages].reverse().find((message) => message.role === 'assistant')
+    if (!last) return
+    const gloss = body.glosses?.[last.id] ?? null
+    setVoice({ reply: { text: last.content, messageId: last.id, agentId: last.agent_id, gloss } })
+    if (!gloss) void glossFor(last.id, last.content)
+  } catch {
+    // The pill stays empty until she speaks.
   }
 }
 
@@ -363,10 +450,12 @@ export async function newThread(roundtable = false): Promise<string | null> {
 }
 
 export function setThread(threadId: string, agentId?: string | null) {
+  const changed = threadId !== state.threadId
   storage.set('threadId', threadId)
   talk.setThread(threadId)
-  set({ threadId })
+  set({ threadId, ...(changed ? { voice: { ...state.voice, reply: null } } : {}) })
   if (agentId) setActiveAgent(agentId)
+  if (changed || !state.voice.reply) void loadLastReply(threadId)
 }
 
 function setActiveAgent(agentId: string) {
