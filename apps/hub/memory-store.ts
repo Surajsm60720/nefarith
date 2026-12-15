@@ -147,7 +147,7 @@ function ensureColumn(db: DatabaseSync, column: string, ddl: string) {
 /**
  * What the API and turns see. `pending_key` (the key a proposal takes when
  * accepted) shows as its key; `message_id` (the reply that wrote the row)
- * stays inside the hub.
+ * stays out of turns and reaches clients only through `listWithMessages`.
  */
 const COLUMNS = `id, content, kind, status, COALESCE(key, pending_key) AS key, agent_id, thread_id, created_at, updated_at, previous_content, corrected_at`;
 const M_COLUMNS = `m.id, m.content, m.kind, m.status, COALESCE(m.key, m.pending_key) AS key, m.agent_id, m.thread_id, m.created_at, m.updated_at, m.previous_content, m.corrected_at`;
@@ -498,6 +498,16 @@ export function createMemoryStore(db: DatabaseSync) {
     },
 
     /** Newest first. Without a status, everything except archived. */
+    /** As `list`, each row with `message_id`: the reply that wrote it (null when the owner did), for GET /api/memories. */
+    listWithMessages(args: { kind?: MemoryKind; status?: MemoryStatus; limit?: number } = {}): (Memory & { message_id: string | null })[] {
+      const rows = this.list(args);
+      if (!rows.length) return [];
+      const found = new Map(
+        (db.prepare(`SELECT id, message_id FROM memories WHERE id IN (${rows.map(() => "?").join(", ")})`).all(...rows.map((row) => row.id)) as { id: number; message_id: string | null }[]).map((row) => [row.id, row.message_id]),
+      );
+      return rows.map((row) => ({ ...row, message_id: found.get(row.id) ?? null }));
+    },
+
     list(args: { kind?: MemoryKind; status?: MemoryStatus; limit?: number } = {}): Memory[] {
       const where: string[] = [];
       const params: (string | number)[] = [];

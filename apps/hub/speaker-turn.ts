@@ -889,6 +889,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ownerText: content,
       agentId: speaker.id,
       threadId: thread.id,
+      messageId: assistantId,
       listedIds: new Set((listed ?? []).map((reminder) => reminder.id)),
       timeZone: zone,
       outsideText,

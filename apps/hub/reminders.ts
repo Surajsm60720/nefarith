@@ -42,6 +42,8 @@ export type Reminder = {
   cancelled_at: string | null;
   /** Who said it when it fired: the companion on stage in its chat then, not necessarily the setter. */
   spoken_by: string | null;
+  /** Her reply that set it (null: set from a panel, or before 15 Dec). The chat places its card after that line. */
+  set_message_id: string | null;
 };
 
 const MINUTE_MS = 60_000;
@@ -65,7 +67,7 @@ export type ReminderUpdateResult =
   | { ok: true; reminder: Reminder }
   | { ok: false; error: "not-found" | "not-pending" | "not-cancelled" | "expired" | "cancelled" };
 
-const COLUMNS = "id, text, due_at, thread_id, agent_id, created_at, status, fired_at, seen_at, late, message_id, cancelled_at, spoken_by";
+const COLUMNS = "id, text, due_at, thread_id, agent_id, created_at, status, fired_at, seen_at, late, message_id, cancelled_at, spoken_by, set_message_id";
 
 export function createReminderStore(db: DatabaseSync) {
   db.exec(`
@@ -89,6 +91,8 @@ export function createReminderStore(db: DatabaseSync) {
   // Added after the first release: who said it when it fired.
   const columns = (db.prepare(`PRAGMA table_info(reminders)`).all() as { name: string }[]).map((column) => column.name);
   if (!columns.includes("spoken_by")) db.exec(`ALTER TABLE reminders ADD COLUMN spoken_by TEXT`);
+  // 15 Dec: the reply that set it, so a chat can place its card.
+  if (!columns.includes("set_message_id")) db.exec(`ALTER TABLE reminders ADD COLUMN set_message_id TEXT`);
 
   const get = (id: number): Reminder | null =>
     (db.prepare(`SELECT ${COLUMNS} FROM reminders WHERE id = ?`).get(id) as Reminder | undefined) ?? null;
@@ -97,13 +101,13 @@ export function createReminderStore(db: DatabaseSync) {
   return {
     get,
 
-    add(args: { text: string; dueAt: string; threadId?: string | null; agentId?: string | null; now: string }): Reminder {
+    add(args: { text: string; dueAt: string; threadId?: string | null; agentId?: string | null; messageId?: string | null; now: string }): Reminder {
       const row = db
         .prepare(
-          `INSERT INTO reminders (text, due_at, thread_id, agent_id, created_at, status)
-           VALUES (?, ?, ?, ?, ?, 'pending') RETURNING id`,
+          `INSERT INTO reminders (text, due_at, thread_id, agent_id, created_at, status, set_message_id)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?) RETURNING id`,
         )
-        .get(args.text, args.dueAt, args.threadId ?? null, args.agentId ?? null, args.now) as { id: number };
+        .get(args.text, args.dueAt, args.threadId ?? null, args.agentId ?? null, args.now, args.messageId ?? null) as { id: number };
       return get(row.id)!;
     },
 
@@ -627,6 +631,8 @@ export function createReminderToolbox(args: {
   ownerText: string;
   agentId: string;
   threadId: string;
+  /** Her reply's id (it's saved under this when it ends): kept on what she sets, so the chat can place it. */
+  messageId?: string;
   /** Reminder ids this turn's context listed: the only ones she may cancel. */
   listedIds: Set<number>;
   timeZone?: string;
@@ -676,7 +682,7 @@ export function createReminderToolbox(args: {
       const when = localWhen(time.dueMs, nowMs, timeZone);
       if (!args.hold) return refused(`this turn read ${read}, so nothing is set from it on your word; tell them what you'd set, and they can ask again`);
       args.hold(`a reminder “${text}” ${when}`, () => {
-        const kept = db.reminders.add({ text, dueAt, threadId, agentId, now: now().toISOString() });
+        const kept = db.reminders.add({ text, dueAt, threadId, agentId, messageId: args.messageId, now: now().toISOString() });
         return `set a reminder "${kept.text}"`;
       });
       held += 1;
@@ -685,7 +691,7 @@ export function createReminderToolbox(args: {
         status: "pending",
       };
     }
-    const reminder = db.reminders.add({ text, dueAt, threadId, agentId, now: new Date(nowMs).toISOString() });
+    const reminder = db.reminders.add({ text, dueAt, threadId, agentId, messageId: args.messageId, now: new Date(nowMs).toISOString() });
     effects.set.push(reminder);
     const words = `Reminder #${reminder.id} set for ${localWhen(time.dueMs, nowMs, timeZone)} (${inWords(time.dueMs - nowMs)}).`;
     if (noticeGiven || db.reminders.noticeHeard()) return { content: words, status: "saved" };
@@ -979,6 +985,9 @@ export function reminderView(reminder: Reminder, nowMs: number, timeZone = owner
     firedAt: reminder.fired_at,
     seenAt: reminder.seen_at,
     cancelledAt: reminder.cancelled_at,
+    createdAt: reminder.created_at,
+    /** Her reply that set it; null when set from a panel or before 15 Dec. */
+    messageId: reminder.set_message_id ?? null,
   };
 }
 

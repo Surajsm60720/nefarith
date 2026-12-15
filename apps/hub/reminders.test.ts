@@ -17,6 +17,7 @@ import { HUB_TOOLS, MEMORY_TOOLS, roundSettled, type ToolRound } from "./memory-
 import {
   asksReminder,
   createReminderToolbox,
+  reminderView,
   fireDueReminders,
   localToUtc,
   mentionsReminders,
@@ -190,6 +191,20 @@ describe("reminder tools", () => {
     assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(0, MEMORY_TOOLS.length + REMINDER_TOOLS.length), [...MEMORY_TOOLS, ...REMINDER_TOOLS].map((tool) => tool.name));
     // App screens, then the four connector tools, close the list.
     assert.deepEqual(HUB_TOOLS.map((tool) => tool.name).slice(-APP_TOOLS.length - 4, -4), APP_TOOLS.map((tool) => tool.name));
+  });
+
+  it("keeps the reply that set it, and the view says when it was made and which line (15 Dec)", () => {
+    const tools = createReminderToolbox({ db, ownerText: "remind me to water the plants at 7", agentId: "capella", threadId: "t1", messageId: "reply-1", listedIds: new Set(), timeZone: LONDON, now: () => now });
+    assert.equal(tools.apply(call("set_reminder", { text: "water the plants", at: "2026-12-03T19:00" })).status, "saved");
+    const reminder = db.reminders.pending().find((entry) => entry.text === "water the plants")!;
+    const view = reminderView(reminder, now.getTime(), LONDON);
+    assert.equal(view.createdAt, now.toISOString());
+    assert.equal(view.messageId, "reply-1");
+    // From the panel: no line.
+    const panel = db.reminders.add({ text: "panel one", dueAt: "2026-12-03T20:00:00.000Z", now: now.toISOString() });
+    assert.equal(reminderView(panel, now.getTime(), LONDON).messageId, null);
+    db.reminders.cancel(reminder.id, now.toISOString());
+    db.reminders.cancel(panel.id, now.toISOString());
   });
 
   it("refuses set_reminder when the owner didn't ask", () => {
@@ -449,6 +464,8 @@ describe("reminders over HTTP", () => {
         firedAt: null,
         seenAt: null,
         cancelledAt: null,
+        createdAt: "2026-12-03T15:50:00.000Z",
+        messageId: null,
       },
     );
     const offset = await app.inject({ method: "POST", url: "/api/reminders", payload: { text: "bins", at: "2026-12-04T20:00:00+01:00", agentId: "yuri" } });
