@@ -378,7 +378,8 @@ const ChatRow = memo(function ChatRow({ thread, label, actions }: { thread: Thre
   const palette = usePalette()
   const agent = agentFor(thread.active_agent_id)
   const roundtable = Boolean(thread.roundtable)
-  const others = useApp((s) => s.agents.filter((one) => one.id !== agent.id))
+  const cast = useApp((s) => s.agents)
+  const others = cast.filter((one) => one.id !== agent.id)
   const name = roundtable ? 'Roundtable' : agent.displayName
   const runs = thread.moods?.length ? moodRuns(thread.moods.slice(-12)) : []
   // Tap to open; hold to rename or delete.
