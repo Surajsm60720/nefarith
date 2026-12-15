@@ -23,6 +23,11 @@ final class HybridVoiceWaveView: HybridVoiceWaveViewSpec {
         get { view.active }
         set { view.active = newValue }
     }
+
+    var variant: String {
+        get { view.variant }
+        set { view.variant = newValue }
+    }
 }
 
 /// Three silk ribbons, phase-shifted, rising with your voice: `ListeningStyles.ribbon` in the Mac
@@ -37,6 +42,14 @@ final class VoiceWaveLayerView: UIView {
     var active = false {
         didSet { if active != oldValue { update() } }
     }
+
+    /// `mark` (the Mac's ribbons) or `line` (the full-width talking wave on her colour line).
+    var variant = "mark" {
+        didSet { if variant != oldValue { applyVariant() } }
+    }
+    private var isLine: Bool { variant == "line" }
+    /// The line's ends fade out (only for `line`).
+    private var fade: CAGradientLayer?
 
     private let ribbons: [CAShapeLayer] = (0..<3).map { _ in CAShapeLayer() }
     private var link: CADisplayLink?
@@ -79,6 +92,7 @@ final class VoiceWaveLayerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         for layer in ribbons { layer.frame = bounds }
+        fade?.frame = bounds
         draw(t: currentT)
     }
 
@@ -155,6 +169,7 @@ final class VoiceWaveLayerView: UIView {
     private func draw(t: Double) {
         let size = bounds.size
         guard size.width > 0, size.height > 0 else { return }
+        if isLine { return drawLine(t: t, size: size) }
         let energy = 0.16 + 0.84 * min(1, max(0, shown * 1.6))
         let mid = size.height / 2
         let amp = size.height * CGFloat(0.08 + 0.32 * energy)
@@ -179,6 +194,56 @@ final class VoiceWaveLayerView: UIView {
             ribbon.lineWidth = width
         }
         CATransaction.commit()
+    }
+
+    /// The talking wave across the screen (Final 2 Stage talking): three sines of 2, 3 and 1
+    /// waves, each drifting at its own pace, lower and fainter behind; they rise with your voice
+    /// and fade out at both ends.
+    private func drawLine(t: Double, size: CGSize) {
+        let energy = 0.2 + 0.8 * min(1, max(0, shown * 1.6))
+        let mid = size.height / 2
+        let steps = max(24, Int(size.width / 6))
+        // amplitude (of the height), waves across, phase, opacity, width, seconds per drift
+        let shapes: [(Double, Double, Double, Float, CGFloat, Double)] = [
+            (0.36, 2, 0, 1, 2.2, 2.6), (0.24, 3, 1.3, 0.55, 1.5, 3.4), (0.16, 1, 2.1, 0.35, 1.2, 2.0),
+        ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if link != nil { layer.opacity = 1 }
+        for (k, ribbon) in ribbons.enumerated() {
+            let (ampShare, cycles, offset, opacity, width, period) = shapes[k]
+            let amp = Double(size.height) * ampShare * energy
+            let drift = t / period * 2 * .pi
+            let path = UIBezierPath()
+            for s in 0...steps {
+                let u = Double(s) / Double(steps)
+                let y = mid + CGFloat(amp * sin(u * cycles * 2 * .pi + offset - drift * cycles))
+                let point = CGPoint(x: size.width * CGFloat(u), y: y)
+                if s == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            ribbon.path = path.cgPath
+            ribbon.lineWidth = width
+            ribbon.opacity = opacity
+        }
+        CATransaction.commit()
+    }
+
+    private func applyVariant() {
+        if isLine {
+            let gradient = fade ?? CAGradientLayer()
+            gradient.startPoint = CGPoint(x: 0, y: 0.5)
+            gradient.endPoint = CGPoint(x: 1, y: 0.5)
+            gradient.colors = [UIColor.clear.cgColor, UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+            gradient.locations = [0, 0.18, 0.82, 1]
+            gradient.frame = bounds
+            fade = gradient
+            layer.mask = gradient
+        } else {
+            layer.mask = nil
+            fade = nil
+            for (k, ribbon) in ribbons.enumerated() { ribbon.opacity = Float(0.9 - Double(k) * 0.28) }
+        }
+        draw(t: currentT)
     }
 
     private func applyColor() {

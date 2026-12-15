@@ -17,4 +17,10 @@ export declare class VoiceWaveView extends View {
   color: string
   /** Animate (while listening). */
   active: boolean
+  /**
+   * `mark`: the Mac's three-ribbon listening mark, tapered at both ends (default). `line`: the
+   * full-width talking wave on her colour line (Final 2 Stage talking), three sines of different
+   * lengths with faded ends.
+   */
+  variant: string
 }

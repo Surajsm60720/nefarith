@@ -7,6 +7,8 @@ export interface VoiceWaveProps extends Omit<SharedViewProps, 'children'> {
   color: string
   /** Defaults to true. */
   active?: boolean
+  /** `mark` (default): the small three-ribbon mark. `line`: the full-width talking wave on her line. */
+  variant?: 'mark' | 'line'
 }
 
 declare module 'nitro-ui-renderer' {
@@ -22,6 +24,9 @@ const WaveHost = registerView('NefVoiceWaveView', () => new VoiceWaveView(), {
   },
   active: (view, value) => {
     view.active = value ?? true
+  },
+  variant: (view, value) => {
+    view.variant = value ?? 'mark'
   },
 })
 
