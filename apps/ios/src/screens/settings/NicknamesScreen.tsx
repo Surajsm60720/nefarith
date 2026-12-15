@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View, type TextInputRef } from 'nitro-ui-renderer'
-import { Button, Emblem, Section, usePalette } from '../../components/ui'
+import type { RootRoutes } from '../../App'
+import { Face, Row, Section, usePalette, useTap } from '../../components/ui'
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
-import { agentFor, refreshConnection } from '../../state'
+import { filterMemories, loadMemories, useLive } from '../../library'
+import { agentFor, refreshConnection, useApp } from '../../state'
 import { space } from '../../theme'
+import { font } from '../../typeScale'
 import { messageOf, useHubResource, type CastMember } from './shared'
 
 /**
@@ -34,7 +38,32 @@ export function NicknamesScreen() {
           </View>
         )}
       </Section>
+      <RememberedSection />
     </SubPage>
+  )
+}
+
+/** How much each one keeps about you; a row opens her memories in the Library. */
+function RememberedSection() {
+  const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
+  const agents = useApp((s) => s.agents)
+  const fetcher = useCallback(loadMemories, [])
+  const { load } = useLive(fetcher, ['memory', 'memories'])
+  const kept = load.kind === 'ready' ? filterMemories(load.value, 'all') : []
+  return (
+    <Section header="What she remembers about you" footer="Opens her memories in the Library.">
+      {agents.map((agent, index) => (
+        <Row
+          key={agent.id}
+          icon={<Face agent={agent} size={40} />}
+          title={agent.displayName}
+          value={load.kind === 'ready' ? String(kept.filter((memory) => memory.agent_id === agent.id).length) : undefined}
+          chevron
+          onPress={() => navigation.push('Memories', { agentId: agent.id, title: agent.displayName })}
+          last={index === agents.length - 1}
+        />
+      ))}
+    </Section>
   )
 }
 
@@ -87,25 +116,32 @@ function NameRow({ member, last }: { member: CastMember; last: boolean }) {
 
   const isDefault = (text.trim() || member.defaultShortName).toLowerCase() === member.defaultShortName.toLowerCase()
 
+  const resetTap = useTap(reset)
   return (
     <View layout={{ paddingLeft: 16 }}>
-      <View layout={{ paddingVertical: 12, paddingRight: 16, gap: space.s }}>
+      <View layout={{ paddingVertical: 8, paddingRight: 16, gap: space.xs, minHeight: 56, justifyContent: 'center' }}>
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
-          <Emblem agent={agentFor(member.id)} size={30} />
-          <Text fontSize={17} color={palette.label} iosRenderer="label" layout={{ flex: 1 }}>
-            {member.displayName}
-          </Text>
-          {row.saving ? <RowNote text="Saving…" tone="quiet" /> : row.saved ? <RowNote text="Saved" tone="quiet" /> : null}
-        </View>
-        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
-          <View layout={{ flex: 1 }}>
+          <Face agent={agentFor(member.id)} size={40} />
+          <View layout={{ flex: 1, gap: 1 }}>
+            <Text {...font.row} color={palette.label} numberOfLines={1} iosRenderer="core-text">
+              {member.displayName}
+            </Text>
+            {row.saving ? <RowNote text="Saving…" tone="quiet" /> : row.saved ? <RowNote text="Saved" tone="quiet" /> : null}
+          </View>
+          <View layout={{ width: 116 }}>
             <Field inputRef={input} defaultValue={member.shortName} placeholder={member.defaultShortName} maxLength={MAX} onChange={edit} />
           </View>
-          {isDefault ? null : <Button title="Reset" symbol="arrow.uturn.backward" small onPress={reset} />}
+          {isDefault ? null : (
+            <View gestureRecognizers={resetTap} layout={{ height: 44, justifyContent: 'center' }}>
+              <Text {...font.button} fontWeight="regular" color={palette.accent} numberOfLines={1} iosRenderer="core-text">
+                Reset
+              </Text>
+            </View>
+          )}
         </View>
         {row.problem ? <RowNote text={row.problem} tone="problem" /> : null}
       </View>
-      {last ? null : <View layout={{ position: 'absolute', left: 16, right: 0, bottom: 0, height: 0.5 }} style={{ background: palette.line }} />}
+      {last ? null : <View layout={{ position: 'absolute', left: 68, right: 0, bottom: 0, height: 0.5 }} style={{ background: palette.line }} />}
     </View>
   )
 }

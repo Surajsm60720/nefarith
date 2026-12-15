@@ -3,12 +3,12 @@ import { Linking } from 'nitro-ui-core'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
-import { Button, Card, controlTint, Dot, Footnote, Header, Page, relativeTime, Row, Section, Step, Icon, SymbolTile, Toggle, useOnStage, usePalette } from '../components/ui'
-import { Disclosure } from '../components/settingsKit'
+import { Button, Card, Face, Footnote, Header, Icon, Page, relativeTime, Row, Section, Step, Toggle, useConfirm, usePalette } from '../components/ui'
+import { haptic } from '../native'
 import { hubFetch } from '../hub'
-import { refreshConnection, setSpeakReplies, unlink, useApp } from '../state'
+import { refreshConnection, setSpeakReplies, unlink, useApp, type Agent } from '../state'
 import { talk } from '../talk'
-import { hex, space } from '../theme'
+import { space } from '../theme'
 import { languageTitle, useHubResource, type CastMember, type SharedSettings } from './settings/shared'
 import { SavedSpeechSection } from './settings/SavedSpeechSection'
 import { TalkOverSection } from './settings/TalkOverSection'
@@ -19,27 +19,15 @@ import { TalkOverSection } from './settings/TalkOverSection'
  * hub, so a change here shows on the Mac and the web, and theirs here. Connections has its own tab.
  */
 
-/** Tile colours, as in the Mac's Settings sidebar. */
-const TILE = {
-  mac: hex('#5E5CE6'),
-  timing: hex('#64D2FF'),
-  mic: hex('#FF375F'),
-  speak: hex('#FF9F0A'),
-  action: hex('#8E8E93'),
-  actionSet: hex('#30D158'),
-  language: hex('#0A84FF'),
-  names: hex('#BF5AF2'),
-}
-
 export function SettingsScreen() {
   const palette = usePalette()
-  const her = useOnStage()
   const connection = useApp((s) => s.connection)
   const speakReplies = useApp((s) => s.speakReplies)
   const timing = useApp((s) => s.voice.timing)
+  const agents = useApp((s) => s.agents)
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const [mic, setMic] = useState(talk.micPermission())
-  const [confirmUnpair, setConfirmUnpair] = useState(false)
+  const [confirmUnpair, setConfirmUnpair] = useConfirm()
   const [checking, setChecking] = useState(false)
   const settings = useHubResource<SharedSettings>('/api/settings', ['settings'])
   const cast = useHubResource<{ agents: CastMember[] }>('/api/agents', ['names'])
@@ -61,7 +49,10 @@ export function SettingsScreen() {
   }
 
   const unpair = async () => {
-    if (!confirmUnpair) return setConfirmUnpair(true)
+    if (!confirmUnpair) {
+      haptic('warning')
+      return setConfirmUnpair(true)
+    }
     try {
       // Tell the Mac first, so it drops this phone's key; unpair here either way.
       await hubFetch('/api/devices/me', { method: 'DELETE' })
@@ -74,48 +65,33 @@ export function SettingsScreen() {
   const hubName = connection.state === 'unpaired' ? '' : connection.hub.name
   const status =
     connection.state === 'online'
-      ? { text: `Connected${connection.via === 'tailscale' ? ' over Tailscale' : ' on this network'}`, color: palette.good }
+      ? `Connected${connection.via === 'tailscale' ? ' over Tailscale' : ' on this network'}`
       : connection.state === 'checking'
-        ? { text: 'Checking…', color: palette.tertiary }
+        ? 'Checking…'
         : connection.state === 'unauthorized'
-          ? { text: 'This iPhone was removed on the Mac', color: palette.danger }
-          : { text: 'Can’t reach it. Is the Mac awake, and Tailscale on?', color: palette.warn }
+          ? 'This iPhone was removed on the Mac'
+          : 'Can’t reach it. Is the Mac awake, and Tailscale on?'
 
   const online = connection.state === 'online'
   const language = settings.state.kind === 'ready' ? languageTitle(settings.state.value.replyLanguage.value) : undefined
   const names = cast.state.kind === 'ready' ? cast.state.value.agents.map((a) => a.shortName).join(', ') : undefined
   const timings = timing
     ? [
-        timing.heard !== undefined ? `Heard you in ${seconds(timing.heard)}` : null,
-        timing.firstSentence !== undefined ? `first words ${seconds(timing.firstSentence)}` : null,
-        timing.firstAudio !== undefined ? `her voice ${seconds(timing.firstAudio)}` : null,
+        timing.heard !== undefined ? `heard you in ${seconds(timing.heard)}` : null,
+        timing.firstSentence !== undefined ? `first words in ${seconds(timing.firstSentence)}` : null,
+        timing.firstAudio !== undefined ? `her voice in ${seconds(timing.firstAudio)}` : null,
       ]
         .filter(Boolean)
-        .join(' · ')
+        .join(', ')
     : ''
 
   return (
-    <Page header={<Header symbol="gearshape.fill" title="Settings" subtitle={hubName ? `Paired with ${hubName}` : undefined} tint={controlTint(her)} />}>
-      <Section header="Your Mac" footer={connection.state === 'online' ? `Using ${connection.url}` : undefined}>
+    <Page header={<Header title="Settings" />}>
+      <Section header="Your Mac" footer={connection.state === 'online' ? `Using ${connection.url.replace(/^https?:\/\//, '')}` : undefined}>
+        <Row title={hubName} detail={status} value={connection.state === 'online' ? `${connection.ms} ms` : undefined} />
         <Row
-          icon={<SymbolTile name="desktopcomputer" color={TILE.mac} />}
-          title={hubName}
-          detail={status.text}
-          right={
-            <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Dot color={status.color} size={8} />
-              {connection.state === 'online' ? (
-                <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
-                  {`${connection.ms} ms`}
-                </Text>
-              ) : null}
-            </View>
-          }
-        />
-        <Row
-          icon={<SymbolTile name="arrow.clockwise" color={TILE.timing} />}
           title="Connection"
-          detail={timings ? `Last reply: ${timings}` : 'Talk once to see how quick replies are.'}
+          detail={timings ? `Last reply: ${timings}` : 'Tap once to see how quick replies are'}
           right={<Button title={checking ? 'Checking…' : 'Check'} small disabled={checking} onPress={() => void check()} />}
           last
         />
@@ -123,7 +99,6 @@ export function SettingsScreen() {
 
       <Section header="Talking" footer="Spoken messages always get a spoken reply.">
         <Row
-          icon={<SymbolTile name="mic.fill" color={TILE.mic} />}
           title="Microphone"
           detail={mic === 'granted' ? 'Allowed' : mic === 'denied' ? 'Turned off in Settings' : 'Not asked yet'}
           right={
@@ -134,28 +109,22 @@ export function SettingsScreen() {
             )
           }
         />
-        <Row
-          icon={<SymbolTile name="speaker.wave.2.fill" color={TILE.speak} />}
-          title="Read typed replies out loud"
-          right={<Toggle on={speakReplies} onChange={setSpeakReplies} />}
-          last
-        />
+        <Row title="Read typed replies out loud" right={<Toggle on={speakReplies} onChange={setSpeakReplies} />} last />
       </Section>
 
       <TalkOverSection />
 
       <Section header="Shared with your Mac" footer="Changes here show on your Mac and the web, and theirs show here.">
         <Row
-          icon={<SymbolTile name="character.bubble.fill" color={TILE.language} />}
           title="Language"
           detail={language ? `Replies: ${language}` : online ? 'Loading…' : 'Shown when your Mac is reachable'}
           chevron
           onPress={online ? () => navigation.push('Language') : undefined}
         />
         <Row
-          icon={<SymbolTile name="person.2.fill" color={TILE.names} />}
           title="Nicknames"
           detail={names ?? (online ? 'Loading…' : 'Shown when your Mac is reachable')}
+          right={<FaceStack agents={agents} />}
           chevron
           onPress={online ? () => navigation.push('Nicknames') : undefined}
           last
@@ -164,38 +133,31 @@ export function SettingsScreen() {
 
       <SavedSpeechSection />
 
-      <ActionButtonCard lastUsed={actionUsed} />
+      <ActionButtonSection lastUsed={actionUsed} />
 
       <View layout={{ gap: space.s }}>
-        <Button
-          title={confirmUnpair ? 'Tap Again to Unpair' : 'Unpair This iPhone'}
-          symbol={confirmUnpair ? 'exclamationmark.triangle.fill' : 'iphone.slash'}
-          destructive
-          prominent={confirmUnpair}
-          tint={confirmUnpair ? palette.danger : undefined}
-          onPress={() => void unpair()}
-        />
-        {confirmUnpair ? (
-          <View layout={{ gap: space.s }}>
-            <Footnote>This iPhone stops talking to your Mac. You can pair again from Settings › iPhone on the Mac.</Footnote>
-            <Button title="Keep It Paired" small onPress={() => setConfirmUnpair(false)} />
-          </View>
-        ) : null}
+        <Card>
+          <Row title={confirmUnpair ? 'Tap Again to Unpair' : 'Unpair This iPhone'} destructive onPress={() => void unpair()} last />
+        </Card>
+        <Footnote>
+          {confirmUnpair ? 'This iPhone stops talking to your Mac. You can pair again from Settings › iPhone on the Mac.' : 'Voices and thinking run on your Mac.'}
+        </Footnote>
       </View>
-
-      <Text fontSize={13} color={palette.tertiary} textAlign="center" iosRenderer="label">
-        Voices and thinking run on your Mac.
-      </Text>
     </Page>
   )
 }
 
-function SectionTitle({ children }: { children: string }) {
+/** Her colour marks, overlapping, for the Nicknames row. */
+function FaceStack({ agents }: { agents: Agent[] }) {
   const palette = usePalette()
   return (
-    <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ paddingHorizontal: space.xs }}>
-      {children}
-    </Text>
+    <View layout={{ flexDirection: 'row' }}>
+      {agents.map((agent, index) => (
+        <View key={agent.id} layout={{ marginLeft: index ? -6 : 0, padding: 1.5 }} style={{ background: palette.cell, cornerRadius: 13.5 }}>
+          <Face agent={agent} size={24} />
+        </View>
+      ))}
+    </View>
   )
 }
 
@@ -215,39 +177,35 @@ function useActionButtonLastUsed(): number {
 
 /**
  * iOS doesn't let apps see what the Action button is set to, so it counts as set up once it has
- * started a conversation here. Until then, the steps; after, they fold away.
+ * started a conversation here. Until then, the steps; after, they fold under "How to change it".
  */
-function ActionButtonCard({ lastUsed }: { lastUsed: number }) {
+function ActionButtonSection({ lastUsed }: { lastUsed: number }) {
   const palette = usePalette()
   const used = lastUsed > 0
+  const [open, setOpen] = useState(false)
   const steps = (
-    <View layout={{ gap: space.m }}>
+    <View layout={{ gap: space.m, padding: 16 }}>
       <Step n={1} text="Open Settings › Action Button." />
       <Step n={2} text="Swipe to Controls, then choose Nefarith › Talk to Nefarith." />
-      <Button title="Open Settings" symbol="arrow.up.forward.app" onPress={() => void Linking.openURL('App-prefs:')} />
+      <View layout={{ flexDirection: 'row' }}>
+        <Button title="Open Settings" small onPress={() => void Linking.openURL('App-prefs:')} />
+      </View>
     </View>
   )
   return (
-    <View layout={{ gap: space.s }}>
-      <SectionTitle>Action button</SectionTitle>
-      <Card padded>
-        <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
-          <SymbolTile name="button.horizontal.top.press.fill" color={used ? TILE.actionSet : TILE.action} />
-          <View layout={{ flex: 1, gap: 2 }}>
-            <Text fontSize={17} color={palette.label} lineHeight={22} iosRenderer="label">
-              {used ? 'Set up' : 'Press and hold it to talk, even with the screen locked.'}
-            </Text>
-            {used ? (
-              <Text fontSize={14} color={palette.secondary} lineHeight={19} iosRenderer="label">
-                {`Last used ${relativeTime(new Date(lastUsed).toISOString())}`}
-              </Text>
-            ) : null}
-          </View>
-          {used ? <Icon name="checkmark.circle.fill" size={20} color={palette.good} /> : null}
-        </View>
-        {used ? <Disclosure title="How to change it">{steps}</Disclosure> : steps}
-      </Card>
-      <Footnote>{used ? 'Press and hold it to talk, even with the screen locked.' : 'iPhone 15 Pro and later. iOS only lets you set this yourself.'}</Footnote>
-    </View>
+    <Section header="Action button" footer={used ? 'Press and hold it to talk, even with the screen locked.' : 'iPhone 15 Pro and later. iOS only lets you set this yourself.'}>
+      {used ? (
+        <>
+          <Row title="Set up" detail={`Last used ${relativeTime(new Date(lastUsed).toISOString())}`} right={<Icon name="checkmark.circle.fill" size={20} color={palette.good} />} />
+          <Row title="How to change it" right={<Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />} onPress={() => setOpen((was) => !was)} last={!open} />
+          {open ? steps : null}
+        </>
+      ) : (
+        <>
+          <Row title="Press and hold it to talk, even with the screen locked." />
+          {steps}
+        </>
+      )}
+    </Section>
   )
 }
