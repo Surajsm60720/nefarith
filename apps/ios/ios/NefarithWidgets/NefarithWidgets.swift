@@ -72,7 +72,7 @@ struct TalkLiveActivity: Widget {
                         HStack {
                             ListenTimer(state: state)
                             Spacer(minLength: 0)
-                            if state.phase != "done" { StopButton(size: 36) }
+                            if state.phase != "done" && state.phase != "trouble" { StopButton(size: 36) }
                         }
                     }
                     .padding(.horizontal, 4)
@@ -80,7 +80,16 @@ struct TalkLiveActivity: Widget {
             } compactLeading: {
                 HerMark(agentId: state.agentId).frame(width: 24, height: 24)
             } compactTrailing: {
-                RibbonWave(state: state, glow: glow, cycles: [1, 2, 1]).frame(width: 40, height: 20)
+                // A press that couldn't get the mic ("Mic busy"): said here, not by opening the app.
+                if state.phase == "trouble" {
+                    Image(systemName: "mic.slash.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 40, height: 20)
+                        .accessibilityLabel(state.caption.isEmpty ? "Stopped" : state.caption)
+                } else {
+                    RibbonWave(state: state, glow: glow, cycles: [1, 2, 1]).frame(width: 40, height: 20)
+                }
             } minimal: {
                 HerMark(agentId: state.agentId).frame(width: 22, height: 22)
             }
@@ -104,7 +113,7 @@ private struct LockScreenCard: View {
                     ListenTimer(state: state)
                 }
                 Spacer(minLength: 0)
-                if state.phase != "done" { StopButton(size: 44) }
+                if state.phase != "done" && state.phase != "trouble" { StopButton(size: 44) }
             }
             Words(state: state)
                 .font(.system(size: 17))

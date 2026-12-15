@@ -141,10 +141,17 @@ final class TalkEngine {
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             guard raw == AVAudioSession.InterruptionType.began.rawValue else { return }
-            MainActor.assumeIsolated { TalkEngine.shared.stop() }
+            MainActor.assumeIsolated {
+                TalkDiagnostics.log("audio interrupted while \(TalkEngine.shared.phase)")
+                AudioSessionSetup.lost()
+                TalkEngine.shared.stop()
+            }
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { TalkEngine.shared.stop() }
+            MainActor.assumeIsolated {
+                AudioSessionSetup.lost()
+                TalkEngine.shared.stop()
+            }
         }
         center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.emit("reduceMotion", ["on": UIAccessibility.isReduceMotionEnabled]) }
@@ -237,9 +244,11 @@ final class TalkEngine {
             break
         }
         do {
-            try AudioSessionSetup.activate(recording: Self.testFiles == nil)
+            // Reuses the session that's up (the Action button's from the background) rather than
+            // activating it again, which iOS refuses there.
+            try AudioSessionSetup.activate(recording: Self.testFiles == nil, idle: player == nil && duplex == nil)
         } catch {
-            TalkDiagnostics.log("audio session failed: \(error)")
+            TalkDiagnostics.log("audio session failed: \(error) (\(BackgroundRefusal.fourCC((error as NSError).code)))")
             notice("failed", "The microphone is busy")
             endSession()
             return
@@ -1342,7 +1351,9 @@ public enum TalkTestHook {
                 #if DEBUG
                 if defaults.bool(forKey: "NefTalkActivity"), #available(iOS 16.2, *) {
                     HubStore.threadId = thread
-                    do { try TalkLauncher.startFromIntent(inForeground: true) } catch { TalkDiagnostics.log("test activity: \(error)") }
+                    Task {
+                        do { try await TalkLauncher.startFromIntent(inForeground: true) } catch { TalkDiagnostics.log("test activity: \(error)") }
+                    }
                     return
                 }
                 #endif

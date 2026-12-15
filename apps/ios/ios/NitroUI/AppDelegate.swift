@@ -15,6 +15,8 @@ final class AppDelegate: NitroUIAppDelegate {
     // Reminder notifications: Done and Snooze tapped with the app closed land here.
     ReminderAlerts.install()
     TalkTestHook.start()
+    // Live Activities left from before the app was last closed end now.
+    TalkLauncher.appLaunched()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }

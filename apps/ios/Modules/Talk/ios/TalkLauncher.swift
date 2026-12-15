@@ -1,4 +1,4 @@
-public import ActivityKit
+import ActivityKit
 public import Foundation
 import QuartzCore
 import UIKit
@@ -6,12 +6,20 @@ import UIKit
 /// Talking without the app's screens: the Action button (through the app's intent) starts a
 /// hands-free conversation in the last chat, and a Live Activity shows it in the Dynamic Island
 /// until the conversation ends. The app's screens follow the same engine when they're open.
+///
+/// From the background (locked, or in another app) a press goes: the Live Activity first (iOS
+/// stops a recording without one), then the conversation's one audio session activation,
+/// mixable (`AudioSessionSetup.activateForBackgroundStart`), then the engine, which reuses that
+/// session. There is never more than one activity, and it ends, awaited, when the conversation does.
 @available(iOS 16.2, *)
 @MainActor
 public enum TalkLauncher {
     private static var activity: Activity<TalkActivityAttributes>?
     private static var observer: UUID?
+    private static var terminateObserver: NSObjectProtocol?
     private static var lastAgent = UserDefaults.standard.string(forKey: "nef.activeAgentId") ?? "nef"
+    /// The last ending under way, for a Stop to wait on before its intent returns.
+    private static var ending: Task<Void, Never>?
 
     public enum Failure: Error, LocalizedError {
         case notPaired
@@ -29,60 +37,126 @@ public enum TalkLauncher {
         }
     }
 
-    /// Starts listening now. iOS requires the Live Activity to start inside the intent. Returns false
-    /// when iOS won't let the microphone start in the background: the intent then opens the app
-    /// and calls this again in the foreground.
+    /// The app process started (AppDelegate): an activity left from before it was
+    /// last closed would otherwise sit on the Lock Screen for hours. Only the ones up now go, so
+    /// an intent that launched the app can start its own right after. Also ends ours when the
+    /// app is terminated.
+    public static func appLaunched() {
+        let stale = Activity<TalkActivityAttributes>.activities
+        if !stale.isEmpty {
+            TalkDiagnostics.log("ending \(stale.count) live activit\(stale.count == 1 ? "y" : "ies") left from before")
+            Task { for old in stale { await old.end(nil, dismissalPolicy: .immediate) } }
+        }
+        guard terminateObserver == nil else { return }
+        terminateObserver = NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { endBeforeExit() }
+        }
+    }
+
+    /// The app is going away: end every activity before it does (a short wait, off the main thread).
+    private static func endBeforeExit() {
+        let all = Activity<TalkActivityAttributes>.activities
+        guard !all.isEmpty else { return }
+        activity = nil
+        TalkDiagnostics.log("app closing: ending \(all.count) live activit\(all.count == 1 ? "y" : "ies")")
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            for one in all { await one.end(nil, dismissalPolicy: .immediate) }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 1)
+    }
+
+    /// Starts listening now. Returns false when the app has to come to the front to start the
+    /// microphone (the log says why); the intent then opens it and calls this again with
+    /// `inForeground`, which reuses the same activity.
     @discardableResult
-    public static func startFromIntent(inForeground: Bool = false) throws -> Bool {
+    public static func startFromIntent(inForeground: Bool = false) async throws -> Bool {
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "nef.actionButtonUsedAt")
-        TalkDiagnostics.log("intent start")
+        let background = !inForeground && !AudioSessionSetup.foreground
+        TalkDiagnostics.log("intent start (\(background ? "background" : "in front"))")
         guard let hub = HubStore.load() else { TalkDiagnostics.log("intent: not paired"); throw Failure.notPaired }
         guard let thread = HubStore.threadId else { TalkDiagnostics.log("intent: no chat"); throw Failure.noChat }
         if AudioSessionSetup.permission != .granted { TalkDiagnostics.log("intent: mic not granted"); throw Failure.micDenied }
-        // iOS stops a background recording that has no Live Activity, so without one there's no point listening.
-        guard startActivity(hubName: hub.name) else { throw Failure.noLiveActivity }
-        if !inForeground, UIApplication.shared.applicationState != .active {
-            guard AudioSessionSetup.activateForBackgroundStart() else {
-                TalkDiagnostics.log("intent: background mic refused, continuing in the foreground")
-                return false
+        // 1. The Live Activity: iOS stops a background recording that has none.
+        guard await startActivity(hubName: hub.name) else { throw Failure.noLiveActivity }
+        if background {
+            // 2. The conversation's one activation, mixable; the engine reuses it.
+            if let code = AudioSessionSetup.activateForBackgroundStart() {
+                switch BackgroundRefusal.classify(code: code) {
+                case .micBusy:
+                    TalkDiagnostics.log("intent: mic busy (\(BackgroundRefusal.fourCC(code))), shown in the Dynamic Island")
+                    show(trouble: "Mic busy")
+                    await finishActivity().value
+                    return true
+                case .openApp:
+                    TalkDiagnostics.log("intent: opening the app: iOS refused the mic from the background (\(BackgroundRefusal.fourCC(code)) \(code))")
+                    return false
+                }
             }
         }
+        // 3. The engine and live words, on the session that's up.
         TalkEngine.shared.listen(threadId: thread, handsFree: true, haptic: .success)
-        return TalkEngine.shared.phase == .listening
-    }
-
-    /// The Stop button on the Live Activity, or pressing the Action button again.
-    public static func stop() {
-        TalkEngine.shared.stop()
-        end(caption: "")
-    }
-
-    /// Pressing the Action button while she's listening sends what you said; otherwise starts.
-    /// True when handled; false when the app has to come to the front to listen.
-    public static func toggleFromIntent(inForeground: Bool = false) throws -> Bool {
-        TalkDiagnostics.log("intent toggle in phase \(TalkEngine.shared.phase)")
-        switch TalkEngine.shared.phase {
-        case .listening: TalkEngine.shared.finishListening()
-        // Idle in the short pause between hands-free turns still means a conversation: end it.
-        case .idle where TalkEngine.shared.conversing: stop()
-        case .idle: return try startFromIntent(inForeground: inForeground)
-        default: stop()
+        if TalkEngine.shared.phase == .listening { return true }
+        // The engine said why (notice) and ended the activity. From the background the app in
+        // front is the one way left.
+        if background {
+            TalkDiagnostics.log("intent: opening the app: the mic didn't start in the background")
+            await ending?.value
+            return false
         }
         return true
     }
 
-    @discardableResult
-    private static func startActivity(hubName: String) -> Bool {
+    /// The Stop button on the Live Activity: the conversation ends, her reply cut off, and the
+    /// activity goes now. Waits for the activity to end, so it lands before iOS suspends the app.
+    public static func stopFromIntent() async {
+        TalkDiagnostics.log("intent stop in phase \(TalkEngine.shared.phase) (activities=\(Activity<TalkActivityAttributes>.activities.count))")
+        await stop()
+    }
+
+    /// Ends the conversation and every Talk activity, now.
+    public static func stop() async {
+        let before = ending
+        TalkEngine.shared.stop()
+        // The engine's `ended` already ended them when this process follows the conversation;
+        // a process launched just for the Stop button doesn't, so end them here.
+        let task = ending != nil && ending != before ? ending! : finishActivity(dismissal: .now)
+        await task.value
+    }
+
+    /// Pressing the Action button: starts, sends what you said, or ends the conversation
+    /// (`ActionPress`). True when handled; false when the app has to come to the front to listen.
+    public static func toggleFromIntent(inForeground: Bool = false) async throws -> Bool {
+        let engine = TalkEngine.shared
+        let press = ActionPress.decide(phase: engine.phase.rawValue, conversing: engine.conversing)
+        TalkDiagnostics.log("intent toggle in phase \(engine.phase): \(press)\(inForeground ? " (in front)" : "")")
+        switch press {
+        case .start: return try await startFromIntent(inForeground: inForeground)
+        case .finishListening:
+            engine.finishListening()
+            // Nothing said: that ended the conversation; let its activity end before returning.
+            if !engine.conversing { await ending?.value }
+        case .stop: await stop()
+        }
+        return true
+    }
+
+    /// The one activity: reused when it's up (the intent's second, in-front call), otherwise
+    /// every other one ends first, awaited, then a new one starts.
+    private static func startActivity(hubName: String) async -> Bool {
         follow()
         let state = TalkActivityAttributes.ContentState(phase: "listening", caption: "", agentId: lastAgent, since: Date())
-        if let activity {
-            Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
+        shown = state
+        if let activity, activity.activityState == .active {
+            await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60)))
             return true
         }
-        // One left from before the app was last closed would otherwise sit on the Lock Screen for hours.
-        for stale in Activity<TalkActivityAttributes>.activities {
-            Task { await stale.end(nil, dismissalPolicy: .immediate) }
-        }
+        activity = nil
+        let all = Activity<TalkActivityAttributes>.activities
+        let others = ActivityRule.toEnd(existing: all.map(\.id), keeping: nil)
+        for old in all where others.contains(old.id) { await old.end(nil, dismissalPolicy: .immediate) }
+        if !others.isEmpty { TalkDiagnostics.log("ended \(others.count) older live activit\(others.count == 1 ? "y" : "ies")") }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             TalkDiagnostics.log("live activities are off")
             return false
@@ -93,7 +167,7 @@ public enum TalkLauncher {
                 content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60)),
                 pushType: nil
             )
-            TalkDiagnostics.log("live activity started")
+            TalkDiagnostics.log("live activity started (activities=\(Activity<TalkActivityAttributes>.activities.count))")
             return true
         } catch {
             TalkDiagnostics.log("live activity failed: \(error)")
@@ -116,7 +190,7 @@ public enum TalkLauncher {
         guard observer == nil else { return }
         observer = TalkObservers.add { name, data in
             // Levels come 15 times a second: no JSON parse unless a Live Activity is up.
-            guard activity != nil || name == "phase" || name == "agent" else { return }
+            guard activity != nil || name == "phase" || name == "agent" || name == "ended" else { return }
             let json = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] ?? [:]
             switch name {
             case "phase":
@@ -159,9 +233,9 @@ public enum TalkLauncher {
             case "clip":
                 if let text = json["text"] as? String, !text.isEmpty { update(phase: "speaking", caption: text, status: "") }
             case "notice":
-                if let text = json["text"] as? String { update(phase: "trouble", caption: text, status: "") }
+                if let text = json["text"] as? String { show(trouble: text) }
             case "ended":
-                end(caption: nil)
+                finishActivity()
             default:
                 break
             }
@@ -173,10 +247,17 @@ public enum TalkLauncher {
         UserDefaults.standard.set(agent, forKey: "nef.activeAgentId")
     }
 
+    /// What the activity shows now, kept here: `activity.content` lags the updates in flight.
+    private static var shown: TalkActivityAttributes.ContentState?
+
+    private static func show(trouble text: String) {
+        update(phase: "trouble", caption: text, status: "")
+    }
+
     /// `caption`/`status` nil: keep what's shown. Levels go only with listening.
     private static func update(phase: String, caption: String?, status: String? = nil) {
         guard let activity else { return }
-        let current = activity.content.state
+        let current = shown ?? activity.content.state
         let state = TalkActivityAttributes.ContentState(
             phase: phase,
             caption: caption ?? current.caption,
@@ -186,16 +267,39 @@ public enum TalkLauncher {
             since: phase == "listening" ? listeningSince : nil
         )
         guard state != current else { return }
+        shown = state
         Task { await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60))) }
     }
 
-    /// Leaves her last line up briefly, then goes.
-    private static func end(caption: String?) {
-        guard let ending = activity else { return }
+    /// The conversation ended: every Talk activity goes, at once, or after a few seconds when
+    /// it's showing why (`ActivityRule.dismissal`). Held open with a background task so the end
+    /// reaches iOS even when the app is about to be suspended.
+    @discardableResult
+    private static func finishActivity(dismissal: ActivityRule.Dismissal? = nil) -> Task<Void, Never> {
+        let all = Activity<TalkActivityAttributes>.activities
+        let ours = activity
         activity = nil
-        let state = TalkActivityAttributes.ContentState(phase: "done", caption: caption ?? ending.content.state.caption, agentId: lastAgent)
+        let last = ours == nil ? nil : shown ?? ours?.content.state
+        let how = dismissal ?? ActivityRule.dismissal(lastPhase: last?.phase ?? "done")
         levels = []
         liveText = ""
-        Task { await ending.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(4))) }
+        shown = nil
+        guard !all.isEmpty else { return Task {} }
+        let final = last.map {
+            TalkActivityAttributes.ContentState(phase: how == .afterReading ? "trouble" : "done", caption: $0.caption, agentId: lastAgent)
+        }
+        let policy: ActivityUIDismissalPolicy = how == .now
+            ? .immediate : .after(Date().addingTimeInterval(ActivityRule.readingSeconds))
+        let hold = UIApplication.shared.beginBackgroundTask(withName: "nef.endLiveActivity")
+        let task = Task {
+            for one in all {
+                let content = one.id == ours?.id ? final.map { ActivityContent(state: $0, staleDate: nil) } : nil
+                await one.end(content, dismissalPolicy: one.id == ours?.id ? policy : .immediate)
+            }
+            TalkDiagnostics.log("live activity ended \(how == .now ? "now" : "after the notice") (was \(all.count), left \(Activity<TalkActivityAttributes>.activities.filter { $0.activityState == .active }.count))")
+            if hold != .invalid { UIApplication.shared.endBackgroundTask(hold) }
+        }
+        ending = task
+        return task
     }
 }

@@ -22,7 +22,7 @@
     "ios": "nitro-ui ios",
     "android": "nitro-ui android",
     "typecheck": "tsc --noEmit",
-    "test:native": "mkdir -p .nitro/test && swiftc -O -swift-version 5 Modules/Talk/ios/TalkOverPure.swift Modules/Talk/tests/talkover/main.swift -o .nitro/test/talkover && .nitro/test/talkover"
+    "test:native": "mkdir -p .nitro/test && swiftc -O -swift-version 5 Modules/Talk/ios/TalkOverPure.swift Modules/Talk/tests/talkover/main.swift -o .nitro/test/talkover && .nitro/test/talkover && swiftc -O -swift-version 5 Modules/Talk/ios/ActionButtonPure.swift Modules/Talk/tests/actionbutton/main.swift -o .nitro/test/actionbutton && .nitro/test/actionbutton"
   },
   "devDependencies": {
     "@types/react": "19.3.0",
