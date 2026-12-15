@@ -17,6 +17,7 @@ final class AppDelegate: NitroUIAppDelegate {
     TalkTestHook.start()
     // Live Activities left from before the app was last closed end now.
     TalkLauncher.appLaunched()
+    TabBarFit.install()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }
