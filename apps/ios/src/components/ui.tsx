@@ -3,7 +3,8 @@ import { Switch } from 'app-talk'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { GestureRecognizerState, Image, LongPressGestureRecognizer, ScrollView, ScrollViewContent, TapGestureRecognizer, Text, useColorScheme, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { ImageFactory, type Image as NativeImage } from 'nitro-ui-renderer/hybrids'
-import { hasNativeControls } from '../native'
+import { faceImage, hasNativeControls } from '../native'
+import { talk } from '../talk'
 import { agentFor, useApp, type Agent } from '../state'
 import { brand, hex, moonlight, night, space, withAlpha } from '../theme'
 import { font } from '../typeScale'
@@ -399,20 +400,74 @@ export function Step({ n, text, color }: { n: number; text: string; color?: numb
 }
 
 /**
- * A companion where a list shows a person: her colour mark, a disc lit in her colour (no
- * initial). Stands in for her face until the hub serves face stills (plan.md › Requests).
+ * Faces made on this phone from each companion's model (FaceMaker.swift; never in the app or the
+ * repository), loaded once each and shared by every list. A `face` event says one was (re)made.
+ */
+const faces = new Map<string, NativeImage | null>()
+const faceWatchers = new Set<() => void>()
+let faceEvents: { remove(): void } | null = null
+
+function loadFace(agentId: string) {
+  const png = faceImage(agentId)
+  if (!png) return
+  ImageFactory.loadFromEncodedImageDataAsync(png)
+    .then((image) => {
+      faces.set(agentId, image)
+      for (const watcher of faceWatchers) watcher()
+    })
+    .catch(() => undefined)
+}
+
+function useFaceImage(agentId: string): NativeImage | undefined {
+  // The image lives in state (not read from the map while rendering), so the React Compiler's
+  // memoising can't hold on to an empty one after it loads.
+  const [image, setImage] = useState(() => faces.get(agentId) ?? undefined)
+  useEffect(() => {
+    const watcher = () => setImage(faces.get(agentId) ?? undefined)
+    faceWatchers.add(watcher)
+    if (!faceEvents) {
+      faceEvents = talk.addOnEventListener((name, raw) => {
+        if (name !== 'face') return
+        try {
+          const id = String((JSON.parse(raw) as { agentId?: unknown }).agentId ?? '')
+          if (id) loadFace(id)
+        } catch {
+          // Not a face event we know.
+        }
+      })
+    }
+    if (!faces.has(agentId)) {
+      // Marked as asked, so the other rows showing her don't load her again.
+      faces.set(agentId, null)
+      loadFace(agentId)
+    } else {
+      watcher()
+    }
+    return () => {
+      faceWatchers.delete(watcher)
+    }
+  }, [agentId])
+  return image
+}
+
+/**
+ * A companion where a list shows a person: her face (head and shoulders) on a disc lit in her
+ * colour. Until her face is made on this phone, the disc alone: her colour mark.
  */
 export const Face = memo(function Face({ agent, size = 40 }: { agent: Agent; size?: number }) {
   const glow = hex(agent.glow)
+  const image = useFaceImage(agent.id)
   return (
     <View
-      layout={{ width: size, height: size, borderWidth: 0.5 }}
+      layout={{ width: size, height: size, borderWidth: 0.5, overflow: 'hidden' }}
       style={{
         cornerRadius: size / 2,
         borderColor: 0xffffff33,
         background: { type: 'linear-gradient', colors: [mix(glow, 0xffffffff, 0.45), glow, mix(glow, 0x000000ff, 0.35)], locations: [0, 0.55, 1], start: { x: 0.25, y: 0 }, end: { x: 0.75, y: 1 } },
       }}
-    />
+    >
+      {image ? <Image image={image} resizeMode="cover" layout={{ width: size, height: size }} /> : null}
+    </View>
   )
 })
 

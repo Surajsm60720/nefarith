@@ -391,6 +391,29 @@ function StagePage() {
   );
 }
 
+/**
+ * `?portrait=1&agent=<id>`: no stage, just her face as a still for the iPhone's lists
+ * (stagePortrait.ts), posted to the app as `portrait`. Shown on the page too, for a browser check.
+ */
+async function portraitOnly(agentId: string) {
+  try {
+    const { makePortrait } = await import("./stagePortrait.ts");
+    const size = Math.max(64, Math.min(512, Number(params.get("size")) || 192));
+    const face = await makePortrait(agentId, size);
+    post({ type: "portrait", ...face });
+    const img = document.createElement("img");
+    img.src = face.png;
+    img.alt = agentId;
+    img.dataset.portrait = agentId;
+    img.style.cssText = "position:fixed;left:0;top:0;width:" + size + "px;height:" + size + "px";
+    document.body.appendChild(img);
+  } catch (error) {
+    post({ type: "portraitFailed", agentId, detail: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root");
-createRoot(root).render(<StagePage />);
+const portraitAgent = params.get("portrait") ? params.get("agent") : null;
+if (portraitAgent) void portraitOnly(portraitAgent);
+else createRoot(root).render(<StagePage />);

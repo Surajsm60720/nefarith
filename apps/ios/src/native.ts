@@ -12,6 +12,7 @@ type Optional = {
   copyText?: (text: string) => void
   readAloud?: (threadId: string, messageId: string) => void
   reduceMotion?: () => boolean
+  faceImage?: (agentId: string) => ArrayBuffer | undefined
 }
 
 const engine = talk as unknown as Optional
@@ -62,5 +63,15 @@ export function reduceMotion(): boolean {
     return engine.reduceMotion!()
   } catch {
     return false
+  }
+}
+
+/** Her face made on this phone (FaceMaker.swift): the PNG's bytes, or undefined until there is one. */
+export function faceImage(agentId: string): ArrayBuffer | undefined {
+  if (!has('faceImage')) return undefined
+  try {
+    return engine.faceImage!(agentId)
+  } catch {
+    return undefined
   }
 }

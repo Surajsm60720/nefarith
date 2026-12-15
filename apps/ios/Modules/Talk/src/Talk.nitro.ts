@@ -91,6 +91,12 @@ export declare class Talk extends HybridObject {
   readAloud(threadId: string, messageId: string): void
   /** Reduce Motion is on. A `reduceMotion` event `{on}` comes when it changes. */
   reduceMotion(): boolean
+  /**
+   * Her face for the lists: a PNG made on this phone from her model (FaceMaker.swift), or
+   * undefined while there isn't one yet. Bytes rather than a path, so the image carries no name
+   * for VoiceOver. A `face` event `{agentId}` comes when one is made or remade.
+   */
+  faceImage(agentId: string): ArrayBuffer | undefined
   /** The language live words listen for: the reply-language setting's id; `auto` follows what you said last. */
   setLiveWordsLanguage(language: LiveWordsLanguage): void
   /** idle, listening, sending, thinking or speaking. */

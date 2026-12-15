@@ -252,6 +252,8 @@ final class StageWebHost: UIView, WKNavigationDelegate, WKScriptMessageHandler {
         case "status":
             let status = body["status"] as? String ?? ""
             report(status, body["detail"] as? String ?? "")
+            // She's on screen: the lists' faces are checked (once a launch) now that the files are here.
+            if status == "ready" { FaceMaker.shared.stageShown() }
         case "touchClip":
             // Her touch line's voice: played by the app (TalkEngine), and the page told when it's over.
             let url = body["url"] as? String ?? ""

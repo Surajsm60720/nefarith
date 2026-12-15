@@ -146,6 +146,11 @@ final class HybridTalk: HybridTalkSpec {
         UIAccessibility.isReduceMotionEnabled
     }
 
+    func faceImage(agentId: String) throws -> ArrayBuffer? {
+        guard let path = FaceMaker.path(for: agentId), let data = FileManager.default.contents(atPath: path) else { return nil }
+        return try ArrayBuffer.copy(data: data)
+    }
+
     func setLiveWordsLanguage(language: LiveWordsLanguage) throws {
         LiveWords.language = language.stringValue
     }
