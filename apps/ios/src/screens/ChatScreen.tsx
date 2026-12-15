@@ -43,6 +43,8 @@ type Load = { kind: 'loading' } | { kind: 'ready'; detail: ThreadDetail } | { ki
 const SHOWN = 300
 /** Within this many points of the bottom counts as "at the bottom". */
 const NEAR_BOTTOM = 80
+/** How long the list takes to settle after it's pinned to its end or gets shorter. */
+const SETTLE_MS = 1500
 const HEADER = 56
 const COMPOSER = 52
 /** How far her sky fades past the header and the composer. */
@@ -85,8 +87,17 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
   const [unseen, setUnseen] = useState(false)
   const [problem, setProblem] = useState('')
 
-  const scroll = useRef({ y: 0, bottom: 0, known: false })
+  /**
+   * Where the list is, and its bottom, learned from scrolling (the list doesn't report its height):
+   * the furthest offset seen, except for a moment after the list is pinned to its end or gets
+   * shorter (an Undo), when it overshoots and settles; then the bottom is wherever it settles.
+   */
+  const scroll = useRef({ y: 0, bottom: 0, known: false, settleUntil: 0 })
   const lastKey = useRef<{ type: keyof Rows; key: string } | null>(null)
+  const rowCount = useRef(0)
+  const settle = () => {
+    scroll.current.settleUntil = Date.now() + SETTLE_MS
+  }
   const title = useRef(route.params.title)
 
   const atBottom = () => scroll.current.known && scroll.current.y >= scroll.current.bottom - NEAR_BOTTOM
@@ -96,6 +107,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
     if (!lastKey.current) return
     const { type, key } = lastKey.current
     scroll.current.known = true
+    settle()
     setAnchor((previous) => ({ type, key, alignment: previous?.key === key && previous.alignment === 1 ? 0.9999 : 1 }))
     setUnseen(false)
   }, [])
@@ -235,15 +247,22 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
     const first = lastKey.current === null && newest !== null
     const grew = newest !== null && newest.key !== lastKey.current?.key
     const wasAtBottom = atBottom()
+    // Rows went (an Undo) while you were at the end: the list is shorter, so its bottom is learned
+    // again where it settles; otherwise the next card or message would wait behind "New messages".
+    if (items.length < rowCount.current && wasAtBottom) settle()
+    rowCount.current = items.length
     lastKey.current = newest
     if (first) {
       // Opens at the latest, or at what the search found, a little above the middle.
       const found = messageId && messages.some((message) => message.id === messageId)
       scroll.current.known = !found
+      if (!found) settle()
       setAnchor(found ? { type: 'message', key: messageId, alignment: 0.35 } : { ...newest, alignment: 1 })
     } else if (grew && newest) {
-      if (wasAtBottom) setAnchor({ ...newest, alignment: 1 })
-      else setUnseen(true)
+      if (wasAtBottom) {
+        settle()
+        setAnchor({ ...newest, alignment: 1 })
+      } else setUnseen(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail, events, glosses, theme, actions, source, messageId])
@@ -270,7 +289,7 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         onScroll={(event) => {
           const y = event.contentOffset.y
           scroll.current.y = y
-          if (y > scroll.current.bottom) scroll.current.bottom = y
+          if (Date.now() < scroll.current.settleUntil || y > scroll.current.bottom) scroll.current.bottom = y
           if (unseen && atBottom()) setUnseen(false)
         }}
         layout={{ flex: 1 }}
