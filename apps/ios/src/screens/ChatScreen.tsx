@@ -45,6 +45,8 @@ const SHOWN = 300
 const NEAR_BOTTOM = 80
 const HEADER = 56
 const COMPOSER = 52
+/** How far her sky fades past the header and the composer. */
+const FADE = 22
 
 function createRows() {
   return createListDataSource<Rows>({
@@ -254,6 +256,8 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
 
   const top = insets.top + HEADER
   const bottom = Math.max(insets.bottom, keyboard) + COMPOSER + space.l
+  // Where the composer's top edge sits: the sky is solid below it, then fades over FADE.
+  const dock = Math.max(insets.bottom, keyboard) + space.s + COMPOSER
 
   return (
     <View layout={{ flex: 1 }} style={{ background: { type: 'linear-gradient', colors: theme.sky.map((color) => hex(color)), start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}>
@@ -291,6 +295,17 @@ export function ChatScreen({ route }: { route: { params: RootRoutes['Chat'] } })
         </View>
       ) : null}
 
+      {/* Her sky fades in under the header and the composer, so words never run under them. */}
+      <View
+        isUserInteractionEnabled={false}
+        layout={{ position: 'absolute', left: 0, right: 0, top: 0, height: top + FADE }}
+        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[0]), hex(theme.sky[0]), hex(theme.sky[0], 0)], locations: [0, top / (top + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
+      />
+      <View
+        isUserInteractionEnabled={false}
+        layout={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: dock + FADE }}
+        style={{ background: { type: 'linear-gradient', colors: [hex(theme.sky[2], 0), hex(theme.sky[2]), hex(theme.sky[2])], locations: [0, FADE / (dock + FADE), 1], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } } }}
+      />
       <ChatHeader
         top={insets.top}
         name={detail?.thread.active_agent_id ? agent.displayName : title.current}
