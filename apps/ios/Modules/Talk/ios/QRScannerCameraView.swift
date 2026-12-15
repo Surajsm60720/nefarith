@@ -16,7 +16,6 @@ final class QRScannerCameraView: UIView, AVCaptureMetadataOutputObjectsDelegate 
     private var configured = false
     private var lastValue: String?
     private var lastSeen = Date.distantPast
-    private let feedback = UINotificationFeedbackGenerator()
 
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     private var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
@@ -60,7 +59,6 @@ final class QRScannerCameraView: UIView, AVCaptureMetadataOutputObjectsDelegate 
             return report("denied", "camera turned off in Settings")
         }
         report("starting", "")
-        feedback.prepare()
         if !configured {
             configured = true
             let session = AVCaptureSession()
@@ -118,7 +116,8 @@ final class QRScannerCameraView: UIView, AVCaptureMetadataOutputObjectsDelegate 
             defer { lastSeen = now }
             if value == lastValue, now.timeIntervalSince(lastSeen) < 2 { continue }
             lastValue = value
-            feedback.notificationOccurred(.success)
+            // The delegate queue is main.
+            MainActor.assumeIsolated { Haptics.play(.success) }
             onScan?(value)
         }
     }

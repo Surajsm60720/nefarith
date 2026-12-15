@@ -42,6 +42,8 @@
 	<string>Nefarith talks to the Mac or home server it runs on over your network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>So the companions can hear you when you talk to them. What you say is sent to your own Mac to be understood.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>To show your words as you say them. This stays on your iPhone.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

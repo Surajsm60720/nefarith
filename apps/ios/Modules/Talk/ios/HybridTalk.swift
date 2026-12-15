@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 internal import NitroModules
 
 /// The JavaScript face of `TalkEngine`. Calls arrive on the JS thread and hop to the main
@@ -121,6 +122,47 @@ final class HybridTalk: HybridTalkSpec {
         return ListenerSubscription(remove: .native {
             DispatchQueue.main.async {
                 if let id = box.id { AudioRouteWatch.remove(id) }
+            }
+        })
+    }
+
+    // MARK: Haptics and live words
+
+    func haptic(kind: HapticKind) throws {
+        guard let kind = Haptics.Kind(rawValue: kind.stringValue) else { return }
+        if Thread.isMainThread { MainActor.assumeIsolated { Haptics.play(kind) } }
+        else { DispatchQueue.main.async { Haptics.play(kind) } }
+    }
+
+    func copyText(text: String) throws {
+        DispatchQueue.main.async { UIPasteboard.general.string = text }
+    }
+
+    func readAloud(threadId: String, messageId: String) throws {
+        DispatchQueue.main.async { TalkEngine.shared.readAloud(threadId: threadId, messageId: messageId) }
+    }
+
+    func reduceMotion() throws -> Bool {
+        UIAccessibility.isReduceMotionEnabled
+    }
+
+    func setLiveWordsLanguage(language: LiveWordsLanguage) throws {
+        LiveWords.language = language.stringValue
+    }
+
+    func addOnLiveWordsListener(listener: any Callback<(String, Bool), Void>) throws -> ListenerSubscription {
+        let box = IDBox()
+        DispatchQueue.main.async {
+            box.id = TalkEngine.shared.addListener { name, data in
+                guard name == "liveWords",
+                      let json = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any],
+                      let text = json["text"] as? String else { return }
+                listener.callAndForget((text, json["final"] as? Bool ?? false))
+            }
+        }
+        return ListenerSubscription(remove: .native {
+            DispatchQueue.main.async {
+                if let id = box.id { TalkEngine.shared.removeListener(id) }
             }
         })
     }

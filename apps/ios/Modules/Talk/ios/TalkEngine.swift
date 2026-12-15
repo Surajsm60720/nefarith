@@ -123,9 +123,14 @@ final class TalkEngine {
     private var spokenTurn = false
     /// This turn's replies with a voice (`speechId` from each `agent` event), in order.
     private var turnSpeechIds: [String] = []
+    /// Your words as you say them, recognised on the phone while it listens (display only).
+    private let liveWords = LiveWords()
 
     private init() {
         TalkDiagnostics.install()
+        liveWords.onWords = { text, final in
+            MainActor.assumeIsolated { TalkEngine.shared.emit("liveWords", ["text": text, "final": final]) }
+        }
         // A pairing link opened the app (SceneDelegate): the screens pick it up with takePendingLink.
         NotificationCenter.default.addObserver(forName: Notification.Name("NefarithOpenURL"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.emit("link", [:]) }
@@ -140,6 +145,9 @@ final class TalkEngine {
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { TalkEngine.shared.stop() }
+        }
+        center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { TalkEngine.shared.emit("reduceMotion", ["on": UIAccessibility.isReduceMotionEnabled]) }
         }
     }
 
@@ -170,6 +178,8 @@ final class TalkEngine {
 
     private func set(_ next: Phase, agentId: String? = nil) {
         guard phase != next else { return }
+        // Live words run only while listening, whichever way listening ends.
+        if phase == .listening { liveWords.stop() }
         // She stopped speaking: a duck must not carry over to her next reply on the same player.
         if phase == .speaking { restoreVolume() }
         phase = next
@@ -185,8 +195,10 @@ final class TalkEngine {
 
     // MARK: Listening
 
-    func listen(threadId: String, handsFree: Bool) {
+    /// `haptic`: soft for the talk button, success for the Action button.
+    func listen(threadId: String, handsFree: Bool, haptic: Haptics.Kind = .soft) {
         TalkDiagnostics.log("listen handsFree=\(handsFree) appState=\(UIApplication.shared.applicationState.rawValue)")
+        Haptics.play(haptic)
         // Pressed while she speaks (tap to interrupt): the next message says what was heard of her.
         let interrupted = threadId == self.threadId ? interruptNow() : nil
         cutOff()
@@ -262,6 +274,7 @@ final class TalkEngine {
         }
         micStream = continuation
         set(.listening)
+        liveWords.start()
         captureTask = Task { [weak self] in
             for await chunk in stream {
                 guard let self, token == self.gen else { break }
@@ -275,6 +288,7 @@ final class TalkEngine {
         let ms = Double(chunk.count) / Double(WAV.sampleRate) * 1000
         let level = chunk.withUnsafeBufferPointer(WAV.rms)
         samples.append(contentsOf: chunk.withUnsafeBufferPointer(WAV.int16))
+        liveWords.append(chunk)
         let now = CACurrentMediaTime()
         if now - levelAt > 1.0 / 15 {
             levelAt = now
@@ -313,6 +327,7 @@ final class TalkEngine {
         micStream = nil
         captureTask = nil
         listeningOnDuplex = false
+        liveWords.stop()
     }
 
     private func endCapture(send: Bool) {
@@ -323,6 +338,8 @@ final class TalkEngine {
             endSession()
             return
         }
+        // Sent: a firm tap, like letting go of a walkie-talkie.
+        Haptics.play(.rigid)
         let wav = WAV.encode(samples)
         samples = []
         spokeEndAt = CACurrentMediaTime()
@@ -460,6 +477,7 @@ final class TalkEngine {
         case "heard":
             mark("heard")
             set(.thinking)
+            LiveWords.heard(event.json["text"] as? String ?? "", lang: event.json["lang"] as? String)
         case "unheard":
             return .unheard
         case "agent":
@@ -760,6 +778,7 @@ final class TalkEngine {
     }
 
     func stop(reason: String? = nil) {
+        if phase == .listening { Haptics.play(.rigid) }
         cutOff(reason: reason)
         handsFree = false
         set(.idle)
@@ -853,6 +872,57 @@ final class TalkEngine {
             self.set(.speaking, agentId: agentId)
             self.emit("clip", ["text": line, "emotion": "default", "agentId": agentId, "reminder": true])
             ReminderAlerts.said(reminder.reminderId, dueAt: reminder.dueAt)
+            await player.drain()
+            guard token == self.gen else { return }
+            self.speechChain = nil
+            MouthBus.shared.clear()
+            self.endSession()
+        }
+    }
+
+    // MARK: Read aloud
+
+    /// One of her past replies in her voice, from the chat's menu (`POST /api/threads/:id/speak`):
+    /// it stops whatever was going on, shows thinking while the hub renders it, then plays it
+    /// like a reply (her mouth follows, Stop stops it).
+    func readAloud(threadId: String, messageId: String) {
+        guard !threadId.isEmpty, !messageId.isEmpty else { return }
+        cutOff()
+        handsFree = false
+        claimSpeaker()
+        self.threadId = threadId
+        let token = gen
+        TalkDiagnostics.log("read aloud: \(messageId)")
+        set(.thinking)
+        speechChain = Task { [weak self] in
+            guard let self else { return }
+            guard let hub = HubStore.load() else {
+                self.notice("notPaired", "Pair with your Mac first")
+                return self.endSession()
+            }
+            let body = try? JSONSerialization.data(withJSONObject: ["messageId": messageId])
+            let fetched: (Data, HTTPURLResponse)?
+            if let request = try? await HubHTTP.request(hub, "/api/threads/\(threadId)/speak", method: "POST", body: body, contentType: "application/json") {
+                fetched = try? await HubHTTP.data(request)
+            } else {
+                fetched = nil
+            }
+            guard token == self.gen else { return }
+            guard let (data, response) = fetched, response.statusCode == 200, !data.isEmpty else {
+                TalkDiagnostics.log("read aloud: no audio (\(fetched?.1.statusCode ?? 0))")
+                self.notice("failed", "Couldn't read that aloud")
+                return self.endSession()
+            }
+            do { try AudioSessionSetup.activate(recording: false) } catch { return self.endSession() }
+            let type = (response.value(forHTTPHeaderField: "content-type") ?? "").lowercased()
+            let ext = type.contains("wav") ? "wav" : type.contains("mp4") || type.contains("aac") ? "m4a" : "mp3"
+            let player = self.ensurePlayer(talkOver: false)
+            guard player.scheduleFile(data, fileExtension: ext) else { return self.endSession() }
+            // Not a reply in this turn: talking over it must not report a reply as cut off.
+            self.clipMarks = []
+            self.turnSpeechIds = []
+            self.set(.speaking)
+            self.emit("clip", ["text": "", "emotion": "default", "messageId": messageId, "readAloud": true])
             await player.drain()
             guard token == self.gen else { return }
             self.speechChain = nil
@@ -1143,6 +1213,7 @@ extension TalkEngine {
         samples.reserveCapacity(16_000 * 10)
         listeningOnDuplex = true
         set(.listening)
+        liveWords.start()
         if !prefill.isEmpty {
             TalkDiagnostics.log(String(format: "listening on the talk-over mic (%.1fs already heard)", Double(prefill.count) / 16_000))
         }

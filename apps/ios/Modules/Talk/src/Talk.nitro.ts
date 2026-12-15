@@ -3,6 +3,7 @@ import type { AudioRoute } from './AudioRoute'
 import type { HubLink } from './HubLink'
 import type { ListenerSubscription } from './ListenerSubscription'
 import type { MicPermission } from './MicPermission'
+import type { HapticKind, LiveWordsLanguage } from './Feedback'
 import type { TalkOverPrefs } from './TalkOverPrefs'
 
 export * from '#nitro/Talk'
@@ -67,6 +68,31 @@ export declare class Talk extends HybridObject {
   /** "Talk over her to interrupt", kept natively so the Action button follows it too. */
   talkOverPrefs(): TalkOverPrefs
   setTalkOverPrefs(prefs: TalkOverPrefs): void
+  /**
+   * A haptic: tap (light impact), select (selection change), success, warning, soft and rigid
+   * (impacts). No-op without a Taptic Engine or with System Haptics off. The engine already plays
+   * soft when listening starts, rigid when what you said is sent or listening stops, success for
+   * the Action button and a QR code read.
+   */
+  haptic(kind: HapticKind): void
+  /**
+   * What you're saying, recognised on the phone while it listens (a preview: the hub's `heard`
+   * text is the real one). `final` is true once with the last text when listening ends. Nothing
+   * comes when speech recognition is refused or unavailable. Also sent as the `liveWords` event.
+   */
+  addOnLiveWordsListener(listener: (text: string, final: boolean) => void): ListenerSubscription
+  /** Puts `text` on the clipboard. */
+  copyText(text: string): void
+  /**
+   * Plays one of her past replies in her voice (`POST /api/threads/:id/speak`) through the
+   * engine: phase goes thinking while it renders, then speaking with a `clip` event
+   * (`{text: '', messageId, readAloud: true}`), then idle and `ended`. `stop()` stops it.
+   */
+  readAloud(threadId: string, messageId: string): void
+  /** Reduce Motion is on. A `reduceMotion` event `{on}` comes when it changes. */
+  reduceMotion(): boolean
+  /** The language live words listen for: the reply-language setting's id; `auto` follows what you said last. */
+  setLiveWordsLanguage(language: LiveWordsLanguage): void
   /** idle, listening, sending, thinking or speaking. */
   readonly phase: string
   addOnEventListener(listener: (name: string, data: string) => void): ListenerSubscription
