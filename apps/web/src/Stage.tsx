@@ -52,6 +52,8 @@ type Props = {
   level?: () => number;
   /** The line shown in the dialogue box. */
   caption: string;
+  /** What she's doing before her words start ("Checking your calendar…"): shown in place of the waiting "…". */
+  working?: string | null;
   /** Announce the line to screen readers (spoken lines only, not streaming text). */
   announce: boolean;
   onSelect: (id: CastAgent["id"]) => void;
@@ -136,6 +138,7 @@ export function Stage({
   phase,
   level,
   caption,
+  working,
   announce,
   onSelect,
   onStageStatus,
@@ -253,10 +256,10 @@ export function Stage({
             <span>{agent?.displayName ?? "Nefarith"}</span>
           </p>
           <p
-            className={`dialogue-line${state === "thinking" && !caption ? " waiting" : ""}`}
+            className={`dialogue-line${state === "thinking" && !caption ? ` waiting${working ? " working" : ""}` : ""}`}
             lang={isMostlyJapanese(caption) ? "ja" : undefined}
           >
-            {caption || (state === "thinking" ? "…" : presence.line)}
+            {caption || (state === "thinking" ? working || "…" : presence.line)}
           </p>
           {gloss && caption ? (
             <p className="dialogue-gloss" lang="en">

@@ -22,6 +22,8 @@ type Props = {
   agentFor: (id: string | null | undefined) => CastAgent | null;
   /** Who is thinking right now, if a reply hasn't started yet. */
   thinkingAgent: CastAgent | null;
+  /** What she's doing while she answers ("Checking your calendar…"), in place of the dots. */
+  thinkingLabel?: string | null;
   onStageName: string;
   replayingId: string | null;
   canReplay: boolean;
@@ -172,6 +174,7 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
     lines,
     agentFor,
     thinkingAgent,
+    thinkingLabel,
     onStageName,
     replayingId,
     canReplay,
@@ -267,17 +270,21 @@ export const Script = forwardRef<HTMLElement, Props>(function Script(
             <li
               className="line them thinking"
               style={{ ["--line-accent" as string]: thinkingAgent.accent }}
-              aria-label={`${thinkingAgent.displayName} is thinking`}
+              aria-label={thinkingLabel ? `${thinkingAgent.displayName}: ${thinkingLabel}` : `${thinkingAgent.displayName} is thinking`}
             >
               <div className="line-head">
                 <span className="line-name">{thinkingAgent.displayName}</span>
               </div>
               <p className="line-text">
-                <span className="dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
+                {thinkingLabel ? (
+                  <span className="line-working">{thinkingLabel}</span>
+                ) : (
+                  <span className="dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                )}
               </p>
             </li>
           ) : null}

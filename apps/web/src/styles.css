@@ -1064,6 +1064,11 @@ html[data-native="macos"] .topbar {
   letter-spacing: 0.2em;
 }
 
+/* What she's doing before her words start: a quiet line, not her speech. */
+.dialogue-line.waiting.working {
+  letter-spacing: normal;
+}
+
 /* The cast: a glass tray; the one on stage opens into a pill with her name and her mark. */
 .cast {
   position: absolute;
@@ -1530,6 +1535,10 @@ html[data-native="macos"] .topbar {
   50% {
     opacity: 0;
   }
+}
+
+.line-working {
+  color: var(--muted);
 }
 
 .dots {

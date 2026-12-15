@@ -193,6 +193,8 @@ export default function App() {
   const [health, setHealth] = useState("Checking…");
   const [healthOk, setHealthOk] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  /** What she's doing while she answers (the hub's `status`: "Thinking…", "Checking your calendar…"), until her words start. */
+  const [replyStatus, setReplyStatus] = useState<{ agentId: string; label: string } | null>(null);
   const streamingRef = useRef(false);
   streamingRef.current = streaming;
   const [speaking, setSpeaking] = useState(false);
@@ -882,6 +884,9 @@ export default function App() {
             if (cue.state === "done" && kind && looked) {
               setMessages((current) => current.map((message) => (message.id === looked && message.role === "user" ? { ...message, look: kind } : message)));
             }
+          } else if (eventName === "status") {
+            const step = payload as unknown as { agentId?: unknown; label?: unknown };
+            if (typeof step.agentId === "string" && typeof step.label === "string") setReplyStatus({ agentId: step.agentId, label: step.label });
           } else if (eventName === "round") {
             // At the roundtable: who answers this message, in order (an invite mid-round adds one).
             const order = (payload as unknown as { speakers?: unknown }).speakers;
@@ -934,6 +939,7 @@ export default function App() {
             }
           } else if (eventName === "done") {
             setLooking(null);
+            setReplyStatus(null);
             const sentences = readSentences(payload);
             setStageMood(payload as StageMoodInput); // stage mood: the stored reply's mood
             lastAssistantId.current = payload.id;
@@ -979,6 +985,7 @@ export default function App() {
       // Left the chat, failed or finished: a frame still pending has nothing to show.
       if (liveFrame) cancelAnimationFrame(liveFrame);
       setLooking(null);
+      setReplyStatus(null);
     }
     return outcome;
   }
@@ -2161,6 +2168,8 @@ export default function App() {
   const liveLine = lines.find((message) => message.id === "live");
   const lastLine = lines.at(-1);
   const thinkingAgent = streaming && !liveLine ? activeAgent : null;
+  /** Her status words, for the one whose reply is coming (replaced by her words once they start). */
+  const workingFor = (id: string | null | undefined) => (streaming && !liveLine && replyStatus && replyStatus.agentId === id ? replyStatus.label : null);
   const micLive = talk.phase === "listening" || talk.phase === "opening";
   /** The camera button by the composer: in the Mac app with the camera switch on, or while it's on (so it can be turned off). */
   const cameraButton = showCameraButton(nativePlatform(), cameraSwitch) || (cameraOn && nativePlatform() === "macos");
@@ -2523,6 +2532,7 @@ export default function App() {
           phase={nativePhase}
           level={() => Number(micRef.current?.style.getPropertyValue("--mic-level")) || 0}
           caption={shownLine}
+          working={workingFor(stageAgent?.id)}
           announce={Boolean(caption) && !sheetCoversStage}
           gloss={dialogueGloss}
           heard={heard}
@@ -2631,6 +2641,7 @@ export default function App() {
               lines={lines}
               agentFor={agentFor}
               thinkingAgent={thinkingAgent}
+              thinkingLabel={workingFor(thinkingAgent?.id)}
               onStageName={speakerName}
               replayingId={replayingId}
               canReplay={canSay}
