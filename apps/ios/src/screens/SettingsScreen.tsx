@@ -91,7 +91,7 @@ export function SettingsScreen() {
         <Row title={hubName} detail={status} value={connection.state === 'online' ? `${connection.ms} ms` : undefined} />
         <Row
           title="Connection"
-          detail={timings ? `Last reply: ${timings}` : 'Tap once to see how quick replies are'}
+          detail={timings ? `Last reply: ${timings}` : 'Check how fast your Mac answers'}
           right={<Button title={checking ? 'Checking…' : 'Check'} small disabled={checking} onPress={() => void check()} />}
           last
         />

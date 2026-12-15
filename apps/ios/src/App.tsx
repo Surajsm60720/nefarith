@@ -140,7 +140,7 @@ export function App() {
         <Root.Screen name="Nicknames" component={NicknamesScreen} options={{ title: 'Nicknames' }} />
         <Root.Screen name="Connectors" component={ConnectorsScreen} options={{ title: 'Connections' }} />
         <Root.Screen name="Connector" component={ConnectorScreen} options={({ route }) => ({ title: route.params.title })} />
-        <Root.Screen name="AddConnector" component={AddConnectorScreen} options={{ title: 'Add a Connection', presentation: 'modal', sheetGrabberVisible: true }} />
+        <Root.Screen name="AddConnector" component={AddConnectorScreen} options={{ title: 'Add a connection', presentation: 'modal', sheetGrabberVisible: true }} />
         <Root.Screen name="McpServerEdit" component={McpServerEditScreen} options={{ title: 'MCP Server', presentation: 'modal', sheetGrabberVisible: true }} />
       </Root.Navigator>
     </NavigationContainer>
