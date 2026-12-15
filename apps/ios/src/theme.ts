@@ -21,9 +21,6 @@ export const moonlight = {
   inkDim: 0x5f5a6eff,
 }
 
-/** The cooler aurora band across the top of the sky. */
-export const aurora = '#6656D8'
-
 /** Nefarith's teal: the control tint when no companion colour applies. */
 export const brand = { accent: '#0A5C5C', glow: '#6FC7C1' }
 

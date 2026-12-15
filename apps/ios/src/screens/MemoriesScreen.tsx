@@ -3,8 +3,9 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Chips, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, SymbolTile, useOnStage, usePalette, useConfirm, useTap } from '../components/ui'
-import { filterMemories, friendshipFill, kindLabel, kindSymbol, loadFriendship, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, resetFriendship, useLive, type Friendship, type Memory, type MemoryFilter, type MemoryKind } from '../library'
+import { Button, Callout, Card, controlTint, Divider, Footnote, relativeTime, useOnStage, usePalette, useConfirm, useTap } from '../components/ui'
+import { font } from '../typeScale'
+import { filterMemories, friendshipFill, kindLabel, loadFriendship, loadMemories, MEMORY_FILTERS, MEMORY_KINDS, memories as api, messageOf, resetFriendship, useLive, type Friendship, type Memory, type MemoryFilter, type MemoryKind } from '../library'
 import { agentFor, useApp } from '../state'
 import { hex, space, withAlpha } from '../theme'
 
@@ -37,7 +38,9 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
   const [error, setError] = useState('')
   const { load, reload } = useLive(loadMemories, ['memory', 'memories'])
 
-  const all = load.kind === 'ready' ? load.value : []
+  // Opened from Settings › Nicknames: only what she keeps.
+  const agentId = route.params?.agentId
+  const all = load.kind === 'ready' ? load.value.filter((memory) => !agentId || memory.agent_id === agentId) : []
   const shown = filterMemories(all, filter)
   const waiting = all.filter((memory) => memory.status === 'proposed').length
 
@@ -63,7 +66,7 @@ export function MemoriesScreen({ route }: { route: { params?: RootRoutes['Memori
       {error ? <Callout symbol="exclamationmark.triangle.fill" text={error} color={palette.warn} /> : null}
       {load.kind === 'loading' ? (
         <Card padded>
-          <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+          <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
             Loading…
           </Text>
         </Card>
@@ -136,11 +139,11 @@ function FriendshipCard() {
       <Card padded>
         <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m }}>
           <View layout={{ flexShrink: 1, gap: 2 }}>
-            <Text fontSize={17} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.navTitle} color={palette.label} numberOfLines={1} iosRenderer="core-text">
               {`${name} and you`}
             </Text>
-            <Text fontSize={13} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
-              {`${friendship.level.charAt(0).toUpperCase()}${friendship.level.slice(1)} · ${points}${friendship.next != null ? ` · next level at ${friendship.next}` : ''}`}
+            <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+              {`${friendship.level.charAt(0).toUpperCase()}${friendship.level.slice(1)}, ${points}${friendship.next != null ? `, next level at ${friendship.next}` : ''}`}
             </Text>
           </View>
           <Button
@@ -154,7 +157,7 @@ function FriendshipCard() {
         <View layout={{ height: 8, overflow: 'hidden' }} style={{ background: withAlpha(glow, 0.2), cornerRadius: 4 }}>
           <View layout={{ width: `${Math.round(fill * 100)}%`, height: 8 }} style={{ background: glow, cornerRadius: 4 }} />
         </View>
-        <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label">
+        <Text {...font.gloss} color={palette.secondary} iosRenderer="label">
           {`Grows when you talk to her or give her a job, up to ${friendship.dailyCap} a day.`}
         </Text>
       </Card>
@@ -184,28 +187,22 @@ function MemoryRow({
   const proposed = memory.status === 'proposed'
   const done = memory.status === 'completed'
   const tap = useTap(proposed ? undefined : onOpen)
-  const source = memory.agent_id ? agentFor(memory.agent_id).displayName : 'You'
-  const meta = [showKind ? kindLabel(memory.kind) : null, proposed ? `${source} asked` : done ? 'Done' : source, relativeTime(memory.updated_at || memory.created_at)]
-    .filter(Boolean)
-    .join(' · ')
+  const meta = memoryMeta(memory, showKind)
   return (
-    <View gestureRecognizers={tap} layout={{ flexDirection: 'row', alignItems: 'flex-start', paddingLeft: 16, gap: space.m }}>
-      <View layout={{ paddingTop: 12 }}>
-        <SymbolTile name={done ? 'checkmark' : kindSymbol(memory.kind)} color={done ? hex('#8E8E93') : KIND_COLOR[memory.kind]} />
-      </View>
-      <View layout={{ flex: 1, paddingVertical: 12, paddingRight: 16, gap: space.s }}>
-        <View layout={{ gap: 3 }}>
-          <Text fontSize={17} color={done ? palette.secondary : palette.label} lineHeight={22} iosRenderer="label">
+    <View gestureRecognizers={tap} layout={{ paddingLeft: 16 }}>
+      <View layout={{ paddingVertical: 12, paddingRight: 16, gap: space.s }}>
+        <View layout={{ gap: 2 }}>
+          <Text {...font.body} color={done ? palette.secondary : palette.label} iosRenderer="label">
             {memory.content}
           </Text>
-          <Text fontSize={13} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
             {meta}
           </Text>
         </View>
         {proposed ? (
           <View layout={{ flexDirection: 'row', gap: space.s }}>
-            <Button title="Turn Down" small disabled={busy} onPress={() => onDecide('reject')} />
-            <Button title="OK, Keep It" symbol="checkmark" small prominent disabled={busy} onPress={() => onDecide('accept')} />
+            <Button title="Keep" small prominent disabled={busy} onPress={() => onDecide('accept')} />
+            <Button title="Don’t keep" small disabled={busy} onPress={() => onDecide('reject')} />
           </View>
         ) : memory.kind === 'task' ? (
           <View layout={{ flexDirection: 'row' }}>
@@ -216,6 +213,29 @@ function MemoryRow({
       </View>
     </View>
   )
+}
+
+/** Who and when in words: "Nefarith, 2 Dec", "Yuri wants to keep this", "Task, you, done". */
+export function memoryMeta(memory: Memory, showKind = false): string {
+  const who = memory.agent_id ? agentFor(memory.agent_id).displayName : 'You'
+  if (memory.status === 'proposed') return `${who} wants to keep this`
+  const when = shortDate(memory.updated_at || memory.created_at)
+  const kind = showKind && memory.kind !== 'fact' ? `${kindLabel(memory.kind)}, ` : ''
+  const lead = kind ? `${kind}${who === 'You' ? 'you' : who}` : who
+  return memory.status === 'completed' ? `${lead}, done` : when ? `${lead}, ${when}` : lead
+}
+
+/** "2 Dec", or "today" and "yesterday". */
+export function shortDate(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return ''
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const days = Math.round((day(now) - day(date)) / 86_400_000)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return `${date.getDate()} ${months[date.getMonth()]}`
 }
 
 /** Adding or editing one memory, in a sheet. */
@@ -236,7 +256,7 @@ export function MemoryEditScreen({ route }: { route: { params: RootRoutes['Memor
   if (id != null && load.kind === 'loading') {
     return (
       <SheetPage>
-        <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
           Loading…
         </Text>
       </SheetPage>

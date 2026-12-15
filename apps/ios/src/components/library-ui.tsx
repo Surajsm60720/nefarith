@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
-import { LiquidGlassView } from 'nitro-ui-glass'
 import { Keyboard, ScrollView, ScrollViewContent, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type TextInputRef, type ViewRef } from 'nitro-ui-renderer'
-import { night, space } from '../theme'
-import { Backdrop, Icon, useOnStage, usePalette, useTap } from './ui'
+import { space } from '../theme'
+import { font } from '../typeScale'
+import { Backdrop, Icon, usePalette, useTap } from './ui'
 
 /**
  * Pieces the Library, its lists and their edit sheets share, in the look of ui.tsx: glass
@@ -13,13 +13,12 @@ import { Backdrop, Icon, useOnStage, usePalette, useTap } from './ui'
 export const NAV_BAR = 54
 
 /** A page pushed on the stack: the sky, then content that scrolls. Its top inset already includes the navigation bar. */
-export function StackPage({ children, glow, bottom = 40 }: { children: ReactNode; glow?: string; bottom?: number }) {
+export function StackPage({ children, bottom = 40 }: { children: ReactNode; bottom?: number }) {
   const insets = useSafeAreaInsets()
   const keyboard = useKeyboardInset()
-  const her = useOnStage()
   return (
     <View layout={{ flex: 1 }}>
-      <Backdrop glow={glow ?? her.glow} />
+      <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
         <ScrollViewContent layout={{ paddingTop: insets.top + space.m, paddingBottom: insets.bottom + keyboard + bottom, paddingHorizontal: 16, gap: space.l }}>
           {children}
@@ -33,10 +32,9 @@ export function StackPage({ children, glow, bottom = 40 }: { children: ReactNode
 export function SheetPage({ children }: { children: ReactNode }) {
   const keyboard = useKeyboardInset()
   const insets = useSafeAreaInsets()
-  const her = useOnStage()
   return (
     <View layout={{ flex: 1 }}>
-      <Backdrop glow={her.glow} />
+      <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
         <ScrollViewContent layout={{ paddingTop: NAV_BAR + space.l, paddingBottom: insets.bottom + keyboard + space.xl, paddingHorizontal: 16, gap: space.l }}>{children}</ScrollViewContent>
       </ScrollView>
@@ -114,31 +112,24 @@ export function Chip({ label, on, tint, count, onPress, symbol }: { label: strin
   })
   const color = on ? 0xffffffff : palette.label
   return (
-    <LiquidGlassView
-      interactive
-      colorScheme={on ? 'dark' : palette.glass}
-      tintColor={on ? tint : palette.dark ? undefined : 0xffffff73}
-      gestureRecognizers={tap}
-      style={{ cornerRadius: 17 }}
-      layout={{ height: 34, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }}
-    >
+    <View gestureRecognizers={tap} style={{ cornerRadius: 17, background: on ? tint : palette.fill2 }} layout={{ height: 34, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
       {symbol ? <Icon name={symbol} size={13} color={color} /> : null}
-      <Text fontSize={15} fontWeight={on ? 'semibold' : 'medium'} color={color} numberOfLines={1} iosRenderer="core-text">
+      <Text {...font.button} fontWeight={on ? 'semibold' : 'regular'} color={color} numberOfLines={1} iosRenderer="core-text">
         {label}
       </Text>
       {count ? (
         <View layout={{ minWidth: 20, height: 20, paddingHorizontal: 6, justifyContent: 'center', alignItems: 'center' }} style={{ background: on ? 0xffffff40 : palette.danger, cornerRadius: 10 }}>
-          <Text fontSize={12} fontWeight="bold" color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.captionStrong} color={0xffffffff} numberOfLines={1} iosRenderer="core-text">
             {String(count)}
           </Text>
         </View>
       ) : null}
-    </LiquidGlassView>
+    </View>
   )
 }
 
 /**
- * A glass search field with a magnifying glass. While it has text, a clear button empties it
+ * A search field with a magnifying glass. While it has text, a clear button empties it
  * and puts the keyboard away (pages here can't dismiss it by scrolling).
  */
 export function SearchField({ placeholder, onChange }: { placeholder: string; onChange: (text: string) => void }) {
@@ -152,13 +143,8 @@ export function SearchField({ placeholder, onChange }: { placeholder: string; on
     void Keyboard.dismiss()
   })
   return (
-    <LiquidGlassView
-      colorScheme={palette.glass}
-      tintColor={palette.dark ? undefined : 0xffffff73}
-      style={{ cornerRadius: 22 }}
-      layout={{ height: 44, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: 14 }}
-    >
-      <Icon name="magnifyingglass" size={16} color={palette.secondary} />
+    <View style={{ cornerRadius: 20, background: palette.fill }} layout={{ height: 40, flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: 12 }}>
+      <Icon name="magnifyingglass" size={17} color={palette.secondary} />
       <TextInput
         ref={input}
         placeholder={placeholder}
@@ -166,14 +152,14 @@ export function SearchField({ placeholder, onChange }: { placeholder: string; on
           setTyped(change.text.length > 0)
           onChange(change.text)
         }}
-        layout={{ flex: 1, height: 44 }}
+        layout={{ flex: 1, height: 40 }}
       />
       {typed ? (
-        <View gestureRecognizers={clear} layout={{ width: 32, height: 44, justifyContent: 'center', alignItems: 'flex-end' }}>
+        <View gestureRecognizers={clear} layout={{ width: 32, height: 40, justifyContent: 'center', alignItems: 'flex-end' }}>
           <Icon name="xmark.circle.fill" size={17} color={palette.tertiary} />
         </View>
       ) : null}
-    </LiquidGlassView>
+    </View>
   )
 }
 
@@ -206,7 +192,7 @@ export function Field({
       defaultValue={defaultValue}
       onTextChanged={(change) => onChange(change.text)}
       layout={multiline ? { minHeight: minHeight ?? 140, padding: 12 } : { height: 50, paddingHorizontal: 16 }}
-      style={{ background: palette.dark ? night.raised : 0xffffffff, cornerRadius: 14, cornerCurve: 'continuous', borderColor: palette.surfaceLine }}
+      style={{ background: palette.cell, cornerRadius: 14, cornerCurve: 'continuous', borderColor: palette.surfaceLine }}
     />
   )
 }
@@ -215,7 +201,7 @@ export function Field({
 export function Label({ children }: { children: string }) {
   const palette = usePalette()
   return (
-    <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ paddingHorizontal: space.xs }}>
+    <Text {...font.gloss} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ paddingHorizontal: space.xs }}>
       {children}
     </Text>
   )
@@ -227,11 +213,11 @@ export function Empty({ symbol, title, text }: { symbol: string; title: string; 
   return (
     <View layout={{ alignItems: 'center', gap: space.s, paddingVertical: space.l, paddingHorizontal: space.l }}>
       <Icon name={symbol} size={36} color={palette.tertiary} />
-      <Text fontSize={17} fontWeight="semibold" color={palette.label} textAlign="center" iosRenderer="label">
+      <Text {...font.navTitle} color={palette.label} textAlign="center" iosRenderer="label">
         {title}
       </Text>
       {text ? (
-        <Text fontSize={15} color={palette.secondary} textAlign="center" lineHeight={20} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} textAlign="center" iosRenderer="label">
           {text}
         </Text>
       ) : null}

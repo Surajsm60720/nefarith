@@ -2,12 +2,13 @@ import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, SymbolTile, Toggle, useConfirm, usePalette, type Palette } from '../../components/ui'
+import { Button, Callout, Divider, Dot, Footnote, Icon, relativeTime, Row, Section, Toggle, useConfirm, usePalette, type Palette } from '../../components/ui'
 import { Field, RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { space } from '../../theme'
 import { ConnectorIcon } from './ConnectorIcon'
 import { messageOf, syncWords, useHubResource, type Connector, type ConnectorList, type ConnectorMcp, type ConnectorSync } from './shared'
+import { font } from '../../typeScale'
 
 /**
  * One connector, as on the Mac's Settings › Connections page for it: its switch, the account,
@@ -90,10 +91,10 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
       <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingHorizontal: space.xs }}>
         <ConnectorIcon connector={connector} size={48} />
         <View layout={{ flex: 1, gap: 2 }}>
-          <Text fontSize={24} fontWeight="bold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.section} color={palette.label} numberOfLines={1} iosRenderer="core-text">
             {connector.name}
           </Text>
-          <Text fontSize={15} color={palette.secondary} lineHeight={20} iosRenderer="label">
+          <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
             {connector.blurb}
           </Text>
         </View>
@@ -172,7 +173,7 @@ export function ConnectorScreen({ route }: { route: { params: RootRoutes['Connec
         <View layout={{ padding: 16, gap: space.s }}>
           <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
             <Dot color={statusColor(connector, palette)} size={9} />
-            <Text fontSize={17} color={palette.label} iosRenderer="label" layout={{ flex: 1 }}>
+            <Text {...font.row} color={palette.label} iosRenderer="label" layout={{ flex: 1 }}>
               {connector.enabled ? connector.statusText : 'Off'}
             </Text>
             <Button title={checking ? 'Checking…' : 'Check'} small disabled={checking || !connector.enabled || !masterOn} onPress={() => void runCheck()} />
@@ -256,7 +257,7 @@ function McpSection({ connector, mcp, onChanged, onReload }: { connector: Connec
               key={tool.name}
               title={tool.title || tool.name}
               detail={[tool.kind === 'change' ? 'Changes something' : 'Looks up', tool.ask === 'always' ? 'always asks' : null].filter(Boolean).join(' · ')}
-              right={remote || tool.enabled ? <Toggle on={tool.enabled} onChange={(on) => void setTool(tool.name, on)} /> : <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">Off</Text>}
+              right={remote || tool.enabled ? <Toggle on={tool.enabled} onChange={(on) => void setTool(tool.name, on)} /> : <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">Off</Text>}
               last={index === mcp.tools.length - 1}
             />
           ))}
@@ -345,17 +346,17 @@ function SyncRow({ symbol, title, detail, warn, badge, badgeWarns, last }: { sym
     <View layout={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, gap: space.m }}>
       {symbol ? <Icon name={symbol} size={18} color={warn ? palette.warn : palette.secondary} /> : null}
       <View layout={{ flex: 1, gap: 3 }}>
-        <Text fontSize={17} color={palette.label} iosRenderer="label">
+        <Text {...font.row} color={palette.label} iosRenderer="label">
           {title}
         </Text>
         {detail ? (
-          <Text fontSize={14} color={warn ? palette.warn : palette.secondary} lineHeight={19} iosRenderer="label">
+          <Text {...font.subtitle} color={warn ? palette.warn : palette.secondary} iosRenderer="label">
             {detail}
           </Text>
         ) : null}
       </View>
       {badge ? (
-        <Text fontSize={15} color={badgeWarns || warn ? palette.warn : palette.secondary} numberOfLines={1} iosRenderer="core-text">
+        <Text {...font.subtitle} color={badgeWarns || warn ? palette.warn : palette.secondary} numberOfLines={1} iosRenderer="core-text">
           {badge}
         </Text>
       ) : null}
@@ -370,12 +371,11 @@ function AccountSection({ connector }: { connector: Connector }) {
   return (
     <Section header={multi ? 'Accounts' : 'Account'} footer={`Sign in${multi ? ', add accounts' : ''} and sign out on your Mac, in Settings › Connections.`}>
       {connector.accounts.length === 0 ? (
-        <Row icon={<SymbolTile name="person.crop.circle.badge.questionmark" color={0x8e8e93ff} />} title="Not signed in" value="Sign in on your Mac" last />
+        <Row title="Not signed in" value="Sign in on your Mac" last />
       ) : (
         connector.accounts.map((account, index) => (
           <Row
             key={account.account}
-            icon={<SymbolTile name="person.crop.circle.fill" color={account.status === 'ready' ? 0x30b0c7ff : 0xff9f0aff} />}
             title={account.name}
             detail={account.status === 'ready' ? (account.handle ?? account.email ?? undefined) : 'Sign in again on your Mac'}
             right={account.status === 'ready' ? <Icon name="checkmark.circle.fill" size={20} color={palette.good} /> : undefined}
@@ -419,7 +419,7 @@ function SetupSection({ connector, onSave }: { connector: Connector & { configNa
             />
           ) : (
             <View key={field.key} layout={{ paddingHorizontal: 16, paddingVertical: 12, gap: space.s }}>
-              <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+              <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
                 {field.required ? field.label : `${field.label} (optional)`}
               </Text>
               <Field defaultValue={field.value} placeholder={field.placeholder} onChange={(text) => setDraft((was) => ({ ...was, [field.key]: text }))} />

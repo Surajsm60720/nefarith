@@ -8,6 +8,7 @@ import { hubJson } from '../hub'
 import { loadNotes, messageOf, noteParts, notes as api, useLive, type Note } from '../library'
 import { agentFor } from '../state'
 import { space } from '../theme'
+import { font } from '../typeScale'
 
 /**
  * Notes, as on the Mac's Notes panel: what you or a companion wrote down. Search, add, edit,
@@ -36,7 +37,7 @@ export function NotesScreen() {
       <Button title="New Note" symbol="square.and.pencil" onPress={() => navigation.push('NoteEdit', {})} />
       {load.kind === 'loading' ? (
         <Card padded>
-          <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+          <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
             Loading…
           </Text>
         </Card>
@@ -102,7 +103,7 @@ export function NoteEditScreen({ route }: { route: { params: RootRoutes['NoteEdi
   if (id != null && load.kind === 'loading') {
     return (
       <SheetPage>
-        <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
           Loading…
         </Text>
       </SheetPage>

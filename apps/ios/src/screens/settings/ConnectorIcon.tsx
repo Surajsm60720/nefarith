@@ -11,7 +11,7 @@ import lifeos from '../../assets/connectors/lifeos.png'
 import myanimelist from '../../assets/connectors/myanimelist.svg'
 import prometheus from '../../assets/connectors/prometheus.svg'
 import uptimekuma from '../../assets/connectors/uptimekuma.svg'
-import { Icon, SymbolTile, usePalette } from '../../components/ui'
+import { Icon, usePalette } from '../../components/ui'
 import { hex } from '../../theme'
 import { connectorSymbol, type Connector } from './shared'
 
@@ -19,15 +19,8 @@ import { connectorSymbol, type Connector } from './shared'
  * A connector's icon, drawn as the Mac's `ConnectorLogo` draws it (sources in
  * assets/connectors/SOURCES.md): the service's own logo on a neutral tile, an app-style icon
  * that is its own tile, a look-alike of the Mac app the Mac borrows its icon from (Calendar,
- * Activity Monitor), or the symbol tile for anything else.
+ * Activity Monitor), or its symbol on a plain tile for anything else.
  */
-
-export const CONNECTOR_TILE = hex('#30B0C7')
-export const QUIET_TILE = hex('#8E8E93')
-
-export function connectorTile(connector: Connector): number {
-  return connector.enabled && connector.status === 'ready' ? CONNECTOR_TILE : QUIET_TILE
-}
 
 type Art =
   /** A mark on a neutral tile, inset by a fraction of the tile; `dark` is drawn for dark tiles. */
@@ -61,7 +54,14 @@ const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 export function ConnectorIcon({ connector, size = 30 }: { connector: Connector; size?: number }) {
   const palette = usePalette()
   const art = connector.kind !== 'plugin' && Object.hasOwn(ART, connector.id) ? ART[connector.id] : undefined
-  if (!art) return <SymbolTile name={connectorSymbol(connector.id)} color={connectorTile(connector)} size={size} />
+  if (!art) {
+    // No logo of its own: its symbol on a plain tile, like a logo's, never a coloured one.
+    return (
+      <View layout={{ width: size, height: size, justifyContent: 'center', alignItems: 'center', borderWidth: 0.5 }} style={{ cornerRadius: size * 0.26, cornerCurve: 'continuous', background: palette.fill2, borderColor: palette.line }}>
+        <Icon name={connectorSymbol(connector.id)} size={size * 0.56} color={palette.label} />
+      </View>
+    )
+  }
 
   const dark = palette.dark
   const radius = size * 0.26

@@ -4,6 +4,7 @@ import { Card, Divider, Icon, usePalette, useTap } from '../../components/ui'
 import { count, money, percent, tokens, type CostParts, type TokenParts } from '../../logsFormat'
 import { useApp } from '../../state'
 import { space } from '../../theme'
+import { font } from '../../typeScale'
 
 /** Pieces the Logs' sections share: a section heading, label/value lines, and cost part by part. */
 
@@ -12,7 +13,7 @@ export function Heading({ title, trailing }: { title: string; trailing?: ReactNo
   const palette = usePalette()
   return (
     <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, paddingHorizontal: space.xs, minHeight: 20 }}>
-      <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+      <Text {...font.gloss} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
         {title}
       </Text>
       {trailing}
@@ -29,7 +30,7 @@ export function LogSection({ title, trailing, above, note, padded, children }: {
       {above}
       <Card padded={padded}>{children}</Card>
       {note ? (
-        <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
+        <Text {...font.gloss} color={palette.secondary} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
           {note}
         </Text>
       ) : null}
@@ -43,16 +44,16 @@ export function Line({ label, value, sub, strong }: { label: string; value: stri
   return (
     <View layout={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.m }}>
       <View layout={{ flex: 1, gap: 1 }}>
-        <Text fontSize={15} color={palette.label} lineHeight={20} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.label} iosRenderer="label">
           {label}
         </Text>
         {sub ? (
-          <Text fontSize={13} color={palette.secondary} lineHeight={17} iosRenderer="label">
+          <Text {...font.gloss} color={palette.secondary} iosRenderer="label">
             {sub}
           </Text>
         ) : null}
       </View>
-      <Text fontSize={15} fontWeight={strong ? 'semibold' : 'regular'} color={strong ? palette.label : palette.secondary} textAlign="end" lineHeight={20} iosRenderer="label" layout={{ maxWidth: '60%' }}>
+      <Text {...font.subtitle} fontWeight={strong ? 'semibold' : 'regular'} color={strong ? palette.label : palette.secondary} textAlign="end" iosRenderer="label" layout={{ maxWidth: '60%' }}>
         {value}
       </Text>
     </View>
@@ -64,10 +65,10 @@ export function Words({ label, text }: { label: string; text: string }) {
   const palette = usePalette()
   return (
     <View layout={{ gap: 2 }}>
-      <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+      <Text {...font.gloss} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
         {label}
       </Text>
-      <Text fontSize={15} color={palette.label} lineHeight={20} iosRenderer="label">
+      <Text {...font.subtitle} color={palette.label} iosRenderer="label">
         {text}
       </Text>
     </View>
@@ -144,15 +145,15 @@ export function PartBars({ parts, total, color }: { parts: Part[]; total: number
       {parts.map((part) => (
         <View key={part.key} layout={{ gap: 5 }}>
           <View layout={{ flexDirection: 'row', alignItems: 'baseline', gap: space.m }}>
-            <Text fontSize={15} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+            <Text {...font.subtitle} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
               {part.label}
             </Text>
-            <Text fontSize={15} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.button} color={palette.label} numberOfLines={1} iosRenderer="core-text">
               {money(part.cost)}
             </Text>
           </View>
           <ShareBar share={total > 0 && part.cost ? part.cost / total : 0} color={color} />
-          <Text fontSize={13} color={palette.secondary} lineHeight={17} iosRenderer="label">
+          <Text {...font.gloss} color={palette.secondary} iosRenderer="label">
             {[`${tokens(part.tokens)} tokens`, part.sub, `${percent(part.cost ?? 0, total)} of the cost`].filter(Boolean).join(' · ')}
           </Text>
         </View>
@@ -198,17 +199,17 @@ export function OpenRow({
     <View layout={{ paddingLeft: 16 }}>
       <View gestureRecognizers={onToggle ? tap : undefined} layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingVertical: 11, paddingRight: 16, minHeight: 52 }}>
         <View layout={{ flex: 1, gap: 3 }}>
-          <Text fontSize={16} fontWeight="semibold" color={danger ? palette.danger : palette.label} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.navTitle} color={danger ? palette.danger : palette.label} numberOfLines={1} iosRenderer="core-text">
             {title}
           </Text>
           {detail ? (
-            <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label">
+            <Text {...font.gloss} color={palette.secondary} iosRenderer="label">
               {detail}
             </Text>
           ) : null}
         </View>
         {value ? (
-          <Text fontSize={15} fontWeight="medium" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.button} color={palette.label} numberOfLines={1} iosRenderer="core-text">
             {value}
           </Text>
         ) : null}

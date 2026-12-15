@@ -1,0 +1,66 @@
+import type { HapticKind } from 'app-talk'
+import { talk } from './talk'
+
+/**
+ * The newer native calls (tmp/ios-ui-build/plan.md › Native API (B), Requests (A)), checked
+ * before use: a build from before them runs this JavaScript too, during development.
+ */
+
+type Optional = {
+  haptic?: (kind: HapticKind) => void
+  setLiveWordsLanguage?: (language: 'auto' | 'en' | 'jp') => void
+  copyText?: (text: string) => void
+  readAloud?: (threadId: string, messageId: string) => void
+  reduceMotion?: () => boolean
+}
+
+const engine = talk as unknown as Optional
+
+function has(name: keyof Optional): boolean {
+  try {
+    return typeof engine[name] === 'function'
+  } catch {
+    return false
+  }
+}
+
+/** This build has the native context menu and switch (they came with `haptic`). */
+export const hasNativeControls = has('haptic')
+
+/**
+ * A light haptic. The map (DESIGN-SYSTEM.md › Haptics): tab change and companion switch `select`,
+ * More and Less `tap`, save, reminder and Undo `success`, a delete confirm `warning`, pull to
+ * refresh `soft`. Not on every tap.
+ */
+export function haptic(kind: HapticKind) {
+  if (!hasNativeControls) return
+  try {
+    engine.haptic!(kind)
+  } catch {
+    // No haptics here.
+  }
+}
+
+export function setLiveWordsLanguage(language: 'auto' | 'en' | 'jp') {
+  if (has('setLiveWordsLanguage')) engine.setLiveWordsLanguage!(language)
+}
+
+export const canCopy = has('copyText')
+export function copyText(text: string) {
+  if (canCopy) engine.copyText!(text)
+}
+
+export const canReadAloud = has('readAloud')
+export function readAloud(threadId: string, messageId: string) {
+  if (canReadAloud) engine.readAloud!(threadId, messageId)
+}
+
+/** Reduce Motion, when the build can tell; off otherwise. */
+export function reduceMotion(): boolean {
+  if (!has('reduceMotion')) return false
+  try {
+    return engine.reduceMotion!()
+  } catch {
+    return false
+  }
+}

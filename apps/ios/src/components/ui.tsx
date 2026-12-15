@@ -1,29 +1,40 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Switch } from 'app-talk'
 import { LiquidGlassView } from 'nitro-ui-glass'
 import { GestureRecognizerState, Image, LongPressGestureRecognizer, ScrollView, ScrollViewContent, TapGestureRecognizer, Text, useColorScheme, useSafeAreaInsets, View } from 'nitro-ui-renderer'
 import { ImageFactory, type Image as NativeImage } from 'nitro-ui-renderer/hybrids'
+import { hasNativeControls } from '../native'
 import { agentFor, useApp, type Agent } from '../state'
-import { aurora, brand, hex, moonlight, night, radius, space, withAlpha } from '../theme'
+import { brand, hex, moonlight, night, space, withAlpha } from '../theme'
+import { font } from '../typeScale'
 
 /**
- * The pieces the Chats, Chat, Settings and Pair screens share, drawn like the Mac's Settings:
- * a night sky (moonlight in light mode) lit by whoever is on stage, Liquid Glass cards with
- * hairline rows, symbol tiles, and glass capsule buttons.
+ * The pieces the list screens share (Chats, Library, Settings, their sub-pages, Pair), as in
+ * Final 2: a flat night background (pale in light mode), opaque grouped rows, the type scale in
+ * typeScale.ts, and glass only on bars and floating buttons.
  */
 
 export type Palette = {
   dark: boolean
   /** The glass's own appearance. */
   glass: 'dark' | 'light'
+  /** The page. */
+  background: number
+  /** A grouped row's surface. */
+  cell: number
   label: number
   secondary: number
   tertiary: number
   line: number
+  /** Quiet fills: a field, a plain button. */
+  fill: number
+  fill2: number
   /** Links and symbols in the brand colour. */
   accent: number
-  /** Fill for a prominent button. */
+  /** Fill for a prominent button, and the ink on it. */
   tint: number
-  /** A quiet surface for content that isn't glass (chat bubbles, fields). */
+  tintInk: number
+  /** A quiet surface for content (fields). */
   surface: number
   surfaceLine: number
   danger: number
@@ -34,14 +45,19 @@ export type Palette = {
 const darkPalette: Palette = {
   dark: true,
   glass: 'dark',
+  background: night.sky,
+  cell: night.raised,
   label: night.moon,
   secondary: night.moonDim,
   tertiary: withAlpha(night.moonDim, 0.6),
-  line: 0xffffff17,
+  line: 0xece9f41c,
+  fill: 0xece9f414,
+  fill2: 0xece9f424,
   accent: hex(brand.glow),
-  tint: hex(brand.accent),
-  surface: 0xffffff12,
-  surfaceLine: 0xffffff1c,
+  tint: hex(brand.glow),
+  tintInk: 0x0b2423ff,
+  surface: 0xece9f414,
+  surfaceLine: 0xece9f41c,
   danger: 0xff6961ff,
   good: 0x30d158ff,
   warn: 0xffb340ff,
@@ -50,13 +66,18 @@ const darkPalette: Palette = {
 const lightPalette: Palette = {
   dark: false,
   glass: 'light',
+  background: moonlight.skyLow,
+  cell: 0xffffffff,
   label: moonlight.ink,
   secondary: moonlight.inkDim,
   tertiary: withAlpha(moonlight.inkDim, 0.6),
-  line: 0x1c1a2417,
+  line: 0x1c1a241f,
+  fill: 0x1c1a240f,
+  fill2: 0x1c1a241a,
   accent: hex(brand.accent),
   tint: hex(brand.accent),
-  surface: 0xffffffd9,
+  tintInk: 0xffffffff,
+  surface: 0xffffffff,
   surfaceLine: 0x1c1a2414,
   danger: 0xd70015ff,
   good: 0x248a3dff,
@@ -76,7 +97,7 @@ export function usePalette(): Palette {
   return (forced ?? system) === 'dark' ? darkPalette : lightPalette
 }
 
-/** Whoever is on stage: her colour lights the sky and the page headers. */
+/** Whoever is on stage. */
 export function useOnStage(): Agent {
   return agentFor(useApp((s) => s.activeAgentId))
 }
@@ -132,123 +153,36 @@ export function Icon({ name, size = 17, color }: { name: string; size?: number; 
   return <Image image={image} resizeMode="contain" layout={{ width: size, height: size }} style={{ tintColor: color }} />
 }
 
-/** A Settings tile: the symbol in white on a lit square of colour (Mac sidebar tiles). */
-export function SymbolTile({ name, color, size = 30 }: { name: string; color: number; size?: number }) {
-  return (
-    <View
-      layout={{ width: size, height: size, justifyContent: 'center', alignItems: 'center', borderWidth: 0.5 }}
-      style={{
-        cornerRadius: size * 0.26,
-        cornerCurve: 'continuous',
-        borderColor: 0xffffff33,
-        background: { type: 'linear-gradient', colors: [mix(color, 0xffffffff, 0.22), color], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } },
-      }}
-    >
-      <Icon name={name} size={size * 0.56} color={0xffffffff} />
-    </View>
-  )
-}
-
-/** The sky behind a screen, fixed while the page scrolls. Static: drawn once per appearance and companion. */
-export function Backdrop({ glow }: { glow?: string }) {
+/** The page behind a list screen: flat night, or the pale page in light mode. */
+export function Backdrop() {
   const palette = usePalette()
-  const her = glow ?? brand.glow
-  const dark = palette.dark
-  return (
-    <View
-      isUserInteractionEnabled={false}
-      layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden' }}
-      style={{
-        background: dark
-          ? { type: 'linear-gradient', colors: [night.skyHigh, night.sky, night.skyLow], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } }
-          : { type: 'linear-gradient', colors: [moonlight.skyHigh, moonlight.skyLow], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } },
-      }}
-    >
-      {/* The aurora band across the top. */}
-      <View
-        layout={{ position: 'absolute', left: 0, right: 0, top: 0, height: 360 }}
-        style={{
-          background: {
-            type: 'linear-gradient',
-            colors: [hex(aurora, dark ? 0.22 : 0.1), hex(aurora, 0)],
-            start: { x: 0.2, y: 0 },
-            end: { x: 0.55, y: 1 },
-          },
-        }}
-      />
-      {/* Her light, high in the far corner: only the shadow of an off-screen disc shows. */}
-      <View
-        layout={{ position: 'absolute', right: -120, top: -900, width: 380, height: 380 }}
-        style={{
-          background: hex(her),
-          cornerRadius: 190,
-          boxShadow: [{ offsetX: 0, offsetY: 760, blurRadius: 180, color: hex(her, dark ? 0.55 : 0.5) }],
-        }}
-      />
-      {dark ? <Stars /> : null}
-    </View>
-  )
+  return <View isUserInteractionEnabled={false} layout={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 }} style={{ background: palette.background }} />
 }
 
-/** A sparse, still field of stars that thins out down the screen. Same layout every launch. */
-const STARS = (() => {
-  let seed = 0x9e3779b9
-  const next = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-    return seed / 0x100000000
-  }
-  return Array.from({ length: 34 }, () => {
-    const x = next()
-    const fall = next()
-    const r = 0.5 + next() * 0.9
-    return { left: `${Math.round(x * 1000) / 10}%` as `${number}%`, top: `${Math.round(fall * fall * 700) / 10}%` as `${number}%`, size: r * 2, alpha: (0.18 + next() * 0.5) * (1 - fall * 0.8) }
-  })
-})()
-
-function Stars() {
-  return (
-    <>
-      {STARS.map((star, index) => (
-        <View
-          key={index}
-          layout={{ position: 'absolute', left: star.left, top: star.top, width: star.size, height: star.size }}
-          style={{ background: withAlpha(night.moon, star.alpha), cornerRadius: star.size / 2 }}
-        />
-      ))}
-    </>
-  )
-}
-
-/** A page header like the Mac's Settings panes: a tile in her colour, the title, a line under it. */
-export function Header({ symbol, title, subtitle, tint, trailing }: { symbol: string; title: string; subtitle?: string; tint: number; trailing?: ReactNode }) {
+/**
+ * A top-level page's header: its buttons on a row of their own at the right (glass, like the
+ * system's bar buttons), then the large title.
+ */
+export function Header({ title, trailing }: { title: string; trailing?: ReactNode }) {
   const palette = usePalette()
   return (
-    <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingHorizontal: space.xs, marginTop: space.s }}>
-      <SymbolTile name={symbol} color={tint} size={44} />
-      <View layout={{ flex: 1, gap: 2 }}>
-        <Text fontSize={28} fontWeight="bold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
-          {title}
-        </Text>
-        {subtitle ? (
-          <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
-            {subtitle}
-          </Text>
-        ) : null}
-      </View>
-      {trailing}
+    <View layout={{ gap: space.s, paddingHorizontal: space.xs }}>
+      {trailing ? <View layout={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: space.m, minHeight: 44 }}>{trailing}</View> : null}
+      <Text {...font.largeTitle} color={palette.label} numberOfLines={1} iosRenderer="core-text">
+        {title}
+      </Text>
     </View>
   )
 }
 
-/** A scrolling page on the sky, under the status bar (tab screens have no navigation bar). */
-export function Page({ header, children }: { header?: ReactNode; children: ReactNode }) {
+/** A scrolling page under the status bar (tab screens have no navigation bar). */
+export function Page({ header, children, bottom = 96 }: { header?: ReactNode; children: ReactNode; bottom?: number }) {
   const insets = useSafeAreaInsets()
-  const her = useOnStage()
   return (
     <View layout={{ flex: 1 }}>
-      <Backdrop glow={her.glow} />
+      <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
-        <ScrollViewContent layout={{ paddingTop: insets.top + space.m, paddingBottom: insets.bottom + 96, paddingHorizontal: 16, gap: space.xl }}>
+        <ScrollViewContent layout={{ paddingTop: insets.top + space.s, paddingBottom: insets.bottom + bottom, paddingHorizontal: 16, gap: space.xl - 4 }}>
           {header}
           {children}
         </ScrollViewContent>
@@ -257,31 +191,33 @@ export function Page({ header, children }: { header?: ReactNode; children: React
   )
 }
 
-/** A Liquid Glass card. */
+/** A group of rows on an opaque surface (an inset grouped list). */
 export function Card({ children, padded }: { children: ReactNode; padded?: boolean }) {
   const palette = usePalette()
   return (
-    <LiquidGlassView
-      effect="regular"
-      colorScheme={palette.glass}
-      tintColor={palette.dark ? undefined : 0xffffff73}
-      style={{ cornerRadius: radius.glass, cornerCurve: 'continuous' }}
-      layout={{ overflow: 'hidden', ...(padded ? { padding: 16, gap: space.m } : null) }}
-    >
+    <View layout={{ overflow: 'hidden', ...(padded ? { padding: 16, gap: space.m } : null) }} style={{ background: palette.cell, cornerRadius: 22, cornerCurve: 'continuous' }}>
       {children}
-    </LiquidGlassView>
+    </View>
+  )
+}
+
+/** A section's title, in Title 3. */
+export function SectionTitle({ children, trailing }: { children: string; trailing?: ReactNode }) {
+  const palette = usePalette()
+  return (
+    <View layout={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.m, paddingHorizontal: space.xs }}>
+      <Text {...font.section} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flexShrink: 1 }}>
+        {children}
+      </Text>
+      {trailing}
+    </View>
   )
 }
 
 export function Section({ header, footer, children }: { header?: string; footer?: ReactNode; children: ReactNode }) {
-  const palette = usePalette()
   return (
     <View layout={{ gap: space.s }}>
-      {header ? (
-        <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ paddingHorizontal: space.xs }}>
-          {header}
-        </Text>
-      ) : null}
+      {header ? <SectionTitle>{header}</SectionTitle> : null}
       <Card>{children}</Card>
       {typeof footer === 'string' ? <Footnote>{footer}</Footnote> : footer}
     </View>
@@ -291,13 +227,13 @@ export function Section({ header, footer, children }: { header?: string; footer?
 export function Footnote({ children }: { children: string }) {
   const palette = usePalette()
   return (
-    <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
+    <Text {...font.gloss} color={palette.secondary} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
       {children}
     </Text>
   )
 }
 
-/** One row: an optional tile, a title with a line under it, and something on the right. */
+/** One row: an optional face or logo, a title with a line under it, and something on the right. */
 export function Row({
   icon,
   title,
@@ -308,6 +244,7 @@ export function Row({
   onLongPress,
   chevron,
   last,
+  destructive,
 }: {
   icon?: ReactNode
   title: string
@@ -319,26 +256,28 @@ export function Row({
   onLongPress?: () => void
   chevron?: boolean
   last?: boolean
+  /** The title in red: an action that removes something. */
+  destructive?: boolean
 }) {
   const palette = usePalette()
   const tap = useTap(onPress)
   const tapAndHold = useTapAndHold(onPress, onLongPress)
   return (
-    <View gestureRecognizers={onLongPress ? tapAndHold : onPress ? tap : undefined} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingLeft: 16, gap: space.m }}>
+    <View gestureRecognizers={onLongPress ? tapAndHold : onPress ? tap : undefined} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingLeft: 16, gap: space.m }}>
       {icon}
-      <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingRight: 16, gap: space.m }}>
-        <View layout={{ flex: 1, gap: 3 }}>
-          <Text fontSize={17} color={palette.label} iosRenderer="label">
+      <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 11, paddingRight: 16, gap: space.m }}>
+        <View layout={{ flex: 1, gap: 1 }}>
+          <Text {...font.row} color={destructive ? palette.danger : palette.label} iosRenderer="label">
             {title}
           </Text>
           {detail ? (
-            <Text fontSize={14} color={palette.secondary} lineHeight={19} iosRenderer="label">
+            <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
               {detail}
             </Text>
           ) : null}
         </View>
         {value ? (
-          <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ maxWidth: '50%' }}>
+          <Text {...font.row} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ maxWidth: '50%' }}>
             {value}
           </Text>
         ) : null}
@@ -355,27 +294,25 @@ export function Divider({ inset = 16 }: { inset?: number }) {
   return <View layout={{ position: 'absolute', left: inset, right: 0, bottom: 0, height: 0.5 }} style={{ background: palette.line }} />
 }
 
-/** An iOS-style switch (NitroUI has no native one yet). */
-export function Toggle({ on, onChange, tint }: { on: boolean; onChange: (on: boolean) => void; tint?: number }) {
+/** The system switch (UISwitch); a drawn one on a build from before it. */
+export function Toggle({ on, onChange, disabled }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+  if (hasNativeControls) return <Switch value={on} onChange={onChange} disabled={disabled} />
+  return <DrawnToggle on={on} onChange={disabled ? () => {} : onChange} />
+}
+
+function DrawnToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   const palette = usePalette()
   const tap = useTap(() => onChange(!on))
   return (
-    <View
-      gestureRecognizers={tap}
-      layout={{ width: 51, height: 31, padding: 2, justifyContent: 'center' }}
-      style={{ background: on ? (tint ?? palette.good) : palette.dark ? 0xffffff29 : 0x7878802e, cornerRadius: 15.5 }}
-    >
-      <View
-        layout={{ width: 27, height: 27 }}
-        style={{ background: 0xffffffff, cornerRadius: 13.5, translateX: on ? 20 : 0, boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 4, color: 0x00000026 }] }}
-      />
+    <View gestureRecognizers={tap} layout={{ width: 51, height: 31, padding: 2, justifyContent: 'center' }} style={{ background: on ? palette.good : palette.fill2, cornerRadius: 15.5 }}>
+      <View layout={{ width: 27, height: 27 }} style={{ background: 0xffffffff, cornerRadius: 13.5, translateX: on ? 20 : 0 }} />
     </View>
   )
 }
 
 /**
- * A Liquid Glass capsule button. `prominent` fills it with the tint; `small` fits inside a row;
- * `destructive` writes it in red.
+ * A capsule button. Plain: a quiet fill. `prominent`: filled with the tint. `glass`: Liquid Glass,
+ * for buttons that float over content (the page header's). `destructive` writes it in red.
  */
 export function Button({
   title,
@@ -388,6 +325,7 @@ export function Button({
   small,
   destructive,
   iconOnly,
+  glass,
 }: {
   /** Shown, or with `iconOnly` read by VoiceOver only (the label stays in the view, invisible). */
   title: string
@@ -401,39 +339,43 @@ export function Button({
   large?: boolean
   small?: boolean
   destructive?: boolean
+  glass?: boolean
 }) {
   const palette = usePalette()
   const tap = useTap(disabled ? undefined : onPress)
-  // Text on glass loses its colour, so a destructive button is tinted red as a whole.
-  const fill = prominent ? (tint ?? palette.tint) : destructive ? withAlpha(palette.danger, 0.22) : undefined
-  const color = prominent ? 0xffffffff : destructive ? palette.danger : palette.label
+  const color = prominent ? (tint !== undefined ? 0xffffffff : palette.tintInk) : destructive ? palette.danger : palette.label
   const height = large ? 52 : small ? 34 : 44
-  return (
-    <LiquidGlassView
-      interactive={!disabled}
-      // A filled button is dark glass in both modes, so its label stays white.
-      colorScheme={prominent ? 'dark' : palette.glass}
-      tintColor={fill}
-      gestureRecognizers={tap}
-      style={{ cornerRadius: height / 2, opacity: disabled ? 0.45 : 1 }}
-      layout={{ height, ...(iconOnly ? { width: height } : { paddingHorizontal: small ? 14 : space.l }), flexDirection: 'row', gap: 6, justifyContent: 'center', alignItems: 'center' }}
-    >
-      {symbol ? <Icon name={symbol} size={small ? 14 : 17} color={color} /> : null}
+  const layout = { height, ...(iconOnly ? { width: height } : { paddingHorizontal: small ? 14 : space.l }), flexDirection: 'row' as const, gap: 6, justifyContent: 'center' as const, alignItems: 'center' as const }
+  const content = (
+    <>
+      {symbol ? <Icon name={symbol} size={iconOnly && !small ? 19 : small ? 14 : 17} color={color} /> : null}
       {iconOnly ? (
         // NitroUI has no accessibility props: a transparent label carries the name for VoiceOver.
         <Text fontSize={1} color={0x00000000} numberOfLines={1} iosRenderer="label" layout={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1 }}>
           {title}
         </Text>
       ) : (
-        <Text fontSize={small ? 15 : 17} fontWeight="semibold" color={color} numberOfLines={1} iosRenderer="core-text">
+        <Text {...(small ? font.button : font.navTitle)} color={color} numberOfLines={1} iosRenderer="core-text">
           {title}
         </Text>
       )}
-    </LiquidGlassView>
+    </>
+  )
+  if (glass) {
+    return (
+      <LiquidGlassView interactive={!disabled} colorScheme={palette.glass} gestureRecognizers={tap} style={{ cornerRadius: height / 2, opacity: disabled ? 0.45 : 1 }} layout={layout}>
+        {content}
+      </LiquidGlassView>
+    )
+  }
+  return (
+    <View gestureRecognizers={tap} layout={layout} style={{ background: prominent ? (tint ?? palette.tint) : palette.fill2, cornerRadius: height / 2, opacity: disabled ? 0.45 : 1 }}>
+      {content}
+    </View>
   )
 }
 
-/** A small coloured dot for a status. */
+/** A small coloured dot for a status (a connector's health). */
 export function Dot({ color, size = 8 }: { color: number; size?: number }) {
   return <View layout={{ width: size, height: size }} style={{ background: color, cornerRadius: size / 2 }} />
 }
@@ -444,13 +386,12 @@ export function Step({ n, text, color }: { n: number; text: string; color?: numb
   const mark = color ?? palette.accent
   return (
     <View layout={{ flexDirection: 'row', gap: space.m, alignItems: 'flex-start' }}>
-      {/* Colour sits in fills, not text: text inside Liquid Glass loses its colour. */}
       <View layout={{ width: 24, height: 24, justifyContent: 'center', alignItems: 'center' }} style={{ background: mark, cornerRadius: 12 }}>
-        <Text fontSize={13} fontWeight="semibold" color={palette.dark ? night.sky : 0xffffffff} numberOfLines={1} iosRenderer="core-text">
+        <Text {...font.caption} fontWeight="semibold" color={palette.dark ? night.sky : 0xffffffff} numberOfLines={1} iosRenderer="core-text">
           {String(n)}
         </Text>
       </View>
-      <Text fontSize={15} color={palette.label} lineHeight={21} layout={{ flex: 1 }} iosRenderer="label">
+      <Text {...font.subtitle} color={palette.label} layout={{ flex: 1 }} iosRenderer="label">
         {text}
       </Text>
     </View>
@@ -458,22 +399,35 @@ export function Step({ n, text, color }: { n: number; text: string; color?: numb
 }
 
 /**
- * A companion as a disc lit in her colour with her initial in night ink (Mac `CompanionEmblem`).
- * The colour is in the fill because text inside Liquid Glass loses its colour.
+ * A companion where a list shows a person: her colour mark, a disc lit in her colour (no
+ * initial). Stands in for her face until the hub serves face stills (plan.md › Requests).
  */
-export function Emblem({ agent, size = 40 }: { agent: Agent; size?: number }) {
+export const Face = memo(function Face({ agent, size = 40 }: { agent: Agent; size?: number }) {
+  const glow = hex(agent.glow)
   return (
     <View
-      layout={{ width: size, height: size, justifyContent: 'center', alignItems: 'center', borderWidth: 0.5 }}
+      layout={{ width: size, height: size, borderWidth: 0.5 }}
       style={{
         cornerRadius: size / 2,
-        borderColor: 0xffffff40,
-        background: { type: 'linear-gradient', colors: [mix(hex(agent.glow), 0xffffffff, 0.25), hex(agent.glow)], start: { x: 0.5, y: 0 }, end: { x: 0.5, y: 1 } },
+        borderColor: 0xffffff33,
+        background: { type: 'linear-gradient', colors: [mix(glow, 0xffffffff, 0.45), glow, mix(glow, 0x000000ff, 0.35)], locations: [0, 0.55, 1], start: { x: 0.25, y: 0 }, end: { x: 0.75, y: 1 } },
       }}
-    >
-      <Text fontSize={size * 0.44} fontWeight="bold" color={night.sky} numberOfLines={1} iosRenderer="core-text">
-        {agent.displayName.slice(0, 1)}
-      </Text>
+    />
+  )
+})
+
+/** Two companions for a roundtable row: the speaker over the first of the rest. */
+export function Duo({ first, second, size = 44 }: { first: Agent; second: Agent; size?: number }) {
+  const palette = usePalette()
+  const small = Math.round(size * 0.68)
+  return (
+    <View layout={{ width: size, height: size }}>
+      <View layout={{ position: 'absolute', left: 0, top: 0 }}>
+        <Face agent={first} size={small} />
+      </View>
+      <View layout={{ position: 'absolute', right: -2, bottom: -2, padding: 2 }} style={{ background: palette.background, cornerRadius: small / 2 + 2 }}>
+        <Face agent={second} size={small} />
+      </View>
     </View>
   )
 }
@@ -484,7 +438,7 @@ export function Callout({ symbol, text, color }: { symbol: string; text: string;
   return (
     <View layout={{ flexDirection: 'row', gap: space.m, alignItems: 'flex-start', padding: 14 }} style={{ background: withAlpha(color, 0.14), cornerRadius: 16, cornerCurve: 'continuous' }}>
       <Icon name={symbol} size={18} color={color} />
-      <Text fontSize={15} color={palette.label} lineHeight={20} layout={{ flex: 1 }} iosRenderer="label">
+      <Text {...font.subtitle} color={palette.label} layout={{ flex: 1 }} iosRenderer="label">
         {text}
       </Text>
     </View>

@@ -22,6 +22,7 @@ import { getState, refreshConnection, useApp } from './state'
 import { getSyncState, onSyncState, reconnectNow, startSync, stopSync } from './sync'
 import { talk } from './talk'
 import { startVoiceRoute } from './voiceRoute'
+import { haptic } from './native'
 
 export type RootRoutes = {
   Home: undefined
@@ -29,7 +30,8 @@ export type RootRoutes = {
   Chat: { threadId: string; title: string; messageId?: string }
   ChatEdit: { threadId: string; title: string }
   ChatsCleanup: undefined
-  Memories: { filter?: MemoryFilter } | undefined
+  /** `agentId`: only what she keeps (from Settings › Nicknames). */
+  Memories: { filter?: MemoryFilter; agentId?: string; title?: string } | undefined
   MemoryEdit: { id?: number; kind?: MemoryKind }
   Reminders: undefined
   ReminderEdit: { id?: number }
@@ -53,11 +55,21 @@ function Home() {
     <Tab.Navigator initialRouteName="Stage">
       <Tab.Screen name="Chats" component={ChatsScreen} options={{ title: 'Chats', tabBarIcon: { sfSymbol: 'bubble.left.and.bubble.right' } }} />
       <Tab.Screen name="Library" component={LibraryScreen} options={{ title: 'Library', tabBarIcon: { sfSymbol: 'books.vertical' } }} />
-      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'sparkles' } }} />
+      <Tab.Screen name="Stage" component={StageScreen} options={{ title: 'Stage', tabBarIcon: { sfSymbol: 'moon.stars' } }} />
       <Tab.Screen name="Connections" component={ConnectionsTab} options={{ title: 'Connections', tabBarIcon: { sfSymbol: 'powerplug' } }} />
       <Tab.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings', tabBarIcon: { sfSymbol: 'gearshape' } }} />
     </Tab.Navigator>
   )
+}
+
+/** The tab in front, from the navigation state: a light selection haptic when it changes. */
+let shownTab: string | null = null
+function onNavigationState(navState: unknown) {
+  const home = (navState as { routes?: { name: string; state?: { index?: number; routeNames?: string[]; routes?: { name: string }[] } }[] } | undefined)?.routes?.[0]
+  const tabs = home?.name === 'Home' ? home.state : undefined
+  const tab = tabs?.routes?.[tabs.index ?? 0]?.name ?? null
+  if (tab && shownTab && tab !== shownTab) haptic('select')
+  if (tab) shownTab = tab
 }
 
 function getConnectionState() {
@@ -110,13 +122,14 @@ export function App() {
   if (!paired) return <PairScreen />
 
   return (
-    <NavigationContainer>
+    <NavigationContainer onStateChange={onNavigationState}>
       <Root.Navigator initialRouteName="Home">
         <Root.Screen name="Home" component={Home} options={{ headerShown: false }} />
-        <Root.Screen name="Chat" component={ChatScreen} options={({ route }) => ({ title: route.params.title })} />
+        {/* Her own header (face, name, mood) over her theme; the edge swipe back still works. */}
+        <Root.Screen name="Chat" component={ChatScreen} options={({ route }) => ({ title: route.params.title, headerShown: false })} />
 <Root.Screen name="ChatEdit" component={ChatEditScreen} options={{ title: 'Chat', presentation: 'modal', sheetGrabberVisible: true }} />
         <Root.Screen name="ChatsCleanup" component={ChatsCleanupScreen} options={{ title: 'Delete Old Chats', presentation: 'modal', sheetGrabberVisible: true }} />
-        <Root.Screen name="Memories" component={MemoriesScreen} options={{ title: 'Memories' }} />
+        <Root.Screen name="Memories" component={MemoriesScreen} options={({ route }) => ({ title: route.params?.title ?? 'Memories' })} />
         <Root.Screen name="MemoryEdit" component={MemoryEditScreen} options={({ route }) => ({ title: route.params?.id == null ? 'New Memory' : 'Memory', presentation: 'modal', sheetGrabberVisible: true })} />
         <Root.Screen name="Reminders" component={RemindersScreen} options={{ title: 'Reminders' }} />
         <Root.Screen name="ReminderEdit" component={ReminderEditScreen} options={({ route }) => ({ title: route.params?.id == null ? 'New Reminder' : 'Reminder', presentation: 'modal', sheetGrabberVisible: true })} />

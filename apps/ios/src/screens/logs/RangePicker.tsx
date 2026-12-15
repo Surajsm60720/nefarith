@@ -5,6 +5,7 @@ import { Button, Card, Icon, usePalette, useTap } from '../../components/ui'
 import { addDays, dayString, longDay, MAX_RANGE_DAYS, MONTHS_LONG, parseDay, RANGE_PRESETS, rangeWords, startOfDay, type RangeChoice, type RangePreset } from '../../logsFormat'
 import { space } from '../../theme'
 import { Spoken } from './parts'
+import { font } from '../../typeScale'
 
 /**
  * The range every number below follows: 24 hours, 7, 30 or 90 days, or Custom, which opens a
@@ -48,7 +49,7 @@ export function RangePicker({
       <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, paddingLeft: space.xs, minHeight: 44 }}>
         <View gestureRecognizers={choice.preset === 'custom' ? openPicker : undefined} layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Icon name="calendar" size={15} color={palette.secondary} />
-          <Text fontSize={15} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ flexShrink: 1 }}>
+          <Text {...font.subtitle} color={palette.secondary} numberOfLines={1} iosRenderer="core-text" layout={{ flexShrink: 1 }}>
             {rangeWords(choice, reported)}
           </Text>
           {choice.preset === 'custom' && !picking ? <Icon name="chevron.down" size={11} color={palette.tertiary} /> : null}
@@ -114,7 +115,7 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
   return (
     <Card padded>
       <View layout={{ flexDirection: 'row', alignItems: 'center' }}>
-        <Text fontSize={17} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+        <Text {...font.navTitle} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
           {`${MONTHS_LONG[month.getMonth()]} ${month.getFullYear()}`}
         </Text>
         <MonthArrow symbol="chevron.left" label="Previous month" onPress={() => shiftMonth(-1)} />
@@ -123,7 +124,7 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
       <View layout={{ gap: 2 }}>
         <View layout={{ flexDirection: 'row' }}>
           {WEEK.map((letter, index) => (
-            <Text key={index} fontSize={12} fontWeight="semibold" color={palette.tertiary} textAlign="center" numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+            <Text {...font.captionStrong} key={index} color={palette.tertiary} textAlign="center" numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
               {letter}
             </Text>
           ))}
@@ -153,7 +154,7 @@ function Calendar({ start, end, tint, onChange, onDone }: { start?: string; end?
         ))}
       </View>
       <View layout={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
-        <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label" layout={{ flex: 1 }}>
+        <Text {...font.gloss} color={palette.secondary} iosRenderer="label" layout={{ flex: 1 }}>
           {anchor ? 'Now tap the last day.' : 'Tap the first day, then the last.'}
         </Text>
         <Button title="Done" small prominent tint={tint} onPress={onDone} />
@@ -204,8 +205,8 @@ function DayCell({
         <View layout={{ position: 'absolute', top: 4, bottom: 4, left: rangeStart ? '50%' : 0, right: rangeEnd ? '50%' : 0 }} style={{ background: band }} />
       ) : null}
       <View layout={{ width: 34, height: 34, justifyContent: 'center', alignItems: 'center' }} style={{ background: edge ? tint : 0x00000000, cornerRadius: 17 }}>
-        <Text
-          fontSize={16}
+        <Text {...font.body}
+         
           fontWeight={edge || today ? 'semibold' : 'regular'}
           color={edge ? 0xffffffff : future ? palette.tertiary : today ? palette.accent : palette.label}
           numberOfLines={1}
@@ -244,7 +245,7 @@ function Segment({ label, on, tint, onPress }: { label: string; on: boolean; tin
   const tap = useTap(onPress)
   return (
     <View gestureRecognizers={tap} layout={{ flex: 1, justifyContent: 'center', alignItems: 'center' }} style={{ background: on ? tint : 0x00000000, cornerRadius: 17 }}>
-      <Text fontSize={14} fontWeight={on ? 'semibold' : 'medium'} color={on ? 0xffffffff : palette.label} numberOfLines={1} iosRenderer="core-text">
+      <Text {...font.subtitle} fontWeight={on ? 'semibold' : 'medium'} color={on ? 0xffffffff : palette.label} numberOfLines={1} iosRenderer="core-text">
         {label}
       </Text>
       <Spoken text={on ? 'selected' : 'button'} />

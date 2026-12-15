@@ -3,17 +3,17 @@ import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { Text, View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../App'
 import { Chip, Empty, Field, Label, SheetPage, StackPage } from '../components/library-ui'
-import { Button, Callout, Card, controlTint, Footnote, Icon, Row, Section, SymbolTile, useOnStage, usePalette } from '../components/ui'
+import { Button, Callout, Card, controlTint, Footnote, Icon, Row, Section, useOnStage, usePalette } from '../components/ui'
 import { loadReminders, localInput, messageOf, reminders as api, useLive, type Reminder } from '../library'
 import { agentFor } from '../state'
 import { hex, space } from '../theme'
+import { font } from '../typeScale'
 
 /**
  * Reminders, as on the Mac's Reminders panel: what's coming up, what went off and isn't done,
  * and the past week. Add, change the words or time, mark done, snooze, delete with Undo.
  */
 
-const TILE = { coming: hex('#FF9F0A'), fired: hex('#FF453A'), done: hex('#8E8E93') }
 
 export function RemindersScreen() {
   const palette = usePalette()
@@ -52,7 +52,7 @@ export function RemindersScreen() {
           </View>
         ) : (
           <Card padded>
-            <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+            <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
               Loading…
             </Text>
           </Card>
@@ -97,8 +97,6 @@ export function RemindersScreen() {
             <ReminderRow
               key={reminder.id}
               reminder={reminder}
-              tile={TILE.fired}
-              symbol="bell.badge.fill"
               last={index === wentOff.length - 1}
               onPress={() => navigation.push('ReminderEdit', { id: reminder.id })}
               right={<Button title="Done" symbol="checkmark" small disabled={busy === reminder.id} onPress={() => void act(reminder.id, () => api.done(reminder.id))} />}
@@ -113,8 +111,6 @@ export function RemindersScreen() {
             <ReminderRow
               key={reminder.id}
               reminder={reminder}
-              tile={TILE.coming}
-              symbol="bell.fill"
               last={index === lists.pending.length - 1}
               onPress={() => navigation.push('ReminderEdit', { id: reminder.id })}
             />
@@ -125,7 +121,7 @@ export function RemindersScreen() {
       {done.length ? (
         <Section header="Done this week">
           {done.map((reminder, index) => (
-            <ReminderRow key={reminder.id} reminder={reminder} tile={TILE.done} symbol="checkmark" last={index === done.length - 1} />
+            <ReminderRow key={reminder.id} reminder={reminder} last={index === done.length - 1} />
           ))}
         </Section>
       ) : null}
@@ -133,11 +129,10 @@ export function RemindersScreen() {
   )
 }
 
-function ReminderRow({ reminder, tile, symbol, last, onPress, right }: { reminder: Reminder; tile: number; symbol: string; last: boolean; onPress?: () => void; right?: React.ReactNode }) {
-  const by = reminder.agentId ? ` · ${agentFor(reminder.agentId).displayName}` : ''
+function ReminderRow({ reminder, last, onPress, right }: { reminder: Reminder; last: boolean; onPress?: () => void; right?: React.ReactNode }) {
+  const by = reminder.agentId ? `, set by ${agentFor(reminder.agentId).displayName}` : ''
   return (
     <Row
-      icon={<SymbolTile name={symbol} color={tile} />}
       title={reminder.text}
       detail={`${reminder.status === 'fired' ? 'Went off ' : ''}${reminder.dueLocal}${reminder.late ? ' (late)' : ''}${by}`}
       right={right}
@@ -214,7 +209,7 @@ export function ReminderEditScreen({ route }: { route: { params: RootRoutes['Rem
   if (id != null && load.kind === 'loading') {
     return (
       <SheetPage>
-        <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
           Loading…
         </Text>
       </SheetPage>
@@ -268,7 +263,7 @@ export function ReminderEditScreen({ route }: { route: { params: RootRoutes['Rem
         <Label>Remind me to</Label>
         {fired ? (
           <Card padded>
-            <Text fontSize={17} color={palette.label} lineHeight={22} iosRenderer="label">
+            <Text {...font.row} color={palette.label} iosRenderer="label">
               {reminder!.text}
             </Text>
           </Card>
@@ -286,7 +281,7 @@ export function ReminderEditScreen({ route }: { route: { params: RootRoutes['Rem
             ))}
           </View>
           <Card padded>
-            <Text fontSize={20} fontWeight="semibold" color={past ? palette.danger : palette.label} textAlign="center" numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.section} color={past ? palette.danger : palette.label} textAlign="center" numberOfLines={1} iosRenderer="core-text">
               {describe(chosen)}
             </Text>
             <View layout={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s, justifyContent: 'center' }}>

@@ -1,7 +1,8 @@
 import { useState, type ReactNode, type Ref } from 'react'
 import { ScrollView, ScrollViewContent, Text, TextInput, useKeyboardInset, useSafeAreaInsets, View, type TextInputRef } from 'nitro-ui-renderer'
-import { Backdrop, Icon, useOnStage, usePalette, useTap } from './ui'
+import { Backdrop, Icon, usePalette, useTap } from './ui'
 import { space } from '../theme'
+import { font } from '../typeScale'
 
 /**
  * Pieces the Settings sub-pages share (Language, Nicknames, Connectors, one connector), built
@@ -15,10 +16,9 @@ const NAV_BAR = 54
 export function SubPage({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets()
   const keyboard = useKeyboardInset()
-  const her = useOnStage()
   return (
     <View layout={{ flex: 1 }}>
-      <Backdrop glow={her.glow} />
+      <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
         <ScrollViewContent
           layout={{ paddingTop: insets.top + NAV_BAR + space.m, paddingBottom: Math.max(insets.bottom + 96, keyboard + space.xl), paddingHorizontal: 16, gap: space.xl }}
@@ -53,7 +53,7 @@ export function Field({
       onBeforeTextChange={maxLength ? (edit) => (edit.proposedText.length <= maxLength ? edit.proposedText : edit.text) : undefined}
       onTextChanged={(change) => onChange(change.text)}
       layout={{ height: 40, paddingHorizontal: space.m }}
-      style={{ background: palette.dark ? 0xffffff14 : 0x7878801f, cornerRadius: 10 }}
+      style={{ background: palette.fill, cornerRadius: 10 }}
     />
   )
 }
@@ -66,11 +66,11 @@ export function ChoiceRow({ title, detail, chosen, onPress, last }: { title: str
     <View gestureRecognizers={tap} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingLeft: 16 }}>
       <View layout={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingRight: 16, gap: space.m }}>
         <View layout={{ flex: 1, gap: 3 }}>
-          <Text fontSize={17} color={palette.label} iosRenderer="label">
+          <Text {...font.row} color={palette.label} iosRenderer="label">
             {title}
           </Text>
           {detail ? (
-            <Text fontSize={14} color={palette.secondary} lineHeight={19} iosRenderer="label">
+            <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
               {detail}
             </Text>
           ) : null}
@@ -90,7 +90,7 @@ export function Disclosure({ title, children }: { title: string; children: React
   return (
     <View layout={{ gap: space.m }}>
       <View gestureRecognizers={tap} layout={{ flexDirection: 'row', alignItems: 'center', gap: space.s, minHeight: 32 }}>
-        <Text fontSize={15} fontWeight="semibold" color={palette.label} iosRenderer="label" layout={{ flex: 1 }}>
+        <Text {...font.cardTitle} color={palette.label} iosRenderer="label" layout={{ flex: 1 }}>
           {title}
         </Text>
         <Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />
@@ -104,7 +104,7 @@ export function Disclosure({ title, children }: { title: string; children: React
 export function RowNote({ text, tone }: { text: string; tone?: 'problem' | 'quiet' }) {
   const palette = usePalette()
   return (
-    <Text fontSize={13} color={tone === 'problem' ? palette.danger : palette.secondary} lineHeight={18} iosRenderer="label">
+    <Text {...font.gloss} color={tone === 'problem' ? palette.danger : palette.secondary} iosRenderer="label">
       {text}
     </Text>
   )

@@ -8,6 +8,7 @@ import { hubJson } from '../../hub'
 import { space } from '../../theme'
 import { headerNames as parseHeaderNames, headerNamesProblem, phoneAddressProblem } from './mcpForm'
 import { messageOf, useHubResource, type Connector, type ConnectorList, type ManifestPreview } from './shared'
+import { font } from '../../typeScale'
 
 /**
  * Adding a connection from the iPhone, as the Mac's Connections › Add does: an MCP server at a
@@ -42,7 +43,7 @@ export function McpServerEditScreen({ route }: { route: { params: RootRoutes['Mc
   return (
     <SheetPage>
       {list.state.kind !== 'ready' ? (
-        <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+        <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
           {list.state.kind === 'failed' ? list.state.message : 'Loading…'}
         </Text>
       ) : connector?.mcp?.transport === 'http' ? (

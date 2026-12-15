@@ -135,7 +135,7 @@ export function messageOf(error: unknown): string {
     if (error.reason === 'offline') return 'Can’t reach your Mac right now.'
     return error.message
   }
-  return 'Something went wrong. Try again.'
+  return 'Your Mac didn’t answer that. Try again in a moment.'
 }
 
 export const languageTitle = (id: ReplyLanguage | undefined) => LANGUAGES.find((l) => l.id === id)?.title ?? 'Follow my message'

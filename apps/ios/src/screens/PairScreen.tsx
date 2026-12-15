@@ -8,6 +8,7 @@ import { pair, parseInvite, type PairInvite } from '../pairing'
 import { linked, onLink } from '../state'
 import { talk } from '../talk'
 import { brand, hex, night, space } from '../theme'
+import { font } from '../typeScale'
 
 /**
  * First run: pair this iPhone with the Mac (or home server) the companions run on. The Mac's
@@ -111,7 +112,7 @@ function Pairing() {
 
   return (
     <View layout={{ flex: 1 }} style={{ background: night.sky }}>
-      <Backdrop glow={brand.glow} />
+      <Backdrop />
       <ScrollView layout={{ flex: 1 }} contentInsetAdjustmentBehavior="never">
         <ScrollViewContent
           layout={{
@@ -129,20 +130,20 @@ function Pairing() {
           </View>
 
           <View layout={{ gap: space.s }}>
-            <Text fontSize={34} fontWeight="bold" color={night.moon} numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.largeTitle} color={night.moon} numberOfLines={1} iosRenderer="core-text">
               Nefarith
             </Text>
-            <Text fontSize={17} color={night.moonDim} lineHeight={23} iosRenderer="label">
+            <Text {...font.row} color={night.moonDim} iosRenderer="label">
               Talk to them from your iPhone. They still think and speak on your Mac; this phone hears you and plays their voices.
             </Text>
           </View>
 
           {status.kind === 'confirm' ? (
             <Glass>
-              <Text fontSize={20} fontWeight="semibold" color={night.moon} iosRenderer="label">
+              <Text {...font.section} color={night.moon} iosRenderer="label">
                 {`Pair with ${status.invite.name ?? 'this Mac'}?`}
               </Text>
-              <Text fontSize={15} color={night.moonDim} lineHeight={21} iosRenderer="label">
+              <Text {...font.subtitle} color={night.moonDim} iosRenderer="label">
                 {`${hostOf(status.invite.urls[0])}. Only pair with a Mac you own.`}
               </Text>
               <Button title="Pair" prominent tint={TEAL} large onPress={() => void run(status.invite)} />
@@ -151,20 +152,20 @@ function Pairing() {
           ) : scanning ? (
             <Glass>
               <Viewfinder onScan={scanned} onUnavailable={noCamera} />
-              <Text fontSize={15} color={status.hint ? 0xffb4aeff : night.moonDim} lineHeight={21} textAlign="center" iosRenderer="label">
+              <Text {...font.subtitle} color={status.hint ? 0xffb4aeff : night.moonDim} textAlign="center" iosRenderer="label">
                 {status.hint ?? 'Point at the QR code in Settings › iPhone on your Mac.'}
               </Text>
               <Button title="Cancel" onPress={() => setStatus({ kind: 'idle' })} />
             </Glass>
           ) : (
             <Glass>
-              <Text fontSize={17} fontWeight="semibold" color={night.moon} iosRenderer="label">
+              <Text {...font.navTitle} color={night.moon} iosRenderer="label">
                 On your Mac
               </Text>
               <Step n={1} text="Open Nefarith › Settings › iPhone and turn on Let your iPhone connect." />
               <Step n={2} text={hasCamera ? 'Scan the code it shows, then tap Pair.' : 'Type the address and the 6-digit code it shows.'} />
               {hasCamera ? <Button title="Scan the Code on Your Mac" symbol="qrcode.viewfinder" prominent tint={TEAL} large disabled={pairing} onPress={() => void scan()} /> : null}
-              <Text fontSize={13} color={night.moonDim} lineHeight={18} iosRenderer="label">
+              <Text {...font.gloss} color={night.moonDim} iosRenderer="label">
                 Away from home, both need Tailscale. On the same Wi‑Fi, turn on Also on your home Wi‑Fi too.
               </Text>
             </Glass>
@@ -178,7 +179,7 @@ function Pairing() {
           ) : null}
 
           {pairing ? (
-            <Text fontSize={15} color={night.moon} iosRenderer="label">
+            <Text {...font.subtitle} color={night.moon} iosRenderer="label">
               {status.name ? `Pairing with ${status.name}…` : 'Pairing…'}
             </Text>
           ) : null}
@@ -188,7 +189,7 @@ function Pairing() {
           {status.kind === 'confirm' ? null : manual ? (
             <View layout={{ gap: space.m }}>
               {hasCamera ? null : (
-                <Text fontSize={15} color={night.moonDim} lineHeight={20} iosRenderer="label">
+                <Text {...font.subtitle} color={night.moonDim} iosRenderer="label">
                   No camera here. Type the address and code from your Mac.
                 </Text>
               )}
@@ -197,7 +198,7 @@ function Pairing() {
               <Button title={pairing ? 'Pairing…' : 'Pair'} prominent={!hasCamera} tint={TEAL} large disabled={pairing} onPress={submitManual} />
             </View>
           ) : (
-            <Text fontSize={15} color={GLOW} gestureRecognizers={showManual} numberOfLines={1} iosRenderer="core-text" layout={{ paddingVertical: space.s }}>
+            <Text {...font.subtitle} color={GLOW} gestureRecognizers={showManual} numberOfLines={1} iosRenderer="core-text" layout={{ paddingVertical: space.s }}>
               Type the address and code instead
             </Text>
           )}

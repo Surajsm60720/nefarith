@@ -5,6 +5,7 @@ import { usePalette, useTap } from '../../components/ui'
 import { bucketTitle, bucketWords, money, plural, type Bucket } from '../../logsFormat'
 import { space } from '../../theme'
 import { Spoken } from './parts'
+import { font } from '../../typeScale'
 
 /**
  * Cost per hour (24 hours) or per day, one bar per bucket of the report's series, drawn with
@@ -35,13 +36,13 @@ export function CostChart({ series, granularity, total, tint }: { series: Bucket
   return (
     <View layout={{ gap: space.m }}>
       <View layout={{ gap: 2, minHeight: 44 }}>
-        <Text fontSize={13} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+        <Text {...font.gloss} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
           {picked ? bucketTitle(picked.key) : granularity === 'hour' ? 'Cost per hour' : 'Cost per day'}
         </Text>
-        <Text fontSize={22} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+        <Text {...font.section} color={palette.label} numberOfLines={1} iosRenderer="core-text">
           {picked ? money(picked.cost.total) : money(total)}
         </Text>
-        <Text fontSize={13} color={palette.tertiary} numberOfLines={1} iosRenderer="core-text">
+        <Text {...font.gloss} color={palette.tertiary} numberOfLines={1} iosRenderer="core-text">
           {picked
             ? [plural(picked.replies, 'reply', 'replies'), picked.calls > picked.replies ? plural(picked.calls, 'call', 'calls') : null, picked.voiceClips ? plural(picked.voiceClips, 'voice clip', 'voice clips') : null]
                 .filter(Boolean)
@@ -53,7 +54,7 @@ export function CostChart({ series, granularity, total, tint }: { series: Bucket
         {/* The top line: the highest bar's value. */}
         <View layout={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
           <View layout={{ flex: 1, height: 0.5 }} style={{ background: palette.line }} />
-          <Text fontSize={11} color={palette.tertiary} numberOfLines={1} iosRenderer="core-text">
+          <Text {...font.caption} color={palette.tertiary} numberOfLines={1} iosRenderer="core-text">
             {money(max)}
           </Text>
         </View>
@@ -90,7 +91,7 @@ function Bar({ spoken, value, max, on, dim, tint, onPress }: { spoken: string; v
 function Axis({ text, align }: { text: string; align: 'start' | 'center' | 'end' }) {
   const palette = usePalette()
   return (
-    <Text fontSize={11} color={palette.tertiary} textAlign={align} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+    <Text {...font.caption} color={palette.tertiary} textAlign={align} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
       {text}
     </Text>
   )

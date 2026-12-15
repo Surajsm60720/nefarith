@@ -32,6 +32,7 @@ import { CostChart } from './logs/CostChart'
 import { EventList } from './logs/EventList'
 import { costParts, Line, LogSection, PartBars, Rule, Spoken } from './logs/parts'
 import { RangePicker } from './logs/RangePicker'
+import { font } from '../typeScale'
 
 /**
  * Library › Logs, as on the Mac: what every reply cost, part by part, over a range the owner
@@ -134,7 +135,7 @@ export function LogsScreen() {
         </View>
       ) : !report ? (
         <Card padded>
-          <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+          <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
             Loading…
           </Text>
         </Card>
@@ -183,13 +184,13 @@ function Summary({ report }: { report: UsageReport }) {
       <View layout={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: space.l }}>
         {cells.map((cell) => (
           <View key={cell.label} layout={{ width: '50%', gap: 2, paddingRight: space.s }}>
-            <Text fontSize={13} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.gloss} color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
               {cell.label}
             </Text>
-            <Text fontSize={24} fontWeight="semibold" color={palette.label} numberOfLines={1} iosRenderer="core-text">
+            <Text {...font.section} color={palette.label} numberOfLines={1} iosRenderer="core-text">
               {cell.value}
             </Text>
-            <Text fontSize={12} color={palette.tertiary} numberOfLines={2} lineHeight={16} iosRenderer="label">
+            <Text {...font.caption} color={palette.tertiary} numberOfLines={2} iosRenderer="label">
               {cell.sub}
             </Text>
           </View>
@@ -221,7 +222,7 @@ function VoiceAndHearing({ report }: { report: UsageReport }) {
   // Older clips weren't timed; say so rather than show zero minutes.
   const length = (ms: number, clips: number) => (ms || !clips ? audio(ms) : 'Not logged')
   const sub = (text: string) => (
-    <Text fontSize={13} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
+    <Text {...font.gloss} fontWeight="semibold" color={palette.secondary} numberOfLines={1} iosRenderer="core-text">
       {text}
     </Text>
   )
@@ -234,7 +235,7 @@ function VoiceAndHearing({ report }: { report: UsageReport }) {
       <Line label="Time to make" value={duration(voice.renderMs)} />
       <Line label="Played from the cache" value={count(voice.plays)} />
       {engines.map(([engine, by]) => (
-        <Line key={engine} label={engineName(engine)} value={`${count(by.clips)} clips · ${count(by.chars)} characters · made in ${duration(by.renderMs)}`} />
+        <Line key={engine} label={engineName(engine)} value={`${count(by.clips)} clips, ${count(by.chars)} characters, made in ${duration(by.renderMs)}`} />
       ))}
       <Rule />
       {sub('Hearing you')}
@@ -259,7 +260,7 @@ function MoreNumbers({ report }: { report: UsageReport }) {
   return (
     <Card>
       <View gestureRecognizers={tap} layout={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingHorizontal: 16, gap: space.m }}>
-        <Text fontSize={17} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
+        <Text {...font.row} color={palette.label} numberOfLines={1} iosRenderer="core-text" layout={{ flex: 1 }}>
           More numbers
         </Text>
         <Icon name={open ? 'chevron.up' : 'chevron.down'} size={13} color={palette.tertiary} />

@@ -26,6 +26,7 @@ import {
 } from '../../logsFormat'
 import { space } from '../../theme'
 import { costParts, Heading, Line, OpenRow, PartLines, useCompanionName, Words } from './parts'
+import { font } from '../../typeScale'
 
 /**
  * Every event in the range, newest first, 50 at a time: replies with what they cost (opening one
@@ -125,7 +126,7 @@ export function EventList({
       />
       {state.kind === 'loading' ? (
         <Card padded>
-          <Text fontSize={15} color={palette.secondary} iosRenderer="label">
+          <Text {...font.subtitle} color={palette.secondary} iosRenderer="label">
             Loading…
           </Text>
         </Card>

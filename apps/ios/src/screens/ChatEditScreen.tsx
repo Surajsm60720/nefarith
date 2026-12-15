@@ -8,6 +8,7 @@ import { hubJson } from '../hub'
 import { CHAT_TITLE_MAX, chats as api, chatsOlderThan, messageOf, PRUNE_CHOICES, useLive } from '../library'
 import { ensureThread, getState } from '../state'
 import { space } from '../theme'
+import { font } from '../typeScale'
 
 /**
  * A chat's sheet: rename it, or delete it (tap twice). Opened from the chat itself or by
@@ -154,7 +155,7 @@ export function ChatsCleanupScreen() {
         disabled={saving || count === 0}
         onPress={() => (confirm ? void remove() : setConfirm(true))}
       />
-      <Text fontSize={13} color={palette.secondary} lineHeight={18} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
+      <Text {...font.gloss} color={palette.secondary} iosRenderer="label" layout={{ paddingHorizontal: space.xs }}>
         Deleted on your Mac too. You can bring them back from Chats for a little while.
       </Text>
     </SheetPage>

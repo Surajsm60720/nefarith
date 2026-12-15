@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { useNavigation, type StackNavigationProp } from 'nitro-ui-navigation'
 import { View } from 'nitro-ui-renderer'
 import type { RootRoutes } from '../../App'
-import { Button, Callout, controlTint, Header, Page, Row, Section, SymbolTile, Toggle, useOnStage, usePalette } from '../../components/ui'
+import { Button, Callout, Header, Page, Row, Section, Toggle, usePalette } from '../../components/ui'
 import { RowNote, SubPage } from '../../components/settingsKit'
 import { hubJson } from '../../hub'
 import { useApp } from '../../state'
-import { CONNECTOR_TILE, ConnectorIcon, QUIET_TILE } from './ConnectorIcon'
+import { ConnectorIcon } from './ConnectorIcon'
 import { grouped, messageOf, useHubResource, type Connector, type ConnectorList } from './shared'
 
 /**
@@ -17,7 +17,7 @@ import { grouped, messageOf, useHubResource, type Connector, type ConnectorList 
 /** The line under a connector's name in the list. */
 export function connectorLine(connector: Connector): string {
   if (!connector.enabled) return 'Off'
-  if (connector.status === 'ready') return connector.allowChanges ? 'On · can make changes' : 'On'
+  if (connector.status === 'ready') return connector.allowChanges ? 'On, can make changes' : 'On'
   return connector.statusText
 }
 
@@ -30,21 +30,10 @@ export function connectorKindLine(connector: Connector): string | null {
 
 /** The Connections tab: the same list under a page header, as Chats and Settings have. */
 export function ConnectionsTab() {
-  const her = useOnStage()
   const navigation = useNavigation<StackNavigationProp<RootRoutes>>()
   const online = useApp((s) => s.connection.state === 'online')
   return (
-    <Page
-      header={
-        <Header
-          symbol="powerplug.fill"
-          title="Connections"
-          subtitle="What they can look up and do for you"
-          tint={controlTint(her)}
-          trailing={<Button title="Add" symbol="plus" small prominent tint={controlTint(her)} disabled={!online} onPress={() => navigation.push('AddConnector')} />}
-        />
-      }
-    >
+    <Page header={<Header title="Connections" trailing={<Button title="Add a connection" symbol="plus" iconOnly glass disabled={!online} onPress={() => navigation.push('AddConnector')} />} />}>
       <ConnectorsList />
     </Page>
   )
@@ -98,7 +87,6 @@ function ConnectorsList() {
         footer={forced ? 'Turned off where the hub runs (NEF_CONNECTORS=0).' : 'Each one stays off until you turn it on. Tokens and sign-ins stay on your Mac.'}
       >
         <Row
-          icon={<SymbolTile name="powerplug.fill" color={master.enabled ? CONNECTOR_TILE : QUIET_TILE} />}
           title="Let them use connectors"
           right={forced ? undefined : <Toggle on={master.enabled} onChange={(on) => void setMaster(on)} />}
           last
@@ -117,7 +105,7 @@ function ConnectorsList() {
                 key={connector.id}
                 icon={<ConnectorIcon connector={connector} />}
                 title={connector.name}
-                detail={[connectorKindLine(connector), master.enabled ? connectorLine(connector) : 'Connectors are off'].filter(Boolean).join(' · ')}
+                detail={[connectorKindLine(connector), master.enabled ? connectorLine(connector) : 'Connectors are off'].filter(Boolean).join(', ')}
                 chevron
                 onPress={() => navigation.push('Connector', { id: connector.id, title: connector.name })}
                 last={index === group.connectors.length - 1}

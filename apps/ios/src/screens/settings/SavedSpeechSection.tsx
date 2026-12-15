@@ -1,6 +1,5 @@
-import { Row, Section, SymbolTile } from '../../components/ui'
+import { Row, Section } from '../../components/ui'
 import { useApp } from '../../state'
-import { hex } from '../../theme'
 import { useHubResource } from './shared'
 
 /** What the hub answers at /api/speech-cache/stats (apps/hub/speech-cache-routes.ts). */
@@ -16,11 +15,11 @@ function megabytes(mb: number): string {
   return `${Math.round(mb)} MB`
 }
 
-/** "183 lines · 30 MB of 512 MB". */
+/** "183 lines, 30 MB of 512 MB". */
 export function savedSpeechLine(stats: SpeechCacheStats): string {
   if (!stats.disk) return 'Nothing is kept on disk.'
   const lines = stats.disk.clips === 1 ? '1 line' : `${stats.disk.clips} lines`
-  return `${lines} · ${megabytes(stats.disk.mb)} of ${megabytes(stats.disk.limitMB)}`
+  return `${lines}, ${megabytes(stats.disk.mb)} of ${megabytes(stats.disk.limitMB)}`
 }
 
 /** Saved speech on the Mac, read-only here: its size and clearing are in the Mac's Settings › Voice. */
@@ -40,7 +39,7 @@ export function SavedSpeechSection() {
           : 'Shown when your Mac is reachable'
   return (
     <Section header="Saved speech" footer="Lines she has said are kept on your Mac so they play at once. Change the space or clear it in the Mac’s Settings › Voice.">
-      <Row icon={<SymbolTile name="waveform" color={hex('#FF9F0A')} />} title="On your Mac" detail={detail} last />
+      <Row title="On your Mac" detail={detail} last />
     </Section>
   )
 }

@@ -56,6 +56,8 @@ export type Memory = {
   created_at: string
   updated_at: string
   previous_content?: string | null
+  /** Her reply that saved it; null for your own. */
+  message_id?: string | null
 }
 
 export type MemoryFilter = 'all' | 'preference' | 'task' | 'development' | 'proposed'
@@ -73,7 +75,7 @@ export const MEMORY_KINDS: { value: MemoryKind; label: string; symbol: string }[
   { value: 'fact', label: 'Fact', symbol: 'info.circle.fill' },
   { value: 'preference', label: 'Preference', symbol: 'heart.fill' },
   { value: 'task', label: 'Task', symbol: 'checklist' },
-  { value: 'development', label: 'Update', symbol: 'sparkles' },
+  { value: 'development', label: 'Update', symbol: 'arrow.triangle.2.circlepath' },
 ]
 
 export function kindLabel(kind: MemoryKind): string {
@@ -134,6 +136,9 @@ export type Reminder = {
   seenAt: string | null
   cancelledAt: string | null
   restoreBefore?: string
+  createdAt?: string
+  /** Her reply that set it, when she did. */
+  messageId?: string | null
 }
 
 export type ReminderLists = { now: string; undoMs: number; pending: Reminder[]; recent: Reminder[]; cancelled: Reminder[] }
