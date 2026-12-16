@@ -2,10 +2,10 @@ import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } fro
 
 /**
  * The hub's files are the owner's alone: chats, memories, saved speech and the launch secrets
- * stay unreadable to other macOS users on the same Mac. index.ts sets umask 077 before anything
- * is written, so new files come out 0600 and new folders 0700; these helpers fix up what an older
- * hub (or a wider umask) already left behind. A file system that refuses chmod (a mounted share)
- * is left as it is.
+ * stay unreadable to other macOS users on the same Mac. The data folder is 0700 (so nothing in it
+ * can be reached by them, whatever its own mode), the database and its WAL and SHM 0600, a secret
+ * 0600. Explicit modes, not a umask: files the owner asked for (Files) and an MCP server's own keep
+ * their usual modes. A file system that refuses chmod (a mounted share) is left as it is.
  */
 
 /** Makes `dir` (and its parents) if missing, and sets it to 0700. */

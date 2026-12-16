@@ -408,6 +408,11 @@ export type ConnectorView = {
   mcp?: McpView;
   /** Added (or, for an MCP server, last re-addressed) from a linked phone: its device id. Switched off when that phone is unlinked. */
   addedByDevice?: string;
+  /**
+   * What a linked device asked for and the Mac app hasn't confirmed (switching it on, letting her make
+   * changes, settings): nothing of it applies until then. `at` goes back with the Confirm.
+   */
+  held?: { enabled?: true; allowChanges?: true; config?: Record<string, string>; device: string | null; deviceName: string | null; at: string };
 };
 
 /** One tool of an MCP server as Settings shows it. `action`: the id she calls it by. */

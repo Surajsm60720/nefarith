@@ -100,6 +100,9 @@ const UNDO_KEEP_MS = 2 * 60 * 60_000;
 const REMOVED_KEPT = 200;
 
 /** One change that ran, with how to put it back (`undo` JSON: the reversing action and params, or why it can't be). */
+/** What a linked device asked for and the Mac app hasn't confirmed: switching on, allowing changes, settings. */
+export type HeldConnectorChange = { enabled?: true; allowChanges?: true; config?: Record<string, string> };
+
 export type UndoRow = {
   id: number;
   threadId: string;
@@ -195,6 +198,15 @@ export function createConnectorStore(db: DatabaseSync) {
       removed_at TEXT NOT NULL
     );
 
+    -- A linked device's request to switch a connector on, let it change things, or change its settings:
+    -- held until the Mac app confirms it (gateway.ts patch). One per connector; a newer one replaces it.
+    CREATE TABLE IF NOT EXISTS connector_holds (
+      id TEXT PRIMARY KEY,
+      device TEXT,
+      body TEXT NOT NULL,
+      held_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS connector_folders (
       id TEXT PRIMARY KEY,
       path TEXT NOT NULL UNIQUE,
@@ -284,6 +296,12 @@ export function createConnectorStore(db: DatabaseSync) {
   const trimRemoved = db.prepare(`DELETE FROM connector_removed WHERE install NOT IN (SELECT install FROM connector_removed ORDER BY removed_at DESC, install LIMIT ${REMOVED_KEPT})`);
   const selectRemoved = db.prepare(`SELECT id, install, removed_at FROM connector_removed ORDER BY removed_at DESC, install`);
   const deleteRow = db.prepare(`DELETE FROM connectors WHERE id = ?`);
+  const upsertHold = db.prepare(
+    `INSERT INTO connector_holds (id, device, body, held_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET device = excluded.device, body = excluded.body, held_at = excluded.held_at`,
+  );
+  const selectHold = db.prepare(`SELECT device, body, held_at FROM connector_holds WHERE id = ?`);
+  const deleteHold = db.prepare(`DELETE FROM connector_holds WHERE id = ?`);
+  const holdsByDevice = db.prepare(`SELECT id FROM connector_holds WHERE device = ? ORDER BY id`);
   const deleteAccounts = db.prepare(`DELETE FROM connector_accounts WHERE connector = ?`);
   const selectFolders = db.prepare(`SELECT id, path, mode, added_at FROM connector_folders ORDER BY added_at, id`);
   const upsertFolder = db.prepare(
@@ -321,6 +339,32 @@ export function createConnectorStore(db: DatabaseSync) {
     /** Manifests and MCP servers a linked device added. */
     addedByDevice(device: string): string[] {
       return (addedByDevice.all(device, device) as { id: string }[]).map((row) => row.id);
+    },
+
+    /** Holds a linked device's change to a connector for the Mac app's Confirm, replacing one held before. */
+    hold(id: string, device: string | null, body: HeldConnectorChange, at: string): void {
+      upsertHold.run(id, device, JSON.stringify(body), at);
+    },
+
+    /** The change held for a connector, or null. */
+    held(id: string): { device: string | null; body: HeldConnectorChange; at: string } | null {
+      const row = selectHold.get(id) as { device: string | null; body: string; held_at: string } | undefined;
+      if (!row) return null;
+      try {
+        return { device: row.device, body: JSON.parse(row.body) as HeldConnectorChange, at: row.held_at };
+      } catch {
+        return null;
+      }
+    },
+
+    /** Drops a connector's held change. True when there was one. */
+    dropHold(id: string): boolean {
+      return deleteHold.run(id).changes > 0;
+    },
+
+    /** Connectors with a change a linked device left waiting. */
+    heldByDevice(device: string): string[] {
+      return (holdsByDevice.all(device) as { id: string }[]).map((row) => row.id);
     },
 
     /** A connector never touched reads as off, with no config. */
@@ -485,6 +529,7 @@ export function createConnectorStore(db: DatabaseSync) {
         deleteMcp.run(id);
         deleteRow.run(id);
         deleteAccounts.run(id);
+        deleteHold.run(id);
         db.exec("COMMIT");
       } catch (error) {
         db.exec("ROLLBACK");

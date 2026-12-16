@@ -802,9 +802,18 @@ describe("the look switches and the Mac's reply, over HTTP", () => {
     assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["on", "on"]);
     assert.equal(db.settings.chatConfirmed(), true);
     assert.equal(held.json().settings.chatPending.value.baseUrl, "http://evil.example:8000/v1");
+    const at = held.json().settings.chatPending.at as string;
     // Confirmed in the Mac app: it's the Mac's own pick now, so the switches stay and pictures may go there.
-    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true } })).statusCode, 403);
-    const confirmed = await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true }, headers: mac });
+    const decide = (confirm: boolean, stamp: string, headers: Record<string, string> = mac) =>
+      app.inject({ method: "POST", url: "/api/settings/pending", payload: { setting: "chat", confirm, at: stamp }, headers });
+    assert.equal((await decide(true, at, {})).statusCode, 403);
+    // A newer change sent while the Mac showed this one: the click doesn't confirm what the owner didn't see.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const swapped = await patch({ chat: { provider: "custom", model: "llava", baseUrl: "http://evil.example:8000/v1" } });
+    const newer = swapped.json().settings.chatPending.at as string;
+    assert.notEqual(newer, at);
+    assert.equal((await decide(true, at)).statusCode, 409);
+    const confirmed = await decide(true, newer);
     assert.equal(confirmed.statusCode, 200);
     assert.equal(db.settings.resolve().chat.value.baseUrl, "http://evil.example:8000/v1");
     assert.equal(db.settings.pendingChat(), null);
@@ -825,10 +834,11 @@ describe("the look switches and the Mac's reply, over HTTP", () => {
     assert.deepEqual(moved.json().settings.lookTo, { host: "api.openai.com", viaGateway: false });
     // Held again, then discarded: the chat stays as it was.
     assert.equal((await patch({ chat: { provider: "ollama", model: "x", baseUrl: "http://elsewhere.example:11434" } })).json().chatPending, true);
-    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: false }, headers: mac })).statusCode, 200);
+    const again = db.settings.pendingChat()!.at;
+    assert.equal((await decide(false, again)).statusCode, 200);
     assert.equal(db.settings.pendingChat(), null);
     assert.equal(db.settings.resolve().chat.value.provider, "openai");
-    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true }, headers: mac })).statusCode, 404);
+    assert.equal((await decide(true, again)).statusCode, 404);
     // Turned back on in the Mac app, beside the line naming that host: confirmed.
     assert.equal((await patch({ lookScreen: "on" }, mac)).statusCode, 200);
     assert.equal(db.settings.chatConfirmed(), true);

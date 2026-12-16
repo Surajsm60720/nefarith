@@ -92,6 +92,8 @@ const FRAME_DESTS = new Set(["iframe", "frame", "embed", "object", "fencedframe"
  * core and framework are loaded as blob: scripts (live2d/runtime.ts) and the mic's worklet is a
  * blob: module (mic.ts); fonts come from Google Fonts; account pictures are https images; voice
  * clips play from blob: URLs. React sets inline styles. Nothing is framed, and nothing frames it.
+ * connect-src allows data: because Cubism fetches its own wasm2js core from a data: URL; a data: URL
+ * is read in the page and never leaves it, so it opens no way out.
  */
 export const PAGE_CSP = [
   "default-src 'self'",
@@ -101,7 +103,7 @@ export const PAGE_CSP = [
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob:",
-  "connect-src 'self'",
+  "connect-src 'self' data:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

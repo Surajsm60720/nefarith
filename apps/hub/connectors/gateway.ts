@@ -14,7 +14,7 @@ import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
 import { createMcpServers, type McpTestResult } from "./mcp/servers.ts";
 import type { McpAskMode, McpServerInput } from "./mcp/config.ts";
-import { redactText, TIMED_OUT_ERROR, type ConnectorStore } from "./store.ts";
+import { redactText, TIMED_OUT_ERROR, type ConnectorStore, type HeldConnectorChange } from "./store.ts";
 import {
   NeedsRefresh,
   type AccountIdentity,
@@ -527,6 +527,11 @@ export function createConnectors(deps: {
   /** For tests: how long an MCP server may sit unused, and the environment its child would have seen. */
   mcpIdleMs?: number;
   mcpBaseEnv?: NodeJS.ProcessEnv;
+  /**
+   * Linked devices (devices.ts): a held change shows the device's name, and a device unlinked while its
+   * request was on its way can't leave anything behind. Left out (tests), every device counts as linked.
+   */
+  devices?: { name(id: string): string | null; linked(id: string): boolean };
 }) {
   const { secrets } = deps;
   /** An action by connector and id (for the audit: what a file write keeps out of it). */
@@ -852,7 +857,36 @@ export function createConnectors(deps: {
       ...(isMcp(adapter) && mcp.view(manifest.id) ? { mcp: mcp.view(manifest.id)! } : {}),
       ...syncView(adapter),
       ...addedByView(adapter),
+      ...heldView(manifest.id),
     };
+  }
+
+  /** A linked device's change waiting for the Mac app's Confirm (`patch`), with the device's name. */
+  function heldView(id: string): { held?: NonNullable<ConnectorView["held"]> } {
+    const held = store.held(id);
+    if (!held) return {};
+    return { held: { ...held.body, device: held.device, deviceName: held.device ? (deps.devices?.name(held.device) ?? null) : null, at: held.at } };
+  }
+
+  const deviceLinked = (device: string | null | undefined) => !device || (deps.devices?.linked(device) ?? true);
+
+  /** Takes keys out of a held change (the Mac app or the device set them since); drops it when nothing is left. */
+  function trimHold(id: string, keys: { enabled?: boolean; allowChanges?: boolean; config?: readonly string[] }): boolean {
+    const held = store.held(id);
+    if (!held) return false;
+    const body: HeldConnectorChange = { ...held.body };
+    if (keys.enabled) delete body.enabled;
+    if (keys.allowChanges) delete body.allowChanges;
+    if (body.config && keys.config?.length) {
+      const config = { ...body.config };
+      for (const key of keys.config) delete config[key];
+      if (Object.keys(config).length) body.config = config;
+      else delete body.config;
+    }
+    if (JSON.stringify(body) === JSON.stringify(held.body)) return false;
+    if (Object.keys(body).length) store.hold(id, held.device, body, held.at);
+    else store.dropHold(id);
+    return true;
   }
 
   /** The linked device that added a connector from a file or an MCP server, if one did. */
@@ -2110,7 +2144,8 @@ export function createConnectors(deps: {
      * older file with the same id are never sent to it. An id already in use is refused: remove the
      * old one first.
      */
-    installManifest(text: string, from: { device?: string | null } = {}): { ok: true; connector: ConnectorView } | { ok: false; errors: string[]; reason: "invalid" | "taken" } {
+    installManifest(text: string, from: { device?: string | null } = {}): { ok: true; connector: ConnectorView } | { ok: false; errors: string[]; reason: "invalid" | "taken" | "unlinked" } {
+      if (!deviceLinked(from.device)) return { ok: false, errors: ["This device isn't linked any more."], reason: "unlinked" };
       const checked = checkManifest(text, othersThan(), fixedIds);
       if (!checked.ok) {
         const taken = registry.get(safeId(text)) !== undefined && !registry.isFixed(safeId(text));
@@ -2159,6 +2194,7 @@ export function createConnectors(deps: {
 
     /** Saves an MCP server: off, changes off, no tools until its first Test. Nothing runs. */
     addMcpServer(input: McpServerInput, from: { phone?: boolean; device?: string | null } = {}): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
+      if (from.phone && !deviceLinked(from.device)) return { ok: false, error: "This device isn't linked any more." };
       const result = mcp.add(input, from);
       if (!result.ok) return result;
       store.setAddedBy(result.id, from.phone ? (from.device ?? null) : null);
@@ -2174,9 +2210,13 @@ export function createConnectors(deps: {
       if (!result.ok) return result;
       // Saved from the phone, it's that phone's until the Mac app saves it again (as `changedBy` in its config).
       store.setAddedBy(id, from.phone ? (from.device ?? null) : null);
-      // Its address changed from the phone: off until it's switched on again (from the phone only while it's
-      // at an internet address; a header's value has to be set again in the Mac app, which shows the new address).
+      // Its address changed from the phone: off until it's switched on again (only with the Mac app's Confirm;
+      // a header's value has to be set again in the Mac app, which shows the new address).
       if (from.phone && result.moved && store.get(id).enabled) store.setEnabled(id, false);
+      // Anything asked for at the old address isn't confirmed for the new one.
+      if (from.phone && result.moved) store.dropHold(id);
+      // The phone was unlinked while the edit was on its way: switched off like everything else it added.
+      if (from.phone && from.device && !deviceLinked(from.device)) this.deviceRemoved(from.device);
       return { ok: true, connector: view(registry.get(id)!) };
     },
 
@@ -2187,6 +2227,10 @@ export function createConnectors(deps: {
      */
     deviceRemoved(device: string): string[] {
       const off: string[] = [];
+      for (const id of store.heldByDevice(device)) {
+        store.dropHold(id);
+        notify(id);
+      }
       for (const id of store.addedByDevice(device)) {
         if (!registry.get(id)) continue;
         const row = store.get(id);
@@ -2253,14 +2297,16 @@ export function createConnectors(deps: {
      * a page that could change the address could send the token to a server of its choosing. Turning
      * changes on is the Mac app's too; turning them off is open to any client. So is "Ask me first":
      * off (changes run with no read-back) only from the Mac app, back on from anywhere.
-     * A linked device (`device`: the owner's paired phone, by its token) may also turn changes on and
-     * change config, except a sign-in's setup and a token connector's address (`macOnlyField`).
+     * A linked device (`device`: the owner's paired phone, by its token) may also ask to switch it on, turn
+     * changes on and change config, except a sign-in's setup and a token connector's address (`macOnlyField`):
+     * those are held, not applied, until the Mac app confirms them (`decideHeld`), so a lost phone's token can't
+     * send her words to a service of its choosing. Turning things off from the device goes through at once.
      */
     patch(
       id: string,
       body: { enabled?: boolean; allowChanges?: boolean; askFirst?: boolean; config?: Record<string, string> },
-      from: { native?: boolean; device?: boolean } = {},
-    ): { ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "native-only" } {
+      from: { native?: boolean; device?: boolean; deviceId?: string | null } = {},
+    ): { ok: true; connector: ConnectorView; held?: boolean } | { ok: false; error: string; reason?: "native-only" | "unlinked" } {
       const adapter = registry.get(id);
       if (!adapter) return { ok: false, error: "not-found" };
       // An MCP server that runs a command on this Mac is never switched on, let change things or configured
@@ -2288,6 +2334,8 @@ export function createConnectors(deps: {
       }
       let nextConfig: Record<string, string> | null = null;
       let folderMoved = false;
+      /** Each config key as it would be kept ("" clears it). */
+      const asked: Record<string, string> = {};
       if (body.config) {
         const current = { ...store.get(id).config };
         for (const [key, raw] of Object.entries(body.config)) {
@@ -2304,12 +2352,41 @@ export function createConnectors(deps: {
             value = checked.path;
           }
           if (field.type === "folder" && (current[key] ?? "") !== value) folderMoved = true;
+          asked[key] = value;
           if (value) current[key] = value;
           else delete current[key];
         }
         nextConfig = current;
       }
       let changed = false;
+      let held = false;
+      if (from.device && !from.native) {
+        // From a linked device: what turns something on or changes where it goes waits for the Mac app.
+        const row = store.get(id);
+        const wants: HeldConnectorChange = {};
+        if (body.enabled === true && !row.enabled) wants.enabled = true;
+        if (body.allowChanges === true && !row.allowChanges) wants.allowChanges = true;
+        const configWants = Object.fromEntries(Object.entries(asked).filter(([key, value]) => (row.config[key] ?? "") !== value));
+        if (Object.keys(configWants).length) wants.config = configWants;
+        // Turned off from the device: an earlier wish to turn it on goes too.
+        if (trimHold(id, { enabled: body.enabled === false, allowChanges: body.allowChanges === false })) changed = true;
+        if (Object.keys(wants).length) {
+          // Unlinked while this request was on its way: nothing it asked for is kept.
+          if (!deviceLinked(from.deviceId)) return { ok: false, error: "This device isn't linked any more.", reason: "unlinked" };
+          const before = store.held(id)?.body ?? {};
+          const config = { ...before.config, ...wants.config };
+          const next: HeldConnectorChange = { ...before, ...wants, ...(Object.keys(config).length ? { config } : {}) };
+          store.hold(id, from.deviceId ?? null, next, new Date(now()).toISOString());
+          held = true;
+          changed = true;
+        }
+        nextConfig = null;
+        folderMoved = false;
+        body = { ...body, enabled: body.enabled === true ? undefined : body.enabled, allowChanges: body.allowChanges === true ? undefined : body.allowChanges };
+      } else if (trimHold(id, { enabled: body.enabled !== undefined, allowChanges: body.allowChanges !== undefined, config: Object.keys(asked) })) {
+        // Set on the Mac (or a page on it) since: that part of a held change is settled.
+        changed = true;
+      }
       if (nextConfig) {
         store.setConfig(id, nextConfig);
         // A change waiting for a yes was read back for the old folder: it doesn't go to the new one.
@@ -2337,6 +2414,28 @@ export function createConnectors(deps: {
         changed = true;
       }
       if (changed) notify(id);
+      return { ok: true, connector: view(adapter), ...(held ? { held: true } : {}) };
+    },
+
+    /**
+     * The Mac app's Confirm or Discard for a change a linked device left waiting. `at` is the held change's
+     * stamp as the Mac app showed it: a newer change (sent meanwhile) is refused, so a click never confirms
+     * something the owner didn't see.
+     */
+    decideHeld(id: string, confirm: boolean, at: string): { ok: true; connector: ConnectorView } | { ok: false; error: string; reason: "not-found" | "changed" | "invalid" } {
+      const adapter = registry.get(id);
+      const held = store.held(id);
+      if (!adapter || !held) return { ok: false, error: "Nothing is waiting to be confirmed.", reason: "not-found" };
+      if (held.at !== at) return { ok: false, error: "It changed since you looked. Look again before confirming.", reason: "changed" };
+      store.dropHold(id);
+      if (confirm) {
+        const result = this.patch(id, held.body, { native: true });
+        if (!result.ok) {
+          notify(id);
+          return { ok: false, error: result.error, reason: "invalid" };
+        }
+      }
+      notify(id);
       return { ok: true, connector: view(adapter) };
     },
 

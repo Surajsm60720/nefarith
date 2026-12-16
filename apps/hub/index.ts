@@ -10,10 +10,8 @@ import { readableByOthers, writeSecretFile } from "./file-modes.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createSpeechDisk } from "./speech-disk.ts";
 import { warmTurnPath } from "./turn-warm.ts";
+import { useVoiceTokenFile } from "./voice-auth.ts";
 import { createSwitchableVoice } from "./voice.ts";
-
-// Everything the hub writes (database, saved speech, notes, logs) is the owner's alone: 0600 files, 0700 folders.
-process.umask(0o077);
 
 const cfg = loadConfig();
 assertReady(cfg);
@@ -22,11 +20,11 @@ if (readableByOthers(resolve(cfg.root, ".env"))) {
 }
 
 const agents = loadAgents(cfg.root);
+// The hub's data folder is 0700 and its database 0600 (db.ts, file-modes.ts): explicit modes, not a umask, so
+// files the owner asked for (Files) and MCP servers' own files keep their usual modes.
 const db = openDb(cfg);
-// The launch secrets the Mac app passed in (devices.ts, voice.ts), 0600 in the 0700 data folder, so this repo's
-// own check scripts can reach a hub and voice server the app started. Removed when the hub was started without them.
-writeSecretFile(resolve(cfg.dataDir, "local-token"), localToken());
-writeSecretFile(resolve(cfg.dataDir, "voice-token"), process.env.NEF_VOICE_TOKEN?.trim() || null);
+// Without NEF_VOICE_TOKEN (npm run dev beside a voice server the Mac app started): the server's own copy.
+useVoiceTokenFile(resolve(cfg.dataDir, "voice-token"));
 // The owner's chat backend (Settings, any surface) wins over the environment; Anthropic by default.
 const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value);
 // The owner's voice choice (Settings, any surface) wins over NEF_SPEECH.
@@ -47,6 +45,10 @@ const app = await createApp({ cfg, db, anthropic: chat, voice, speechCache, agen
 db.memory.ensureShortNames(new Date().toISOString());
 
 const server = await app.listen({ port: cfg.port, host: "127.0.0.1" });
+// The launch secret the Mac app passed in (devices.ts), 0600 in the 0700 data folder, so this repo's own check
+// scripts can reach a hub the app started; removed when this hub has none. Only once the port is ours: a second
+// hub that fails to listen never touches the first one's file.
+writeSecretFile(resolve(cfg.dataDir, "local-token"), localToken());
 console.log(`Nefarith hub on ${server}`);
 console.log(`Cast: ${[...agents.keys()].join(", ")}`);
 // The owner's first turn shouldn't pay for compiling the turn's word readers: done here, once, a moment after start.

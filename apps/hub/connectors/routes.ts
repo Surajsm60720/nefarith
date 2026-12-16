@@ -23,6 +23,9 @@ const patchBody = z
     config: z.record(z.string(), z.string().max(2000)).optional(),
   })
   .strict();
+/** The Mac app's answer to a held change. */
+const heldBody = z.object({ confirm: z.boolean(), at: z.string().min(1).max(64) }).strict();
+const HELD_NOTE = "This waits until you confirm it in Settings on the Mac.";
 /** Values are never echoed back in an error. */
 const secretsBody = z.record(z.string().min(1).max(64), z.string().max(8192).nullable());
 /** Account ids as the provider gives them (a user id), `default`, or `new` for a fresh sign-in. */
@@ -99,16 +102,29 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!connectors.has(id)) return notFound(reply);
     const parsed = patchBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
-    const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request), device: fromLinkedDevice(request) });
+    const device = fromLinkedDevice(request);
+    const result = connectors.patch(id, parsed.data, { native: fromNativeClient(request), device, deviceId: device ? request.device!.id : null });
     if (!result.ok) {
       if (result.reason === "native-only") return reply.code(403).send({ error: result.error, reason: "native-only" });
+      if (result.reason === "unlinked") return reply.code(401).send({ error: result.error, reason: "unlinked" });
       return reply.code(400).send({ error: result.error, reason: "invalid" });
     }
     // A new folder (LifeOS): answer with what's in it, not what the old one held.
-    if (parsed.data.config && Object.keys(parsed.data.config).length) {
+    if (parsed.data.config && Object.keys(parsed.data.config).length && !result.held) {
       await connectors.refreshSync();
       return connectors.view(id) ?? result.connector;
     }
+    // From a phone: what it switched on or changed waits for Confirm in the Mac app (`held` in the view).
+    return result.held ? { ...result.connector, note: HELD_NOTE } : result.connector;
+  });
+
+  /** The Mac app's Confirm or Discard for a change a linked device left waiting; `at` is the change it showed. */
+  app.post("/api/connectors/:id/held", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "A phone's change is confirmed in Settings on the Mac.", reason: "native-only" });
+    const parsed = heldBody.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "Send confirm (true or false) and the change's at.", reason: "invalid" });
+    const result = connectors.decideHeld(idOf(request), parsed.data.confirm, parsed.data.at);
+    if (!result.ok) return reply.code(result.reason === "not-found" ? 404 : result.reason === "changed" ? 409 : 400).send({ error: result.error, reason: result.reason });
     return result.connector;
   });
 
@@ -169,7 +185,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
     // From the phone: recorded, so unlinking it switches the connector off (gateway.ts `deviceRemoved`).
     const result = connectors.installManifest(parsed.data.manifest, { device: fromLinkedDevice(request) ? request.device!.id : null });
-    if (!result.ok) return reply.code(result.reason === "taken" ? 409 : 400).send({ error: result.errors[0], errors: result.errors, reason: result.reason });
+    if (!result.ok) return reply.code(result.reason === "taken" ? 409 : result.reason === "unlinked" ? 401 : 400).send({ error: result.errors[0], errors: result.errors, reason: result.reason });
     return result.connector;
   });
 

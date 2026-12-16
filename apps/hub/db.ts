@@ -277,6 +277,7 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     files: { backupDir: resolve(cfg.dataDir, "file-backups"), protect: [cfg.root, cfg.dataDir, cfg.dbPath] },
     // MCP servers on this Mac each run in a folder of their own under the data folder (docs/apps/mcp.md).
     mcpDir: resolve(cfg.dataDir, "mcp"),
+    devices: { name: (id) => devices.get(id)?.name ?? null, linked: (id) => devices.linked(id) },
     master: () => {
       const { value, source } = settings.resolve().connectors;
       return { enabled: value === "on", source: source === "owner" ? "setting" : source };

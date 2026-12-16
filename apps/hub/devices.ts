@@ -153,6 +153,12 @@ export function createDeviceStore(db: DatabaseSync, opts: { hubName?: () => stri
       return byId.get(id) as Device | undefined;
     },
 
+    /** Still linked (not removed): checked again where a device's request writes, after its token was. */
+    linked(id: string): boolean {
+      const device = byId.get(id) as Device | undefined;
+      return device !== undefined && device.revoked_at === null;
+    },
+
     /** Linked devices, newest first. Removed ones aren't listed. */
     list(): Device[] {
       return db.prepare(`SELECT ${COLUMNS} FROM devices WHERE revoked_at IS NULL ORDER BY created_at DESC`).all() as Device[];

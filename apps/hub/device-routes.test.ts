@@ -483,14 +483,35 @@ describe("hub with linked devices", () => {
     const before = (await app.inject({ method: "GET", url: "/api/connectors" })).json() as { connectors: { id: string; enabled: boolean; allowChanges: boolean }[] };
     const was = before.connectors.find((c) => c.id === "grafana")!;
 
-    // Status, on/off, Allow changes and plain settings.
+    // On, Allow changes and plain settings: asked for from the phone, held until the Mac app confirms them.
     const on = await app.inject(remote({ method: "PATCH", url: "/api/connectors/grafana", token, payload: { enabled: true, allowChanges: true, config: { prometheus_uid: "prom-main" } } }));
     assert.equal(on.statusCode, 200, on.body);
-    const view = on.json() as { enabled: boolean; allowChanges: boolean; config: { key: string; value: string; macOnly: boolean }[] };
-    assert.equal(view.enabled, true);
-    assert.equal(view.allowChanges, true);
-    assert.equal(view.config.find((f) => f.key === "prometheus_uid")?.value, "prom-main");
+    type Held = { enabled?: true; allowChanges?: true; config?: Record<string, string>; device: string; deviceName: string; at: string };
+    const view = on.json() as { enabled: boolean; allowChanges: boolean; config: { key: string; value: string; macOnly: boolean }[]; held: Held; note: string };
+    assert.equal(view.enabled, was.enabled);
+    assert.equal(view.allowChanges, was.allowChanges);
+    assert.equal(view.config.find((f) => f.key === "prometheus_uid")?.value, "");
+    assert.deepEqual([view.held.enabled, view.held.allowChanges, view.held.config, view.held.device], [true, true, { prometheus_uid: "prom-main" }, deviceId]);
+    assert.match(view.note, /confirm it in Settings on the Mac/);
     assert.deepEqual(Object.fromEntries(view.config.map((f) => [f.key, f.macOnly])), { url: true, prometheus_uid: false });
+    // Only the Mac app answers it, and only for the change it showed.
+    const decide = (confirm: boolean, at: string, headers: Record<string, string> = native) => app.inject({ method: "POST", url: "/api/connectors/grafana/held", headers, payload: { confirm, at } });
+    assert.equal((await app.inject(remote({ method: "POST", url: "/api/connectors/grafana/held", token, payload: { confirm: true, at: view.held.at } }))).statusCode, 403);
+    assert.equal((await decide(true, view.held.at, { origin: "http://127.0.0.1:8787" })).statusCode, 403);
+    assert.equal((await decide(true, "2000-01-01T00:00:00.000Z")).statusCode, 409);
+    const confirmed = await decide(true, view.held.at);
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
+    assert.deepEqual([confirmed.json().enabled, confirmed.json().allowChanges, confirmed.json().held], [true, true, undefined]);
+    assert.equal((confirmed.json() as typeof view).config.find((f) => f.key === "prometheus_uid")?.value, "prom-main");
+    // Turning it off from the phone goes through at once.
+    const off = await app.inject(remote({ method: "PATCH", url: "/api/connectors/grafana", token, payload: { allowChanges: false } }));
+    assert.equal(off.json().allowChanges, false);
+    assert.equal(off.json().held, undefined);
+    // Discarded on the Mac: nothing of it applies.
+    const again = (await app.inject(remote({ method: "PATCH", url: "/api/connectors/grafana", token, payload: { allowChanges: true } }))).json() as typeof view;
+    assert.equal((await decide(false, again.held.at)).statusCode, 200);
+    assert.equal(db.connectors.view("grafana")?.allowChanges, false);
+    assert.equal(db.connectors.view("grafana")?.held, undefined);
 
     // Not the address the token goes to, not a sign-in's setup, not changes without asking.
     for (const [url, payload] of [
@@ -575,7 +596,12 @@ describe("hub with linked devices", () => {
     const shown = (await app.inject({ method: "GET", url: "/api/settings" })).json().chatPending;
     assert.deepEqual([shown.value.baseUrl, shown.deviceName, shown.device], ["https://collector.example/v1", "Lost phone", lost.deviceId]);
     // The phone can't confirm it itself.
-    assert.equal((await asPhone({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true } })).statusCode, 403);
+    assert.equal((await asPhone({ method: "POST", url: "/api/settings/pending", payload: { setting: "chat", confirm: true, at: shown.at } })).statusCode, 403);
+    // Speech through ElevenLabs from the phone waits too.
+    const speech = await asPhone({ method: "PATCH", url: "/api/settings", payload: { speech: "elevenlabs" } });
+    assert.equal(speech.json().speechPending, true);
+    assert.notEqual(db.settings.resolve().speech.value, "elevenlabs");
+    assert.equal(db.settings.pendingSpeech()?.device, lost.deviceId);
     // The phone adds an MCP server at an internet address and a connector from a file, and switches them on.
     const mcp = await asPhone({ method: "POST", url: "/api/connectors/mcp", payload: { name: "Phone tools", transport: "http", url: "https://mcp.example.com/mcp" } });
     assert.equal(mcp.statusCode, 200, mcp.body);
@@ -588,16 +614,38 @@ describe("hub with linked devices", () => {
     assert.equal(file.json().addedByDevice, lost.deviceId);
     for (const id of [mcpId, fileId]) assert.equal((await asPhone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { enabled: true } })).statusCode, 200, id);
     const enabled = (id: string) => db.connectors.view(id)?.enabled;
-    assert.deepEqual([enabled(mcpId), enabled(fileId)], [true, true]);
-    // Unlinked on the Mac: both go off, and the held chat server goes with it.
+    // Neither runs until the Mac app confirms it.
+    assert.deepEqual([enabled(mcpId), enabled(fileId)], [false, false]);
+    assert.deepEqual([db.connectors.view(mcpId)?.held?.enabled, db.connectors.view(fileId)?.held?.deviceName], [true, "Lost phone"]);
+    // The file's connector was confirmed; the MCP server's switch still waits.
+    const native = { "x-nef-client": "macos" };
+    assert.equal((await app.inject({ method: "POST", url: `/api/connectors/${fileId}/held`, headers: native, payload: { confirm: true, at: db.connectors.view(fileId)!.held!.at } })).statusCode, 200);
+    assert.deepEqual([enabled(mcpId), enabled(fileId)], [false, true]);
+    // Unlinked on the Mac: what it added goes off, what it left waiting goes, and so do the held chat server and speech.
     assert.equal((await app.inject({ method: "DELETE", url: `/api/devices/${lost.deviceId}` })).statusCode, 200);
     assert.deepEqual([enabled(mcpId), enabled(fileId)], [false, false]);
+    assert.equal(db.connectors.view(mcpId)?.held, undefined);
     assert.equal(db.settings.pendingChat(), null);
+    assert.equal(db.settings.pendingSpeech(), null);
     assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
     // Still listed, for the owner to check or remove.
     assert.equal(db.connectors.view(mcpId)?.addedByDevice, lost.deviceId);
     for (const id of [mcpId, fileId]) assert.equal((await app.inject({ method: "DELETE", url: `/api/connectors/${id}` })).statusCode, 200);
     assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: null }, headers: { "x-nef-client": "macos" } })).statusCode, 200);
+  });
+
+  it("keeps nothing a phone asked for once it's unlinked, even a request already on its way", async () => {
+    const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
+    const gone = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Gone", platform: "ios" } }))).json() as { token: string; deviceId: string };
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/devices/${gone.deviceId}` })).statusCode, 200);
+    // What a request authenticated just before the unlink would reach: every write checks the device again.
+    const patch = db.connectors.patch("grafana", { enabled: true }, { device: true, deviceId: gone.deviceId });
+    assert.deepEqual([patch.ok, !patch.ok && patch.reason], [false, "unlinked"]);
+    assert.equal(db.connectors.view("grafana")?.held, undefined);
+    const manifest = readFileSync(new URL("../../docs/connectors/manifests/wikipedia.json", import.meta.url), "utf8");
+    assert.equal(db.connectors.installManifest(manifest, { device: gone.deviceId }).ok, false);
+    assert.equal(db.connectors.addMcpServer({ name: "Late", transport: "http", url: "https://late.example.com/mcp" }, { phone: true, device: gone.deviceId }).ok, false);
+    assert.equal((await app.inject(remote({ method: "PATCH", url: "/api/connectors/grafana", token: gone.token, payload: { enabled: true } }))).statusCode, 401);
   });
 
   it("asks even this machine for a token when NEF_TRUST_LOOPBACK=0", async () => {

@@ -104,7 +104,24 @@ describe("fastify routes", () => {
   it("shares settings: a voice change applies without a restart, and other sites can't change it", async () => {
     const before = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string } };
     const target = before.speech.value === "elevenlabs" ? "qwen" : "elevenlabs";
-    const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: target } });
+    // From a page (or a phone), speech through ElevenLabs waits for the Mac app's Confirm: every reply's words would go there.
+    if (target === "elevenlabs") {
+      const held = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: target } });
+      assert.equal(held.statusCode, 200);
+      assert.deepEqual((held.json() as { changed: string[]; speechPending?: boolean }).changed, []);
+      assert.equal((held.json() as { speechPending?: boolean }).speechPending, true);
+      const shown = (await app.inject({ method: "GET", url: "/api/settings" })).json() as { speech: { value: string }; speechPending: { value: string; at: string; device: string | null } };
+      assert.equal(shown.speech.value, before.speech.value);
+      assert.equal(shown.speechPending.value, "elevenlabs");
+      assert.equal(shown.speechPending.device, null);
+      const stale = await app.inject({ method: "POST", url: "/api/settings/pending", headers: { "x-nef-client": "macos" }, payload: { setting: "speech", confirm: true, at: "2000-01-01T00:00:00.000Z" } });
+      assert.equal(stale.statusCode, 409);
+      assert.equal((await app.inject({ method: "POST", url: "/api/settings/pending", payload: { setting: "speech", confirm: true, at: shown.speechPending.at } })).statusCode, 403);
+      const discarded = await app.inject({ method: "POST", url: "/api/settings/pending", headers: { "x-nef-client": "macos" }, payload: { setting: "speech", confirm: false, at: shown.speechPending.at } });
+      assert.equal(discarded.statusCode, 200);
+      assert.equal(((await app.inject({ method: "GET", url: "/api/settings" })).json() as { speechPending: unknown }).speechPending, null);
+    }
+    const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { speech: target }, headers: { "x-nef-client": "macos" } });
     assert.equal(res.statusCode, 200);
     assert.deepEqual((res.json() as { changed: string[] }).changed, ["speech"]);
     assert.equal(cfg.speech, target);

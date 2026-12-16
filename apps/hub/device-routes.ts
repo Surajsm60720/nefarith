@@ -153,6 +153,11 @@ export function registerDeviceAuth(app: FastifyInstance, deps: { devices: Device
       return reply.code(403).send({ error: "Blocked a change from another page." });
     }
   });
+  // Unlinked after its token was checked (while the body was on its way): nothing it sent is acted on.
+  // Routes that wait on something before they write check again there (gateway.ts `deviceLinked`).
+  app.addHook("preHandler", async (request, reply) => {
+    if (request.device && !deps.devices.linked(request.device.id)) return reply.code(401).send(UNPAIRED);
+  });
 }
 
 const deviceName = z

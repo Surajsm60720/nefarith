@@ -58,7 +58,9 @@ import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
 import { createTranslator, type Translate } from "./anthropic.ts";
 import type { ChatClient, ChatDescription } from "./chat-backend.ts";
-import type { ChatChoice } from "./settings.ts";
+import type { ChatChoice, PendingChat, PendingSpeech } from "./settings.ts";
+/** Settings rows that say a held change was added, used or dropped (for the `settings` event). */
+type PendingKey = "chatPending" | "speechPending";
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usage.ts";
@@ -334,14 +336,19 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   // Settings every surface shares (settings.ts). Keys are never here. `lookTo`: where a screen or camera
   // picture would go with the chat backend set now (capture.ts), for the Settings note beside the switches.
-  // `chatPending`: a chat server address sent from a phone or a page, waiting for Confirm in the Mac app (settings.ts `holdChat`).
-  const pendingChatView = () => {
-    const pending = db.settings.pendingChat();
+  // `chatPending`, `speechPending`: a chat server address, or a switch to a paid speech service, sent from a phone
+  // or a page, waiting for Confirm in the Mac app (settings.ts `holdChat`, `holdSpeech`). `device` is null for a page.
+  const pendingView = <T extends { device: string | null }>(pending: T | null) => {
     if (!pending) return null;
     const device = pending.device ? db.devices.get(pending.device) : undefined;
     return { ...pending, deviceName: device?.name ?? null };
   };
-  const withLookTo = (settings: Settings) => ({ ...settings, lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl), chatPending: pendingChatView() });
+  const withLookTo = (settings: Settings) => ({
+    ...settings,
+    lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl),
+    chatPending: pendingView(db.settings.pendingChat()),
+    speechPending: pendingView(db.settings.pendingSpeech()),
+  });
   app.get("/api/settings", async () => withLookTo(db.settings.resolve()));
 
   app.patch("/api/settings", async (request, reply) => {
@@ -357,41 +364,60 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (parsed.data.systemControls !== undefined && parsed.data.systemControls !== "off" && !native) {
       return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
     }
-    // A chat server at a new address, from anywhere but the Mac app, waits for its Confirm: every later
-    // chat would go there. The rest of the change goes through.
+    // A chat server at a new address, or speech through a service outside the Mac, from anywhere but the Mac
+    // app, waits for its Confirm: every later chat, or every reply's words, would go there. The rest goes through.
     let patch = parsed.data;
-    let held = false;
+    const held: PendingKey[] = [];
+    const device = request.device?.id ?? null;
     if (!native && patch.chat && db.settings.chatNeedsConfirm(patch.chat)) {
-      db.settings.holdChat(patch.chat, request.device?.id ?? null);
+      db.settings.holdChat(patch.chat, device);
       const { chat: _held, ...rest } = patch;
       patch = rest;
-      held = true;
+      held.push("chatPending");
+    }
+    if (!native && patch.speech && db.settings.speechNeedsConfirm(patch.speech)) {
+      db.settings.holdSpeech(patch.speech, device);
+      const { speech: _held, ...rest } = patch;
+      patch = rest;
+      held.push("speechPending");
     }
     const result = applySettings(patch, native, held);
-    return held ? { ...result, chatPending: true, note: "The new chat server waits until you confirm it in Settings on the Mac." } : result;
+    if (!held.length) return result;
+    const what = held.length === 2 ? "The new chat server and speech service wait" : held[0] === "chatPending" ? "The new chat server waits" : "The new speech service waits";
+    return { ...result, ...(held.includes("chatPending") ? { chatPending: true } : {}), ...(held.includes("speechPending") ? { speechPending: true } : {}), note: `${what} until you confirm in Settings on the Mac.` };
   });
 
-  /** The Mac app's Confirm (or Discard) for a chat server sent from a phone or a page. */
-  app.post("/api/settings/chat-pending", async (request, reply) => {
-    if (!fromNativeClient(request)) return reply.code(403).send({ error: "A new chat server is confirmed in Settings on the Mac.", reason: "native-only" });
-    const parsed = z.object({ confirm: z.boolean() }).strict().safeParse(request.body ?? {});
-    if (!parsed.success) return reply.code(400).send({ error: "confirm (true or false) required" });
-    const pending = db.settings.pendingChat();
+  /**
+   * The Mac app's Confirm (or Discard) for a chat server or speech service sent from a phone or a page. `at`
+   * is the held change's stamp as the Mac app showed it: a newer one, sent meanwhile, is refused (409).
+   */
+  app.post("/api/settings/pending", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "This is confirmed in Settings on the Mac.", reason: "native-only" });
+    const parsed = z.object({ setting: z.enum(["chat", "speech"]), confirm: z.boolean(), at: z.string().min(1).max(64) }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "setting (chat or speech), confirm (true or false) and at required" });
+    const { setting, confirm, at } = parsed.data;
+    const pending = setting === "chat" ? db.settings.pendingChat() : db.settings.pendingSpeech();
     if (!pending) return reply.code(404).send({ error: "Nothing is waiting to be confirmed.", reason: "not-found" });
-    if (!parsed.data.confirm) {
-      db.settings.clearPendingChat();
-      events.broadcast("settings", { changed: ["chatPending"] });
+    if (pending.at !== at) return reply.code(409).send({ error: "It changed since you looked. Look again before confirming.", reason: "changed" });
+    const key: PendingKey = setting === "chat" ? "chatPending" : "speechPending";
+    if (!confirm) {
+      if (setting === "chat") db.settings.clearPendingChat();
+      else db.settings.clearPendingSpeech();
+      events.broadcast("settings", { changed: [key] });
       return { settings: withLookTo(db.settings.resolve()), changed: [] };
     }
-    return applySettings({ chat: pending.value }, true, true);
+    return applySettings(setting === "chat" ? { chat: (pending as PendingChat).value } : { speech: (pending as PendingSpeech).value }, true, [key]);
   });
 
-  /** Applies a checked settings change and what follows from it. `pendingChanged`: the waiting chat change was added or used. */
-  function applySettings(patch: z.infer<typeof settingsPatch>, native: boolean, pendingChanged = false) {
+  /** Applies a checked settings change and what follows from it. `pendingChanged`: held changes added or used. */
+  function applySettings(patch: z.infer<typeof settingsPatch>, native: boolean, pendingChanged: PendingKey[] = []) {
     const changed = db.settings.apply(patch);
-    // A chat backend set by anyone replaces one still waiting for Confirm.
-    if (patch.chat !== undefined && !pendingChanged && db.settings.clearPendingChat()) pendingChanged = true;
+    const pending = new Set(pendingChanged);
+    // A chat backend (or speech) set by anyone replaces one still waiting for Confirm.
+    if (patch.chat !== undefined && !pending.has("chatPending") && db.settings.clearPendingChat()) pending.add("chatPending");
     if (patch.chat !== undefined && native) db.settings.clearPendingChat();
+    if (patch.speech !== undefined && !pending.has("speechPending") && db.settings.clearPendingSpeech()) pending.add("speechPending");
+    if (patch.speech !== undefined && native) db.settings.clearPendingSpeech();
     // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
     // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
     // app's own pick, or its switch turned on beside the "pictures go to <host>" line, lets them go there.
@@ -406,7 +432,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (changed.includes("chat") && lookBlocked("camera", { client: "macos", settings, chatConfirmed: db.settings.chatConfirmed() })) cameraMode.stop("chat_changed");
     // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language,
     // and the camera switch (the stage's camera button shows only while it's on).
-    const announced = pendingChanged ? [...changed, "chatPending"] : changed;
+    const announced = [...changed, ...pending];
     if (announced.length) events.broadcast("settings", { changed: announced, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage, lookCamera: settings.lookCamera });
     // A new voice set takes effect on the next line she says, without a restart.
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
@@ -798,7 +824,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       // What that phone added stops with its token: connectors from a file and MCP servers go off, and
       // a chat server it sent stops waiting for Confirm.
       db.connectors.deviceRemoved(id);
-      if (db.settings.pendingChat()?.device === id && db.settings.clearPendingChat()) events.broadcast("settings", { changed: ["chatPending"] });
+      const dropped: PendingKey[] = [];
+      if (db.settings.pendingChat()?.device === id && db.settings.clearPendingChat()) dropped.push("chatPending");
+      if (db.settings.pendingSpeech()?.device === id && db.settings.clearPendingSpeech()) dropped.push("speechPending");
+      if (dropped.length) events.broadcast("settings", { changed: dropped });
     },
   });
   // Open event streams would keep the server from closing.

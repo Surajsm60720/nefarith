@@ -147,8 +147,10 @@ describe("a paired phone and MCP servers", () => {
       assert.equal(add.statusCode, 403, `add ${JSON.stringify(payload)}`);
     }
     assert.equal(connectors.mcpTransport(view.id), "http");
-    // It may switch it on, and remove it.
-    assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/${view.id}`, payload: { enabled: true } }))).statusCode, 200);
+    // It may ask to switch it on (held until the Mac app confirms it), and remove it.
+    const asked = await app.inject(phone({ method: "PATCH", url: `/api/connectors/${view.id}`, payload: { enabled: true } }));
+    assert.equal(asked.statusCode, 200);
+    assert.deepEqual([connectors.view(view.id)!.enabled, connectors.view(view.id)!.held?.enabled], [false, true]);
     assert.equal((await app.inject(phone({ method: "DELETE", url: `/api/connectors/${view.id}` }))).statusCode, 200);
   });
 
@@ -226,8 +228,15 @@ describe("a paired phone and MCP servers", () => {
     assert.equal(connectors.view(id)!.mcp!.changedBy, "phone");
     assert.ok(connectors.view(id)!.mcp!.changedAt);
     assert.equal((await app.inject(phone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { enabled: true } }))).statusCode, 200);
+    // Switched on once the Mac app confirms it.
+    assert.equal((await app.inject({ method: "POST", url: `/api/connectors/${id}/held`, headers: MAC, payload: { confirm: true, at: connectors.view(id)!.held!.at } })).statusCode, 200);
+    assert.equal(connectors.view(id)!.enabled, true);
+    // Asked on again, then moved before the Mac app answered: the wish goes with the old address.
+    await app.inject(phone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { allowChanges: true } }));
+    assert.equal(connectors.view(id)!.held?.allowChanges, true);
     await app.inject(phone({ method: "PUT", url: `/api/connectors/mcp/${id}`, payload: { name: "Marked", transport: "http", url: "https://other.example.com/mcp", headers: ["X-Api-Key"] } }));
     assert.equal(connectors.view(id)!.enabled, false);
+    assert.equal(connectors.view(id)!.held, undefined);
     await app.inject({ method: "PUT", url: `/api/connectors/mcp/${id}`, headers: MAC, payload: { name: "Marked", transport: "http", url: "https://other.example.com/mcp", headers: ["X-Api-Key"] } });
     assert.equal(connectors.view(id)!.mcp!.changedBy, null);
     // Now the Mac app's: the phone can't switch it on.

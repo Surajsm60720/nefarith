@@ -227,8 +227,13 @@ const CHAT_SET_BY = "chatSetBy";
 /** A chat server address sent from a phone or a page, held until the Mac app confirms it (`holdChat`). */
 const CHAT_PENDING = "chatPending";
 
+/** A switch to a paid speech service sent from a phone or a page, held the same way (`holdSpeech`). */
+const SPEECH_PENDING = "speechPending";
+
 /** A chat backend at a new address, waiting for the owner's Confirm in the Mac app. `device`: the linked device that sent it. */
 export type PendingChat = { value: ChatChoice; device: string | null; at: string };
+/** A speech engine that sends her replies to a service outside the Mac, waiting for the same Confirm. */
+export type PendingSpeech = { value: (typeof SPEECH_ENGINES)[number]; device: string | null; at: string };
 
 const sameAddress = (a: string | undefined, b: string | undefined) => (a ?? "").trim().replace(/\/+$/, "").toLowerCase() === (b ?? "").trim().replace(/\/+$/, "").toLowerCase();
 
@@ -239,6 +244,20 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   );
   const remove = db.prepare(`DELETE FROM settings WHERE key = ?`);
+
+  /** A held change's row: { value, device, at }, or null when there's none or it no longer reads. */
+  function pendingRow<T>(key: string, parse: (value: unknown) => T | null): { value: T; device: string | null; at: string } | null {
+    const raw = owner()[key];
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw) as { value?: unknown; device?: unknown; at?: unknown };
+      const value = parse(data.value);
+      if (value === null) return null;
+      return { value, device: typeof data.device === "string" ? data.device : null, at: typeof data.at === "string" ? data.at : "" };
+    } catch {
+      return null;
+    }
+  }
 
   function owner(): Record<string, string> {
     const rows = read.all() as { key: string; value: string }[];
@@ -289,20 +308,27 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     },
     /** The chat change waiting for the Mac app's Confirm, or null. */
     pendingChat(): PendingChat | null {
-      const raw = owner()[CHAT_PENDING];
-      if (!raw) return null;
-      try {
-        const data = JSON.parse(raw) as { value?: unknown; device?: unknown; at?: unknown };
-        const value = parseChat(data.value);
-        if (!value) return null;
-        return { value, device: typeof data.device === "string" ? data.device : null, at: typeof data.at === "string" ? data.at : "" };
-      } catch {
-        return null;
-      }
+      return pendingRow(CHAT_PENDING, (value) => parseChat(value) ?? null);
     },
     /** Drops the waiting chat change. True when there was one. */
     clearPendingChat(): boolean {
       return remove.run(CHAT_PENDING).changes > 0;
+    },
+    /**
+     * Whether switching speech to `value` would send her replies to a service outside the Mac (ElevenLabs)
+     * when they don't go there now. From anywhere but the Mac app it waits for Confirm (`holdSpeech`).
+     */
+    speechNeedsConfirm(value: string | null): boolean {
+      return value === "elevenlabs" && resolve().speech.value !== "elevenlabs";
+    },
+    holdSpeech(value: PendingSpeech["value"], device: string | null, now = new Date()): void {
+      upsert.run(SPEECH_PENDING, JSON.stringify({ value, device, at: now.toISOString() }), now.toISOString());
+    },
+    pendingSpeech(): PendingSpeech | null {
+      return pendingRow(SPEECH_PENDING, (value) => (SPEECH_ENGINES as readonly unknown[]).includes(value) ? (value as PendingSpeech["value"]) : null);
+    },
+    clearPendingSpeech(): boolean {
+      return remove.run(SPEECH_PENDING).changes > 0;
     },
     /** The chat backend is the hub's own (env or default), or the Mac app set it last. */
     chatConfirmed(): boolean {
