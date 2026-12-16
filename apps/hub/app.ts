@@ -12,7 +12,7 @@ import { macReplyBody, macRequests } from "./mac-requests.ts";
 import { fromNativeClient } from "./connectors/routes.ts";
 import { registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
 import { isLocalRequest, isLoopbackSocket, type PhoneAccess } from "./devices.ts";
-import { accessFromEnv, createPhoneAccess } from "./phone-access.ts";
+import { accessBlockFromEnv, accessFromEnv, createPhoneAccess, DEFAULT_PORT } from "./phone-access.ts";
 import type { NetworkInterfaceInfo } from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -58,9 +58,16 @@ import type { createSpeechCache } from "./speech-cache.ts";
 import { getSpeechError } from "./voice.ts";
 import { createTranslator, type Translate } from "./anthropic.ts";
 import type { ChatClient, ChatDescription } from "./chat-backend.ts";
-import type { ChatChoice, PendingChat, PendingSpeech } from "./settings.ts";
+import { HELD_SWITCHES, type ChatChoice, type HeldSwitch, type PendingChat, type PendingSpeech } from "./settings.ts";
 /** Settings rows that say a held change was added, used or dropped (for the `settings` event). */
-type PendingKey = "chatPending" | "speechPending";
+type PendingKey = "chatPending" | "speechPending" | `${HeldSwitch}Pending`;
+/** What the note on a held change calls each. */
+const HELD_WHAT: Record<PendingKey, string> = {
+  chatPending: "the new chat model",
+  speechPending: "the new speech service",
+  bridgesPending: "turning app and window control on",
+  connectorsPending: "turning connectors on",
+};
 import { createGlosser } from "./gloss.ts";
 import type { createVoice } from "./voice.ts";
 import { createUsageLog, eventCost, eventRequests, summarizeDaily } from "./usage.ts";
@@ -101,8 +108,23 @@ const handoffBody = z.object({
   agentId: z.string().trim().min(1),
   reason: z.string().trim().max(200).optional(),
 });
+/** Longest message, in characters. */
+const MESSAGE_MAX = 20_000;
+/** Spaces, control and format characters (zero-width space, joiners, BOM, direction marks) at either end of a message. */
+const EDGE_INVISIBLE = /^[\s\p{Cc}\p{Cf}]+|[\s\p{Cc}\p{Cf}]+$/gu;
+/** Everything that shows nothing on its own: the above, variation selectors, the combining grapheme joiner, Hangul fillers. */
+const INVISIBLE = /[\s\p{Cc}\p{Cf}\uFE00-\uFE0F\u034F\u115F\u1160\u3164\uFFA0]/gu;
 const messageBody = z.object({
-  content: z.string().trim().min(1).max(20_000),
+  // A message of nothing visible (a zero-width space) is refused before it costs a model call.
+  content: z
+    .string({ error: (issue) => (issue.input === undefined ? "required" : "must be text") })
+    .transform((value) => value.replace(EDGE_INVISIBLE, ""))
+    .pipe(
+      z
+        .string()
+        .refine((value) => value.replace(INVISIBLE, "") !== "", "has nothing visible in it")
+        .refine((value) => value.length <= MESSAGE_MAX, `can be at most ${MESSAGE_MAX.toLocaleString("en")} characters`),
+    ),
   /** Speak the reply while it streams. */
   speak: z.boolean().optional(),
   /** They talked over her reply (interrupt.ts): what was playing and what they heard of it. */
@@ -348,12 +370,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl),
     chatPending: pendingView(db.settings.pendingChat()),
     speechPending: pendingView(db.settings.pendingSpeech()),
+    bridgesPending: pendingView(db.settings.pendingSwitch("bridges")),
+    connectorsPending: pendingView(db.settings.pendingSwitch("connectors")),
   });
   app.get("/api/settings", async () => withLookTo(db.settings.resolve()));
 
   app.patch("/api/settings", async (request, reply) => {
     const parsed = settingsPatch.safeParse(request.body ?? {});
-    if (!parsed.success) return reply.code(400).send(zodError(parsed.error));
+    if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
     // Looking at the screen or through the camera (capture.ts) is turned on only in the Mac app; anyone may turn it off.
     const native = fromNativeClient(request);
     if ((parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on") && !native) {
@@ -364,8 +388,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (parsed.data.systemControls !== undefined && parsed.data.systemControls !== "off" && !native) {
       return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
     }
-    // A chat server at a new address, or speech through a service outside the Mac, from anywhere but the Mac
-    // app, waits for its Confirm: every later chat, or every reply's words, would go there. The rest goes through.
+    // Another chat provider or server, or speech through a service outside the Mac, from anywhere but the Mac
+    // app, waits for its Confirm: every later chat, or every reply's words, would go there. So does turning
+    // connectors or app control on. The rest goes through, turning them off too.
     let patch = parsed.data;
     const held: PendingKey[] = [];
     const device = request.device?.id ?? null;
@@ -381,10 +406,19 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       patch = rest;
       held.push("speechPending");
     }
+    for (const key of HELD_SWITCHES) {
+      if (native || patch[key] === undefined || !db.settings.switchNeedsConfirm(key, patch[key])) continue;
+      db.settings.holdSwitch(key, device);
+      const { [key]: _held, ...rest } = patch;
+      patch = rest;
+      held.push(`${key}Pending`);
+    }
     const result = applySettings(patch, native, held);
     if (!held.length) return result;
-    const what = held.length === 2 ? "The new chat server and speech service wait" : held[0] === "chatPending" ? "The new chat server waits" : "The new speech service waits";
-    return { ...result, ...(held.includes("chatPending") ? { chatPending: true } : {}), ...(held.includes("speechPending") ? { speechPending: true } : {}), note: `${what} until you confirm in Settings on the Mac.` };
+    const names = held.map((key) => HELD_WHAT[key]);
+    const what = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const flags = Object.fromEntries(held.map((key) => [key, true]));
+    return { ...result, ...flags, note: `${what[0]!.toUpperCase()}${what.slice(1)} ${names.length === 1 ? "waits" : "wait"} until you confirm in Settings on the Mac.` };
   });
 
   /**
@@ -393,31 +427,36 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
    */
   app.post("/api/settings/pending", async (request, reply) => {
     if (!fromNativeClient(request)) return reply.code(403).send({ error: "This is confirmed in Settings on the Mac.", reason: "native-only" });
-    const parsed = z.object({ setting: z.enum(["chat", "speech"]), confirm: z.boolean(), at: z.string().min(1).max(64) }).strict().safeParse(request.body ?? {});
-    if (!parsed.success) return reply.code(400).send({ error: "setting (chat or speech), confirm (true or false) and at required" });
+    const parsed = z.object({ setting: z.enum(["chat", "speech", ...HELD_SWITCHES]), confirm: z.boolean(), at: z.string().min(1).max(64) }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "setting (chat, speech, bridges or connectors), confirm (true or false) and at required", reason: "invalid" });
     const { setting, confirm, at } = parsed.data;
-    const pending = setting === "chat" ? db.settings.pendingChat() : db.settings.pendingSpeech();
+    const pending = setting === "chat" ? db.settings.pendingChat() : setting === "speech" ? db.settings.pendingSpeech() : db.settings.pendingSwitch(setting);
     if (!pending) return reply.code(404).send({ error: "Nothing is waiting to be confirmed.", reason: "not-found" });
     if (pending.at !== at) return reply.code(409).send({ error: "It changed since you looked. Look again before confirming.", reason: "changed" });
-    const key: PendingKey = setting === "chat" ? "chatPending" : "speechPending";
+    const key: PendingKey = `${setting}Pending`;
     if (!confirm) {
       if (setting === "chat") db.settings.clearPendingChat();
-      else db.settings.clearPendingSpeech();
+      else if (setting === "speech") db.settings.clearPendingSpeech();
+      else db.settings.clearPendingSwitch(setting);
       events.broadcast("settings", { changed: [key] });
       return { settings: withLookTo(db.settings.resolve()), changed: [] };
     }
-    return applySettings(setting === "chat" ? { chat: (pending as PendingChat).value } : { speech: (pending as PendingSpeech).value }, true, [key]);
+    const patch = setting === "chat" ? { chat: (pending as PendingChat).value } : setting === "speech" ? { speech: (pending as PendingSpeech).value } : { [setting]: "on" as const };
+    return applySettings(patch, true, [key]);
   });
 
   /** Applies a checked settings change and what follows from it. `pendingChanged`: held changes added or used. */
   function applySettings(patch: z.infer<typeof settingsPatch>, native: boolean, pendingChanged: PendingKey[] = []) {
     const changed = db.settings.apply(patch);
     const pending = new Set(pendingChanged);
-    // A chat backend (or speech) set by anyone replaces one still waiting for Confirm.
-    if (patch.chat !== undefined && !pending.has("chatPending") && db.settings.clearPendingChat()) pending.add("chatPending");
-    if (patch.chat !== undefined && native) db.settings.clearPendingChat();
-    if (patch.speech !== undefined && !pending.has("speechPending") && db.settings.clearPendingSpeech()) pending.add("speechPending");
-    if (patch.speech !== undefined && native) db.settings.clearPendingSpeech();
+    // A chat backend (or speech) the Mac app sets replaces one still waiting for Confirm. From a phone or a page,
+    // only a new hold replaces it (the PATCH route): a model change that goes through leaves it waiting.
+    if (patch.chat !== undefined && native && db.settings.clearPendingChat()) pending.add("chatPending");
+    if (patch.speech !== undefined && native && db.settings.clearPendingSpeech()) pending.add("speechPending");
+    // A switch set in the Mac app, or turned off anywhere, drops its waiting "on": it never comes back on unseen.
+    for (const key of HELD_SWITCHES) {
+      if (patch[key] !== undefined && (native || patch[key] === "off") && db.settings.clearPendingSwitch(key)) pending.add(`${key}Pending`);
+    }
     // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
     // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
     // app's own pick, or its switch turned on beside the "pictures go to <host>" line, lets them go there.
@@ -804,6 +843,9 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     load: () => db.devices.phoneAccess(),
     save: (access) => db.devices.setPhoneAccess(access),
     forced: accessFromEnv(process.env.NEF_PHONE_ACCESS),
+    // NEF_PHONE_ACCESS=off, or a hub on another port with it unset: shut, whatever the data folder saved.
+    // A phone port the caller chose (tests) is its own choice.
+    blocked: accessBlockFromEnv(process.env.NEF_PHONE_ACCESS, deps.network?.phonePort !== undefined ? DEFAULT_PORT : cfg.port),
     allowSource: deps.network?.allowSource,
   });
   app.addHook("onListen", async () => {
@@ -827,6 +869,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
       const dropped: PendingKey[] = [];
       if (db.settings.pendingChat()?.device === id && db.settings.clearPendingChat()) dropped.push("chatPending");
       if (db.settings.pendingSpeech()?.device === id && db.settings.clearPendingSpeech()) dropped.push("speechPending");
+      for (const key of HELD_SWITCHES) if (db.settings.pendingSwitch(key)?.device === id && db.settings.clearPendingSwitch(key)) dropped.push(`${key}Pending`);
       if (dropped.length) events.broadcast("settings", { changed: dropped });
     },
   });
@@ -952,7 +995,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!thread) return reply.code(404).send({ error: "Thread not found" });
 
     const parsed = messageBody.safeParse(request.body ?? {});
-    if (!parsed.success) return reply.code(400).send({ error: "content required" });
+    if (!parsed.success) return reply.code(400).send({ error: zodError(parsed.error), reason: "invalid" });
     const taken = await takeThread(thread.id, parsed.data.interrupted ?? null);
     if (!taken) return reply.code(409).send(THREAD_BUSY);
     turnLimits.turnStarted();

@@ -444,6 +444,19 @@ describe("fastify routes", () => {
       payload: { content: "   " },
     });
     assert.equal(missing.statusCode, 400);
+    // 16 Dec: each mistake says what it is, and nothing but invisible characters is refused before a model call.
+    const send = async (payload: unknown) => {
+      const res = await app.inject({ method: "POST", url: `/api/threads/${id}/messages`, payload: payload as object });
+      return [res.statusCode, (res.json() as { error: string }).error] as const;
+    };
+    assert.deepEqual(await send({}), [400, "content: required"]);
+    assert.deepEqual(await send({ content: 5 }), [400, "content: must be text"]);
+    assert.deepEqual(await send({ content: "\u200b" }), [400, "content: has nothing visible in it"]);
+    assert.deepEqual(await send({ content: " \u200b\u2060\ufeff\u200d \u3164 " }), [400, "content: has nothing visible in it"]);
+    assert.deepEqual(await send({ content: "x".repeat(20_001) }), [400, "content: can be at most 20,000 characters"]);
+    const [badStatus, badInterrupt] = await send({ content: "hi", interrupted: { speechIds: "nope" } });
+    assert.equal(badStatus, 400);
+    assert.match(badInterrupt, /^interrupted\./);
 
     const session = await app.inject({
       method: "PATCH",
@@ -478,8 +491,15 @@ describe("chat backend setting", () => {
   it("switches the backend without a restart, reports it in health, and never shows a key", async () => {
     const health = async () => (await app.inject({ method: "GET", url: "/api/health" })).json() as { chat: { provider: string; model: string } };
     assert.equal((await health()).chat.provider, "anthropic");
-    const res = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "gpt-5.5" } } });
+    // From a page (or a phone), another provider waits for the Mac app's Confirm.
+    const page = await app.inject({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "openai", model: "gpt-5.5" } } });
+    assert.equal(page.statusCode, 200);
+    assert.equal((page.json() as { chatPending?: boolean }).chatPending, true);
+    assert.equal((await health()).chat.provider, "anthropic");
+    const res = await app.inject({ method: "PATCH", url: "/api/settings", headers: { "x-nef-client": "macos" }, payload: { chat: { provider: "openai", model: "gpt-5.5" } } });
     assert.equal(res.statusCode, 200);
+    // The Mac app's own pick replaces the one waiting.
+    assert.equal((res.json() as { settings: { chatPending: unknown } }).settings.chatPending, null);
     assert.deepEqual((res.json() as { changed: string[] }).changed, ["chat"]);
     assert.deepEqual((await health()).chat, { provider: "openai", model: "gpt-5.5", baseUrl: "https://api.openai.com/v1" });
     const settings = await app.inject({ method: "GET", url: "/api/settings" });

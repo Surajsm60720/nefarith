@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, it } from "vitest";
 import { isLocalRequest, type PhoneAccess } from "./devices.ts";
-import { accessFromEnv, allowedSource, createPhoneAccess, sourceKind } from "./phone-access.ts";
+import { accessBlockFromEnv, accessFromEnv, allowedSource, createPhoneAccess, sourceKind } from "./phone-access.ts";
 
 describe("which connections the phone listener takes", () => {
   it("knows the tailnet and the LAN by address", () => {
@@ -56,6 +56,18 @@ describe("which connections the phone listener takes", () => {
     assert.deepEqual(accessFromEnv("tailnet"), { tailnet: true, lan: false });
     assert.deepEqual(accessFromEnv(" LAN , tailnet "), { tailnet: true, lan: true });
     assert.deepEqual(accessFromEnv("everything"), { tailnet: false, lan: false });
+    assert.deepEqual(accessFromEnv("off"), { tailnet: false, lan: false });
+  });
+
+  it("keeps phones out with NEF_PHONE_ACCESS=off, or on another port unless it's set", () => {
+    assert.equal(accessBlockFromEnv(undefined, 8787), null);
+    assert.equal(accessBlockFromEnv("lan", 8787), null);
+    for (const value of ["off", " OFF ", "0", "none"]) assert.match(accessBlockFromEnv(value, 8787) ?? "", /NEF_PHONE_ACCESS=off/, value);
+    // 16 Dec: a throwaway hub on a copied data folder opened the network listener its copy had on.
+    assert.match(accessBlockFromEnv(undefined, 8899) ?? "", /port 8899/);
+    assert.match(accessBlockFromEnv("", 8899) ?? "", /port 8899/);
+    assert.equal(accessBlockFromEnv("tailnet", 8899), null);
+    assert.match(accessBlockFromEnv("off", 8899) ?? "", /NEF_PHONE_ACCESS=off/);
   });
 });
 
@@ -65,7 +77,7 @@ describe("phone listener", () => {
     while (cleanup.length) await cleanup.pop()!();
   });
 
-  async function hub(opts: { allowSource?: (address: string | undefined, access: PhoneAccess) => boolean; forced?: PhoneAccess; port?: number } = {}) {
+  async function hub(opts: { allowSource?: (address: string | undefined, access: PhoneAccess) => boolean; forced?: PhoneAccess; port?: number; blocked?: string } = {}) {
     const app: FastifyInstance = Fastify();
     app.get("/who", async (request) => ({ local: isLocalRequest(request), from: request.socket.remoteAddress }));
     await app.ready();
@@ -76,6 +88,7 @@ describe("phone listener", () => {
       load: () => saved,
       save: (next) => void (saved = next),
       forced: opts.forced,
+      blocked: opts.blocked,
       allowSource: opts.allowSource,
     });
     cleanup.push(async () => {
@@ -110,6 +123,16 @@ describe("phone listener", () => {
     const off = await access.set({ tailnet: false, lan: false });
     assert.equal(off.listening, "local");
     await assert.rejects(get(on.port));
+  });
+
+  it("never opens while blocked, whatever is saved or chosen", async () => {
+    const { access, saved } = await hub({ allowSource: () => true, blocked: "Turned off where the hub was started (NEF_PHONE_ACCESS=off)." });
+    const status = await access.set({ tailnet: true, lan: true });
+    assert.equal(status.listening, "local");
+    assert.deepEqual([status.tailnet, status.lan], [false, false]);
+    assert.match(status.blocked ?? "", /NEF_PHONE_ACCESS=off/);
+    // The owner's choice is kept for a hub started without the block.
+    assert.deepEqual(saved(), { tailnet: true, lan: true });
   });
 
   it("drops connections from anywhere access isn't on for, before reading a byte", async () => {

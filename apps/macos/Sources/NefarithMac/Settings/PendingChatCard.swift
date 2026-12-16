@@ -99,10 +99,12 @@ struct PendingChatCard: View {
             summary: Self.summary(pending),
             note: "Chats keep going to the model you use now until you confirm. Confirm only if you set this up yourself."
         ) {
-            Text(pending.value.baseUrl ?? "")
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+            if let address = pending.value.baseUrl {
+                Text(address)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         } decide: { confirm in
             try await SharedSettings.decidePending("chat", confirm: confirm, at: pending.at)
             // Confirmed: this Mac's own chat settings follow, so it stays the pick here too.
@@ -112,16 +114,21 @@ struct PendingChatCard: View {
         .id(pending.at)
     }
 
-    /// "Suraj's iPhone wants chats to go to a custom server (llama-3)."
+    /// "Suraj's iPhone wants chats to go to a custom server (llama-3) at this address:", or, for a
+    /// cloud, "Suraj's iPhone wants chats to go to OpenAI (gpt-5)."
     nonisolated static func summary(_ pending: HubSettings.PendingChat) -> String {
         let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
         let what: String = switch pending.value.provider {
         case "ollama": "Ollama"
         case "lmstudio": "LM Studio"
+        case "anthropic": "Anthropic"
+        case "openai": "OpenAI"
+        case "openrouter": "OpenRouter"
+        case "gemini": "Gemini"
         default: "a custom server"
         }
         let model = pending.value.model.map { " (\($0))" } ?? ""
-        return "\(who) wants chats to go to \(what)\(model) at this address:"
+        return pending.value.baseUrl == nil ? "\(who) wants chats to go to \(what)\(model)." : "\(who) wants chats to go to \(what)\(model) at this address:"
     }
 }
 
@@ -150,5 +157,39 @@ struct PendingSpeechCard: View {
         let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
         let service = pending.value == "elevenlabs" ? "ElevenLabs" : pending.value
         return "\(who) wants her replies spoken by \(service). The words of every reply would go to \(service)."
+    }
+}
+
+/// Connectors, or "Let her control apps and windows", turned on from a phone (or a page): with either on she
+/// reaches outside data or this Mac's apps, so it waits for the owner here (apps/hub/settings.ts `holdSwitch`).
+/// Shown at the top of Settings › Connections and above the switch in Settings › Permissions.
+struct PendingSwitchCard: View {
+    /// "bridges" or "connectors", as the hub names the setting.
+    let setting: String
+    let pending: HubSettings.PendingSwitch
+    /// Run after Confirm, before the reload: this Mac's own copy of the switch follows.
+    var confirmed: () async -> Void = {}
+    let reload: () async -> Void
+
+    var body: some View {
+        HeldChangeCard(
+            caption: HeldSource.caption(device: pending.device),
+            summary: Self.summary(setting: setting, pending),
+            note: "It stays off until you confirm. Confirm only if you turned it on yourself."
+        ) {
+            EmptyView()
+        } decide: { confirm in
+            try await SharedSettings.decidePending(setting, confirm: confirm, at: pending.at)
+            if confirm { await confirmed() }
+            await reload()
+        }
+        .id(pending.at)
+    }
+
+    /// "Suraj's iPhone wants to turn connectors on, so they can read from the services you connected."
+    nonisolated static func summary(setting: String, _ pending: HubSettings.PendingSwitch) -> String {
+        let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
+        let what = setting == "bridges" ? "let her control apps and windows on this Mac" : "turn connectors on, so they can read from the services you connected"
+        return "\(who) wants to \(what)."
     }
 }

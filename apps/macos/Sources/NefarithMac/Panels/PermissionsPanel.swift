@@ -6,6 +6,8 @@ import SwiftUI
 struct PermissionsPanel: View {
     @Environment(AppModel.self) private var model
     var showSwitches = false
+    /// "Let her control apps and windows" turned on from a phone or a page, waiting for Confirm (PendingSwitchCard).
+    @State private var pendingBridges: HubSettings.PendingSwitch?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
@@ -20,6 +22,17 @@ struct PermissionsPanel: View {
                 SpeechRecognitionRow()
             }
             if showSwitches {
+                if let pendingBridges {
+                    PendingSwitchCard(setting: "bridges", pending: pendingBridges) {
+                        // Confirmed: this Mac's own switch follows, so the next reconcile doesn't turn it off again.
+                        model.prefs.controlApps = true
+                        model.prefs.unsentSettings.remove("bridges")
+                    } reload: {
+                        let next = (try? await SharedSettings.fetch())?.bridgesPending
+                        withAnimation(Theme.settle) { self.pendingBridges = next }
+                    }
+                    .transition(.opacity)
+                }
                 ControlAppsCard()
                 SystemControlsCard()
                 LookCard()
@@ -28,6 +41,10 @@ struct PermissionsPanel: View {
         .onAppear {
             model.permissions.refresh()
             model.refreshSpeechPermission()
+        }
+        .watchHubSettings { settings in
+            guard showSwitches else { return }
+            if settings?.bridgesPending != pendingBridges { withAnimation(Theme.settle) { pendingBridges = settings?.bridgesPending } }
         }
     }
 }

@@ -50,6 +50,16 @@ struct HubSettings: Decodable, Sendable {
         let at: String
     }
     let speechPending: PendingSpeech?
+    /// Connectors or "Let her control apps and windows" turned on from a phone or a page (PendingSwitchCard).
+    /// `value` is always "on". Missing on a hub from before 16 Dec 2026.
+    struct PendingSwitch: Decodable, Equatable, Sendable {
+        let value: String
+        var device: String? = nil
+        let deviceName: String?
+        let at: String
+    }
+    var bridgesPending: PendingSwitch? = nil
+    var connectorsPending: PendingSwitch? = nil
 }
 
 /// Saved speech: touch lines on disk, replies in memory.
@@ -133,7 +143,8 @@ enum SharedSettings {
         try await send(try JSONEncoder().encode(["chat": choice]))
     }
 
-    /// Confirm (or discard) a chat server or speech service a phone or a page sent (`POST /api/settings/pending`).
+    /// Confirm (or discard) a chat model, speech service or switch turned on that a phone or a page sent
+    /// (`POST /api/settings/pending`; `setting` is "chat", "speech", "bridges" or "connectors").
     /// `at` is the held change's own stamp: one sent since (409) is refused, so a click never confirms it unseen.
     static func decidePending(_ setting: String, confirm: Bool, at: String) async throws {
         var request = URLRequest.hub("api/settings/pending", timeout: 4, method: "POST")
@@ -151,9 +162,13 @@ enum SharedSettings {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // `.hub` marks it as the Mac app: a chat backend picked anywhere else turns the screen and camera switches off.
         request.httpBody = body
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that setting (\(status)).") }
+        guard (200..<300).contains(status) else {
+            // The hub says what was wrong as `{ "error": … }`.
+            let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw HubClient.Failure(message: said ?? "The hub didn't take that setting (\(status)).")
+        }
     }
 
     /// Once the hub is up: a value someone set on any surface wins; otherwise the Mac's own

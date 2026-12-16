@@ -230,6 +230,16 @@ const CHAT_PENDING = "chatPending";
 /** A switch to a paid speech service sent from a phone or a page, held the same way (`holdSpeech`). */
 const SPEECH_PENDING = "speechPending";
 
+/**
+ * The connectors master switch and "Let her control apps and windows" turned on from a phone or a page, held
+ * the same way (`holdSwitch`): with either on, she reaches outside data or the Mac's apps. Off goes through.
+ */
+export const HELD_SWITCHES = ["bridges", "connectors"] as const;
+export type HeldSwitch = (typeof HELD_SWITCHES)[number];
+const SWITCH_PENDING: Record<HeldSwitch, string> = { bridges: "bridgesPending", connectors: "connectorsPending" };
+/** A switch turned on from a phone or a page, waiting for Confirm. `value` is always "on". */
+export type PendingSwitch = { value: "on"; device: string | null; at: string };
+
 /** A chat backend at a new address, waiting for the owner's Confirm in the Mac app. `device`: the linked device that sent it. */
 export type PendingChat = { value: ChatChoice; device: string | null; at: string };
 /** A speech engine that sends her replies to a service outside the Mac, waiting for the same Confirm. */
@@ -292,15 +302,17 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
       upsert.run(CHAT_SET_BY, by, now.toISOString());
     },
     /**
-     * Whether `choice` would send her context somewhere new: a server address (Ollama, LM Studio, a custom
-     * server) other than the one in use. From anywhere but the Mac app such a change waits for its Confirm
-     * (`holdChat`): a stolen or lost phone's token can't point every later chat at a server of its choosing.
-     * The named clouds always go to their own address, and a model change on the same server goes through.
+     * Whether `choice` would send her context somewhere new: another provider (another cloud, or a server
+     * on this network), or a server address (Ollama, LM Studio, a custom server) other than the one in use.
+     * From anywhere but the Mac app such a change waits for its Confirm (`holdChat`): a stolen or lost
+     * phone's token can't point every later chat at a service or server of its choosing. A model change
+     * with the same provider at the same address goes through.
      */
     chatNeedsConfirm(choice: ChatChoice): boolean {
-      if (!choice.baseUrl || !CHAT_ADDRESSABLE.includes(choice.provider)) return false;
       const current = resolve().chat.value;
-      return !(current.provider === choice.provider && sameAddress(current.baseUrl, choice.baseUrl));
+      if (current.provider !== choice.provider) return true;
+      if (!CHAT_ADDRESSABLE.includes(choice.provider)) return false;
+      return !sameAddress(current.baseUrl, choice.baseUrl);
     },
     /** Holds a chat change for the Mac app's Confirm; a newer one replaces it. */
     holdChat(value: ChatChoice, device: string | null, now = new Date()): void {
@@ -329,6 +341,19 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
     },
     clearPendingSpeech(): boolean {
       return remove.run(SPEECH_PENDING).changes > 0;
+    },
+    /** Whether `value` turns `key` on when it is off now (null goes back to the default, which is on). */
+    switchNeedsConfirm(key: HeldSwitch, value: string | null): boolean {
+      return value !== "off" && resolve()[key].value === "off";
+    },
+    holdSwitch(key: HeldSwitch, device: string | null, now = new Date()): void {
+      upsert.run(SWITCH_PENDING[key], JSON.stringify({ value: "on", device, at: now.toISOString() }), now.toISOString());
+    },
+    pendingSwitch(key: HeldSwitch): PendingSwitch | null {
+      return pendingRow(SWITCH_PENDING[key], (value) => (value === "on" ? ("on" as const) : null));
+    },
+    clearPendingSwitch(key: HeldSwitch): boolean {
+      return remove.run(SWITCH_PENDING[key]).changes > 0;
     },
     /** The chat backend is the hub's own (env or default), or the Mac app set it last. */
     chatConfirmed(): boolean {

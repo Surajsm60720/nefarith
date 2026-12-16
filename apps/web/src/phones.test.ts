@@ -48,6 +48,7 @@ describe("phones", () => {
 
   it("describes the listener", () => {
     expect(accessLine({ ...base, tailnet: false })).toBeNull();
+    expect(accessLine({ ...base, tailnet: false, blocked: "Turned off where the hub was started (NEF_PHONE_ACCESS=off)." })).toEqual({ text: "Turned off where the hub was started (NEF_PHONE_ACCESS=off).", tone: "warn" });
     expect(accessLine(base)).toEqual({ text: "Waiting for your iPhone on port 8787.", tone: "ok" });
     expect(accessLine({ ...base, listening: "local", error: "x", errorCode: "EADDRINUSE" })?.text).toContain("Another app is using port 8787");
   });

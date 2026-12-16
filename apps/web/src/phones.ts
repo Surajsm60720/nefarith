@@ -16,6 +16,8 @@ export type AccessStatus = {
   port: number;
   error: string | null;
   errorCode: string | null;
+  /** Why phones can't get in whatever is chosen (NEF_PHONE_ACCESS=off, or a hub not on 8787); missing on older hubs. */
+  blocked?: string | null;
 };
 
 export type HubAddress = { kind: "tailscale" | "lan" | "local"; url: string };
@@ -105,6 +107,7 @@ export function addressHost(url: string): string {
 
 /** The listener's state in plain words, or null when phone access is off. */
 export function accessLine(status: AccessStatus): { text: string; tone: "ok" | "warn" | "busy" } | null {
+  if (status.blocked) return { text: status.blocked, tone: "warn" };
   if (!status.tailnet && !status.lan) return null;
   if (status.error) {
     if (status.errorCode === "EADDRINUSE") {

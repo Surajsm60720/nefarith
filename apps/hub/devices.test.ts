@@ -199,6 +199,20 @@ describe("who is asking", () => {
     try {
       process.env.NEF_TRUST_LOOPBACK = "0";
       assert.equal(isLocalRequest(req("127.0.0.1")), false);
+      // 16 Dec: with NEF_LOCAL_TOKEN set too, showing it from this machine is local (unlinking a lost phone);
+      // without it, through a proxy, or from the phone listener, still not.
+      const tokenBefore = process.env.NEF_LOCAL_TOKEN;
+      try {
+        process.env.NEF_LOCAL_TOKEN = "owner-secret";
+        assert.ok(isLocalRequest(req("127.0.0.1", { "x-nef-local-token": "owner-secret" })));
+        assert.equal(isLocalRequest(req("127.0.0.1")), false);
+        assert.equal(isLocalRequest(req("127.0.0.1", { "x-nef-local-token": "wrong" })), false);
+        assert.equal(isLocalRequest(req("127.0.0.1", { "x-nef-local-token": "owner-secret", "x-forwarded-for": "100.64.0.9" })), false);
+        assert.equal(isLocalRequest(req("192.168.1.20", { "x-nef-local-token": "owner-secret" })), false);
+      } finally {
+        if (tokenBefore === undefined) delete process.env.NEF_LOCAL_TOKEN;
+        else process.env.NEF_LOCAL_TOKEN = tokenBefore;
+      }
       process.env.NEF_TRUST_LOOPBACK = "1";
       assert.ok(isLocalRequest(req("127.0.0.1")));
     } finally {

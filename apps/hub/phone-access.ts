@@ -50,6 +50,24 @@ export function accessFromEnv(value: string | undefined): PhoneAccess {
   return { tailnet: parts.has("tailnet") || parts.has("tailscale"), lan: parts.has("lan") };
 }
 
+/** The port the Mac app's hub (and a default self-hosted one) runs on. */
+export const DEFAULT_PORT = 8787;
+
+/**
+ * Why phones can't get in whatever Settings says, or null. NEF_PHONE_ACCESS=off keeps the phone listener
+ * shut (a test hub, or a copy of someone's data). A hub on another port than 8787 with NEF_PHONE_ACCESS
+ * unset is shut too: a throwaway hub run on a copied data folder would otherwise open the network
+ * listener the copy's settings had on. Setting NEF_PHONE_ACCESS (lan, tailnet) opens it on any port.
+ */
+export function accessBlockFromEnv(value: string | undefined, port: number): string | null {
+  const said = (value ?? "").trim().toLowerCase();
+  if (["off", "0", "none", "no", "false"].includes(said)) return "Turned off where the hub was started (NEF_PHONE_ACCESS=off).";
+  if (!said && port !== DEFAULT_PORT) {
+    return `This hub runs on port ${port}, not ${DEFAULT_PORT}, so it only answers on this machine. Set NEF_PHONE_ACCESS (lan, tailnet) where it starts to let phones in.`;
+  }
+  return null;
+}
+
 export type AccessStatus = PhoneAccess & {
   /** Turned on by NEF_PHONE_ACCESS; the owner can't turn these off from Settings. */
   forced: PhoneAccess;
@@ -59,6 +77,8 @@ export type AccessStatus = PhoneAccess & {
   /** Why the phone listener couldn't open (another app has the port), in words. */
   error: string | null;
   errorCode: string | null;
+  /** Why phones can't get in whatever is chosen (accessBlockFromEnv), or null. */
+  blocked: string | null;
 };
 
 function describe(error: unknown, port: number): { message: string; code: string | null } {
@@ -75,12 +95,16 @@ export function createPhoneAccess(deps: {
   load: () => PhoneAccess;
   save: (access: PhoneAccess) => void;
   forced?: PhoneAccess;
+  /** Keeps the phone listener shut whatever is saved (accessBlockFromEnv): the reason, or null. */
+  blocked?: string | null;
   /** Defaults to `allowedSource`; tests let loopback through to prove it still isn't "local". */
   allowSource?: (address: string | undefined, access: PhoneAccess) => boolean;
 }) {
   const forced = deps.forced ?? NO_ACCESS;
   const allow = deps.allowSource ?? allowedSource;
+  const blocked = deps.blocked ?? null;
   const effective = (): PhoneAccess => {
+    if (blocked) return { ...NO_ACCESS };
     const saved = deps.load();
     return { tailnet: saved.tailnet || forced.tailnet, lan: saved.lan || forced.lan };
   };
@@ -151,6 +175,7 @@ export function createPhoneAccess(deps: {
       port: bound && typeof bound === "object" ? bound.port : deps.port,
       error: error?.message ?? null,
       errorCode: error?.code ?? null,
+      blocked,
     };
   }
 

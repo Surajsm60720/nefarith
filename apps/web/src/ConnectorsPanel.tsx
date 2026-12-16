@@ -883,8 +883,8 @@ export function ConnectorsPanel({ refreshKey = 0, native }: Props) {
     setMasterError("");
     loadSeq.current++;
     try {
-      await setConnectorsMaster(true);
-      say("Connectors are on.");
+      const held = await setConnectorsMaster(true);
+      say(held ?? "Connectors are on.");
     } catch (err) {
       setMasterError(connectorErrorText(err));
     } finally {

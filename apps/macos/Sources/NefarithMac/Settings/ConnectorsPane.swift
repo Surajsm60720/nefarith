@@ -125,9 +125,20 @@ private struct BackBar: View {
 private struct ConnectionsRoot: View {
     let connectors: ConnectorsModel
     let open: () -> Void
+    /// Connectors turned on from a phone or a page, waiting for Confirm (PendingSwitchCard).
+    @State private var pendingMaster: HubSettings.PendingSwitch?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
+            if let pendingMaster {
+                PendingSwitchCard(setting: "connectors", pending: pendingMaster) {
+                    await connectors.refresh()
+                } reload: {
+                    let next = (try? await SharedSettings.fetch())?.connectorsPending
+                    withAnimation(Theme.settle) { self.pendingMaster = next }
+                }
+                .transition(.opacity)
+            }
             masterCard
             switch connectors.load {
             case .unreachable:
@@ -164,6 +175,9 @@ private struct ConnectionsRoot: View {
             if let problem = connectors.problem {
                 Text(problem).font(.caption).foregroundStyle(.orange).padding(.horizontal, Theme.Space.xs)
             }
+        }
+        .watchHubSettings { settings in
+            if settings?.connectorsPending != pendingMaster { withAnimation(Theme.settle) { pendingMaster = settings?.connectorsPending } }
         }
     }
 

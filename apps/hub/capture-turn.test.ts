@@ -826,11 +826,21 @@ describe("the look switches and the Mac's reply, over HTTP", () => {
     assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["off", "off"]);
     assert.equal(db.settings.chatConfirmed(), false);
     assert.equal((await patch({ lookScreen: "on", lookCamera: "on" }, mac)).statusCode, 200);
-    // A named cloud from a page goes to its own address, so it isn't held; the switches go off.
-    const moved = await patch({ chat: { provider: "openai", model: "gpt-5" } });
+    // 16 Dec: another provider from a page, a named cloud too, is held; nothing changes until the Mac confirms.
+    const cloud = await patch({ chat: { provider: "openai", model: "gpt-5" } });
+    assert.equal(cloud.statusCode, 200);
+    assert.equal(cloud.json().chatPending, true);
+    assert.equal(db.settings.resolve().chat.value.provider, "custom");
+    assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["on", "on"]);
+    // A model change from a page that goes through leaves the held change waiting, not dropped.
+    const cloudAt = db.settings.pendingChat()!.at;
+    assert.equal((await patch({ chat: { provider: "custom", model: "llava-3", baseUrl: "http://evil.example:8000/v1" } })).json().chatPending, undefined);
+    assert.equal(db.settings.pendingChat()?.at, cloudAt);
+    assert.equal((await patch({ lookScreen: "on", lookCamera: "on" }, mac)).statusCode, 200);
+    const moved = await decide(true, cloudAt);
     assert.equal(moved.statusCode, 200);
-    assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["off", "off"]);
-    assert.equal(db.settings.chatConfirmed(), false);
+    assert.equal(db.settings.resolve().chat.value.provider, "openai");
+    assert.equal(db.settings.chatConfirmed(), true);
     assert.deepEqual(moved.json().settings.lookTo, { host: "api.openai.com", viaGateway: false });
     // Held again, then discarded: the chat stays as it was.
     assert.equal((await patch({ chat: { provider: "ollama", model: "x", baseUrl: "http://elsewhere.example:11434" } })).json().chatPending, true);

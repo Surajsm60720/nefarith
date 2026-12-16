@@ -312,7 +312,11 @@ export function isNetworkSocket(socket: object | null | undefined): boolean {
   return Boolean(socket && networkSockets.has(socket));
 }
 
-/** NEF_TRUST_LOOPBACK=0: even this machine needs a token (a self-hosted hub behind userspace Tailscale or `ssh -L`). */
+/**
+ * NEF_TRUST_LOOPBACK=0: even this machine needs a token (a self-hosted hub behind userspace Tailscale or `ssh -L`).
+ * With NEF_LOCAL_TOKEN set as well, a direct loopback request that shows that token still counts as this
+ * machine (`isLocalRequest`): the owner's way to list and unlink devices and confirm held changes.
+ */
 export function trustsLoopback(): boolean {
   return process.env.NEF_TRUST_LOOPBACK?.trim() !== "0";
 }
@@ -380,10 +384,10 @@ export function hasLocalToken(request: Pick<RequestLike, "headers">): boolean {
  * This machine, directly: not a phone-listener socket, a loopback address, a Host of exactly
  * localhost / 127.0.0.1 / ::1, nothing saying a proxy passed it on (`tailscale serve`, a
  * reverse proxy would make every phone look local), and, when NEF_LOCAL_TOKEN is set, that
- * token. Off entirely with NEF_TRUST_LOOPBACK=0.
+ * token. With NEF_TRUST_LOOPBACK=0 only with NEF_LOCAL_TOKEN set and shown; never without it.
  */
 export function isLocalRequest(request: RequestLike): boolean {
-  if (!trustsLoopback()) return false;
+  if (!trustsLoopback() && !localToken()) return false;
   if (isNetworkSocket(request.socket)) return false;
   if (!isLoopback(request.socket?.remoteAddress)) return false;
   const host = hostName(request.headers.host);

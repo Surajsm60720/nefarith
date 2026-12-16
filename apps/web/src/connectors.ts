@@ -442,9 +442,13 @@ export async function checkConnector(id: string): Promise<CheckResult> {
   }
 }
 
-/** The master switch is a shared setting, like `bridges`. */
-export async function setConnectorsMaster(on: boolean): Promise<void> {
-  await request("/api/settings", { method: "PATCH", body: JSON.stringify({ connectors: on ? "on" : "off" }) });
+/**
+ * The master switch is a shared setting, like `bridges`. Turned on from a page it waits for Confirm in
+ * the Mac app: the hub's note says so, and is returned (null when it went through).
+ */
+export async function setConnectorsMaster(on: boolean): Promise<string | null> {
+  const body = (await request("/api/settings", { method: "PATCH", body: JSON.stringify({ connectors: on ? "on" : "off" }) })) as { note?: unknown };
+  return typeof body.note === "string" ? body.note : null;
 }
 
 /** How the status line reads: on, needs something, broken, or off. */

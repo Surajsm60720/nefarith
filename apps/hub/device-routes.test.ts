@@ -26,7 +26,7 @@ const tailscaleName = async () => "studio.tail1234.ts.net";
 /** A stand-in for the phone listener (phone-access.ts), with access as given. */
 const fakeAccess = (initial: PhoneAccess, port = 8787) => {
   let access = { ...initial };
-  const status = (): AccessStatus => ({ ...access, forced: { tailnet: false, lan: false }, listening: access.tailnet || access.lan ? "network" : "local", port, error: null, errorCode: null });
+  const status = (): AccessStatus => ({ ...access, forced: { tailnet: false, lan: false }, listening: access.tailnet || access.lan ? "network" : "local", port, error: null, errorCode: null, blocked: null });
   return { status, set: async (next: PhoneAccess) => ((access = { ...next }), status()) };
 };
 
@@ -241,7 +241,7 @@ describe("pairing routes", () => {
     broadcasts.length = 0;
     const on = await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: true, lan: false } });
     assert.equal(on.statusCode, 200);
-    assert.deepEqual({ ...(on.json() as AccessStatus), port: 0 }, { tailnet: true, lan: false, forced: { tailnet: false, lan: false }, listening: "network", port: 0, error: null, errorCode: null });
+    assert.deepEqual({ ...(on.json() as AccessStatus), port: 0 }, { tailnet: true, lan: false, forced: { tailnet: false, lan: false }, listening: "network", port: 0, error: null, errorCode: null, blocked: null });
     assert.deepEqual(broadcasts, [["devices", { change: "access" }]]);
     assert.equal((await app.inject({ method: "GET", url: "/api/devices/access" })).json().lan, false);
     for (const payload of [{ tailnet: true }, { tailnet: "yes", lan: false }, { tailnet: true, lan: false, wan: true }]) {
@@ -602,6 +602,45 @@ describe("hub with linked devices", () => {
     assert.equal(speech.json().speechPending, true);
     assert.notEqual(db.settings.resolve().speech.value, "elevenlabs");
     assert.equal(db.settings.pendingSpeech()?.device, lost.deviceId);
+    // 16 Dec: another cloud provider from the phone waits too (only an address did before).
+    const cloud = await asPhone({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: chatBefore.provider === "openai" ? "gemini" : "openai", model: "m" } } });
+    assert.equal(cloud.json().chatPending, true);
+    assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
+    // Connectors and app control: off from the phone at once, on again only after the Mac's Confirm.
+    const mac = { "x-nef-client": "macos" };
+    for (const key of ["connectors", "bridges"] as const) {
+      const off = await asPhone({ method: "PATCH", url: "/api/settings", payload: { [key]: "off" } });
+      assert.equal(off.statusCode, 200);
+      assert.equal(db.settings.resolve()[key].value, "off", key);
+      const on = await asPhone({ method: "PATCH", url: "/api/settings", payload: { [key]: "on" } });
+      assert.equal(on.statusCode, 200);
+      assert.equal(on.json()[`${key}Pending`], true, key);
+      assert.match(on.json().note, /until you confirm in Settings on the Mac/);
+      assert.equal(db.settings.resolve()[key].value, "off", key);
+      // Back to the default (on) is the same as on.
+      assert.equal((await asPhone({ method: "PATCH", url: "/api/settings", payload: { [key]: null } })).json()[`${key}Pending`], true, key);
+      const waiting = (await app.inject({ method: "GET", url: "/api/settings" })).json()[`${key}Pending`];
+      assert.deepEqual([waiting.value, waiting.deviceName], ["on", "Lost phone"]);
+      assert.equal((await asPhone({ method: "POST", url: "/api/settings/pending", payload: { setting: key, confirm: true, at: waiting.at } })).statusCode, 403);
+      assert.equal((await app.inject({ method: "POST", url: "/api/settings/pending", headers: mac, payload: { setting: key, confirm: true, at: "stale" } })).statusCode, 409);
+      const confirmed = await app.inject({ method: "POST", url: "/api/settings/pending", headers: mac, payload: { setting: key, confirm: true, at: waiting.at } });
+      assert.equal(confirmed.statusCode, 200);
+      assert.equal(db.settings.resolve()[key].value, "on", key);
+      assert.equal(db.settings.pendingSwitch(key), null);
+    }
+    // Held, then turned off from the phone: the waiting "on" goes, so it never comes back on unseen.
+    await asPhone({ method: "PATCH", url: "/api/settings", payload: { bridges: "off" } });
+    await asPhone({ method: "PATCH", url: "/api/settings", payload: { bridges: "on" } });
+    assert.notEqual(db.settings.pendingSwitch("bridges"), null);
+    await asPhone({ method: "PATCH", url: "/api/settings", payload: { bridges: "off" } });
+    assert.equal(db.settings.pendingSwitch("bridges"), null);
+    // Held again: unlinking the phone drops it (below).
+    await asPhone({ method: "PATCH", url: "/api/settings", payload: { bridges: "on" } });
+    assert.equal(db.settings.pendingSwitch("bridges")?.device, lost.deviceId);
+    // A settings mistake answers in JSON, like every other route.
+    const bad = await asPhone({ method: "PATCH", url: "/api/settings", payload: { bridges: "maybe" } });
+    assert.equal(bad.statusCode, 400);
+    assert.equal(typeof bad.json().error, "string");
     // The phone adds an MCP server at an internet address and a connector from a file, and switches them on.
     const mcp = await asPhone({ method: "POST", url: "/api/connectors/mcp", payload: { name: "Phone tools", transport: "http", url: "https://mcp.example.com/mcp" } });
     assert.equal(mcp.statusCode, 200, mcp.body);
@@ -627,7 +666,9 @@ describe("hub with linked devices", () => {
     assert.equal(db.connectors.view(mcpId)?.held, undefined);
     assert.equal(db.settings.pendingChat(), null);
     assert.equal(db.settings.pendingSpeech(), null);
+    assert.equal(db.settings.pendingSwitch("bridges"), null);
     assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", headers: mac, payload: { bridges: null, connectors: null } })).statusCode, 200);
     // Still listed, for the owner to check or remove.
     assert.equal(db.connectors.view(mcpId)?.addedByDevice, lost.deviceId);
     for (const id of [mcpId, fileId]) assert.equal((await app.inject({ method: "DELETE", url: `/api/connectors/${id}` })).statusCode, 200);
@@ -656,7 +697,17 @@ describe("hub with linked devices", () => {
       assert.equal((await app.inject({ method: "POST", url: "/api/devices/pairing" })).statusCode, 401);
       assert.equal((await app.inject({ method: "GET", url: "/api/threads", headers: { authorization: `Bearer ${token}` } })).statusCode, 200);
       assert.equal((await app.inject({ method: "GET", url: "/api/devices", headers: { authorization: `Bearer ${token}` } })).statusCode, 403);
+      // 16 Dec: with NEF_LOCAL_TOKEN set too, the owner on the hub machine (curl with the token) can list and
+      // unlink devices: a lost phone can be revoked. The phone's own token still can't.
+      process.env.NEF_LOCAL_TOKEN = "owner-secret-for-tests";
+      const owner = { "x-nef-local-token": "owner-secret-for-tests" };
+      const listed = await app.inject({ method: "GET", url: "/api/devices", headers: owner });
+      assert.equal(listed.statusCode, 200);
+      assert.ok((listed.json() as { devices: { id: string }[] }).devices.some((device) => device.id === deviceId));
+      assert.equal((await app.inject({ method: "GET", url: "/api/devices" })).statusCode, 401);
+      assert.equal((await app.inject({ method: "GET", url: "/api/devices", headers: { authorization: `Bearer ${token}` } })).statusCode, 403);
     } finally {
+      delete process.env.NEF_LOCAL_TOKEN;
       if (before === undefined) delete process.env.NEF_TRUST_LOOPBACK;
       else process.env.NEF_TRUST_LOOPBACK = before;
     }
