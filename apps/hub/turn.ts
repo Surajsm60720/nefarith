@@ -26,6 +26,36 @@ export type TurnSpeaker = {
 };
 
 /**
+ * The most conversation one turn sends, in estimated tokens. A chat past it sends only its recent
+ * part: the oldest messages are left out in steps of `HISTORY_STEP`, so what is sent stays the same
+ * from turn to turn (the prompt cache holds) and moves on only once a step's worth has built up.
+ * Every turn of a very long chat would otherwise send all of it, costing more each time and in the
+ * end failing on the model's context limit. Memories carry what matters across (memory-store.ts).
+ */
+const HISTORY_TOKEN_BUDGET = 60_000;
+export const HISTORY_STEP = 40;
+
+/** About how many tokens: a token per four ASCII characters, one per character otherwise (Japanese). */
+function tokenEstimate(text: string): number {
+  let ascii = 0;
+  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) < 128) ascii += 1;
+  return Math.ceil(ascii / 4) + (text.length - ascii);
+}
+
+/** The part of a chat a turn sends: all of it, or its recent part starting on an owner message. */
+export function recentHistory<T extends { role: "user" | "assistant"; content: string }>(history: T[], budget = HISTORY_TOKEN_BUDGET): T[] {
+  const costs = history.map((message) => tokenEstimate(message.content));
+  let total = costs.reduce((sum, cost) => sum + cost, 0);
+  if (total <= budget) return history;
+  let cut = 0;
+  while (total > budget && cut < history.length - 1) {
+    for (let step = 0; step < HISTORY_STEP && cut < history.length - 1; step += 1) total -= costs[cut++]!;
+  }
+  while (cut < history.length - 1 && history[cut]!.role !== "user") cut += 1;
+  return history.slice(cut);
+}
+
+/**
  * Prompt messages for one turn. The stored history is not modified.
  *
  * Only the speaker's own replies are sent as assistant turns. Other
@@ -39,6 +69,7 @@ export function buildModelMessages(
   timeZone: string,
   speaker?: TurnSpeaker,
 ) {
+  history = recentHistory(history);
   // Older replies may carry a leaked control tag; replaying it primes the model to leak again.
   const flattened = toModelHistory(history).map((message, index) => ({
     role: message.role,

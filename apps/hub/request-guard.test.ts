@@ -29,6 +29,7 @@ describe("request guard", () => {
     registerRequestGuard(app);
     app.get("/api/x", async () => ({ ok: true }));
     app.post("/api/x", async () => ({ ok: true }));
+    app.get("/", async () => "page");
     const call = (method: "GET" | "POST", headers: Record<string, string>) => app.inject({ method, url: "/api/x", headers });
     assert.equal((await call("GET", { host: "127.0.0.1:8787" })).statusCode, 200);
     assert.equal((await call("GET", { host: "rebind.attacker.com" })).statusCode, 403);
@@ -37,6 +38,14 @@ describe("request guard", () => {
     assert.equal((await call("POST", { host: "127.0.0.1:8787", origin: "https://evil.example.com" })).statusCode, 403);
     // Reading from another site is the browser's same-origin rule; only changes are blocked here.
     assert.equal((await call("GET", { host: "127.0.0.1:8787", origin: "https://evil.example.com" })).statusCode, 200);
+    // …but a browser says when another site started the request: an <img> there can't make the hub work.
+    const crossSite = { host: "127.0.0.1:8787", "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" };
+    assert.equal((await call("GET", crossSite)).statusCode, 403);
+    assert.equal((await call("GET", { ...crossSite, "sec-fetch-mode": "navigate" })).statusCode, 403);
+    // The owner following a link to the hub's page is fine; its own requests are same-origin.
+    assert.equal((await app.inject({ method: "GET", url: "/", headers: { ...crossSite, "sec-fetch-mode": "navigate" } })).statusCode, 200);
+    assert.equal((await call("GET", { host: "127.0.0.1:8787", "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" })).statusCode, 200);
+    assert.equal((await call("GET", { host: "127.0.0.1:8787", "sec-fetch-site": "same-site", "sec-fetch-mode": "cors" })).statusCode, 200);
     await app.close();
   });
 });

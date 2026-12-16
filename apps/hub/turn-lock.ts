@@ -30,6 +30,10 @@ export function createTurnLock() {
     anyBusy(): boolean {
       return busy.size > 0;
     },
+    /** How many threads are answering right now (turn-limit.ts). */
+    running(): number {
+      return busy.size;
+    },
     /** Is the thread answering right now? */
     isBusy(threadId: string): boolean {
       return busy.has(threadId);

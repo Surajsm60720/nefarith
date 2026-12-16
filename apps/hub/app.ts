@@ -37,6 +37,7 @@ import { clipReady, createLiveSpeech, followClip } from "./live-speech.ts";
 import { createTranscriber, registerListenRoute, type Transcriber } from "./listen.ts";
 import { MEMORY_KINDS, MEMORY_STATUSES, MemoryRejected, normalizeMemoryKey, type MemoryUpdateResult, type SaveResult } from "./memory-store.ts";
 import { createTurnLock, DELETE_BUSY, THREAD_BUSY } from "./turn-lock.ts";
+import { registerTurnLimits, type TurnLimits } from "./turn-limit.ts";
 import { activeAgentFor, createTurnRunner, forClient } from "./run-turn.ts";
 import { createSpeechJobs } from "./speech-job.ts";
 import { registerReminderRoutes } from "./reminder-routes.ts";
@@ -202,6 +203,8 @@ type Deps = {
    * model, 4 s at most). Without it, reminders go off with the templated line.
    */
   reminderWords?: Translate;
+  /** Hub-wide turn ceilings (turn-limit.ts); tests that drive many turns raise them. */
+  turnLimits?: Partial<TurnLimits>;
   /** Which speech models are installed (voice-models.ts); defaults to asking the voice CLI. */
   voiceModels?: VoiceModels;
   /** Where phones can reach this hub (hub-network.ts); defaults to this machine's interfaces and the Tailscale CLI. */
@@ -280,6 +283,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now: deps.now,
   });
   const turnLock = createTurnLock();
+  // How hard anything can drive the model, hub-wide: chats answering at once, turns per minute and hour.
+  registerTurnLimits(app, { isBusy: (threadId) => turnLock.isBusy(threadId), running: () => turnLock.running(), limits: deps.turnLimits });
   /**
    * Takes the chat for a new turn. With an interruption, the turn still running in it is called off
    * first, and her reply is cut back to what they heard (interrupt.ts).

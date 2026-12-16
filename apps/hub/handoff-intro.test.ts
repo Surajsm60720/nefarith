@@ -332,6 +332,8 @@ describe("intentional memory", () => {
       voice: createVoice({ ...cfg, kokoroUrl: "http://127.0.0.1:59999" }),
       speechCache: createSpeechCache(),
       agents,
+      // Many turns in one test: past the hub's per-minute ceiling (turn-limit.ts).
+      turnLimits: { perMinute: 1000 },
     });
     threadId = (await app.inject({ method: "POST", url: "/api/threads", payload: {} })).json().thread.id;
   });

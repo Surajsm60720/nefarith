@@ -325,6 +325,12 @@ A browser on another device can open the page but can't use the microphone over 
 
 Remove a device from Settings › iPhone on the Mac or in a browser on the hub's machine.
 
+### What other pages and devices can't do
+
+- A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started.
+- Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 300 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
+- A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
+
 ## Your data
 
 Everything you'd miss lives in a few places in the repository folder:

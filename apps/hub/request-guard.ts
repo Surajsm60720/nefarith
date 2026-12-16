@@ -13,6 +13,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
  * - A request that changes something (anything but GET/HEAD/OPTIONS) and
  *   carries an Origin must come from an allowed origin too. That stops a page
  *   you happen to have open from posting to the hub behind your back.
+ * - A browser request another site started (`Sec-Fetch-Site: cross-site`) is
+ *   refused, reads included, unless it is the owner opening a page by a link.
+ *   An image or script tag on any site could otherwise ask this hub, at
+ *   127.0.0.1, for a touch line or a reply's voice: work, and with a paid
+ *   voice money, on someone else's say. Native clients send no such header.
  *
  * More names can be allowed with NEF_ALLOWED_HOSTS (comma-separated, e.g.
  * "nefarith.example.com"). Native clients and curl send no Origin and pass.
@@ -68,6 +73,9 @@ export function registerRequestGuard(app: FastifyInstance, extraHosts: string[] 
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!allowedHost(request.headers.host, extra)) {
       return reply.code(403).send({ error: "This hub only answers on this machine, your network or your tailnet." });
+    }
+    if (request.headers["sec-fetch-site"] === "cross-site" && (request.headers["sec-fetch-mode"] !== "navigate" || request.url.startsWith("/api/"))) {
+      return reply.code(403).send({ error: "Blocked a request from another website." });
     }
     const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
     if (!SAFE_METHODS.has(request.method) && !allowedOrigin(origin, extra)) {

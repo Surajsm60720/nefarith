@@ -7,7 +7,7 @@ import { loadAgents } from "./agents.ts";
 import type { Translate, TranslateResult } from "./anthropic.ts";
 import { loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
-import { cleanReminderLine, createReminderComposer, reminderLinePrompt } from "./reminder-voice.ts";
+import { cleanReminderLine, createReminderComposer, LINES_PER_HOUR, reminderLinePrompt } from "./reminder-voice.ts";
 import {
   COMPOSE_MAX_PER_TICK,
   COMPOSE_PARALLEL,
@@ -109,6 +109,17 @@ describe("her words for a reminder", () => {
     assert.equal(cleanReminderLine("set_reminder: water", { agentId: "sonora", text: "drink some water", locale: "en" }), null);
     assert.equal(cleanReminderLine("", { agentId: "sonora", text: "x", locale: "en" }), null);
     assert.equal(cleanReminderLine("お水の時間だよ！", { agentId: "sonora", text: "drink water", locale: "jp" }), "お水の時間だよ！");
+  });
+
+  it("puts at most LINES_PER_HOUR reminders an hour in her words; the rest use the template", async () => {
+    let made = 0;
+    const call: Translate = async () => (made++, answer("Hey, water! Go drink some water, now."));
+    const compose = createReminderComposer({ call, agents, model: "m", logUsage: ((event: UsageLogInput) => event) as never });
+    const reminder = { id: 7, text: "drink some water", due_at: "2026-12-03T12:00:29.494Z" } as never;
+    const lines = [];
+    for (let i = 0; i <= LINES_PER_HOUR; i++) lines.push(await compose({ reminder, agentId: "nef", late: false, nowMs: Date.now(), timeZone: LONDON, locale: "en", threadId: "t" }));
+    assert.equal(made, LINES_PER_HOUR);
+    assert.equal(lines.at(-1), null);
   });
 
   it("logs the call's cost; falls back on an error or after the timeout", async () => {

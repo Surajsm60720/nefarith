@@ -19,6 +19,9 @@ import { estimateUsd, callRequest, tokenColumns, type LogUsage } from "./usage.t
 const REMINDER_LINE_TIMEOUT_MS = 4000;
 const MAX_TOKENS = 120;
 const MAX_CHARS = 260;
+/** Lines put in her words per hour at most; past it (a flood of reminders) they go off with the template. */
+export const LINES_PER_HOUR = 20;
+const HOUR_MS = 3_600_000;
 
 export function reminderLinePrompt(args: {
   agent: Pick<AgentRecord, "note" | "shortName">;
@@ -84,9 +87,15 @@ export function createReminderComposer(deps: {
 }): ComposeReminder {
   const timeoutMs = deps.timeoutMs ?? REMINDER_LINE_TIMEOUT_MS;
   const modelNow = () => (typeof deps.model === "function" ? deps.model() : deps.model);
+  /** When this hour's calls were made (wall clock: a reminder's own times may be anything). */
+  const calls: number[] = [];
   return async ({ reminder, agentId, late, nowMs, timeZone, locale, threadId }) => {
     const agent = deps.agents.get(agentId as AgentId);
     if (!agent) return null;
+    const at = Date.now();
+    while (calls.length && at - calls[0]! >= HOUR_MS) calls.shift();
+    if (calls.length >= LINES_PER_HOUR) return null;
+    calls.push(at);
     const prompt = reminderLinePrompt({ agent, text: reminder.text, late, dueMs: Date.parse(reminder.due_at), nowMs, timeZone, locale });
     const controller = new AbortController();
     const started = performance.now();
