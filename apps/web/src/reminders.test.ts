@@ -502,24 +502,29 @@ describe("reminders sent again as the page opens", () => {
   afterEach(() => vi.useRealTimers());
   const ago = (ms: number) => new Date(NOW - ms).toISOString();
 
-  it("says only the latest, and only if it went off lately", () => {
+  it("says the recent ones, at most 3, in the order they went off", () => {
     const burst = Array.from({ length: 30 }, (_, i) => event({ id: i, messageId: `m${i}`, replay: true, firedAt: ago(60_000 - i * 1000) }));
-    expect(replayToSay(burst, NOW)).toBe(29);
-    expect(replayToSay([event({ firedAt: ago(SAY_LATER_MS + 1) })], NOW)).toBeNull();
-    expect(replayToSay([], NOW)).toBeNull();
-    // An older hub without firedAt: the last one to arrive.
-    expect(replayToSay([event({ firedAt: "" }), event({ firedAt: "" })], NOW)).toBe(1);
+    expect(replayToSay(burst, NOW)).toEqual([27, 28, 29]);
+    expect(replayToSay([event({ firedAt: ago(SAY_LATER_MS + 1) })], NOW)).toEqual([]);
+    expect(replayToSay([], NOW)).toEqual([]);
+    // An older hub without firedAt: in the order they arrived.
+    expect(replayToSay([event({ firedAt: "" }), event({ firedAt: "" })], NOW)).toEqual([0, 1]);
   });
 
-  it("asks for one voice render for a burst of 30, none for old ones", async () => {
+  it("says both of two reminders due at the same moment", () => {
+    const same = ago(90_000);
+    expect(replayToSay([event({ messageId: "a", firedAt: same }), event({ messageId: "b", firedAt: same }), event({ firedAt: ago(3_600_000) })], NOW)).toEqual([0, 1]);
+  });
+
+  it("asks for 3 voice renders for a burst of 30, none for old ones", async () => {
     vi.useFakeTimers();
     const said: string[] = [];
     const gate = createReplayGate<ReminderEvent>((e) => said.push(e.messageId), { now: () => NOW });
     for (let i = 0; i < 30; i += 1) gate.add(event({ id: i, messageId: `m${i}`, replay: true, firedAt: ago(30_000 - i * 500) }));
     await vi.advanceTimersByTimeAsync(1000);
-    expect(said).toEqual(["m29"]);
+    expect(said).toEqual(["m27", "m28", "m29"]);
     for (let i = 0; i < 5; i += 1) gate.add(event({ id: i, messageId: `old${i}`, replay: true, firedAt: ago(3_600_000) }));
     await vi.advanceTimersByTimeAsync(1000);
-    expect(said).toEqual(["m29"]);
+    expect(said).toEqual(["m27", "m28", "m29"]);
   });
 });

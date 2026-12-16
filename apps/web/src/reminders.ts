@@ -403,32 +403,33 @@ export function stillWorthSaying(event: Pick<ReminderEvent, "messageId" | "fired
   return now - (Number.isFinite(fired) ? fired : heardAt) <= SAY_LATER_MS;
 }
 
+/** At most this many reminders sent again on connect are said, one after another. */
+export const REPLAY_SAY_MAX = 3;
+
 /**
  * Of the reminders sent again on connect (missed while the page was shut),
- * the one worth saying now: the latest, if it went off within SAY_LATER_MS.
- * The rest are shown only (her line and its Done/Snooze), so a page opened
- * after a burst doesn't ask for a voice render per reminder.
+ * the ones worth saying now: each that went off within SAY_LATER_MS, the
+ * latest REPLAY_SAY_MAX of them, in the order they went off. The rest are
+ * shown only (her line and its Done/Snooze), so a page opened after a burst
+ * doesn't ask for a voice render per reminder. Returns their indices.
  */
-export function replayToSay(events: Pick<ReminderEvent, "firedAt">[], now: number): number | null {
-  let best: number | null = null;
-  let bestAt = -Infinity;
-  events.forEach((event, index) => {
-    const fired = Date.parse(event.firedAt);
-    // An older hub doesn't say when it went off: arriving now stands in.
-    const at = Number.isFinite(fired) ? fired : now;
-    if (at >= bestAt) {
-      best = index;
-      bestAt = at;
-    }
-  });
-  return best !== null && now - bestAt <= SAY_LATER_MS ? best : null;
+export function replayToSay(events: Pick<ReminderEvent, "firedAt">[], now: number): number[] {
+  const recent = events
+    .map((event, index) => {
+      const fired = Date.parse(event.firedAt);
+      // An older hub doesn't say when it went off: arriving now stands in.
+      return { index, at: Number.isFinite(fired) ? fired : now };
+    })
+    .filter((entry) => now - entry.at <= SAY_LATER_MS);
+  recent.sort((x, y) => x.at - y.at || x.index - y.index);
+  return recent.slice(-REPLAY_SAY_MAX).map((entry) => entry.index);
 }
 
 /** How long replays are gathered before picking the one to say (they arrive together on connect). */
 export const REPLAY_GATHER_MS = 400;
 
 /**
- * Gathers replayed reminders that arrive together and passes on only the one
+ * Gathers replayed reminders that arrive together and passes on only the ones
  * to say now (see replayToSay).
  */
 export function createReplayGate<E extends Pick<ReminderEvent, "firedAt">>(
@@ -442,8 +443,8 @@ export function createReplayGate<E extends Pick<ReminderEvent, "firedAt">>(
     timer = undefined;
     const events = batch;
     batch = [];
-    const pick = replayToSay(events, now());
-    if (pick !== null) say(events[pick]!);
+    // Each waits its turn in the speech queue, so they're said one after another.
+    for (const index of replayToSay(events, now())) say(events[index]!);
   };
   return {
     add(event) {
