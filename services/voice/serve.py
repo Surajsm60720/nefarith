@@ -93,6 +93,12 @@ def load_error(exc: BaseException) -> str:
 
 from mlx_audio.tts.utils import load_model  # noqa: E402
 from mlx_audio.utils import get_model_path  # noqa: E402
+import mlx.core as _mx  # noqa: E402
+
+# MLX keeps freed GPU buffers for reuse. Unbounded, a reply's render lifted the server's footprint
+# from 2.0 to 5.0 GB; held to 256 MB it peaked at 3.8 GB and rendered no slower (16 Dec, Qwen3-TTS,
+# four replies each way). NEF_MLX_CACHE_MB=0 frees every buffer at once.
+_mx.set_cache_limit(int(float(os.environ.get("NEF_MLX_CACHE_MB", "256")) * 1024 * 1024))
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))

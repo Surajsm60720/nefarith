@@ -163,6 +163,7 @@ The Mac app sets `NEF_PARENT_PID` and `NEF_LAUNCHER` itself. Don't set them.
 | `NEF_KOKORO_PORT` | `8792` | The voice server's port. If you change it, set `NEF_KOKORO_URL` for the hub to match. |
 | `NEF_KOKORO_HOME` | `tmp/kokoro` | Same as for the hub. |
 | `NEF_STT` | `1` | `0` turns speech recognition off and frees the memory it uses. You can still type. |
+| `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once. |
 | `NEF_VOICE_ALLOW_DOWNLOAD` | off | `1` lets the server download a missing model when it starts. Normally you download with `npm run voices:download`. |
 | `NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL` | pinned | Use a different model. This drops the pinned version unless you also set the matching `…_REVISION`. |
 
