@@ -28,7 +28,9 @@ apps/macos/scripts/check.sh                # compile and print diagnostics only
 Set `NEF_TALK_TEST_WAV` to a WAV file (any rate or channel count; it's resampled to 16 kHz mono) and the talk shortcut reads that file instead of the mic, paced like live audio, then runs the rest unchanged: the hub hears it, she answers, the reply plays. It never asks for the microphone. Without the variable it does nothing.
 
 ```bash
+# The voice server the app started wants its launch token (it keeps a 0600 copy in data/voice-token).
 curl -s -X POST http://127.0.0.1:8792/v1/audio/speech -H 'content-type: application/json' \
+  -H "x-nef-voice-token: $(cat data/voice-token 2>/dev/null)" \
   -d '{"input":"Hey Nef, open the voice settings."}' -o tmp/hey-nef.wav
 osascript -e 'quit app "Nefarith"'
 NEF_TALK_TEST_WAV=$PWD/tmp/hey-nef.wav apps/macos/build/Nefarith.app/Contents/MacOS/Nefarith &

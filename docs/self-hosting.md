@@ -162,7 +162,7 @@ The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VO
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `NEF_KOKORO_PORT` | `8792` | The voice server's port. If you change it, set `NEF_KOKORO_URL` for the hub to match. |
-| `NEF_VOICE_TOKEN` | none | A secret every request but `/health` must carry in an `x-nef-voice-token` header. Set the same value for the hub, which sends it. Unset, any program on the machine can use the voices. |
+| `NEF_VOICE_TOKEN` | none | A secret every request but `/health` and `/v1/models` must carry in an `x-nef-voice-token` header. The server writes it to `data/voice-token` (readable only by you) once it holds its port, and a hub started without the variable sends that. Unset, any program on the machine can use the voices. |
 | `NEF_KOKORO_HOME` | `tmp/kokoro` | Same as for the hub. |
 | `NEF_STT` | `1` | `0` turns speech recognition off and frees the memory it uses. You can still type. |
 | `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once; a value that isn't a number uses the default. |
@@ -255,9 +255,16 @@ open apps/macos/build/Nefarith.app
 
 Its setup checks Node, installs packages, builds the web app, creates the voice environment and downloads the voices if you haven't already, and asks for your chat key, which it keeps in the Keychain. From then on it starts the voice server and the hub when it opens and stops them when it quits. Logs are in `~/Library/Logs/Nefarith/`.
 
-If a hub or voice server is already running in a terminal, the app uses it instead of starting its own.
+If a hub or voice server is already running in a terminal (`npm run dev`), the app uses it instead of starting its own.
 
-Each time it opens, the app makes two new secrets and starts the hub and the voice server with them (`NEF_LOCAL_TOKEN`, `NEF_VOICE_TOKEN`). Other programs and other accounts on the Mac then get `401` from both. The hub keeps a copy of each in `data/local-token` and `data/voice-token`, readable only by you, so the repository's check scripts (`tools/checks/`) can still reach them. A second copy of the app, or a hub started in a terminal while the app runs, doesn't know the secrets: quit the app first.
+Each time it opens, the app makes two new secrets and starts the hub and the voice server with them (`NEF_LOCAL_TOKEN`, `NEF_VOICE_TOKEN`). Other accounts on the Mac, web pages in your browsers and sandboxed apps then get `401` from both. Programs you run yourself outside a sandbox can still read the copies the hub and voice server keep in `data/local-token` and `data/voice-token` (readable only by you, like the database itself), so the secrets don't guard against those; they are there for the repository's check scripts (`tools/checks/`) and for a hub you start in a terminal.
+
+The two ways of running things side by side:
+
+- **`npm run dev` first, then the app.** The app uses that hub (it has no secret, so it takes the app's requests) and starts its own voice server if none is running; the terminal hub reads the voice server's secret from `data/voice-token`, so speech and listening work.
+- **The app first.** Its hub holds port 8787, so a hub you start in a terminal stops with "address in use" and leaves the app's secret alone. Quit the app to run your own.
+
+When the app opens and finds a hub from an earlier launch still running, it waits for that one to stop rather than use it. A second copy of the app, or a hub on 8787 started with a secret of its own, isn't used: the app says so and asks you to stop it.
 
 ### Without the Mac app
 
@@ -353,7 +360,12 @@ Remove a device from Settings › iPhone on the Mac or in a browser on the hub's
 ### What other pages and devices can't do
 
 - A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started. No page can show the hub inside a frame.
-- A paired phone can't quietly send your chats elsewhere. A chat server at a new address chosen on a phone waits until you confirm it in Settings › Chat Model on the Mac. When you remove a phone, the MCP servers and connector files it added are switched off.
+- A paired phone (or a paired browser) can't send your chats, her replies or what connectors read to a place of its choosing without you seeing it on the Mac. These wait, with nothing applied, until you confirm them there:
+  - a chat server at a new address (Settings › Chat Model);
+  - speech through ElevenLabs (Settings › Voice);
+  - switching a connector or an MCP server on, letting it make changes, or changing its settings (on that connector's page in Settings › Connections). Connectors and MCP servers a phone adds start off, so they stay inactive until you confirm switching them on.
+
+  Turning anything off from a phone goes through at once. A page in a browser on the Mac itself asks the same way for a new chat server or ElevenLabs. When you remove a phone, what it left waiting is dropped and the MCP servers and connector files it added are switched off; a request it sent just before is refused, not applied afterwards. What a phone can still do: read connectors that are on, use her normally, and add a connector or an MCP server at an internet address, which stays off.
 - Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 600 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
 - A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
 

@@ -6,10 +6,12 @@
 //     The Mac main window's page (App.tsx, opened with ?touchtest) in headless Chrome. Her voice path is
 //     instrumented: a line counts as played only when the hub was told "played" and a sound really started.
 //
-//   node tools/checks/touch-voice.mjs ios [--count 30] [--rapid 15] [--udid <simulator>] [--thread <chat id>] [--scenes ...]
+//   node tools/checks/touch-voice.mjs ios [--count 30] [--rapid 15] [--udid <simulator>] [--thread <chat id>] [--base <hub>] [--scenes ...]
 //     The iPhone app in the simulator (built and installed already: apps/ios, `bun run nitro-ui ios`), launched
 //     with -NefDevHub and -NefTouchTest, which touches her through the stage page's own touch path.
-//     The simulator is shut down afterwards.
+//     The simulator is shut down afterwards. -NefDevHub signs in as this machine (loopback, no launch secret), so
+//     unless --base names a hub, the check starts a throwaway hub of its own on :8797 with an empty data folder
+//     and no NEF_LOCAL_TOKEN, beside the running voice server; the owner's hub and chats are never touched.
 //
 // Scenes (--scenes, comma-separated; all of them by default):
 //   idle                nothing else going on: real presses on each part of her (web), across the cast. Every line plays.
@@ -26,9 +28,10 @@
 //
 // Prints one line per touch and a summary per scene; exits 1 if any touch ended any other way.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const mode = args[0];
@@ -36,17 +39,28 @@ const opt = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
-const base = opt("base", "http://127.0.0.1:8787");
-// A hub the Mac app started wants its launch secret (apps/hub/devices.ts): NEF_LOCAL_TOKEN, else the copy it keeps in data/.
-const localToken = (() => {
-  if (process.env.NEF_LOCAL_TOKEN?.trim()) return process.env.NEF_LOCAL_TOKEN.trim();
+let base = opt("base", "http://127.0.0.1:8787");
+const repo = fileURLToPath(new URL("../..", import.meta.url));
+/** A launch secret the Mac app passed (env), else the 0600 copy its hub or voice server keeps in data/. */
+const secret = (env, file) => {
+  if (process.env[env]?.trim()) return process.env[env].trim();
   try {
-    return readFileSync(new URL("../../data/local-token", import.meta.url), "utf8").trim() || null;
+    return readFileSync(join(repo, "data", file), "utf8").trim() || null;
   } catch {
     return null;
   }
-})();
-const hubHeaders = localToken ? { "x-nef-local-token": localToken } : {};
+};
+/** This machine only: the launch secret is never sent to a --base somewhere else. */
+const loopback = (url) => {
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+// A hub the Mac app started wants its launch secret (apps/hub/devices.ts).
+const localToken = loopback(base) ? secret("NEF_LOCAL_TOKEN", "local-token") : null;
+let hubHeaders = localToken ? { "x-nef-local-token": localToken } : {};
 const count = Number(opt("count", "30"));
 const rapidCount = Number(opt("rapid", "15"));
 const allScenes = mode === "ios" ? "idle,conversation,rapid,rapid-conversation,talking,reminder" : "idle,conversation,rapid,rapid-conversation,talking";
@@ -512,7 +526,57 @@ function iosScene(scene) {
   }
 }
 
+/**
+ * A hub for the simulator alone: :8797, an empty data folder in /tmp, no NEF_LOCAL_TOKEN (so -NefDevHub's loopback
+ * sign-in works), the voice server's token so it can speak, and NEF_PARENT_PID so it ends with this check.
+ */
+async function throwawayHub() {
+  const port = Number(opt("hub-port", "8797"));
+  const dataDir = mkdtempSync(join(tmpdir(), "nef-touch-hub-"));
+  execFileSync(process.execPath, ["tools/hub/build.mjs"], { cwd: repo, stdio: "ignore" });
+  const env = { ...process.env, NEF_PORT: String(port), NEF_DATA_DIR: dataDir, NEF_LAUNCHER: "touch-voice", NEF_PARENT_PID: String(process.pid) };
+  delete env.NEF_LOCAL_TOKEN;
+  const voiceToken = secret("NEF_VOICE_TOKEN", "voice-token");
+  if (voiceToken) env.NEF_VOICE_TOKEN = voiceToken;
+  else delete env.NEF_VOICE_TOKEN;
+  const proc = spawn(process.execPath, ["dist/hub/index.mjs"], { cwd: repo, env, stdio: ["ignore", "ignore", "inherit"] });
+  const url = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    if (proc.exitCode !== null) throw new Error(`The throwaway hub quit (exit ${proc.exitCode}); is :${port} free?`);
+    try {
+      if ((await fetch(`${url}/api/agents`)).ok) break;
+    } catch {}
+    await wait(500);
+  }
+  // The talk scenes need a chat to talk in.
+  const threads = await (await fetch(`${url}/api/threads`)).json();
+  if (!(Array.isArray(threads) ? threads : (threads.threads ?? [])).length) {
+    await fetch(`${url}/api/threads`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Touch check" }) });
+  }
+  console.log(`throwaway hub on ${url} (data in ${dataDir})`);
+  return {
+    url,
+    stop() {
+      proc.kill("SIGTERM");
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
 async function ios() {
+  const own = args.includes("--base") ? null : await throwawayHub();
+  if (own) {
+    base = own.url;
+    hubHeaders = {};
+  }
+  try {
+    return await iosRun();
+  } finally {
+    own?.stop();
+  }
+}
+
+async function iosRun() {
   const udid =
     opt("udid", null) ??
     Object.values(JSON.parse(sim("list", "devices", "available", "-j")).devices)
