@@ -1,0 +1,81 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadCast, resetCastForTests } from "./live2d/renderMode.ts";
+import { isUnreachable, keepTrying } from "./retry.ts";
+
+describe("keepTrying (the hub down as the page opens)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("tries again with backoff until the hub answers, then stops", async () => {
+    let up = false;
+    let calls = 0;
+    const failures: number[] = [];
+    keepTrying(
+      async () => {
+        calls += 1;
+        if (!up) throw new TypeError("Failed to fetch");
+      },
+      { onFail: (_error, n) => failures.push(n), delay: (n) => n * 1000 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(calls).toBe(2);
+    up = true;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(3);
+    expect(failures).toEqual([1, 2]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toBe(3);
+  });
+
+  it("stops trying once stopped (the page unmounted)", async () => {
+    let calls = 0;
+    const stop = keepTrying(async () => {
+      calls += 1;
+      throw new TypeError("Failed to fetch");
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(calls).toBe(1);
+  });
+
+  it("tells an unanswered request from an error the hub sent", () => {
+    expect(isUnreachable(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isUnreachable(new Error("Request failed (500)"))).toBe(false);
+  });
+});
+
+describe("the cast check", () => {
+  afterEach(() => resetCastForTests());
+
+  it("isn't kept when it fails, so the stage can mount once the hub is back", async () => {
+    let up = false;
+    let probes = 0;
+    const probe = async () => {
+      probes += 1;
+      if (!up) throw new TypeError("Failed to fetch");
+      return new Set(["nef"]);
+    };
+    await expect(loadCast(probe)).rejects.toThrow("Failed to fetch");
+    up = true;
+    expect([...(await loadCast(probe))]).toEqual(["nef"]);
+    // An answer is kept for the page.
+    expect([...(await loadCast(probe))]).toEqual(["nef"]);
+    expect(probes).toBe(2);
+  });
+
+  it("keeps \"none built\" as an answer", async () => {
+    let probes = 0;
+    const probe = async () => {
+      probes += 1;
+      return new Set<string>();
+    };
+    expect((await loadCast(probe)).size).toBe(0);
+    expect((await loadCast(probe)).size).toBe(0);
+    expect(probes).toBe(1);
+  });
+});

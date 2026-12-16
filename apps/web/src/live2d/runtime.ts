@@ -180,18 +180,24 @@ export async function castModels(): Promise<Map<string, CastModel>> {
 /**
  * Which companions have a 2D model: reads build/index.json (a missing file may
  * come back as the app's HTML, so it must parse) and checks the Core is served.
+ * Throws when the hub can't be reached (no answer, or a 5xx from a proxy in
+ * front of it), so the check is tried again rather than taken as "none built".
  */
 export async function live2dCast(): Promise<Set<string>> {
+  const res = await fetch(CAST_INDEX, { cache: "no-store" });
+  if (res.status >= 500) throw new Error(`${res.status} for ${CAST_INDEX}`);
+  if (!res.ok) return new Set();
+  let body: unknown;
   try {
-    const res = await fetch(CAST_INDEX, { cache: "no-store" });
-    if (!res.ok) return new Set();
-    const ids = new Set(parseCastModels(await res.json()).keys());
-    if (!ids.size) return ids;
-    const core = await fetch(CORE_URL, { method: "HEAD", cache: "no-store" });
-    return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "") ? ids : new Set();
+    body = await res.json();
   } catch {
     return new Set();
   }
+  const ids = new Set(parseCastModels(body).keys());
+  if (!ids.size) return ids;
+  const core = await fetch(CORE_URL, { method: "HEAD", cache: "no-store" });
+  if (core.status >= 500) throw new Error(`${core.status} for ${CORE_URL}`);
+  return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "") ? ids : new Set();
 }
 
 /**

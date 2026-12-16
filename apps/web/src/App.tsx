@@ -86,6 +86,7 @@ import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget }
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
+import { isUnreachable, keepTrying } from "./retry.ts";
 
 type Role = "user" | "assistant";
 
@@ -127,6 +128,9 @@ function readScriptOpen(): boolean {
 
 type Thread = ChatSummary;
 
+
+/** Shown while the page can't reach the hub; it keeps trying on its own. */
+const HUB_UNREACHABLE = "Can't reach the hub. Trying again…";
 
 async function api(path: string, options?: RequestInit) {
   const res = await fetch(path, {
@@ -535,13 +539,16 @@ export default function App() {
         }
       } catch (error) {
         if (gone) return;
-        setHealth(error instanceof Error ? error.message : String(error));
+        setHealth(isUnreachable(error) ? HUB_UNREACHABLE : error instanceof Error ? error.message : String(error));
         setHealthOk(false);
+        // Asked again until the hub answers (see keepTrying).
+        throw error;
       }
     }
-    void refreshHealth();
+    const stop = keepTrying(refreshHealth);
     return () => {
       gone = true;
+      stop();
     };
   }, []);
 
@@ -568,12 +575,25 @@ export default function App() {
       setActiveId(id);
       if (id) await openThread(id, gone);
     }
-    void boot().catch((error) => {
-      if (!gone) setStatusText(error instanceof Error ? error.message : String(error), true);
-    });
+    // The hub may be down as the page opens: keep trying, and clear the error once it answers.
+    let failedText = "";
+    const stop = keepTrying(
+      async () => {
+        await boot();
+        if (!gone && failedText && statusRef.current === failedText) setStatusText("");
+      },
+      {
+        onFail: (error) => {
+          if (gone) return;
+          failedText = isUnreachable(error) ? HUB_UNREACHABLE : error instanceof Error ? error.message : String(error);
+          setStatusText(failedText, true);
+        },
+      },
+    );
     promptRef.current?.focus();
     return () => {
       gone = true;
+      stop();
     };
   }, []);
 
