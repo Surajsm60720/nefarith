@@ -175,7 +175,7 @@ Measure against these after every UI change (Activity Monitor or `top -pid`, idl
 | iPhone voice wave | Display link only while listening and on screen; nothing in React per frame. Simulator, 7 Dec: app ~12.5 % idle on the Stage (her web view), ~15 % listening (mic feed, VAD and wave) |
 | Native talk | Mic engine only while listening, playback engine only while she speaks; nothing when idle |
 | Memory (app without web view) | ≤ 80 MB |
-| Theatre stage (Live2D) | At most 60 fps while she's busy (pointer over her, held, speaking); 30 fps once she's been calm 1.5 s; 20 fps behind the open drawer. Measured 13 Dec, M-series, window 1710×1074 on Retina, stage shown, `top` over the app + WebKit GPU + WebContent: idle 64–72 % → 34 %; drawer open 78 % → 27 % |
+| Theatre stage (Live2D) | Mac and browser: every display frame while she's busy (pointer over her, held, speaking), so 120 fps on ProMotion (the Mac app turns off WebKit's near-60fps preference); 60 fps once she's been calm 1.5 s; 20 fps behind the open drawer. The phone stage keeps 60 busy, 30 calm. Measured 16 Dec, M3 MacBook Air (60 Hz), window 1710×1074, `top` over the host + WebKit GPU + WebContent: calm 30 → 60 fps costs about 30 % → 35 %; busy about 34 % either way at 60 Hz (120 Hz unmeasured: no ProMotion display here) |
 | Theatre resize | A canvas resize redraws at once (no blank frame when Chats opens) |
 
 
