@@ -108,9 +108,10 @@ Everything runs on your own machine. The full guide, with every setting, pairing
 ```bash
 git clone https://github.com/Surajsm60720/nefarith.git
 cd nefarith
-nvm use                     # Node 24, from .nvmrc
+nvm use                     # Node 24, from .nvmrc (or any Node 24+ on your PATH: nodejs.org, brew install node)
 npm install
 cp .env.example .env        # then set ANTHROPIC_API_KEY (or another backend)
+chmod 600 .env              # your keys: readable only by you
 
 # Voices (Apple Silicon Mac only; skip on Linux)
 python3.11 -m venv tmp/kokoro/venv
@@ -131,6 +132,8 @@ npm start                                            # the hub and the built pag
 Or build the Mac app (`apps/macos/scripts/build-app.sh`, then open `apps/macos/build/Nefarith.app`): its setup does the steps above and starts both servers for you.
 
 For development, `npm run dev` runs the hub from source and the page with hot reload at http://127.0.0.1:5173.
+
+No voices (Linux, or skipped)? The hub still chats in text; its health says the voice server isn't running, and that's expected.
 
 The companions' 2D models are bought separately; until you add them, each shows as her initial. See below.
 

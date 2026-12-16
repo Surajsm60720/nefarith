@@ -98,7 +98,8 @@ function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
 function voiceServerUnreachable(error: unknown): SpeechError {
   const message = error instanceof Error ? error.message : String(error);
   if (/ECONNREFUSED|fetch failed|timed out|TimeoutError/i.test(message)) {
-    return { status: 503, message: "Voice server isn't running (services/voice/serve.py)" };
+    // Also what a hub set up without voices sees: it still chats, in text.
+    return { status: 503, message: "Voice server isn't running (services/voice/serve.py), so replies are text only" };
   }
   return { status: 502, message: `Voice server unreachable: ${message}` };
 }

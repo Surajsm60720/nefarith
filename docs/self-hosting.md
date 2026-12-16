@@ -74,9 +74,11 @@ Every command in this guide runs from this folder.
 Node packages:
 
 ```bash
-nvm use        # or any Node 24+ on your PATH
+nvm use        # with nvm, from .nvmrc
 npm install
 ```
+
+Without nvm, any Node 24 or later on your PATH works: the installer from nodejs.org, `brew install node` on a Mac, or your Linux distribution's package (check `node -v`).
 
 The voice environment (Mac with Apple Silicon only). It lives in `tmp/kokoro/venv`, which git ignores. The folder name is left over from an earlier voice model.
 
@@ -92,6 +94,7 @@ tmp/kokoro/venv/bin/pip install -r services/voice/requirements.lock
 
 ```bash
 cp .env.example .env
+chmod 600 .env     # it holds your keys: readable only by you
 ```
 
 Open `.env` and set the key for your chat model. Never commit `.env`; git already ignores it.
@@ -127,7 +130,7 @@ Only the chat key is required. Everything else has a working default.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `NEF_SPEECH` | `qwen` | `qwen` uses the local voice server. |
-| `NEF_KOKORO_URL` | `http://127.0.0.1:8792` | Where the hub finds the voice server. |
+| `NEF_KOKORO_URL` | `http://127.0.0.1:8792` | Where the hub finds the voice server. Without one (Linux, or voices skipped) the hub chats in text, and its health says "Voice server isn't running … so replies are text only": that's expected. |
 | `NEF_KOKORO_HOME` | `tmp/kokoro` | Where the voice environment and models live. Set the same value for the voice server. |
 | `NEF_VOICE_PYTHON` | `$NEF_KOKORO_HOME/venv/bin/python` | The Python the hub uses to report which voice models are installed. |
 | `NEF_MOOD_DELIVERY` | `tuned` | `classic` brings back the first table of how mood changes pace, pitch and volume. |
@@ -138,10 +141,11 @@ Only the chat key is required. Everything else has a working default.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `NEF_PORT` | `8787` | The hub's port. The development page (`npm run dev`) sends its API calls to it. The Mac app always runs its hub on 8787 and ignores this. |
-| `NEF_PHONE_ACCESS` | off | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. |
+| `NEF_PHONE_ACCESS` | what Settings chose | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. `off` keeps it shut whatever Settings or the data folder says (test hubs, a copy of your data). A hub on another port than 8787 with this unset stays on this machine only, so a throwaway hub on copied data never opens the network; set it to open one on purpose. |
 | `NEF_ALLOWED_HOSTS` | none | Extra host names the hub accepts, comma-separated, such as a domain on your reverse proxy. Private addresses, `.local`, `.lan`, `.home.arpa`, `.ts.net` and bare machine names are always accepted. |
-| `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. |
-| `NEF_LOCAL_TOKEN` | none | A secret that requests from this machine must show, in an `x-nef-local-token` header or a `nef_local` cookie. Unset, the hub trusts anything on `127.0.0.1`, including other programs and other people's accounts on the same computer. See [Requests from this machine](#requests-from-this-machine). |
+| `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. Set `NEF_LOCAL_TOKEN` too, so you can still list and remove devices (see [Removing a lost phone](#removing-a-lost-phone)). |
+| `NEF_LOCAL_TOKEN` | none | A secret that requests from this machine must show, in an `x-nef-local-token` header or a `nef_local` cookie. Unset, the hub trusts anything on `127.0.0.1`, including other programs and other people's accounts on the same computer. See [Requests from this machine](#requests-from-this-machine). With `NEF_TRUST_LOOPBACK=0`, a request on `127.0.0.1` that shows it is still treated as this machine. |
+| `NEF_DEV_ORIGIN` | `http://127.0.0.1:5173`, `http://localhost:5173` | The development page's address. A page on this machine at another port is refused from the API (a site is the same whatever the port); this one isn't. `npm run dev` proxies `/api`, so you only need it for a page of your own on another port. |
 
 **Data and switches**
 
@@ -168,6 +172,17 @@ The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VO
 | `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once; a value that isn't a number uses the default. |
 | `NEF_VOICE_ALLOW_DOWNLOAD` | off | `1` lets the server download a missing model when it starts. Normally you download with `npm run voices:download`. |
 | `NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL` | pinned | Use a different model. This drops the pinned version unless you also set the matching `…_REVISION`. |
+| `NEF_KOKORO_SOCKET_TIMEOUT` | `30` | Seconds a client may stop reading or sending before it's dropped, which frees a reply it held. |
+| `NEF_STEADY` | `1` | The pitch check on every English reply piece. `0` turns it off: English streams as it renders, with no retries. |
+| `NEF_STEADY_SHORT_S`, `NEF_STEADY_FIRST_PIECE_CHARS`, `NEF_STEADY_FIRST_PIECE_CHARS_JA`, `NEF_STEADY_FIRST_BUDGET_S`, `NEF_STEADY_FIRST_BUDGET_S_JA`, `NEF_STEADY_FIRST_SPLIT_CHARS`, and the `NEF_STEADY_*_ST` and `NEF_STEADY_BACKOFF_S` bands | tuned | Tuning for the pitch check: how long a first piece is, how long she may take to start, and how far a piece may drift. Leave them unless you're tuning voices; `docs/apps/ARCHITECTURE.md` lists each. |
+| `NEF_IRODORI_BAND_HZ` | `12` | How far (Hz) a Japanese piece may stray from her voice's pitch before it's rendered again. |
+
+### Tool variables
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `NEF_HUB_URL` | `http://127.0.0.1:8787` | The hub `npm run voices` asks for the companions' voice designs. |
+| `LIVE2D_STOCK` | off | `1` makes `npm run live2d:rigs` keep each model's own colours, for comparison. |
 
 ### Choosing the chat model
 
@@ -357,15 +372,35 @@ A browser on another device can open the page but can't use the microphone over 
 
 Remove a device from Settings › iPhone on the Mac or in a browser on the hub's machine.
 
+### Removing a lost phone
+
+On the hub's machine, list the devices and remove one by its `id`:
+
+```bash
+curl -s http://127.0.0.1:8787/api/devices
+curl -X DELETE http://127.0.0.1:8787/api/devices/<id>
+```
+
+Its token stops working at once, what it left waiting is dropped, and what it added is switched off. With `NEF_TRUST_LOOPBACK=0` these answer only to a request that shows `NEF_LOCAL_TOKEN`, so set one in `.env` (`openssl rand -base64 32`) and add `-H "x-nef-local-token: $NEF_LOCAL_TOKEN"` to both commands. Without it, nothing on the machine counts as you, and stopping the hub, then removing the `devices` rows from `data/nefarith.sqlite` is the only way left.
+
 ### What other pages and devices can't do
 
 - A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started. No page can show the hub inside a frame.
 - A paired phone (or a paired browser) can't send your chats, her replies or what connectors read to a place of its choosing without you seeing it on the Mac. These wait, with nothing applied, until you confirm them there:
-  - a chat server at a new address (Settings › Chat Model);
+  - another chat provider, a cloud one too, or a chat server at a new address (Settings › Chat Model);
   - speech through ElevenLabs (Settings › Voice);
+  - turning connectors on (Settings › Connections) or "Let her control apps and windows" (Settings › Permissions);
   - switching a connector or an MCP server on, letting it make changes, or changing its settings (on that connector's page in Settings › Connections). Connectors and MCP servers a phone adds start off, so they stay inactive until you confirm switching them on.
 
-  Turning anything off from a phone goes through at once. A page in a browser on the Mac itself asks the same way for a new chat server or ElevenLabs. When you remove a phone, what it left waiting is dropped and the MCP servers and connector files it added are switched off; a request it sent just before is refused, not applied afterwards. What a phone can still do: read connectors that are on, use her normally, and add a connector or an MCP server at an internet address, which stays off.
+  Turning anything off from a phone goes through at once. A page in a browser on the Mac itself asks the same way for these settings. Without the Mac app, confirm on the hub's machine: `curl -s http://127.0.0.1:8787/api/settings` shows what waits (`chatPending`, `speechPending`, `bridgesPending`, `connectorsPending`, each with its `at`), and
+
+  ```bash
+  curl -X POST http://127.0.0.1:8787/api/settings/pending -H 'x-nef-client: macos' \
+    -H 'content-type: application/json' -d '{"setting": "connectors", "confirm": true, "at": "<its at>"}'
+  ```
+
+  confirms one (`"confirm": false` drops it).
+- A phone removes only the connectors and MCP servers it added itself. Those added in the Mac app, and Files' folders, are removed on the Mac; a phone can still turn them off. When you remove a phone, what it left waiting is dropped and the MCP servers and connector files it added are switched off; a request it sent just before is refused, not applied afterwards. What a phone can still do: read connectors that are on, use her normally, and add a connector or an MCP server at an internet address, which stays off.
 - Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 600 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
 - A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
 

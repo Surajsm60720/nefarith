@@ -534,7 +534,8 @@ async function throwawayHub() {
   const port = Number(opt("hub-port", "8797"));
   const dataDir = mkdtempSync(join(tmpdir(), "nef-touch-hub-"));
   execFileSync(process.execPath, ["tools/hub/build.mjs"], { cwd: repo, stdio: "ignore" });
-  const env = { ...process.env, NEF_PORT: String(port), NEF_DATA_DIR: dataDir, NEF_LAUNCHER: "touch-voice", NEF_PARENT_PID: String(process.pid) };
+  // NEF_PHONE_ACCESS=off: the simulator signs in over loopback, so no network listener opens.
+  const env = { ...process.env, NEF_PORT: String(port), NEF_DATA_DIR: dataDir, NEF_LAUNCHER: "touch-voice", NEF_PARENT_PID: String(process.pid), NEF_PHONE_ACCESS: "off" };
   delete env.NEF_LOCAL_TOKEN;
   const voiceToken = secret("NEF_VOICE_TOKEN", "voice-token");
   if (voiceToken) env.NEF_VOICE_TOKEN = voiceToken;
