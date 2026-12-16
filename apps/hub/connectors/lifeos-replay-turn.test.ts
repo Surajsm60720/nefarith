@@ -587,4 +587,115 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     await say("yes", [], "Okay.");
     assert.deepEqual(sent(), []);
   });
+
+  it("turns 4–6: Lantern Rite asks one question once, reads back no reminder they never gave, and the first yes adds it", async () => {
+    const { say, sent, pending } = realRun("lantern");
+    // Rows 207 and 208: the same call twice in one reply. The second isn't a second question.
+    const row207 = { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17" };
+    const ask = await say("add a Genshin banner window called Lantern Rite tomorrow to LifeOS", [row207, row207], "Adding that now.\nDoes it repeat, or is it a one-off? And do you want a reminder, like 30 minutes before or at 9 pm that day?");
+    // The two run side by side: whichever settles first asks, the other is told it's asked already.
+    const contents = ask.results.map((result) => result.content);
+    assert.equal(contents.filter((content) => /Ask them all of this at once/.test(content)).length, 1);
+    const again = contents.find((content) => /You already have this question/.test(content));
+    assert.match(again ?? "", /You already have this question from another call in this reply: “Does it repeat.*“Want a reminder for it\?/);
+    assert.match(again ?? "", /don't ask it a second time/);
+    assert.equal(ask.saved, "Does it repeat, or is it a one-off? And do you want a reminder, like 30 minutes before or at 9 pm that day?");
+    assert.equal(pending().length, 0);
+
+    // Row 209: "yes" answers neither question; she sent a reminder they never timed, with the keys she guessed.
+    const yes = await say(
+      "yes",
+      [{ title: "Lantern Rite", category: "game", game: "Genshin Impact", gameEventType: "bannerWindow", date: "2026-12-17", recurrence: "none", reminder: "30 minutes before" }],
+      "Okay. Calling add_event now with a one-off, tomorrow, and a reminder 30 minutes before.\nThe first try didn't take, so I'm retrying with the right field names.\nThe reminder format was wrong, so I'm trying once more with the correct trigger.",
+    );
+    assert.equal(yes.results[0]!.status, "pending");
+    assert.doesNotMatch(yes.results[0]!.content, /30 min|at the start/);
+    assert.equal(yes.saved, "Okay.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, no reminder; LifeOS adds it when it next opens. Go ahead?");
+
+    // The yes right after the read-back: sent, as read back.
+    await say("yes", [], "Done, it's waiting for LifeOS.");
+    assert.equal(sent().length, 1);
+    assert.deepEqual(sent()[0].fields.notifications, []);
+    assert.equal(sent()[0].fields.recurrence, null);
+  });
+
+  it("turn 6: a question about something else drops the read-back, and nothing about confirming is said", async () => {
+    const { say, sent, pending } = realRun("lantern-pity");
+    await say("add a Genshin banner window called Lantern Rite tomorrow to LifeOS. It's a one-off and I don't need a reminder", [{ title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }], "Shall I?");
+    assert.equal(pending().length, 1);
+    // Row 213: she said "I need to confirm the pending Lantern Rite change first, since you said yes."
+    const pity = await say("what's my genshin pity?", [], "I need to confirm the pending Lantern Rite change first, since you said yes.\nYour Character Event Wish is at 42 pulls. I haven't added Lantern Rite; say if you still want it.");
+    assert.match(pity.context, /They moved on, so the change you read back was dropped: nothing was sent/);
+    assert.doesNotMatch(pity.context, /Call connector_confirm/);
+    assert.equal(pity.saved, "Your Character Event Wish is at 42 pulls. I haven't added Lantern Rite; say if you still want it.");
+    assert.equal(pending().length, 0);
+    await say("yes", [], "Okay.");
+    assert.deepEqual(sent(), []);
+  });
+
+  it("the Firefly add: a note they never gave isn't read back or sent", async () => {
+    const { say, sent } = realRun("firefly-note");
+    const asked = await say(
+      "add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder",
+      [{ title: "Firefly rerun", category: "game", subCategory: "Honkai Star Rail", eventType: "bannerWindow", start: "2026-12-19", recurrence: null, notifications: [], notes: "Honkai Star Rail banner window, Firefly rerun. One-off, no reminder." }],
+      "Shall I?",
+    );
+    assert.equal(asked.results[0]!.status, "pending");
+    assert.doesNotMatch(asked.results[0]!.content, /note “/);
+    await say("yes", [], "Done.");
+    assert.equal(sent()[0].fields.notes, "");
+  });
+
+  it("a note in their own words is kept", async () => {
+    const { say, sent } = realRun("own-note");
+    await say(
+      "add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder, note: save jades for Firefly",
+      [{ title: "Firefly rerun", category: "game", subCategory: "Honkai Star Rail", eventType: "bannerWindow", start: "2026-12-19", recurrence: null, notifications: [], notes: "Save jades for Firefly" }],
+      "Shall I?",
+    );
+    await say("yes", [], "Done.");
+    assert.equal(sent()[0].fields.notes, "Save jades for Firefly");
+  });
+
+  it("turn 25: her Japanese read-back stands alone, with no English one after it", async () => {
+    const { say, sent } = realRun("japanese", "yuri");
+    const asked = await say(
+      "明日、原神のバナー「海灯祭」をLifeOSに追加して。一回きりで、通知はいらない",
+      [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
+      "わかった、明日の海灯祭だね。\nThe call was refused because of a field name. I'll retry with the parameters that LifeOS accepts.\n明日、17日の終日で「海灯祭」を原神のガチャ期間として追加するよ。LifeOSを次に開いたときに反映されるね。これで進めていい？",
+    );
+    assert.equal(asked.results[0]!.status, "pending");
+    assert.match(asked.results[0]!.content, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間。LifeOSを次に開いたときに追加されます。/);
+    assert.equal(asked.saved.replace(/\n{2,}/g, "\n"), "わかった、明日の海灯祭だね。\n明日、17日の終日で「海灯祭」を原神のガチャ期間として追加するよ。LifeOSを次に開いたときに反映されるね。これで進めていい？");
+    await say("はい", [], "了解、入れておいたよ。");
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].fields.title, "海灯祭");
+  });
+
+  it("in Japanese, the hub's read-back (when hers is missing) is Japanese and asks once", async () => {
+    const { say, sent } = realRun("japanese-hub", "yuri");
+    const asked = await say(
+      "明日、原神のバナー「海灯祭」をLifeOSに追加して。一回きりで、通知はいらない",
+      [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
+      "わかった、明日の海灯祭だね。",
+    );
+    assert.equal(asked.saved, "わかった、明日の海灯祭だね。\n「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間。LifeOSを次に開いたときに追加されます。 これで進めていい？");
+    assert.doesNotMatch(asked.saved, /Add “|Go ahead/);
+    await say("はい", [], "了解。");
+    assert.equal(sent().length, 1);
+  });
+
+  it("every detail in the first message, no go-ahead: one read-back, and the first yes adds it", async () => {
+    const { say, sent, pending } = realRun("complete");
+    const asked = await say(
+      "add a Genshin banner window called Lantern Rite tomorrow to LifeOS. It's a one-off and I don't need a reminder",
+      [{ title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
+      "Got it. Adding Lantern Rite to LifeOS for tomorrow now.\nThat didn't go through, the schema doesn't take that field. Trying again with the right fields.",
+    );
+    assert.equal(asked.results[0]!.status, "pending");
+    assert.equal(asked.saved, "Got it.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window; LifeOS adds it when it next opens. Go ahead?");
+    assert.equal(pending().length, 1);
+    await say("yes", [], "Done. It's waiting for LifeOS to open on your phone.");
+    assert.equal(sent().length, 1);
+  });
 });

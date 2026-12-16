@@ -47,6 +47,8 @@ export type Draft = {
   words: string[];
   /** The field asked last, for her context line. */
   last: DraftField | null;
+  /** The questions the hub gave her in this owner turn: a second call in the same reply isn't asked them again. */
+  askedNow?: { turn: number; questions: Set<string> };
   /** Read back: the questions are over. */
   done?: boolean;
   at: number;
@@ -183,6 +185,14 @@ export function questionWords(next: Ask | readonly Ask[]): string {
   return `Not read back yet. Ask them all of this at once, as one short question in your own words: ${asks.map((ask) => `“${ask.question}”`).join(" ")} Don't ask anything else, don't ask these one at a time, and don't read anything back in this reply. When they answer, call add_event again with every answer (the hub keeps what they said before).${decline}${checked}`;
 }
 
+/**
+ * Her refusal for a second call in the same reply that would ask what the first already asked: the question
+ * once, never twice (16 Dec, a real-model run: "does it repeat… and a reminder?", then the same again).
+ */
+export function askedAgainWords(asks: readonly Ask[]): string {
+  return `Not read back yet. You already have this question from another call in this reply: ${asks.map((ask) => `“${ask.question}”`).join(" ")} Ask it once only, as one short question; don't ask it a second time, don't say what isn't added yet, and don't call add_event again in this reply. When they answer, call it with their answer.`;
+}
+
 /** What their words already said no to, about details LifeOS asks ("it's a one-off", "no need for any reminders", 「通知はいらない」). */
 const SAID_NO: [DraftField, RegExp][] = [
   ["recurrence", /\b(?:one[- ]?off|one[- ]?time|just\s+once|only\s+once|single\s+(?:event|day|time)|(?:doesn't|does\s+not|won't|will\s+not|never)\s+repeats?|no\s+(?:repeats?|repeating|recurrence)|not\s+(?:repeating|recurring)|non[- ]?recurring)\b|一回だけ|一度だけ|繰り返さない|繰り返し(?:は)?(?:なし|いらない|不要)|単発/i],
@@ -284,7 +294,18 @@ export function createLifeosDrafts(now: () => number = Date.now) {
         }
         draft.last = ask.field;
       }
+      if (draft.askedNow?.turn !== draft.turn) draft.askedNow = { turn: draft.turn, questions: new Set() };
+      for (const ask of Array.isArray(asks) ? (asks as readonly Ask[]) : [asks as Ask]) draft.askedNow.questions.add(ask.question);
       draft.at = now();
+    },
+
+    /**
+     * Every one of these was already given to her in this owner turn (16 Dec, a real-model run: two calls in one
+     * reply, and she asked the same question twice).
+     */
+    askedAgain(draft: Draft, asks: readonly Ask[]): boolean {
+      const now = draft.askedNow?.turn === draft.turn ? draft.askedNow.questions : null;
+      return Boolean(now) && asks.length > 0 && asks.every((ask) => now!.has(ask.question));
     },
 
     /** A new owner message reached the chat while this draft is open. */

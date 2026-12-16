@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { carriesChange, confirmAnswer, declines, defers, goAheadClear, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, defers, goAheadClear, goAheadDetailsWhy, isJapaneseReadBack, isPlainQuestion, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -1095,7 +1095,8 @@ export function createConnectors(deps: {
     const max = action.readBackMax ?? 240;
     const body = oneLine(text, max).replace(/[\s.。]+$/u, "");
     const named = body.toLowerCase().includes(name.toLowerCase());
-    text = `${body}${named ? "" : `, in ${name}`}${label ? ` (${label})` : ""}.`;
+    // A Japanese read-back (LifeOS's, in a Japanese chat) ends as Japanese does.
+    text = isJapaneseReadBack(body) ? `${body}${named ? "" : `（${name}）`}${label ? `（${label}）` : ""}。` : `${body}${named ? "" : `, in ${name}`}${label ? ` (${label})` : ""}.`;
     return oneLine(redactText(text, secretValues(adapter)), max + 60);
   }
 
@@ -2605,11 +2606,11 @@ export function createConnectors(deps: {
     /**
      * Their answer to the changes this companion read back, when it isn't a yes the hub ran (`runYes`): settled by
      * the hub, so her turn never has to confirm anything (16 Dec: "The context says to confirm the pending change
-     * once, now, so I'm calling it."). A wait ("not yet", 「まだ」) or a message about something else holds it: their
-     * next yes, right after her reply, sends it (owner, 16 Dec: "not yet" should hold, not drop). A no, a
-     * correction, or a yes that didn't come right after drops it, as connector_confirm would have.
+     * once, now, so I'm calling it."). A wait ("not yet", 「まだ」) holds it: their next yes, right after her reply,
+     * sends it (owner, 16 Dec: "not yet" should hold, not drop). A no, a correction, a message about something
+     * else, or a yes that didn't come right after drops it, as connector_confirm would have.
      */
-    settleAnswer(caller: Caller): { state: "held" | "dropped"; why: "wait" | "other" | "no" | "late"; count: number } | null {
+    settleAnswer(caller: Caller): { state: "held"; why: "wait"; count: number } | { state: "dropped"; why: "other" | "no" | "late"; count: number } | null {
       if (!caller.ownerMessage) return null;
       dropPending(expired);
       const waiting = [...pending.values()].filter((item) => item.threadId === (caller.threadId ?? null) && item.agent === (caller.agent ?? null) && item.answer?.message === caller.ownerMessage);
@@ -2621,21 +2622,23 @@ export function createConnectors(deps: {
       if (said === "yes" && answer.rightAfter) return null;
       const about = waiting.map((item) => readBackText(item.summary));
       const wait = defers(answer.text);
-      const other = !wait && said === null && !declines(answer.text, about) && !carriesChange(answer.text);
-      if ((wait || other) && caller.replyMessage) {
+      // Only a wait holds it. Talk about something else ("what's my genshin pity?", "how's the weather?") drops it,
+      // as before: a yes after another subject never runs it.
+      if (wait && caller.replyMessage) {
         for (const item of waiting) {
           const { answer: _answer, ...rest } = item;
           pending.set(item.id, { ...rest, during: caller.ownerMessage, heldReply: caller.replyMessage });
         }
-        return { state: "held", why: wait ? "wait" : "other", count: waiting.length };
+        return { state: "held", why: "wait", count: waiting.length };
       }
       const late = said === "yes";
+      const other = !late && said === null && !declines(answer.text, about) && (isPlainQuestion(answer.text) || !carriesChange(answer.text));
       for (const item of waiting) {
         pending.delete(item.id);
         groups.delete(groupKey(item));
-        auditDropped(item, late ? "Cancelled: the yes didn't come right after the read-back." : "Cancelled: no clear yes.");
+        auditDropped(item, late ? "Cancelled: the yes didn't come right after the read-back." : other ? "Cancelled: they moved on to something else." : "Cancelled: no clear yes.");
       }
-      return { state: "dropped", why: late ? "late" : "no", count: waiting.length };
+      return { state: "dropped", why: late ? "late" : other ? "other" : "no", count: waiting.length };
     },
 
     /**

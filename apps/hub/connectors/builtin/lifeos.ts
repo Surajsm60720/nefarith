@@ -21,7 +21,8 @@ import {
   type EditParams,
   type IntentFields,
 } from "./lifeos-intents.ts";
-import { impliedCategory, lifeosDrafts, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
+import { askedAgainWords, impliedCategory, lifeosDrafts, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
+import { addReadBackJa, editReadBackJa, speaksJapanese } from "./lifeos-ja.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
 import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
 
@@ -389,28 +390,80 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
   }
 
   /**
-   * What she filled in that their words never mention: a repeat, a reminder, a cost, a length (review, 14 Dec). A
-   * change with any of these never runs on a go-ahead; it's read back.
+   * What she filled in that their words never mention: a repeat, a reminder, a cost, a length (review, 14 Dec).
+   * `answered`: the fields the hub asked about in an earlier turn, when their latest words carry a number or a
+   * time ("9 pm", "30") as the answer to it.
    */
-  function unsaidExtras(input: AddParams, words: readonly string[]): string[] {
+  function unsaidExtras(input: AddParams, words: readonly string[], answered: ReadonlySet<string> = new Set()): string[] {
     const text = words.join("\n");
     const unsaid: string[] = [];
     const has = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0) && value !== "";
     if (has(input.recurrence) && !/\b(?:repeat\w*|every|daily|weekly|monthly|yearly|each|weekdays?|weekends?|recurring)\b|毎|繰り返/i.test(text)) unsaid.push("repeat");
-    if (has(input.notifications) && !/\b(?:remind\w*|notif\w*|alerts?|alarms?|before|ahead)\b|リマインド|通知|前/i.test(text)) unsaid.push("reminder");
-    if (has(input.expenses) && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
+    if (has(input.notifications) && !answered.has("notifications") && !/\b(?:remind\w*|notif\w*|alerts?|alarms?|ping|before|early|prior|(?<!go\s)ahead)\b|リマインド|通知|前/i.test(text)) unsaid.push("reminder");
+    if (has(input.expenses) && !answered.has("expenses") && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
     const timed = input.isAllDay !== true && !/^\d{4}-\d{2}-\d{2}$/.test(input.start ?? "");
-    if (timed && (has(input.durationSeconds) || has(input.end)) && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分|まで/i.test(text)) unsaid.push("length");
+    if (timed && (has(input.durationSeconds) || has(input.end)) && !answered.has("durationSeconds") && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分|まで/i.test(text)) unsaid.push("length");
     return unsaid;
+  }
+
+  /** The fields an unsaid extra lives in, and what it is when they don't want it. */
+  const EXTRA_FIELDS: Record<string, { keys: (keyof AddParams)[]; declined: unknown; en?: string; ja?: string }> = {
+    repeat: { keys: ["recurrence"], declined: null, en: "one-off", ja: "一回きり" },
+    reminder: { keys: ["notifications"], declined: [], en: "no reminder", ja: "通知なし" },
+    cost: { keys: ["expenses"], declined: null, en: "no expenses", ja: "費用なし" },
+    length: { keys: ["durationSeconds", "end"], declined: undefined },
+  };
+  const EXTRA_ASKED: Record<string, string> = { repeat: "recurrence", reminder: "notifications", cost: "expenses", length: "durationSeconds" };
+
+  /** Words a note may hold that only restate the event or answers to the hub's questions ("one-off, no reminder"). */
+  const NOTE_FILLER = new Set(
+    "a an the it its is it's this that and or but no not none one off oneoff once only just any some reminder reminders notification notifications notify alert alerts repeat repeats repeating recurring recurrence event events game games irl in on at for to of with need needed want wanted don't dont do all day tomorrow today tonight add added lifeos entry plan".split(" "),
+  );
+  const NOTE_FILLER_JA = /一回きり|一回だけ|一度だけ|単発|通知|リマインダー|リマインド|いらない|要らない|不要|なし|無し|繰り返し|イベント|予定|追加|して|で|は|の|を|に|、|。/g;
+  const latinWords = (text: string) => (text.toLowerCase().replace(/[’‘]/g, "'").match(/[\p{Script=Latin}\p{N}][\p{Script=Latin}\p{N}']*/gu) ?? []).map((word) => word.replace(/'s$/, ""));
+  const bigrams = (text: string) => {
+    const flat = text.replace(/\s+/g, "");
+    return flat.length < 2 ? (flat ? [flat] : []) : [...flat].slice(0, -1).map((char, index) => char + [...flat][index + 1]);
+  };
+
+  /**
+   * A note she sent, kept only when it's theirs (16 Dec, a real-model run: “Honkai Star Rail banner window, Firefly
+   * rerun. One-off, no reminder.” as a note they never gave): empty when it only restates the event's own details
+   * and their answers, or when most of its words aren't in what they said.
+   */
+  function ownNote(notes: string | undefined, words: readonly string[], restates: readonly string[]): string {
+    const flat = (notes ?? "").trim();
+    if (!flat) return "";
+    const own = new Set(latinWords(restates.join(" ")));
+    const said = new Set(latinWords(words.join(" ")));
+    const latin = latinWords(flat).filter((word) => !own.has(word) && !NOTE_FILLER.has(word) && !/^\d+$/.test(word));
+    let cjk = flat.replace(/[\p{Script=Latin}\p{N}\p{P}\p{S}\s]+/gu, " ");
+    for (const value of restates) if (value) cjk = cjk.split(value).join(" ");
+    const runs = cjk.replace(NOTE_FILLER_JA, " ").split(/\s+/).filter((run) => run.length > 1);
+    if (!latin.length && !runs.length) return "";
+    const theirs = words.join("");
+    const hits = latin.filter((word) => said.has(word)).length + runs.filter((run) => {
+      const pairs = bigrams(run);
+      return pairs.filter((pair) => theirs.includes(pair)).length * 2 >= pairs.length;
+    }).length;
+    return hits * 2 >= latin.length + runs.length ? flat : "";
   }
 
   const WAITS = "LifeOS adds it when it next opens";
   const WAITS_EDIT = "LifeOS changes it when it next opens";
+  const WAITS_JA = "LifeOSを次に開いたときに追加されます";
+  const WAITS_EDIT_JA = "LifeOSを次に開いたときに変更されます";
+  /** The chat is in Japanese: its latest owner words are (16 Dec: a Japanese chat heard an English read-back). */
+  const inJapanese = (ctx: AdapterContext) => speaksJapanese(ctx.conversation?.ownerWords?.at(-1) ?? "");
 
   /**
    * A new event: in a chat, what she sends joins what was said before (lifeos-draft.ts), and until it's complete
    * she's told everything still to ask, as one question. Then it's checked whole and read back, with the event as
    * the owner would name it (`target`), so a go-ahead they already gave can send it with no second ask.
+   *
+   * What their words never gave is never read back as if they had (16 Dec, a real-model run: "yes" to "a repeat,
+   * and a reminder?" came back as "a reminder at the start"): a repeat, a reminder, a cost or a length she filled
+   * in goes back to asked (when the hub hasn't asked yet) or to none (when it has), and a note goes unless it's theirs.
    */
   async function prepareAdd(params: unknown, ctx: AdapterContext) {
     const chat = ctx.conversation;
@@ -421,26 +474,46 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const reparsed = addEventInput.safeParse(merged);
     if (!reparsed.success) throw new LifeosRefused("Not read back: those details didn't fit together. Call add_event again with every detail they've given.");
     const input: AddParams = { ...reparsed.data, category: impliedCategory(reparsed.data, enums) ?? reparsed.data.category };
+    // Asked in an earlier turn, and their latest words carry a number or a time: that's their answer to it.
+    const askedBefore = new Set(draft ? [...draft.asked].filter((field) => (draft.askedTurn.get(field) ?? -1) < draft.turn) : []);
+    const latest = words.at(-1) ?? "";
+    const answered = new Set(/\d|[一二三四五六七八九十]+(?:時|分)|\b(?:noon|midnight|an?\s+hour|half\s+an\s+hour)\b/i.test(latest) ? [...askedBefore] : []);
+    const dropped: string[] = [];
+    // Only in a chat, with their words to hold it to (the routes and tests send none).
+    for (const extra of words.length ? unsaidExtras(input, words, answered) : []) {
+      const spec = EXTRA_FIELDS[extra]!;
+      // Not asked yet: the hub asks it. Asked before: their answer didn't give it, so it's none.
+      const asked = !draft || askedBefore.has(EXTRA_ASKED[extra] as never);
+      for (const key of spec.keys) (input as Record<string, unknown>)[key] = asked ? spec.declined : undefined;
+      if (draft) for (const key of spec.keys) draft.params[key] = asked ? spec.declined : undefined;
+      if (asked && spec.en) dropped.push(extra);
+    }
     if (draft) {
       const asks = drafts.questions(draft, input, enums, words);
       if (asks.length) {
+        const again = drafts.askedAgain(draft, asks);
         drafts.asking(draft, asks);
-        throw new LifeosRefused(questionWords(asks));
+        throw new LifeosRefused(again ? askedAgainWords(asks) : questionWords(asks));
       }
       drafts.complete(draft);
     }
-    const { whole } = addFields(input, enums, tz());
-    const readBack = addReadBack(whole, tz());
+    const notes = input.notes === undefined || !words.length ? undefined : ownNote(input.notes, words, [input.title ?? "", input.subCategory ?? "", input.eventType ?? "", input.eventType ? typeWords(input.eventType) : "", input.category ?? ""]);
+    const kept: AddParams = notes === undefined ? input : { ...input, notes };
+    const { whole } = addFields(kept, enums, tz());
+    const readBack = [addReadBack(whole, tz()), ...dropped.map((extra) => EXTRA_FIELDS[extra]!.en!)].join(", ");
+    const japanese = inJapanese(ctx);
+    const said = japanese ? `${addReadBackJa(whole, tz(), dropped.map((extra) => EXTRA_FIELDS[extra]!.ja!))}。${WAITS_JA}。` : `${readBack}; ${WAITS}.`;
+    const unsaid = unsaidExtras(kept, words, answered);
     const target: ChangeTarget = {
       title: whole.title,
       today: dayOf(now(), tz()),
       day: dayOf(whole.startMs, tz()),
       ...(whole.isAllDay ? {} : { clock: clockWords(whole.startMs, tz()) }),
-      ...(unsaidExtras(input, words).length ? { unsaid: unsaidExtras(input, words) } : {}),
+      ...(unsaid.length ? { unsaid } : {}),
       details: [whole.category, whole.subCategory ?? "", whole.eventType ?? "", whole.eventType ? typeWords(whole.eventType) : ""].filter(Boolean),
       ...(whole.notes.trim() || whole.locations.length ? { set: { ...(whole.notes.trim() ? { notes: whole.notes } : {}), ...(whole.locations.length ? { location: whole.locations.map((place) => place.name).join(", ") } : {}) } } : {}),
     };
-    return { summary: `${readBack}; ${WAITS}.`, params: { ...input, intentId: randomUUID(), readBack: `${readBack}.` }, target };
+    return { summary: said, params: { ...kept, intentId: randomUUID(), readBack: `${readBack}.` }, target };
   }
 
   async function prepareEdit(params: unknown, ctx: AdapterContext) {
@@ -450,8 +523,9 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const event = eventByRef(snapshot, input.ref);
     const { fields, whole, before } = editFields(input, event, enums, tz());
     const readBack = editReadBack(fields, whole, before, tz());
+    const said = inJapanese(ctx) ? `${editReadBackJa(fields, whole, before, tz())}。${WAITS_EDIT_JA}。` : `${readBack}; ${WAITS_EDIT}.`;
     // From here the change holds the event's full id: the one event read back is the one changed.
-    return { summary: `${readBack}; ${WAITS_EDIT}.`, params: { ...input, ref: event.id, intentId: randomUUID(), readBack: `${readBack}.` } };
+    return { summary: said, params: { ...input, ref: event.id, intentId: randomUUID(), readBack: `${readBack}.` } };
   }
 
   /** After their yes: the change, checked again against the folder as it is now, written as one pending intent. */

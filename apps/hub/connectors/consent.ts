@@ -1586,9 +1586,37 @@ export function readBackCount(reply: string, summary: string): number {
   return pattern ? [...reply.matchAll(pattern)].length : 0;
 }
 
-/** Her reply has the hub's read-back in it, word for word and whole. */
+/** A read-back in Japanese (LifeOS's, in a Japanese chat): kana outside its quoted title. */
+export function isJapaneseReadBack(summary: string): boolean {
+  return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(summary.replace(/「[^」]*」|“[^”]*”/g, ""));
+}
+
+/**
+ * Her own Japanese read-back of it, in her words (16 Dec, a real-model run: hers, then the hub's English one
+ * after it): the title, every day's number, every clock time, and a word for the reminder or the repeat when
+ * it has one. Only for a Japanese read-back; an English one is said word for word.
+ */
+export function paraphrasesReadBack(reply: string, summary: string): boolean {
+  if (!isJapaneseReadBack(summary)) return false;
+  const said = reply.normalize("NFKC").toLowerCase();
+  const title = /「([^」]+)」/.exec(summary)?.[1];
+  if (!title || !said.includes(title.normalize("NFKC").toLowerCase())) return false;
+  const body = summary.replace(/「[^」]*」/g, "");
+  for (const [, day] of body.matchAll(/\d+月(\d+)日/g)) if (!new RegExp(`(?<!\\d)${day}日`).test(said)) return false;
+  for (const [, hour, minute] of body.matchAll(/(\d{1,2}):(\d{2})/g)) {
+    const h = Number(hour);
+    const hours = [h, h > 12 ? h - 12 : h].map(String);
+    const clock = hours.some((one) => new RegExp(`(?<!\\d)0?${one}:${minute}`).test(said) || new RegExp(`(?<!\\d)${one}時${minute === "00" ? "" : `${Number(minute)}分`}`).test(said) || (minute === "30" && new RegExp(`(?<!\\d)${one}時半`).test(said)));
+    if (!clock) return false;
+  }
+  if (/通知：/.test(body) && !/通知|リマインド/.test(said)) return false;
+  if (/繰り返し(?!なし)/.test(body) && !/繰り返|毎|ごと/.test(said)) return false;
+  return true;
+}
+
+/** Her reply has the hub's read-back in it, word for word and whole (or, in Japanese, in her own words). */
 export function saysReadBack(reply: string, summary: string): boolean {
-  return readBackCount(reply, summary) > 0;
+  return readBackCount(reply, summary) > 0 || paraphrasesReadBack(reply, summary);
 }
 
 /** Small words that say nothing about which event: "at 4:30 p.m.", "on the". */

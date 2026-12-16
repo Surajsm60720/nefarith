@@ -1,6 +1,6 @@
 import type { ToolCall, ToolDefinition, ToolOutcome } from "../memory-tools.ts";
 import { lifeosDrafts, startsLifeosAdd } from "./builtin/lifeos-draft.ts";
-import { CLOCK_SKEW_MS, confirmAnswer, declines, isPlainQuestion, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
+import { CLOCK_SKEW_MS, confirmAnswer, declines, isJapaneseReadBack, isPlainQuestion, paraphrasesReadBack, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
 import type { ChangeKind } from "./types.ts";
 
@@ -414,7 +414,7 @@ export function createConnectorToolbox(args: {
         case "wait":
           return `[context] They want to wait. ${what} ${settled.count > 1 ? "are" : "is"} held, and their next yes sends ${it}. Say only that you'll hold ${it}, in a few words; don't read ${it} back or ask about ${it}. ${quiet}`;
         case "other":
-          return `[context] ${what} ${settled.count > 1 ? "are" : "is"} still held for their yes. Answer what they said; don't bring ${it} up unless they do, and don't ask them anything else in this reply. ${quiet}`;
+          return `[context] They moved on, so ${what.toLowerCase()} ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. Answer what they said, then add in a few words that you haven't added ${it}, and they can ask again if they still want ${it}. ${quiet}`;
         case "no":
           return `[context] ${what} ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. If their message is about ${it}, say in a few words that you've left ${it}. ${quiet}`;
         default:
@@ -451,9 +451,12 @@ export function createConnectorToolbox(args: {
       // coffee on both calendars. When any is missing from a group, the hub says the whole group, counted.
       const needed = new Map<string, number>();
       for (const summary of all) needed.set(summary, (needed.get(summary) ?? 0) + 1);
-      const missing = [...needed].some(([summary, times]) => readBackCount(said, summary) < times);
+      // A Japanese read-back said once in her own words counts (16 Dec: hers, then the hub's English one after it).
+      const missing = [...needed].some(([summary, times]) => readBackCount(said, summary) < times && !(times === 1 && needed.size === 1 && paraphrasesReadBack(said, summary)));
       if (!missing) return null;
-      // Her own words may not have asked (6 Dec: none did), so the hub's read-back ends on the question.
+      // Her own words may not have asked (6 Dec: none did), so the hub's read-back ends on the question, in the
+      // read-back's language.
+      if (all.every(isJapaneseReadBack)) return all.length > 1 ? `${all.length}件の変更：${all.join(" ")} ${all.length}件とも進めていい？` : `${all[0]!} これで進めていい？`;
       return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
     async apply(given: ToolCall): Promise<ToolOutcome> {
@@ -491,6 +494,7 @@ export function createConnectorToolbox(args: {
 
 /** A read-back said as done: "Delete “X” on …" → "deleted “X” on …". */
 function pastTense(summary: string): string {
+  if (isJapaneseReadBack(summary)) return summary.replace(/を追加：/, "を追加しました：").replace(/を変更：/, "を変更しました：");
   return summary
     .replace(/^Delete /, "deleted ")
     .replace(/^Add /, "added ")
@@ -510,10 +514,14 @@ const done = (outcome: InvokeOutcome) => outcome.ok && outcome.kind === "read";
 function yesOutcomeLines(ran: readonly RanChange[], dropped: readonly string[]): string {
   const lines = ran.map(({ summary, outcome }) =>
     done(outcome)
-      ? `Done: ${pastTense(summary)}`
+      ? isJapaneseReadBack(summary)
+        ? pastTense(summary)
+        : `Done: ${pastTense(summary)}`
       : outcome.maybe
         ? `Not sure this went through (no answer in time): ${summary} Check before trying again.`
-        : `Not done: ${summary}`,
+        : isJapaneseReadBack(summary)
+          ? `できませんでした：${summary}`
+          : `Not done: ${summary}`,
   );
   for (const summary of dropped) lines.push(`Not done (dropped before the yes): ${summary}`);
   return lines.join("\n");

@@ -235,7 +235,7 @@ export type IntentFields = {
 };
 
 /** One reminder as LifeOS's intent reads it (NefarithIntentApplier `notificationKeys`). */
-type IntentReminder = {
+export type IntentReminder = {
   triggerKind: (typeof TRIGGER_KINDS)[number];
   triggerDate?: string;
   triggerInterval?: number;
@@ -244,7 +244,7 @@ type IntentReminder = {
 };
 
 /** The event as it would be once LifeOS applies the change: what's checked and read back. */
-type Whole = {
+export type Whole = {
   title: string;
   category: string;
   subCategory: string | null;
