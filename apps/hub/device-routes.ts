@@ -43,7 +43,8 @@ export type PairingOffer = {
 /**
  * Who may call what (docs/apps/IOS.md, "Hub: pairing and auth"). Runs after the request guard.
  *
- * - Local (devices.ts `isLocalRequest`): everything, as before. A token, if sent, names the device.
+ * - Local (devices.ts `isLocalRequest`, which with NEF_LOCAL_TOKEN set wants that token too):
+ *   everything, as before. A token, if sent, names the device.
  * - Remote without a valid token: only GET /api/health, POST /api/pair and GET /pair; anything
  *   else is 401 (a browser asking for a page is sent to /pair instead).
  * - Remote with a token: everything except the local-only routes below, which are 403.
@@ -51,7 +52,7 @@ export type PairingOffer = {
  *   are dropped, and `x-nef-client` is set to the device's platform, so a phone's turn never
  *   reports Mac actions as carried out.
  */
-const OPEN_ROUTES = new Set(["GET /api/health", "HEAD /api/health", "POST /api/pair", "GET /pair", "HEAD /pair"]);
+const OPEN_ROUTES = new Set(["GET /api/health", "HEAD /api/health", "GET /api/health/identity", "POST /api/pair", "GET /pair", "HEAD /pair"]);
 
 /** Never from another machine, token or not: pairing, the device list, Mac-only routes, connector tokens. */
 const LOCAL_ONLY_ROUTES = new Set([

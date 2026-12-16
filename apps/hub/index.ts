@@ -5,17 +5,28 @@ import { createApp } from "./app.ts";
 import { createSwitchableChat } from "./chat-backend.ts";
 import { assertReady, loadConfig } from "./config.ts";
 import { openDb } from "./db.ts";
-import { trustsLoopback } from "./devices.ts";
+import { localToken, trustsLoopback } from "./devices.ts";
+import { readableByOthers, writeSecretFile } from "./file-modes.ts";
 import { createSpeechCache } from "./speech-cache.ts";
 import { createSpeechDisk } from "./speech-disk.ts";
 import { warmTurnPath } from "./turn-warm.ts";
 import { createSwitchableVoice } from "./voice.ts";
 
+// Everything the hub writes (database, saved speech, notes, logs) is the owner's alone: 0600 files, 0700 folders.
+process.umask(0o077);
+
 const cfg = loadConfig();
 assertReady(cfg);
+if (readableByOthers(resolve(cfg.root, ".env"))) {
+  console.warn("The .env file can be read by other users on this Mac. Run: chmod 600 .env");
+}
 
 const agents = loadAgents(cfg.root);
 const db = openDb(cfg);
+// The launch secrets the Mac app passed in (devices.ts, voice.ts), 0600 in the 0700 data folder, so this repo's
+// own check scripts can reach a hub and voice server the app started. Removed when the hub was started without them.
+writeSecretFile(resolve(cfg.dataDir, "local-token"), localToken());
+writeSecretFile(resolve(cfg.dataDir, "voice-token"), process.env.NEF_VOICE_TOKEN?.trim() || null);
 // The owner's chat backend (Settings, any surface) wins over the environment; Anthropic by default.
 const chat = createSwitchableChat(cfg, db.settings.resolve().chat.value);
 // The owner's voice choice (Settings, any surface) wins over NEF_SPEECH.

@@ -12,9 +12,11 @@ import {
   deviceCookie,
   deviceView,
   hashToken,
+  hasLocalToken,
   hubNameFrom,
   isLocalRequest,
   isLoopback,
+  isLoopbackSocket,
   isNetworkSocket,
   markNetworkSocket,
   newDeviceToken,
@@ -211,6 +213,31 @@ describe("who is asking", () => {
     assert.equal(requestAddress(req("127.0.0.1", { "x-forwarded-for": "100.70.1.2, 127.0.0.1" })), "100.70.1.2");
     // From another machine the forwarded header is the sender's word only: the socket is kept.
     assert.equal(requestAddress(req("192.168.1.20", { "x-forwarded-for": "8.8.8.8" })), "192.168.1.20");
+  });
+
+  it("wants NEF_LOCAL_TOKEN from this machine when it is set, compared whole", () => {
+    const before = process.env.NEF_LOCAL_TOKEN;
+    try {
+      delete process.env.NEF_LOCAL_TOKEN;
+      assert.ok(hasLocalToken({ headers: {} }));
+      process.env.NEF_LOCAL_TOKEN = "s3cret-launch-token";
+      assert.equal(isLocalRequest(req("127.0.0.1")), false);
+      assert.ok(isLocalRequest(req("127.0.0.1", { "x-nef-local-token": "s3cret-launch-token" })));
+      assert.ok(isLocalRequest(req("127.0.0.1", { cookie: "a=1; nef_local=s3cret-launch-token" })));
+      for (const wrong of ["", " ", "s3cret-launch-toke", "s3cret-launch-tokenX", "S3CRET-LAUNCH-TOKEN"]) {
+        assert.equal(isLocalRequest(req("127.0.0.1", { "x-nef-local-token": wrong })), false, wrong);
+        assert.equal(isLocalRequest(req("127.0.0.1", { cookie: `nef_local=${wrong}` })), false, wrong);
+      }
+      // A device cookie isn't the local token.
+      assert.equal(isLocalRequest(req("127.0.0.1", { cookie: "nef_device=s3cret-launch-token" })), false);
+      // The token doesn't make another machine local.
+      assert.equal(isLocalRequest(req("192.168.1.20", { "x-nef-local-token": "s3cret-launch-token" })), false);
+      assert.ok(isLoopbackSocket(req("127.0.0.1")));
+      assert.equal(isLoopbackSocket(req("192.168.1.20")), false);
+    } finally {
+      if (before === undefined) delete process.env.NEF_LOCAL_TOKEN;
+      else process.env.NEF_LOCAL_TOKEN = before;
+    }
   });
 
   it("reads the token from Authorization or the cookie, never the query", () => {

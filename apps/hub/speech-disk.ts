@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { privateDir } from "./file-modes.ts";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SpeechResult } from "./voice.ts";
 
@@ -36,7 +37,7 @@ export function createSpeechDisk(options: { dir: string; maxBytes: () => number 
   let made = false;
   const ensureDir = () => {
     if (made) return;
-    mkdirSync(dir, { recursive: true });
+    privateDir(dir);
     made = true;
   };
   const fileFor = (key: string) => join(dir, createHash("sha1").update(key).digest("hex") + SUFFIX);

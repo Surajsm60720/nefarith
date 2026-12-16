@@ -7,8 +7,8 @@ import type { DatabaseSync } from "node:sqlite";
  * and auth"). A device is linked once with a short-lived pairing code or secret and gets its own
  * token; the hub keeps only the token's sha256, so the database alone can't be used to sign in.
  *
- * Requests from this machine (`isLocalRequest`) are trusted as before; everything else needs a
- * token (device-routes.ts). Phones reach the hub through a second, filtered listener
+ * Requests from this machine (`isLocalRequest`) are trusted as before (with NEF_LOCAL_TOKEN set,
+ * only when they show it); everything else needs a token (device-routes.ts). Phones reach the hub through a second, filtered listener
  * (phone-access.ts) whose sockets are marked here, so they never count as this machine.
  */
 
@@ -335,10 +335,46 @@ export function isLoopback(address: string | undefined | null): boolean {
 
 const PROXY_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip"] as const;
 
+/** The header the Mac app's native requests carry the launch secret in, and the cookie its stage page carries it in. */
+export const LOCAL_TOKEN_HEADER = "x-nef-local-token";
+export const LOCAL_TOKEN_COOKIE = "nef_local";
+
+/**
+ * NEF_LOCAL_TOKEN: the secret the Mac app makes at each launch and hands the hub it starts. When
+ * set, "this machine" also has to show it, so another process or another macOS user on the Mac
+ * can't read memories and chats just by connecting to 127.0.0.1. Unset (`npm run dev`, a
+ * self-hosted hub without the Mac app), loopback is trusted as before.
+ */
+export function localToken(): string | null {
+  const value = process.env.NEF_LOCAL_TOKEN?.trim();
+  return value ? value : null;
+}
+
+/** A cookie's value from the Cookie header, or null. */
+export function cookieValue(header: string | string[] | undefined, name: string): string | null {
+  if (typeof header !== "string") return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return null;
+}
+
+/** Whether the request shows this launch's local token (header or cookie). True when none is set. */
+export function hasLocalToken(request: Pick<RequestLike, "headers">): boolean {
+  const expected = localToken();
+  if (!expected) return true;
+  const header = request.headers[LOCAL_TOKEN_HEADER];
+  const shown = typeof header === "string" ? header.trim() : cookieValue(request.headers.cookie, LOCAL_TOKEN_COOKIE);
+  return typeof shown === "string" && shown !== "" && sameSecret(shown, expected);
+}
+
 /**
  * This machine, directly: not a phone-listener socket, a loopback address, a Host of exactly
- * localhost / 127.0.0.1 / ::1, and nothing saying a proxy passed it on (`tailscale serve`, a
- * reverse proxy would make every phone look local). Off entirely with NEF_TRUST_LOOPBACK=0.
+ * localhost / 127.0.0.1 / ::1, nothing saying a proxy passed it on (`tailscale serve`, a
+ * reverse proxy would make every phone look local), and, when NEF_LOCAL_TOKEN is set, that
+ * token. Off entirely with NEF_TRUST_LOOPBACK=0.
  */
 export function isLocalRequest(request: RequestLike): boolean {
   if (!trustsLoopback()) return false;
@@ -346,7 +382,13 @@ export function isLocalRequest(request: RequestLike): boolean {
   if (!isLoopback(request.socket?.remoteAddress)) return false;
   const host = hostName(request.headers.host);
   if (!host || !LOCAL_HOSTS.has(host)) return false;
-  return PROXY_HEADERS.every((name) => request.headers[name] === undefined);
+  if (!PROXY_HEADERS.every((name) => request.headers[name] === undefined)) return false;
+  return hasLocalToken(request);
+}
+
+/** A direct loopback connection (not the phone listener), token or not: for the Mac app's "is that hub mine?" check. */
+export function isLoopbackSocket(request: RequestLike): boolean {
+  return !isNetworkSocket(request.socket) && isLoopback(request.socket?.remoteAddress);
 }
 
 /** Where a request came from, for the device list: the proxy's first hop when it came through one on this machine. */
@@ -367,15 +409,7 @@ export function tokenFrom(request: RequestLike): string | null {
     const match = /^Bearer\s+(\S+)\s*$/i.exec(auth);
     return match ? match[1]! : "";
   }
-  const cookie = request.headers.cookie;
-  if (typeof cookie === "string") {
-    for (const part of cookie.split(";")) {
-      const eq = part.indexOf("=");
-      if (eq < 0) continue;
-      if (part.slice(0, eq).trim() === DEVICE_COOKIE) return part.slice(eq + 1).trim();
-    }
-  }
-  return null;
+  return cookieValue(request.headers.cookie, DEVICE_COOKIE);
 }
 
 const DEVICE_COOKIE = "nef_device";

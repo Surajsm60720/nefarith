@@ -26,7 +26,7 @@
 //
 // Prints one line per touch and a summary per scene; exits 1 if any touch ended any other way.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,6 +37,16 @@ const opt = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 const base = opt("base", "http://127.0.0.1:8787");
+// A hub the Mac app started wants its launch secret (apps/hub/devices.ts): NEF_LOCAL_TOKEN, else the copy it keeps in data/.
+const localToken = (() => {
+  if (process.env.NEF_LOCAL_TOKEN?.trim()) return process.env.NEF_LOCAL_TOKEN.trim();
+  try {
+    return readFileSync(new URL("../../data/local-token", import.meta.url), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+})();
+const hubHeaders = localToken ? { "x-nef-local-token": localToken } : {};
 const count = Number(opt("count", "30"));
 const rapidCount = Number(opt("rapid", "15"));
 const allScenes = mode === "ios" ? "idle,conversation,rapid,rapid-conversation,talking,reminder" : "idle,conversation,rapid,rapid-conversation,talking";
@@ -53,7 +63,7 @@ async function results(since) {
   for (let i = 0; ; i++) {
     if (i > 0) restarted = true;
     try {
-      const res = await fetch(`${base}/api/stage/touch-results?since=${since}`);
+      const res = await fetch(`${base}/api/stage/touch-results?since=${since}`, { headers: hubHeaders });
       if (res.status === 404) throw new Error("touch-results: 404 (is the hub new enough?)");
       if (res.ok) return await res.json();
     } catch (error) {
@@ -245,6 +255,8 @@ async function web() {
   const rows = [];
   try {
     await b.send("Page.addScriptToEvaluateOnNewDocument", { source: INSTRUMENT });
+    // The page carries the secret as the Mac app's stage does: an HttpOnly cookie.
+    if (localToken) await b.send("Network.setCookie", { name: "nef_local", value: localToken, url: base, httpOnly: true, sameSite: "Strict" });
     await b.send("Page.navigate", { url: `${base}/?moods&touchtest` });
     let ready = false;
     for (let i = 0; i < 120 && !ready; i++) {
@@ -574,7 +586,7 @@ async function ios() {
 }
 
 async function firstThread() {
-  const res = await fetch(`${base}/api/threads`);
+  const res = await fetch(`${base}/api/threads`, { headers: hubHeaders });
   const body = await res.json();
   const list = Array.isArray(body) ? body : (body.threads ?? []);
   if (!list[0]?.id) throw new Error("No chat to talk in (pass --thread)");

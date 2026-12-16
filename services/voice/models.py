@@ -237,11 +237,25 @@ def references(root: Path, designs: Optional[List[Dict[str, Any]]] = None) -> Di
     }
 
 
+def launch_secret(env_name: str, file_name: str) -> Optional[str]:
+    """A secret the Mac app passed this launch (NEF_LOCAL_TOKEN, NEF_VOICE_TOKEN), else the
+    hub's 0600 copy in data/ (apps/hub/file-modes.ts), else None."""
+    value = os.environ.get(env_name, "").strip()
+    if value:
+        return value
+    try:
+        return (REPO_ROOT / "data" / file_name).read_text("utf-8").strip() or None
+    except OSError:
+        return None
+
+
 def designs_from_hub(url: str, timeout: float = 1.5) -> Optional[List[Dict[str, Any]]]:
     import urllib.request
 
+    token = launch_secret("NEF_LOCAL_TOKEN", "local-token")
+    request = urllib.request.Request(url.rstrip("/") + "/api/voice/designs", headers={"x-nef-local-token": token} if token else {})
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/voice/designs", timeout=timeout) as res:
+        with urllib.request.urlopen(request, timeout=timeout) as res:
             return designs_from(json.loads(res.read().decode("utf-8"))) or None
     except Exception:  # noqa: BLE001 — the hub is optional here
         return None

@@ -309,7 +309,8 @@ describe("pairing routes", () => {
     assert.ok(isOpenRoute("POST", "/api/pair"));
     assert.ok(isOpenRoute("GET", "/pair"));
     assert.equal(isOpenRoute("POST", "/api/health"), false);
-    assert.equal(isOpenRoute("GET", "/api/health/identity"), false);
+    // Open so a relaunched Mac app can tell its old hub; the handler says little without the local token.
+    assert.ok(isOpenRoute("GET", "/api/health/identity"));
     assert.equal(isOpenRoute("GET", undefined), false);
     assert.ok(isLocalOnlyRoute("POST", "/api/mac/results"));
     assert.ok(isLocalOnlyRoute("GET", "/api/mac/anything"));
@@ -386,10 +387,52 @@ describe("hub with linked devices", () => {
   it("answers health to anyone, but only says which hub it is until the device is linked", async () => {
     const open = await app.inject(remote({ method: "GET", url: "/api/health" }));
     assert.equal(open.statusCode, 200);
-    assert.deepEqual(open.json(), { ok: true, apiVersion: 1, hub: db.devices.hub() });
+    // The id the phone checks before pairing; not the hub's name.
+    assert.deepEqual(open.json(), { ok: true, apiVersion: 1, hub: { id: db.devices.hub().id } });
+    const paired = await app.inject(remote({ method: "GET", url: "/api/health", token }));
+    assert.deepEqual(paired.json().hub, db.devices.hub());
     const identity = await app.inject({ method: "GET", url: "/api/health/identity" });
     assert.deepEqual(identity.json().hub, db.devices.hub());
     assert.equal((await app.inject(remote({ method: "GET", url: "/api/health/identity" }))).statusCode, 401);
+  });
+
+  it("with NEF_LOCAL_TOKEN set, wants it from this machine too (header or cookie), and leaves phones as they were", async () => {
+    const before = process.env.NEF_LOCAL_TOKEN;
+    const secret = "a".repeat(43) + "Z";
+    try {
+      process.env.NEF_LOCAL_TOKEN = secret;
+      for (const url of ["/api/threads", "/api/memories", "/api/settings", "/api/devices"]) {
+        assert.equal((await app.inject({ method: "GET", url })).statusCode, 401, url);
+        assert.equal((await app.inject({ method: "GET", url, headers: { "x-nef-local-token": secret } })).statusCode, 200, url);
+        assert.equal((await app.inject({ method: "GET", url, headers: { cookie: `theme=dark; nef_local=${secret}` } })).statusCode, 200, url);
+      }
+      for (const wrong of ["", "nope", secret.slice(0, -1), secret + "x"]) {
+        assert.equal((await app.inject({ method: "GET", url: "/api/memories", headers: { "x-nef-local-token": wrong } })).statusCode, 401, wrong);
+        assert.equal((await app.inject({ method: "GET", url: "/api/memories", headers: { cookie: `nef_local=${wrong}` } })).statusCode, 401, wrong);
+      }
+      // A page without the cookie is sent to pairing; the pairing routes stay open.
+      const page = await app.inject({ method: "GET", url: "/", headers: { accept: "text/html" } });
+      assert.equal(page.statusCode, 302);
+      assert.equal((await app.inject({ method: "GET", url: "/pair" })).statusCode, 200);
+      // Mac-only routes want the token as well.
+      assert.equal((await app.inject({ method: "POST", url: "/api/devices/pairing" })).statusCode, 401);
+      assert.equal((await app.inject({ method: "POST", url: "/api/devices/pairing", headers: { "x-nef-local-token": secret } })).statusCode, 200);
+      // The token never makes a proxied or phone request this machine.
+      assert.equal((await app.inject({ method: "GET", url: "/api/devices", headers: { "x-nef-local-token": secret, "x-forwarded-for": "100.70.1.2" } })).statusCode, 401);
+      assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices", headers: { "x-nef-local-token": secret } }))).statusCode, 401);
+      // Phones: unchanged.
+      assert.equal((await app.inject(remote({ method: "GET", url: "/api/threads", token }))).statusCode, 200);
+      assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices", token }))).statusCode, 403);
+      // Health without the token says only which hub; identity tells a relaunched Mac app the pid and launcher.
+      assert.deepEqual((await app.inject({ method: "GET", url: "/api/health" })).json(), { ok: true, apiVersion: 1, hub: { id: db.devices.hub().id } });
+      const identity = (await app.inject({ method: "GET", url: "/api/health/identity" })).json();
+      assert.deepEqual(Object.keys(identity).sort(), ["launcher", "pid"]);
+      assert.equal(identity.pid, process.pid);
+    } finally {
+      if (before === undefined) delete process.env.NEF_LOCAL_TOKEN;
+      else process.env.NEF_LOCAL_TOKEN = before;
+    }
+    assert.equal((await app.inject({ method: "GET", url: "/api/memories" })).statusCode, 200);
   });
 
   it("sends a browser that isn't linked to the pairing page", async () => {
@@ -558,7 +601,7 @@ describe("hub with linked devices", () => {
     assert.equal((await get("/api/devices/access", { authorization: `Bearer ${token}` })).status, 403);
     assert.equal((await get("/api/threads", { authorization: `Bearer ${token}` })).status, 200);
     const health = JSON.parse((await get("/api/health")).body);
-    assert.deepEqual(health, { ok: true, apiVersion: 1, hub: db.devices.hub() });
+    assert.deepEqual(health, { ok: true, apiVersion: 1, hub: { id: db.devices.hub().id } });
 
     const off = (await app.inject({ method: "PUT", url: "/api/devices/access", payload: { tailnet: false, lan: false } })).json() as AccessStatus;
     assert.equal(off.listening, "local");

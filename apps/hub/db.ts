@@ -1,5 +1,5 @@
 import { createSettingsStore, settingsEnvFrom } from "./settings.ts";
-import { mkdirSync } from "node:fs";
+import { privateDir, privateFiles, sqliteFiles } from "./file-modes.ts";
 import { resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Config } from "./config.ts";
@@ -170,10 +170,12 @@ function untilWrite<T>(db: DatabaseSync, read: () => T): () => T {
 }
 
 export function openDb(cfg: Config, opts: { connectorAdapters?: readonly ConnectorAdapter[]; manifestFetch?: ManifestFetch } = {}) {
-  mkdirSync(cfg.dataDir, { recursive: true });
+  // The owner's alone (file-modes.ts): the folder 0700, the database and its WAL/SHM files 0600.
+  privateDir(cfg.dataDir);
   const db = new DatabaseSync(cfg.dbPath);
   keepStatements(db);
   db.exec("PRAGMA journal_mode = WAL;");
+  privateFiles(sqliteFiles(cfg.dbPath));
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(`
     CREATE TABLE IF NOT EXISTS threads (

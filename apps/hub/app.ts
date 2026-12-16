@@ -10,7 +10,7 @@ import { AUDIO_OUTPUT_KINDS, audioOutputs, musicState } from "./system-controls.
 import { macReplyBody, macRequests } from "./mac-requests.ts";
 import { fromNativeClient } from "./connectors/routes.ts";
 import { registerDeviceAuth, registerDeviceRoutes } from "./device-routes.ts";
-import { isLocalRequest, type PhoneAccess } from "./devices.ts";
+import { isLocalRequest, isLoopbackSocket, type PhoneAccess } from "./devices.ts";
 import { accessFromEnv, createPhoneAccess } from "./phone-access.ts";
 import type { NetworkInterfaceInfo } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -441,7 +441,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   app.get("/api/health", async (request) => {
     // Open to anyone who can reach the hub, so a phone can tell it found the right one; the rest is for linked devices.
-    if (!isLocalRequest(request) && !request.device) return { ok: true, apiVersion: API_VERSION, hub: db.devices.hub() };
+    // Unpaired callers get the hub's id only (the phone checks it before sending a pairing secret); its name comes with pairing.
+    if (!isLocalRequest(request) && !request.device) return { ok: true, apiVersion: API_VERSION, hub: { id: db.devices.hub().id } };
     const [model, voiceHealth] = await Promise.all([anthropic.health(), voice.health()]);
     return {
       ok: true,
@@ -458,12 +459,15 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   // Cheap, no network: who started this hub, so the Mac app can tell its own orphan
   // from a hub running in a terminal.
-  app.get("/api/health/identity", async () => ({
-    pid: process.pid,
-    launcher: process.env.NEF_LAUNCHER?.trim() || "terminal",
+  // Open on a direct loopback connection without the local token (devices.ts): a relaunched Mac app holds a
+  // new token and must still recognise the hub its last run left behind. Only the pid and launcher then.
+  app.get("/api/health/identity", async (request, reply) => {
+    const identity = { pid: process.pid, launcher: process.env.NEF_LAUNCHER?.trim() || "terminal" };
     // Which hub this is, kept across restarts: the id phones are paired with (devices.ts).
-    hub: db.devices.hub(),
-  }));
+    if (isLocalRequest(request) || request.device) return { ...identity, hub: db.devices.hub() };
+    if (isLoopbackSocket(request)) return identity;
+    return reply.code(401).send({ error: "This device isn't linked to the hub.", reason: "unpaired" });
+  });
 
   app.get("/api/agents", async () => {
     return { agents: listAgents(agents) };
