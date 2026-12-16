@@ -30,7 +30,6 @@ from typing import Callable, Iterable
 # Choose the non-preferred language only when the model thinks it is at least
 # this many times likelier than the preferred one.
 SWITCH_ODDS = 4.0
-LANG_CODES = {"English": "en", "Japanese": "ja"}
 
 
 def pick_language(top: int, scores: dict[int, float], allowed: dict[str, int], prefer: str) -> int:

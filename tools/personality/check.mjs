@@ -43,7 +43,8 @@ import { loadAgents, AGENT_IDS } from "../../apps/hub/agents.ts";
 import { openDb } from "../../apps/hub/db.ts";
 import { createAnthropic, marksOwnCache } from "../../apps/hub/anthropic.ts";
 import { createApp } from "../../apps/hub/app.ts";
-import { estimateLlmUsd } from "../../apps/hub/usage.ts";
+import { requestTokens } from "../../apps/hub/anthropic.ts";
+import { estimateUsd } from "../../apps/hub/usage.ts";
 import { classifyLine } from "../../apps/hub/mood-line.ts";
 import { addressedAgents, addressesEveryone } from "../../apps/hub/address.ts";
 
@@ -361,10 +362,7 @@ Answer with only a JSON array, one object per reply, in order: [{"id": "...", "s
     inputTokens: usage.input_tokens ?? 0,
     outputTokens: usage.output_tokens ?? 0,
     usd:
-      estimateLlmUsd(JUDGE_MODEL, usage.input_tokens, usage.output_tokens, {
-        read: usage.cache_read_input_tokens,
-        write: usage.cache_creation_input_tokens,
-      }) ?? 0,
+      estimateUsd(JUDGE_MODEL, [requestTokens(usage, true)]) ?? 0,
   };
 }
 
