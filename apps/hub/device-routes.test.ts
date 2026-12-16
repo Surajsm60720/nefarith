@@ -675,6 +675,38 @@ describe("hub with linked devices", () => {
     assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: null }, headers: { "x-nef-client": "macos" } })).statusCode, 200);
   });
 
+  it("lets a phone remove only what it added itself (16 Dec)", async () => {
+    const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
+    const phone = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Remover", platform: "ios" } }))).json() as { token: string; deviceId: string };
+    const asPhone = (opts: InjectOptions) => app.inject(remote({ ...opts, token: phone.token }));
+    const native = { "x-nef-client": "macos" };
+    const manifest = readFileSync(new URL("../../docs/connectors/manifests/wikipedia.json", import.meta.url), "utf8");
+    // Added in the Mac app: the phone may turn it off, not delete it.
+    const mac = await app.inject({ method: "POST", url: "/api/connectors/manifests", headers: native, payload: { manifest } });
+    assert.equal(mac.statusCode, 200, mac.body);
+    const macId = mac.json().id as string;
+    const refused = await asPhone({ method: "DELETE", url: `/api/connectors/${macId}` });
+    assert.equal(refused.statusCode, 403);
+    assert.match(refused.json().error, /added in the Mac app, so it's removed in the Mac app/);
+    assert.ok(db.connectors.view(macId));
+    // A Mac-added MCP server too.
+    const server = await app.inject({ method: "POST", url: "/api/connectors/mcp", headers: native, payload: { name: "Mac tools", transport: "http", url: "https://mcp.example.com/mcp" } });
+    assert.equal(server.statusCode, 200, server.body);
+    assert.equal((await asPhone({ method: "DELETE", url: `/api/connectors/${server.json().id}` })).statusCode, 403);
+    // Folders are the Mac app's.
+    assert.equal((await asPhone({ method: "DELETE", url: "/api/connectors/files/folders/anything" })).statusCode, 403);
+    // Built-ins answer as before: they can't be removed by anyone.
+    assert.equal((await asPhone({ method: "DELETE", url: "/api/connectors/grafana" })).statusCode, 400);
+    // On this machine it goes.
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/connectors/${macId}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/connectors/${server.json().id}` })).statusCode, 200);
+    // What the phone added itself, it may remove.
+    const own = await asPhone({ method: "POST", url: "/api/connectors/manifests", payload: { manifest } });
+    assert.equal(own.statusCode, 200, own.body);
+    assert.equal((await asPhone({ method: "DELETE", url: `/api/connectors/${own.json().id}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/devices/${phone.deviceId}` })).statusCode, 200);
+  });
+
   it("keeps nothing a phone asked for once it's unlinked, even a request already on its way", async () => {
     const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
     const gone = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Gone", platform: "ios" } }))).json() as { token: string; deviceId: string };

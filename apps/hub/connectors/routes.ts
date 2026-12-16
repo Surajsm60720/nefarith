@@ -189,8 +189,16 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     return result.connector;
   });
 
-  /** Removes a connector added from a file. Built-ins can only be turned off. */
+  /**
+   * Removes a connector added from a file. Built-ins can only be turned off. A phone removes only what it
+   * added itself: what the Mac app added is removed there (a lost phone can't delete it for good).
+   */
   app.delete("/api/connectors/:id", async (request, reply) => {
+    const added = connectors.view(idOf(request));
+    if (added && added.kind !== "builtin" && fromLinkedDevice(request) && !fromNativeClient(request) && added.addedByDevice !== request.device!.id) {
+      const where = added.addedByDevice ? "from another device" : "in the Mac app";
+      return reply.code(403).send({ error: `${added.name} was added ${where}, so it's removed in the Mac app. You can turn it off here.`, reason: "native-only" });
+    }
     const result = connectors.removeConnector(idOf(request));
     if (!result.ok) return reply.code(result.reason === "not-found" ? 404 : 400).send({ error: result.error, reason: result.reason });
     return { removed: idOf(request) };
@@ -198,7 +206,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
 
   /**
    * Files' folders. Only the Mac app adds one (it owns the folder picker): `/api/mac/…` is local-only for
-   * phones (device-routes.ts), and `fromNativeClient` keeps pages out. Anyone may see and remove them.
+   * phones (device-routes.ts), and `fromNativeClient` keeps pages out. Anyone may see them; this machine removes them.
    */
   app.get("/api/connectors/files/folders", async (_request, reply) => {
     const folders = connectors.folders();
@@ -216,6 +224,10 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
   });
 
   app.delete("/api/connectors/files/folders/:folder", async (request, reply) => {
+    // Folders are the Mac app's (it adds them): a phone can't take one away.
+    if (fromLinkedDevice(request) && !fromNativeClient(request)) {
+      return reply.code(403).send({ error: "Folders are added and removed in the Mac app, in Settings › Connections › Files.", reason: "native-only" });
+    }
     const result = connectors.removeFolder((request.params as { folder: string }).folder);
     if (!result.ok) return reply.code(404).send({ error: result.error, reason: result.reason });
     return { folders: result.folders };
