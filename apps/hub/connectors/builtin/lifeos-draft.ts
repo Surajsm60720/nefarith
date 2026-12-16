@@ -195,7 +195,7 @@ export function askedAgainWords(asks: readonly Ask[]): string {
 
 /** What their words already said no to, about details LifeOS asks ("it's a one-off", "no need for any reminders", 「通知はいらない」). */
 const SAID_NO: [DraftField, RegExp][] = [
-  ["recurrence", /\b(?:one[- ]?off|one[- ]?time|just\s+once|only\s+once|single\s+(?:event|day|time)|(?:doesn't|does\s+not|won't|will\s+not|never)\s+repeats?|no\s+(?:repeats?|repeating|recurrence)|not\s+(?:repeating|recurring)|non[- ]?recurring)\b|一回だけ|一度だけ|繰り返さない|繰り返し(?:は)?(?:なし|いらない|不要)|単発/i],
+  ["recurrence", /\b(?:one[- ]?off|one[- ]?time|just\s+once|only\s+once|single\s+(?:event|day|time)|(?:doesn't|does\s+not|won't|will\s+not|never)\s+repeats?|no\s+(?:repeats?|repeating|recurrence)|not\s+(?:repeating|recurring)|non[- ]?recurring)\b|一回だけ|一度だけ|一回きり|一度きり|一回限り|一度限り|繰り返さない|繰り返し(?:は)?(?:なし|いらない|不要)|単発/i],
   ["notifications", /\bno\s+need\s+(?:for|of)\s+(?:a|an|any)?\s*(?:such\s+)?(?:reminders?|notifications?|alerts?|alarms?)\b|\bno\s+(?:reminders?|notifications?|alerts?|alarms?)\b|\b(?:don't|dont|do\s+not)\s+(?:need|want|set|add)\s+(?:a|an|any)?\s*(?:reminders?|notifications?|alerts?|alarms?)\b|\bwithout\s+(?:a|an|any)?\s*(?:reminders?|notifications?)\b|\b(?:reminders?|notifications?)\s+(?:aren't|isn't|not)\s+needed\b|(?:リマインダー|リマインド|通知|アラーム)(?:は|も)?(?:いらない|要らない|なし|無し|不要|なくていい|大丈夫)/i],
   ["locations", /\bno\s+(?:location|place|venue)\b|\bnowhere\s+in\s+particular\b|場所(?:は)?(?:なし|いらない|不要)/i],
   ["expenses", /\bno\s+(?:costs?|expenses?)\b|\b(?:it'?s|it\s+is)\s+free(?:\s+of\s+charge)?\b(?!\s+(?:at|on|from|in|after|before|until|till|this|that|tomorrow|today|tonight|then|now)\b)|\bfree\s+of\s+charge\b|費用(?:は)?(?:なし|いらない|不要)/i],

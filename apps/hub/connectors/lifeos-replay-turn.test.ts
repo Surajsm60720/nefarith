@@ -524,7 +524,7 @@ function realRun(name: string, agent = "nef") {
     const saved = db.listMessages(thread.id).filter((message) => message.role === "assistant").at(-1)!.content;
     return { results, saved, context: trailing.at(-1) ?? "" };
   };
-  return { say, sent, db, pending: () => db.connectors.pendingChanges() };
+  return { say, sent, db, rounds, script, thread, hub, pending: () => db.connectors.pendingChanges() };
 }
 
 describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
@@ -619,6 +619,18 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     assert.equal(sent()[0].fields.recurrence, null);
   });
 
+  it("the second run's turn 4: called again after asking, her reply ends there (no question asked twice)", async () => {
+    const { rounds, script, thread, hub, db } = realRun("asked-then-again");
+    const call = (tag: string): ToolCall => ({ id: `toolu_again_${tag}`, name: "lifeos_add_event", input: { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17" } });
+    // Her first call asks; she says the question, then calls again (rows 226 and 227).
+    script.push({ calls: [call("a")], words: "mood calm 0.4\nGot it. Does it repeat, or is it a one-off? And do you want a reminder?", thenCalls: [call("b")] });
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content: "add a Genshin banner window called Lantern Rite tomorrow to LifeOS", source: "typed", speak: false, emit: () => {} });
+    const again = rounds.at(-1)!;
+    assert.match(again.results[0]!.content, /You already have this question/);
+    assert.equal(again.results[0]!.askedAlready, true);
+    assert.equal(again.next, "stop");
+  });
+
   it("turn 6: a question about something else drops the read-back, and nothing about confirming is said", async () => {
     const { say, sent, pending } = realRun("lantern-pity");
     await say("add a Genshin banner window called Lantern Rite tomorrow to LifeOS. It's a one-off and I don't need a reminder", [{ title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }], "Shall I?");
@@ -670,6 +682,18 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     await say("はい", [], "了解、入れておいたよ。");
     assert.equal(sent().length, 1);
     assert.equal(sent()[0].fields.title, "海灯祭");
+  });
+
+  it("the second run's turn 25: 「一回きり」 answers the repeat, so it isn't asked", async () => {
+    const { say } = realRun("japanese-oneoff", "yuri");
+    // Row 243: she left the repeat out, and the hub asked it although they'd said 「一回きり」.
+    const asked = await say(
+      "明日、原神のバナー「海灯祭」をLifeOSに追加して。一回きりで、通知はいらない",
+      [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", notifications: [] }],
+      "わかったわ。",
+    );
+    assert.equal(asked.results[0]!.status, "pending");
+    assert.match(asked.saved, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間。/);
   });
 
   it("in Japanese, the hub's read-back (when hers is missing) is Japanese and asks once", async () => {

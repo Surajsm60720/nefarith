@@ -1102,18 +1102,21 @@ const OWNER_THIRD = /^(?:(?:so|and|but|okay|ok)[,]?\s+)?the\s+(?:owner|user)\s+(
 /** Her own steps with a change, named the hub's way: "confirm the pending change", "wasn't a clear yes", "so I'm calling it". */
 const CONSENT_STEPS =
   /\b(?:need\s+to|have\s+to|must|going\s+to|let\s+me|i['’]ll|i\s+will|i['’]m)\s+(?:first\s+)?(?:confirm|cancel)(?:ing)?\s+the\s+pending\b|\bpending\s+id\b|\b(?:was(?:n['’]?t|\s+not)|is(?:n['’]?t|\s+not)|not)\s+a\s+clear\s+(?:yes|no)\b|\bso\s+i['’]m\s+calling\s+it\b/i;
+/** The hub, as a doer in her change ("the hub will read it back for your yes"), or her call named as one ("I'm calling it in"). */
+const HUB_STEPS =
+  /\bthe\s+hub\s+(?:will|would|'ll|is\s+going\s+to|reads?|asks?|needs?|wants?|handles?|checks?|confirms?|sends?|runs?|holds?|keeps?)\b|\b(?:read|reads|reading)\s+(?:it|this|that|them)\s+back\s+(?:to\s+you\s+)?for\s+your\s+(?:yes|ok|okay|go[- ]ahead)\b|\bcall(?:ing|ed)?\s+it\s+in\b/i;
 /** A tool or action named the hub's way (add_event, connector_confirm), or any snake_case name she says she's calling. */
 const TOOL_NAMED = new RegExp(String.raw`\b(?:${CALL_NAMES.join("|")}|add_event|edit_event)\b|\b(?:call(?:ing)?|invok(?:e|ing)|us(?:e|ing)|runn?(?:ing)?)\s+(?:the\s+)?\x60?[a-z]+_[a-z_]+`, "i");
 /** The same in Japanese: a word for the machinery beside a retry or a failure, or what the context says. */
 const JP_MACHINE = /スキーマ|パラメー?タ|フィールド|引数|キー名|JSON|ツール|関数|API|形式|フォーマット|呼び出し/;
 const JP_TROUBLE = /再試行|リトライ|もう一度|やり直|試し直|失敗|拒否|弾かれ|通らなかった|合わなかった|間違|正しい/;
-const JP_META = /コンテキスト|システムプロンプト|保留中の変更を確認|はっきりした(?:はい|イエス)/;
+const JP_META = /コンテキスト|システムプロンプト|保留中の変更を確認|はっきりした(?:はい|イエス)|ハブ(?:が|は|で)/;
 
 /** One sentence of hers is about her own machinery, never for the owner. */
 export function isMachineryTalk(sentence: string): boolean {
   const text = sentence.replace(/[’‘]/g, "'").trim();
   if (!text) return false;
-  if (MACHINE_TALK.test(text) || META_SAYS.test(text) || CONSENT_STEPS.test(text) || TOOL_NAMED.test(text)) return true;
+  if (MACHINE_TALK.test(text) || META_SAYS.test(text) || CONSENT_STEPS.test(text) || TOOL_NAMED.test(text) || HUB_STEPS.test(text)) return true;
   // The owner in the third person, about the change and her steps with it (never "The owner just said they took pills.").
   if (OWNER_THIRD.test(text) && /\b(?:cancel\w*|confirm\w*|calling|call\s+it|pending|go\s+ahead|clear\s+yes|not\s+yet|read[- ]?back)\b/i.test(text)) return true;
   return (JP_MACHINE.test(text) && JP_TROUBLE.test(text)) || JP_META.test(text);

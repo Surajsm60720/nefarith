@@ -487,7 +487,9 @@ export function createConnectorToolbox(args: {
       }
       if (status === "pending") queued += 1;
       else if (change && wentThrough(outcome)) ran += 1;
-      return { content: outcome.content, status, ...(status === "refused" ? { is_error: true } : {}), ...(change ? { change: true } : {}) };
+      // A LifeOS add called again in this reply that would only ask what it already asked (lifeos-draft.ts `askedAgainWords`).
+      const askedAlready = !outcome.ok && /You already have this question from another call in this reply/.test(outcome.content);
+      return { content: outcome.content, status, ...(status === "refused" ? { is_error: true } : {}), ...(change ? { change: true } : {}), ...(askedAlready ? { askedAlready: true } : {}) };
     },
   };
 }

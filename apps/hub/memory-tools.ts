@@ -121,6 +121,11 @@ export type ToolOutcome = {
   tellOwner?: boolean;
   /** A connector draft or change (or its confirm), not a read: a refusal or failure is worded as a change that wasn't made. */
   change?: boolean;
+  /**
+   * Nothing new for her to say: a question she has already asked in this reply (a LifeOS add called again in the
+   * same reply). Once her words have asked something, the reply ends here (16 Dec: the question asked twice).
+   */
+  askedAlready?: boolean;
 };
 /**
  * One round of tool calls: a result per call, and what happens next.
@@ -528,6 +533,7 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
  */
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
+  if (outcomes.every((outcome) => outcome.askedAlready) && /[?？]/.test(spokenSoFar)) return true;
   return outcomes.every((outcome) =>
     outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" || outcome.status === "read" || outcome.status === "declined" || outcome.status === "pending" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );

@@ -669,6 +669,10 @@ describe("her machinery is never said (16 Dec, a real-model run)", () => {
     "And the Lantern Rite entry wasn't added, since your answer wasn't a clear yes.",
     "フィールド名が合わなかったので、もう一度試すね。",
     "コンテキストに従って確認するね。",
+    // The second run (16 Dec, after the fixes).
+    "I'm calling it in now, the hub will read it back for your yes.",
+    "The hub will ask you to confirm it.",
+    "ハブが読み上げるから、はいって言ってね。",
   ];
   for (const sentence of dropped) it(`drops: ${sentence}`, () => assert.equal(isMachineryTalk(sentence), true));
   const kept = [
@@ -684,6 +688,8 @@ describe("her machinery is never said (16 Dec, a real-model run)", () => {
     "Okay, I'll hold it until you say go.",
     "もう一度やってみよう、きっとできるよ。",
     "先生の指示通りにやれば大丈夫。",
+    "The hub is up again, and your notes are back.",
+    "I'll read it back to you once it's written.",
   ];
   for (const sentence of kept) it(`keeps: ${sentence}`, () => assert.equal(isMachineryTalk(sentence), false));
 
