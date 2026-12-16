@@ -7,6 +7,8 @@ struct BrainPanel: View {
     @State private var editing: LLMProvider = .anthropic
     /// Which list shows: cloud providers, or models running on this Mac.
     @State private var where_: ProviderPlace = .cloud
+    /// A chat server a phone or a page sent, waiting for Confirm (PendingChatCard).
+    @State private var pendingChat: HubSettings.PendingChat?
 
     enum ProviderPlace: Hashable, CaseIterable {
         case cloud, local
@@ -16,7 +18,13 @@ struct BrainPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            PendingChatCard()
+            if let pendingChat {
+                PendingChatCard(pending: pendingChat) {
+                    let next = (try? await SharedSettings.fetch())?.chatPending
+                    withAnimation(Theme.settle) { self.pendingChat = next }
+                }
+                .transition(.opacity)
+            }
             GlassSegments(options: ProviderPlace.allCases, selection: $where_, label: \.title, systemImage: { $0.symbol })
                 .frame(maxWidth: 320)
                 .accessibilityLabel("Where the model runs")
@@ -25,6 +33,9 @@ struct BrainPanel: View {
                 .transition(.opacity)
         }
         .animation(Theme.settle, value: where_)
+        .watchHubSettings { settings in
+            if settings?.chatPending != pendingChat { withAnimation(Theme.settle) { pendingChat = settings?.chatPending } }
+        }
         .onChange(of: where_) { _, place in
             // Open the one in use if it's in this list, else the first.
             let list = LLMProvider.allCases.filter { $0.isLocal == (place == .local) }

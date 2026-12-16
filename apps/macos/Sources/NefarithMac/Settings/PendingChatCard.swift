@@ -51,8 +51,8 @@ struct HeldChangeCard<Detail: View>: View {
                 }
                 .disabled(working)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .transition(.opacity)
     }
 
     private func run(_ confirm: Bool) {
@@ -69,41 +69,47 @@ struct HeldChangeCard<Detail: View>: View {
     }
 }
 
-/// A chat server sent from a phone (or a page), waiting for the owner here: until they confirm it,
-/// chats keep going where they went before (apps/hub/settings.ts `holdChat`). Shown at the top of
-/// Settings › Chat Model while one waits.
-struct PendingChatCard: View {
-    @Environment(AppModel.self) private var model
-    @State private var pending: HubSettings.PendingChat?
-
-    var body: some View {
-        Group {
-            if let pending {
-                HeldChangeCard(
-                    caption: HeldSource.caption(device: pending.device),
-                    summary: Self.summary(pending),
-                    note: "Chats keep going to the model you use now until you confirm. Confirm only if you set this up yourself."
-                ) {
-                    Text(pending.value.baseUrl ?? "")
-                        .font(.callout.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                } decide: { confirm in
-                    try await SharedSettings.decidePending("chat", confirm: confirm, at: pending.at)
-                    // Confirmed: this Mac's own chat settings follow, so it stays the pick here too.
-                    if confirm { _ = model.llm.adopt(pending.value) }
-                    await refresh()
-                }
-                .id(pending.at)
-            }
-        }
-        .task {
-            // Cheap and local: picks up a phone's change while Settings stays open.
+extension View {
+    /// Reads the hub's settings now and every 5 s while this view shows, so a change a phone sends while
+    /// Settings stays open appears. On the pane itself: a card that isn't showing has no view to poll from.
+    func watchHubSettings(_ update: @escaping @MainActor (HubSettings?) -> Void) -> some View {
+        task {
             while !Task.isCancelled {
-                await refresh()
+                let settings = try? await SharedSettings.fetch()
+                guard !Task.isCancelled else { return }
+                update(settings)
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+    }
+}
+
+/// A chat server sent from a phone (or a page), waiting for the owner here: until they confirm it,
+/// chats keep going where they went before (apps/hub/settings.ts `holdChat`). Shown at the top of
+/// Settings › Chat Model while one waits; the pane reads it (`watchHubSettings`).
+struct PendingChatCard: View {
+    @Environment(AppModel.self) private var model
+    let pending: HubSettings.PendingChat
+    /// Read again after an answer.
+    let reload: () async -> Void
+
+    var body: some View {
+        HeldChangeCard(
+            caption: HeldSource.caption(device: pending.device),
+            summary: Self.summary(pending),
+            note: "Chats keep going to the model you use now until you confirm. Confirm only if you set this up yourself."
+        ) {
+            Text(pending.value.baseUrl ?? "")
+                .font(.callout.monospaced())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        } decide: { confirm in
+            try await SharedSettings.decidePending("chat", confirm: confirm, at: pending.at)
+            // Confirmed: this Mac's own chat settings follow, so it stays the pick here too.
+            if confirm { _ = model.llm.adopt(pending.value) }
+            await reload()
+        }
+        .id(pending.at)
     }
 
     /// "Suraj's iPhone wants chats to go to a custom server (llama-3)."
@@ -117,51 +123,32 @@ struct PendingChatCard: View {
         let model = pending.value.model.map { " (\($0))" } ?? ""
         return "\(who) wants chats to go to \(what)\(model) at this address:"
     }
-
-    private func refresh() async {
-        let next = (try? await SharedSettings.fetch())?.chatPending
-        if next != pending { withAnimation(Theme.settle) { pending = next } }
-    }
 }
 
 /// Speech through ElevenLabs sent from a phone (or a page): every reply's words would go to ElevenLabs, so
 /// it waits for the owner here (apps/hub/settings.ts `holdSpeech`). Shown at the top of Settings › Voice.
 struct PendingSpeechCard: View {
-    @State private var pending: HubSettings.PendingSpeech?
+    let pending: HubSettings.PendingSpeech
+    let reload: () async -> Void
 
     var body: some View {
-        Group {
-            if let pending {
-                HeldChangeCard(
-                    caption: HeldSource.caption(device: pending.device),
-                    summary: Self.summary(pending),
-                    note: "Her replies keep using the voices on this Mac until you confirm. Confirm only if you set this up yourself."
-                ) {
-                    EmptyView()
-                } decide: { confirm in
-                    try await SharedSettings.decidePending("speech", confirm: confirm, at: pending.at)
-                    await refresh()
-                }
-                .id(pending.at)
-            }
+        HeldChangeCard(
+            caption: HeldSource.caption(device: pending.device),
+            summary: Self.summary(pending),
+            note: "Her replies keep using the voices on this Mac until you confirm. Confirm only if you set this up yourself."
+        ) {
+            EmptyView()
+        } decide: { confirm in
+            try await SharedSettings.decidePending("speech", confirm: confirm, at: pending.at)
+            await reload()
         }
-        .task {
-            while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
+        .id(pending.at)
     }
 
-    /// "Suraj's iPhone wants her replies spoken by ElevenLabs, which means the words of every reply go to ElevenLabs."
+    /// "Suraj's iPhone wants her replies spoken by ElevenLabs. The words of every reply would go to ElevenLabs."
     nonisolated static func summary(_ pending: HubSettings.PendingSpeech) -> String {
         let who = HeldSource.who(device: pending.device, deviceName: pending.deviceName)
         let service = pending.value == "elevenlabs" ? "ElevenLabs" : pending.value
         return "\(who) wants her replies spoken by \(service). The words of every reply would go to \(service)."
-    }
-
-    private func refresh() async {
-        let next = (try? await SharedSettings.fetch())?.speechPending
-        if next != pending { withAnimation(Theme.settle) { pending = next } }
     }
 }

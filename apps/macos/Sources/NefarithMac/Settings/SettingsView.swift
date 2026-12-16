@@ -611,10 +611,18 @@ struct TalkOverCard: View {
 private struct VoicePane: View {
     @Environment(AppModel.self) private var model
     let actions: AppDelegate
+    /// ElevenLabs sent from a phone or a page, waiting for Confirm (PendingSpeechCard).
+    @State private var pendingSpeech: HubSettings.PendingSpeech?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
-            PendingSpeechCard()
+            if let pendingSpeech {
+                PendingSpeechCard(pending: pendingSpeech) {
+                    let next = (try? await SharedSettings.fetch())?.speechPending
+                    withAnimation(Theme.settle) { self.pendingSpeech = next }
+                }
+                .transition(.opacity)
+            }
             VoicesPanel()
             SpeechPanel(showsCache: true)
             TalkOverCard()
@@ -630,6 +638,9 @@ private struct VoicePane: View {
                         .help(model.services.voice == .attached ? "Started in Terminal; restart it there." : "")
                 }
             }
+        }
+        .watchHubSettings { settings in
+            if settings?.speechPending != pendingSpeech { withAnimation(Theme.settle) { pendingSpeech = settings?.speechPending } }
         }
     }
 
