@@ -28,6 +28,8 @@ type CachedSpeech = SpeechResult & {
  * clip, hundreds of MB.
  */
 const MEMORY_MAX_BYTES = 32 * 1024 * 1024;
+/** Failed renders remembered (a page asking again gets the error, not a new try); past it the oldest go. */
+const ERRORS_KEPT = 500;
 
 export function createSpeechCache(
   options: { disk?: SpeechDisk; persist?: (key: string) => boolean; memoryMaxBytes?: number } = {},
@@ -38,6 +40,22 @@ export function createSpeechCache(
   const memoryMax = options.memoryMaxBytes ?? MEMORY_MAX_BYTES;
   /** Bytes of audio in ready entries. */
   let memoryBytes = 0;
+  /** Errors kept since the last sweep (`forgetOldErrors`). */
+  let newErrors = 0;
+
+  /** Every ERRORS_KEPT new errors: keep the newest ERRORS_KEPT. A voice server down all day fails every reply. */
+  function forgetOldErrors() {
+    newErrors = 0;
+    let extra = -ERRORS_KEPT;
+    for (const entry of entries.values()) if (entry.status === "error") extra += 1;
+    for (const [key, entry] of entries) {
+      if (extra <= 0) break;
+      if (entry.status === "error") {
+        entries.delete(key);
+        extra -= 1;
+      }
+    }
+  }
 
   /** Keep a ready clip, newest last (Map order), and drop the oldest past the bound. */
   function keep(key: string, result: SpeechResult) {
@@ -103,7 +121,10 @@ export function createSpeechCache(
         // Stopped, it's simply not made yet: the next ask renders it, and no error is kept for it.
         if (stillWanted()) {
           if (wasStopped(error)) entries.delete(messageId);
-          else entries.set(messageId, { status: "error", message: mapped.message });
+          else {
+            entries.set(messageId, { status: "error", message: mapped.message });
+            if (++newErrors >= ERRORS_KEPT) forgetOldErrors();
+          }
         }
         throw error;
       });

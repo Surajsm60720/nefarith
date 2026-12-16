@@ -1,7 +1,7 @@
 import { createSettingsStore, settingsEnvFrom } from "./settings.ts";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { Config } from "./config.ts";
 import { createGlossStore } from "./gloss.ts";
 import { createMemoryStore } from "./memory-store.ts";
@@ -123,9 +123,56 @@ const unique = (ids: string[]) => [...new Set(ids)];
  * `connectorAdapters`: the connectors this hub has (tests and throwaway hubs add made-up ones); the built-in ones by default.
  * `manifestFetch`: how connectors from manifest files reach their service (tests stand in for it); the fetch guard by default.
  */
+/** Distinct statements kept compiled; past it the one used longest ago goes (SQL built per call, like an IN list, stays bounded). */
+const STATEMENTS_KEPT = 300;
+
+/**
+ * `db.prepare` keeps what it compiles, by its SQL: a turn asks the same ~75 questions, and compiling
+ * one costs ~25 times running it (9 µs against 0.3 µs). Statements here are only ever run to the end
+ * at once (`get`, `all`, `run`; nothing holds an `iterate`), so handing out the same one is safe.
+ */
+function keepStatements(db: DatabaseSync): void {
+  const compile = db.prepare.bind(db);
+  const kept = new Map<string, StatementSync>();
+  db.prepare = ((sql: string) => {
+    let statement = kept.get(sql);
+    if (statement) {
+      kept.delete(sql);
+    } else {
+      statement = compile(sql);
+      if (kept.size >= STATEMENTS_KEPT) kept.delete(kept.keys().next().value!);
+    }
+    kept.set(sql, statement);
+    return statement;
+  }) as DatabaseSync["prepare"];
+}
+
+/**
+ * `read`'s answer, read again only after this connection wrote something (`total_changes()`). For
+ * questions asked many times a turn whose answer rarely changes, like the owner's names for the cast.
+ * Every write the hub makes goes through this one connection.
+ */
+function writeCount(db: DatabaseSync): number {
+  return (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+}
+
+function untilWrite<T>(db: DatabaseSync, read: () => T): () => T {
+  let seen = -1;
+  let value: T;
+  return () => {
+    const changes = writeCount(db);
+    if (changes !== seen) {
+      value = read();
+      seen = changes;
+    }
+    return value;
+  };
+}
+
 export function openDb(cfg: Config, opts: { connectorAdapters?: readonly ConnectorAdapter[]; manifestFetch?: ManifestFetch } = {}) {
   mkdirSync(cfg.dataDir, { recursive: true });
   const db = new DatabaseSync(cfg.dbPath);
+  keepStatements(db);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   db.exec(`
@@ -258,6 +305,24 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
     heldSaves: createHeldSaves(),
     /** Run `work` as one transaction: all of it lands or none of it. Not nestable. */
     inTransaction,
+    /** `read`, asked again only after a write (`untilWrite`). */
+    untilWrite: <T>(read: () => T) => untilWrite(db, read),
+    /** Rows this hub has written since it opened the database: unchanged means nothing changed. */
+    writeCount: () => writeCount(db),
+
+    /**
+     * Each visible chat's id and last activity, for reading other chats' state each turn
+     * (`riskElsewhere`): from the messages index, without counting every message like `listThreads`.
+     */
+    threadActivity(): { id: string; last_active_at: string }[] {
+      return db
+        .prepare(
+          `SELECT t.id, COALESCE((SELECT MAX(m.created_at) FROM messages m WHERE m.thread_id = t.id), t.created_at) AS last_active_at
+           FROM threads t
+           WHERE t.deleted_at IS NULL`,
+        )
+        .all() as { id: string; last_active_at: string }[];
+    },
 
     /** Chats the owner can see, newest activity first. Deleted ones never show. */
     listThreads(): ThreadSummary[] {
@@ -526,6 +591,19 @@ export function openDb(cfg: Config, opts: { connectorAdapters?: readonly Connect
            WHERE id = ? AND thread_id IN (SELECT id FROM threads WHERE deleted_at IS NULL)`,
         )
         .get(id) as Message | undefined;
+    },
+
+    /** The chat's newest message (listMessages' last), without reading the rest. */
+    lastMessage(threadId: string): Message | undefined {
+      return db
+        .prepare(
+          `SELECT id, thread_id, role, content, emotion, model, sentences, agent_id, source, mood, mood_intensity, mood_line, look, cut_off, created_at
+           FROM messages
+           WHERE thread_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT 1`,
+        )
+        .get(threadId) as Message | undefined;
     },
 
     lastAssistantMessage(threadId: string): Message | undefined {

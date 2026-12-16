@@ -401,7 +401,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     if (chat.filter((message) => message.role === "user").at(-1)?.text !== content) chat.push({ role: "user", text: content, at: new Date().toISOString() });
     const ownerTurns = chat.filter((message) => message.role === "user");
     const toChat = (threadId: string) => db.listMessages(threadId).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
-    const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, new Date()) });
+    const care = careFor(chat, { watchFrom: riskElsewhere(db.threadActivity(), toChat, thread.id, new Date()) });
     /**
      * A follow-up speaker in a group round answers after someone else already
      * did: the care hints are for whoever answered first (`chimeInCare`).

@@ -17,6 +17,23 @@ describe("db threads", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("reads a remembered answer again only after a write, and finds a chat's last message", () => {
+    let reads = 0;
+    const names = db.untilWrite(() => (reads++, db.memory.shortNames().length));
+    assert.equal(names(), 0);
+    assert.equal(names(), 0);
+    assert.equal(reads, 1);
+    const at = new Date().toISOString();
+    db.createThread("t-last", "Last", at);
+    assert.equal(names(), 0);
+    assert.equal(reads, 2);
+    assert.equal(db.lastMessage("t-last"), undefined);
+    for (const id of ["l1", "l2", "l3"]) db.addMessage({ id, thread_id: "t-last", role: "user", content: id, emotion: null, model: null, sentences: null, agent_id: null, created_at: at });
+    // Same second: the last one added, as listMessages ends.
+    assert.equal(db.lastMessage("t-last")!.id, "l3");
+    assert.equal(db.listMessages("t-last").at(-1)!.id, "l3");
+  });
+
   it("creates a thread, stores messages, and flips long session", () => {
     const now = new Date().toISOString();
     const thread = db.createThread("t1", "Hello", now);

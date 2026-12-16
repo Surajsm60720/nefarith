@@ -235,9 +235,10 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const liveSpeech = createLiveSpeech();
   // Turns read the owner's own wake phrases ("Sis" for Yuri) and the house reply
   // language from this hub's database, fresh each time, so a change counts from the next message.
-  useWakePhrases(() => wakePhrasesFrom(db.memory.wakePhrases()));
+  // Names are looked up many times a turn (42 short-name reads in one): read again only after a write.
+  useWakePhrases(db.untilWrite(() => wakePhrasesFrom(db.memory.wakePhrases())));
   // …and their own short names ("Elle" for Capella), for addressing and the companions' prompts.
-  useShortNames(() => shortNamesFrom(db.memory.shortNames()));
+  useShortNames(db.untilWrite(() => shortNamesFrom(db.memory.shortNames())));
   useHouseLanguage(() => db.settings.resolve().replyLanguage.value);
   const app = Fastify({ logger: false });
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));

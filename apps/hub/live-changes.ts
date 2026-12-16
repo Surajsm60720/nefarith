@@ -40,9 +40,14 @@ export function registerLiveChanges(app: FastifyInstance, deps: { db: Db; events
   let threads = threadSignatures();
   let memories = memorySignature();
   let reminders = reminderSignature();
+  /** Nothing written since the last look: nothing to compare (the lists are read whole). */
+  let writes = db.writeCount();
 
   const check = () => {
     try {
+      const count = db.writeCount();
+      if (count === writes) return;
+      writes = count;
       const nextThreads = threadSignatures();
       const changed = [...nextThreads].filter(([id, signature]) => threads.get(id) !== signature).map(([id]) => id);
       const removed = [...threads.keys()].filter((id) => !nextThreads.has(id));

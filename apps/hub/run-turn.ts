@@ -172,7 +172,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
    */
   function answerProposals(threadId: string, content: string, now: string) {
     const answered = { accepted: [] as MemoryNote[], rejected: [] as MemoryNote[] };
-    const last = db.listMessages(threadId).at(-1);
+    const last = db.lastMessage(threadId);
     if (last?.role !== "assistant" || !asksToRemember(last.content)) return answered;
     const waiting = db.memory.proposalsFrom([last.id]);
     if (!waiting.length) return answered;
@@ -257,7 +257,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
       });
       if (speaker.id === "capella") warmCapella();
       // Her reply, if one was kept: asking another companion something by name brings her in next.
-      const reply = db.listMessages(threadId).at(-1);
+      const reply = db.lastMessage(threadId);
       const kept = reply?.role === "assistant" && reply.agent_id === speaker.id ? reply.content : "";
       // She asked for a yes or no (a change read back, a memory offered, the hub's "Want me to turn the camera
       // on?" in her voice): nobody talks over the question.
@@ -281,7 +281,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     const at = new Date(nowMs());
     const toChat = (id: string) => db.listMessages(id).map((message) => ({ role: message.role, text: message.content, at: message.created_at }));
     const chat = [...toChat(thread.id), { role: "user" as const, text: content, at: at.toISOString() }];
-    const care = careFor(chat, { watchFrom: riskElsewhere(db.listThreads(), toChat, thread.id, at) });
+    const care = careFor(chat, { watchFrom: riskElsewhere(db.threadActivity(), toChat, thread.id, at) });
     return pickSpeakers({
       content,
       onStage,
@@ -333,7 +333,7 @@ export function createTurnRunner(deps: SpeakerTurnDeps) {
     /** What speakers before in this owner turn already did to memory and reminders, for the ones after. */
     const doneThisTurn: string[] = [];
     // Notes and reminders her last reply held for a yes (it read a file or the screen): kept on a plain yes now.
-    const lastBefore = db.listMessages(thread.id).at(-1);
+    const lastBefore = db.lastMessage(thread.id);
     if (lastBefore?.role === "assistant") {
       const held = db.heldSaves.answer(thread.id, lastBefore.id, content);
       for (const line of held.kept) doneThisTurn.push(`${line} (they said yes to it)`);
