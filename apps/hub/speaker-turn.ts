@@ -41,7 +41,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
-import { asConnectorCall, claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, writesReadBack } from "./connectors/tools.ts";
+import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -469,7 +469,20 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     const earlier = repeatGuard({ calm, shape, ownerText: content, ownerBefore, repliesBefore, roundSoFar });
     /** A connector change is asked for this turn (set once her toolbox is made): "Adding that now." isn't said before it's held. */
     let changeTurn: () => boolean = () => false;
-    const newGate = () => createDirectiveGate({ moodFor: speaker.id, earlier, changeTalk: () => changeTurn(), promisesChange: promisesChangeNow });
+    /** The hub will read back a change from this reply after her words (set once her toolbox is made). */
+    let hubReadsBack: (said: string) => boolean = () => false;
+    /** The reply made a connector call or got a refused tool result: the wide machinery patterns apply (set with her toolbox). */
+    let machineryRound: () => boolean = () => false;
+    const newGate = () =>
+      createDirectiveGate({
+        moodFor: speaker.id,
+        earlier,
+        changeTalk: () => changeTurn(),
+        promisesChange: promisesChangeNow,
+        holdToEnd: (sentence) => readBackSentence(sentence) || consentAskOnly(sentence),
+        dropHeld: (said) => hubReadsBack(said),
+        machineryRound: () => machineryRound(),
+      });
     let reader = createSpeechReader();
     let gate = newGate();
     /** Once the gate knows whether the reply opened with a mood line: fix the mood and tell the stage, before any words. */
@@ -577,13 +590,14 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       /** Words the hub added after hers (a change's read-back she didn't say word for word). */
       appendix?: string | null,
       /** Her sentences about a change with nothing behind it, dropped from what's kept (`changeCheck`). */
-      drop?: { claims: boolean; readBacks: boolean } | null,
+      drop?: { claims: boolean; readBacks: boolean; asks?: boolean } | null,
     ) => {
       // The gate kept the directive out of the visible text; read it from the raw stream.
       const parsed = parseHandoffDirective(gate.raw());
       // Keep the reply's own line breaks for reading; fall back to the spoken text.
+      // Her words were only a read-back and an ask the hub's read-back stands in for: nothing of hers is kept.
       let ownText =
-        displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || parseHandoffDirective(visibleText).cleanText;
+        displayText(parsed.cleanText.replace(LEAD_NAME_TAG, "")) || (gate.heldDropped().length ? "" : parseHandoffDirective(visibleText).cleanText);
       if (drop) {
         const kept = dropChangeWords(ownText, drop);
         if (kept !== ownText.trim()) {
@@ -979,6 +993,8 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       log.warn({ err: error }, "connectors line failed");
     }
     changeTurn = () => Boolean(connectorsLine) && connectorsBox.asksChange();
+    hubReadsBack = (said) => Boolean(connectorsBox.missingReadBack(said));
+    machineryRound = () => refusedThisTurn || connectorsBox.calls() > 0;
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -1132,7 +1148,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * have them, they're said after hers (and kept with her reply), so the yes is to exactly what runs.
      */
     const addReadBack = (said: string): string | null => {
-      const line = connectorsBox.missingReadBack(said);
+      // Her own ask, taken out because the hub reads it back, closes the hub's read-back in her words.
+      const ask = gate.heldDropped().filter((sentence) => consentAskOnly(sentence)).at(-1) ?? null;
+      const line = connectorsBox.missingReadBack(said, ask);
       if (!line) return null;
       emitStep(reader.flush());
       emitStep(reader.push(line));
@@ -1163,7 +1181,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * back (`appended`). Those sentences are dropped from what's kept; when nothing was queued or run, a plain
      * correction is said after her words.
      */
-    const changeCheck = (said: string, appended: boolean): { drop: { claims: boolean; readBacks: boolean }; correction: string | null } | null => {
+    const changeCheck = (said: string, appended: boolean): { drop: { claims: boolean; readBacks: boolean; asks: boolean }; correction: string | null } | null => {
       const { queued, ran } = connectorsBox.changes();
       const checked = changeTalk();
       const claims = checked && ran === 0 && claimsChange(said);
@@ -1171,7 +1189,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       // A promise to make it now, still with nothing behind it after the pass: kept, with the plain correction after.
       const promised = checked && queued === 0 && ran === 0 && promisesChange(said);
       if (!claims && !readBacks && !promised) return null;
-      return { drop: { claims, readBacks }, correction: checked && queued === 0 && ran === 0 ? NOTHING_CHANGED : null };
+      return { drop: { claims, readBacks, asks: appended && readBacks }, correction: checked && queued === 0 && ran === 0 ? NOTHING_CHANGED : null };
     };
     /** The hub's words after hers at the end of a reply: a read-back she didn't say, or the correction. */
     const closeReply = (said: string) => {
@@ -1431,7 +1449,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           const rest = gate.finish(cutAtCap);
           settleMood();
           // Nothing but a mood line: no empty bubble, no empty speech. Its tokens were billed: kept for the retry's log.
-          if (!gate.raw().trim()) {
+          if (!gate.raw().trim() && !gate.heldDropped().length) {
             carried.push(...(extra.requests ?? []));
             onlyMood = true;
             return;
@@ -1583,7 +1601,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
       ).text;
       const unrefused = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
       // Her machinery said out loud never stays (reply-filter.ts `isMachineryTalk`), nor a promise of a change that isn't held.
-      const spoken = dropSentencesWhere(unrefused, true, 0, (sentence) => isMachineryTalk(sentence) || (changeTurn() && promisesChangeNow(sentence))).text;
+      const spoken = dropSentencesWhere(unrefused, true, 0, (sentence) => isMachineryTalk(sentence, machineryRound()) || (changeTurn() && promisesChangeNow(sentence))).text;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) {
         const done = connectorsBox.doneLines();

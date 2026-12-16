@@ -56,14 +56,15 @@ describe("adding a LifeOS event, one question at a time", () => {
     const kind = await turn("Genshin, an in-game event", add({ subCategory: "genshin", eventType: "in-game event" }), "When?");
     assert.match(kind.results[0]!.content, /Ask them only this, in a few words of your own: “When does it start/);
 
-    // Everything LifeOS supports for it, in one question.
-    const when = await turn("tomorrow at 6pm", add({ start: "2026-12-09 6pm" }), "How long, does it repeat, and a reminder?");
-    assert.match(when.results[0]!.content, /“How long does it last\?” “Does it repeat .*” “Want a reminder for it\?/);
+    // 16 Dec review: what LifeOS supports but doesn't need is never asked. One read-back says each default.
+    const when = await turn("tomorrow at 6pm", add({ start: "2026-12-09 6pm" }), "Shall I?");
+    assert.equal(when.results[0]!.status, "pending");
+    assert.match(when.results[0]!.content, /Add “Ley line”, Wed 9 Dec 18:00, Genshin Impact, in-game event, one-off, no reminder, no note; LifeOS adds it when it next opens/);
 
-    // She forgets to send the repeat they answered no to: it isn't asked again.
-    const readBack = await turn("an hour, it doesn't repeat, and 30 minutes before", add({ duration: "1h", reminders: "30 minutes before" }), "Shall I?");
-    assert.equal(readBack.results[0]!.status, "pending");
-    assert.match(readBack.results[0]!.content, /Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, a reminder 30 min before the start; LifeOS adds it when it next opens/);
+    // A correction to it ("an hour, and remind me 30 minutes before") is one new read-back.
+    const readBack = await turn("make it an hour, and remind me 30 minutes before", add({ duration: "1h", reminders: "30 minutes before" }), "Shall I?");
+    assert.equal(readBack.results[0]!.status, "pending", readBack.results[0]!.content);
+    assert.match(readBack.results[0]!.content, /Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, one-off, a reminder 30 min before the start, no note; LifeOS adds it when it next opens/);
     assert.deepEqual(pending(), []);
 
     await turn("yep that's right", null, "Sent.");
@@ -90,8 +91,10 @@ describe("adding a LifeOS event, one question at a time", () => {
     await turn("I want to add something to my LifeOS", add({}), "What's it called?");
     const stopped = await turn("never mind", null, "Okay.");
     assert.doesNotMatch(stopped.context, /filling in a LifeOS event/);
-    const again = await turn("add an event to LifeOS", add({ title: "Dentist", category: "irl", start: "2026-12-10T10:00", durationSeconds: 1800 }), "Repeat?");
-    assert.match(again.results[0]!.content, /“Does it repeat/);
+    const again = await turn("add an event to LifeOS", add({ title: "Dentist", category: "irl", start: "2026-12-10T10:00", durationSeconds: 1800 }), "Shall I?");
+    // Nothing optional is asked: the one read-back says each default (and the length she made up isn't kept).
+    assert.equal(again.results[0]!.status, "pending");
+    assert.match(again.results[0]!.content, /Add “Dentist”, Thu 10 Dec 10:00, IRL, no place, no expenses, one-off, no reminder, no note;/);
     assert.doesNotMatch(again.results[0]!.content, /What's it called/);
   });
 });

@@ -106,7 +106,8 @@ describe("connector changes through a whole turn", () => {
     script.push({ calls: [invoke("add", { title: "Lunch with Sam", when: "Mon 7 Dec 13:00–14:00" })], words: "mood happy 0.5\nSure, lunch with Sam it is. Shall I?" });
     const asked = await say("add lunch with Sam tomorrow at 1");
     assert.equal(rounds[1]!.results[0]!.status, "pending");
-    assert.match(asked.saved, /Add “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Calendar\. Go ahead\?$/);
+    // Her "Shall I?" waited for the end and closes the hub's read-back: one read-back, one ask (16 Dec review, item 10).
+    assert.equal(asked.saved, "Sure, lunch with Sam it is.\nAdd “Lunch with Sam”, Mon 7 Dec 13:00–14:00, in Fake Calendar. Shall I?");
     assert.ok(asked.sentences.some((text) => text.includes("Lunch with Sam”, Mon 7 Dec 13:00–14:00")), asked.sentences.join(" | "));
     assert.equal(added.length, 0);
 

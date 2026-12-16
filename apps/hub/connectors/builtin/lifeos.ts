@@ -390,30 +390,34 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
   }
 
   /**
-   * What she filled in that their words never mention: a repeat, a reminder, a cost, a length (review, 14 Dec).
-   * `answered`: the fields the hub asked about in an earlier turn, when their latest words carry a number or a
-   * time ("9 pm", "30") as the answer to it.
+   * What she filled in that their words never give, each on its own evidence (review, 14 and 16 Dec): a repeat
+   * needs a word for one ("weekly", 「毎週」); a reminder needs a word for one and when ("30 minutes before", "at
+   * 9pm", 「30分前に通知」); a cost a word for money; a length a word for how long. Never just any number.
    */
-  function unsaidExtras(input: AddParams, words: readonly string[], answered: ReadonlySet<string> = new Set()): string[] {
-    const text = words.join("\n");
+  function unsaidExtras(input: AddParams, words: readonly string[]): string[] {
+    const text = words.join("\n").replace(/[’‘]/g, "'");
     const unsaid: string[] = [];
     const has = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0) && value !== "";
     if (has(input.recurrence) && !/\b(?:repeat\w*|every|daily|weekly|monthly|yearly|each|weekdays?|weekends?|recurring)\b|毎|繰り返/i.test(text)) unsaid.push("repeat");
-    if (has(input.notifications) && !answered.has("notifications") && !/\b(?:remind\w*|notif\w*|alerts?|alarms?|ping|before|early|prior|(?<!go\s)ahead)\b|リマインド|通知|前/i.test(text)) unsaid.push("reminder");
-    if (has(input.expenses) && !answered.has("expenses") && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
+    if (has(input.notifications) && !(REMINDER_WORD.test(text) && REMINDER_WHEN.test(text))) unsaid.push("reminder");
+    if (has(input.expenses) && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
     const timed = input.isAllDay !== true && !/^\d{4}-\d{2}-\d{2}$/.test(input.start ?? "");
-    if (timed && (has(input.durationSeconds) || has(input.end)) && !answered.has("durationSeconds") && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分|まで/i.test(text)) unsaid.push("length");
+    if (timed && (has(input.durationSeconds) || has(input.end)) && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分間|まで/i.test(text)) unsaid.push("length");
     return unsaid;
   }
+  /** A word for a reminder ("remind me", "a notification", 「通知」). */
+  const REMINDER_WORD = /\b(?:remind\w*|notif\w*|alerts?|alarms?|ping)\b|リマインド|リマインダー|通知|アラーム/i;
+  /** When it goes off: a clock time, an amount before or after, or the start ("30 minutes before", "at 9pm", 「30分前」). */
+  const REMINDER_WHEN =
+    /\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\b\d{1,2}:\d{2}\b|\b(?:\d+|an?|one|two|five|ten|fifteen|twenty|thirty|half\s+an?)\s*(?:min(?:ute)?s?|hours?|hrs?|h|days?)\b|\b(?:before|prior|early|in\s+advance|at\s+the\s+start|when\s+it\s+starts|(?<!go\s)ahead)\b|\d+\s*(?:分|時間|日)前|\d+時|開始時|始まる(?:とき|時)/i;
 
-  /** The fields an unsaid extra lives in, and what it is when they don't want it. */
-  const EXTRA_FIELDS: Record<string, { keys: (keyof AddParams)[]; declined: unknown; en?: string; ja?: string }> = {
-    repeat: { keys: ["recurrence"], declined: null, en: "one-off", ja: "一回きり" },
-    reminder: { keys: ["notifications"], declined: [], en: "no reminder", ja: "通知なし" },
-    cost: { keys: ["expenses"], declined: null, en: "no expenses", ja: "費用なし" },
+  /** What each extra is when it's none. */
+  const EXTRA_FIELDS: Record<string, { keys: (keyof AddParams)[]; declined: unknown }> = {
+    repeat: { keys: ["recurrence"], declined: null },
+    reminder: { keys: ["notifications"], declined: [] },
+    cost: { keys: ["expenses"], declined: null },
     length: { keys: ["durationSeconds", "end"], declined: undefined },
   };
-  const EXTRA_ASKED: Record<string, string> = { repeat: "recurrence", reminder: "notifications", cost: "expenses", length: "durationSeconds" };
 
   /** Words a note may hold that only restate the event or answers to the hub's questions ("one-off, no reminder"). */
   const NOTE_FILLER = new Set(
@@ -439,10 +443,12 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const latin = latinWords(flat).filter((word) => !own.has(word) && !NOTE_FILLER.has(word) && !/^\d+$/.test(word));
     let cjk = flat.replace(/[\p{Script=Latin}\p{N}\p{P}\p{S}\s]+/gu, " ");
     for (const value of restates) if (value) cjk = cjk.split(value).join(" ");
-    const runs = cjk.replace(NOTE_FILLER_JA, " ").split(/\s+/).filter((run) => run.length > 1);
+    // A one-character run counts when it's a word (「傘」), not a particle left over (「て」).
+    const runs = cjk.replace(NOTE_FILLER_JA, " ").split(/\s+/).filter((run) => run.length > 1 || /[\p{Script=Han}\p{Script=Katakana}]/u.test(run));
     if (!latin.length && !runs.length) return "";
     const theirs = words.join("");
     const hits = latin.filter((word) => said.has(word)).length + runs.filter((run) => {
+      if (run.length === 1) return theirs.includes(run);
       const pairs = bigrams(run);
       return pairs.filter((pair) => theirs.includes(pair)).length * 2 >= pairs.length;
     }).length;
@@ -474,19 +480,12 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const reparsed = addEventInput.safeParse(merged);
     if (!reparsed.success) throw new LifeosRefused("Not read back: those details didn't fit together. Call add_event again with every detail they've given.");
     const input: AddParams = { ...reparsed.data, category: impliedCategory(reparsed.data, enums) ?? reparsed.data.category };
-    // Asked in an earlier turn, and their latest words carry a number or a time: that's their answer to it.
-    const askedBefore = new Set(draft ? [...draft.asked].filter((field) => (draft.askedTurn.get(field) ?? -1) < draft.turn) : []);
-    const latest = words.at(-1) ?? "";
-    const answered = new Set(/\d|[一二三四五六七八九十]+(?:時|分)|\b(?:noon|midnight|an?\s+hour|half\s+an\s+hour)\b/i.test(latest) ? [...askedBefore] : []);
-    const dropped: string[] = [];
-    // Only in a chat, with their words to hold it to (the routes and tests send none).
-    for (const extra of words.length ? unsaidExtras(input, words, answered) : []) {
+    // Only in a chat, with their words to hold it to (the routes and tests send none): what they never gave is none,
+    // and the read-back says so.
+    for (const extra of words.length ? unsaidExtras(input, words) : []) {
       const spec = EXTRA_FIELDS[extra]!;
-      // Not asked yet: the hub asks it. Asked before: their answer didn't give it, so it's none.
-      const asked = !draft || askedBefore.has(EXTRA_ASKED[extra] as never);
-      for (const key of spec.keys) (input as Record<string, unknown>)[key] = asked ? spec.declined : undefined;
-      if (draft) for (const key of spec.keys) draft.params[key] = asked ? spec.declined : undefined;
-      if (asked && spec.en) dropped.push(extra);
+      for (const key of spec.keys) (input as Record<string, unknown>)[key] = spec.declined;
+      if (draft) for (const key of spec.keys) draft.params[key] = spec.declined;
     }
     if (draft) {
       const asks = drafts.questions(draft, input, enums, words);
@@ -497,13 +496,14 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
       }
       drafts.complete(draft);
     }
-    const notes = input.notes === undefined || !words.length ? undefined : ownNote(input.notes, words, [input.title ?? "", input.subCategory ?? "", input.eventType ?? "", input.eventType ? typeWords(input.eventType) : "", input.category ?? ""]);
+    // A note is theirs when its words are: this message, every answer in the draft, or what they said just before it.
+    const noteWords = [...words, ...(draft?.words ?? []), ...(draft?.before ?? [])];
+    const notes = input.notes === undefined || !words.length ? undefined : ownNote(input.notes, noteWords, [input.title ?? "", input.subCategory ?? "", input.eventType ?? "", input.eventType ? typeWords(input.eventType) : "", input.category ?? ""]);
     const kept: AddParams = notes === undefined ? input : { ...input, notes };
     const { whole } = addFields(kept, enums, tz());
-    const readBack = [addReadBack(whole, tz()), ...dropped.map((extra) => EXTRA_FIELDS[extra]!.en!)].join(", ");
-    const japanese = inJapanese(ctx);
-    const said = japanese ? `${addReadBackJa(whole, tz(), dropped.map((extra) => EXTRA_FIELDS[extra]!.ja!))}。${WAITS_JA}。` : `${readBack}; ${WAITS}.`;
-    const unsaid = unsaidExtras(kept, words, answered);
+    const readBack = addReadBack(whole, tz());
+    const said = inJapanese(ctx) ? `${addReadBackJa(whole, tz())}。${WAITS_JA}。` : `${readBack}; ${WAITS}.`;
+    const unsaid = unsaidExtras(kept, words);
     const target: ChangeTarget = {
       title: whole.title,
       today: dayOf(now(), tz()),

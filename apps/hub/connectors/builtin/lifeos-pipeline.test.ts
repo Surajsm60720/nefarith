@@ -75,7 +75,7 @@ describe("checking a whole event before it's sent", () => {
       { triggerKind: "relativeToStart", triggerInterval: -1800, messageTemplate: "Reminder: {title}", isActive: true },
       { triggerKind: "ifNotCompletedBy", triggerDate: "2026-12-09T15:30:00Z", messageTemplate: "Reminder: {title}", isActive: true },
     ]);
-    assert.match(addReadBack(whole, TZ), /repeating every week, reminders 30 min before the start and at 21:00 if not done$/);
+    assert.match(addReadBack(whole, TZ), /repeating every week, reminders 30 min before the start and at 21:00 if not done, no note$/);
   });
 
   it("puts an all-day event at their midnight, whatever time came with it", () => {
@@ -102,40 +102,30 @@ describe("checking a whole event before it's sent", () => {
 describe("one question at a time", () => {
   const ask = (params: Record<string, unknown>, asked = new Set<never>()) => nextQuestion(addEventInput.parse(params), enums, asked)?.field ?? null;
 
-  it("asks what LifeOS needs first, then what it supports, in order", () => {
+  it("asks only what LifeOS needs, in order; never what it supports (16 Dec review: no yes/no questions for optional details)", () => {
     assert.equal(ask({}), "title");
     assert.equal(ask({ title: "x" }), "category");
     assert.equal(ask({ title: "x", category: "game" }), "subCategory");
     assert.equal(ask({ title: "x", subCategory: "Genshin Impact" }), "eventType");
     assert.equal(ask({ title: "x", subCategory: "Other" }), "start");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09T10:00" }), "durationSeconds");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09" }), "recurrence");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09", recurrence: null }), "notifications");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09", recurrence: null, notifications: [] }), "locations");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09", recurrence: null, notifications: [], locations: [] }), "expenses");
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09", recurrence: null, notifications: [], locations: [], expenses: null }), null);
-    // Entertainment takes no reminder; a game without reminders in LifeOS ("Other") isn't asked one.
-    assert.equal(ask({ title: "x", category: "entertainment", subCategory: "Anime", start: "2026-12-09", recurrence: null }), null);
-    assert.equal(ask({ title: "x", subCategory: "Other", start: "2026-12-09", recurrence: "weekly" }), null);
-    // A repeating IRL event isn't asked about expenses (LifeOS keeps them for one-off plans).
-    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09", recurrence: "weekly", notifications: [], locations: [] }), null);
+    // A length, a repeat, a reminder, a place, expenses: never asked. The read-back says what each will be.
+    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09T10:00" }), null);
+    assert.equal(ask({ title: "x", category: "irl", start: "2026-12-09" }), null);
+    assert.equal(ask({ title: "x", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-09" }), null);
   });
 
-  it("never asks an optional detail twice: a second call without it means they didn't want it", () => {
+  it("never reads a later call without a detail as their no, and never asks it", () => {
     let t = 0;
     const drafts = createLifeosDrafts(() => t);
     const first = drafts.merge("t1", "nef", { title: "Gym", category: "irl", start: "2026-12-09T07:00" });
-    const q1 = nextQuestion(addEventInput.parse(first.params), enums, first.draft!.asked)!;
-    assert.equal(q1.field, "durationSeconds");
-    assert.match(questionWords(q1), /For anything they don't want, call again with durationSeconds: null/);
-    drafts.asking(first.draft!, q1);
-    // Their answer is the next owner turn: a call in it without the field means they didn't want it.
+    assert.equal(nextQuestion(addEventInput.parse(first.params), enums, first.draft!.asked), null);
     drafts.newTurn(first.draft!);
     t += 1000;
     const second = drafts.merge("t1", "nef", {});
     assert.equal(second.params.title, "Gym");
-    assert.equal(second.params.durationSeconds, null);
-    assert.equal(nextQuestion(addEventInput.parse(second.params), enums, second.draft!.asked)!.field, "recurrence");
+    // Not set: the read-back says "no reminder" from LifeOS's own default, never from a yes read as none.
+    assert.equal(second.params.durationSeconds, undefined);
+    assert.equal(second.params.notifications, undefined);
     // A different title is another event: nothing carries over.
     const other = drafts.merge("t1", "nef", { title: "Dentist" });
     assert.equal(other.params.start, undefined);

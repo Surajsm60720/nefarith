@@ -591,14 +591,20 @@ export function reminderWords(reminders: readonly IntentReminder[] | undefined, 
   return `${reminders.length === 1 ? "a reminder" : "reminders"} ${reminders.map(one).join(" and ")}`;
 }
 
-/** A new event, read back in one sentence: title, when, kind, and any place, expenses, repeat and notes. */
+/**
+ * A new event, read back in one sentence: title, when, kind, then every detail that runs, said even when it's none
+ * ("one-off, no reminder, no note"; IRL: "no place, no expenses"), so a bare yes is to exactly that (16 Dec review).
+ */
 export function addReadBack(whole: Whole, timeZone: string): string {
   const parts = [`Add ${quote(whole.title)}, ${whenWords(whole, timeZone)}`, kindWords(whole)];
+  const irl = whole.category === "irl";
   if (whole.locations.length) parts.push(`at ${placeWords(whole.locations)}`);
+  else if (irl) parts.push("no place");
   if (whole.expenses) parts.push(`expenses ${expenseWords(whole.expenses)}`);
-  if (whole.recurrence) parts.push(`repeating ${repeatWords(whole.recurrence)}`);
-  if (whole.notifications?.length) parts.push(reminderWords(whole.notifications, timeZone));
-  if (whole.notes) parts.push(`note ${quote(clip(whole.notes, 80))}`);
+  else if (irl && !whole.recurrence) parts.push("no expenses");
+  parts.push(whole.recurrence ? `repeating ${repeatWords(whole.recurrence)}` : "one-off");
+  parts.push(whole.notifications?.length ? reminderWords(whole.notifications, timeZone) : "no reminder");
+  parts.push(whole.notes ? `note ${quote(clip(whole.notes, 80))}` : "no note");
   return parts.join(", ");
 }
 

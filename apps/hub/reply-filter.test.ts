@@ -3,11 +3,11 @@ import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
 import { promisesChangeNow } from "./connectors/tools.ts";
-import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, isMachineryTalk, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels, stripUuids, uuidHold } from "./reply-filter.ts";
+import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, isMachineryTalk, opensLikeMachinery, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels, stripUuids, uuidHold } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
-function gated(text: string, agentId: string, size: number): string {
-  const gate = createDirectiveGate({ moodFor: agentId });
+function gated(text: string, agentId: string, size: number, machineryRound = false): string {
+  const gate = createDirectiveGate({ moodFor: agentId, machineryRound: () => machineryRound });
   let out = "";
   for (let i = 0; i < text.length; i += size) out += gate.push(text.slice(i, i + size));
   return out + gate.finish();
@@ -720,9 +720,55 @@ describe("her machinery is never said (16 Dec, a real-model run)", () => {
   for (const [agent, text, want] of replies) {
     it(`streams without it: ${text.slice(0, 40)}`, () => {
       // A line taken out leaves its line break, as the kept reply's display text closes up (sentences.ts `displayText`).
-      for (const size of [1, 3, 7, 1000]) assert.equal(gated(`mood calm 0.4\n${text}`, agent, size).replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim(), want, `chunk ${size}`);
+      // These replies made a connector call: the wide patterns apply.
+      for (const size of [1, 3, 7, 1000]) assert.equal(gated(`mood calm 0.4\n${text}`, agent, size, true).replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim(), want, `chunk ${size}`);
     });
   }
+
+  // 16 Dec review: the owner is a developer. Outside a connector round, only the hub's own words go.
+  const developer = [
+    "The request failed because the JSON payload was invalid.",
+    "You're calling get_user twice, that's the bug.",
+    "APIの呼び出しが失敗したんだね。",
+    "The field trip was wrong about the date.",
+    "The schema doesn't take that field, so the insert failed.",
+    "Retrying with the right parameters should fix the 400.",
+    "The user didn't get the email because the payload was wrong.",
+    "Your instructions say to run the migration first.",
+    "ハブのポートが変わったんだね。",
+    "The context menu is broken.",
+  ];
+  for (const sentence of developer) it(`keeps outside a connector round: ${sentence}`, () => assert.equal(isMachineryTalk(sentence, false), false));
+  it("keeps the field trip and her owner's instructions even in a connector round", () => {
+    assert.equal(isMachineryTalk("The field trip was wrong about the date."), false);
+    assert.equal(isMachineryTalk("Your instructions say to run the migration first."), false);
+    assert.equal(isMachineryTalk("You're calling get_user twice, that's the bug."), false);
+    assert.equal(isMachineryTalk("ハブのポートが変わったんだね。"), false);
+  });
+  it("still drops the hub's own words outside a connector round", () => {
+    for (const sentence of ["The context says to confirm the pending change once, now, so I'm calling it.", "Okay. Calling add_event now with a one-off.", "The hub will ask you to confirm it.", "ハブが読み上げるから、はいって言ってね。", "I need to confirm the pending Lantern Rite change first, since you said yes."]) {
+      assert.equal(isMachineryTalk(sentence, false), true, sentence);
+    }
+  });
+  it("streams a coding chat after a memory call untouched", () => {
+    const text = "Okay, saved that.\nThe request failed because the JSON payload was invalid. You're calling get_user twice, that's the bug. The field trip was wrong about the date.\nAPIの呼び出しが失敗したんだね。";
+    for (const size of [1, 3, 7, 1000]) {
+      const gate = createDirectiveGate({ moodFor: "nef", machineryRound: () => false });
+      let out = "";
+      const whole = `mood calm 0.4\n${text}`;
+      for (let i = 0; i < whole.length; i += size) {
+        out += gate.push(whole.slice(i, i + size));
+        if (i === 0) gate.noteToolRound();
+      }
+      assert.equal((out + gate.finish()).trim(), text, `chunk ${size}`);
+    }
+  });
+  it("a connector round's request opener needs the hub's words: \"The request failed…\" alone still goes only by its machinery words", () => {
+    assert.equal(opensLikeMachinery("The request is pending your go-ahead."), true);
+    assert.equal(opensLikeMachinery("The request for the venue came back."), false);
+    assert.equal(opensLikeMachinery("The owner of that café said they're closing early."), false);
+    assert.equal(opensLikeMachinery("The request failed.", false), false);
+  });
 
   it("in a turn that asks for a change, drops her promise to make it now, in English and Japanese", () => {
     const run = (text: string, size: number) => {

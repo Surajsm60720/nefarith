@@ -7,6 +7,7 @@ import { REMINDER_TOOLS } from "./reminders.ts";
 import { APP_TOOLS } from "./app-actions.ts";
 import { NOTE_TOOLS } from "./note-tools.ts";
 import { CONNECTOR_TOOLS } from "./connectors/tools.ts";
+import { voicesAsk } from "./connectors/builtin/lifeos-draft.ts";
 
 /**
  * Memory writes as real tool calls. The model calls a tool; the hub applies
@@ -123,9 +124,10 @@ export type ToolOutcome = {
   change?: boolean;
   /**
    * Nothing new for her to say: a question she has already asked in this reply (a LifeOS add called again in the
-   * same reply). Once her words have asked something, the reply ends here (16 Dec: the question asked twice).
+   * same reply), as the hub's questions. Once her words have asked one of them (its key words in a sentence that
+   * asks), the reply ends here (16 Dec: the question asked twice). A question she never voiced doesn't count.
    */
-  askedAlready?: boolean;
+  askedAlready?: string[];
 };
 /**
  * One round of tool calls: a result per call, and what happens next.
@@ -533,7 +535,7 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
  */
 export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
   if (!spokenSoFar.trim()) return false;
-  if (outcomes.every((outcome) => outcome.askedAlready) && /[?？]/.test(spokenSoFar)) return true;
+  if (outcomes.every((outcome) => outcome.askedAlready?.length && outcome.askedAlready.some((question) => voicesAsk(question, spokenSoFar)))) return true;
   return outcomes.every((outcome) =>
     outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" || outcome.status === "read" || outcome.status === "declined" || outcome.status === "pending" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
   );

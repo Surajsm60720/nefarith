@@ -51,6 +51,8 @@ export type Draft = {
   askedNow?: { turn: number; questions: Set<string> };
   /** Read back: the questions are over. */
   done?: boolean;
+  /** What they said just before asking for the add (a note dictated first): only a note's words are read from it. */
+  before?: string[];
   at: number;
 };
 
@@ -154,21 +156,10 @@ function nextQuestions(
     const type = typed && params.eventType ? matchEnum(params.eventType, enums.gameEventTypes, "types") : null;
     if (type) check("eventType", type, "types", `Is it ${/^[aeiou]/i.test(typeWords(type)) ? "an" : "a"} ${typeWords(type)}, or another kind of event?`);
   }
-  if (needed.length) return [...needed, ...checks];
-  return [...checks, ...optionalQuestions(params, enums, asked, cat)];
-}
-
-function optionalQuestions(params: AddParams, enums: Enums, asked: ReadonlySet<DraftField>, cat: string | null): Ask[] {
-  if (!params.start) return [];
-  const optional = (field: DraftField, question: string): Ask | null => (asked.has(field) || params[field as keyof AddParams] !== undefined ? null : { field, question, optional: true });
-  const timed = params.isAllDay !== true && !/^\d{4}-\d{2}-\d{2}$/.test(params.start);
-  return [
-    timed && params.end === undefined ? optional("durationSeconds", "How long does it last?") : null,
-    optional("recurrence", "Does it repeat (every day, every week, every month…), or is it a one-off?"),
-    remindable(cat ?? undefined, params.subCategory, enums) ? optional("notifications", "Want a reminder for it? Like 30 minutes before, or at 9 pm that day.") : null,
-    cat === "irl" ? optional("locations", "Where is it? (Or nowhere in particular.)") : null,
-    cat === "irl" && !params.recurrence ? optional("expenses", "Any costs to track for it?") : null,
-  ].filter((ask): ask is Ask => ask !== null);
+  // What LifeOS supports but doesn't need (a length, a repeat, a reminder, a place, expenses, a note) is never asked:
+  // the read-back says what each will be ("one-off, no reminder"), and a bare yes means exactly that (16 Dec review).
+  void asked;
+  return [...needed, ...checks];
 }
 
 /** Her refusal for what's still missing: one short question with all of it, nothing else. */
@@ -191,6 +182,39 @@ export function questionWords(next: Ask | readonly Ask[]): string {
  */
 export function askedAgainWords(asks: readonly Ask[]): string {
   return `Not read back yet. You already have this question from another call in this reply: ${asks.map((ask) => `“${ask.question}”`).join(" ")} Ask it once only, as one short question; don't ask it a second time, don't say what isn't added yet, and don't call add_event again in this reply. When they answer, call it with their answer.`;
+}
+
+/** A question of the hub's (`nextQuestions`), by what it asks: her words for it in English and Japanese. */
+const ASK_WORDS: [RegExp, RegExp][] = [
+  [/what's it called/i, /\b(?:called|name|title)\b|名前|タイトル|何て|なんて/i],
+  [/IRL plan, a game event/i, /\b(?:irl|game|watch|read|plan)\b|ゲーム|リアル|予定|観る|見る|読む/i],
+  [/which game/i, /\b(?:game|which)\b|ゲーム|どの|どれ/i],
+  [/^what kind:/i, /\b(?:kind|which|show|anime|book|manga|series)\b|種類|どの|どれ|アニメ|本|漫画/i],
+  [/what kind of event/i, /\b(?:kind|event|banner|livestream|update|dailies|weeklies)\b|種類|イベント|バナー|ガチャ|配信|デイリー|ウィークリー/i],
+  [/when does it start/i, /\b(?:when|day|date|time|start|starts|o'clock|all\s+day)\b|いつ|何日|何時|日にち|時間|終日|始ま/i],
+  [/^is that /i, /\b(?:that|right|correct|game)\b|合って|それ|ゲーム|で(?:いい|あって)/i],
+  [/^is it an? /i, /\b(?:kind|type|event|that|right)\b|種類|イベント|合って|それ/i],
+];
+
+/**
+ * Her words so far have asked this question of the hub's: a sentence of hers that asks (?/？) with its key words
+ * ("When does it start" → when, day, time / いつ, 何日). A question she never voiced doesn't count (16 Dec review).
+ */
+export function voicesAsk(question: string, spoken: string): boolean {
+  const asking = spoken.split(/(?<=[.!?。！？])\s*|\n+/).filter((sentence) => /[?？]\s*$/.test(sentence.trim()));
+  if (!asking.length) return false;
+  const words = ASK_WORDS.find(([which]) => which.test(question))?.[1];
+  if (words) return asking.some((sentence) => words.test(sentence));
+  // A question the table doesn't know: one of its own words (four letters or more) in her asking sentence.
+  const own = (question.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((word) => !["that", "what", "when", "which", "does", "with", "this", "your", "they"].includes(word));
+  return asking.some((sentence) => own.some((word) => sentence.toLowerCase().includes(word)));
+}
+
+/** The hub's questions quoted in `askedAgainWords`, read back out of its words. */
+export function askedAgainQuestions(content: string): string[] | null {
+  if (!/You already have this question from another call in this reply/.test(content)) return null;
+  const quoted = content.slice(content.indexOf("in this reply:"), content.indexOf(" Ask it once only")).match(/“[^”]+”/g) ?? [];
+  return quoted.map((quote) => quote.slice(1, -1));
 }
 
 /** What their words already said no to, about details LifeOS asks ("it's a one-off", "no need for any reminders", 「通知はいらない」). */
@@ -232,6 +256,11 @@ export function createLifeosDrafts(now: () => number = Date.now) {
       return draft && !draft.done ? draft : null;
     },
 
+    /** The draft last read back (kept DONE_MS for a fix to it), or one still being filled in. */
+    recent(threadId: string | null | undefined, agent: string | null | undefined): Draft | null {
+      return live(keyOf(threadId, agent));
+    },
+
     /** Their message wasn't an answer to her question: the next one isn't read as one either. */
     movedOn(threadId: string | null | undefined, agent: string | null | undefined): void {
       const draft = live(keyOf(threadId, agent));
@@ -264,8 +293,6 @@ export function createLifeosDrafts(now: () => number = Date.now) {
         drafts.set(key, draft);
       }
       const merged: Record<string, unknown> = { ...draft.params, ...given };
-      // Asked in an earlier turn and still not given: they didn't want it. Asked in this turn: not answered yet.
-      for (const field of draft.asked) if (merged[field] === undefined && field in DECLINED && (draft.askedTurn.get(field) ?? -1) < draft.turn) merged[field] = DECLINED[field];
       // What their own words said no to ("it's a one-off", "no need for any reminders") is their answer.
       for (const field of saidNo([...draft.words, ...words])) if (merged[field] === undefined && field in DECLINED) merged[field] = DECLINED[field];
       draft.params = merged;
@@ -274,11 +301,11 @@ export function createLifeosDrafts(now: () => number = Date.now) {
     },
 
     /** They just asked to add an event: a fresh draft, with their words. */
-    start(threadId: string | null | undefined, agent: string | null | undefined, text: string): void {
+    start(threadId: string | null | undefined, agent: string | null | undefined, text: string, before: readonly string[] = []): void {
       const key = keyOf(threadId, agent);
       // Her next message answers it, whether or not she called add_event yet (14 Dec: she asked herself, and the
       // details that came back weren't taken as answers).
-      if (key) drafts.set(key, { ...fresh(), words: text.trim() ? [text] : [], last: "title" });
+      if (key) drafts.set(key, { ...fresh(), words: text.trim() ? [text] : [], last: "title", before: before.filter((line) => line.trim()).slice(-2) });
     },
 
     /** She is asking these next (one question). */
@@ -358,20 +385,23 @@ const EN_START = new RegExp(
     String.raw`\b(?:new|a\s+new|another)\s+li(?:fe|ve)\s?os\s+(?:event|entry|plan)\b`,
     String.raw`\bli(?:fe|ve)\s?os\s+(?:event|entry)\b.*\b(?:add|create|make|new)\b`,
     String.raw`\b(?:add|create|make)\s+(?:an?\s+)?li(?:fe|ve)\s?os\s+(?:event|entry|plan)\b`,
+    // "add a Genshin banner window called Lantern Rite tomorrow to LifeOS": the ask opens its sentence, LifeOS where it goes.
+    String.raw`(?:^|[.!?]\s+)(?:(?:ok(?:ay)?|hey|hmm+|um+|so|also|and|please|pls|can\s+you|could\s+you|would\s+you)[,]?\s+)*(?:add|put|create|schedule|log|enter)\s+[^.!?]{1,160}?\b(?:to|in|into|on|onto)\s+(?:my\s+|the\s+)?li(?:fe|ve)\s?os\b`,
   ].join("|"),
   "i",
 );
-const JP_START = /LifeOS|ライフOS/i;
-const JP_ADD = /(?:追加|入れ|登録|作)/;
-const JP_ADD_ASK = /(?:追加|登録)(?:して|しといて|しておいて|お願い|を?頼む|しよう)|入れて(?:おいて|ほしい|くれ|ね|。|$)|入れといて/;
+const JP_DESTINATION = /(?:LifeOS|ライフOS)(?:に|へ).{0,6}(?:追加|入れ|登録)/i;
 
 export function startsLifeosAdd(text: string): boolean {
   const flat = text.replace(/[’‘]/g, "'").trim();
   if (!flat) return false;
+  // A question about an add ("did you add it to my LifeOS?", 「追加してくれた？」), or what they said before
+  // (「入れておいてって言ったよね」), asks for none (16 Dec review).
+  // A polite request asked as a question ("can you add something to my LifeOS?", 「追加してくれる？」) still asks.
+  const polite = /^(?:(?:hey|hi|ok|okay)\b[^,]*,\s*)?(?:can|could|would|will)\s+(?:you|u)\b/i.test(flat) || /(?:くれる|くれない|もらえる|もらえない|ください)[？?]\s*$/.test(flat);
+  if ((/[?？]\s*$/.test(flat) && !polite) || /^\s*(?:did|have|has|had|were|was|is|are)\s+(?:you|it|that|this)\b/i.test(flat)) return false;
+  if (/くれた|してない|していない|って言った|と言った|ってば/.test(flat)) return false;
   if (EN_START.test(flat)) return true;
-  if (!JP_START.test(flat)) return false;
-  // 「…をLifeOSに追加して」 asks for an add whatever it's called (16 Dec: 「鳴潮の生放送「3.0予告」をLifeOSに追加して」
-  // wasn't one, so she read it back with no call); 「LifeOSに入れた生放送」 only talks about one.
-  if (JP_ADD_ASK.test(flat)) return true;
-  return JP_ADD.test(flat) && /予定|イベント|エントリ/.test(flat);
+  // LifeOS as where it goes: 「…をLifeOSに追加して」, never 「LifeOSの予定、Googleカレンダーにも追加して」.
+  return JP_DESTINATION.test(flat.replace(/\s+/g, ""));
 }

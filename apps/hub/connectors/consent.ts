@@ -624,7 +624,7 @@ const EN_DECLINE = new RegExp(
 /** A refusal that is the whole message: "no", "nope, thanks", "not now", "stop", "nah". */
 const EN_DECLINE_WORDS = new Set(["no", "nope", "nah", "not", "now", "thanks", "thank", "you", "stop", "please", "it", "that", "ok", "okay", "oh", "um", "actually", "dont", "don't"]);
 const EN_DECLINE_CORE = new Set(["no", "nope", "nah", "stop"]);
-const JP_DECLINE = /やっぱり(?:いい|いらない|やめ)|やっぱなし|やめて|やめとく|やめよう|やめた|いらない|しなくていい|しないで|なしで|キャンセル(?!し|お願い|する)|ストップ|保留|取り消しで|もういい|^いいえ|^いや(?:$|[、,]|だ|です)|結構|(?<![てで])大丈夫|^なし$/;
+const JP_DECLINE = /^(?:今|いま)はいい|^まだいい|やっぱり(?:いい|いらない|やめ)|やっぱなし|やめて|やめとく|やめよう|やめた|いらない|しなくていい|しないで|なしで|キャンセル(?!し|お願い|する)|ストップ|保留|取り消しで|もういい|^いいえ|^いや(?:$|[、,]|だ|です)|結構|(?<![てで])大丈夫|^なし$/;
 
 /** Trailing punctuation off, so "Cancel." and 「なし。」 meet the anchored forms. */
 const bare = (text: string) => text.trim().replace(/[\s。．.!！?？…~〜ー]+$/u, "").trim();
@@ -724,7 +724,32 @@ function declinesAll(text: string): boolean {
  */
 const EN_DEFER =
   /^(?:(?:um+|uh+|hmm+|oh|ah|ok(?:ay)?|wait)[,.!]?\s+)?(?:not\s+(?:yet|now|just\s+yet|right\s+now)|wait(?:\s+(?:a\s+(?:sec(?:ond)?|bit|minute|moment)|for\s+now|up))?|hold\s+(?:on|up)|hang\s+on|one\s+(?:sec(?:ond)?|moment|minute)|just\s+a\s+(?:sec(?:ond)?|moment|minute)|give\s+me\s+a\s+(?:sec(?:ond)?|moment|minute)|(?:maybe\s+)?later|let\s+me\s+think(?:\s+about\s+it)?)(?:[,.!…\s]+(?:please|thanks|for\s+now|first|ok(?:ay)?))*[.!…\s]*$/i;
-const JP_DEFER = /^(?:まだ(?:だよ|です|待って|いい|かな|ちょっと)?|ちょっと待って(?:ね|て)?|待って(?:ね|て)?|あとで|後で|保留(?:で|にして|して)?(?:ね|お願い)?|今はいい|今じゃない|考えさせて|ちょっと考え(?:る|させて))[。！!…\s]*$/;
+// 「今はいい」「まだいい」 are a soft no, never a wait (16 Dec review): they drop the change (JP_DECLINE).
+const JP_DEFER = /^(?:まだ(?:だよ|です|待って|かな|ちょっと)?|ちょっと待って(?:ね|て)?|待って(?:ね|て)?|あとで|後で|保留(?:で|にして|して)?(?:ね|お願い)?|今じゃない|考えさせて|ちょっと考え(?:る|させて))[。！!…\s]*$/;
+/** The hub's own words for holding a change on a wait: her reply says this and nothing else (16 Dec review). */
+export const HOLD_LINE = { en: "Okay, I'll hold it.", ja: "わかった、保留にしておくね。" } as const;
+
+/** Words a reply that only holds the change may use: an okay, holding it, and waiting for their word. Never an offer. */
+const HOLD_WORDS = new Set(
+  "okay ok sure alright all right got it i'll i will i'm am hold holding keep keeping it that this them for now then wait waiting until till when whenever you you're say so go ahead the word no problem rush nothing sent added yet ready just let me know".split(" "),
+);
+const JP_HOLD_PIECES = /わかった|わかりました|了解|うん|はい|オッケー|あら|そう|じゃあ|では|まだ|なの|のね|保留|待って|待つ|そのまま|置いて|おく|とく|おきます|しておく|しとく|して|にして|に|いる|ます|わ|ね|よ|急がなくていい|大丈夫|決まったら|言って|ちょうだい|ください|[、。！!…\s]/g;
+
+/**
+ * Her reply after a wait only holds the change (16 Dec review: "I can pull up your pity meanwhile if you like",
+ * then "yes", sent it): the hub's hold line, or one short sentence of an okay and holding it, with no question and
+ * no offer. Only then is their next yes to the change.
+ */
+export function holdOnly(reply: string | null | undefined): boolean {
+  const text = (reply ?? "").replace(/[’‘]/g, "'").trim();
+  if (!text) return false;
+  if (text === HOLD_LINE.en || text === HOLD_LINE.ja) return true;
+  if (/[?？]/.test(text) || sentences(text).length > 1) return false;
+  if (hasJapanese(text)) return text.length <= 30 && !text.replace(JP_HOLD_PIECES, "");
+  const tokens = text.toLowerCase().match(/[a-z']+/g) ?? [];
+  return tokens.length > 0 && tokens.length <= 12 && tokens.every((word) => HOLD_WORDS.has(word));
+}
+
 export function defers(text: string): boolean {
   const given = text.replace(/[’‘]/g, "'").trim();
   if (!given || /[?？]\s*$/.test(given)) return false;
@@ -1591,32 +1616,9 @@ export function isJapaneseReadBack(summary: string): boolean {
   return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(summary.replace(/「[^」]*」|“[^”]*”/g, ""));
 }
 
-/**
- * Her own Japanese read-back of it, in her words (16 Dec, a real-model run: hers, then the hub's English one
- * after it): the title, every day's number, every clock time, and a word for the reminder or the repeat when
- * it has one. Only for a Japanese read-back; an English one is said word for word.
- */
-export function paraphrasesReadBack(reply: string, summary: string): boolean {
-  if (!isJapaneseReadBack(summary)) return false;
-  const said = reply.normalize("NFKC").toLowerCase();
-  const title = /「([^」]+)」/.exec(summary)?.[1];
-  if (!title || !said.includes(title.normalize("NFKC").toLowerCase())) return false;
-  const body = summary.replace(/「[^」]*」/g, "");
-  for (const [, day] of body.matchAll(/\d+月(\d+)日/g)) if (!new RegExp(`(?<!\\d)${day}日`).test(said)) return false;
-  for (const [, hour, minute] of body.matchAll(/(\d{1,2}):(\d{2})/g)) {
-    const h = Number(hour);
-    const hours = [h, h > 12 ? h - 12 : h].map(String);
-    const clock = hours.some((one) => new RegExp(`(?<!\\d)0?${one}:${minute}`).test(said) || new RegExp(`(?<!\\d)${one}時${minute === "00" ? "" : `${Number(minute)}分`}`).test(said) || (minute === "30" && new RegExp(`(?<!\\d)${one}時半`).test(said)));
-    if (!clock) return false;
-  }
-  if (/通知：/.test(body) && !/通知|リマインド/.test(said)) return false;
-  if (/繰り返し(?!なし)/.test(body) && !/繰り返|毎|ごと/.test(said)) return false;
-  return true;
-}
-
-/** Her reply has the hub's read-back in it, word for word and whole (or, in Japanese, in her own words). */
+/** Her reply has the hub's read-back in it, word for word and whole (in Japanese too: never her own paraphrase). */
 export function saysReadBack(reply: string, summary: string): boolean {
-  return readBackCount(reply, summary) > 0 || paraphrasesReadBack(reply, summary);
+  return readBackCount(reply, summary) > 0;
 }
 
 /** Small words that say nothing about which event: "at 4:30 p.m.", "on the". */

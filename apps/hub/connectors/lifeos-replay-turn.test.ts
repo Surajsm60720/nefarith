@@ -85,8 +85,8 @@ describe("14 Dec, replayed: the 7.3 launch in LifeOS", { timeout: 30_000 }, () =
     assert.equal(t1.results.length, 0);
 
     // 3. Title, day, all day, game, "Gen GenImpact", and "go ahead": she sent it (and, in the same reply, again
-    // with no repeat). The hub asks everything still missing in one question: the repeat, the reminder, and a
-    // check on the game and the type she picked, which their words don't say.
+    // with no repeat). The hub asks, in one question, a check on the game and the type she picked, which their
+    // words don't say. (16 Dec review: the repeat and the reminder are never asked; the read-back says them.)
     const t3 = await say(
       "Okay, so it's the seven point three launch, on Wednesday, the sixteenth December, twenty twenty six. There is no time for it. It's a all day event. So, go ahead and put that. And obviously the category is games, and the subcategory is Gen GenImpact.",
       [CALL_188, { ...CALL_188, recurrence: null }],
@@ -97,10 +97,9 @@ describe("14 Dec, replayed: the 7.3 launch in LifeOS", { timeout: 30_000 }, () =
     assert.match(first, /Ask them all of this at once, as one short question/);
     assert.match(first, /“Is that Genshin Impact\?”/);
     assert.match(first, /“Is it an update release, or another kind of event\?”/);
-    assert.match(first, /“Does it repeat/);
-    assert.match(first, /“Want a reminder for it\?/);
-    // Her second call in the same reply, with the repeat she made up: the reminder isn't taken as declined yet.
-    for (const result of t3.results) assert.match(result.content, /“Want a reminder for it\?/);
+    assert.doesNotMatch(first, /“Does it repeat|“Want a reminder/);
+    // Her second call in the same reply asks the same question, never a second one.
+    for (const result of t3.results) assert.match(result.content, /“Is that Genshin Impact\?”/);
     assert.deepEqual(sent(), []);
 
     // 5. One-off, "no need for any reminders", "just go ahead": an answer, never a no to the event. She made no call.
@@ -176,7 +175,9 @@ describe("variants of the same add", { timeout: 30_000 }, () => {
 
   it("a correction after the go-ahead (“actually make it the 17th”): read back once, then the yes sends it", async () => {
     const { say, sent, tally } = lifeosHub("correct");
-    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [{ ...CALL_188 }], "Does it repeat, and want a reminder?");
+    // 16 Dec review: nothing optional is asked, so the hub's one question here is the day she left out.
+    const { start: _start, ...noDay } = CALL_188;
+    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [noDay], "Which day is it?");
     const fixed = await say("actually make it the 17th, and it's a one-off with no reminder", [{ start: "2026-12-17", isAllDay: true }], "Shall I?");
     assert.equal(fixed.results[0]!.status, "pending");
     assert.match(fixed.results[0]!.content, /Thu 17 Dec/);
@@ -189,7 +190,8 @@ describe("variants of the same add", { timeout: 30_000 }, () => {
 
   it("“no wait” after the go-ahead: nothing is sent", async () => {
     const { say, sent } = lifeosHub("wait");
-    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [{ ...CALL_188 }], "Does it repeat, and want a reminder?");
+    const { start: _start, ...noDay } = CALL_188;
+    await say("add the 7.3 launch to LifeOS, a Genshin update release on Wednesday the 16th, all day. Go ahead.", [noDay], "Which day is it?");
     const stopped = await say("no wait", [WHOLE], "Okay, holding off.");
     assert.notEqual(stopped.results[0]!.status, "read");
     assert.deepEqual(sent(), []);
@@ -535,15 +537,15 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     const asked = await say(
       "add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder",
       [{ title: "Firefly rerun", category: "game", game: "Honkai Star Rail", gameEventType: "bannerWindow", date: "2026-12-19", oneOff: true, reminder: false }],
-      "Got it, adding that to LifeOS now.\nAdd “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window; LifeOS adds it when it next opens. Should I go ahead?",
+      "Got it, adding that to LifeOS now.\nAdd “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Should I go ahead?",
     );
     assert.equal(asked.results[0]!.status, "pending");
     // Her "adding that now" goes; the read-back is said once, with its one question.
-    assert.equal(asked.saved, "Add “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window; LifeOS adds it when it next opens. Should I go ahead?");
+    assert.equal(asked.saved, "Add “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Should I go ahead?");
 
     // Row 221: on "not yet" she called connector_confirm and narrated it. The hub holds the change itself.
     const wait = await say("not yet", ["confirm"], 'The context says to confirm the pending change once, now, so I\'m calling it. The owner said "not yet", so it should cancel.\nOkay, I\'ll hold it until you say go.');
-    assert.match(wait.context, /They want to wait\. The change you read back is held, and their next yes sends it/);
+    assert.match(wait.context, /They want to wait\. The change you read back is held\. Your whole reply is this line, word for word, and nothing else: “Okay, I.ll hold it\.”/);
     assert.doesNotMatch(wait.context, /Call connector_confirm/);
     assert.equal(wait.results[0]!.status, "refused");
     assert.equal(wait.saved, "Okay, I'll hold it until you say go.");
@@ -589,29 +591,31 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     assert.deepEqual(sent(), []);
   });
 
-  it("turns 4–6: Lantern Rite asks one question once, reads back no reminder they never gave, and the first yes adds it", async () => {
+  it("turns 4–6: Lantern Rite asks what's missing once, reads back no reminder they never gave, and the first yes adds it", async () => {
     const { say, sent, pending } = realRun("lantern");
-    // Rows 207 and 208: the same call twice in one reply. The second isn't a second question.
-    const row207 = { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17" };
-    const ask = await say("add a Genshin banner window called Lantern Rite tomorrow to LifeOS", [row207, row207], "Adding that now.\nDoes it repeat, or is it a one-off? And do you want a reminder, like 30 minutes before or at 9 pm that day?");
+    // Rows 207 and 208: the same call twice in one reply. Since the 16 Dec review only what LifeOS needs is asked
+    // (here the day, left out of the call); the second call isn't a second question.
+    const row207 = { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow" };
+    const ask = await say("add a Genshin banner window called Lantern Rite to LifeOS", [row207, row207], "Adding that now.\nWhen does it start: which day, and what time?");
     // The two run side by side: whichever settles first asks, the other is told it's asked already.
     const contents = ask.results.map((result) => result.content);
-    assert.equal(contents.filter((content) => /Ask them all of this at once/.test(content)).length, 1);
+    assert.equal(contents.filter((content) => /Ask them only this/.test(content)).length, 1);
     const again = contents.find((content) => /You already have this question/.test(content));
-    assert.match(again ?? "", /You already have this question from another call in this reply: “Does it repeat.*“Want a reminder for it\?/);
+    assert.match(again ?? "", /You already have this question from another call in this reply: “When does it start/);
     assert.match(again ?? "", /don't ask it a second time/);
-    assert.equal(ask.saved, "Does it repeat, or is it a one-off? And do you want a reminder, like 30 minutes before or at 9 pm that day?");
+    assert.doesNotMatch(contents.join("\n"), /repeat|reminder/i);
+    assert.equal(ask.saved, "When does it start: which day, and what time?");
     assert.equal(pending().length, 0);
 
-    // Row 209: "yes" answers neither question; she sent a reminder they never timed, with the keys she guessed.
-    const yes = await say(
-      "yes",
+    // Row 209: "tomorrow, all day" answers it; she sent a reminder they never gave, with the keys she guessed.
+    const day = await say(
+      "tomorrow, all day",
       [{ title: "Lantern Rite", category: "game", game: "Genshin Impact", gameEventType: "bannerWindow", date: "2026-12-17", recurrence: "none", reminder: "30 minutes before" }],
       "Okay. Calling add_event now with a one-off, tomorrow, and a reminder 30 minutes before.\nThe first try didn't take, so I'm retrying with the right field names.\nThe reminder format was wrong, so I'm trying once more with the correct trigger.",
     );
-    assert.equal(yes.results[0]!.status, "pending");
-    assert.doesNotMatch(yes.results[0]!.content, /30 min|at the start/);
-    assert.equal(yes.saved, "Okay.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, no reminder; LifeOS adds it when it next opens. Go ahead?");
+    assert.equal(day.results[0]!.status, "pending");
+    assert.doesNotMatch(day.results[0]!.content, /30 min|at the start/);
+    assert.equal(day.saved, "Okay.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Go ahead?");
 
     // The yes right after the read-back: sent, as read back.
     await say("yes", [], "Done, it's waiting for LifeOS.");
@@ -622,15 +626,31 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
 
   it("the second run's turn 4: called again after asking, her reply ends there (no question asked twice)", async () => {
     const { rounds, script, thread, hub, db } = realRun("asked-then-again");
-    const call = (tag: string): ToolCall => ({ id: `toolu_again_${tag}`, name: "lifeos_add_event", input: { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17" } });
+    const call = (tag: string): ToolCall => ({ id: `toolu_again_${tag}`, name: "lifeos_add_event", input: { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow" } });
     // Her first call asks; she says the question, then calls again (rows 226 and 227).
-    script.push({ calls: [call("a")], words: "mood calm 0.4\nGot it. Does it repeat, or is it a one-off? And do you want a reminder?", thenCalls: [call("b")] });
-    await hub.runTurn({ thread: db.getThread(thread.id)!, content: "add a Genshin banner window called Lantern Rite tomorrow to LifeOS", source: "typed", speak: false, emit: () => {} });
+    script.push({ calls: [call("a")], words: "mood calm 0.4\nGot it. Which day does it start, and at what time?", thenCalls: [call("b")] });
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content: "add a Genshin banner window called Lantern Rite to LifeOS", source: "typed", speak: false, emit: () => {} });
     const again = rounds.at(-1)!;
     assert.match(again.results[0]!.content, /You already have this question/);
-    assert.equal(again.results[0]!.askedAlready, true);
+    assert.deepEqual(again.results[0]!.askedAlready, ["When does it start: which day, and what time (or all day)?"]);
     assert.equal(again.next, "stop");
   });
+
+  // 16 Dec review, item 7: any "?" ended the reply, though the question was never said.
+  for (const [label, words] of [
+    ["no question at all", "Got it, Lantern Rite it is."],
+    ["a question about something else", "Got it. Excited for the banner?"],
+  ] as const) {
+    it(`called again with the question unsaid (${label}): her reply goes on`, async () => {
+      const { rounds, script, thread, hub, db } = realRun(`asked-unsaid-${label.replace(/\W/g, "")}`);
+      const call = (tag: string): ToolCall => ({ id: `toolu_unsaid_${tag}`, name: "lifeos_add_event", input: { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow" } });
+      script.push({ calls: [call("a")], words: `mood calm 0.4\n${words}`, thenCalls: [call("b")] });
+      await hub.runTurn({ thread: db.getThread(thread.id)!, content: "add a Genshin banner window called Lantern Rite to LifeOS", source: "typed", speak: false, emit: () => {} });
+      const again = rounds.at(-1)!;
+      assert.ok(again.results[0]!.askedAlready?.length);
+      assert.notEqual(again.next, "stop");
+    });
+  }
 
   it("turn 6: a question about something else drops the read-back, and nothing about confirming is said", async () => {
     const { say, sent, pending } = realRun("lantern-pity");
@@ -670,7 +690,7 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     assert.equal(sent()[0].fields.notes, "Save jades for Firefly");
   });
 
-  it("turn 25: her Japanese read-back stands alone, with no English one after it", async () => {
+  it("turn 25: her Japanese read-back in her own words gives way to the hub's, closed with her ask", async () => {
     const { say, sent } = realRun("japanese", "yuri");
     const asked = await say(
       "明日、原神のバナー「海灯祭」をLifeOSに追加して。一回きりで、通知はいらない",
@@ -678,8 +698,13 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
       "わかった、明日の海灯祭だね。\nThe call was refused because of a field name. I'll retry with the parameters that LifeOS accepts.\n明日、17日の終日で「海灯祭」を原神のガチャ期間として追加するよ。LifeOSを次に開いたときに反映されるね。これで進めていい？",
     );
     assert.equal(asked.results[0]!.status, "pending");
-    assert.match(asked.results[0]!.content, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間。LifeOSを次に開いたときに追加されます。/);
-    assert.equal(asked.saved.replace(/\n{2,}/g, "\n"), "わかった、明日の海灯祭だね。\n明日、17日の終日で「海灯祭」を原神のガチャ期間として追加するよ。LifeOSを次に開いたときに反映されるね。これで進めていい？");
+    assert.match(asked.results[0]!.content, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。/);
+    // Since the 16 Dec review a paraphrase never counts: the hub's read-back, word for word, with her ask after it.
+    assert.equal(
+      asked.saved.replace(/\n{2,}/g, "\n"),
+      "わかった、明日の海灯祭だね。\nLifeOSを次に開いたときに反映されるね。\n「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。 これで進めていい？",
+    );
+    assert.doesNotMatch(asked.saved, /明日、17日の終日で/);
     await say("はい", [], "了解、入れておいたよ。");
     assert.equal(sent().length, 1);
     assert.equal(sent()[0].fields.title, "海灯祭");
@@ -694,19 +719,35 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
       "わかったわ。",
     );
     assert.equal(asked.results[0]!.status, "pending");
-    assert.match(asked.saved, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間。/);
+    assert.match(asked.saved, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。/);
   });
 
-  it("the second run's Japanese wait: 「まだ」 holds it, and 「うん、お願い」 right after sends it", async () => {
+  it("the second run's Japanese wait: 「まだ」 holds it, and 「うん、お願い」 right after the hold line sends it", async () => {
     const { say, sent, pending } = realRun("japanese-wait", "yuri");
     const call = { title: "鳴潮 3.0予告 生放送", category: "game", subCategory: "Wuthering Waves", eventType: "livestream", start: "2026-12-19T20:00", durationSeconds: 3600, recurrence: null, notifications: [] };
     const asked = await say("土曜日の夜8時から1時間、鳴潮の生放送「3.0予告」をLifeOSに追加して。一回きり、通知なし", [call], "「3.0予告」を12月19日(土) 20時から1時間、一回きりで入れるわよ。これで進めていいかしら。");
     assert.equal(asked.results[0]!.status, "pending");
-    const wait = await say("まだ", [], "あら、まだなのね。急がなくていいわよ。確認が済んだら、そのときに教えてちょうだい。");
-    assert.match(wait.context, /They want to wait/);
+    const wait = await say("まだ", [], "わかった、保留にしておくね。");
+    assert.match(wait.context, /わかった、保留にしておくね。/);
     assert.equal(pending().length, 1);
     const go = await say("うん、お願い", [call], "追加したわ。");
     assert.match(go.context, /They said yes, so the hub carried out the change you read back/);
+    assert.equal(sent().length, 1);
+  });
+
+  it("the second run's Japanese wait, as she really said it (more than the hold line): 「うん、お願い」 is late, read back once more", async () => {
+    // Her real reply: "あら、まだなのね。急がなくていいわよ。確認が済んだら、そのときに教えてちょうだい。" Three sentences, not the
+    // hold line: since the 16 Dec review only a reply that does nothing but hold it lets the next yes send it.
+    const { say, sent, pending } = realRun("japanese-wait-chatty", "yuri");
+    const call = { title: "鳴潮 3.0予告 生放送", category: "game", subCategory: "Wuthering Waves", eventType: "livestream", start: "2026-12-19T20:00", durationSeconds: 3600, recurrence: null, notifications: [] };
+    await say("土曜日の夜8時から1時間、鳴潮の生放送「3.0予告」をLifeOSに追加して。一回きり、通知なし", [call], "これで進めていいかしら。");
+    await say("まだ", [], "あら、まだなのね。急がなくていいわよ。確認が済んだら、そのときに教えてちょうだい。");
+    const late = await say("うん、お願い", [call], "わかったわ。");
+    assert.match(late.context, /wasn't sent: their yes didn't come right after it/);
+    assert.deepEqual(sent(), []);
+    assert.equal(late.results[0]!.status, "pending");
+    assert.equal(pending().length, 1);
+    await say("はい", [], "追加したわ。");
     assert.equal(sent().length, 1);
   });
 
@@ -736,7 +777,7 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
       [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
       "わかった、明日の海灯祭だね。",
     );
-    assert.equal(asked.saved, "わかった、明日の海灯祭だね。\n「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間。LifeOSを次に開いたときに追加されます。 これで進めていい？");
+    assert.equal(asked.saved, "わかった、明日の海灯祭だね。\n「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。 これで進めていい？");
     assert.doesNotMatch(asked.saved, /Add “|Go ahead/);
     await say("はい", [], "了解。");
     assert.equal(sent().length, 1);
@@ -750,7 +791,7 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
       "Got it. Adding Lantern Rite to LifeOS for tomorrow now.\nThat didn't go through, the schema doesn't take that field. Trying again with the right fields.",
     );
     assert.equal(asked.results[0]!.status, "pending");
-    assert.equal(asked.saved, "Got it.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window; LifeOS adds it when it next opens. Go ahead?");
+    assert.equal(asked.saved, "Got it.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Go ahead?");
     assert.equal(pending().length, 1);
     await say("yes", [], "Done. It's waiting for LifeOS to open on your phone.");
     assert.equal(sent().length, 1);

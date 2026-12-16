@@ -2,7 +2,7 @@ import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
 import { dropsAsEcho, mayEcho, trimOpenSentence, type EarlierLine } from "./reply-shape.ts";
-import { dropMetaLead, dropNarratedLines, dropPlans, dropSentencesWhere, firstPersonHold, isMachineryTalk, mayBeMachineryTalk, opensLikeMachinery, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropPlans, dropSentencesWhere, firstSentenceWhere, removeSentencesWhere, firstPersonHold, isMachineryTalk, mayBeMachineryTalk, opensLikeMachinery, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -153,6 +153,19 @@ export function createDirectiveGate(
      */
     changeTalk?: () => boolean;
     promisesChange?: (sentence: string) => boolean;
+    /**
+     * In a change turn, her read-back in her own words and her bare consent ask ("Shall I?", 「これで進めていい？」)
+     * wait until the reply ends (`holdToEnd`). Then, when the hub reads the change back after her words
+     * (`dropHeld`, given what she said), they go: one read-back, one ask. Otherwise they're said as she wrote them.
+     */
+    holdToEnd?: (sentence: string) => boolean;
+    dropHeld?: (said: string) => boolean;
+    /**
+     * The reply made a connector call or got a refused tool result (read as it streams): only then do the wide
+     * machinery patterns apply ("That didn't go through, the schema…"). Elsewhere only the hub's own words go:
+     * the owner may be a developer, and "The request failed because the JSON payload was invalid." is theirs.
+     */
+    machineryRound?: () => boolean;
   } = {},
 ) {
   let raw = "";
@@ -197,6 +210,9 @@ export function createDirectiveGate(
   let machineHoldAt: number | null = null;
   /** Her promises of a change dropped from what's said ("Adding that now."), for the hub's check of what she meant to do. */
   const droppedPromises = new Set<string>();
+  /** Where her first read-back or consent ask starts (held to the end), and those taken out at the end. */
+  let heldAt: number | null = null;
+  let heldDropped: string[] = [];
   /** The reply hit the token cap: at the end, her words stop at the last finished sentence. */
   let cut = false;
   /**
@@ -249,6 +265,7 @@ export function createDirectiveGate(
     // and her promise to make it now ("Adding that now.") goes too: nothing is written or held until the hub has it.
     machineHoldAt = null;
     const changeTurn = Boolean(options.changeTalk?.());
+    const broad = Boolean(options.machineryRound?.());
     {
       const promised = (sentence: string) => {
         if (!changeTurn || !options.promisesChange?.(sentence)) return false;
@@ -259,11 +276,25 @@ export function createDirectiveGate(
         clean,
         final,
         0,
-        (sentence) => !isDirective(sentence) && ((isMachineryTalk(sentence) && (changeTurn || opensLikeMachinery(sentence))) || promised(sentence)),
-        (open) => changeTurn || mayBeMachineryTalk(open),
+        (sentence) => !isDirective(sentence) && ((isMachineryTalk(sentence, broad) && (changeTurn || opensLikeMachinery(sentence, broad))) || promised(sentence)),
+        (open) => changeTurn || mayBeMachineryTalk(open, broad),
       );
       clean = machinery.text;
       machineHoldAt = machinery.hold;
+    }
+    // Her own read-back and consent ask wait for the end: the hub's read-back may stand in for both.
+    heldAt = null;
+    if (changeTurn && options.holdToEnd) {
+      const held = (sentence: string) => !isDirective(sentence) && options.holdToEnd!(sentence);
+      if (!final) heldAt = firstSentenceWhere(clean, held);
+      else {
+        heldDropped = [];
+        if (firstSentenceWhere(`${clean}\n`, held) != null && options.dropHeld?.(clean)) {
+          const taken = removeSentencesWhere(clean, held);
+          clean = taken.text;
+          heldDropped = taken.removed;
+        }
+      }
     }
     // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
     planHoldAt = null;
@@ -281,8 +312,9 @@ export function createDirectiveGate(
       clean = repeats.text;
       repeatHoldAt = repeats.hold;
     }
-    // After a tool round every sentence waits until it ends: one about the call itself goes ("Trying again…").
-    if (roundAt != null && !changeTurn) {
+    // After a connector round (or a refused call) every sentence waits until it ends: one about the call itself goes
+    // ("Trying again…"). After a memory or reminder call nothing waits: there's no machinery talk to catch.
+    if (roundAt != null && !changeTurn && broad) {
       const after = dropSentencesWhere(clean, final, Math.min(roundAt, clean.length), (sentence) => !isDirective(sentence) && isMachineryTalk(sentence));
       clean = after.text;
       machineHoldAt = minOf(machineHoldAt, after.hold);
@@ -322,7 +354,7 @@ export function createDirectiveGate(
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), machineHoldAt), firstPersonHold(clean, names)));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), machineHoldAt), heldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     // The end that could still become a UUID (or its "is", its "ID") waits: any companion, any connector.
@@ -391,6 +423,8 @@ export function createDirectiveGate(
     },
     /** Her promises of a change taken out of her words this reply ("Adding that now."). */
     droppedPromises: () => [...droppedPromises],
+    /** Her own read-back and consent ask, taken out at the end because the hub read the change back. */
+    heldDropped: () => [...heldDropped],
     /** Directive lines found elsewhere (a quiet round's words), parsed with the rest. */
     addLines(lines: string[]) {
       lifted.push(...lines.map((line) => line.trim()).filter(Boolean));

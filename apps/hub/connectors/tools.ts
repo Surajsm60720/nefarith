@@ -1,6 +1,6 @@
 import type { ToolCall, ToolDefinition, ToolOutcome } from "../memory-tools.ts";
-import { lifeosDrafts, startsLifeosAdd } from "./builtin/lifeos-draft.ts";
-import { CLOCK_SKEW_MS, confirmAnswer, declines, isJapaneseReadBack, isPlainQuestion, paraphrasesReadBack, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
+import { askedAgainQuestions, lifeosDrafts, startsLifeosAdd } from "./builtin/lifeos-draft.ts";
+import { carriesChange, CLOCK_SKEW_MS, confirmAnswer, declines, defers, HOLD_LINE, isJapaneseReadBack, isPlainQuestion, readBackCount, standingRequest, type OwnerLine } from "./consent.ts";
 import { wrapResult, type Caller, type Connectors, type InvokeOutcome, type LastReply, type RanChange } from "./gateway.ts";
 import type { ChangeKind } from "./types.ts";
 
@@ -181,7 +181,7 @@ const JP_DRAFT_TALK = /予定|イベント|日|時|分|曜|繰り返|毎|一回|
  * This turn and a LifeOS event being filled in: whether their message adds to it (it carries the add on, with
  * their words from every answer), and her context line for it.
  */
-function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: string) {
+function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: string, earlier: readonly OwnerLine[] = [], ownerAt = Date.now()) {
   const starts = Boolean(ownerText) && startsLifeosAdd(ownerText);
   let draft = lifeosDrafts.get(threadId, agentId);
   // A new owner message: what she asks from here is asked in this turn (an answer left out of a call in the same
@@ -192,16 +192,22 @@ function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: 
     draft = null;
   }
   if (starts) {
-    lifeosDrafts.start(threadId, agentId, ownerText);
+    // What they said in the ten minutes before it: a note's words may come from there (a note dictated first).
+    lifeosDrafts.start(threadId, agentId, ownerText, earlier.filter((line) => ownerAt - line.at <= 10 * 60_000).map((line) => line.text));
     draft = lifeosDrafts.get(threadId, agentId);
   }
   // Only a message that answers her question carries the add on: short, not a question, not a new subject.
-  const answering = Boolean(draft?.last) && answersDraftQuestion(ownerText);
+  // A wait ("hold on", 「まだ」) answers nothing.
+  const answering = Boolean(draft?.last) && !defers(ownerText) && answersDraftQuestion(ownerText);
   if (draft?.last && !starts && !answering) lifeosDrafts.movedOn(threadId, agentId);
-  const adding = starts || answering;
+  // A fix to the event she just read back ("make it an hour, and remind me 30 minutes before"): one new read-back.
+  const finished = !starts && !draft ? lifeosDrafts.recent(threadId, agentId) : null;
+  const fixing = Boolean(finished?.done) && !defers(ownerText) && !declines(ownerText, finished!.words) && confirmAnswer(ownerText) !== "yes" && carriesChange(ownerText) && !isPlainQuestion(ownerText);
+  const adding = starts || answering || fixing;
   const words = adding ? lifeosDrafts.heard(threadId, agentId, ownerText) : [];
   return {
     adding,
+    starts,
     words,
     line(connectors: Connectors): string | undefined {
       if (!adding) return undefined;
@@ -217,6 +223,7 @@ function lifeosTurn(threadId: string | null, agentId: string | null, ownerText: 
       if (starts) {
         return "[context] They want to add an event to LifeOS. Before you say anything, call lifeos_add_event with only what they have said about it (even nothing): the hub answers with the one short question to ask next. Ask only that question, in a few words, and nothing else; don't say you're adding it.";
       }
+      if (fixing) return "[context] They're changing the LifeOS event you just read back. Call lifeos_add_event now with only what they changed (the hub keeps the rest) and it reads the event back once more.";
       return "[context] You're filling in a LifeOS event with them, and this message answers your last question about it. Call lifeos_add_event again now with their answer (the hub keeps what they said before; leave out anything they didn't say); ask only the next question the hub gives you, or read it back when the hub does.";
     },
   };
@@ -282,7 +289,7 @@ export function createConnectorToolbox(args: {
   // A new LifeOS event filled in one question at a time (lifeos-draft.ts): "I want to add an event to LifeOS"
   // starts it, and each answer ("an hour", "no", "weekly") carries the add on, a bare "no" included; only a
   // "never mind" ends it.
-  const lifeos = lifeosTurn(args.threadId, args.agentId, args.ownerText ?? "");
+  const lifeos = lifeosTurn(args.threadId, args.agentId, args.ownerText ?? "", args.earlierOwner ?? [], ownerAt);
   // The add it carries is LifeOS's only: never another connector's, nor an ask again for one held elsewhere.
   if (lifeos.adding) request.words = [...new Set([...request.words, ...lifeos.words])];
   const caller: Caller = {
@@ -393,8 +400,9 @@ export function createConnectorToolbox(args: {
      */
     /** Her line while a LifeOS event is being filled in (or they just asked to add one). */
     lifeosLine: () => lifeos.line(args.connectors),
-    /** Her line told her to call lifeos_add_event this turn (they asked to add an event, or answered her question about one). */
+    /** They asked to add a LifeOS event in this message, and her line told her to call lifeos_add_event (never an answer alone). */
     lifeosCallDue(): boolean {
+      if (!lifeos.starts) return false;
       const line = lifeos.line(args.connectors);
       return Boolean(line && /call lifeos_add_event/i.test(line));
     },
@@ -416,14 +424,18 @@ export function createConnectorToolbox(args: {
       const what = settled.count > 1 ? `The ${settled.count} changes you read back` : "The change you read back";
       const quiet = "These notes are for you only: never say what they say, never mention confirming, a context or a read-back, and call no connector tool for this.";
       switch (settled.why) {
-        case "wait":
-          return `[context] They want to wait. ${what} ${settled.count > 1 ? "are" : "is"} held, and their next yes sends ${it}. Say only that you'll hold ${it}, in a few words; don't read ${it} back or ask about ${it}. ${quiet}`;
+        case "wait": {
+          // The hub's own words (16 Dec review): a reply that only holds it lets their next yes send it.
+          const line = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(args.ownerText ?? "") ? HOLD_LINE.ja : HOLD_LINE.en;
+          return `[context] They want to wait. ${what} ${settled.count > 1 ? "are" : "is"} held. Your whole reply is this line, word for word, and nothing else: “${line}” No question, no offer, nothing more. ${quiet}`;
+        }
         case "other":
           return `[context] They moved on, so ${what.toLowerCase()} ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. Answer what they said, then add in a few words that you haven't added ${it}, and they can ask again if they still want ${it}. ${quiet}`;
         case "no":
           return `[context] ${what} ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. If their message is about ${it}, say in a few words that you've left ${it}. ${quiet}`;
         default:
-          return `[context] ${what} earlier ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. If they still want ${it}, make the call again. ${quiet}`;
+          // A yes that didn't come right after the read-back (or after a reply that only held it): read back once more.
+          return `[context] ${what} earlier ${settled.count > 1 ? "weren't" : "wasn't"} sent: their yes didn't come right after it. If their yes is to ${it}, call it again now and the hub reads ${it} back once more; if it's to something else you offered, just do that. Never say any of this note.`;
       }
     },
     awaitingLine(): string | undefined {
@@ -444,7 +456,7 @@ export function createConnectorToolbox(args: {
      * The hub's read-back of a change waiting from this reply, when her words (`said`) don't already
      * have it word for word: the line to add to her reply, so the yes is to exactly what will run.
      */
-    missingReadBack(said: string): string | null {
+    missingReadBack(said: string, ask?: string | null): string | null {
       if (!args.replyMessage) return null;
       let all: string[] = [];
       try {
@@ -456,12 +468,16 @@ export function createConnectorToolbox(args: {
       // coffee on both calendars. When any is missing from a group, the hub says the whole group, counted.
       const needed = new Map<string, number>();
       for (const summary of all) needed.set(summary, (needed.get(summary) ?? 0) + 1);
-      // A Japanese read-back said once in her own words counts (16 Dec: hers, then the hub's English one after it).
-      const missing = [...needed].some(([summary, times]) => readBackCount(said, summary) < times && !(times === 1 && needed.size === 1 && paraphrasesReadBack(said, summary)));
+      const missing = [...needed].some(([summary, times]) => readBackCount(said, summary) < times);
       if (!missing) return null;
       // Her own words may not have asked (6 Dec: none did), so the hub's read-back ends on the question, in the
       // read-back's language.
-      if (all.every(isJapaneseReadBack)) return all.length > 1 ? `${all.length}件の変更：${all.join(" ")} ${all.length}件とも進めていい？` : `${all[0]!} これで進めていい？`;
+      // Her own ask, taken out of her words (directive-gate.ts `holdToEnd`), closes it in her voice when it's one change
+      // in the read-back's language.
+      const japanese = all.every(isJapaneseReadBack);
+      const own = ask?.trim();
+      if (own && all.length === 1 && japanese === /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(own)) return `${all[0]!} ${own}`;
+      if (japanese) return all.length > 1 ? `${all.length}件の変更：${all.join(" ")} ${all.length}件とも進めていい？` : `${all[0]!} これで進めていい？`;
       return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
     async apply(given: ToolCall): Promise<ToolOutcome> {
@@ -493,8 +509,8 @@ export function createConnectorToolbox(args: {
       if (status === "pending") queued += 1;
       else if (change && wentThrough(outcome)) ran += 1;
       // A LifeOS add called again in this reply that would only ask what it already asked (lifeos-draft.ts `askedAgainWords`).
-      const askedAlready = !outcome.ok && /You already have this question from another call in this reply/.test(outcome.content);
-      return { content: outcome.content, status, ...(status === "refused" ? { is_error: true } : {}), ...(change ? { change: true } : {}), ...(askedAlready ? { askedAlready: true } : {}) };
+      const askedAlready = outcome.ok ? null : askedAgainQuestions(outcome.content);
+      return { content: outcome.content, status, ...(status === "refused" ? { is_error: true } : {}), ...(change ? { change: true } : {}), ...(askedAlready ? { askedAlready } : {}) };
     },
   };
 }
@@ -673,10 +689,31 @@ function claimsChangeSentence(sentence: string): boolean {
   return text.split(/[,;:—–]|\s-\s|\b(?:so|but|and then)\b/i).some((clause) => claimsChangeClause(clause, text));
 }
 
-/** One sentence is shaped like the hub's read-back: "Delete “Meetup with Rohan” on Mon 7 Dec…", "Add “…”", "Change “…”". */
-function readBackSentence(sentence: string): boolean {
-  return /^\s*(?:[-•*]\s*)?(?:\d+\s+changes:\s*)?(?:Delete|Add|Change)\s+(?:every\s+repeat\s+of\s+)?["“][^"”\n]{1,240}["”]/.test(sentence);
+/**
+ * One sentence is shaped like the hub's read-back: "Delete “Meetup with Rohan” on Mon 7 Dec…", "Add “…”", "Change “…”",
+ * or in Japanese, a quoted title with a day and the change (「「海灯祭」を12月17日に追加するよ。」, 16 Dec review).
+ */
+export function readBackSentence(sentence: string): boolean {
+  if (/^\s*(?:[-•*]\s*)?(?:\d+\s+changes:\s*)?(?:Delete|Add|Change)\s+(?:every\s+repeat\s+of\s+)?["“][^"”\n]{1,240}["”]/.test(sentence)) return true;
+  const flat = sentence.replace(/\s+/g, "");
+  return /「[^」]{1,120}」/.test(flat) && JP_CHANGE_VERB.test(flat) && JP_DAY.test(flat) && !/[?？]$/.test(flat);
 }
+const JP_CHANGE_VERB = /を(?:追加|変更|削除)|(?:追加|登録|変更|削除)(?:する|します|して(?:おく|おきます)?|しよう|しとく)|入れ(?:る|ます|て(?:おく|おきます)|とく|よう)|消(?:す|します)/;
+const JP_DAY = /\d+月\d+日|\d+日|明日|今日|明後日|あさって|[月火水木金土日]曜|毎(?:日|週|月)/;
+
+/**
+ * A sentence that only asks for the go-ahead: "Shall I?", "Should I go ahead?", "Want me to add it?", 「これで進めていい？」,
+ * 「この内容で追加してよろしいかしら。」. In a change turn it waits for the end (directive-gate.ts `holdToEnd`).
+ */
+export function consentAskOnly(sentence: string): boolean {
+  const text = sentence.trim().replace(/[’‘]/g, "'");
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) return JP_ASK_ONLY.test(text.replace(/\s+/g, ""));
+  return GO_AHEAD.test(text) || EN_ASK_ONLY.test(text);
+}
+const EN_ASK_ONLY =
+  /^(?:(?:okay|ok|so|alright)[,]?\s+)?(?:(?:shall|should|can)\s+i(?:\s+(?:go\s+ahead|do\s+it|proceed|add\s+(?:it|that|them)|put\s+(?:it|that|them)\s+in|send\s+it|make\s+(?:it|that|the\s+change)))?(?:\s+(?:with\s+(?:it|that|them)|now))?|want\s+me\s+to\s+(?:go\s+ahead|do\s+it|add\s+(?:it|that|them)|put\s+(?:it|that)\s+in|send\s+it)|(?:is\s+that|does\s+that\s+sound|sounds?)\s+(?:okay|ok|good|right|alright)|okay\s+to\s+(?:go\s+ahead|add\s+it))\s*[?？]$/i;
+const JP_ASK_ONLY =
+  /^(?:じゃあ|では|それじゃ(?:あ)?)?[、,]?(?:これで|この内容で|このまま|それで)?(?:進めて|追加して|入れて|登録して)?(?:も)?(?:いい|よろしい|大丈夫|オッケー|OK)(?:か(?:しら|な|ね)?|ですか|でしょうか|の|よね)?[？?。]?$/i;
 
 /**
  * Her reply says a change happened ("deleted", "removed", "is off your calendar", "done, both of them").
@@ -695,9 +732,9 @@ export function writesReadBack(said: string): boolean {
  * Her words without the sentences that say a change happened (`claims`) or read one back in her own
  * words (`readBacks`), when nothing is behind them. The rest stays as she wrote it.
  */
-export function dropChangeWords(said: string, drop: { claims: boolean; readBacks: boolean }): string {
+export function dropChangeWords(said: string, drop: { claims: boolean; readBacks: boolean; asks?: boolean }): string {
   const pieces = sentencePieces(said);
-  const dropped = pieces.map((piece) => (drop.claims && claimsChangeSentence(piece)) || (drop.readBacks && readBackSentence(piece)));
+  const dropped = pieces.map((piece) => (drop.claims && claimsChangeSentence(piece)) || (drop.readBacks && readBackSentence(piece)) || Boolean(drop.asks && consentAskOnly(piece)));
   // Her "Go ahead?" after a read-back that's gone asks about nothing (the hub's own read-back asks).
   const asked = (piece: string) => GO_AHEAD.test(piece.trim());
   return pieces

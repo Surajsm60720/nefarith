@@ -1,4 +1,4 @@
-import { carriesChange, confirmAnswer, declines, defers, mentionsTitle, sameTitle, saysReadBack, onlyFieldAnswers, withoutFieldAnswers } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, defers, holdOnly, mentionsTitle, sameTitle, saysReadBack, onlyFieldAnswers, withoutFieldAnswers } from "./consent.ts";
 import type { ChangeKind } from "./types.ts";
 
 /**
@@ -32,6 +32,8 @@ export type HeldChange = {
   summary: string;
   /** Her replies that read it back or asked about it. */
   askedIn: Set<string>;
+  /** The owner's last message was a wait: their next yes is to it only right after a reply that only held it. */
+  waited?: boolean;
   /** The owner message that said yes to it: it stands for that message's turn (a later yes says it again). */
   approvedBy: string | null;
   /** The owner message whose turn ran it: a call for it again in that turn is a repeat. */
@@ -137,8 +139,17 @@ export function createHeldChanges(now: () => number) {
     ownerSaid(threadId: string | null, message: string, text: string, lastReply: { id: string; agent: string | null } | null, replyText?: string, speaker?: string | null): void {
       const list = live(threadId);
       if (!list.length) return;
-      // "Not yet", "hold on", 「まだ」: a wait, never a no. What's held stays as it was.
-      if (defers(text)) return;
+      // "Not yet", "hold on", 「まだ」: a wait, never a no. What's held stays, but its yes and its asks start again
+      // (16 Dec review: a wait mustn't count toward the cap that runs it with no read-back), and the next yes is to
+      // it only right after a reply that did nothing but hold it.
+      if (defers(text)) {
+        for (const entry of list) {
+          entry.approvedBy = null;
+          entry.askedIn.clear();
+          entry.waited = true;
+        }
+        return;
+      }
       // "No reminder", "No, no reminders" answer a detail; they don't refuse the change, unless that detail is what's held
       // ("Add “Reminder: call mom”" → "don't add a reminder").
       const about = list.map((entry) => `add ${entry.title} ${entry.summary}`);
@@ -147,6 +158,8 @@ export function createHeldChanges(now: () => number) {
         return;
       }
       for (const entry of list) {
+        const waited = entry.waited === true;
+        entry.waited = false;
         const answer = confirmAnswer(text, [entry.kind]);
         if (answer !== "yes") {
           // A change ("yes but at 6") makes it another change: its yes and its asks start again. A pause ("hmm")
@@ -159,6 +172,8 @@ export function createHeldChanges(now: () => number) {
         }
         // Only the companion who read it back carries it out, right after her own reply.
         if (speaker !== undefined && speaker !== entry.agent) continue;
+        // After a wait, a yes to a reply that did more than hold it (an offer, a question) is to that, not to this.
+        if (waited && !holdOnly(replyText)) continue;
         entry.saidYes = message;
         if (!lastReply || lastReply.agent !== entry.agent) continue;
         const named = entry.askedIn.has(lastReply.id) || Boolean(replyText && (saysReadBack(replyText, entry.summary) || mentionsTitle(entry.title, replyText)));

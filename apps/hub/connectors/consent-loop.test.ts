@@ -71,7 +71,7 @@ function lifeosHub(name: string) {
 /** The two events as she finally sent them (calls 158 and 159 in the audit). */
 const WUWA = { title: "4.0 live stream at 4:30 p.m. today", category: "game", subCategory: "Wuthering Waves", eventType: "livestream", start: "2026-12-11T16:30" };
 const HSR = { title: "4.8 live stream at 5 p.m. today", category: "game", subCategory: "Honkai Star Rail", eventType: "livestream", start: "2026-12-11T17:00" };
-const READ_BACK = /Add “4\.0 live stream at 4:30 p\.m\. today”, Fri 11 Dec 16:30, Wuthering Waves, livestream; LifeOS adds it when it next opens\./;
+const READ_BACK = /Add “4\.0 live stream at 4:30 p\.m\. today”, Fri 11 Dec 16:30, Wuthering Waves, livestream, one-off, no reminder, no note; LifeOS adds it when it next opens\./;
 
 /** The owner's words from the chat, in order. */
 const CHAT = {

@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { carriesChange, confirmAnswer, declines, defers, goAheadClear, goAheadDetailsWhy, isJapaneseReadBack, isPlainQuestion, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, defers, goAheadClear, goAheadDetailsWhy, holdOnly, isJapaneseReadBack, isPlainQuestion, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -79,7 +79,6 @@ const LOOKUP_ERROR_MAX = 900;
 /** How long a write waits for the owner's yes. */
 export const PENDING_TTL_MS = 5 * 60_000;
 /** Her reply asks something: a question mark, or an offer. A yes after it may be to that, not to a change she holds. */
-const ASKS_SOMETHING = /[?？]|\b(?:want\s+me\s+to|should\s+i|shall\s+i|say\s+yes)\b/i;
 /** An account still waiting for fresh tokens after this long is told to sign in again. */
 export const REFRESH_GRACE_MS = 60_000;
 /** The key of the per-account access token the Mac app pushes for a sign-in connector (its manifest lists only connector-wide secrets, like `client_secret`). */
@@ -2573,7 +2572,8 @@ export function createConnectors(deps: {
         if (entry.threadId !== threadId || entry.during === message) continue;
         if (!entry.answer) {
           // Right after her read-back, or right after her reply while it was held (one that asked nothing else).
-          const afterHeld = Boolean(entry.heldReply && lastReply && lastReply.id === entry.heldReply && !(replyText && ASKS_SOMETHING.test(replyText)));
+          // Only when that reply did nothing but hold it (16 Dec review: a yes to her offer after a wait sent it).
+          const afterHeld = Boolean(entry.heldReply && lastReply && lastReply.id === entry.heldReply && holdOnly(replyText));
           const rightAfter = Boolean(lastReply && lastReply.agent === entry.agent && ((entry.replyMessage && lastReply.id === entry.replyMessage) || afterHeld));
           entry.answer = { message, text, rightAfter };
           // Kept with its answer, so a restart before her turn still runs the yes.

@@ -233,7 +233,7 @@ describe("LifeOS: reading the snapshot", () => {
 describe("LifeOS: changes", () => {
   it("reads an add back in one sentence and writes nothing until it runs", async () => {
     const { prepared } = await change("add_event", ley);
-    assert.equal(prepared.summary, "Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event; LifeOS adds it when it next opens.");
+    assert.equal(prepared.summary, "Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, one-off, no reminder, no note; LifeOS adds it when it next opens.");
     assert.match(String((prepared.params as { intentId: string }).intentId), /^[0-9a-f-]{36}$/);
     assert.deepEqual(pendingFiles(), []);
   });
@@ -255,7 +255,7 @@ describe("LifeOS: changes", () => {
       createdAt: "…",
       source: "nefarith",
       entryId: null,
-      readBack: "Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event.",
+      readBack: "Add “Ley line”, Wed 9 Dec 18:00–19:00, Genshin Impact, in-game event, one-off, no reminder, no note.",
       fields: {
         title: "Ley line",
         category: "game",
@@ -285,7 +285,7 @@ describe("LifeOS: changes", () => {
     await refused(change("add_event", { ...ley, category: "chores" }), /isn't a LifeOS category/);
     await refused(change("add_event", { ...ley, locations: [{ name: "Cafe" }] }), /A place only goes on an IRL event/);
     const dinner = { title: "Dinner", category: "irl", start: "2026-12-10T20:00", expenses: { lines: [{ title: "Food", amount: 900 }] } };
-    assert.match((await change("add_event", { ...dinner, location: "Cafe Blue" })).prepared.summary, /^Add “Dinner”, Thu 10 Dec 20:00, IRL, at Cafe Blue, expenses Food 900;/);
+    assert.match((await change("add_event", { ...dinner, location: "Cafe Blue" })).prepared.summary, /^Add “Dinner”, Thu 10 Dec 20:00, IRL, at Cafe Blue, expenses Food 900, one-off, no reminder, no note;/);
     await refused(change("add_event", { ...dinner, recurrence: { frequency: "weekly", daysOfWeek: [2] } }), /Expenses only go on IRL events that don't repeat/);
     await refused(change("add_event", { title: "x", category: "irl", start: "2026-12-10", recurrence: { frequency: "hourly" } }), /isn't a repeat LifeOS knows/);
     assert.deepEqual(pendingFiles(), []);

@@ -96,7 +96,7 @@ describe("LifeOS, through whole turns", () => {
     });
     const { results } = await say("add a Genshin banner window tomorrow called Pull");
     assert.equal(results[0]!.status, "pending");
-    assert.match(results[0]!.content, /Add “Pull”, Wed 9 Dec \(all day\), Genshin Impact, banner window; LifeOS adds it when it next opens\./);
+    assert.match(results[0]!.content, /Add “Pull”, Wed 9 Dec \(all day\), Genshin Impact, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens\./);
     script.push({ calls: [], words: "mood calm 0.4\nOkay, not doing it." });
     await say("no");
     assert.deepEqual(pending(), []);
@@ -110,7 +110,7 @@ describe("LifeOS, through whole turns", () => {
     });
     const asked = await say("add a Genshin in-game event called Lantern Rite tomorrow at 6");
     assert.equal(asked.results[0]!.status, "pending");
-    assert.match(asked.saved, /Add “Lantern Rite”, Wed 9 Dec 18:00, Genshin Impact, in-game event; LifeOS adds it when it next opens/);
+    assert.equal(asked.saved, "Add “Lantern Rite”, Wed 9 Dec 18:00, Genshin Impact, in-game event, one-off, no reminder, no note; LifeOS adds it when it next opens. Shall I?");
     assert.deepEqual(pending(), []);
 
     script.push({ calls: [], words: "mood happy 0.4\nSent. It'll show up when LifeOS opens." });

@@ -93,15 +93,17 @@ const placesJa = (places: Whole["locations"]) => places.map((place) => place.nam
 const expensesJa = (expenses: Whole["expenses"]) =>
   expenses ? [...expenses.lines.map((entry) => `${entry.title || "項目"} ${entry.amount}`), ...expenses.balances.map((entry) => `${entry.person}の立替 ${entry.amount}`)].join("、") : "";
 
-/** 「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間 */
-export function addReadBackJa(whole: Whole, timeZone: string, extra: readonly string[] = []): string {
+/** 「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし */
+export function addReadBackJa(whole: Whole, timeZone: string): string {
   const parts = [`${whenJa(whole, timeZone)}`, kindJa(whole)];
+  const irl = whole.category === "irl";
   if (whole.locations.length) parts.push(`場所：${placesJa(whole.locations)}`);
+  else if (irl) parts.push("場所なし");
   if (whole.expenses) parts.push(`費用：${expensesJa(whole.expenses)}`);
-  if (whole.recurrence) parts.push(repeatJa(whole.recurrence));
-  if (whole.notifications?.length) parts.push(reminderJa(whole.notifications, timeZone));
-  if (whole.notes) parts.push(`メモ${quote(whole.notes.replace(/\s+/g, " ").trim())}`);
-  parts.push(...extra);
+  else if (irl && !whole.recurrence) parts.push("費用なし");
+  parts.push(whole.recurrence ? repeatJa(whole.recurrence) : "一回きり");
+  parts.push(whole.notifications?.length ? reminderJa(whole.notifications, timeZone) : "通知なし");
+  parts.push(whole.notes ? `メモ${quote(whole.notes.replace(/\s+/g, " ").trim())}` : "メモなし");
   return `${quote(whole.title)}を追加：${parts.join("、")}`;
 }
 
