@@ -41,14 +41,14 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
-import { asConnectorCall, claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesLookup, writesReadBack } from "./connectors/tools.ts";
+import { asConnectorCall, claimsChange, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
 import type { SpeechJobs } from "./speech-job.ts";
 import { legacyEmotion, moodFor, settleMood as settle, type ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
-import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, firstPersonSelf, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropNarration, dropPlans, dropRefusalNarration, dropSentencesWhere, firstPersonSelf, isMachineryTalk, dropToolCallText, selfMentions, selfNames, stripEmoji, stripSelfLabels } from "./reply-filter.ts";
 import { callsByCastName, replyLanguage, turnContext } from "./turn-context.ts";
 import { focusLine, mayBeRisk, memoryKeeper, offered, refersBack, repeatGuard, replyTokenCap, shapeLine, toolRoundLength, turnShape, type TurnShape } from "./reply-shape.ts";
 import type { CameraMode } from "./camera-mode.ts";
@@ -464,7 +464,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     /** Their messages just before this one: asked again, the same answer stands. */
     const ownerBefore = history.slice(0, ownerIndex >= 0 ? ownerIndex : history.length).filter((message) => message.role === "user").slice(-3).map((message) => message.content);
     const earlier = repeatGuard({ calm, shape, ownerText: content, ownerBefore, repliesBefore, roundSoFar });
-    const newGate = () => createDirectiveGate({ moodFor: speaker.id, earlier });
+    /** A connector change is asked for this turn (set once her toolbox is made): "Adding that now." isn't said before it's held. */
+    let changeTurn: () => boolean = () => false;
+    const newGate = () => createDirectiveGate({ moodFor: speaker.id, earlier, changeTalk: () => changeTurn(), promisesChange: promisesChangeNow });
     let reader = createSpeechReader();
     let gate = newGate();
     /** Once the gate knows whether the reply opened with a mood line: fix the mood and tell the stage, before any words. */
@@ -971,6 +973,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }
+    changeTurn = () => Boolean(connectorsLine) && connectorsBox.asksChange();
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -1322,7 +1325,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         // and no change call: a promise to make or queue the change now gets the same pass.
         if (!lookupPass && changeTalk() && !connectorsBox.hubRan()) {
           const { queued, ran } = connectorsBox.changes();
-          if (queued === 0 && ran === 0 && (claimsChange(saidSoFar) || writesReadBack(saidSoFar) || promisesChange(saidSoFar))) {
+          // Her promise to make it now counts though it was taken out of her words ("Adding that now.", nothing called).
+          const promised = [saidSoFar, ...gate.droppedPromises()].join("\n");
+          if (queued === 0 && ran === 0 && (claimsChange(saidSoFar) || writesReadBack(saidSoFar) || promisesChange(promised))) {
             lookupPass = true;
             emitStep(reader.flush());
             return { note: CHANGE_NOTE, requireTool: true as const };
@@ -1564,7 +1569,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         ),
         true,
       ).text;
-      const spoken = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
+      const unrefused = refusedThisTurn ? dropRefusalNarration(filtered, true).text : filtered;
+      // Her machinery said out loud never stays (reply-filter.ts `isMachineryTalk`), nor a promise of a change that isn't held.
+      const spoken = dropSentencesWhere(unrefused, true, 0, (sentence) => isMachineryTalk(sentence) || (changeTurn() && promisesChangeNow(sentence))).text;
       const fallback = parseReply(parseHandoffDirective(spoken).cleanText);
       if (fallback.text.trim()) {
         const done = connectorsBox.doneLines();

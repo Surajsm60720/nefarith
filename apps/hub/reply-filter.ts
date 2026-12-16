@@ -1077,3 +1077,101 @@ export function uuidHold(text: string): number | null {
   }
   return tail && tail[0].trim() ? at : null;
 }
+
+/*
+ * Her own machinery, said out loud (16 Dec, a real-model run, all kept in her replies): "That didn't go through,
+ * the schema doesn't take that field.", "Trying again with the right fields.", "The reminder format was wrong,
+ * so I'm trying once more with the correct trigger.", "The call was refused because of a field name. I'll retry
+ * with the parameters that LifeOS accepts." (in English, inside a Japanese chat), "Calling add_event now…",
+ * "The context says to confirm the pending change once, now, so I'm calling it.", "The owner said "not yet", so
+ * it should cancel.", "I need to confirm the pending Lantern Rite change first". None of it is for the owner.
+ *
+ * Conservative: a sentence goes only when it talks about the machinery itself: a word for it (schema, field,
+ * parameter, the call, a tool's name) beside a retry or a failure, what "the context", "the system" or "the
+ * hub" says, the owner in the third person, or a tool's snake_case name. "Let me try again" alone, "the field
+ * trip was wrong" and "the owner of that café" stay.
+ */
+const MACHINE_NOUN = String.raw`(?:schema|parameters?|params|fields?|field\s+names?|json|payload|tool\s+calls?|function\s+calls?|arguments|(?:reminder|date|time)\s+format|trigger)`;
+const MACHINE_TROUBLE = String.raw`(?:retry(?:ing)?|re-?try(?:ing)?|try(?:ing)?\s+(?:it\s+|that\s+)?(?:again|once\s+more)|once\s+more|did(?:n['’]?t|\s+not)\s+(?:take|go\s+through|fit|match|work)|does(?:n['’]?t|\s+not)\s+(?:take|accept|fit|match|allow)|was(?:n['’]?t|\s+not)\s+(?:right|accepted|valid|correct)|(?:was|were|got)\s+(?:wrong|refused|rejected|invalid)|failed|refused|rejected|invalid|wrong|(?:right|correct|proper|valid)\s+(?:${MACHINE_NOUN}|names?|ones?))`;
+const MACHINE_TALK = new RegExp(String.raw`\b${MACHINE_NOUN}\b[^.!?。！？]*\b${MACHINE_TROUBLE}\b|\b${MACHINE_TROUBLE}\b[^.!?。！？]*\b${MACHINE_NOUN}\b`, "i");
+/** What the hub's lines say, quoted as such: "The context says…", "my instructions tell me…". */
+const META_SAYS =
+  /\b(?:the|my|this|that)\s+(?:context(?:\s+line)?|system\s+prompt|instructions?|hub)\s+(?:says?|said|tells?|told|asks?|asked|wants?|wanted|requires?|required|is\s+telling|is\s+asking)\b|\baccording\s+to\s+(?:the|my)\s+(?:context|instructions?|system\s+prompt)\b/i;
+/** The owner, in the third person, at a sentence's start: "The owner said “not yet”…". */
+const OWNER_THIRD = /^(?:(?:so|and|but|okay|ok)[,]?\s+)?the\s+(?:owner|user)\s+(?:(?:just|already|clearly)\s+)?(?:said|says|wants|wanted|asked|didn['’]?t|did\s+not|hasn['’]?t|has\s+not|gave|replied|answered|is\s+asking)\b/i;
+/** Her own steps with a change, named the hub's way: "confirm the pending change", "wasn't a clear yes", "so I'm calling it". */
+const CONSENT_STEPS =
+  /\b(?:need\s+to|have\s+to|must|going\s+to|let\s+me|i['’]ll|i\s+will|i['’]m)\s+(?:first\s+)?(?:confirm|cancel)(?:ing)?\s+the\s+pending\b|\bpending\s+id\b|\b(?:was(?:n['’]?t|\s+not)|is(?:n['’]?t|\s+not)|not)\s+a\s+clear\s+(?:yes|no)\b|\bso\s+i['’]m\s+calling\s+it\b/i;
+/** A tool or action named the hub's way (add_event, connector_confirm), or any snake_case name she says she's calling. */
+const TOOL_NAMED = new RegExp(String.raw`\b(?:${CALL_NAMES.join("|")}|add_event|edit_event)\b|\b(?:call(?:ing)?|invok(?:e|ing)|us(?:e|ing)|runn?(?:ing)?)\s+(?:the\s+)?\x60?[a-z]+_[a-z_]+`, "i");
+/** The same in Japanese: a word for the machinery beside a retry or a failure, or what the context says. */
+const JP_MACHINE = /スキーマ|パラメー?タ|フィールド|引数|キー名|JSON|ツール|関数|API|形式|フォーマット|呼び出し/;
+const JP_TROUBLE = /再試行|リトライ|もう一度|やり直|試し直|失敗|拒否|弾かれ|通らなかった|合わなかった|間違|正しい/;
+const JP_META = /コンテキスト|システムプロンプト|保留中の変更を確認|はっきりした(?:はい|イエス)/;
+
+/** One sentence of hers is about her own machinery, never for the owner. */
+export function isMachineryTalk(sentence: string): boolean {
+  const text = sentence.replace(/[’‘]/g, "'").trim();
+  if (!text) return false;
+  if (MACHINE_TALK.test(text) || META_SAYS.test(text) || CONSENT_STEPS.test(text) || TOOL_NAMED.test(text)) return true;
+  // The owner in the third person, about the change and her steps with it (never "The owner just said they took pills.").
+  if (OWNER_THIRD.test(text) && /\b(?:cancel\w*|confirm\w*|calling|call\s+it|pending|go\s+ahead|clear\s+yes|not\s+yet|read[- ]?back)\b/i.test(text)) return true;
+  return (JP_MACHINE.test(text) && JP_TROUBLE.test(text)) || JP_META.test(text);
+}
+
+/** How such a sentence opens: held from here until it ends, so the whole of it can go. */
+const MACHINE_OPENERS = [
+  "that didn't",
+  "that did not",
+  "that wasn't",
+  "that failed",
+  "it didn't take",
+  "trying again",
+  "trying once",
+  "retrying",
+  "i'll retry",
+  "i'll try again",
+  "let me retry",
+  "let me try again",
+  "calling",
+  "i'm calling",
+  "i'll call",
+  "the first",
+  "the call",
+  "the request",
+  "the schema",
+  "the field",
+  "the params",
+  "the parameters",
+  "the format",
+  "the reminder format",
+  "the context",
+  "the system",
+  "the hub",
+  "the tool",
+  "the owner",
+  "the user",
+  "i need to confirm",
+  "i have to confirm",
+  "according to",
+];
+
+const headOf = (text: string) => text.replace(/^[ \t]*(?:\*\*)?/, "").replace(/^(?:(?:okay|ok|so|and|but|alright)[,.]?\s+)+/i, "").toLowerCase().replace(/[’‘]/g, "'");
+
+/**
+ * An open sentence that could still be machinery talk: what it opens with so far is, or could still become, one of
+ * its openers. Held from its start, so the whole of it can go (what's out is never taken back).
+ */
+export function mayBeMachineryTalk(open: string): boolean {
+  const head = headOf(open);
+  if (!head) return false;
+  // "Okay" and "so" may still lead into one.
+  if (/^(?:o|ok|oka|okay|s|so|a|an|and|b|bu|but|al|alr|alri|alrig|alrigh|alright)[,.]?$/.test(head)) return true;
+  return MACHINE_OPENERS.some((opener) => head.startsWith(opener) || opener.startsWith(head));
+}
+
+/** A finished sentence opens like machinery talk (one of its openers), so it was held whole from its start. */
+export function opensLikeMachinery(sentence: string): boolean {
+  const head = headOf(sentence);
+  return MACHINE_OPENERS.some((opener) => head.startsWith(opener) && !/[a-z]/.test(head[opener.length] ?? ""));
+}

@@ -2,7 +2,7 @@ import { DONE_LINE, FIX_LINE, isMemoryLine } from "./agents.ts";
 import type { ReplyMood } from "./mood.ts";
 import { extractMoodLines } from "./mood-line.ts";
 import { dropsAsEcho, mayEcho, trimOpenSentence, type EarlierLine } from "./reply-shape.ts";
-import { dropMetaLead, dropNarratedLines, dropPlans, dropSentencesWhere, firstPersonHold, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
+import { dropMetaLead, dropNarratedLines, dropPlans, dropSentencesWhere, firstPersonHold, isMachineryTalk, mayBeMachineryTalk, opensLikeMachinery, firstPersonSelf, dropNarration, dropRefusalNarration, dropRepeats, heardSentences, dropToolCallText, metaLeadHold, narratedLineHold, narrationHold, selfLabelHold, selfNames, spokenIdHold, stripEmoji, stripSelfLabels, stripSpokenIds, stripUuids, toolCallHold, uuidHold } from "./reply-filter.ts";
 
 const DIRECTIVES = ["summon", "hand_back", "remember", "propose_remember", "done", "fix"];
 
@@ -146,6 +146,13 @@ export function createDirectiveGate(
      * of them again, nearly word for word, is dropped before it's shown, spoken or kept (`dropsAsEcho`).
      */
     earlier?: EarlierLine[];
+    /**
+     * A connector change is asked for in this turn (read when the reply streams): her sentences that say she's
+     * making it now (`promisesChange`, "Adding that now.") are dropped, since nothing is written or held until
+     * the hub has it, and every sentence is held until it ends.
+     */
+    changeTalk?: () => boolean;
+    promisesChange?: (sentence: string) => boolean;
   } = {},
 ) {
   let raw = "";
@@ -186,6 +193,10 @@ export function createDirectiveGate(
   let repeatHoldAt: number | null = null;
   /** An open sentence held until it ends: it may say again a line from a recent reply. */
   let echoHoldAt: number | null = null;
+  /** An open sentence held until it ends: it may be her machinery said out loud, or a promise of a change. */
+  let machineHoldAt: number | null = null;
+  /** Her promises of a change dropped from what's said ("Adding that now."), for the hub's check of what she meant to do. */
+  const droppedPromises = new Set<string>();
   /** The reply hit the token cap: at the end, her words stop at the last finished sentence. */
   let cut = false;
   /**
@@ -233,6 +244,27 @@ export function createDirectiveGate(
       clean = echoes.text;
       echoHoldAt = echoes.hold;
     }
+    // Her machinery said out loud ("Trying again with the right fields.", "The context says…"), from the start: a
+    // sentence that opens like it is held until it ends. In a turn that asks for a change, every sentence is held,
+    // and her promise to make it now ("Adding that now.") goes too: nothing is written or held until the hub has it.
+    machineHoldAt = null;
+    const changeTurn = Boolean(options.changeTalk?.());
+    {
+      const promised = (sentence: string) => {
+        if (!changeTurn || !options.promisesChange?.(sentence)) return false;
+        droppedPromises.add(sentence.trim());
+        return true;
+      };
+      const machinery = dropSentencesWhere(
+        clean,
+        final,
+        0,
+        (sentence) => !isDirective(sentence) && ((isMachineryTalk(sentence) && (changeTurn || opensLikeMachinery(sentence))) || promised(sentence)),
+        (open) => changeTurn || mayBeMachineryTalk(open),
+      );
+      clean = machinery.text;
+      machineHoldAt = machinery.hold;
+    }
     // Each round's lead line loses its lookup plan ("so I'll pull those now"): the reply's first, then each after a tool round.
     planHoldAt = null;
     // The client ends a round's words with a newline (`closeLine`); the mood-line reader holds it, but the line is done.
@@ -248,6 +280,12 @@ export function createDirectiveGate(
       const repeats = dropRepeats(clean, final, Math.min(roundAt, clean.length), heard, names);
       clean = repeats.text;
       repeatHoldAt = repeats.hold;
+    }
+    // After a tool round every sentence waits until it ends: one about the call itself goes ("Trying again…").
+    if (roundAt != null && !changeTurn) {
+      const after = dropSentencesWhere(clean, final, Math.min(roundAt, clean.length), (sentence) => !isDirective(sentence) && isMachineryTalk(sentence));
+      clean = after.text;
+      machineHoldAt = minOf(machineHoldAt, after.hold);
     }
     if (refusedAt != null) {
       const refusal = dropRefusalNarration(clean, final, Math.min(refusedAt, clean.length));
@@ -284,7 +322,7 @@ export function createDirectiveGate(
     const narration =
       final || !options.moodFor
         ? null
-        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), firstPersonHold(clean, names)));
+        : minOf(minOf(minOf(minOf(minOf(narrationHold(clean), narratedLineHold(clean)), idHoldOutsideDirectives(clean)), metaLeadHold(clean, names)), toolCallHold(clean)), minOf(minOf(minOf(minOf(minOf(refusalHoldAt, repeatHoldAt), echoHoldAt), planHoldAt), machineHoldAt), firstPersonHold(clean, names)));
     // Trailing spaces wait for the next word: an emoji after them may take them away ("sweet 💕." → "sweet.").
     const spaced = final ? clean.length : clean.replace(/[ \t]+$/, "").length;
     // The end that could still become a UUID (or its "is", its "ID") waits: any companion, any connector.
@@ -351,6 +389,8 @@ export function createDirectiveGate(
     noteRefusal() {
       if (refusedAt == null) refusedAt = forwarded;
     },
+    /** Her promises of a change taken out of her words this reply ("Adding that now."). */
+    droppedPromises: () => [...droppedPromises],
     /** Directive lines found elsewhere (a quiet round's words), parsed with the rest. */
     addLines(lines: string[]) {
       lifted.push(...lines.map((line) => line.trim()).filter(Boolean));

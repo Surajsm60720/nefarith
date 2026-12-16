@@ -666,6 +666,20 @@ export function dropChangeWords(said: string, drop: { claims: boolean; readBacks
 /** A bare "Go ahead?" / "Shall I delete them?" with nothing else in it. */
 const GO_AHEAD = /^(?:(?:okay|ok|so)[,]?\s+)?(?:(?:shall|should|can)\s+i\s+|want\s+me\s+to\s+)?(?:go\s+ahead|do\s+it|proceed|delete\s+(?:it|them|both)|remove\s+(?:it|them|both))(?:\s+with\s+(?:it|them|both|all\s+\d+))?\s*[?？]$/i;
 
+/**
+ * 「入れておくよ」「今から追加するね」: she says she's putting it in now. Not her read-back (a quoted title), not a
+ * question, not one that waits on them (「はいって言ったら追加するね」).
+ */
+const JP_PROMISE = /(?:追加|登録|変更|削除)(?:して|し)?(?:おく|とく)|入れ(?:て)?(?:おく|とく)|(?:今から|いまから|さっそく|すぐ(?:に)?)(?:追加|登録|入れ|変更|削除)|(?:追加|登録)(?:中|してる|している)(?:よ|ね|わ)?[。！!]?$/;
+const JP_PROMISE_NOT = /[「“『]|[?？]\s*$|たら|れば|なら|あとで|後で/;
+
+/** One sentence of hers says she's making a change right now ("Adding that now.", 「入れておくよ。」). */
+export function promisesChangeNow(sentence: string): boolean {
+  const text = sentence.trim();
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text)) return JP_PROMISE.test(text) && !JP_PROMISE_NOT.test(text);
+  return promisesChange(text);
+}
+
 /** A change she'd make, as she says she's about to: "queue", "delete", "run them"… */
 /** A change's own words after "run", "update" or "make": "run them", "update the event", "make the change". */
 const CHANGE_OBJECT = String.raw`(?:(?:the|that|this|those|these|both|all|your|my)\s+(?:\w+\s+)?(?:changes?|deletes?|edits?|moves?|adds?|events?|meetings?|appointments?|calendar|entr(?:y|ies)|undo)\b)`;

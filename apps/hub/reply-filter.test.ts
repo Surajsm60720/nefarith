@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { createDirectiveGate } from "./directive-gate.ts";
 import { HUB_TOOLS } from "./memory-tools.ts";
-import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels, stripUuids, uuidHold } from "./reply-filter.ts";
+import { promisesChangeNow } from "./connectors/tools.ts";
+import { dropRefusalNarration, dropToolCallText, HUB_TOOL_NAMES, isMachineryTalk, reportsRefusal, toolCallHold, selfLabelHold, selfMentions, selfNames, stripEmoji, stripSelfLabels, stripUuids, uuidHold } from "./reply-filter.ts";
 
 /** Push `text` through a gate in pieces of `size`, return everything it let out. */
 function gated(text: string, agentId: string, size: number): string {
@@ -649,5 +650,89 @@ describe("UUIDs never reach her words (8 Dec: two LifeOS event ids read aloud)",
     assert.equal(out.trim(), "Saved it as, all good.");
     assert.match(gate.raw(), /^Saved it as, all good\.\nremember /);
     assert.doesNotMatch(gate.raw(), /57BB3D6A/i);
+  });
+});
+
+describe("her machinery is never said (16 Dec, a real-model run)", () => {
+  const dropped = [
+    "That didn't go through, the schema doesn't take that field.",
+    "Trying again with the right fields.",
+    "That didn't go through, the field names didn't match.",
+    "The first try didn't take, so I'm retrying with the right field names.",
+    "The reminder format was wrong, so I'm trying once more with the correct trigger.",
+    "The call was refused because of a field name.",
+    "I'll retry with the parameters that LifeOS accepts.",
+    "Okay. Calling add_event now with a one-off, tomorrow, and a reminder 30 minutes before.",
+    "The context says to confirm the pending change once, now, so I'm calling it.",
+    'The owner said "not yet", so it should cancel.',
+    "I need to confirm the pending Lantern Rite change first, since you said yes.",
+    "And the Lantern Rite entry wasn't added, since your answer wasn't a clear yes.",
+    "フィールド名が合わなかったので、もう一度試すね。",
+    "コンテキストに従って確認するね。",
+  ];
+  for (const sentence of dropped) it(`drops: ${sentence}`, () => assert.equal(isMachineryTalk(sentence), true));
+  const kept = [
+    "Let me try again tomorrow, the traffic was awful.",
+    "The field trip was cancelled, so the kids are home.",
+    "The owner of that café said they're closing early.",
+    "The owner just said they took pills. Please get to a hospital right now.",
+    "Your house keys didn't work? Try the back door.",
+    "The rules say you draw two cards first.",
+    "Your disk has 20 GB free, the system looks healthy.",
+    "I saved it as my_notes.txt in Documents.",
+    "Add “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window; LifeOS adds it when it next opens.",
+    "Okay, I'll hold it until you say go.",
+    "もう一度やってみよう、きっとできるよ。",
+    "先生の指示通りにやれば大丈夫。",
+  ];
+  for (const sentence of kept) it(`keeps: ${sentence}`, () => assert.equal(isMachineryTalk(sentence), false));
+
+  // Her replies as the run kept them, streamed through the gate in pieces of every size.
+  const replies: [string, string, string][] = [
+    [
+      "nef",
+      "Got it. Adding Lantern Rite to LifeOS for tomorrow now.\nThat didn't go through, the schema doesn't take that field. Trying again with the right fields.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window; LifeOS adds it when it next opens. Should I go ahead?",
+      // The promise stays here: no change was asked for in this gate (the turn's own gate drops it too, below).
+      "Got it. Adding Lantern Rite to LifeOS for tomorrow now.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window; LifeOS adds it when it next opens. Should I go ahead?",
+    ],
+    [
+      "nef",
+      "The context says to confirm the pending change once, now, so I'm calling it. The owner said \"not yet\", so it should cancel.\nOkay, nothing's added. The Firefly rerun event is still off the LifeOS calendar.",
+      "Okay, nothing's added. The Firefly rerun event is still off the LifeOS calendar.",
+    ],
+    [
+      "nef",
+      "Okay. Calling add_event now with a one-off, tomorrow, and a reminder 30 minutes before.\nThe first try didn't take, so I'm retrying with the right field names.\nThe reminder format was wrong, so I'm trying once more with the correct trigger.\nAdd \"Lantern Rite\", Thu 17 Dec (all day). Should I go ahead?",
+      "Okay.\nAdd \"Lantern Rite\", Thu 17 Dec (all day). Should I go ahead?",
+    ],
+    [
+      "yuri",
+      "わかった、明日の海灯祭だね。\nThe call was refused because of a field name. I'll retry with the parameters that LifeOS accepts.\n明日、17日の終日で「海灯祭」を追加するよ。これで進めていい？",
+      "わかった、明日の海灯祭だね。\n明日、17日の終日で「海灯祭」を追加するよ。これで進めていい？",
+    ],
+  ];
+  for (const [agent, text, want] of replies) {
+    it(`streams without it: ${text.slice(0, 40)}`, () => {
+      // A line taken out leaves its line break, as the kept reply's display text closes up (sentences.ts `displayText`).
+      for (const size of [1, 3, 7, 1000]) assert.equal(gated(`mood calm 0.4\n${text}`, agent, size).replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim(), want, `chunk ${size}`);
+    });
+  }
+
+  it("in a turn that asks for a change, drops her promise to make it now, in English and Japanese", () => {
+    const run = (text: string, size: number) => {
+      const gate = createDirectiveGate({ moodFor: "nef", changeTalk: () => true, promisesChange: promisesChangeNow });
+      let out = "";
+      for (let i = 0; i < text.length; i += size) out += gate.push(text.slice(i, i + size));
+      return { out: (out + gate.finish()).replace(/[ \t]+\n/g, "\n").replace(/\n{2,}/g, "\n").trim(), dropped: gate.droppedPromises() };
+    };
+    for (const size of [1, 4, 1000]) {
+      const en = run("mood calm 0.4\nGot it, adding that to LifeOS now.\nDoes it repeat, or is it a one-off?", size);
+      assert.equal(en.out, "Does it repeat, or is it a one-off?", `chunk ${size}`);
+      assert.deepEqual(en.dropped, ["Got it, adding that to LifeOS now."]);
+      assert.equal(run("mood calm 0.4\nAdding that now.\nBefore I add it, does it repeat?", size).out, "Before I add it, does it repeat?");
+      assert.equal(run("mood calm 0.4\nわかった、明日の海灯祭だね。一回きりで通知なしで入れておくよ。\n「海灯祭」を追加：12月17日（木）終日。これで進めていい？", size).out, "わかった、明日の海灯祭だね。\n「海灯祭」を追加：12月17日（木）終日。これで進めていい？");
+      // One that waits on them stays: "once you say yes".
+      assert.equal(run("mood calm 0.4\nI'll add it once you say yes.", size).out, "I'll add it once you say yes.");
+    }
   });
 });
