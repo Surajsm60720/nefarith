@@ -403,6 +403,61 @@ export function stillWorthSaying(event: Pick<ReminderEvent, "messageId" | "fired
   return now - (Number.isFinite(fired) ? fired : heardAt) <= SAY_LATER_MS;
 }
 
+/**
+ * Of the reminders sent again on connect (missed while the page was shut),
+ * the one worth saying now: the latest, if it went off within SAY_LATER_MS.
+ * The rest are shown only (her line and its Done/Snooze), so a page opened
+ * after a burst doesn't ask for a voice render per reminder.
+ */
+export function replayToSay(events: Pick<ReminderEvent, "firedAt">[], now: number): number | null {
+  let best: number | null = null;
+  let bestAt = -Infinity;
+  events.forEach((event, index) => {
+    const fired = Date.parse(event.firedAt);
+    // An older hub doesn't say when it went off: arriving now stands in.
+    const at = Number.isFinite(fired) ? fired : now;
+    if (at >= bestAt) {
+      best = index;
+      bestAt = at;
+    }
+  });
+  return best !== null && now - bestAt <= SAY_LATER_MS ? best : null;
+}
+
+/** How long replays are gathered before picking the one to say (they arrive together on connect). */
+export const REPLAY_GATHER_MS = 400;
+
+/**
+ * Gathers replayed reminders that arrive together and passes on only the one
+ * to say now (see replayToSay).
+ */
+export function createReplayGate<E extends Pick<ReminderEvent, "firedAt">>(
+  say: (event: E) => void,
+  opts: { gatherMs?: number; now?: () => number } = {},
+): { add: (event: E) => void; stop: () => void } {
+  const now = opts.now ?? Date.now;
+  let batch: E[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    timer = undefined;
+    const events = batch;
+    batch = [];
+    const pick = replayToSay(events, now());
+    if (pick !== null) say(events[pick]!);
+  };
+  return {
+    add(event) {
+      batch.push(event);
+      timer ??= setTimeout(flush, opts.gatherMs ?? REPLAY_GATHER_MS);
+    },
+    stop() {
+      clearTimeout(timer);
+      timer = undefined;
+      batch = [];
+    },
+  };
+}
+
 /** The Done / Snooze 10 min actions under the line a reminder went off as. */
 function firedChip(event: ReminderEvent): ReminderChip {
   return {

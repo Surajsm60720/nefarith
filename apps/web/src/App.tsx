@@ -29,6 +29,7 @@ import {
 import { MemoryPanel } from "./MemoryPanel.tsx";
 import {
   addFiredChip,
+  createReplayGate,
   chipsFrom,
   createEventChannel,
   createSeenTracker,
@@ -1787,8 +1788,16 @@ export default function App() {
     }
     // With the window out of sight the Mac app says it (and it can't be heard from here).
     // The iPhone was used last (or is the one that rings it): it says it, this page only shows it.
-    if (plan.speak && event.speakHere && !pageStaysQuiet(event, document.visibilityState === "hidden")) speakReminder(event);
+    if (plan.speak && event.speakHere && !pageStaysQuiet(event, document.visibilityState === "hidden")) {
+      // Sent again on connect: only the latest recent one is said (and rendered); the rest are shown.
+      if (event.replay) replayGate.add(event);
+      else speakReminder(event);
+    }
   }
+  const [replayGate] = useState(() => createReplayGate<ReminderEvent>((event) => speakReminderRef.current(event)));
+  const speakReminderRef = useRef(speakReminder);
+  speakReminderRef.current = speakReminder;
+  useEffect(() => () => replayGate.stop(), [replayGate]);
   const onReminderRef = useRef(onReminder);
   onReminderRef.current = onReminder;
 

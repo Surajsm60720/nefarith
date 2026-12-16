@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addFiredChip,
   backoffMs,
@@ -6,6 +6,8 @@ import {
   chipText,
   chipsFrom,
   createEventChannel,
+  createReplayGate,
+  replayToSay,
   createSpeechLine,
   draftProblem,
   mergeChips,
@@ -493,5 +495,31 @@ describe("when a nudge counts as seen", () => {
     t.seen.tick([], true, 100);
     t.seen.tick([4], true, 3000);
     expect(t.posted).toEqual([]);
+  });
+});
+
+describe("reminders sent again as the page opens", () => {
+  afterEach(() => vi.useRealTimers());
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+
+  it("says only the latest, and only if it went off lately", () => {
+    const burst = Array.from({ length: 30 }, (_, i) => event({ id: i, messageId: `m${i}`, replay: true, firedAt: ago(60_000 - i * 1000) }));
+    expect(replayToSay(burst, NOW)).toBe(29);
+    expect(replayToSay([event({ firedAt: ago(SAY_LATER_MS + 1) })], NOW)).toBeNull();
+    expect(replayToSay([], NOW)).toBeNull();
+    // An older hub without firedAt: the last one to arrive.
+    expect(replayToSay([event({ firedAt: "" }), event({ firedAt: "" })], NOW)).toBe(1);
+  });
+
+  it("asks for one voice render for a burst of 30, none for old ones", async () => {
+    vi.useFakeTimers();
+    const said: string[] = [];
+    const gate = createReplayGate<ReminderEvent>((e) => said.push(e.messageId), { now: () => NOW });
+    for (let i = 0; i < 30; i += 1) gate.add(event({ id: i, messageId: `m${i}`, replay: true, firedAt: ago(30_000 - i * 500) }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said).toEqual(["m29"]);
+    for (let i = 0; i < 5; i += 1) gate.add(event({ id: i, messageId: `old${i}`, replay: true, firedAt: ago(3_600_000) }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(said).toEqual(["m29"]);
   });
 });
