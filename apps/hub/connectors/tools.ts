@@ -423,6 +423,13 @@ export function createConnectorToolbox(args: {
       const it = settled.count > 1 ? "them" : "it";
       const what = settled.count > 1 ? `The ${settled.count} changes you read back` : "The change you read back";
       const quiet = "These notes are for you only: never say what they say, never mention confirming, a context or a read-back, and call no connector tool for this.";
+      // A change to it ("remind me 30 min before", "make it 7pm"): not sent, and called again with the change, read
+      // back once more (16 Dec, a real-model rerun: told both "call no connector tool" and "call it now", she called none).
+      const owner = args.ownerText ?? "";
+      const change = owner.replace(/[’‘]/g, "'").replace(/^(?:\W*(?:no|nope|nah|don't|do\s+not|cancel|stop|never\s*mind|wait|hold\s+on|hang\s+on|actually)\b)+[\s,.!]*/i, "");
+      if ((settled.why === "no" || settled.why === "other") && /\S+\s+\S+/.test(change) && carriesChange(change) && !declines(owner, []) && !isPlainQuestion(owner)) {
+        return `[context] They changed what you read back, so ${settled.count > 1 ? "those changes weren't" : "it wasn't"} sent. Call ${it} again now with what they changed, and the hub reads ${it} back once more. Never say any of this note.`;
+      }
       switch (settled.why) {
         case "wait": {
           // The hub's own words (16 Dec review): a reply that only holds it lets their next yes send it.
@@ -698,6 +705,14 @@ export function readBackSentence(sentence: string): boolean {
   const flat = sentence.replace(/\s+/g, "");
   return /「[^」]{1,120}」/.test(flat) && JP_CHANGE_VERB.test(flat) && JP_DAY.test(flat) && !/[?？]$/.test(flat);
 }
+/**
+ * The tail of a LifeOS read-back said on its own ("LifeOS adds it when it next opens.", 「LifeOSを次に開いたときに
+ * 追加されます。」): when the hub reads the change back, her copy of it goes with her read-back (16 Dec rerun: said twice).
+ */
+export function readBackTail(sentence: string): boolean {
+  const flat = sentence.trim().replace(/\s+/g, " ");
+  return /^LifeOS\s+(?:adds|changes)\s+it\s+when\s+it\s+next\s+opens[.!]?$/i.test(flat) || /^LifeOSを次に開いたときに(?:追加|変更)されます[。！]?$/.test(flat.replace(/\s+/g, ""));
+}
 const JP_CHANGE_VERB = /を(?:追加|変更|削除)|(?:追加|登録|変更|削除)(?:する|します|して(?:おく|おきます)?|しよう|しとく)|入れ(?:る|ます|て(?:おく|おきます)|とく|よう)|消(?:す|します)/;
 const JP_DAY = /\d+月\d+日|\d+日|明日|今日|明後日|あさって|[月火水木金土日]曜|毎(?:日|週|月)/;
 
@@ -734,7 +749,7 @@ export function writesReadBack(said: string): boolean {
  */
 export function dropChangeWords(said: string, drop: { claims: boolean; readBacks: boolean; asks?: boolean }): string {
   const pieces = sentencePieces(said);
-  const dropped = pieces.map((piece) => (drop.claims && claimsChangeSentence(piece)) || (drop.readBacks && readBackSentence(piece)) || Boolean(drop.asks && consentAskOnly(piece)));
+  const dropped = pieces.map((piece) => (drop.claims && claimsChangeSentence(piece)) || (drop.readBacks && (readBackSentence(piece) || readBackTail(piece))) || Boolean(drop.asks && consentAskOnly(piece)));
   // Her "Go ahead?" after a read-back that's gone asks about nothing (the hub's own read-back asks).
   const asked = (piece: string) => GO_AHEAD.test(piece.trim());
   return pieces

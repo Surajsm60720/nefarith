@@ -41,7 +41,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
-import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, writesReadBack } from "./connectors/tools.ts";
+import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, readBackTail, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -479,7 +479,7 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         earlier,
         changeTalk: () => changeTurn(),
         promisesChange: promisesChangeNow,
-        holdToEnd: (sentence) => readBackSentence(sentence) || consentAskOnly(sentence),
+        holdToEnd: (sentence) => readBackSentence(sentence) || readBackTail(sentence) || consentAskOnly(sentence),
         dropHeld: (said) => hubReadsBack(said),
         machineryRound: () => machineryRound(),
       });

@@ -186,6 +186,37 @@ describe("3–4. optional details are never asked: the read-back states the defa
   });
 });
 
+describe("the real-model rerun (16 Dec): a correction she didn't call for", { timeout: 30_000 }, () => {
+  it("“remind me 30 min before” after the read-back tells her to call again, never “call no connector tool”", async () => {
+    const { say, sent } = run("rerun-correction");
+    await say("add dinner with Sam on Friday at 8pm to LifeOS", [{ title: "Dinner with Sam", category: "irl", start: "2026-12-18T20:00" }], "Sure.");
+    const fix = await say("remind me 30 min before", [], "A reminder 30 minutes before what time, though?");
+    assert.match(fix.context, /They changed what you read back, so it wasn't sent\. Call it again now with what they changed/);
+    assert.doesNotMatch(fix.context, /call no connector tool/);
+    assert.deepEqual(sent(), []);
+  });
+
+  it("her near read-back (「追加します」) and her copy of its last sentence go: the hub's read-back is said once, closed with her ask", async () => {
+    const { say, pending } = run("rerun-tail", "yuri");
+    const asked = await say(
+      "明日、原神のバナー「海灯祭」をLifeOSに追加して",
+      [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17" }],
+      "わかったわ。\n「海灯祭」を追加します：12月17日(木) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。この内容で進めてよろしいかしら？",
+    );
+    assert.equal(asked.saved, "わかったわ。\n「海灯祭」を追加：12月17日(木) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。 この内容で進めてよろしいかしら？");
+    assert.equal(pending().length, 1);
+  });
+
+  for (const no of ["no wait", "don't", "no"]) {
+    it(`“${no}” is still a plain drop, not a correction`, async () => {
+      const { say } = run(`rerun-no-${no.replace(/\W/g, "")}`);
+      await say("add dinner with Sam on Friday at 8pm to LifeOS", [{ title: "Dinner with Sam", category: "irl", start: "2026-12-18T20:00" }], "Sure.");
+      const drop = await say(no, [], "Okay, I've left it.");
+      assert.doesNotMatch(drop.context, /They changed what you read back/);
+    });
+  }
+});
+
 describe("5. the forced call fires only on a message that starts an add", { timeout: 30_000 }, () => {
   it("startsLifeosAdd: questions about an add, and other asks, don't start one", () => {
     for (const text of ["LifeOSに追加してくれた？", "LifeOSに追加してないよね？", "LifeOSの予定、Googleカレンダーにも追加して", "LifeOSに入れておいてって言ったよね", "did you add the event to my LifeOS?", "tell me a joke first", "hold on"]) {
