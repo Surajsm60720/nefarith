@@ -1,4 +1,4 @@
-import { carriesChange, confirmAnswer, declines, mentionsTitle, sameTitle, saysReadBack, onlyFieldAnswers, withoutFieldAnswers } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, defers, mentionsTitle, sameTitle, saysReadBack, onlyFieldAnswers, withoutFieldAnswers } from "./consent.ts";
 import type { ChangeKind } from "./types.ts";
 
 /**
@@ -137,6 +137,8 @@ export function createHeldChanges(now: () => number) {
     ownerSaid(threadId: string | null, message: string, text: string, lastReply: { id: string; agent: string | null } | null, replyText?: string, speaker?: string | null): void {
       const list = live(threadId);
       if (!list.length) return;
+      // "Not yet", "hold on", 「まだ」: a wait, never a no. What's held stays as it was.
+      if (defers(text)) return;
       // "No reminder", "No, no reminders" answer a detail; they don't refuse the change, unless that detail is what's held
       // ("Add “Reminder: call mom”" → "don't add a reminder").
       const about = list.map((entry) => `add ${entry.title} ${entry.summary}`);

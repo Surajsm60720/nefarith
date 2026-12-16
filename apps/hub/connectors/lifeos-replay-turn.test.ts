@@ -488,3 +488,103 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
   });
 });
 
+
+/**
+ * 16 Dec, a real-model run on a throwaway hub (tmp/e2e/logs/real-turns.jsonl, the connector log's rows 207–225): each
+ * conversation that went wrong, replayed through whole turns with the calls her model really made and the words
+ * it really said. Wed 16 Dec 2026, 09:57 in Kolkata: "tomorrow" is the 17th, "Saturday" the 19th.
+ */
+const RUN_NOW = Date.parse("2026-12-16T04:27:00Z");
+
+function realRun(name: string, agent = "nef") {
+  const folder = join(base, `real-${name}`);
+  mkdirSync(folder);
+  writeFileSync(join(folder, "snapshot.json"), FIXTURE);
+  const lifeos = createLifeosConnector({ now: () => RUN_NOW, timeZone: () => "Asia/Kolkata" });
+  const hub = scriptedHub([lifeos], `lifeos-real-${name}`);
+  const { db, script, rounds, trailing } = hub;
+  assert.ok(db.connectors.patch("lifeos", { config: { folder } }, { native: true }).ok);
+  assert.ok(db.connectors.patch("lifeos", { enabled: true, allowChanges: true }, { native: true }).ok);
+  const thread = db.createThread(`real-${name}`, "New chat", new Date().toISOString(), agent);
+  const sent = () => {
+    const dir = join(folder, "intents", "pending");
+    return existsSync(dir) ? readdirSync(dir).map((file) => JSON.parse(readFileSync(join(dir, file), "utf8"))) : [];
+  };
+  let tag = 0;
+  /** Each call: LifeOS's add tool with these params, or "confirm" (connector_confirm on the change waiting). */
+  const say = async (content: string, calls: (Record<string, unknown> | "confirm")[], words: string) => {
+    const toCall = (entry: Record<string, unknown> | "confirm"): ToolCall =>
+      entry === "confirm"
+        ? { id: `toolu_real_${(tag += 1)}`, name: "connector_confirm", input: { pending: db.connectors.pendingChanges()[0]?.id ?? "none" } }
+        : { id: `toolu_real_${(tag += 1)}`, name: "lifeos_add_event", input: entry };
+    script.push({ calls: calls.map(toCall), words: `mood calm 0.4\n${words}` });
+    const before = rounds.length;
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
+    const results: ToolOutcome[] = rounds.slice(before).flatMap((round) => round.results);
+    const saved = db.listMessages(thread.id).filter((message) => message.role === "assistant").at(-1)!.content;
+    return { results, saved, context: trailing.at(-1) ?? "" };
+  };
+  return { say, sent, db, pending: () => db.connectors.pendingChanges() };
+}
+
+describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
+  it("turns 22–24: “not yet” holds the read-back, and “ok go ahead now” right after it sends it", async () => {
+    const { say, sent, pending } = realRun("notyet");
+    // Row 219: her guessed keys, through the add tool.
+    const asked = await say(
+      "add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder",
+      [{ title: "Firefly rerun", category: "game", game: "Honkai Star Rail", gameEventType: "bannerWindow", date: "2026-12-19", oneOff: true, reminder: false }],
+      "Got it, adding that to LifeOS now.\nAdd “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window; LifeOS adds it when it next opens. Should I go ahead?",
+    );
+    assert.equal(asked.results[0]!.status, "pending");
+    // Her "adding that now" goes; the read-back is said once, with its one question.
+    assert.equal(asked.saved, "Add “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window; LifeOS adds it when it next opens. Should I go ahead?");
+
+    // Row 221: on "not yet" she called connector_confirm and narrated it. The hub holds the change itself.
+    const wait = await say("not yet", ["confirm"], 'The context says to confirm the pending change once, now, so I\'m calling it. The owner said "not yet", so it should cancel.\nOkay, I\'ll hold it until you say go.');
+    assert.match(wait.context, /They want to wait\. The change you read back is held, and their next yes sends it/);
+    assert.doesNotMatch(wait.context, /Call connector_confirm/);
+    assert.equal(wait.results[0]!.status, "refused");
+    assert.equal(wait.saved, "Okay, I'll hold it until you say go.");
+    assert.equal(pending().length, 1);
+    assert.deepEqual(sent(), []);
+
+    // The yes right after her hold: the hub sends it before her reply.
+    const go = await say("ok go ahead now", [], "Done, it's waiting for LifeOS to open on your phone.");
+    assert.match(go.context, /They said yes, so the hub carried out the change you read back/);
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].fields.title, "Firefly rerun");
+    assert.equal(pending().length, 0);
+  });
+
+  it("“not yet”, then キャンセル: dropped, and a later yes sends nothing", async () => {
+    const { say, sent, pending } = realRun("notyet-cancel");
+    await say("add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder", [{ title: "Firefly rerun", category: "game", subCategory: "Honkai Star Rail", eventType: "bannerWindow", start: "2026-12-19", recurrence: null, notifications: [] }], "Shall I?");
+    await say("not yet", [], "Okay, holding it.");
+    assert.equal(pending().length, 1);
+    const no = await say("キャンセル", [], "わかった、やめておくね。");
+    assert.match(no.context, /was dropped: nothing was sent/);
+    assert.equal(pending().length, 0);
+    await say("yes", [], "Okay.");
+    assert.deepEqual(sent(), []);
+  });
+
+  for (const text of ["no", "don't", "never mind"]) {
+    it(`“${text}” after the read-back drops it`, async () => {
+      const { say, sent, pending } = realRun(`no-${text.replace(/\W/g, "")}`);
+      await say("add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder", [{ title: "Firefly rerun", category: "game", subCategory: "Honkai Star Rail", eventType: "bannerWindow", start: "2026-12-19", recurrence: null, notifications: [] }], "Shall I?");
+      const no = await say(text, [], "Okay, I've left it.");
+      assert.match(no.context, /was dropped: nothing was sent/);
+      assert.equal(pending().length, 0);
+      assert.deepEqual(sent(), []);
+    });
+  }
+
+  it("a yes after her hold reply that asked something else sends nothing", async () => {
+    const { say, sent } = realRun("notyet-asked");
+    await say("add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder", [{ title: "Firefly rerun", category: "game", subCategory: "Honkai Star Rail", eventType: "bannerWindow", start: "2026-12-19", recurrence: null, notifications: [] }], "Shall I?");
+    await say("not yet", [], "Okay, holding it. Want me to check your Star Rail pity meanwhile?");
+    await say("yes", [], "Okay.");
+    assert.deepEqual(sent(), []);
+  });
+});

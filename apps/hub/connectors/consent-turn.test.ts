@@ -481,11 +481,13 @@ describe("one ask, one read-back, one yes (6 Dec: \"now remove the event from to
     script.push({ calls: [del("googlecalendar", { title: "Gym", date: "2026-12-07" })], words: "mood calm 0.4\nSure." });
     await say("delete the gym tomorrow");
     assert.equal(results().at(-1)!.status, "pending");
-    // "No wait": nothing runs here; her turn is asked to confirm (which cancels), as before.
+    // "No wait": nothing runs; the hub drops it itself (16 Dec: asked to confirm "whatever they said", she narrated
+    // "The context says to confirm…"), and her turn has nothing to confirm.
     script.push({ calls: [], words: "mood calm 0.4\nOkay, I'll leave it." });
     await say("no wait");
-    assert.match(trailing.at(-1)!, /Call connector_confirm \{"pending": "[^"]+"\} once, now, whatever they said/);
-    assert.doesNotMatch(trailing.at(-1)!, /hub carried out/);
+    assert.match(trailing.at(-1)!, /The change you read back was dropped: nothing was sent/);
+    assert.doesNotMatch(trailing.at(-1)!, /Call connector_confirm|hub carried out/);
+    assert.equal(db.connectors.pendingChanges().length, 0);
     assert.deepEqual(google.removed, ["g-rohan|1"]);
   });
 

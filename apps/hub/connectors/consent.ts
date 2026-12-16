@@ -717,6 +717,20 @@ function declinesAll(text: string): boolean {
   return tokens.length > 0 && tokens.length <= 5 && tokens.some((word) => EN_DECLINE_CORE.has(word)) && tokens.every((word) => EN_DECLINE_WORDS.has(word));
 }
 
+/**
+ * Not now, but not a no (16 Dec, owner: "not yet" should hold a change read back, so a later yes sends it): "not
+ * yet", "wait", "hold on", "one sec", "later", 「まだ」「ちょっと待って」「保留で」. The whole message is the wait;
+ * "no wait", "cancel", 「キャンセル」 and "never mind" are no's.
+ */
+const EN_DEFER =
+  /^(?:(?:um+|uh+|hmm+|oh|ah|ok(?:ay)?|wait)[,.!]?\s+)?(?:not\s+(?:yet|now|just\s+yet|right\s+now)|wait(?:\s+(?:a\s+(?:sec(?:ond)?|bit|minute|moment)|for\s+now|up))?|hold\s+(?:on|up)|hang\s+on|one\s+(?:sec(?:ond)?|moment|minute)|just\s+a\s+(?:sec(?:ond)?|moment|minute)|give\s+me\s+a\s+(?:sec(?:ond)?|moment|minute)|(?:maybe\s+)?later|let\s+me\s+think(?:\s+about\s+it)?)(?:[,.!…\s]+(?:please|thanks|for\s+now|first|ok(?:ay)?))*[.!…\s]*$/i;
+const JP_DEFER = /^(?:まだ(?:だよ|です|待って|いい|かな|ちょっと)?|ちょっと待って(?:ね|て)?|待って(?:ね|て)?|あとで|後で|保留(?:で|にして|して)?(?:ね|お願い)?|今はいい|今じゃない|考えさせて|ちょっと考え(?:る|させて))[。！!…\s]*$/;
+export function defers(text: string): boolean {
+  const given = text.replace(/[’‘]/g, "'").trim();
+  if (!given || /[?？]\s*$/.test(given)) return false;
+  return hasJapanese(given) ? JP_DEFER.test(given.replace(/\s+/g, "")) : EN_DEFER.test(given);
+}
+
 /** Opens a plain question without its question mark (spoken): "what's on Friday", "anything else". Not "do it". */
 const EN_ASK = /^(?:what|what's|whats|when|where|who|whom|whose|why|how|which|any|anything|anyone|is\s+there|are\s+there)\b/i;
 /** Leading words before a polite "can you…": "now", "okay", "so"… */

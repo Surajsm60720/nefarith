@@ -969,7 +969,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     let connectorsLine: string | undefined;
     try {
-      connectorsLine = [db.connectors.contextLine(), yesLine, connectorsBox.awaitingLine(), connectorsBox.lifeosLine()].filter(Boolean).join("\n") || undefined;
+      // Their answer, when it isn't a yes the hub ran: the hub settles it (held or dropped) and tells her; nothing for her to confirm.
+      const settled = connectorsBox.settleLine();
+      connectorsLine = [db.connectors.contextLine(), yesLine, settled ?? connectorsBox.awaitingLine(), connectorsBox.lifeosLine()].filter(Boolean).join("\n") || undefined;
     } catch (error) {
       log.warn({ err: error }, "connectors line failed");
     }

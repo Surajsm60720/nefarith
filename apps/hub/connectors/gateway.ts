@@ -8,7 +8,7 @@ import { createGuardedFetch, type FetchLike, type FetchReach } from "./builtin/h
 import { checkManifest, manifestAdapter, manifestPreview, typedAddressProblem, type ManifestFetch, type ManifestPreview } from "./manifest.ts";
 import { BUILTIN_CONNECTORS, connectorStatus, createRegistry, oneLine, secretEnvName, statusText } from "./registry.ts";
 import { DEFAULT_ACCOUNT, type ConnectorSecrets } from "./secrets.ts";
-import { confirmAnswer, goAheadClear, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
+import { carriesChange, confirmAnswer, declines, defers, goAheadClear, goAheadDetailsWhy, mentionsFiles, namesTarget, quickWhy, requestedKinds, saysReadBack, STANDING_MS, type GoAhead } from "./consent.ts";
 import { canonicalJson, createHeldChanges, heldTitle, MAX_ASKS, type HeldCall, type HeldChange } from "./held.ts";
 import { MaybeChanged } from "./errors.ts";
 import { paramsHint } from "./params.ts";
@@ -78,6 +78,8 @@ const UNDO_WINDOW_MS = 30 * 60_000;
 const LOOKUP_ERROR_MAX = 900;
 /** How long a write waits for the owner's yes. */
 export const PENDING_TTL_MS = 5 * 60_000;
+/** Her reply asks something: a question mark, or an offer. A yes after it may be to that, not to a change she holds. */
+const ASKS_SOMETHING = /[?？]|\b(?:want\s+me\s+to|should\s+i|shall\s+i|say\s+yes)\b/i;
 /** An account still waiting for fresh tokens after this long is told to sign in again. */
 export const REFRESH_GRACE_MS = 60_000;
 /** The key of the per-account access token the Mac app pushes for a sign-in connector (its manifest lists only connector-wide secrets, like `client_secret`). */
@@ -447,6 +449,11 @@ type Pending = {
   replySpeech: string | null;
   /** The owner's next message after it, once there is one; `rightAfter` when her read-back was the message just before it. */
   answer?: { message: string; text: string; rightAfter: boolean };
+  /**
+   * Her reply to their "not yet" (or to something else they said meanwhile), while it's held for them: a yes right
+   * after that reply counts as right after the read-back, when that reply asked nothing else (`settleAnswer`).
+   */
+  heldReply?: string | null;
 };
 
 /** A kept pending change as read back from SQLite after a restart, or null when it isn't one. */
@@ -473,6 +480,7 @@ function revivePending(id: string, data: unknown): Pending | null {
     during: text(raw.during),
     replyMessage: text(raw.replyMessage),
     replySpeech: text(raw.replySpeech),
+    ...(text(raw.heldReply) ? { heldReply: text(raw.heldReply) } : {}),
     ...(answer && text(answer.message) && typeof answer.text === "string" && typeof answer.rightAfter === "boolean"
       ? { answer: { message: answer.message as string, text: answer.text, rightAfter: answer.rightAfter } }
       : {}),
@@ -2563,7 +2571,9 @@ export function createConnectors(deps: {
       for (const entry of [...pending.values()]) {
         if (entry.threadId !== threadId || entry.during === message) continue;
         if (!entry.answer) {
-          const rightAfter = Boolean(entry.replyMessage && lastReply && lastReply.id === entry.replyMessage && lastReply.agent === entry.agent);
+          // Right after her read-back, or right after her reply while it was held (one that asked nothing else).
+          const afterHeld = Boolean(entry.heldReply && lastReply && lastReply.id === entry.heldReply && !(replyText && ASKS_SOMETHING.test(replyText)));
+          const rightAfter = Boolean(lastReply && lastReply.agent === entry.agent && ((entry.replyMessage && lastReply.id === entry.replyMessage) || afterHeld));
           entry.answer = { message, text, rightAfter };
           // Kept with its answer, so a restart before her turn still runs the yes.
           pending.set(entry.id, entry);
@@ -2590,6 +2600,42 @@ export function createConnectors(deps: {
         .sort((a, b) => a.createdAt - b.createdAt);
       const entry = waiting[0];
       return entry ? { id: entry.id, summary: readBackText(entry.summary), count: waiting.length } : null;
+    },
+
+    /**
+     * Their answer to the changes this companion read back, when it isn't a yes the hub ran (`runYes`): settled by
+     * the hub, so her turn never has to confirm anything (16 Dec: "The context says to confirm the pending change
+     * once, now, so I'm calling it."). A wait ("not yet", 「まだ」) or a message about something else holds it: their
+     * next yes, right after her reply, sends it (owner, 16 Dec: "not yet" should hold, not drop). A no, a
+     * correction, or a yes that didn't come right after drops it, as connector_confirm would have.
+     */
+    settleAnswer(caller: Caller): { state: "held" | "dropped"; why: "wait" | "other" | "no" | "late"; count: number } | null {
+      if (!caller.ownerMessage) return null;
+      dropPending(expired);
+      const waiting = [...pending.values()].filter((item) => item.threadId === (caller.threadId ?? null) && item.agent === (caller.agent ?? null) && item.answer?.message === caller.ownerMessage);
+      const answer = waiting[0]?.answer;
+      if (!answer) return null;
+      const kinds = [...new Set(waiting.map((item) => item.kind))];
+      const said = confirmAnswer(answer.text, kinds);
+      // A yes right after: the hub's run of it, or her confirm, as before.
+      if (said === "yes" && answer.rightAfter) return null;
+      const about = waiting.map((item) => readBackText(item.summary));
+      const wait = defers(answer.text);
+      const other = !wait && said === null && !declines(answer.text, about) && !carriesChange(answer.text);
+      if ((wait || other) && caller.replyMessage) {
+        for (const item of waiting) {
+          const { answer: _answer, ...rest } = item;
+          pending.set(item.id, { ...rest, during: caller.ownerMessage, heldReply: caller.replyMessage });
+        }
+        return { state: "held", why: wait ? "wait" : "other", count: waiting.length };
+      }
+      const late = said === "yes";
+      for (const item of waiting) {
+        pending.delete(item.id);
+        groups.delete(groupKey(item));
+        auditDropped(item, late ? "Cancelled: the yes didn't come right after the read-back." : "Cancelled: no clear yes.");
+      }
+      return { state: "dropped", why: late ? "late" : "no", count: waiting.length };
     },
 
     /**

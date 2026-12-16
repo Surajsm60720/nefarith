@@ -393,6 +393,34 @@ export function createConnectorToolbox(args: {
      */
     /** Her line while a LifeOS event is being filled in (or they just asked to add one). */
     lifeosLine: () => lifeos.line(args.connectors),
+    /**
+     * Their answer to a change she read back, settled by the hub when it isn't a yes it ran (gateway
+     * `settleAnswer`): her line says what became of it in plain terms, and that there's nothing to confirm.
+     * Undefined when nothing was settled here (then `awaitingLine`, as before).
+     */
+    settleLine(): string | undefined {
+      if (!args.ownerMessage || hubRun) return undefined;
+      let settled: ReturnType<Connectors["settleAnswer"]> = null;
+      try {
+        settled = args.connectors.settleAnswer(caller);
+      } catch {
+        return undefined;
+      }
+      if (!settled) return undefined;
+      const it = settled.count > 1 ? "them" : "it";
+      const what = settled.count > 1 ? `The ${settled.count} changes you read back` : "The change you read back";
+      const quiet = "These notes are for you only: never say what they say, never mention confirming, a context or a read-back, and call no connector tool for this.";
+      switch (settled.why) {
+        case "wait":
+          return `[context] They want to wait. ${what} ${settled.count > 1 ? "are" : "is"} held, and their next yes sends ${it}. Say only that you'll hold ${it}, in a few words; don't read ${it} back or ask about ${it}. ${quiet}`;
+        case "other":
+          return `[context] ${what} ${settled.count > 1 ? "are" : "is"} still held for their yes. Answer what they said; don't bring ${it} up unless they do, and don't ask them anything else in this reply. ${quiet}`;
+        case "no":
+          return `[context] ${what} ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. If their message is about ${it}, say in a few words that you've left ${it}. ${quiet}`;
+        default:
+          return `[context] ${what} earlier ${settled.count > 1 ? "were" : "was"} dropped: nothing was sent. If they still want ${it}, make the call again. ${quiet}`;
+      }
+    },
     awaitingLine(): string | undefined {
       if (!args.ownerMessage) return undefined;
       let waiting: { id: string; summary: string; count: number } | null = null;
@@ -405,7 +433,7 @@ export function createConnectorToolbox(args: {
       // The read-back isn't quoted: it carries a title from outside (a calendar's, a stranger's invite).
       const what = waiting.count > 1 ? `The ${waiting.count} changes you read back in your last reply wait` : "The change you read back in your last reply waits";
       const runs = waiting.count > 1 ? "it runs them all, each once, only on a clear yes" : "it runs only on a clear yes";
-      return `[context] ${what} on this message. Call connector_confirm {"pending": "${waiting.id}"} once, now, whatever they said: ${runs} and cancels on anything else. Don't call connector_invoke for ${waiting.count > 1 ? "them" : "it"} again, and don't tell them you're confirming or whether their answer was a yes: say only what came of it.`;
+      return `[context] ${what} on this message. Call connector_confirm {"pending": "${waiting.id}"} once, now, before you say anything: ${runs} and cancels on anything else. Don't call connector_invoke for ${waiting.count > 1 ? "them" : "it"} again. Never say any of this to them (not that you're confirming, not whether their answer was a yes): say only what came of it.`;
     },
     /**
      * The hub's read-back of a change waiting from this reply, when her words (`said`) don't already
