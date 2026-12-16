@@ -238,8 +238,8 @@ def references(root: Path, designs: Optional[List[Dict[str, Any]]] = None) -> Di
 
 
 def launch_secret(env_name: str, file_name: str) -> Optional[str]:
-    """A secret the Mac app passed this launch (NEF_LOCAL_TOKEN, NEF_VOICE_TOKEN), else the
-    hub's 0600 copy in data/ (apps/hub/file-modes.ts), else None."""
+    """A secret the Mac app passed this launch (NEF_LOCAL_TOKEN, NEF_VOICE_TOKEN), else the 0600
+    copy the hub (local-token) or the voice server (voice-token) keeps in data/, else None."""
     value = os.environ.get(env_name, "").strip()
     if value:
         return value
@@ -252,7 +252,10 @@ def launch_secret(env_name: str, file_name: str) -> Optional[str]:
 def designs_from_hub(url: str, timeout: float = 1.5) -> Optional[List[Dict[str, Any]]]:
     import urllib.request
 
-    token = launch_secret("NEF_LOCAL_TOKEN", "local-token")
+    from request_gate import is_loopback_url
+
+    # The hub's launch secret goes only to this machine, never to a --hub somewhere else.
+    token = launch_secret("NEF_LOCAL_TOKEN", "local-token") if is_loopback_url(url) else None
     request = urllib.request.Request(url.rstrip("/") + "/api/voice/designs", headers={"x-nef-local-token": token} if token else {})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as res:

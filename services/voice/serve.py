@@ -35,7 +35,7 @@ CODE_ROOT = Path(__file__).resolve().parent
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 from dsp import EdgeTrim, Shaper, clamp_delivery, median_f0  # noqa: E402
-from request_gate import refusal  # noqa: E402
+from request_gate import publish_token, refusal, withdraw_token  # noqa: E402
 from render_guard import (  # noqa: E402
     TOKENS_PER_S,
     RenderCut,
@@ -1299,5 +1299,11 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     watch_parent()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    # Only once the port is ours: a second server that couldn't bind never touches the first one's token.
+    token_file = Path(__file__).resolve().parents[2] / "data" / "voice-token"
+    publish_token(token_file, VOICE_TOKEN)
+    import atexit
+
+    atexit.register(withdraw_token, token_file, VOICE_TOKEN)
     print(f"Voice server on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()

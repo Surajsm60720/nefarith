@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from request_gate import refusal  # noqa: E402
+import tempfile  # noqa: E402
+
+from request_gate import is_loopback_url, publish_token, refusal, withdraw_token  # noqa: E402
 
 PORT = 8792
 TOKEN = "t0ken-for-this-launch"
@@ -57,6 +59,35 @@ class RequestGateTest(unittest.TestCase):
         self.assertEqual(ask(path="/v1/audio/transcribe", Content_Type="application/json", **token)[0], 415)
         self.assertEqual(ask(path="/v1/audio/speech", Content_Type="application/x-www-form-urlencoded", **token)[0], 415)
 
+
+
+class TokenFileTest(unittest.TestCase):
+    def test_published_private_and_withdrawn_only_if_still_ours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data" / "voice-token"
+            publish_token(path, TOKEN)
+            self.assertEqual(path.read_text().strip(), TOKEN)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            # A newer server's token stays when an older one exits.
+            publish_token(path, "newer")
+            withdraw_token(path, TOKEN)
+            self.assertTrue(path.exists())
+            withdraw_token(path, "newer")
+            self.assertFalse(path.exists())
+
+    def test_a_server_without_a_token_clears_a_stale_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "voice-token"
+            path.write_text("old\n")
+            publish_token(path, "")
+            self.assertFalse(path.exists())
+
+    def test_loopback_only(self):
+        for url in ("http://127.0.0.1:8787", "http://localhost:8787/", "http://[::1]:8787"):
+            self.assertTrue(is_loopback_url(url), url)
+        for url in ("http://192.168.1.5:8787", "https://studio.tail1234.ts.net", "http://127.0.0.1.evil.example", "not a url"):
+            self.assertFalse(is_loopback_url(url), url)
 
 if __name__ == "__main__":
     unittest.main()

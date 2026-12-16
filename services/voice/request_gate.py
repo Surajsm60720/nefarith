@@ -17,7 +17,10 @@ page open in a browser could still reach it. Before a request is read:
 from __future__ import annotations
 
 import hmac
+import os
+from pathlib import Path
 from typing import Mapping, Optional, Tuple
+from urllib.parse import urlsplit
 
 TOKEN_HEADER = "x-nef-voice-token"
 # Read-only model status: what the Mac app and the hub poll to see the server is up.
@@ -55,3 +58,41 @@ def refusal(method: str, path: str, headers: Mapping[str, str], port: int, token
         if kind not in wanted:
             return 415, "Send audio/wav." if path in WAV_PATHS else "Send application/json."
     return None
+
+
+def publish_token(path: Path, token: str) -> None:
+    """Called once the server holds its port: writes this server's NEF_VOICE_TOKEN to `path` (0600, in a
+    0700 folder) for a hub started without it (`npm run dev` while the Mac app runs this server) and the
+    repo's check scripts; removes it when the server has none, so no hub sends a stale one."""
+    if not token:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, f"{token}\n".encode())
+    finally:
+        os.close(fd)
+    os.replace(temp, path)
+
+
+def withdraw_token(path: Path, token: str) -> None:
+    """At exit: removes `path` if it still holds this server's token (a newer server's stays)."""
+    if not token:
+        return
+    try:
+        if path.read_text("utf-8").strip() == token:
+            path.unlink()
+    except OSError:
+        pass
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether `url` is this machine (127.0.0.1, ::1, localhost): the only place a launch secret is sent."""
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "::1", "localhost")
