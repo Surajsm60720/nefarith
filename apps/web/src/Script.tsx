@@ -5,7 +5,7 @@ import { chipLabel, chipText, type ReminderChip } from "./reminders.ts";
 import { MicGlyph } from "./TalkControls.tsx";
 import { isMostlyJapanese } from "./text.ts";
 
-export type ScriptLine = {
+type ScriptLine = {
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -153,7 +153,7 @@ export function FiredActions({ chip, onAct }: { chip: ReminderChip; onAct?: (chi
   );
 }
 
-export function BellGlyph() {
+function BellGlyph() {
   return (
     <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" className="bell-glyph">
       <path

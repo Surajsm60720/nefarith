@@ -15,7 +15,7 @@ import type { HaruParam, HaruValues } from "./haruParams.ts";
 
 export type Offsets = Partial<Record<HaruParam, number>>;
 
-export type PersonaMood = {
+type PersonaMood = {
   /** Stage-value offsets added at this mood's weight. */
   offsets?: Offsets;
   /** Gaze fields pulled toward these values at this mood's weight. */

@@ -204,7 +204,7 @@ export function alreadyHandled(status: number, message = ""): boolean {
 // ---------- In-chat notices ----------
 
 /** `missed`: she said she'd keep something but saved nothing, even after the hub asked once more. */
-export type MemoryNoticeKind =
+type MemoryNoticeKind =
   | "saved"
   | "proposed"
   | "done"

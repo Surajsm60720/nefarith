@@ -15,7 +15,7 @@ import type { GazeRecipe } from "./moods.ts";
 import { approach } from "./motion.ts";
 
 /** A point in camera space, metres (x right, y up, z toward the viewer). */
-export type GazePoint = { x: number; y: number; z?: number };
+type GazePoint = { x: number; y: number; z?: number };
 
 let viewerPoint: GazePoint | null = null;
 
@@ -32,7 +32,7 @@ export function gazeTarget(): GazePoint | null {
   return viewerPoint;
 }
 
-export type GazeOutput = {
+type GazeOutput = {
   /** Eye direction (fast). */
   eyeYaw: number;
   eyePitch: number;

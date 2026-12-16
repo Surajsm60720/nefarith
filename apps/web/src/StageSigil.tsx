@@ -1,6 +1,6 @@
 import type { CastAgent } from "./cast.ts";
 
-export type SigilNote = "loading" | "missing" | "error";
+type SigilNote = "loading" | "missing" | "error";
 
 /**
  * A companion without a figure on stage: her initial in two rings, lit by her

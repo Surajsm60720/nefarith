@@ -4,7 +4,7 @@
  * and when the owner has stopped talking.
  */
 
-export type VadOptions = {
+type VadOptions = {
   /** Quietest level that can count as speech, whatever the room is like. */
   minLevel: number;
   /** Speech is this many times louder than the room's noise floor. */
@@ -21,7 +21,7 @@ export type VadOptions = {
   calibrateMs: number;
 };
 
-export const VAD_DEFAULTS: VadOptions = {
+const VAD_DEFAULTS: VadOptions = {
   minLevel: 0.012,
   overFloor: 3,
   startMs: 120,

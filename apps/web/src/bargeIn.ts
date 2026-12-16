@@ -5,7 +5,7 @@
  * once they clearly are, and turned back up when they stop. Then the page tells the hub what was heard.
  */
 
-export type BargeInOptions = {
+type BargeInOptions = {
   /** Quietest level that can count as speech. */
   minLevel: number;
   /** Speech is this many times louder than the room. */
@@ -44,7 +44,7 @@ export type BargeInOptions = {
 /** Her volume while turned down. */
 export const DUCK_LEVEL = 0.4;
 
-export const BARGE_IN: BargeInOptions = {
+const BARGE_IN: BargeInOptions = {
   minLevel: 0.015,
   overFloor: 3,
   echoRatio: 0.15,
@@ -60,7 +60,7 @@ export const BARGE_IN: BargeInOptions = {
 };
 
 /** Recorded before the moment she's cut off, so the owner's first word isn't lost. */
-export const PRE_ROLL_MS = 400;
+const PRE_ROLL_MS = 400;
 /** What the mic keeps while watching: the cut window plus the pre-roll. */
 export const WATCH_KEEP_MS = BARGE_IN.cutWindowMs + PRE_ROLL_MS + 100;
 

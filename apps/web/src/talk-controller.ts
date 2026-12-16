@@ -23,7 +23,7 @@ export type Mic = {
   close(): void;
 };
 
-export type TalkState = {
+type TalkState = {
   phase: TalkPhase;
   mode: TalkMode;
   /** Sent, waiting for the words to come back. */
@@ -38,9 +38,9 @@ export type TalkState = {
 
 /** What the page says about itself; the controller decides when the mic may open. */
 /** What a tap on the mic does. */
-export type TapAction = "on" | "off" | "interrupt" | "cancel-clip" | "cancel" | "send";
+type TapAction = "on" | "off" | "interrupt" | "cancel-clip" | "cancel" | "send";
 
-export type TalkContext = {
+type TalkContext = {
   /** A thread is open and no reply is streaming. */
   canTalk: boolean;
   /** A companion is thinking or speaking, or about to. */

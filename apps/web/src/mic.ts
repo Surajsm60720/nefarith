@@ -1,7 +1,7 @@
 import { concat, downsample, encodeWav, MAX_CLIP_SECONDS, rms, SPEECH_RATE } from "./wav.ts";
 
 /** Why the mic couldn't open, in the owner's terms. */
-export type MicFailure = "denied" | "no-mic" | "unsupported" | "failed";
+type MicFailure = "denied" | "no-mic" | "unsupported" | "failed";
 
 export class MicError extends Error {
   constructor(readonly kind: MicFailure, message: string) {
@@ -86,7 +86,7 @@ export async function openMic(): Promise<MicSession> {
 
 type OnChunk = (level: number, ms: number) => void;
 
-export class MicSession {
+class MicSession {
   private chunks: Float32Array[] = [];
   private samples = 0;
   private onChunk: OnChunk | null = null;

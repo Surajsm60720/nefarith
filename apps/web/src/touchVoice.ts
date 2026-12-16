@@ -12,7 +12,7 @@ import type { StageTouch } from "./stageTouch.ts";
 import { StreamPlayer } from "./streamPlayer.ts";
 import type { VoiceFrame } from "./Stage.tsx";
 
-export type TouchSaid = {
+type TouchSaid = {
   line: string;
   /** The English under a Japanese line. */
   gloss: string | null;
@@ -81,7 +81,7 @@ export function readingMs(line: string): number {
  * The voice gets this long to start; after that she just shows the line. Long
  * enough for a clip the hub is still rendering (a line not yet on disk).
  */
-export const TOUCH_VOICE_WAIT_MS = 30_000;
+const TOUCH_VOICE_WAIT_MS = 30_000;
 
 /** A touch that waited for the line before it is said only this soon after it: later, her face answered it. */
 export const TOUCH_WAIT_MAX_MS = 8_000;

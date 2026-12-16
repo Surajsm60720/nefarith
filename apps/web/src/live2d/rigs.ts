@@ -18,7 +18,7 @@ import type { HaruParam, HaruValues } from "./haruParams.ts";
  * `post` targets are parameters the model's own physics writes (Nef's arms,
  * Yuri's body): they're added after physics instead, on top of its sway.
  */
-export type ParamTarget = { id: string; scale?: number; offset?: number; post?: boolean };
+type ParamTarget = { id: string; scale?: number; offset?: number; post?: boolean };
 
 export type RigProfile = {
   id: string;
@@ -287,7 +287,7 @@ export function rigValues(rig: RigProfile, values: Partial<HaruValues>): Record<
 }
 
 /** A rig's post-physics layer: its `post` targets in a fixed order, and the values rewritten each frame. */
-export type RigPost = { readonly ids: readonly string[]; readonly values: Float32Array; readonly from: readonly HaruParam[]; readonly scale: Float32Array; readonly offset: Float32Array };
+type RigPost = { readonly ids: readonly string[]; readonly values: Float32Array; readonly from: readonly HaruParam[]; readonly scale: Float32Array; readonly offset: Float32Array };
 
 const postCache = new WeakMap<RigProfile, RigPost | null>();
 

@@ -1,6 +1,6 @@
 export type CastAgentId = "nef" | "yuri" | "capella" | "amethyst" | "sonora";
 
-export type CastVoiceProfile = {
+type CastVoiceProfile = {
   voiceId: string;
   voiceLang: string;
   speed: number;
@@ -62,11 +62,6 @@ export async function loadCastManifest(): Promise<CastManifest> {
 
 export function agentById(manifest: CastManifest, id: CastAgentId): CastAgent {
   return manifest.agents.find((agent) => agent.id === id) ?? FALLBACK.agents[0]!;
-}
-
-export function shortNameFor(manifest: CastManifest | null, id: string | null | undefined): string {
-  if (!id || !isCastAgentId(id) || !manifest) return "Nef";
-  return agentById(manifest, id).shortName;
 }
 
 /** Her full name for labels: "Capella". */

@@ -2,7 +2,7 @@
  * How each companion carries herself on stage. Pure numbers so they can be
  * tuned per character without touching the renderer. Angles are radians.
  */
-export type MotionProfile = {
+type MotionProfile = {
   /** Idle sway and breathing size (1 = baseline). */
   energy: number;
   /** Idle speed (1 = baseline). */
@@ -27,7 +27,7 @@ const BASE: MotionProfile = {
 };
 
 /** Personality in posture, read from each character note. */
-export const PROFILES: Record<string, MotionProfile> = {
+const PROFILES: Record<string, MotionProfile> = {
   // Relaxed, a little lazy, dry: loose sway, easy head tilt, slow tempo.
   nef: { ...BASE, energy: 0.9, tempo: 0.8, headTilt: 0.06, chin: 0.01, blinkEvery: 4.5, glance: 0.5 },
   // Composed older sister: upright, still, steady gaze.

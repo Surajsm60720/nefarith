@@ -36,7 +36,7 @@ function clamp01(v: number): number {
 
 // ---------- Priorities ----------
 
-export type LayerWeights = { touch: number; speak: number; think: number; idle: number };
+type LayerWeights = { touch: number; speak: number; think: number; idle: number };
 
 /**
  * How much each layer owns the pose: a touch reaction takes what it wants,
@@ -106,7 +106,7 @@ const TRAIL_HAND = 0.14;
 // ---------- Poses ----------
 
 /** One arm pose: −1 in .. +1 out for upper arms, forearms and hands; hand-to-face 0..1 and its place; shoulders. */
-export type ArmPose = {
+type ArmPose = {
   la: number;
   ra: number;
   lb: number;
@@ -118,7 +118,7 @@ export type ArmPose = {
   shoulder: number;
 };
 
-export function armPose(): ArmPose {
+function armPose(): ArmPose {
   return { la: 0, ra: 0, lb: 0, rb: 0, lh: 0, rh: 0, face: 0, facePos: 0, shoulder: 0 };
 }
 
@@ -235,7 +235,7 @@ export function lifeInput(): LifeInput {
 }
 
 /** What the life layer adds this frame (one object, rewritten). Angles in degrees. */
-export type LifeFrame = {
+type LifeFrame = {
   puff: number;
   blush: number;
   squeeze: number;
@@ -290,8 +290,8 @@ function lifeFrame(): LifeFrame {
 /** How a chest or stomach touch plays: squeeze in this fast, hold, open, then the glance away. */
 export const SQUEEZE_IN = 0.07;
 export const SQUEEZE_HOLD = 0.85;
-export const SQUEEZE_OUT = 0.22;
-export const GLANCE_HOLD = 1.4;
+const SQUEEZE_OUT = 0.22;
+const GLANCE_HOLD = 1.4;
 
 const ANNOYED: ReadonlySet<Mood> = new Set<Mood>(["angry", "tsundere", "jealous"]);
 

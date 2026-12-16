@@ -26,7 +26,7 @@ export type Reminder = {
 };
 
 /** A cancel the hub can still undo. */
-export type CancelledReminder = Reminder & { restoreBefore: string };
+type CancelledReminder = Reminder & { restoreBefore: string };
 
 export type ReminderLists = {
   pending: Reminder[];
@@ -242,7 +242,7 @@ export function suggestedTime(now = Date.now()): string {
 
 // ---------- Errors ----------
 
-export type ReminderReason =
+type ReminderReason =
   | "invalid"
   | "past"
   | "too-far"
@@ -404,7 +404,7 @@ export function stillWorthSaying(event: Pick<ReminderEvent, "messageId" | "fired
 }
 
 /** The Done / Snooze 10 min actions under the line a reminder went off as. */
-export function firedChip(event: ReminderEvent): ReminderChip {
+function firedChip(event: ReminderEvent): ReminderChip {
   return {
     key: `fired-${nudgeKey(event)}`,
     kind: "fired",
@@ -432,7 +432,7 @@ export function patchFired(chips: ReminderChip[], reminderId: number, patch: Pic
 }
 
 /** How long a going-off must be on screen, with the tab in view, before it counts as seen. */
-export const SEEN_AFTER_MS = 4000;
+const SEEN_AFTER_MS = 4000;
 
 /**
  * When to tell the hub a nudge was seen: when the owner acts on it, or once

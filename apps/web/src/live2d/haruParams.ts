@@ -96,7 +96,7 @@ function clamp(value: number, lo: number, hi: number): number {
 type Morphs = Record<FaceMorph, number>;
 
 /** Brows from the brow morphs (signs as in the header). */
-export function browsFor(m: Morphs) {
+function browsFor(m: Morphs) {
   return {
     y: -0.65 * m.BRW_Angry + 0.35 * m.BRW_Joy + 0.3 * m.BRW_Fun + 0.9 * m.BRW_Surprised + 0.15 * m.BRW_Sorrow,
     x: -0.5 * m.BRW_Angry - 0.45 * m.BRW_Sorrow,
@@ -109,7 +109,7 @@ export function browsFor(m: Morphs) {
  * Eye openness, smile arcs, and shape. `blink` is what composeFace left for
  * the blink (it already gives way to mood closure).
  */
-export function eyesFor(m: Morphs, blink: number) {
+function eyesFor(m: Morphs, blink: number) {
   // Lids lowered by a mood (sleepy, cross, sad) soften the eyes but never close
   // them past SOFT_LID_MAX (moods.ts); only smile arcs (joy, fun) close them further.
   const closure = moodClosure(m);
@@ -157,7 +157,7 @@ export const REST_MOUTH = 0.35;
  * knowing, Yuri a calm warmth, Ellie a "hmph", corners just down, Amy a
  * shy small smile, Sunny a big bright one.
  */
-export const REST_MOUTHS: Readonly<Record<string, number>> = {
+const REST_MOUTHS: Readonly<Record<string, number>> = {
   nef: REST_MOUTH,
   yuri: 0.55,
   capella: -0.1,

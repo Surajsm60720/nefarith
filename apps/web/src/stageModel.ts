@@ -19,10 +19,10 @@
 
 import { useSyncExternalStore } from "react";
 
-export type StageModelReason = "owner" | "load";
-export type BusyWhy = "busy" | "hot" | "lowPower";
+type StageModelReason = "owner" | "load";
+type BusyWhy = "busy" | "hot" | "lowPower";
 
-export type StageModelState = {
+type StageModelState = {
   show: boolean;
   reason: StageModelReason | null;
   why: BusyWhy | null;

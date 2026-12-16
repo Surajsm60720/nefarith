@@ -60,7 +60,7 @@ export type FaceMorph = (typeof FACE_MORPHS)[number];
 export type Face = Partial<Record<FaceMorph, number>>;
 
 /** Posture offsets added to the idle pose. Radians unless noted. */
-export type BodyRecipe = {
+type BodyRecipe = {
   /** Chin: + up, - down. */
   chin: number;
   /** Head tilt to the side (+ = toward her right shoulder, as the idle uses). */
@@ -96,7 +96,7 @@ export type GazeRecipe = {
   saccades: number;
 };
 
-export type MoodRecipe = {
+type MoodRecipe = {
   /**
    * Face shape weights. Recipes may go past 1 (they were tuned on faces
    * whose shapes barely read below ~0.6 and whose joy eyes only close near
@@ -118,7 +118,7 @@ export type MoodRecipe = {
   envelope: Envelope;
 };
 
-export type Envelope = { attack: number; peak: number; sustain: number; settle: number };
+type Envelope = { attack: number; peak: number; sustain: number; settle: number };
 
 const STILL_BODY: BodyRecipe = { chin: 0, tilt: 0, turn: 0, lean: 0, energy: 1, bounce: 0, startle: 0, breathRate: 1 };
 const EYE_CONTACT: GazeRecipe = { avert: 0.12, awayYaw: 0.28, awayPitch: 0.04, headFollow: 0.35, saccades: 1.6 };
@@ -235,7 +235,7 @@ type Flavour = Partial<Record<Mood, RecipeInput>>;
  * Per-companion flavour, from each character note. A flavoured face replaces
  * the base face; posture and gaze merge key by key.
  */
-export const FLAVOURS: Record<string, Flavour> = {
+const FLAVOURS: Record<string, Flavour> = {
   // Nef: dry and knowing. A smaller smile, a lazier laugh.
   nef: {
     happy: { face: { BRW_Fun: 0.6, EYE_Fun: 0.85, MTH_Fun: 1.2, MTH_Up: 0.6 } },
@@ -353,7 +353,7 @@ function levelAt(layer: Layer, t: number): number {
 }
 
 /** Everything the stage needs from the current mood blend, for one frame. */
-export type MoodFrame = {
+type MoodFrame = {
   face: Record<FaceMorph, number>;
   blush: number;
   tears: number;
@@ -509,9 +509,9 @@ export function moodClosure(m: Record<FaceMorph, number>): number {
 /** Morphs that hold the eyes open wide; a blink must win over them. */
 const EYE_WIDE: FaceMorph[] = ["EYE_Spread", "EYE_Surprised"];
 
-export type VisemeWeights = { aa: number; ih: number; ou: number; ee: number; oh: number };
+type VisemeWeights = { aa: number; ih: number; ou: number; ee: number; oh: number };
 
-export type FaceInputs = {
+type FaceInputs = {
   /** Blink pulse 0..1 from the blink timer. */
   blink: number;
   /** Jaw openness 0..1 from lip sync (0 when not speaking). */

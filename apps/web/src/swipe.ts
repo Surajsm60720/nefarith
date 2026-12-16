@@ -57,7 +57,7 @@ export function overSidewaysScroller<T extends ScrollerLike>(element: T | null, 
   return false;
 }
 
-export type SwipeStyle = { transform?: string; opacity?: string };
+type SwipeStyle = { transform?: string; opacity?: string };
 
 /**
  * Where the panel is at `amount` of the way closed. The drawer moves left by its width and inset
@@ -79,7 +79,7 @@ export function swipeStyles(target: SwipeTarget, amount: number, reduced: boolea
 
 type Styled = { style: { transform: string; opacity: string } };
 
-export type SwipeDriverOptions<E extends Styled> = {
+type SwipeDriverOptions<E extends Styled> = {
   panel: (target: SwipeTarget) => E | null;
   scrim: () => E | null;
   /** Marks a swipe in progress (`data-swiping` on the root), which turns the panels' CSS transitions off. */

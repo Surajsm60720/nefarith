@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 /** Companions whose 2D model was built (`npm run live2d:rigs`), or null while that's being checked. */
-export type Live2DCast = ReadonlySet<string> | null;
+type Live2DCast = ReadonlySet<string> | null;
 
 export function hasLive2D(agentId: string | null | undefined, cast: Live2DCast): boolean {
   return Boolean(agentId && cast?.has(agentId));
@@ -11,7 +11,7 @@ export function hasLive2D(agentId: string | null | undefined, cast: Live2DCast):
  * What the stage shows for this companion: "wait" while the check runs, "2d"
  * when her model is built, "missing" when it isn't (the sigil and a note).
  */
-export type StageFigure = "wait" | "2d" | "missing";
+type StageFigure = "wait" | "2d" | "missing";
 
 export function figureFor(agentId: string | null | undefined, cast: Live2DCast): StageFigure {
   if (cast === null) return "wait";

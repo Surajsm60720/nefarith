@@ -39,7 +39,7 @@ type MicButtonProps = {
 };
 
 /** Where the mic is, for its look (`data-state`) and what a tap does. */
-export type MicState =
+type MicState =
   | "off"
   | "holding"
   | "opening"

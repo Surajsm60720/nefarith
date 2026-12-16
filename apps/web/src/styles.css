@@ -164,7 +164,6 @@ button {
 .house {
   /* Accents are dark ink colours; lift them so they read as light on the night stage. */
   --glow: var(--stage-glow, color-mix(in oklab, var(--accent) 45%, white));
-  --glow-soft: color-mix(in oklab, var(--accent) 28%, white);
   position: relative;
   height: 100%;
   display: grid;
@@ -2118,13 +2117,6 @@ html[data-native="macos"] .menu-head {
   height: 18px;
   margin: 2px 0 0;
   accent-color: var(--teal);
-}
-
-.setting-note {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 0.78rem;
 }
 
 /* Dark panels: her name in the script is her accent lifted, not darkened. */

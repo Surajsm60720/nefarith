@@ -69,7 +69,7 @@ export function voiceOnAtLoad(saved: string | null, override: VoiceOverride | nu
 }
 
 /** The `settings` event on /api/events: a shared setting changed on some surface. */
-export type SettingsEvent = { changed: string[]; speakReplies?: HubSettings["speakReplies"]; lookCamera?: "on" | "off" };
+type SettingsEvent = { changed: string[]; speakReplies?: HubSettings["speakReplies"]; lookCamera?: "on" | "off" };
 
 export function parseSettingsEvent(data: string): SettingsEvent | null {
   try {
@@ -124,7 +124,7 @@ export type VoiceFilesReport =
     }
   | { available: false; reason: string; setup: string };
 
-export function formatBytes(bytes: number): string {
+function formatBytes(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
   if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
   return `${Math.max(0, Math.round(bytes / 1e3))} KB`;

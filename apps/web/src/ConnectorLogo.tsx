@@ -7,7 +7,7 @@ import type { ConnectorCategory } from "./connectors.ts";
  */
 type Logo = { kind: "tile"; light: string; dark?: string; inset: number } | { kind: "bleed"; src: string };
 
-export const CONNECTOR_LOGOS: Readonly<Record<string, Logo>> = {
+const CONNECTOR_LOGOS: Readonly<Record<string, Logo>> = {
   anilist: { kind: "bleed", src: "anilist.png" },
   lifeos: { kind: "bleed", src: "lifeos.png" },
   myanimelist: { kind: "bleed", src: "myanimelist.svg" },

@@ -120,11 +120,11 @@ export function kindForZone(zone: TouchZone): TouchKind {
 // ---------- Head pats ----------
 
 /** How far up the meter each face height of rubbing goes (about two seconds of rubbing to the second level). */
-export const RUB_GAIN = 0.1;
+const RUB_GAIN = 0.1;
 /** One frame's rub counts at most this many face heights, so a flick isn't a long rub. */
 const RUB_STEP_MAX = 0.25;
 /** A tap on the head: a short pat. */
-export const TAP_GAIN = 0.16;
+const TAP_GAIN = 0.16;
 /** Where each pat level starts. */
 export const PAT_LEVELS = [0.12, 0.5, 0.86] as const;
 /** The meter falls this much a second once the rubbing stops… */

@@ -29,7 +29,6 @@ import {
   type CheckResult,
   type Connector,
   type ConnectorAccount,
-  type ConnectorCategory,
   type ConnectorConfigField,
   type ConnectorFolder,
   type ConnectorList,

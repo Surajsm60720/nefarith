@@ -65,7 +65,7 @@ export type NativeCommand =
   | { type: "talkOver"; on: boolean }
   | SwipeCommand;
 
-export type NativeMessage =
+type NativeMessage =
   | { type: "ready" }
   | { type: "presence"; phase: PresencePhase; agent: string }
   | { type: "level"; value: number }
@@ -85,15 +85,15 @@ export type NativeMessage =
   | SystemMessage;
 
 /** Sound, screen or music on the Mac (apps/hub/system-controls.ts). `level`: 0–100, for the *_set ops. */
-export type SystemMessage = { type: "system"; op: string; level?: number; id?: string };
+type SystemMessage = { type: "system"; op: string; level?: number; id?: string };
 
 const SYSTEM_OPS = ["now_playing", "play", "pause", "next", "previous", "volume_set", "volume_up", "volume_down", "mute", "unmute", "brightness_set", "brightness_up", "brightness_down", "keyboard_set", "keyboard_up", "keyboard_down", "focus_on", "focus_off"];
 
 /** Several apps' windows tiled on the Mac's screen (no apps: the windows on screen now). */
-export type ArrangeMessage = { type: "arrange"; apps: string[]; layout?: string; id?: string };
+type ArrangeMessage = { type: "arrange"; apps: string[]; layout?: string; id?: string };
 
 /** A window change for the Mac app to carry out. */
-export type WindowMessage = {
+type WindowMessage = {
   type: "window";
   op: string;
   target: "app" | "front" | "self" | "recent";
@@ -252,7 +252,7 @@ export function clientHeaders(): Record<string, string> {
 }
 
 /** Where a view from a turn's `action` event opens: one of the page's panels, or the native host. */
-export type ViewTarget =
+type ViewTarget =
   | { kind: "rail"; tab: "memory" | "notes" | "reminders" | "logs" | "settings"; section?: "connections" }
   | { kind: "script"; view: "chats" }
   | { kind: "native"; view: string };

@@ -2,7 +2,7 @@ import type { ClipResult } from "./replyEnd.ts";
 import { visemesFor, type Visemes } from "./visemes.ts";
 
 /** What a clip is: its line (for the dialogue box) and mood (for the face). */
-export type ClipMeta = { text: string; emotion: string };
+type ClipMeta = { text: string; emotion: string };
 
 /**
  * How a clip request came back: played; "end" (the hub said her speech is over); "pending" (the hub

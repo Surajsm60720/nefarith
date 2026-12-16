@@ -21,7 +21,7 @@ export type ClipResult = "played" | "end" | "pending" | "missing" | "failed" | "
  * scheduled, then listen), a stop (cut off), or "fallback": the hub never had live clips for this
  * reply, so nothing played and the caller speaks the whole message instead.
  */
-export type ReplyStep = "next" | "retry" | "end" | "stop" | "fallback";
+type ReplyStep = "next" | "retry" | "end" | "stop" | "fallback";
 
 /** No new clip for this long after her words were all written: stop waiting for the end marker. */
 export const GIVE_UP_MS = 30_000;

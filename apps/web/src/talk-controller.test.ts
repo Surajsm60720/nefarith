@@ -329,7 +329,7 @@ describe("the mic button is conversation mode", () => {
   });
 
   it("says what a tap does in each state", async () => {
-    const { controller, mics, state } = setup();
+    const { controller, state } = setup();
     assert.equal(controller.tapAction(), "on");
     controller.tap();
     await tick();

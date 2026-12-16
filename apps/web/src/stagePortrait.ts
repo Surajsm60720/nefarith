@@ -14,14 +14,14 @@ import { rigExtras, rigFor } from "./live2d/rigs.ts";
  */
 
 /** The face's height as a share of the square, and where its centre sits from the top. */
-export const PORTRAIT_FACE_SHARE = 0.46;
-export const PORTRAIT_FACE_Y = 0.5;
+const PORTRAIT_FACE_SHARE = 0.46;
+const PORTRAIT_FACE_Y = 0.5;
 /** Textures past this are decoded smaller: the still is tiny, and the spike stays small. */
 const PORTRAIT_TEXTURE = 1024;
 /** Physics steps before the still, so her hair settles where it rests. */
 const SETTLE_STEPS = 45;
 
-export type PortraitResult = { agentId: string; png: string; model: string };
+type PortraitResult = { agentId: string; png: string; model: string };
 
 /** Draws her and returns the still as a PNG data URL, `size` pixels square. */
 export async function makePortrait(agentId: string, size: number): Promise<PortraitResult> {

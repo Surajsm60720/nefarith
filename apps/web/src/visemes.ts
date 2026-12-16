@@ -12,7 +12,7 @@ export type Visemes = { aa: number; ih: number; ou: number; ee: number; oh: numb
 export const CLOSED: Visemes = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
 
 /** Linear-prediction coefficients a[1..order] via autocorrelation + Levinson-Durbin. */
-export function lpc(signal: Float32Array, order: number): Float64Array | null {
+function lpc(signal: Float32Array, order: number): Float64Array | null {
   const n = signal.length;
   const r = new Float64Array(order + 1);
   for (let lag = 0; lag <= order; lag += 1) {

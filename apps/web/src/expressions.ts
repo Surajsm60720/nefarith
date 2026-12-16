@@ -1,11 +1,11 @@
 import type { Mood } from "./moods.ts";
 
 /** The sentence emotions the hub has always sent (older messages carry only these). */
-export type StageEmotion = "default" | "quiet" | "bright" | "concerned";
+type StageEmotion = "default" | "quiet" | "bright" | "concerned";
 
 const EMOTIONS = new Set<StageEmotion>(["default", "quiet", "bright", "concerned"]);
 
-export function isStageEmotion(value: string): value is StageEmotion {
+function isStageEmotion(value: string): value is StageEmotion {
   return EMOTIONS.has(value as StageEmotion);
 }
 

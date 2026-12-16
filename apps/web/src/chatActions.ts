@@ -182,5 +182,3 @@ export function createChatActions(deps: () => ChatActionDeps) {
 
   return { remove, restore, pending, movedAway: () => moved().map((entry) => ({ ...entry })) };
 }
-
-export type ChatActions = ReturnType<typeof createChatActions>;

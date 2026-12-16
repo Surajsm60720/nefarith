@@ -469,7 +469,7 @@ export function cacheLifetimeLabel(ttl: UsageEvent["cacheTtl"]): string | null {
 }
 
 /** One line of the part-by-part cost: what the Anthropic Console lists, in its order. */
-export type CostPartRow = {
+type CostPartRow = {
   key: "input" | "cacheRead" | "cacheWrite" | "cacheWrite5m" | "cacheWrite1h" | "output";
   name: string;
   tokens: number;

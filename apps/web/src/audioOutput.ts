@@ -10,7 +10,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type HeadphonesState = {
+type HeadphonesState = {
   /** Sound goes to headphones now. */
   on: boolean;
   /** The last headphones were AirPods (kept while the sign fades out). */

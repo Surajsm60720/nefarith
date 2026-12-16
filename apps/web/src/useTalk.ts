@@ -38,7 +38,7 @@ const INTERACTIVE =
  * it's empty. No in any other control (a focused button keeps Space), and
  * never inside the menu.
  */
-export function spaceTalks(target: EventTarget | null): boolean {
+function spaceTalks(target: EventTarget | null): boolean {
   if (typeof Element === "undefined" || !(target instanceof Element)) return true;
   if (target === document.body || target === document.documentElement) return true;
   // Nobody talks from inside the menu: Space there belongs to its controls.

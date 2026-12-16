@@ -12,7 +12,7 @@
 import { zoneForHitArea, type HitArea } from "../stageTouch.ts";
 import type { RigProfile } from "./rigs.ts";
 
-export const LIVE2D_ROOT = "/live2d/";
+const LIVE2D_ROOT = "/live2d/";
 const CORE_URL = `${LIVE2D_ROOT}vendor/core/live2dcubismcore.min.js`;
 const FRAMEWORK_URL = `${LIVE2D_ROOT}vendor/framework/framework.mjs`;
 const CAST_INDEX = `${LIVE2D_ROOT}build/index.json`;
@@ -120,7 +120,7 @@ async function loadCore(): Promise<void> {
 }
 
 /** Core first (the framework calls into it), then the framework, started once per page. */
-export function loadFramework(): Promise<Framework> {
+function loadFramework(): Promise<Framework> {
   frameworkPromise ??= (async () => {
     await loadCore();
     const src = await blobUrl(FRAMEWORK_URL, "text/javascript");
@@ -149,7 +149,7 @@ export function parseCastIndex(body: unknown): Set<string> {
 }
 
 /** One companion's 2D model: where it is and which rig profile drives it. */
-export type CastModel = { url: string; rig: string };
+type CastModel = { url: string; rig: string };
 
 /**
  * The per-companion models in the cast index. A companion is listed only with
@@ -292,7 +292,7 @@ export function releaseShaders() {
  * writes (Nef's arms, Yuri's body), so a pose can ride on top of the sway the
  * physics gives them. `ids` is fixed per rig; `values` is rewritten every frame.
  */
-export type PostLayer = { readonly ids: readonly string[]; readonly values: Float32Array };
+type PostLayer = { readonly ids: readonly string[]; readonly values: Float32Array };
 
 /** Model-space bounds of every drawable, to frame the portrait. */
 export type Bounds = { minX: number; maxX: number; minY: number; maxY: number };

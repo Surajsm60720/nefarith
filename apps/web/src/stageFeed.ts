@@ -18,7 +18,7 @@ const MAX_LAG = 1_200;
 /** No new audio for this long: she has stopped, the mouth closes. */
 const STALE_MS = 160;
 
-export type MouthFrame = { amp: number; mouth?: { open: number; shape: Visemes } };
+type MouthFrame = { amp: number; mouth?: { open: number; shape: Visemes } };
 
 const SILENT: MouthFrame = { amp: 0 };
 
