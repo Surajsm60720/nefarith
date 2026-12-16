@@ -202,6 +202,7 @@ export function Stage({
                 onTouch={onTouch}
                 onGesture={onGesture}
                 releaseHiddenMs={RELEASE_HIDDEN_MS}
+                smooth
               />
             </Suspense>
           ) : agent && figure === "missing" ? (

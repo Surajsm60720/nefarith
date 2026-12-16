@@ -70,11 +70,19 @@ type Props = {
    * stays up meanwhile. Off when not given.
    */
   releaseHiddenMs?: number;
+  /**
+   * Smooth pacing: 60 frames a second at rest and the display's own rate while she's busy (120 on
+   * ProMotion). Without it (the phone): 30 at rest, 60 busy, for the battery.
+   */
+  smooth?: boolean;
 };
 
 /** Time between frames while she's busy (60 a second) and once she's calm (30), on any display rate. */
 const BUSY_FRAME_MS = 1000 / 60;
 const CALM_FRAME_MS = 1000 / 30;
+/** Smooth pacing: every display frame while she's busy, 60 a second once she's calm. */
+const SMOOTH_BUSY_FRAME_MS = 0;
+const SMOOTH_CALM_FRAME_MS = 1000 / 60;
 /** And while the drawer covers the stage (20 a second). */
 const COVERED_FRAME_MS = 1000 / 20;
 /** How long she has to be calm before the frame rate drops, so a release or a last word settles at full rate. */
@@ -115,8 +123,10 @@ function fakeMouth(t: number): Mouth {
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
  */
-export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture, releaseHiddenMs }: Props) {
+export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture, releaseHiddenMs, smooth }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const smoothRef = useRef(smooth);
+  smoothRef.current = smooth;
   const live = useRef({ emotion, activity });
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
@@ -677,9 +687,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       }
     }
 
-    // Frame rate: at most 60 a second (a 120 Hz display gets no more), 30 once she has been
-    // calm a moment (nobody pointing at her or holding her, no voice), 20 behind the drawer.
-    // Breathing, blinks and hair still move; the stage costs about half as much while she waits.
+    // Frame rate, smooth (Mac and browser): every display frame while she's busy (120 on ProMotion),
+    // 60 once she has been calm a moment (nobody pointing at her or holding her, no voice). Otherwise
+    // (the phone): 60 busy, 30 calm. Behind the drawer, 20 either way; breathing, blinks and hair still move.
     let drawnAt = -Infinity;
     let busyAt = performance.now();
     let tickAt = -Infinity;
@@ -711,7 +721,12 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
         busyAt = now;
       }
       // Behind the open drawer (the room is inert under its scrim) she only needs to breathe.
-      const gap = now - busyAt <= CALM_AFTER_MS ? BUSY_FRAME_MS : covered ? COVERED_FRAME_MS : CALM_FRAME_MS;
+      const busy = now - busyAt <= CALM_AFTER_MS;
+      const gap = covered && !busy
+        ? COVERED_FRAME_MS
+        : smoothRef.current
+          ? (busy ? SMOOTH_BUSY_FRAME_MS : SMOOTH_CALM_FRAME_MS)
+          : (busy ? BUSY_FRAME_MS : CALM_FRAME_MS);
       // Draw on the display frame nearest each due time, so 90 and 144 Hz average the same rates.
       if (now < drawnAt + gap - refreshMs / 2) return;
       drawnAt = Math.max(drawnAt + gap, now - refreshMs / 2);

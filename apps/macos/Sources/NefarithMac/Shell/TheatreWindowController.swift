@@ -66,6 +66,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
+        Self.allowFullRefreshRate(config.preferences)
         let controller = WKUserContentController()
         contentController = controller
         config.userContentController = controller
@@ -142,6 +143,21 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     func sendNow(json: String) {
         guard model.theatreReady else { return }
         webView.evaluateJavaScript("window.dispatchEvent(new CustomEvent('nefarith:native', { detail: \(json) }))", completionHandler: nil)
+    }
+
+    /// WebKit keeps a page's rendering near 60 a second even on a 120 Hz ProMotion display unless its
+    /// "Prefer Page Rendering Updates near 60fps" feature is off, so her stage could never draw faster.
+    /// The switch is WebKit's own feature list (as in Safari's Develop › Feature Flags); if a later
+    /// macOS drops it, nothing changes and she draws at 60.
+    private static func allowFullRefreshRate(_ preferences: WKPreferences) {
+        let list = NSSelectorFromString("_features")
+        let set = NSSelectorFromString("_setEnabled:forFeature:")
+        guard (WKPreferences.self as AnyObject).responds(to: list), preferences.responds(to: set),
+              let features = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject],
+              let feature = features.first(where: { $0.value(forKey: "key") as? String == "PreferPageRenderingUpdatesNear60FPSEnabled" })
+        else { return }
+        typealias SetEnabled = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+        unsafeBitCast(preferences.method(for: set), to: SetEnabled.self)(preferences, set, false, feature)
     }
 
     func send(_ command: TheatreCommand) {
