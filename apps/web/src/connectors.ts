@@ -56,7 +56,7 @@ export type ConnectorConfigField = {
 };
 
 /** Added from a manifest file in the Mac app: where it goes. */
-export type ConnectorPlugin = {
+type ConnectorPlugin = {
   /** Where requests go: the file's host, or the host of the address typed in the Mac app ("" before). */
   host: string;
   /** The address is typed in the Mac app (something on the owner's network). */
@@ -147,7 +147,7 @@ export type Connector = {
   mcp: ConnectorMcp | null;
 };
 
-export type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
+type ConnectorMaster = { enabled: boolean; source: "default" | "setting" | "env" };
 
 export type ConnectorList = { master: ConnectorMaster; connectors: Connector[] };
 
@@ -308,7 +308,7 @@ function readSync(raw: unknown): ConnectorSync | null {
 }
 
 /** One connector as the hub returns it, or null when it isn't one. */
-export function readConnector(raw: unknown): Connector | null {
+function readConnector(raw: unknown): Connector | null {
   const r = record(raw);
   if (!r || typeof r.id !== "string" || !r.id) return null;
   // PATCH may wrap it: { connector: {...} }.
@@ -353,7 +353,7 @@ export function readConnectorList(body: unknown): ConnectorList {
   return { master, connectors: list(b.connectors).flatMap((c) => readConnector(c) ?? []) };
 }
 
-export function readCheck(body: unknown): CheckResult {
+function readCheck(body: unknown): CheckResult {
   const b = record(body) ?? {};
   if (b.ok === true) return { ok: true, detail: str(b.detail) };
   return { ok: false, error: str(b.error) || "It didn't answer." };
@@ -448,7 +448,7 @@ export async function setConnectorsMaster(on: boolean): Promise<void> {
 }
 
 /** How the status line reads: on, needs something, broken, or off. */
-export type StatusTone = "on" | "warn" | "bad" | "off";
+type StatusTone = "on" | "warn" | "bad" | "off";
 
 export function statusTone(status: ConnectorStatus): StatusTone {
   if (status === "ready") return "on";
@@ -627,13 +627,6 @@ export function accountInitials(account: ConnectorAccount): string {
       .join("")
       .toUpperCase() || "?"
   );
-}
-
-/** The text of a turn's `{ type: "clipboard", text }` action, or null when it isn't one. */
-export function clipboardText(action: unknown): string | null {
-  const a = record(action);
-  if (!a || a.type !== "clipboard" || typeof a.text !== "string" || !a.text.trim()) return null;
-  return a.text.slice(0, 100_000);
 }
 
 /** The `connectors` event on /api/events: which one changed, or "master". */

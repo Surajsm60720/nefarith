@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   agentById,
@@ -13,7 +13,6 @@ import type { ChatSummary } from "./chats.ts";
 import { leaveTo, markAnswered, markSpoken, startRound, waitingSeats, type Round } from "./roundtable.ts";
 import { createChatActions, type ChatActionDeps } from "./chatActions.ts";
 import { ChatsPanel } from "./ChatsPanel.tsx";
-import { LogsPanel } from "./LogsPanel.tsx";
 import {
   announceNotices,
   decideNotice,
@@ -53,7 +52,6 @@ import { FiredActions } from "./Script.tsx";
 import { RemindersPanel } from "./RemindersPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
 import { parseNotesEvent } from "./notes.ts";
-import { SettingsPanel } from "./SettingsPanel.tsx";
 import { houseSpeak, parseSettingsEvent, parseVoiceOverride, voiceOnAtLoad, type HubSettings, type VoiceOverride } from "./settings.ts";
 import { emotionAt, type PacedSentence } from "./pace.ts";
 
@@ -92,6 +90,10 @@ type Role = "user" | "assistant";
 
 const RAIL_TAB_NAMES = { memory: "Memory", notes: "Notes", reminders: "Reminders", logs: "Logs", settings: "Settings" } as const;
 type RailTab = keyof typeof RAIL_TAB_NAMES;
+// Loaded the first time their tab opens: Logs is rarely looked at, and Settings is a browser-only tab.
+const LogsPanel = lazy(async () => ({ default: (await import("./LogsPanel.tsx")).LogsPanel }));
+const SettingsPanel = lazy(async () => ({ default: (await import("./SettingsPanel.tsx")).SettingsPanel }));
+
 /** Inside the Mac app, its own Settings window holds what the Settings tab does; that tab is for browsers. */
 const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
 const BROWSER_RAIL_TABS: readonly RailTab[] = [...NATIVE_RAIL_TABS, "settings"];
@@ -2512,7 +2514,7 @@ export default function App() {
           ))}
         </div>
         <div className="menu-panel" id="menu-panel" role="tabpanel" aria-labelledby={`menu-tab-${railTab}`}>
-          {drawerPanel}
+          <Suspense fallback={null}>{drawerPanel}</Suspense>
         </div>
         <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
           {health}

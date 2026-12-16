@@ -2,14 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorsView, MAC_CONNECTORS_VIEW, type ConnectorsViewProps } from "./ConnectorsPanel.tsx";
-import { COPIED, NOT_COPIED, copyFromAction } from "./clipboard.ts";
+import { COPIED, NOT_COPIED, clipboardText, copyFromAction } from "./clipboard.ts";
 import {
   accountDetail,
   accountInitials,
   accountTitle,
   changeActions,
   checkConnector,
-  clipboardText,
   groupConnectors,
   ConnectorError,
   connectorErrorText,

@@ -3,7 +3,6 @@
  * copied when asked, apps/hub/clipboard-tool.ts):
  * inside the Mac app the host puts it on the clipboard; in a browser the page copies it.
  */
-import { clipboardText } from "./connectors.ts";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
 
 export const COPIED = "Copied to the clipboard.";
@@ -17,6 +16,13 @@ type Deps = {
   /** The old way, for browsers without it or that refuse it outside a click. */
   legacy?: (text: string) => boolean;
 };
+
+/** The text of a turn's `{ type: "clipboard", text }` action, or null when it isn't one. */
+export function clipboardText(action: unknown): string | null {
+  const a = action && typeof action === "object" ? (action as Record<string, unknown>) : null;
+  if (!a || a.type !== "clipboard" || typeof a.text !== "string" || !a.text.trim()) return null;
+  return a.text.slice(0, 100_000);
+}
 
 function legacyCopy(text: string): boolean {
   if (typeof document === "undefined") return false;

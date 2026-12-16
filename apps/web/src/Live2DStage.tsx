@@ -305,7 +305,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
 
     const canvas = document.createElement("canvas");
     mount.appendChild(canvas);
-    const attrs: WebGLContextAttributes = { alpha: true, premultipliedAlpha: true, antialias: true };
+    // No depth or stencil buffer: Live2D draws with the depth test off and clips with its own mask textures, so a
+    // retina-sized (multisampled) depth buffer would only take memory.
+    const attrs: WebGLContextAttributes = { alpha: true, premultipliedAlpha: true, antialias: true, depth: false, stencil: false };
     const gl = (canvas.getContext("webgl2", attrs) ?? canvas.getContext("webgl", attrs)) as
       | WebGL2RenderingContext
       | WebGLRenderingContext

@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { CastAgent } from "./cast.ts";
-import { ConnectorsPanel } from "./ConnectorsPanel.tsx";
-import { PhonesPanel } from "./PhonesPanel.tsx";
 import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
 import { TalkOverSetting } from "./TalkOverSetting.tsx";
 import { nativePlatform, postNative } from "./nativeBridge.ts";
@@ -15,6 +13,10 @@ import {
   referencesLine,
   voiceFileLine,
 } from "./settings.ts";
+
+// Browsers only (the Mac app has its own Settings › Connections and › iPhone), so the Mac's page never loads them.
+const ConnectorsPanel = lazy(async () => ({ default: (await import("./ConnectorsPanel.tsx")).ConnectorsPanel }));
+const PhonesPanel = lazy(async () => ({ default: (await import("./PhonesPanel.tsx")).PhonesPanel }));
 
 type Props = {
   refreshKey?: number;
@@ -257,11 +259,12 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
       {/* The Mac app has this in its own Settings › Shortcuts. */}
       {native || !cast?.length ? null : <ShortNamesEditor cast={cast} onChanged={onCastChanged} />}
 
-      {/* The Mac app has these in its own Settings › Connections. */}
-      {native ? null : <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />}
-
-      {/* The Mac app has this in its own Settings › iPhone. */}
-      {native ? null : <PhonesPanel />}
+      {native ? null : (
+        <Suspense fallback={null}>
+          <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />
+          <PhonesPanel />
+        </Suspense>
+      )}
 
       <div className="settings-group">
         <p className="settings-legend">Chat model, keys, shortcuts and permissions</p>
