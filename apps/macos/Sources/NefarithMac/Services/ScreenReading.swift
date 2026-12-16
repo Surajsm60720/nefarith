@@ -105,22 +105,34 @@ enum ScreenReading {
     /// The first recognition after a new build loads Vision's models, which can take many seconds (well past
     /// `textSeconds`, so that look would go without text). Run once on a small image of one drawn word, in
     /// the background, `after` seconds from now: nothing is captured or read from the screen.
+    ///
+    /// Vision blocks its thread while it works, so this runs on a GCD queue rather than Swift's small
+    /// task pool, and is cancelled after `warmUpLimit`: one launch was seen stuck in it for 40 minutes.
     nonisolated static func warmUp(after seconds: Double) {
-        Task.detached(priority: .background) {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: nil, width: 320, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
-            context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 320, height: 64))
-            let word = NSAttributedString(string: "Nefarith", attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 36, nil),
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
-            ])
-            context.textPosition = CGPoint(x: 16, y: 18)
-            CTLineDraw(CTLineCreateWithAttributedString(word), context)
-            guard let sample = context.makeImage() else { return }
-            _ = try? recognize(sample)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
+            guard let sample = warmUpSample() else { return }
+            let request = RequestBox(textRequest())
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + warmUpLimit) { request.request.cancel() }
+            _ = try? recognize(sample, request: request.request)
         }
+    }
+
+    /// How long warming up may take before it's called off.
+    nonisolated static let warmUpLimit: Double = 60
+
+    /// One word drawn black on white, for `warmUp`.
+    nonisolated private static func warmUpSample() -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: 320, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 320, height: 64))
+        let word = NSAttributedString(string: "Nefarith", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 36, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
+        ])
+        context.textPosition = CGPoint(x: 16, y: 18)
+        CTLineDraw(CTLineCreateWithAttributedString(word), context)
+        return context.makeImage()
     }
 
     // MARK: Colours
