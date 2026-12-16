@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazyPanel, PanelBoundary, PanelLoading } from "./lazyPanel.tsx";
 import type { CastAgent } from "./cast.ts";
 import { ShortNamesEditor } from "./ShortNamesEditor.tsx";
 import { TalkOverSetting } from "./TalkOverSetting.tsx";
@@ -15,8 +16,9 @@ import {
 } from "./settings.ts";
 
 // Browsers only (the Mac app has its own Settings › Connections and › iPhone), so the Mac's page never loads them.
-const ConnectorsPanel = lazy(async () => ({ default: (await import("./ConnectorsPanel.tsx")).ConnectorsPanel }));
-const PhonesPanel = lazy(async () => ({ default: (await import("./PhonesPanel.tsx")).PhonesPanel }));
+// They start loading with this panel, so they're usually there by the time it shows.
+const ConnectorsPanel = lazyPanel(async () => (await import("./ConnectorsPanel.tsx")).ConnectorsPanel, { preload: !nativePlatform() });
+const PhonesPanel = lazyPanel(async () => (await import("./PhonesPanel.tsx")).PhonesPanel, { preload: !nativePlatform() });
 
 type Props = {
   refreshKey?: number;
@@ -260,10 +262,18 @@ export function SettingsPanel({ refreshKey = 0, onSpeakReplies, connectorsKey = 
       {native || !cast?.length ? null : <ShortNamesEditor cast={cast} onChanged={onCastChanged} />}
 
       {native ? null : (
-        <Suspense fallback={null}>
-          <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />
-          <PhonesPanel />
-        </Suspense>
+        <PanelBoundary
+          what="Connections"
+          onRetry={() => {
+            ConnectorsPanel.reload();
+            PhonesPanel.reload();
+          }}
+        >
+          <Suspense fallback={<PanelLoading />}>
+            <ConnectorsPanel refreshKey={refreshKey + connectorsKey} native={false} />
+            <PhonesPanel />
+          </Suspense>
+        </PanelBoundary>
       )}
 
       <div className="settings-group">

@@ -587,6 +587,11 @@ html[data-native="macos"] .topbar {
   outline-offset: 2px;
 }
 
+/* The same note in a drawer panel or Settings whose code didn't load: at the top, not stretched. */
+.panel-fallback {
+  align-content: start;
+}
+
 /* Until her 2D model is drawn, each companion is her initial, lit by her voice. */
 .sigil {
   /* Fit the space the stage leaves, so the ring never runs under the dialogue box. */

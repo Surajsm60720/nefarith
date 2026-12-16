@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { lazyPanel, PanelBoundary, PanelLoading } from "./lazyPanel.tsx";
 import { flushSync } from "react-dom";
 import {
   agentById,
@@ -91,8 +92,8 @@ type Role = "user" | "assistant";
 const RAIL_TAB_NAMES = { memory: "Memory", notes: "Notes", reminders: "Reminders", logs: "Logs", settings: "Settings" } as const;
 type RailTab = keyof typeof RAIL_TAB_NAMES;
 // Loaded the first time their tab opens: Logs is rarely looked at, and Settings is a browser-only tab.
-const LogsPanel = lazy(async () => ({ default: (await import("./LogsPanel.tsx")).LogsPanel }));
-const SettingsPanel = lazy(async () => ({ default: (await import("./SettingsPanel.tsx")).SettingsPanel }));
+const LogsPanel = lazyPanel(async () => (await import("./LogsPanel.tsx")).LogsPanel);
+const SettingsPanel = lazyPanel(async () => (await import("./SettingsPanel.tsx")).SettingsPanel);
 
 /** Inside the Mac app, its own Settings window holds what the Settings tab does; that tab is for browsers. */
 const NATIVE_RAIL_TABS: readonly RailTab[] = ["memory", "notes", "reminders", "logs"];
@@ -2505,7 +2506,16 @@ export default function App() {
           ))}
         </div>
         <div className="menu-panel" id="menu-panel" role="tabpanel" aria-labelledby={`menu-tab-${railTab}`}>
-          <Suspense fallback={null}>{drawerPanel}</Suspense>
+          <PanelBoundary
+            key={railTab}
+            what={RAIL_TAB_NAMES[railTab]}
+            onRetry={() => {
+              LogsPanel.reload();
+              SettingsPanel.reload();
+            }}
+          >
+            <Suspense fallback={<PanelLoading />}>{drawerPanel}</Suspense>
+          </PanelBoundary>
         </div>
         <p className={`health ${healthOk ? "ok" : "bad"}`} aria-live="polite">
           {health}
