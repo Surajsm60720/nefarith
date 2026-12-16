@@ -25,6 +25,13 @@ APP="$PKG/build/Nefarith.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Nefarith"
+# The app ships without its symbol and debug tables (12.6 MB -> 5.3 MB); a dSYM beside it keeps crash
+# reports and `sample` readable.
+if [[ "$CONFIG" == release ]]; then
+  rm -rf "$PKG/build/Nefarith.app.dSYM"
+  dsymutil "$BIN" -o "$PKG/build/Nefarith.app.dSYM" 2>/dev/null || echo "No dSYM made; crash reports will show addresses."
+  strip -Sx "$APP/Contents/MacOS/Nefarith"
+fi
 cp "$PKG/Support/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$PKG/Support/AppIcon-Light-1024.png" "$APP/Contents/Resources/AppIcon-Light.png"
 # Connector logos (see Support/ConnectorLogos/SOURCES.md); the notes file stays out of the app.

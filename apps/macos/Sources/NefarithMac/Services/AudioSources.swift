@@ -76,7 +76,9 @@ enum AudioSources {
         })
     }
 
-    /// Every process Core Audio has an object for, output or not.
+    /// Every process Core Audio has an object for that is running sound in or out right now.
+    /// `MediaWatch` asks once a second: each property read is a trip to coreaudiod, so a process with
+    /// no IO running costs one read and nothing else.
     @MainActor
     static func processes() -> [Process] {
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -86,9 +88,11 @@ enum AudioSources {
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return [] }
         return ids.compactMap { id in
-            guard let pid: pid_t = value(id, kAudioProcessPropertyPID), pid > 0 else { return nil }
+            let running: UInt32 = value(id, kAudioProcessPropertyIsRunning) ?? 1
+            guard running != 0 else { return nil }
             let output: UInt32 = value(id, kAudioProcessPropertyIsRunningOutput) ?? 0
             let input: UInt32 = value(id, kAudioProcessPropertyIsRunningInput) ?? 0
+            guard output != 0 || input != 0, let pid: pid_t = value(id, kAudioProcessPropertyPID), pid > 0 else { return nil }
             let appPID = responsible(for: pid)
             let app = NSRunningApplication(processIdentifier: appPID)
             return Process(
@@ -119,7 +123,7 @@ enum AudioSources {
     /// libsystem's `responsibility_get_pid_responsible_for_pid`, not in the public headers, loaded at
     /// run time; without it each process stands for itself (a browser's helper then isn't a regular app
     /// and is left out, never wrongly paused).
-    nonisolated(unsafe) private static let responsibleFunction: (@convention(c) (pid_t) -> pid_t)? = {
+    private static let responsibleFunction: (@convention(c) (pid_t) -> pid_t)? = {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
         return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
     }()
