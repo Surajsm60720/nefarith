@@ -141,11 +141,11 @@ Only the chat key is required. Everything else has a working default.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `NEF_PORT` | `8787` | The hub's port. The development page (`npm run dev`) sends its API calls to it. The Mac app always runs its hub on 8787 and ignores this. |
-| `NEF_PHONE_ACCESS` | what Settings chose | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. `off` keeps it shut whatever Settings or the data folder says (test hubs, a copy of your data). A hub on another port than 8787 with this unset stays on this machine only, so a throwaway hub on copied data never opens the network; set it to open one on purpose. |
+| `NEF_PHONE_ACCESS` | what Settings chose | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. Set, it is the access exactly, whatever Settings or the data folder saved. `off` keeps it shut (test hubs, a copy of your data). Any other word (`on`, `1`) is warned about at start and read as unset. A hub on another port than 8787 with this unset stays on this machine only, so a throwaway hub on copied data never opens the network; set it to open one on purpose. |
 | `NEF_ALLOWED_HOSTS` | none | Extra host names the hub accepts, comma-separated, such as a domain on your reverse proxy. Private addresses, `.local`, `.lan`, `.home.arpa`, `.ts.net` and bare machine names are always accepted. |
 | `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. Set `NEF_LOCAL_TOKEN` too, so you can still list and remove devices (see [Removing a lost phone](#removing-a-lost-phone)). |
 | `NEF_LOCAL_TOKEN` | none | A secret that requests from this machine must show, in an `x-nef-local-token` header or a `nef_local` cookie. Unset, the hub trusts anything on `127.0.0.1`, including other programs and other people's accounts on the same computer. See [Requests from this machine](#requests-from-this-machine). With `NEF_TRUST_LOOPBACK=0`, a request on `127.0.0.1` that shows it is still treated as this machine. |
-| `NEF_DEV_ORIGIN` | `http://127.0.0.1:5173`, `http://localhost:5173` | The development page's address. A page on this machine at another port is refused from the API (a site is the same whatever the port); this one isn't. `npm run dev` proxies `/api`, so you only need it for a page of your own on another port. |
+| `NEF_DEV_ORIGIN` | none | Pages on this machine at another port that may use the API, comma-separated (`http://127.0.0.1:3000`). Any other is refused (a site is the same whatever the port). `npm run dev` proxies `/api` through its own page, so it doesn't need this. |
 
 **Data and switches**
 
@@ -207,9 +207,11 @@ With Ollama, start it with a context of at least 16384 tokens (`OLLAMA_CONTEXT_L
 A choice made in the Mac app's Settings wins over `.env`. If your `.env` change doesn't take, clear the saved choice:
 
 ```bash
-curl -X PATCH http://127.0.0.1:8787/api/settings \
+curl -X PATCH http://127.0.0.1:8787/api/settings -H 'x-nef-client: macos' \
   -H 'content-type: application/json' -d '{"chat": null}'
 ```
+
+`x-nef-client: macos` makes it count as the Mac app's own change; without it, a change that moves chats to another provider waits for a confirm (see [What other pages and devices can't do](#what-other-pages-and-devices-cant-do)). Add `-H "x-nef-local-token: $NEF_LOCAL_TOKEN"` if you set one.
 
 Keys only ever come from the environment (or the Mac app's Keychain). They're never saved in the database.
 
@@ -396,10 +398,11 @@ Its token stops working at once, what it left waiting is dropped, and what it ad
 
   ```bash
   curl -X POST http://127.0.0.1:8787/api/settings/pending -H 'x-nef-client: macos' \
+    -H "x-nef-local-token: $NEF_LOCAL_TOKEN" \
     -H 'content-type: application/json' -d '{"setting": "connectors", "confirm": true, "at": "<its at>"}'
   ```
 
-  confirms one (`"confirm": false` drops it).
+  confirms one (`"confirm": false` drops it). Leave out the `x-nef-local-token` line if you didn't set `NEF_LOCAL_TOKEN`. Resetting chat or speech to the hub's own (`null`) is held the same way when it would move chats to another provider or replies to ElevenLabs.
 - A phone removes only the connectors and MCP servers it added itself. Those added in the Mac app, and Files' folders, are removed on the Mac; a phone can still turn them off. When you remove a phone, what it left waiting is dropped and the MCP servers and connector files it added are switched off; a request it sent just before is refused, not applied afterwards. What a phone can still do: read connectors that are on, use her normally, and add a connector or an MCP server at an internet address, which stays off.
 - Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 600 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
 - A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
@@ -460,7 +463,11 @@ npm run voices                                                         # when a 
 npm run build
 ```
 
-Then restart the voice server and the hub. With the Mac app, quit and reopen it: it rebuilds the hub each time it starts, and the web app when its files are newer than the last build. Rebuild the Mac app itself with `apps/macos/scripts/build-app.sh` when its code changed.
+Then restart the voice server and the hub.
+
+**Since 16 Dec 2026:** a hub on a port other than 8787 opens no network listener unless `NEF_PHONE_ACCESS` is set, whatever Settings › iPhone says. If your phone stopped connecting after updating, set `NEF_PHONE_ACCESS=lan` (or `tailnet`) in `.env`.
+
+With the Mac app, quit and reopen it: it rebuilds the hub each time it starts, and the web app when its files are newer than the last build. Rebuild the Mac app itself with `apps/macos/scripts/build-app.sh` when its code changed.
 
 If you changed a Live2D model, run `npm run live2d:rigs` and reload the page.
 
