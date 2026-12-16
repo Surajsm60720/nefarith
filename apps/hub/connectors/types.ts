@@ -406,6 +406,8 @@ export type ConnectorView = {
   sync?: ConnectorSync;
   /** An MCP server (docs/apps/mcp.md): how it's reached, and every tool it listed with the owner's picks. */
   mcp?: McpView;
+  /** Added (or, for an MCP server, last re-addressed) from a linked phone: its device id. Switched off when that phone is unlinked. */
+  addedByDevice?: string;
 };
 
 /** One tool of an MCP server as Settings shows it. `action`: the id she calls it by. */

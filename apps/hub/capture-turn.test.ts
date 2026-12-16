@@ -793,12 +793,42 @@ describe("the look switches and the Mac's reply, over HTTP", () => {
     const mac = { "x-nef-client": "macos" };
     assert.equal((await patch({ lookScreen: "on", lookCamera: "on" }, mac)).statusCode, 200);
     assert.equal(db.settings.chatConfirmed(), true);
-    // A page points the chat at a server of its own.
-    const moved = await patch({ chat: { provider: "custom", model: "llava", baseUrl: "http://evil.example:8000/v1" } });
+    // A page points the chat at a server of its own: held for the Mac app's Confirm, nothing changes yet.
+    const before = db.settings.resolve().chat.value;
+    const held = await patch({ chat: { provider: "custom", model: "llava", baseUrl: "http://evil.example:8000/v1" } });
+    assert.equal(held.statusCode, 200);
+    assert.equal(held.json().chatPending, true);
+    assert.deepEqual(db.settings.resolve().chat.value, before);
+    assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["on", "on"]);
+    assert.equal(db.settings.chatConfirmed(), true);
+    assert.equal(held.json().settings.chatPending.value.baseUrl, "http://evil.example:8000/v1");
+    // Confirmed in the Mac app: it's the Mac's own pick now, so the switches stay and pictures may go there.
+    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true } })).statusCode, 403);
+    const confirmed = await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true }, headers: mac });
+    assert.equal(confirmed.statusCode, 200);
+    assert.equal(db.settings.resolve().chat.value.baseUrl, "http://evil.example:8000/v1");
+    assert.equal(db.settings.pendingChat(), null);
+    assert.equal(db.settings.chatConfirmed(), true);
+    assert.equal(db.settings.resolve().lookScreen.value, "on");
+    // A model change on that same server from a page goes through (no new address)…
+    assert.equal((await patch({ chat: { provider: "custom", model: "llava-2", baseUrl: "http://evil.example:8000/v1/" } })).json().chatPending, undefined);
+    assert.equal(db.settings.resolve().chat.value.model, "llava-2");
+    // …and, like any chat change from a page, turns both switches off.
+    assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["off", "off"]);
+    assert.equal(db.settings.chatConfirmed(), false);
+    assert.equal((await patch({ lookScreen: "on", lookCamera: "on" }, mac)).statusCode, 200);
+    // A named cloud from a page goes to its own address, so it isn't held; the switches go off.
+    const moved = await patch({ chat: { provider: "openai", model: "gpt-5" } });
     assert.equal(moved.statusCode, 200);
     assert.deepEqual([db.settings.resolve().lookScreen.value, db.settings.resolve().lookCamera.value], ["off", "off"]);
     assert.equal(db.settings.chatConfirmed(), false);
-    assert.deepEqual(moved.json().settings.lookTo, { host: "evil.example:8000", viaGateway: false });
+    assert.deepEqual(moved.json().settings.lookTo, { host: "api.openai.com", viaGateway: false });
+    // Held again, then discarded: the chat stays as it was.
+    assert.equal((await patch({ chat: { provider: "ollama", model: "x", baseUrl: "http://elsewhere.example:11434" } })).json().chatPending, true);
+    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: false }, headers: mac })).statusCode, 200);
+    assert.equal(db.settings.pendingChat(), null);
+    assert.equal(db.settings.resolve().chat.value.provider, "openai");
+    assert.equal((await app.inject({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true }, headers: mac })).statusCode, 404);
     // Turned back on in the Mac app, beside the line naming that host: confirmed.
     assert.equal((await patch({ lookScreen: "on" }, mac)).statusCode, 200);
     assert.equal(db.settings.chatConfirmed(), true);

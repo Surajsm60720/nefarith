@@ -224,6 +224,13 @@ function resolveBridges(owner: string | undefined, env: string | undefined): Res
 
 /** The settings row that says who set the chat backend last (`markChat`); not a setting itself. */
 const CHAT_SET_BY = "chatSetBy";
+/** A chat server address sent from a phone or a page, held until the Mac app confirms it (`holdChat`). */
+const CHAT_PENDING = "chatPending";
+
+/** A chat backend at a new address, waiting for the owner's Confirm in the Mac app. `device`: the linked device that sent it. */
+export type PendingChat = { value: ChatChoice; device: string | null; at: string };
+
+const sameAddress = (a: string | undefined, b: string | undefined) => (a ?? "").trim().replace(/\/+$/, "").toLowerCase() === (b ?? "").trim().replace(/\/+$/, "").toLowerCase();
 
 export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
   db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)`);
@@ -264,6 +271,38 @@ export function createSettingsStore(db: DatabaseSync, env: SettingsEnv) {
      */
     markChat(by: "macos" | "other", now = new Date()): void {
       upsert.run(CHAT_SET_BY, by, now.toISOString());
+    },
+    /**
+     * Whether `choice` would send her context somewhere new: a server address (Ollama, LM Studio, a custom
+     * server) other than the one in use. From anywhere but the Mac app such a change waits for its Confirm
+     * (`holdChat`): a stolen or lost phone's token can't point every later chat at a server of its choosing.
+     * The named clouds always go to their own address, and a model change on the same server goes through.
+     */
+    chatNeedsConfirm(choice: ChatChoice): boolean {
+      if (!choice.baseUrl || !CHAT_ADDRESSABLE.includes(choice.provider)) return false;
+      const current = resolve().chat.value;
+      return !(current.provider === choice.provider && sameAddress(current.baseUrl, choice.baseUrl));
+    },
+    /** Holds a chat change for the Mac app's Confirm; a newer one replaces it. */
+    holdChat(value: ChatChoice, device: string | null, now = new Date()): void {
+      upsert.run(CHAT_PENDING, JSON.stringify({ value, device, at: now.toISOString() }), now.toISOString());
+    },
+    /** The chat change waiting for the Mac app's Confirm, or null. */
+    pendingChat(): PendingChat | null {
+      const raw = owner()[CHAT_PENDING];
+      if (!raw) return null;
+      try {
+        const data = JSON.parse(raw) as { value?: unknown; device?: unknown; at?: unknown };
+        const value = parseChat(data.value);
+        if (!value) return null;
+        return { value, device: typeof data.device === "string" ? data.device : null, at: typeof data.at === "string" ? data.at : "" };
+      } catch {
+        return null;
+      }
+    },
+    /** Drops the waiting chat change. True when there was one. */
+    clearPendingChat(): boolean {
+      return remove.run(CHAT_PENDING).changes > 0;
     },
     /** The chat backend is the hub's own (env or default), or the Mac app set it last. */
     chatConfirmed(): boolean {

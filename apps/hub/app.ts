@@ -1,4 +1,5 @@
 import { extraHostsFromEnv, registerRequestGuard } from "./request-guard.ts";
+import { registerErrorHandler } from "./error-handler.ts";
 import { newThreadLocale, settingsPatch, type Settings } from "./settings.ts";
 import { lookBlocked, lookDestination, lookLead } from "./capture.ts";
 import { CAMERA_MODE_ENDS, createCameraMode } from "./camera-mode.ts";
@@ -215,6 +216,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   useShortNames(db.untilWrite(() => shortNamesFrom(db.memory.shortNames())));
   useHouseLanguage(() => db.settings.resolve().replyLanguage.value);
   const app = Fastify({ logger: false });
+  registerErrorHandler(app);
   registerRequestGuard(app, extraHostsFromEnv(process.env.NEF_ALLOWED_HOSTS));
   // Then who: this machine as before, other machines only with a linked device's token (device-routes.ts).
   registerDeviceAuth(app, { devices: db.devices, now: deps.now });
@@ -332,7 +334,14 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
 
   // Settings every surface shares (settings.ts). Keys are never here. `lookTo`: where a screen or camera
   // picture would go with the chat backend set now (capture.ts), for the Settings note beside the switches.
-  const withLookTo = (settings: Settings) => ({ ...settings, lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl) });
+  // `chatPending`: a chat server address sent from a phone or a page, waiting for Confirm in the Mac app (settings.ts `holdChat`).
+  const pendingChatView = () => {
+    const pending = db.settings.pendingChat();
+    if (!pending) return null;
+    const device = pending.device ? db.devices.get(pending.device) : undefined;
+    return { ...pending, deviceName: device?.name ?? null };
+  };
+  const withLookTo = (settings: Settings) => ({ ...settings, lookTo: lookDestination(settings.chat.value, cfg.anthropicBaseUrl), chatPending: pendingChatView() });
   app.get("/api/settings", async () => withLookTo(db.settings.resolve()));
 
   app.patch("/api/settings", async (request, reply) => {
@@ -348,14 +357,48 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (parsed.data.systemControls !== undefined && parsed.data.systemControls !== "off" && !native) {
       return reply.code(403).send({ error: "Only the Mac app can turn this on, in its Settings under Permissions." });
     }
-    const changed = db.settings.apply(parsed.data);
+    // A chat server at a new address, from anywhere but the Mac app, waits for its Confirm: every later
+    // chat would go there. The rest of the change goes through.
+    let patch = parsed.data;
+    let held = false;
+    if (!native && patch.chat && db.settings.chatNeedsConfirm(patch.chat)) {
+      db.settings.holdChat(patch.chat, request.device?.id ?? null);
+      const { chat: _held, ...rest } = patch;
+      patch = rest;
+      held = true;
+    }
+    const result = applySettings(patch, native, held);
+    return held ? { ...result, chatPending: true, note: "The new chat server waits until you confirm it in Settings on the Mac." } : result;
+  });
+
+  /** The Mac app's Confirm (or Discard) for a chat server sent from a phone or a page. */
+  app.post("/api/settings/chat-pending", async (request, reply) => {
+    if (!fromNativeClient(request)) return reply.code(403).send({ error: "A new chat server is confirmed in Settings on the Mac.", reason: "native-only" });
+    const parsed = z.object({ confirm: z.boolean() }).strict().safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: "confirm (true or false) required" });
+    const pending = db.settings.pendingChat();
+    if (!pending) return reply.code(404).send({ error: "Nothing is waiting to be confirmed.", reason: "not-found" });
+    if (!parsed.data.confirm) {
+      db.settings.clearPendingChat();
+      events.broadcast("settings", { changed: ["chatPending"] });
+      return { settings: withLookTo(db.settings.resolve()), changed: [] };
+    }
+    return applySettings({ chat: pending.value }, true, true);
+  });
+
+  /** Applies a checked settings change and what follows from it. `pendingChanged`: the waiting chat change was added or used. */
+  function applySettings(patch: z.infer<typeof settingsPatch>, native: boolean, pendingChanged = false) {
+    const changed = db.settings.apply(patch);
+    // A chat backend set by anyone replaces one still waiting for Confirm.
+    if (patch.chat !== undefined && !pendingChanged && db.settings.clearPendingChat()) pendingChanged = true;
+    if (patch.chat !== undefined && native) db.settings.clearPendingChat();
     // A chat backend changed anywhere but the Mac app turns both look switches off in the same request
     // (no await between): a stolen phone token can't point pictures at a server of its choosing. The Mac
     // app's own pick, or its switch turned on beside the "pictures go to <host>" line, lets them go there.
     if (changed.includes("chat") && !native) {
       for (const key of db.settings.apply({ lookScreen: "off", lookCamera: "off" })) if (!changed.includes(key)) changed.push(key);
     }
-    if (changed.includes("chat") || (native && (parsed.data.lookScreen === "on" || parsed.data.lookCamera === "on"))) db.settings.markChat(native ? "macos" : "other");
+    if (changed.includes("chat") || (native && (patch.lookScreen === "on" || patch.lookCamera === "on"))) db.settings.markChat(native ? "macos" : "other");
     const settings = db.settings.resolve();
     // The camera switch went off (here, on a phone, or with a chat backend changed elsewhere): camera mode ends with it.
     if (changed.includes("lookCamera") && settings.lookCamera.value !== "on") cameraMode.stop("switch_off");
@@ -363,7 +406,8 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (changed.includes("chat") && lookBlocked("camera", { client: "macos", settings, chatConfirmed: db.settings.chatConfirmed() })) cameraMode.stop("chat_changed");
     // Open pages (the Mac's stage too) follow a change made on another surface: speaking replies, the language,
     // and the camera switch (the stage's camera button shows only while it's on).
-    if (changed.length) events.broadcast("settings", { changed, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage, lookCamera: settings.lookCamera });
+    const announced = pendingChanged ? [...changed, "chatPending"] : changed;
+    if (announced.length) events.broadcast("settings", { changed: announced, speakReplies: settings.speakReplies, replyLanguage: settings.replyLanguage, lookCamera: settings.lookCamera });
     // A new voice set takes effect on the next line she says, without a restart.
     if (changed.includes("speech")) (voice as { use?: (slot: Config["speech"]) => void }).use?.(settings.speech.value);
     // A new chat backend answers the next turn, also without a restart. Keys stay in the environment.
@@ -372,7 +416,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     // The connectors master switch: pages refetch the list.
     if (changed.includes("connectors")) db.connectors.notify("master");
     return { settings: withLookTo(settings), changed };
-  });
+  }
 
   // Which speech models are on this machine, for the web Settings tab (read-only).
   const voiceDesigns = () => [...agents.values()].map(designFor);
@@ -749,7 +793,13 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     now,
     tailscaleName: deps.network?.tailscaleName,
     interfaces: deps.network?.interfaces,
-    onRemoved: (id) => speakerRoutes.removed(id),
+    onRemoved: (id) => {
+      speakerRoutes.removed(id);
+      // What that phone added stops with its token: connectors from a file and MCP servers go off, and
+      // a chat server it sent stops waiting for Confirm.
+      db.connectors.deviceRemoved(id);
+      if (db.settings.pendingChat()?.device === id && db.settings.clearPendingChat()) events.broadcast("settings", { changed: ["chatPending"] });
+    },
   });
   // Open event streams would keep the server from closing.
   app.addHook("preClose", async () => events.close());

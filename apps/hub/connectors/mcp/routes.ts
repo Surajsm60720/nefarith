@@ -57,7 +57,7 @@ export function registerMcpRoutes(
       const why = phoneServerProblem(parsed.data);
       if (why) return phoneRefused(reply, why);
     }
-    const result = connectors.addMcpServer(parsed.data, { phone: phone(request) });
+    const result = connectors.addMcpServer(parsed.data, { phone: phone(request), device: phone(request) ? (request.device?.id ?? null) : null });
     if (!result.ok) return invalid(reply, result.error);
     return result.connector;
   });
@@ -73,7 +73,7 @@ export function registerMcpRoutes(
       const why = phoneServerProblem(parsed.data);
       if (why) return phoneRefused(reply, why);
     }
-    const result = await connectors.editMcpServer(idOf(request), parsed.data, { phone: phone(request) });
+    const result = await connectors.editMcpServer(idOf(request), parsed.data, { phone: phone(request), device: phone(request) ? (request.device?.id ?? null) : null });
     if (!result.ok) return result.reason === "not-found" ? notFound(reply) : invalid(reply, result.error);
     return result.connector;
   });

@@ -851,7 +851,15 @@ export function createConnectors(deps: {
       ...(manifest.usesFolders ? { folders: folderViews() } : {}),
       ...(isMcp(adapter) && mcp.view(manifest.id) ? { mcp: mcp.view(manifest.id)! } : {}),
       ...syncView(adapter),
+      ...addedByView(adapter),
     };
+  }
+
+  /** The linked device that added a connector from a file or an MCP server, if one did. */
+  function addedByView(adapter: ConnectorAdapter): { addedByDevice?: string } {
+    if (!isAdded(adapter)) return {};
+    const device = store.addedBy(adapter.manifest.id);
+    return device ? { addedByDevice: device } : {};
   }
 
   /** A folder-synced connector's status (LifeOS), from what it last looked at; nothing when it has none. */
@@ -2102,7 +2110,7 @@ export function createConnectors(deps: {
      * older file with the same id are never sent to it. An id already in use is refused: remove the
      * old one first.
      */
-    installManifest(text: string): { ok: true; connector: ConnectorView } | { ok: false; errors: string[]; reason: "invalid" | "taken" } {
+    installManifest(text: string, from: { device?: string | null } = {}): { ok: true; connector: ConnectorView } | { ok: false; errors: string[]; reason: "invalid" | "taken" } {
       const checked = checkManifest(text, othersThan(), fixedIds);
       if (!checked.ok) {
         const taken = registry.get(safeId(text)) !== undefined && !registry.isFixed(safeId(text));
@@ -2119,6 +2127,7 @@ export function createConnectors(deps: {
       if (!adapter) return { ok: false, errors: ["The file didn't pass its checks."], reason: "invalid" };
       try {
         store.saveManifest(id, install, text, installedAt);
+        store.setAddedBy(id, from.device ?? null);
       } catch (error) {
         registry.remove(id);
         throw error;
@@ -2149,23 +2158,47 @@ export function createConnectors(deps: {
     // goes through removeConnector like a connector from a file.
 
     /** Saves an MCP server: off, changes off, no tools until its first Test. Nothing runs. */
-    addMcpServer(input: McpServerInput, from: { phone?: boolean } = {}): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
+    addMcpServer(input: McpServerInput, from: { phone?: boolean; device?: string | null } = {}): { ok: true; connector: ConnectorView } | { ok: false; error: string } {
       const result = mcp.add(input, from);
       if (!result.ok) return result;
+      store.setAddedBy(result.id, from.phone ? (from.device ?? null) : null);
       return { ok: true, connector: view(registry.get(result.id)!) };
     },
 
     async editMcpServer(
       id: string,
       input: McpServerInput,
-      from: { phone?: boolean } = {},
+      from: { phone?: boolean; device?: string | null } = {},
     ): Promise<{ ok: true; connector: ConnectorView } | { ok: false; error: string; reason?: "not-found" }> {
       const result = await mcp.edit(id, input, from);
       if (!result.ok) return result;
+      // Saved from the phone, it's that phone's until the Mac app saves it again (as `changedBy` in its config).
+      store.setAddedBy(id, from.phone ? (from.device ?? null) : null);
       // Its address changed from the phone: off until it's switched on again (from the phone only while it's
       // at an internet address; a header's value has to be set again in the Mac app, which shows the new address).
       if (from.phone && result.moved && store.get(id).enabled) store.setEnabled(id, false);
       return { ok: true, connector: view(registry.get(id)!) };
+    },
+
+    /**
+     * A linked device was unlinked: every connector from a file and MCP server it added is switched off,
+     * with changes off and nothing waiting, so a lost phone's additions stop with its token. They stay
+     * listed (with `addedByDevice`) for the owner to check, switch on again in the Mac app, or remove.
+     */
+    deviceRemoved(device: string): string[] {
+      const off: string[] = [];
+      for (const id of store.addedByDevice(device)) {
+        if (!registry.get(id)) continue;
+        const row = store.get(id);
+        if (!row.enabled && !row.allowChanges) continue;
+        dropPending((entry) => entry.connector === id);
+        if (row.enabled) store.setEnabled(id, false);
+        if (row.allowChanges) store.setAllowChanges(id, false);
+        if (mcp.has(id)) void mcp.reset(id);
+        notify(id);
+        off.push(id);
+      }
+      return off;
     },
 
     /** Test and Refresh: runs (or reaches) the server and lists its tools. Null when there's no such server. */

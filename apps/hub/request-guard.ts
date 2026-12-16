@@ -15,6 +15,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
  *   you happen to have open from posting to the hub behind your back.
  * - A browser request another site started (`Sec-Fetch-Site: cross-site`) is
  *   refused, reads included, unless it is the owner opening a page by a link.
+ *   Loading the hub into a frame, embed or object is refused from anywhere but
+ *   the hub's own pages (`Sec-Fetch-Dest`), and every answer says not to be
+ *   framed (registerSecurityHeaders).
  *   An image or script tag on any site could otherwise ask this hub, at
  *   127.0.0.1, for a touch line or a reply's voice: work, and with a paid
  *   voice money, on someone else's say. Native clients send no such header.
@@ -81,13 +84,64 @@ function isApiPath(request: FastifyRequest): boolean {
   return path.replace(/\/+/g, "/").toLowerCase().startsWith("/api/");
 }
 
+/** Where a browser would put the response: never inside another site's page. */
+const FRAME_DESTS = new Set(["iframe", "frame", "embed", "object", "fencedframe"]);
+
+/**
+ * The page's own rules (dist/web index.html and stage.html, as the hub serves them). Live2D's Cubism
+ * core and framework are loaded as blob: scripts (live2d/runtime.ts) and the mic's worklet is a
+ * blob: module (mic.ts); fonts come from Google Fonts; account pictures are https images; voice
+ * clips play from blob: URLs. React sets inline styles. Nothing is framed, and nothing frames it.
+ */
+export const PAGE_CSP = [
+  "default-src 'self'",
+  "script-src 'self' blob: 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+/**
+ * On every answer: never framed (X-Frame-Options, frame-ancestors), types as sent, and no address
+ * in the Referer of anything a page links to. HTML pages get PAGE_CSP unless the route set its own
+ * (GET /pair has a stricter one).
+ */
+export function registerSecurityHeaders(app: FastifyInstance): void {
+  app.addHook("onSend", async (_request, reply, payload) => {
+    reply.header("x-frame-options", "DENY");
+    reply.header("x-content-type-options", "nosniff");
+    reply.header("referrer-policy", "no-referrer");
+    if (!reply.hasHeader("content-security-policy")) {
+      const type = String(reply.getHeader("content-type") ?? "");
+      reply.header("content-security-policy", type.startsWith("text/html") ? PAGE_CSP : "frame-ancestors 'none'");
+    }
+    return payload;
+  });
+}
+
 export function registerRequestGuard(app: FastifyInstance, extraHosts: string[] = []): void {
   const extra = extraHosts.map((host) => host.trim().toLowerCase()).filter(Boolean);
+  registerSecurityHeaders(app);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!allowedHost(request.headers.host, extra)) {
       return reply.code(403).send({ error: "This hub only answers on this machine, your network or your tailnet." });
     }
-    if (request.headers["sec-fetch-site"] === "cross-site" && (request.headers["sec-fetch-mode"] !== "navigate" || isApiPath(request))) {
+    const site = request.headers["sec-fetch-site"];
+    if (site === "cross-site" && (request.headers["sec-fetch-mode"] !== "navigate" || isApiPath(request))) {
+      return reply.code(403).send({ error: "Blocked a request from another website." });
+    }
+    // Opened inside another page (a frame, embed or object): only one this hub served may do that,
+    // and its own pages never do. Clickjacking needs the frame; refused before it loads.
+    const dest = request.headers["sec-fetch-dest"];
+    if (typeof dest === "string" && FRAME_DESTS.has(dest) && site !== "same-origin") {
       return reply.code(403).send({ error: "Blocked a request from another website." });
     }
     const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;

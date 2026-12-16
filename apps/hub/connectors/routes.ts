@@ -167,7 +167,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: { connectors
     if (!mayAddManifest(request)) return addNativeOnly(reply);
     const parsed = manifestBody.safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: "Send the file's text as manifest.", errors: ["Send the file's text as manifest."], reason: "invalid" });
-    const result = connectors.installManifest(parsed.data.manifest);
+    // From the phone: recorded, so unlinking it switches the connector off (gateway.ts `deviceRemoved`).
+    const result = connectors.installManifest(parsed.data.manifest, { device: fromLinkedDevice(request) ? request.device!.id : null });
     if (!result.ok) return reply.code(result.reason === "taken" ? 409 : 400).send({ error: result.errors[0], errors: result.errors, reason: result.reason });
     return result.connector;
   });

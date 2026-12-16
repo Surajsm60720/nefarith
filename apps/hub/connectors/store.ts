@@ -210,6 +210,11 @@ export function createConnectorStore(db: DatabaseSync) {
   const callColumns = columns("connector_calls");
   if (!callColumns.has("account")) db.exec(`ALTER TABLE connector_calls ADD COLUMN account TEXT`);
   if (!callColumns.has("summary")) db.exec(`ALTER TABLE connector_calls ADD COLUMN summary TEXT`);
+  // Which linked device (devices.ts id) added a manifest or saved an MCP server's address, if one did:
+  // unlinking that device switches them off (gateway.ts `deviceRemoved`).
+  for (const table of ["connector_manifests", "connector_mcp"]) {
+    if (!columns(table).has("added_by_device")) db.exec(`ALTER TABLE ${table} ADD COLUMN added_by_device TEXT`);
+  }
 
   const selectOne = db.prepare(`SELECT id, enabled, allow_changes, ask_first, config, last_used_at, last_error FROM connectors WHERE id = ?`);
   const ensure = db.prepare(`INSERT INTO connectors (id, updated_at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`);
@@ -269,6 +274,12 @@ export function createConnectorStore(db: DatabaseSync) {
     `INSERT INTO connector_mcp (id, install, config, installed_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config`,
   );
   const deleteMcp = db.prepare(`DELETE FROM connector_mcp WHERE id = ?`);
+  const setManifestDevice = db.prepare(`UPDATE connector_manifests SET added_by_device = ? WHERE id = ?`);
+  const setMcpDevice = db.prepare(`UPDATE connector_mcp SET added_by_device = ? WHERE id = ?`);
+  const deviceOf = db.prepare(`SELECT added_by_device AS device FROM connector_manifests WHERE id = ? UNION ALL SELECT added_by_device FROM connector_mcp WHERE id = ?`);
+  const addedByDevice = db.prepare(
+    `SELECT id FROM connector_manifests WHERE added_by_device = ? UNION SELECT id FROM connector_mcp WHERE added_by_device = ? ORDER BY id`,
+  );
   const insertRemoved = db.prepare(`INSERT OR REPLACE INTO connector_removed (install, id, removed_at) VALUES (?, ?, ?)`);
   const trimRemoved = db.prepare(`DELETE FROM connector_removed WHERE install NOT IN (SELECT install FROM connector_removed ORDER BY removed_at DESC, install LIMIT ${REMOVED_KEPT})`);
   const selectRemoved = db.prepare(`SELECT id, install, removed_at FROM connector_removed ORDER BY removed_at DESC, install`);
@@ -295,6 +306,23 @@ export function createConnectorStore(db: DatabaseSync) {
   const touch = (id: string) => ensure.run(id, stamp());
 
   return {
+    /** Records the linked device that added (or last re-addressed) a manifest or MCP server; null when the Mac app did. */
+    setAddedBy(id: string, device: string | null): void {
+      setManifestDevice.run(device, id);
+      setMcpDevice.run(device, id);
+    },
+
+    /** The linked device that added a manifest or MCP server, or null. */
+    addedBy(id: string): string | null {
+      const row = deviceOf.get(id, id) as { device: string | null } | undefined;
+      return row?.device ?? null;
+    },
+
+    /** Manifests and MCP servers a linked device added. */
+    addedByDevice(device: string): string[] {
+      return (addedByDevice.all(device, device) as { id: string }[]).map((row) => row.id);
+    },
+
     /** A connector never touched reads as off, with no config. */
     get(id: string): ConnectorRow {
       const row = selectOne.get(id) as Raw | undefined;

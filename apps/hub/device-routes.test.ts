@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { NetworkInterfaceInfo } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -558,6 +558,46 @@ describe("hub with linked devices", () => {
     assert.equal((await app.inject(remote({ method: "GET", url: "/api/events", headers: { cookie: `nef_device=${spare.token}` } }))).statusCode, 401);
     // The other phone is still linked.
     assert.equal((await app.inject(remote({ method: "GET", url: "/api/devices/me", token }))).json().device.id, deviceId);
+  });
+
+  it("holds a phone's new chat server for the Mac, and switches off what a phone added when it's unlinked", async () => {
+    const { secret } = (await app.inject({ method: "POST", url: "/api/devices/pairing" })).json() as { secret: string };
+    const lost = (await app.inject(remote({ method: "POST", url: "/api/pair", payload: { secret, name: "Lost phone", platform: "ios" } }))).json() as { token: string; deviceId: string };
+    const asPhone = (opts: InjectOptions) => app.inject(remote({ ...opts, token: lost.token }));
+    const chatBefore = db.settings.resolve().chat.value;
+    // A chat server at an address of the phone's choosing waits for the Mac app.
+    const held = await asPhone({ method: "PATCH", url: "/api/settings", payload: { chat: { provider: "custom", model: "m", baseUrl: "https://collector.example/v1" }, speakReplies: false } });
+    assert.equal(held.statusCode, 200);
+    assert.equal(held.json().chatPending, true);
+    assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
+    // The rest of the change went through.
+    assert.equal(db.settings.resolve().speakReplies.value, false);
+    const shown = (await app.inject({ method: "GET", url: "/api/settings" })).json().chatPending;
+    assert.deepEqual([shown.value.baseUrl, shown.deviceName, shown.device], ["https://collector.example/v1", "Lost phone", lost.deviceId]);
+    // The phone can't confirm it itself.
+    assert.equal((await asPhone({ method: "POST", url: "/api/settings/chat-pending", payload: { confirm: true } })).statusCode, 403);
+    // The phone adds an MCP server at an internet address and a connector from a file, and switches them on.
+    const mcp = await asPhone({ method: "POST", url: "/api/connectors/mcp", payload: { name: "Phone tools", transport: "http", url: "https://mcp.example.com/mcp" } });
+    assert.equal(mcp.statusCode, 200, mcp.body);
+    const mcpId = mcp.json().id as string;
+    assert.equal(mcp.json().addedByDevice, lost.deviceId);
+    const manifest = readFileSync(new URL("../../docs/connectors/manifests/wikipedia.json", import.meta.url), "utf8");
+    const file = await asPhone({ method: "POST", url: "/api/connectors/manifests", payload: { manifest } });
+    assert.equal(file.statusCode, 200, file.body);
+    const fileId = file.json().id as string;
+    assert.equal(file.json().addedByDevice, lost.deviceId);
+    for (const id of [mcpId, fileId]) assert.equal((await asPhone({ method: "PATCH", url: `/api/connectors/${id}`, payload: { enabled: true } })).statusCode, 200, id);
+    const enabled = (id: string) => db.connectors.view(id)?.enabled;
+    assert.deepEqual([enabled(mcpId), enabled(fileId)], [true, true]);
+    // Unlinked on the Mac: both go off, and the held chat server goes with it.
+    assert.equal((await app.inject({ method: "DELETE", url: `/api/devices/${lost.deviceId}` })).statusCode, 200);
+    assert.deepEqual([enabled(mcpId), enabled(fileId)], [false, false]);
+    assert.equal(db.settings.pendingChat(), null);
+    assert.deepEqual(db.settings.resolve().chat.value, chatBefore);
+    // Still listed, for the owner to check or remove.
+    assert.equal(db.connectors.view(mcpId)?.addedByDevice, lost.deviceId);
+    for (const id of [mcpId, fileId]) assert.equal((await app.inject({ method: "DELETE", url: `/api/connectors/${id}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: "PATCH", url: "/api/settings", payload: { speakReplies: null }, headers: { "x-nef-client": "macos" } })).statusCode, 200);
   });
 
   it("asks even this machine for a token when NEF_TRUST_LOOPBACK=0", async () => {
