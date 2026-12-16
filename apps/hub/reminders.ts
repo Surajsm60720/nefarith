@@ -481,7 +481,7 @@ export function firedContextLine(reminder: Pick<Reminder, "id" | "text" | "due_a
 export function reminderLine(args: { text: string; late: boolean; dueMs: number; nowMs: number; timeZone: string; locale: VoiceLocale }): string {
   const text = args.text.trim().replace(/[.。!！]+$/u, "");
   if (args.locale === "jp") {
-    return args.late ? `${localWhenJa(args.dueMs, args.nowMs, args.timeZone)}の予定でした:${text}。` : `時間だよ:${text}。`;
+    return args.late ? `${localWhenJa(args.dueMs, args.nowMs, args.timeZone)}の予定でした：${text}。` : `時間だよ：${text}。`;
   }
   if (!args.late) return `It's time: ${text}.`;
   const days = dayDistance(args.nowMs, args.dueMs, args.timeZone);

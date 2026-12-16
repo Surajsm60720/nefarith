@@ -478,7 +478,7 @@ export function RemindersPanel({ refreshKey = 0, nameFor, threadId, onChanged }:
       <div className="logs-head">
         <div>
           <p className="logs-title">Reminders</p>
-          <p className="logs-sub">They go off while Nefarith is running and this page is open.</p>
+          <p className="logs-sub">They go off while Nefarith is running, even with this page closed, and she says them on your Mac or phone.</p>
         </div>
       </div>
 

@@ -381,7 +381,7 @@ describe("the reminder scheduler", () => {
 
   it("words a late one neutrally in Japanese too", () => {
     const line = reminderLine({ text: "薬を飲む", late: true, dueMs: Date.parse("2026-12-04T13:00:00Z"), nowMs: Date.parse("2026-12-04T16:00:00Z"), timeZone: LONDON, locale: "jp" });
-    assert.equal(line, "今日の13:00の予定でした:薬を飲む。");
+    assert.equal(line, "今日の13:00の予定でした：薬を飲む。");
   });
 
   it("falls back to the newest chat when its own is gone, in Japanese when that chat is", () => {
@@ -393,9 +393,9 @@ describe("the reminder scheduler", () => {
     assert.equal(event?.id, lost.id);
     assert.equal(event?.threadId, newest.id);
     assert.equal(event?.agentId, "amethyst");
-    assert.equal(event?.line, "時間だよ:薬を飲む。");
+    assert.equal(event?.line, "時間だよ：薬を飲む。");
     assert.equal(db.reminders.get(lost.id)?.thread_id, newest.id);
-    assert.equal(db.listMessages(newest.id).at(-1)?.content, "時間だよ:薬を飲む。");
+    assert.equal(db.listMessages(newest.id).at(-1)?.content, "時間だよ：薬を飲む。");
   });
 });
 
