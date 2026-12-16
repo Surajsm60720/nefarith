@@ -137,6 +137,8 @@ enum ConnectorLogoImages {
            fm.fileExists(atPath: bundled.path) {
             return bundled
         }
+        // Debug builds only: a release build would carry this file's absolute path (the owner's home folder) in the binary.
+        #if DEBUG
         let source = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Settings
             .deletingLastPathComponent() // NefarithMac
@@ -144,6 +146,9 @@ enum ConnectorLogoImages {
             .deletingLastPathComponent() // apps/macos
             .appendingPathComponent("Support/ConnectorLogos")
         return fm.fileExists(atPath: source.path) ? source : nil
+        #else
+        return nil
+        #endif
     }()
 
     static func file(_ name: String) -> NSImage? {

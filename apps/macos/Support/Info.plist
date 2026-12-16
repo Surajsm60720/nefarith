@@ -33,6 +33,5 @@
 			<key>CFBundleURLSchemes</key><array><string>nefarith</string></array>
 		</dict>
 	</array>
-	<key>NefRepoRoot</key><string>__REPO__</string>
 </dict>
 </plist>

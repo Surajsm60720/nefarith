@@ -255,7 +255,9 @@ final class VoiceInstaller {
             status = status ?? VoiceStatus.fallback(repo: repo)
             return
         }
-        let env = await Shell.loginEnvironment()
+        var env = await Shell.loginEnvironment()
+        // `--hub` asks the hub for the voice designs: a hub this app started wants its launch secret.
+        env["NEF_LOCAL_TOKEN"] = LaunchSecrets.local
         let result = await Shell.run(exe, ["-I", Self.script(repo), "status", "--json", "--hub", Services.hubURL.absoluteString],
                                      cwd: repo, environment: env, timeout: 20)
         status = VoiceStatus.parse(result.output) ?? status ?? VoiceStatus.fallback(repo: repo)

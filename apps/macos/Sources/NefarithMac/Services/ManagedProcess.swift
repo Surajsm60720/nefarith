@@ -51,6 +51,10 @@ final class ManagedProcess: @unchecked Sendable {
         }
         let stamp = "\n--- \(Date().formatted(.iso8601)) start \(name) ---\n"
         log?.write(Data(stamp.utf8))
+        // The child starts with umask 077, so what the hub and the voice server write (the database,
+        // saved speech, model caches) is the owner's alone. Set only around the spawn, which copies it.
+        let previous = umask(0o077)
+        defer { umask(previous) }
         try process.run()
     }
 
@@ -105,8 +109,10 @@ final class ManagedProcess: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
         }
         if !FileManager.default.fileExists(atPath: url.path) {
-            FileManager.default.createFile(atPath: url.path, contents: nil)
+            FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
+        // A log can quote what was said: the owner's only.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let handle = try? FileHandle(forWritingTo: url)
         _ = try? handle?.seekToEnd()
         return handle

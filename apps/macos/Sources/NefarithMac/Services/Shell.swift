@@ -93,24 +93,33 @@ final class OutputCollector: @unchecked Sendable {
     var string: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
 }
 
-/// Where the Nefarith checkout is. The app is built from the repo, so the build script
-/// writes the path into Info.plist; the owner can point elsewhere in Settings.
+/// Where the Nefarith checkout is: the folder the owner picked in Settings, else the checkout the
+/// app is inside (apps/macos/build/Nefarith.app, or `swift run`), else the one it found there last
+/// time (kept in preferences, so a copy moved to /Applications still finds it). Nothing about the
+/// owner's folders is written into the app itself.
 enum Repo {
+    static let foundKey = "repo.lastFound"
+
     @MainActor
-    static func root(_ prefs: Preferences) -> URL? {
-        let candidates = [prefs.repoPath, Bundle.main.object(forInfoDictionaryKey: "NefRepoRoot") as? String ?? ""]
-        for path in candidates where !path.isEmpty {
-            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-            if isCheckout(url) { return url }
-        }
-        // Running from `swift run` inside apps/macos: walk up.
-        var dir = Bundle.main.executableURL?.deletingLastPathComponent()
+    static func root(_ prefs: Preferences, defaults: UserDefaults = .standard) -> URL? {
+        if let url = checkout(at: prefs.repoPath) { return url }
+        var dir = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<8 {
-            guard let d = dir else { break }
-            if isCheckout(d) { return d }
-            dir = d.deletingLastPathComponent()
+            if isCheckout(dir) {
+                if defaults.string(forKey: foundKey) != dir.path { defaults.set(dir.path, forKey: foundKey) }
+                return dir
+            }
+            let up = dir.deletingLastPathComponent()
+            if up == dir { break }
+            dir = up
         }
-        return nil
+        return checkout(at: defaults.string(forKey: foundKey) ?? "")
+    }
+
+    private static func checkout(at path: String) -> URL? {
+        guard !path.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        return isCheckout(url) ? url : nil
     }
 
     static func isCheckout(_ url: URL) -> Bool {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { privateDir } from "./file-modes.ts";
-import { closeSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SpeechResult } from "./voice.ts";
 
@@ -41,6 +41,8 @@ export function createSpeechDisk(options: { dir: string; maxBytes: () => number 
     made = true;
   };
   const fileFor = (key: string) => join(dir, createHash("sha1").update(key).digest("hex") + SUFFIX);
+  // An older hub made the folder with the default mode: the owner's alone from now on.
+  if (existsSync(dir)) privateDir(dir);
   // A write cut off by a crash or a quit leaves its temp file: gone at start (none can be in progress yet).
   try {
     for (const name of readdirSync(dir)) if (name.endsWith(".tmp") && name.includes(`${SUFFIX}.`)) unlinkSync(join(dir, name));

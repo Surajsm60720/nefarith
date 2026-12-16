@@ -1,7 +1,7 @@
 import Foundation
 
-/// Every native call to the hub goes out as the Mac app: `x-nef-client: macos` and no Origin
-/// (URLSession adds none). The hub keeps some routes (connector secrets, settings only this app
+/// Every native call to the hub goes out as the Mac app: `x-nef-client: macos`, this launch's
+/// secret (LaunchSecrets.swift) and no Origin (URLSession adds none). The hub keeps some routes (connector secrets, settings only this app
 /// may change) to the native client, and reads it for where a turn came from.
 extension URLRequest {
     nonisolated static let nativeClientHeader = "x-nef-client"
@@ -13,6 +13,7 @@ extension URLRequest {
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue(nativeClientValue, forHTTPHeaderField: nativeClientHeader)
+        request.addLocalToken()
         return request
     }
 

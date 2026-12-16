@@ -40,7 +40,7 @@ rm -f "$APP/Contents/Resources/ConnectorLogos/SOURCES.md"
 
 VERSION="$(/usr/bin/sed -n 's/.*"version": "\(.*\)".*/\1/p' "$REPO/package.json" | head -1)"
 BUILD="$(git -C "$REPO" rev-list --count HEAD 2>/dev/null || echo 1)"
-/usr/bin/sed -e "s|__VERSION__|$VERSION|" -e "s|__BUILD__|$BUILD|" -e "s|__REPO__|$REPO|" \
+/usr/bin/sed -e "s|__VERSION__|$VERSION|" -e "s|__BUILD__|$BUILD|" \
   "$PKG/Support/Info.plist" > "$APP/Contents/Info.plist"
 
 # Signing: a stable identity keeps TCC grants (microphone, screen recording) across builds.

@@ -111,6 +111,10 @@ final class Services {
         // The app talks to its hub on 8787 only: a port in .env must not move it.
         env["NEF_PORT"] = String(Self.hubURL.port ?? 8787)
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        // This launch's secrets (LaunchSecrets.swift): the hub then trusts only requests that show the
+        // first, and sends the second to the voice server. A value in .env or the shell never wins.
+        env["NEF_LOCAL_TOKEN"] = LaunchSecrets.local
+        env["NEF_VOICE_TOKEN"] = LaunchSecrets.voice
         let launch = await Self.hubLaunch(node: node, repo: repo, environment: env)
         env.merge(launch.environment) { _, new in new }
         let process = ManagedProcess(
@@ -214,6 +218,7 @@ final class Services {
         guard attempt == voiceStart else { return }
         env["NEF_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         env.merge(voiceEnvironment()) { _, new in new }
+        env["NEF_VOICE_TOKEN"] = LaunchSecrets.voice
         let process = ManagedProcess(
             name: "voice", executable: python.path,
             arguments: ["services/voice/serve.py"], cwd: repo, environment: env)
@@ -280,6 +285,8 @@ final class Services {
         guard await reachable(hubURL.appending(path: "api/agents")) else { return nil }
         var request = URLRequest(url: hubURL.appending(path: "api/health/identity"), timeoutInterval: 2)
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        // Without it (a hub from an earlier launch, with an older secret) the hub still says its pid and launcher.
+        request.addLocalToken()
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return HubIdentity() }
         return (try? JSONDecoder().decode(HubIdentity.self, from: data)) ?? HubIdentity()

@@ -124,6 +124,7 @@ final class HubEvents {
             var request = URLRequest(url: Services.hubURL.appending(path: "api/events"))
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+            request.addLocalToken()
             do {
                 let (bytes, response) = try await Self.session.bytes(for: request)
                 if (response as? HTTPURLResponse)?.statusCode == 200 {

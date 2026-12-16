@@ -851,6 +851,7 @@ struct LiveConnectorHub: ConnectorHub {
         var request = URLRequest(url: Services.hubURL.appending(path: "api/connectors/mcp/\(id)/test"), timeoutInterval: 90)
         request.httpMethod = "POST"
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        request.addLocalToken()
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -899,6 +900,7 @@ struct LiveConnectorHub: ConnectorHub {
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("macos", forHTTPHeaderField: "x-nef-client")
+        request.addLocalToken()
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)

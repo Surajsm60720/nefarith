@@ -16,6 +16,7 @@ struct BrainPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
+            PendingChatCard()
             GlassSegments(options: ProviderPlace.allCases, selection: $where_, label: \.title, systemImage: { $0.symbol })
                 .frame(maxWidth: 320)
                 .accessibilityLabel("Where the model runs")

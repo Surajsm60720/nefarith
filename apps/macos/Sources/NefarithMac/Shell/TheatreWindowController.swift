@@ -71,7 +71,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         contentController = controller
         config.userContentController = controller
         webView = TheatreWebView(frame: .zero, configuration: config)
+        #if DEBUG
         webView.isInspectable = true
+        #endif
         webView.underPageBackgroundColor = NSColor(Theme.night)
         webView.setValue(false, forKey: "drawsBackground")
         webView.alphaValue = 0
@@ -319,7 +321,14 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         model.theatreReady = false
         pageSwipes = SwipeAllowance()
         syncReminderFlags(force: true)
-        webView.load(URLRequest(url: url))
+        // The page's own requests (fetch, the event stream, audio, Live2D files) carry this launch's
+        // secret as an HttpOnly cookie, set before the page loads (LaunchSecrets.swift).
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        Task { @MainActor [weak self] in
+            if let cookie = LaunchSecrets.cookie(for: url) { await store.setCookie(cookie) }
+            guard let self, self.loadedURL == url else { return }
+            self.webView.load(URLRequest(url: url))
+        }
     }
 
     fileprivate func didFinishLoading() {

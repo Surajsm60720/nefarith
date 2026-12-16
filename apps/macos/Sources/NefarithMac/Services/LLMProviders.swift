@@ -134,7 +134,7 @@ final class LLMConfig {
         } else {
             settings = [:]
         }
-        for p in LLMProvider.allCases { keyStored[p] = Keychain.read(p.keychainAccount) != nil }
+        for p in LLMProvider.allCases { keyStored[p] = Keychain.exists(p.keychainAccount) }
     }
 
     func value(_ p: LLMProvider) -> ProviderSettings {
@@ -153,7 +153,7 @@ final class LLMConfig {
 
     func saveKey(_ key: String, for p: LLMProvider) {
         Keychain.write(key, for: p.keychainAccount)
-        keyStored[p] = Keychain.read(p.keychainAccount) != nil
+        keyStored[p] = Keychain.exists(p.keychainAccount)
         results[p] = .untested
     }
 
@@ -178,7 +178,7 @@ final class LLMConfig {
     func detectInherited(repo: URL?) async {
         let env = await Shell.loginEnvironment()
         let importedFlag = "llm.importedInheritedAnthropic"
-        if !defaults.bool(forKey: importedFlag), Keychain.read(LLMProvider.anthropic.keychainAccount) == nil {
+        if !defaults.bool(forKey: importedFlag), !Keychain.exists(LLMProvider.anthropic.keychainAccount) {
             let dot = repo.flatMap { DotEnv.read($0.appending(path: ".env")) } ?? [:]
             if let key = env["ANTHROPIC_API_KEY"].nonEmpty ?? dot["ANTHROPIC_API_KEY"].nonEmpty {
                 saveKey(key, for: .anthropic)

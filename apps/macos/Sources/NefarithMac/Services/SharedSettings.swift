@@ -33,6 +33,13 @@ struct HubSettings: Decodable, Sendable {
     }
     /// The voice clip cache on disk, in MB. Missing on a hub from before it.
     let voiceCacheMB: ResolvedInt?
+    /// A chat server sent from a phone or a page, waiting for Confirm here (PendingChatCard).
+    struct PendingChat: Decodable, Equatable, Sendable {
+        let value: ChatChoice
+        let deviceName: String?
+        let at: String?
+    }
+    let chatPending: PendingChat?
 }
 
 /// Saved speech: touch lines on disk, replies in memory.
@@ -114,6 +121,16 @@ enum SharedSettings {
     /// environment when this app starts it.
     static func updateChat(_ choice: ChatChoice) async throws {
         try await send(try JSONEncoder().encode(["chat": choice]))
+    }
+
+    /// Confirm (or discard) a chat server a phone sent (`POST /api/settings/chat-pending`).
+    static func decidePendingChat(confirm: Bool) async throws {
+        var request = URLRequest.hub("api/settings/chat-pending", timeout: 4, method: "POST")
+        request.json(["confirm": confirm])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { return }
+        guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that (\(status)).") }
     }
 
     private static func send(_ body: Data) async throws {
