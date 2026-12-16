@@ -208,11 +208,6 @@ describe("addressesEveryone", () => {
     ["i told all my friends about it", false],
     ["nef, how are you", false],
     ["みんな、聞いて", true],
-    ["みんなはどう思う？", true],
-    ["みんなは優しいね", true],
-    ["みんなが言ってた", false],
-    ["昨日みんなで飲んだ", false],
-    ["友達みんなはどう思うかな", false],
   ];
   for (const [text, expected] of cases) {
     it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
@@ -231,28 +226,6 @@ describe("asksEveryone", () => {
     ["Do you guys remember that I love chicken?", true],
     ["yo i will go to lunch only if all of you guys come together and give me warm hugs and kisses", true],
     ["みんな、聞いて", true],
-    // 16 Dec: a Japanese question to the room got one answer.
-    ["みんなはどう思う？", true],
-    ["「みんなはどう思う？」", true],
-    ["ねえ、みんなはどう思う?", true],
-    ["皆さんはどう思いますか。", true],
-    ["みなさん、おはよう！", true],
-    ["皆、聞いて", true],
-    ["みんなで映画を見よう！", true],
-    ["みんなも来て", true],
-    ["全員、集合！", true],
-    ["全員はどれがいい？", true],
-    ["ところでみんなは何が好き?", true],
-    ["みんなって誰が一番強いと思う？", true],
-    // About other people, or a remark that asks nothing.
-    ["みんなが言ってた", false],
-    ["みんなが言ってたよ、あの店はおいしいって", false],
-    ["昨日みんなで飲んだ", false],
-    ["友達みんなはどう思うかな", false],
-    ["みんなに会いたい", false],
-    ["みんなはいつも優しいね", false],
-    ["みんなは何も言わなかった", false],
-    ["皆無だった", false],
     // 3 Dec: warm remarks to the room, each answered by all five.
     ["Do you remember that I love being around all you guys?", false],
     ["Oh, oh, that's so nice of you, that you guys actually remembered that.", false],
@@ -267,6 +240,88 @@ describe("asksEveryone", () => {
       assert.equal(asksEveryone(text), expected);
     });
   }
+});
+
+// 16 Dec: Japanese to the room. [text, asks everyone (five answers), addressed at all (two when it only calls them)].
+describe("Japanese to the whole cast", () => {
+  const cases: [string, boolean, boolean][] = [
+    // Asked, with a particle.
+    ["みんなはどう思う？", true, true],
+    ["「みんなはどう思う？」", true, true],
+    ["みんなはどう思う", true, true],
+    ["ねえ、みんなはどう思う?", true, true],
+    ["皆さんはどう思いますか。", true, true],
+    ["全員はどれがいい？", true, true],
+    ["ところでみんなは何が好き?", true, true],
+    ["みんなって誰が一番強いと思う？", true, true],
+    ["みんなで映画を見よう！", true, true],
+    ["みんなで行きましょう", true, true],
+    ["みんなも来て", true, true],
+    ["みんなは何が好きなの？", true, true],
+    // Asked, no particle.
+    ["みんなどう思う？", true, true],
+    ["みんな元気？", true, true],
+    ["みんな何が好き？", true, true],
+    ["皆さんどう思いますか", true, true],
+    ["全員どう思う？", true, true],
+    ["みんな聞いて", true, true],
+    ["みんな見てください", true, true],
+    ["みんなおはよう", true, true],
+    ["みんなありがとう！", true, true],
+    ["みんなおやすみなさい", true, true],
+    ["全員集合！", true, true],
+    // Called on their own, or with a comma.
+    ["みんな、聞いて", true, true],
+    ["みなさん、おはようございます！", true, true],
+    ["皆、聞いて", true, true],
+    ["全員、集合！", true, true],
+    ["みんな！", true, true],
+    ["ねえ皆さん", true, true],
+    ["みんな、昨日のこと覚えてる？", true, true],
+    ["みんな、今日は疲れた", false, true],
+    // の and に.
+    ["みんなの意見を聞かせて", true, true],
+    ["みんなの好きな食べ物は何？", true, true],
+    ["みんなに聞きたいんだけど、どう思う？", true, true],
+    ["みんなに相談があるの", true, true],
+    // About other people, or a story: not asked, not addressed.
+    ["みんなが言ってた", false, false],
+    ["みんなが言ってたよ、あの店はおいしいって", false, false],
+    ["昨日みんなで飲んだ", false, false],
+    ["昨日、みんなで飲んだ", false, false],
+    ["友達がね、みんなで旅行に行くんだって", false, false],
+    ["友達みんなはどう思うかな", false, false],
+    ["みんなに会いたい", false, false],
+    ["みんなは来てくれた", false, false],
+    ["みんなは聞いてくれなかった", false, false],
+    ["みんなは教えてくれた", false, false],
+    ["みんなは手伝ってくれた", false, false],
+    ["みんなはもう決めてた", false, false],
+    ["みんなは何年も前から友達だ", false, false],
+    ["みんなはいつか分かってくれる", false, false],
+    ["みんなは誰かを待ってた", false, false],
+    ["みんなは何してるんだろう", false, false],
+    ["みんなは何してるんだろう？", false, false],
+    ["みんなはいつ来るの", false, false],
+    ["みんなはすごいって", false, false],
+    ["みんなは優しいらしい", false, false],
+    ["みんなはいつも優しいね", false, false],
+    ["みんなは何も言わなかった", false, false],
+    ["みんなの好きな曲を流した", false, false],
+    ["みんな知ってるよ", false, false],
+    ["みんな来てくれた", false, false],
+    ["皆無だった", false, false],
+    ["皆勤賞もらえる？", false, false],
+  ];
+  for (const [text, asks, addressed] of cases) {
+    it(`${JSON.stringify(text)} → asks ${asks}, addressed ${addressed}`, () => {
+      assert.equal(asksEveryone(text), asks, "asks");
+      assert.equal(addressesEveryone(text), addressed, "addressed");
+    });
+  }
+  it("takes 「みんなは元気？」 either way", () => {
+    assert.equal(typeof asksEveryone("みんなは元気？"), "boolean");
+  });
 });
 
 describe("the owner's own wake phrases", () => {

@@ -266,16 +266,65 @@ function followedBySurname(text: string, end: number, aliases: Grammar["aliases"
   return !(word in aliases) && !new RegExp(`^${ADDRESS_FOLLOW}`, "i").test(word);
 }
 
-/** The whole cast in Japanese. Longer forms first, so 皆さん isn't read as 皆. */
-const JA_GROUP = "(?:みなさん|みなさま|皆さん|皆様|みんな|全員|皆)";
 /**
- * Where a call to the room can start: the start of a sentence (or a quote), after a comma, or after
- * 「ねえ」「おい」「ところで」. Not inside a sentence: 「友達みんなは」 and 「昨日みんなで」 are about others.
+ * The whole cast in Japanese, at the start of a sentence (after 「ねえ」「おい」「ところで」 at most). Longer forms
+ * first, so 皆さん isn't read as 皆. Never after a comma inside a sentence: speech-to-text adds commas freely,
+ * and 「昨日、みんなで飲んだ」 is about other people.
  */
-const JA_LEAD = "(?:^|[,.!?\\s])\\s*(?:(?:ねえ|ねぇ|おい|あのさ|あの|じゃあ|ところで|さて|で)\\s*,?\\s*)?";
-/** A Japanese sentence that wants an answer or a hand: a question, or a request or invitation word. */
-const JA_WANTS_ANSWER =
-  /\?|か\s*[.!]*\s*$|かな|かしら|どう(?!も)|何(?!も)|なに(?!も)|なん[でだ]|どれ|どっち|どちら|誰(?!も)|だれ(?!も)|いつ(?!も)|どこ|教えて|聞いて|ください|ちょうだい|しよう|しよ[!.~]*\s*$|(?:よう|おう|こう|ろう|ぼう|ごう)[!.~]*\s*$|来て|手伝って|選んで|決めて/;
+const JA_GROUP_AT_START = /^\s*(?:(?:ねえ|ねぇ|おい|あのさ|あの|じゃあ|ところで|さて|で)\s*,?\s*)?(みなさん|みなさま|皆さん|皆様|みんな|全員|皆)/;
+/** Reported or wondered, not asked: 「…んだろう」「…らしい」「…んだって」「…って言ってた」. */
+const JA_NOT_ASKED = /(?:だろう|だろうか|でしょ|らしい|みたい|んだって|って言ってた|って言ってる|(?:いつ|どこ|誰|だれ|何|なに)か)$/;
+/** Said to the room as a hello, thanks or goodnight: everyone answers. */
+const JA_GREETING = /(?:おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|ありがとう(?:ございます)?|ただいま|お疲れ(?:様|さま)?(?:です)?|よろしく(?:ね|お願いします)?)$/;
+/**
+ * The end of a clause that asks the listeners something or for something: a question mark, か, a sentence-final
+ * どう(思う), a request (〜て(ください/ね/よ), ください, ちょうだい, 集合, 聞きたい), or an invitation (〜しよう, 〜ましょう,
+ * 行こう). Past and ongoing forms (来てくれた, 決めてた) end in た and never count.
+ */
+function jaAsks(rest: string): boolean {
+  const end = rest.trim().replace(/[.!~…\s]+$/u, "");
+  const asked = /\?$/.test(end);
+  const core = end.replace(/[?\s]+$/u, "");
+  if (!core || JA_NOT_ASKED.test(core)) return false;
+  if (asked) return true;
+  return (
+    /か$/.test(core) ||
+    /どう(?:思う|思います)?$/.test(core) ||
+    // 〜て (聞いて, 教えて, 来て): a quoted 「すごいって」 isn't.
+    (/(?:て|んで)(?:ください|ね|よ|ほしい)?$/.test(core) && !/[だいたねよん]って$/.test(core)) ||
+    /(?:ください|ちょうだい|お願い(?:します)?|頼む|集合|聞きたい(?:んだけど)?|知りたい)$/.test(core) ||
+    /(?:しよう|しましょう|ましょう|よう|こう|もう|ぼう|ごう|(?<!だ)ろう)$/.test(core)
+  );
+}
+
+/**
+ * The cast addressed in Japanese: "asks" when the sentence that starts with them asks something of them
+ * (「みんなはどう思う？」「みんな聞いて」「みんなの意見を聞かせて」), "calls" when they are only called
+ * (「みんな、昨日ね…」), null when they aren't addressed (「みんなが言ってた」「みんなは来てくれた」).
+ */
+function jaAddress(clean: string): "asks" | "calls" | null {
+  let found: "asks" | "calls" | null = null;
+  for (const sentence of clean.match(/[^.!?\n]+[.!?]*/g) ?? []) {
+    const match = JA_GROUP_AT_START.exec(sentence);
+    if (!match) continue;
+    const group = match[1]!;
+    const rest = sentence.slice(match[0].length);
+    let says: "asks" | "calls" | null = null;
+    if (/^\s*(?:[!?~.]|$)/.test(rest)) says = "asks"; // 「みんな！」: called by name, everyone answers
+    else if (/^\s*,/.test(rest)) {
+      const after = rest.replace(/^\s*,\s*/, "");
+      says = jaAsks(after) || JA_GREETING.test(after.trim().replace(/[.!~…\s]+$/u, "")) ? "asks" : "calls";
+    } else if (/^(?:は|も|で|って)/.test(rest)) says = jaAsks(rest) ? "asks" : null;
+    else if (/^に/.test(rest)) says = /(?:聞きたい|質問|相談|お願い)/.test(rest) || jaAsks(rest) ? "asks" : null;
+    else if (/^の/.test(rest)) says = /^の(?:意見|考え|感想|おすすめ|好き)/.test(rest) && jaAsks(rest) ? "asks" : null;
+    else if (/^(?:が|を|と|から|まで|より|や|へ|だ|じゃ|な)/.test(rest)) says = null;
+    // No particle (「みんなどう思う？」「みんなおはよう」). Not 皆 alone: 「皆勤賞…」 isn't the cast.
+    else if (group !== "皆") says = jaAsks(rest) || JA_GREETING.test(rest.trim().replace(/[.!~…\s]+$/u, "")) ? "asks" : null;
+    if (says === "asks") return "asks";
+    found = found ?? says;
+  }
+  return found;
+}
 
 /** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!", 「みんな」. */
 const EVERYONE: RegExp[] = [
@@ -283,20 +332,15 @@ const EVERYONE: RegExp[] = [
   /\b(?:hey|hi|hello|morning|evening|night|yo|ok|okay|oi|listen)\s+(?:everyone|everybody|all|guys|girls|ladies|team|gang)\b/i,
   /(?:^|[,.!?;:]\s*)(?:everyone|everybody|guys|girls|ladies)\s*[,!?:]/i,
   /,\s*(?:everyone|everybody|guys|girls|ladies)\s*[!?.~]*\s*$/i,
-  // 「みんな、聞いて」「ねえ皆さん!」: the group called on its own.
-  new RegExp(`${JA_LEAD}${JA_GROUP}\\s*(?:[,.!?~]|$)`),
-  // 「みんなはどう思う？」「みんなで行こう」: the group as the topic of a sentence that starts with it.
-  new RegExp(`${JA_LEAD}${JA_GROUP}(?:は|も|で|って)`),
 ];
 
 export function addressesEveryone(text: string): boolean {
   const clean = normalize(text);
-  return EVERYONE.some((pattern) => pattern.test(clean));
+  return EVERYONE.some((pattern) => pattern.test(clean)) || jaAddress(clean) !== null;
 }
 
-/** Hello or goodnight to the room, or 「みんな」 called: everyone answers a greeting. */
-const GREETS_EVERYONE: RegExp[] = [EVERYONE[1]!, EVERYONE[4]!];
-const JA_TOPIC = EVERYONE[5]!;
+/** Hello or goodnight to the room: everyone answers a greeting. */
+const GREETS_EVERYONE: RegExp[] = [EVERYONE[1]!];
 /** The group named in a sentence. */
 const GROUP = /\b(?:all of you(?: guys)?|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|everyone|everybody)\b/gi;
 /**
@@ -320,6 +364,8 @@ const WANTS_ANSWER =
  */
 export function asksEveryone(text: string): boolean {
   const clean = normalize(text);
+  // 「みんなはどう思う？」: Japanese has its own grammar (jaAddress).
+  if (jaAddress(clean) === "asks") return true;
   if (!EVERYONE.some((pattern) => pattern.test(clean))) return false;
   if (GREETS_EVERYONE.some((pattern) => pattern.test(clean))) return true;
   for (const sentence of clean.match(/[^.!?\n]+[.!?]*/g) ?? []) {
@@ -327,9 +373,6 @@ export function asksEveryone(text: string): boolean {
       if (GROUP_AS_OBJECT.test(sentence.slice(0, match.index))) continue;
       if (WANTS_ANSWER.test(sentence)) return true;
     }
-    // 「みんなはどう思う？」: the group as the topic, and the sentence asks something. 「みんなは優しいね」 asks nothing.
-    const topic = JA_TOPIC.exec(sentence);
-    if (topic && JA_WANTS_ANSWER.test(sentence.slice(topic.index))) return true;
   }
   return false;
 }
