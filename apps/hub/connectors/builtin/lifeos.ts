@@ -21,7 +21,7 @@ import {
   type EditParams,
   type IntentFields,
 } from "./lifeos-intents.ts";
-import { askedAgainWords, impliedCategory, lifeosDrafts, questionWords, saidNo, type LifeosDrafts } from "./lifeos-draft.ts";
+import { askedAgainWords, buildsLifeos, impliedCategory, lifeosDrafts, questionWords, saidNo, type LifeosDrafts } from "./lifeos-draft.ts";
 import { addReadBackJa, editReadBackJa, speaksJapanese } from "./lifeos-ja.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
 import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
@@ -501,6 +501,12 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
   async function prepareAdd(params: unknown, ctx: AdapterContext) {
     const chat = ctx.conversation;
     const words = chat?.ownerWords ?? [];
+    // 16 Dec, a real-model run: "Add dark mode to LifeOS" came back as an event called “Add dark mode to LifeOS”. Work
+    // on the app itself is never an event, unless they're answering her question about one.
+    const latest = words.at(-1);
+    if (latest && buildsLifeos(latest) && !(chat?.threadId && drafts.recent(chat.threadId, chat.agent ?? null))) {
+      throw new LifeosRefused("Not read back: they're talking about building LifeOS itself, not an event in it. Nothing goes in LifeOS: answer what they said, and call add_event for none of it.");
+    }
     // Merged before anything is awaited: two calls in one reply join the draft in the order she made them.
     const { params: merged, draft } = chat?.threadId ? drafts.merge(chat.threadId, chat.agent, params as Record<string, unknown>, words) : { params: params as Record<string, unknown>, draft: null };
     const { enums } = await enumsFor(ctx);

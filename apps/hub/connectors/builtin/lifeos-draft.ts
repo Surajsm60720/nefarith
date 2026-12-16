@@ -398,6 +398,8 @@ const EN_START = new RegExp(
 );
 const BUILDS_LIFEOS =
   /\blog\s*-?\s*in(?:to)?\b|\blogin\b|\bsign\s+in\b|\bwork(?:ing)?\s+on\b|li(?:fe|ve)\s?os'(?:s)?(?=\s|$)|li(?:fe|ve)\s?os\s+(?:settings?|app|apps|page|pages|code|codebase|repo|widgets?|screens?|ui|ux|build|backend|frontend|api|database|schema|tests?)\b|(?:LifeOS|ライフOS)の(?:設定|アプリ|画面|ページ|コード|ウィジェット)/i;
+const APP_WORK =
+  /\b(?:dark\s+mode|light\s+mode|feature|button|bug|crash|theme|setting|option|toggle|export|import|sync|onboarding|animation|layout|tab|sidebar|menu|api|endpoint|tests?|refactor|deploy|version|icon|font|colou?r|dashboard|view|filter|search\s+bar|notification\s+sound)\b|ダークモード|機能|ボタン|バグ|テーマ|設定|アイコン/i;
 const EVENT_CUE = new RegExp(
   [
     String.raw`\b(?:today|tomorrow|tonight|yesterday|weekend|week|month|morning|afternoon|evening|night|noon|midnight)\b`,
@@ -409,6 +411,14 @@ const EVENT_CUE = new RegExp(
   "i",
 );
 const JP_DESTINATION = /(?:LifeOS|ライフOS)(?:に|へ).{0,6}(?:追加|入れ|登録)/i;
+
+/** Their message is about building LifeOS itself ("Add dark mode to LifeOS"), never an event in it. */
+export function buildsLifeos(text: string): boolean {
+  const flat = text.replace(/[’‘]/g, "'").trim();
+  if (BUILDS_LIFEOS.test(flat)) return true;
+  // "Add dark mode to LifeOS": LifeOS beside a word for app work, and nothing that says event ("add it to LifeOS" isn't).
+  return /\bli(?:fe|ve)\s?os\b|ライフOS/i.test(flat) && APP_WORK.test(flat) && !EVENT_CUE.test(flat);
+}
 
 export function startsLifeosAdd(text: string): boolean {
   const flat = text.replace(/[’‘]/g, "'").trim();

@@ -330,6 +330,15 @@ describe("16 Dec re-review", { timeout: 30_000 }, () => {
     assert.ok(turn.endTurns.every((ask) => !ask?.requireTool), JSON.stringify(turn.endTurns));
   });
 
+  it("3. her own add for “Add dark mode to LifeOS” (the real-model rerun) is refused: nothing is read back", async () => {
+    const { say, pending } = run("rr-dark-mode-call");
+    const turn = await say("Add dark mode to LifeOS", [{ title: "Add dark mode to LifeOS", category: "irl", start: "2026-12-16" }], "Sure.");
+    assert.notEqual(turn.results[0]!.status, "pending");
+    assert.match(turn.results[0]!.content, /building LifeOS itself/);
+    assert.equal(pending().length, 0);
+    assert.doesNotMatch(turn.saved, /Add “Add dark mode/);
+  });
+
   it("4. “no thanks, maybe on Friday” after a read-back drops it, no second read-back asked for", async () => {
     const { say, pending } = run("rr-soft-no");
     await say("add dinner with Sam tomorrow at 6pm for an hour to LifeOS", [DINNER], "Sure.");
