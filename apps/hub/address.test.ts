@@ -208,6 +208,11 @@ describe("addressesEveryone", () => {
     ["i told all my friends about it", false],
     ["nef, how are you", false],
     ["みんな、聞いて", true],
+    ["みんなはどう思う？", true],
+    ["みんなは優しいね", true],
+    ["みんなが言ってた", false],
+    ["昨日みんなで飲んだ", false],
+    ["友達みんなはどう思うかな", false],
   ];
   for (const [text, expected] of cases) {
     it(`${JSON.stringify(text.slice(0, 50))} → ${expected}`, () => {
@@ -226,6 +231,28 @@ describe("asksEveryone", () => {
     ["Do you guys remember that I love chicken?", true],
     ["yo i will go to lunch only if all of you guys come together and give me warm hugs and kisses", true],
     ["みんな、聞いて", true],
+    // 16 Dec: a Japanese question to the room got one answer.
+    ["みんなはどう思う？", true],
+    ["「みんなはどう思う？」", true],
+    ["ねえ、みんなはどう思う?", true],
+    ["皆さんはどう思いますか。", true],
+    ["みなさん、おはよう！", true],
+    ["皆、聞いて", true],
+    ["みんなで映画を見よう！", true],
+    ["みんなも来て", true],
+    ["全員、集合！", true],
+    ["全員はどれがいい？", true],
+    ["ところでみんなは何が好き?", true],
+    ["みんなって誰が一番強いと思う？", true],
+    // About other people, or a remark that asks nothing.
+    ["みんなが言ってた", false],
+    ["みんなが言ってたよ、あの店はおいしいって", false],
+    ["昨日みんなで飲んだ", false],
+    ["友達みんなはどう思うかな", false],
+    ["みんなに会いたい", false],
+    ["みんなはいつも優しいね", false],
+    ["みんなは何も言わなかった", false],
+    ["皆無だった", false],
     // 3 Dec: warm remarks to the room, each answered by all five.
     ["Do you remember that I love being around all you guys?", false],
     ["Oh, oh, that's so nice of you, that you guys actually remembered that.", false],

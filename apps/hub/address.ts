@@ -266,13 +266,27 @@ function followedBySurname(text: string, end: number, aliases: Grammar["aliases"
   return !(word in aliases) && !new RegExp(`^${ADDRESS_FOLLOW}`, "i").test(word);
 }
 
+/** The whole cast in Japanese. Longer forms first, so 皆さん isn't read as 皆. */
+const JA_GROUP = "(?:みなさん|みなさま|皆さん|皆様|みんな|全員|皆)";
+/**
+ * Where a call to the room can start: the start of a sentence (or a quote), after a comma, or after
+ * 「ねえ」「おい」「ところで」. Not inside a sentence: 「友達みんなは」 and 「昨日みんなで」 are about others.
+ */
+const JA_LEAD = "(?:^|[,.!?\\s])\\s*(?:(?:ねえ|ねぇ|おい|あのさ|あの|じゃあ|ところで|さて|で)\\s*,?\\s*)?";
+/** A Japanese sentence that wants an answer or a hand: a question, or a request or invitation word. */
+const JA_WANTS_ANSWER =
+  /\?|か\s*[.!]*\s*$|かな|かしら|どう(?!も)|何(?!も)|なに(?!も)|なん[でだ]|どれ|どっち|どちら|誰(?!も)|だれ(?!も)|いつ(?!も)|どこ|教えて|聞いて|ください|ちょうだい|しよう|しよ[!.~]*\s*$|(?:よう|おう|こう|ろう|ぼう|ごう)[!.~]*\s*$|来て|手伝って|選んで|決めて/;
+
 /** Talking to the whole cast: "all of you", "you guys", "y'all", "hey everyone", "everyone!", 「みんな」. */
 const EVERYONE: RegExp[] = [
   /\b(?:all of you|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|the (?:whole )?(?:gang|crew|squad|team))\b/i,
   /\b(?:hey|hi|hello|morning|evening|night|yo|ok|okay|oi|listen)\s+(?:everyone|everybody|all|guys|girls|ladies|team|gang)\b/i,
   /(?:^|[,.!?;:]\s*)(?:everyone|everybody|guys|girls|ladies)\s*[,!?:]/i,
   /,\s*(?:everyone|everybody|guys|girls|ladies)\s*[!?.~]*\s*$/i,
-  /(?:^|[,.!?]\s*)(?:ねえ|おい)?\s*(?:みんな|皆|皆さん|みなさん)(?:[,.!?]|$)/,
+  // 「みんな、聞いて」「ねえ皆さん!」: the group called on its own.
+  new RegExp(`${JA_LEAD}${JA_GROUP}\\s*(?:[,.!?~]|$)`),
+  // 「みんなはどう思う？」「みんなで行こう」: the group as the topic of a sentence that starts with it.
+  new RegExp(`${JA_LEAD}${JA_GROUP}(?:は|も|で|って)`),
 ];
 
 export function addressesEveryone(text: string): boolean {
@@ -282,6 +296,7 @@ export function addressesEveryone(text: string): boolean {
 
 /** Hello or goodnight to the room, or 「みんな」 called: everyone answers a greeting. */
 const GREETS_EVERYONE: RegExp[] = [EVERYONE[1]!, EVERYONE[4]!];
+const JA_TOPIC = EVERYONE[5]!;
 /** The group named in a sentence. */
 const GROUP = /\b(?:all of you(?: guys)?|you all|all you(?: guys)?|you guys|y'?all|all five(?: of you)?|everyone|everybody)\b/gi;
 /**
@@ -312,6 +327,9 @@ export function asksEveryone(text: string): boolean {
       if (GROUP_AS_OBJECT.test(sentence.slice(0, match.index))) continue;
       if (WANTS_ANSWER.test(sentence)) return true;
     }
+    // 「みんなはどう思う？」: the group as the topic, and the sentence asks something. 「みんなは優しいね」 asks nothing.
+    const topic = JA_TOPIC.exec(sentence);
+    if (topic && JA_WANTS_ANSWER.test(sentence.slice(topic.index))) return true;
   }
   return false;
 }

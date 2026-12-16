@@ -32,6 +32,8 @@ describe("castFor", () => {
   it("brings the whole cast in with whoever is on stage first", () => {
     assert.deepEqual(castFor("hey everyone, morning!", "capella"), ["capella", "nef", "yuri", "amethyst", "sonora"]);
     assert.deepEqual(castFor("what do you guys think?", "nef"), ["nef", "yuri", "capella", "amethyst", "sonora"]);
+    assert.deepEqual(castFor("みんなはどう思う？", "nef"), ["nef", "yuri", "capella", "amethyst", "sonora"]);
+    assert.deepEqual(castFor("みんなが言ってた", "nef"), []);
   });
   // 3 Dec: these warm lines to the room each got all five companions.
   for (const line of [
