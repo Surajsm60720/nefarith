@@ -498,6 +498,8 @@ describe("the same on a calendar, with “Ask me first” on", { timeout: 30_000
  * it really said. Wed 16 Dec 2026, 09:57 in Kolkata: "tomorrow" is the 17th, "Saturday" the 19th.
  */
 const RUN_NOW = Date.parse("2026-12-16T04:27:00Z");
+/** Her first try in the real run, refused (keys LifeOS doesn't take, a reminder in no form it reads): her machinery talk follows a failed call. */
+const REFUSED_TRY = { title: "Lantern Rite", start: { day: "tomorrow" } };
 
 function realRun(name: string, agent = "nef") {
   const folder = join(base, `real-${name}`);
@@ -544,11 +546,13 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     assert.equal(asked.saved, "Add “Firefly rerun”, Sat 19 Dec (all day), Honkai Star Rail, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Should I go ahead?");
 
     // Row 221: on "not yet" she called connector_confirm and narrated it. The hub holds the change itself.
-    const wait = await say("not yet", ["confirm"], 'The context says to confirm the pending change once, now, so I\'m calling it. The owner said "not yet", so it should cancel.\nOkay, I\'ll hold it until you say go.');
+    const wait = await say("not yet", ["confirm"], 'The context says to confirm the pending change once, now, so I\'m calling it. The owner said "not yet", so it should cancel.\nOkay, I\'ll hold it.');
     assert.match(wait.context, /They want to wait\. The change you read back is held\. Your whole reply is this line, word for word, and nothing else: “Okay, I.ll hold it\.”/);
     assert.doesNotMatch(wait.context, /Call connector_confirm/);
     assert.equal(wait.results[0]!.status, "refused");
-    assert.equal(wait.saved, "Okay, I'll hold it until you say go.");
+    // Her real words were "Okay, I'll hold it until you say go."; since the 16 Dec review the hub gives her the hold
+    // line, and "go" is no longer a hold word ("Okay, I'll go ahead then." isn't a hold).
+    assert.equal(wait.saved, "Okay, I'll hold it.");
     assert.equal(pending().length, 1);
     assert.deepEqual(sent(), []);
 
@@ -610,11 +614,12 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     // Row 209: "tomorrow, all day" answers it; she sent a reminder they never gave, with the keys she guessed.
     const day = await say(
       "tomorrow, all day",
-      [{ title: "Lantern Rite", category: "game", game: "Genshin Impact", gameEventType: "bannerWindow", date: "2026-12-17", recurrence: "none", reminder: "30 minutes before" }],
+      [REFUSED_TRY, { title: "Lantern Rite", category: "game", game: "Genshin Impact", gameEventType: "bannerWindow", date: "2026-12-17", recurrence: "none", reminder: "30 minutes before" }],
       "Okay. Calling add_event now with a one-off, tomorrow, and a reminder 30 minutes before.\nThe first try didn't take, so I'm retrying with the right field names.\nThe reminder format was wrong, so I'm trying once more with the correct trigger.",
     );
-    assert.equal(day.results[0]!.status, "pending");
-    assert.doesNotMatch(day.results[0]!.content, /30 min|at the start/);
+    assert.notEqual(day.results[0]!.status, "pending");
+    assert.equal(day.results.at(-1)!.status, "pending");
+    assert.doesNotMatch(day.results.at(-1)!.content, /30 min|at the start/);
     assert.equal(day.saved, "Okay.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Go ahead?");
 
     // The yes right after the read-back: sent, as read back.
@@ -694,11 +699,11 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     const { say, sent } = realRun("japanese", "yuri");
     const asked = await say(
       "明日、原神のバナー「海灯祭」をLifeOSに追加して。一回きりで、通知はいらない",
-      [{ title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
+      [{ ...REFUSED_TRY, title: "海灯祭" }, { title: "海灯祭", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
       "わかった、明日の海灯祭だね。\nThe call was refused because of a field name. I'll retry with the parameters that LifeOS accepts.\n明日、17日の終日で「海灯祭」を原神のガチャ期間として追加するよ。LifeOSを次に開いたときに反映されるね。これで進めていい？",
     );
-    assert.equal(asked.results[0]!.status, "pending");
-    assert.match(asked.results[0]!.content, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。/);
+    assert.equal(asked.results.at(-1)!.status, "pending");
+    assert.match(asked.results.at(-1)!.content, /「海灯祭」を追加：12月17日\(木\) 終日、原神・ガチャ期間、一回きり、通知なし、メモなし。LifeOSを次に開いたときに追加されます。/);
     // Since the 16 Dec review a paraphrase never counts: the hub's read-back, word for word, with her ask after it.
     assert.equal(
       asked.saved.replace(/\n{2,}/g, "\n"),
@@ -787,10 +792,10 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     const { say, sent, pending } = realRun("complete");
     const asked = await say(
       "add a Genshin banner window called Lantern Rite tomorrow to LifeOS. It's a one-off and I don't need a reminder",
-      [{ title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
+      [REFUSED_TRY, { title: "Lantern Rite", category: "game", subCategory: "Genshin Impact", eventType: "bannerWindow", start: "2026-12-17", recurrence: null, notifications: [] }],
       "Got it. Adding Lantern Rite to LifeOS for tomorrow now.\nThat didn't go through, the schema doesn't take that field. Trying again with the right fields.",
     );
-    assert.equal(asked.results[0]!.status, "pending");
+    assert.equal(asked.results.at(-1)!.status, "pending");
     assert.equal(asked.saved, "Got it.\nAdd “Lantern Rite”, Thu 17 Dec (all day), Genshin Impact, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Go ahead?");
     assert.equal(pending().length, 1);
     await say("yes", [], "Done. It's waiting for LifeOS to open on your phone.");

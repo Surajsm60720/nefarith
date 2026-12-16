@@ -533,11 +533,29 @@ export function correctiveNote(claim: "claim" | "ask" | "fix"): string {
  * has already asked about out loud. A refusal or an unasked suggestion goes
  * back to her so she can say so.
  */
-export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): boolean {
+export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string, sinceQuestion?: string, ownerText?: string): boolean {
   if (!spokenSoFar.trim()) return false;
-  if (outcomes.every((outcome) => outcome.askedAlready?.length && outcome.askedAlready.some((question) => voicesAsk(question, spokenSoFar)))) return true;
+  // 16 Dec review: "Remember I'm vegetarian — what should I cook tonight?" ended on the save, the question unanswered.
+  // A save settles the reply only when their message asked nothing else.
+  if (ownerText !== undefined && asksMoreThanKeeping(ownerText)) return false;
+  // Asked already: only her words after the round that gave her the question can have asked it.
+  const asked = sinceQuestion ?? spokenSoFar;
+  if (outcomes.every((outcome) => outcome.askedAlready?.length && outcome.askedAlready.some((question) => voicesAsk(question, asked)))) return true;
   return outcomes.every((outcome) =>
     outcome.tellOwner || outcome.status === "unavailable" || outcome.status === "found" || outcome.status === "read" || outcome.status === "declined" || outcome.status === "pending" ? false : outcome.status === "proposed" ? offersToRemember(spokenSoFar) : outcome.status !== "refused",
+  );
+}
+
+/**
+ * Their message asks something besides keeping, reminding or noting: a question, or a request for an answer ("what
+ * should I cook tonight?", "tell me…", 「何を作ろう？」).
+ */
+export function asksMoreThanKeeping(ownerText: string): boolean {
+  const text = ownerText.replace(/[’‘]/g, "'").trim();
+  if (!text) return false;
+  if (/[?？]/.test(text)) return true;
+  return /\b(?:what|how|why|which|who|whose|where)\b|\b(?:can|could|would|will)\s+you\b|\b(?:tell\s+me|explain|suggest|recommend|help\s+me|any\s+ideas|thoughts\s+on)\b|何|どう|なぜ|どれ|教えて|おすすめ|かな$/i.test(
+    text.replace(/\b(?:remember|remind\s+me|note)\b[^.!。！—–-]*/i, ""),
   );
 }
 
@@ -547,7 +565,7 @@ export function roundSettled(outcomes: ToolOutcome[], spokenSoFar: string): bool
  * words used to end in an empty reply), and after a settled save a summon line
  * she still owes may follow.
  */
-export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop" }): string {
+export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; hiddenWords: boolean; next: "speak" | "quiet" | "stop"; answerRest?: boolean }): string {
   const tell = outcomes.some((outcome) => outcome.tellOwner)
     ? " The one thing from this result they should hear (how reminders arrive), say once in a few words of your own."
     : "";
@@ -598,6 +616,7 @@ export function roundGuidance(outcomes: ToolOutcome[], args: { spoken: string; h
     parts.push("That screen isn't in this window: say where it is in a few words of your own, without apologising.");
   }
   if (tell) parts.push(tell.trim());
+  if (args.answerRest) parts.push("If their message asked anything else, answer it now; otherwise stop.");
   parts.push(`${tell ? "Otherwise don't" : "Don't"} mention these notes. A summon line you owe goes last.`);
   return parts.join(" ");
 }

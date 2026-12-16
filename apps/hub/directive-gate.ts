@@ -160,6 +160,8 @@ export function createDirectiveGate(
      */
     holdToEnd?: (sentence: string) => boolean;
     dropHeld?: (said: string) => boolean;
+    /** Of the held sentences, those that go when `dropHeld` says so (all of them when not given). */
+    dropWhich?: (sentence: string) => boolean;
     /**
      * The reply made a connector call or got a refused tool result (read as it streams): only then do the wide
      * machinery patterns apply ("That didn't go through, the schema…"). Elsewhere only the hub's own words go:
@@ -290,7 +292,7 @@ export function createDirectiveGate(
       else {
         heldDropped = [];
         if (firstSentenceWhere(`${clean}\n`, held) != null && options.dropHeld?.(clean)) {
-          const taken = removeSentencesWhere(clean, held);
+          const taken = removeSentencesWhere(clean, (sentence) => held(sentence) && (options.dropWhich?.(sentence) ?? true));
           clean = taken.text;
           heldDropped = taken.removed;
         }

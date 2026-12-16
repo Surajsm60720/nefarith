@@ -184,30 +184,36 @@ export function askedAgainWords(asks: readonly Ask[]): string {
   return `Not read back yet. You already have this question from another call in this reply: ${asks.map((ask) => `“${ask.question}”`).join(" ")} Ask it once only, as one short question; don't ask it a second time, don't say what isn't added yet, and don't call add_event again in this reply. When they answer, call it with their answer.`;
 }
 
-/** A question of the hub's (`nextQuestions`), by what it asks: her words for it in English and Japanese. */
+/**
+ * A question of the hub's (`nextQuestions`), by what it asks: its distinctive words in English and Japanese. Never
+ * generic ones ("time", "day"): "Did you have a good time today?" asks none of them (16 Dec review).
+ */
 const ASK_WORDS: [RegExp, RegExp][] = [
-  [/what's it called/i, /\b(?:called|name|title)\b|名前|タイトル|何て|なんて/i],
-  [/IRL plan, a game event/i, /\b(?:irl|game|watch|read|plan)\b|ゲーム|リアル|予定|観る|見る|読む/i],
-  [/which game/i, /\b(?:game|which)\b|ゲーム|どの|どれ/i],
-  [/^what kind:/i, /\b(?:kind|which|show|anime|book|manga|series)\b|種類|どの|どれ|アニメ|本|漫画/i],
-  [/what kind of event/i, /\b(?:kind|event|banner|livestream|update|dailies|weeklies)\b|種類|イベント|バナー|ガチャ|配信|デイリー|ウィークリー/i],
-  [/when does it start/i, /\b(?:when|day|date|time|start|starts|o'clock|all\s+day)\b|いつ|何日|何時|日にち|時間|終日|始ま/i],
-  [/^is that /i, /\b(?:that|right|correct|game)\b|合って|それ|ゲーム|で(?:いい|あって)/i],
-  [/^is it an? /i, /\b(?:kind|type|event|that|right)\b|種類|イベント|合って|それ/i],
+  [/what's it called/i, /\bwhat(?:'s|\s+is)\s+it\s+called\b|\b(?:its|the)\s+(?:name|title)\b|\bcalled\s+what\b|名前|タイトル|何て(?:名前|いう)|なんて(?:名前|いう)/i],
+  [/IRL plan, a game event/i, /\birl\b|\bgame\s+event\b|\bsomething\s+to\s+(?:watch|read)\b|リアル|ゲーム(?:の)?イベント|観る|読む/i],
+  [/which game/i, /\bwhich\s+game\b|\bwhat\s+game\b|どのゲーム|何のゲーム|なんのゲーム/i],
+  [/^what kind:/i, /\bwhat\s+kind\b|\bwhich\s+(?:show|anime|book|manga|series)\b|種類|アニメ|漫画/i],
+  [/what kind of event/i, /\bwhat\s+(?:kind|sort|type)\s+of\s+event\b|\b(?:banner|livestream|dailies|weeklies|in-game\s+event)\b[^?]*\bor\b|どんなイベント|イベントの種類|何のイベント/i],
+  [/when does it start/i, /\bwhen\s+(?:does|is|will|do)\b|\bwhat\s+(?:time|day|date)\b|\bwhich\s+(?:day|date)\b|\b(?:start(?:s|ing)?)\s+(?:time|date)\b|\ball\s+day\b|いつ|何日|何時|日にち|終日|始ま/i],
 ];
 
 /**
- * Her words so far have asked this question of the hub's: a sentence of hers that asks (?/？) with its key words
- * ("When does it start" → when, day, time / いつ, 何日). A question she never voiced doesn't count (16 Dec review).
+ * Her asking sentences (?/？) have asked this question of the hub's: its distinctive words, or for “Is that X?” and
+ * “Is it a/an X, or another kind…?” the X she picked. Pass only what she said after the round that returned it.
  */
 export function voicesAsk(question: string, spoken: string): boolean {
   const asking = spoken.split(/(?<=[.!?。！？])\s*|\n+/).filter((sentence) => /[?？]\s*$/.test(sentence.trim()));
   if (!asking.length) return false;
+  const picked = /^Is that (.+)\?$/i.exec(question)?.[1] ?? /^Is it an? (.+?), or another kind/i.exec(question)?.[1];
+  if (picked) {
+    const named = (sentence: string) => sentence.toLowerCase().includes(picked.toLowerCase()) || /合って|で(?:いい|あって)/.test(sentence);
+    return asking.some(named);
+  }
   const words = ASK_WORDS.find(([which]) => which.test(question))?.[1];
   if (words) return asking.some((sentence) => words.test(sentence));
-  // A question the table doesn't know: one of its own words (four letters or more) in her asking sentence.
-  const own = (question.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((word) => !["that", "what", "when", "which", "does", "with", "this", "your", "they"].includes(word));
-  return asking.some((sentence) => own.some((word) => sentence.toLowerCase().includes(word)));
+  // A question the table doesn't know: two of its own longer words in one asking sentence.
+  const own = (question.toLowerCase().match(/[a-z]{5,}/g) ?? []).filter((word) => !["which", "there", "their", "about", "would", "could", "should"].includes(word));
+  return asking.some((sentence) => own.filter((word) => sentence.toLowerCase().includes(word)).length >= Math.min(2, own.length));
 }
 
 /** The hub's questions quoted in `askedAgainWords`, read back out of its words. */
@@ -390,6 +396,18 @@ const EN_START = new RegExp(
   ].join("|"),
   "i",
 );
+const BUILDS_LIFEOS =
+  /\blog\s*-?\s*in(?:to)?\b|\blogin\b|\bsign\s+in\b|\bwork(?:ing)?\s+on\b|li(?:fe|ve)\s?os'(?:s)?(?=\s|$)|li(?:fe|ve)\s?os\s+(?:settings?|app|apps|page|pages|code|codebase|repo|widgets?|screens?|ui|ux|build|backend|frontend|api|database|schema|tests?)\b|(?:LifeOS|ライフOS)の(?:設定|アプリ|画面|ページ|コード|ウィジェット)/i;
+const EVENT_CUE = new RegExp(
+  [
+    String.raw`\b(?:today|tomorrow|tonight|yesterday|weekend|week|month|morning|afternoon|evening|night|noon|midnight)\b`,
+    String.raw`\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d`,
+    String.raw`\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\bat\s+\d|\b\d{1,2}:\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)\b|\bin\s+\d+\s+(?:days?|weeks?)\b`,
+    String.raw`\b(?:events?|entry|entries|plans?|something|thing|banner|livestream|stream|update|patch|launch|release|dinner|lunch|breakfast|meeting|appointment|birthday|party|trip|concert|movie|episode|rerun|festival|tournament|anniversary|gig|dailies|weeklies|reset|game|genshin|star\s+rail|hsr|wuthering|zzz)\b`,
+    String.raw`[「『]|\d+月|\d+日|\d+時|明日|今日|今夜|明後日|あさって|来週|今週|週末|[月火水木金土日]曜|イベント|予定|バナー|ガチャ|生放送|配信|原神|スタレ|鳴潮|ゲーム`,
+  ].join("|"),
+  "i",
+);
 const JP_DESTINATION = /(?:LifeOS|ライフOS)(?:に|へ).{0,6}(?:追加|入れ|登録)/i;
 
 export function startsLifeosAdd(text: string): boolean {
@@ -401,6 +419,11 @@ export function startsLifeosAdd(text: string): boolean {
   const polite = /^(?:(?:hey|hi|ok|okay)\b[^,]*,\s*)?(?:can|could|would|will)\s+(?:you|u)\b/i.test(flat) || /(?:くれる|くれない|もらえる|もらえない|ください)[？?]\s*$/.test(flat);
   if ((/[?？]\s*$/.test(flat) && !polite) || /^\s*(?:did|have|has|had|were|was|is|are)\s+(?:you|it|that|this)\b/i.test(flat)) return false;
   if (/くれた|してない|していない|って言った|と言った|ってば/.test(flat)) return false;
+  // The owner builds LifeOS (16 Dec review): "Add dark mode to LifeOS", "Log in to LifeOS and check the widget",
+  // "Put the export button on the LifeOS settings page" are work on the app, never an event.
+  if (BUILDS_LIFEOS.test(flat)) return false;
+  // An event cue: a day, a time, a game, or a word for an event. "Add dark mode to LifeOS" has none.
+  if (!EVENT_CUE.test(flat)) return false;
   if (EN_START.test(flat)) return true;
   // LifeOS as where it goes: 「…をLifeOSに追加して」, never 「LifeOSの予定、Googleカレンダーにも追加して」.
   return JP_DESTINATION.test(flat.replace(/\s+/g, ""));

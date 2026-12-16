@@ -731,7 +731,7 @@ export const HOLD_LINE = { en: "Okay, I'll hold it.", ja: "わかった、保留
 
 /** Words a reply that only holds the change may use: an okay, holding it, and waiting for their word. Never an offer. */
 const HOLD_WORDS = new Set(
-  "okay ok sure alright all right got it i'll i will i'm am hold holding keep keeping it that this them for now then wait waiting until till when whenever you you're say so go ahead the word no problem rush nothing sent added yet ready just let me know".split(" "),
+  "okay ok sure alright all right got it i'll i will i'm am hold holding keep keeping it that this them for now then wait waiting until till when whenever you you're say so the word no problem rush nothing sent added yet ready just let me know".split(" "),
 );
 const JP_HOLD_PIECES = /わかった|わかりました|了解|うん|はい|オッケー|あら|そう|じゃあ|では|まだ|なの|のね|保留|待って|待つ|そのまま|置いて|おく|とく|おきます|しておく|しとく|して|にして|に|いる|ます|わ|ね|よ|急がなくていい|大丈夫|決まったら|言って|ちょうだい|ください|[、。！!…\s]/g;
 

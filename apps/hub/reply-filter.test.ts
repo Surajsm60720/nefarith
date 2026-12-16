@@ -745,6 +745,12 @@ describe("her machinery is never said (16 Dec, a real-model run)", () => {
     assert.equal(isMachineryTalk("You're calling get_user twice, that's the bug."), false);
     assert.equal(isMachineryTalk("ハブのポートが変わったんだね。"), false);
   });
+  it("16 Dec re-review: the hub and “calling it” in the owner's world stay, in any round", () => {
+    for (const sentence of ["The hub will be closed on Sunday.", "Calling it in sick was smart.", "So I'm calling it a night.", "The hub reads like a train station."]) {
+      assert.equal(isMachineryTalk(sentence, false), false, sentence);
+      assert.equal(isMachineryTalk(sentence, true), false, sentence);
+    }
+  });
   it("still drops the hub's own words outside a connector round", () => {
     for (const sentence of ["The context says to confirm the pending change once, now, so I'm calling it.", "Okay. Calling add_event now with a one-off.", "The hub will ask you to confirm it.", "ハブが読み上げるから、はいって言ってね。", "I need to confirm the pending Lantern Rite change first, since you said yes."]) {
       assert.equal(isMachineryTalk(sentence, false), true, sentence);

@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { afterAll, describe, it } from "vitest";
 import type { ToolCall, ToolOutcome } from "../memory-tools.ts";
 import { createLifeosConnector } from "./builtin/lifeos.ts";
-import { startsLifeosAdd } from "./builtin/lifeos-draft.ts";
+import { startsLifeosAdd, voicesAsk } from "./builtin/lifeos-draft.ts";
 import { holdOnly } from "./consent.ts";
+import { askFits, correctsReadBack } from "./tools.ts";
+import { claimsReminderSet } from "../reminders.ts";
 import { scriptedHub } from "./turn-harness.ts";
 
 /**
@@ -34,17 +36,19 @@ function run(name: string, agent = "nef") {
     return existsSync(dir) ? readdirSync(dir).map((file) => JSON.parse(readFileSync(join(dir, file), "utf8"))) : [];
   };
   let tag = 0;
-  const say = async (content: string, calls: Record<string, unknown>[], words: string) => {
-    const toCall = (input: Record<string, unknown>): ToolCall => ({ id: `toolu_review_${(tag += 1)}`, name: "lifeos_add_event", input });
-    script.push({ calls: calls.map(toCall), words: `mood calm 0.4\n${words}` });
+  /** Each call: LifeOS's add with these params, or a whole tool call (`{ name, input }`). `thenCalls` follow her words. */
+  const say = async (content: string, calls: Record<string, unknown>[], words: string, thenCalls?: Record<string, unknown>[]) => {
+    const toCall = (input: Record<string, unknown>): ToolCall =>
+      typeof input.name === "string" && input.input ? { id: `toolu_review_${(tag += 1)}`, name: input.name, input: input.input as Record<string, unknown> } : { id: `toolu_review_${(tag += 1)}`, name: "lifeos_add_event", input };
+    script.push({ calls: calls.map(toCall), words: `mood calm 0.4\n${words}`, ...(thenCalls ? { thenCalls: thenCalls.map(toCall) } : {}) });
     const before = rounds.length;
     const endsBefore = hub.endTurns.length;
     await hub.runTurn({ thread: db.getThread(thread.id)!, content, source: "typed", speak: false, emit: () => {} });
     const results: ToolOutcome[] = rounds.slice(before).flatMap((round) => round.results);
     const saved = db.listMessages(thread.id).filter((message) => message.role === "assistant").at(-1)!.content;
-    return { results, saved, context: trailing.at(-1) ?? "", endTurns: hub.endTurns.slice(endsBefore) as ({ note?: string; requireTool?: boolean } | undefined)[] };
+    return { results, saved, context: trailing.at(-1) ?? "", endTurns: hub.endTurns.slice(endsBefore) as ({ note?: string; requireTool?: boolean } | undefined)[], rounds: rounds.slice(before) };
   };
-  return { say, sent, pending: () => db.connectors.pendingChanges() };
+  return { say, sent, pending: () => db.connectors.pendingChanges(), db };
 }
 
 const FIREFLY_ASK = "add a Honkai Star Rail banner window called Firefly rerun on Saturday to LifeOS, one-off, no reminder";
@@ -99,8 +103,8 @@ describe("2. after “not yet”, a yes to her own offer never sends the change"
   }
 
   it("the hold line, or a short hold with no offer, lets the next yes send it", async () => {
-    for (const line of ["Okay, I'll hold it.", "わかった、保留にしておくね。", "Okay, I'll hold it until you say go.", "Sure, holding it for now."]) assert.equal(holdOnly(line), true, line);
-    for (const line of ["Okay, I'll hold it. I can pull up your pity meanwhile if you like.", "Holding it. Want your pity?", "わかった、保留にしておくね。ついでにスタレの天井も調べておこうか。", "Okay, I'll hold it and check your pity meanwhile."]) {
+    for (const line of ["Okay, I'll hold it.", "わかった、保留にしておくね。", "Okay, I'll hold it until you say the word.", "Sure, holding it for now."]) assert.equal(holdOnly(line), true, line);
+    for (const line of ["Okay, I'll hold it. I can pull up your pity meanwhile if you like.", "Holding it. Want your pity?", "わかった、保留にしておくね。ついでにスタレの天井も調べておこうか。", "Okay, I'll hold it and check your pity meanwhile.", "Okay, I'll go ahead then.", "Okay, I'll hold it until you say go."]) {
       assert.equal(holdOnly(line), false, line);
     }
     const { say, sent } = run("hold-line");
@@ -281,5 +285,139 @@ describe("10. her bare consent ask and the hub's read-back", { timeout: 30_000 }
     const { say } = run("ask-chat");
     const chat = await say("I'm thinking of making pasta tonight", [], "Want a quick recipe? Shall I?");
     assert.equal(chat.saved, "Want a quick recipe? Shall I?");
+  });
+});
+
+describe("16 Dec re-review", { timeout: 30_000 }, () => {
+  const DINNER = { title: "Dinner with Sam", category: "irl", start: "2026-12-17T18:00", durationSeconds: 3600 };
+
+  it("1. “…at 6pm for an hour, no reminder” beats a reminder she made up", async () => {
+    const { say, sent } = run("rr-no-reminder");
+    const asked = await say("add dinner with Sam tomorrow at 6pm for an hour to LifeOS, no reminder", [{ ...DINNER, notifications: [{ offsetSeconds: 1800 }] }], "Sure.");
+    assert.match(asked.saved, /one-off, no reminder, no note;/);
+    await say("yes", [], "Done.");
+    assert.deepEqual(sent()[0].fields.notifications, []);
+  });
+
+  it("1. a later “remind me 30 min before” beats an earlier no", async () => {
+    const { say } = run("rr-later-yes");
+    await say("add dinner with Sam tomorrow at 6pm for an hour to LifeOS, no reminder", [DINNER], "Sure.");
+    const fix = await say("actually remind me 30 min before", [{ ...DINNER, notifications: [{ offsetSeconds: 1800 }] }], "Sure.");
+    assert.match(fix.saved, /a reminder 30 min before the start/);
+  });
+
+  it("2. her “Should I delete it?” never closes an add: the hub's own question does", async () => {
+    const { say } = run("rr-wrong-verb");
+    const asked = await say(FIREFLY_ASK, [FIREFLY], "Should I delete it?");
+    assert.equal(asked.saved, `${FIREFLY_READ} Go ahead?`);
+    assert.equal(askFits("Should I delete it?", FIREFLY_READ), false);
+    assert.equal(askFits("Should I add it?", FIREFLY_READ), true);
+    assert.equal(askFits("Is that okay?", FIREFLY_READ), true);
+    assert.equal(askFits("いい？", "「海灯祭」を追加：12月17日(木) 終日"), true);
+    assert.equal(askFits("Should I add it?", "Delete “Gym” on Tue 8 Dec 18:00–19:00, in Google Calendar."), false);
+  });
+
+  it("3. LifeOS development requests never start an add", () => {
+    for (const text of ["Add dark mode to LifeOS", "Log in to LifeOS and check the widget", "Schedule time to work on LifeOS tomorrow", "Put the export button on the LifeOS settings page", "Add a widget to LifeOS's home screen", "LifeOSにダークモードを追加して"]) {
+      assert.equal(startsLifeosAdd(text), false, text);
+    }
+    assert.equal(startsLifeosAdd("add dinner with Sam on Friday at 8pm to LifeOS"), true);
+  });
+
+  it("3. “Add dark mode to LifeOS” with no call isn't sent back to make one", async () => {
+    const { say } = run("rr-dark-mode");
+    const turn = await say("Add dark mode to LifeOS", [], "A dark theme would suit it.", []);
+    assert.ok(turn.endTurns.every((ask) => !ask?.requireTool), JSON.stringify(turn.endTurns));
+  });
+
+  it("4. “no thanks, maybe on Friday” after a read-back drops it, no second read-back asked for", async () => {
+    const { say, pending } = run("rr-soft-no");
+    await say("add dinner with Sam tomorrow at 6pm for an hour to LifeOS", [DINNER], "Sure.");
+    const no = await say("no thanks, maybe on Friday", [], "Okay, I've left it.");
+    assert.doesNotMatch(no.context, /They changed what you read back/);
+    assert.match(no.context, /dropped: nothing was sent/);
+    assert.equal(pending().length, 0);
+    assert.equal(correctsReadBack("no thanks, maybe on Friday"), false);
+    assert.equal(correctsReadBack("make it 7pm"), true);
+    assert.equal(correctsReadBack("actually remind me 30 min before"), true);
+    assert.equal(correctsReadBack("sounds fun"), false);
+  });
+
+  it("6. after a successful connector read, a summary of a failed request keeps its content; after a refused call it goes", async () => {
+    const summary = "The request failed because the JSON payload was invalid.";
+    {
+      const { say } = run("rr-read-ok");
+      const read = await say("what's coming up in LifeOS?", [{ name: "connector_invoke", input: { connector: "lifeos", action: "upcoming" } }], `Nothing big this week. ${summary}`);
+      assert.equal(read.results[0]!.status, "read");
+      assert.match(read.saved, /The request failed because the JSON payload was invalid\./);
+    }
+    {
+      const { say } = run("rr-read-refused");
+      const refused = await say("add the Firefly rerun to LifeOS", [{ title: "Firefly rerun", start: { day: "Saturday" } }], `${summary} Let me know the day.`);
+      assert.doesNotMatch(refused.saved, /JSON payload/);
+    }
+  });
+
+  it("8. her own-words restatement (no quoted title) goes when the hub reads back", async () => {
+    const { say } = run("rr-near");
+    const asked = await say(
+      "add a Honkai Star Rail banner window called Firefly rerun on Sunday to LifeOS, one-off, no reminder",
+      [{ ...FIREFLY, start: "2026-12-20" }],
+      "Nice pick. I'll put Firefly rerun on Sunday the 20th with a reminder at 9.",
+    );
+    assert.equal(asked.saved, "Nice pick.\nAdd “Firefly rerun”, Sun 20 Dec (all day), Honkai Star Rail, banner window, one-off, no reminder, no note; LifeOS adds it when it next opens. Go ahead?");
+  });
+
+  it("8. a day or time sentence about something else stays", async () => {
+    const { say } = run("rr-near-other");
+    const asked = await say(FIREFLY_ASK, [FIREFLY], "Your Star Rail dailies reset at 4am tomorrow.");
+    assert.equal(asked.saved, `Your Star Rail dailies reset at 4am tomorrow.\n${FIREFLY_READ} Go ahead?`);
+  });
+
+  it("9. “Set the 7:30pm reminder” with no call: one forced pass, then the hub says it isn't set", async () => {
+    const { say, db } = run("rr-reminder-claim");
+    const turn = await say("remind me at 7:30pm to call mum", [], "Set the 7:30pm reminder, then.", []);
+    assert.equal(turn.endTurns[0]?.requireTool, true);
+    assert.match(turn.endTurns[0]?.note ?? "", /Call set_reminder now/);
+    assert.match(turn.saved, /I haven't set that reminder yet\.$/);
+    void db;
+  });
+
+  it("9. the forced pass makes the call: no line from the hub", async () => {
+    const { say } = run("rr-reminder-made");
+    const turn = await say("remind me at 7:30pm to call mum", [], "Set the 7:30pm reminder, then.", [{ name: "set_reminder", input: { text: "call mum", in_minutes: 30 } }]);
+    assert.doesNotMatch(turn.saved, /haven't set/);
+  });
+
+  it("7. an unrelated question never counts as asking the hub's", () => {
+    const start = "When does it start: which day, and what time (or all day)?";
+    assert.equal(voicesAsk(start, "Did you have a good time today?"), false);
+    assert.equal(voicesAsk(start, "Which day does it start, and at what time?"), true);
+    assert.equal(voicesAsk(start, "いつから始まるの？"), true);
+    assert.equal(voicesAsk("Is that Genshin Impact?", "Is that Genshin Impact, the banner?"), true);
+    assert.equal(voicesAsk("Is that Genshin Impact?", "Excited?"), false);
+    assert.equal(voicesAsk("What's it called?", "What's it called?"), true);
+  });
+
+  it("9. what counts as a claim that a reminder is set", () => {
+    for (const text of ["Set the 7:30pm reminder, then.", "Reminder's set for Friday at 7:30 pm.", "I've added a reminder for 7:30.", "リマインダーをセットしたよ。", "通知を設定したよ。"]) assert.equal(claimsReminderSet(text), true, text);
+    for (const text of ["Want me to set a reminder?", "I haven't set the reminder yet.", "No reminder for this one.", "Remember to set your alarm tonight"]) assert.equal(claimsReminderSet(text), false, text);
+  });
+
+  it("10. “Remember I'm vegetarian — what should I cook tonight?”: the save doesn't end her reply", async () => {
+    const { say } = run("rr-vegetarian");
+    // Her words, then the save (as the model does it): a round with words already said.
+    const turn = await say("Remember I'm vegetarian — what should I cook tonight?", [], "Noted.", [{ name: "save_memory", input: { kind: "fact", content: "The owner is vegetarian." } }]);
+    const round = turn.rounds[0]!;
+    // Kept, not a suggestion: the question after it doesn't take back "Remember…".
+    assert.equal(round.results[0]!.status, "saved");
+    assert.equal(round.next, "speak");
+    assert.match(round.results.at(-1)!.content, /If their message asked anything else, answer it now; otherwise stop\./);
+  });
+
+  it("10. a plain “remember…” still ends on the save", async () => {
+    const { say } = run("rr-remember-only");
+    const turn = await say("Remember I'm vegetarian.", [], "Noted.", [{ name: "save_memory", input: { kind: "fact", content: "The owner is vegetarian." } }]);
+    assert.notEqual(turn.rounds[0]!.next, "speak");
   });
 });

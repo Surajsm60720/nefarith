@@ -25,9 +25,11 @@ import type { Db, Message, Thread } from "./db.ts";
 import { createDirectiveGate, isDirective, stripControlTags } from "./directive-gate.ts";
 import { parseReply } from "./emotion.ts";
 import { answerToProposal, correctionConsent, ownerAskedToRemember, statedPreference } from "./memory-intent.ts";
-import { correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox, type ToolOutcome } from "./memory-tools.ts";
+import { asksMoreThanKeeping, correctiveNote, createMemoryToolbox, HUB_TOOLS, memoryClaim, roundGuidance, roundSettled, type MemoryToolbox, type ToolOutcome } from "./memory-tools.ts";
 import {
   asksReminder,
+  claimsReminderSet,
+  REMINDER_NOT_SET,
   CONTEXT_LIMIT,
   createReminderToolbox,
   mentionsReminders,
@@ -41,7 +43,7 @@ import type { LiveSpeech } from "./live-speech.ts";
 import { labelForTool, toolTag, type StatusTrack } from "./status-labels.ts";
 import { syncNotes } from "./notes.ts";
 import { createTurnTrace } from "./turn-trace.ts";
-import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, readBackTail, writesReadBack } from "./connectors/tools.ts";
+import { asConnectorCall, claimsChange, consentAskOnly, createConnectorToolbox, deniesConnectorAbility, dropChangeWords, LIFEOS_ADD_TOOL, lifeosAddsOn, promisesChange, promisesChangeNow, promisesLookup, readBackSentence, readBackTail, statesChangeDetails, writesReadBack } from "./connectors/tools.ts";
 import { createNoteToolbox, noteClaim, noteCorrectiveNote, notesForTurn, shownWhole, type NoteToolbox } from "./note-tools.ts";
 import { analyzeTask, asksForModel, type TaskAnalysis } from "./task-analyzer.ts";
 import { createSpeechReader, displayText, type Emotion, type SpokenSentence } from "./sentences.ts";
@@ -372,6 +374,9 @@ const LIFEOS_CALL_NOTE =
 const HUB_CONFIRM = "connector_confirm (hub)";
 /** Said after her words when a change she claimed had nothing behind it. */
 const NOTHING_CHANGED = "Nothing was changed yet.";
+/** Her pass when she said a reminder was set and made no call. */
+const REMINDER_CALL_NOTE =
+  "You said a reminder is set, but no reminder was made: nothing is set yet. Call set_reminder now for what they asked, then say in a few words what's set. If you can't tell when, ask them instead and don't say it's set. Never mention this note.";
 
 /** Waits `ms`, or until `signal` aborts. */
 function pauseFor(ms: number, signal?: AbortSignal): Promise<void> {
@@ -471,7 +476,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     let changeTurn: () => boolean = () => false;
     /** The hub will read back a change from this reply after her words (set once her toolbox is made). */
     let hubReadsBack: (said: string) => boolean = () => false;
-    /** The reply made a connector call or got a refused tool result: the wide machinery patterns apply (set with her toolbox). */
+    /** Her sentence restates a change read back in this reply, in her own words (set once her toolbox is made). */
+    let restatesReadBack: (sentence: string) => boolean = () => false;
+    /** A connector call in this reply failed or was refused: the wide machinery patterns apply (set with her toolbox). */
     let machineryRound: () => boolean = () => false;
     const newGate = () =>
       createDirectiveGate({
@@ -479,8 +486,11 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         earlier,
         changeTalk: () => changeTurn(),
         promisesChange: promisesChangeNow,
-        holdToEnd: (sentence) => readBackSentence(sentence) || readBackTail(sentence) || consentAskOnly(sentence),
+        // In a change turn a sentence that gives a day, a time or a reminder waits too: when the hub reads the change
+        // back, her own restatement of it goes ("I'll put Firefly rerun on Sunday the 20th with a reminder at 9.").
+        holdToEnd: (sentence) => readBackSentence(sentence) || readBackTail(sentence) || consentAskOnly(sentence) || statesChangeDetails(sentence),
         dropHeld: (said) => hubReadsBack(said),
+        dropWhich: (sentence) => readBackSentence(sentence) || readBackTail(sentence) || consentAskOnly(sentence) || restatesReadBack(sentence),
         machineryRound: () => machineryRound(),
       });
     let reader = createSpeechReader();
@@ -509,12 +519,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
      * behind it, and whether the one corrective pass fixed it.
      */
     let memoryCheck: { claim: "claim" | "ask" | "fix"; retried: boolean } | null = null;
+    /** One pass per reply when she said a reminder was set and made no call. */
+    let reminderCheck = false;
     /** The quiet pass asked for the connector lookup she promised: its answer is shown. */
     let lookupPass = false;
     /** Every memory and reminder call this reply made and what came of it, for the log: a refusal says why. */
     const toolLog: { name: string; status: ToolOutcome["status"]; why?: string }[] = [];
     /** A memory or reminder call was refused this reply: what she says after it never reports that. */
     let refusedThisTurn = false;
+    /** Where her words stood when a round gave her a question about the event to ask (lifeos-draft.ts `questionWords`). */
+    let questionAt: number | null = null;
     // Each finished sentence goes to the voice while the rest is still streaming.
     let firstClipLogged = 0;
     const live = speakLive
@@ -994,7 +1008,9 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
     }
     changeTurn = () => Boolean(connectorsLine) && connectorsBox.asksChange();
     hubReadsBack = (said) => Boolean(connectorsBox.missingReadBack(said));
-    machineryRound = () => refusedThisTurn || connectorsBox.calls() > 0;
+    restatesReadBack = (sentence) => connectorsBox.restatesReadBack(sentence);
+    // Only a connector call that failed or was refused: after a successful read (an email, a CI summary) its content stays.
+    machineryRound = () => connectorsBox.failed() > 0;
     // Her reply before the owner's message, for "general settings" answering "which one?".
     const previousReply = [...history].reverse().find((message) => message.role === "assistant" && message.agent_id === speaker.id)?.content;
     // Coming in partway: the reply before the owner's newest message isn't hers (picked, called or passed the stage).
@@ -1205,7 +1221,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         emitStep(reader.flush());
         emitStep(reader.push(check.correction));
       }
-      return { appendix: [done, readBack, check?.correction].filter(Boolean).join("\n") || null, drop: check?.drop ?? null };
+      // A reminder they asked for, said to be set, and no reminder call even after the pass: the hub says so.
+      const unset = reminderAsk && remindersBox.calls() === 0 && claimsReminderSet(said) ? (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(content) ? REMINDER_NOT_SET.ja : REMINDER_NOT_SET.en) : null;
+      if (unset) {
+        emitStep(reader.flush());
+        emitStep(reader.push(unset));
+      }
+      return { appendix: [done, readBack, check?.correction, unset].filter(Boolean).join("\n") || null, drop: check?.drop ?? null };
     };
     /** Memory lines she wrote as text (save, done, fix): other work this reply. */
     const directivesWritten = () => {
@@ -1320,14 +1342,16 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
         const handedOn = gate.liftedLines().some((line) => /^(?:summon|hand_back)\b/i.test(line));
         // Saved and already said: her words after it are dropped (a summon she owes is kept), or, with a summon
         // already written, the reply ends here.
-        const settled = !info.hiddenWords && roundSettled(results, spoken);
+        // Her words since the round that gave her a question about the event: only they can have asked it.
+        const settled = !info.hiddenWords && roundSettled(results, spoken, questionAt == null ? "" : spoken.slice(questionAt), content);
+        if (questionAt == null && results.some((outcome) => /Not read back yet\. Ask them/.test(outcome.content))) questionAt = spoken.length;
         // The quiet round only exists for a summon she may still owe: when a handoff is plausible at all.
         const next = settled ? (handedOn || !handoffPlausible ? "stop" : "quiet") : "speak";
         const answers = lookupPass && next === "speak" && calls.some((call) => connectorsBox.handles(call.name));
         const last = results.length - 1;
         // A short turn stays short after a tool: the result is far from the length line.
         const keepShort = next === "speak" && calm ? toolRoundLength(shape) : null;
-        results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next })}${keepShort ? ` ${keepShort}` : ""}` };
+        results[last] = { ...results[last]!, content: `${results[last]!.content} ${roundGuidance(results, { spoken, hiddenWords: info.hiddenWords, next, answerRest: next === "speak" && asksMoreThanKeeping(content) })}${keepShort ? ` ${keepShort}` : ""}` };
         return { results, next: answers ? ("answer" as const) : next };
       },
       // Only a summon or hand_back line survives the quiet round; memory lines in it are dropped.
@@ -1400,6 +1424,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
           emitStep(reader.flush());
           // She said she was opening it, or they named one of this app's screens: there's something to call.
           return claimsToOpen(saidSoFar) || (viewNamed(content) && !deniesOpening(saidSoFar, selfNames(speaker.id))) ? { note: OPEN_NOTE, requireTool: true as const } : OPEN_NOTE;
+        }
+        // 16 Dec, a real-model run: "Set the 7:30pm reminder, then." for "remind me 30 min before", and no call. A
+        // reminder asked for and said to be set, with no reminder call: one forced pass to make it.
+        if (!reminderCheck && reminderAsk && remindersBox.calls() === 0 && claimsReminderSet(parseHandoffDirective(gate.raw()).cleanText)) {
+          reminderCheck = true;
+          emitStep(reader.flush());
+          return { note: REMINDER_CALL_NOTE, requireTool: true as const };
         }
         // "It's in your notes" for "make a note…" with nothing written: one quiet pass to make the call. Forced only
         // when she plainly said it's saved and they plainly asked; a bare "Noted." gets an unforced pass, and only for a plain ask.

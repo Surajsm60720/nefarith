@@ -21,7 +21,7 @@ import {
   type EditParams,
   type IntentFields,
 } from "./lifeos-intents.ts";
-import { askedAgainWords, impliedCategory, lifeosDrafts, questionWords, type LifeosDrafts } from "./lifeos-draft.ts";
+import { askedAgainWords, impliedCategory, lifeosDrafts, questionWords, saidNo, type LifeosDrafts } from "./lifeos-draft.ts";
 import { addReadBackJa, editReadBackJa, speaksJapanese } from "./lifeos-ja.ts";
 import { FOLDER_WORDS, LifeosRefused, listIntents, placeholderOnly, readPlain, RECEIPT_MAX_BYTES, SNAPSHOT_MAX_BYTES, verifyFolder, withdrawIntent, writeIntent } from "./lifeos-folder.ts";
 import { clean, CONTRACT_ENUMS, findByRef, isStale, matchEnum, parseSnapshot, refOf, SNAPSHOT_WORDS, typeWords, type Enums, type LifeEvent, type Snapshot } from "./lifeos-snapshot.ts";
@@ -398,12 +398,39 @@ export function createLifeosConnector(deps: Deps = {}): ConnectorAdapter {
     const text = words.join("\n").replace(/[’‘]/g, "'");
     const unsaid: string[] = [];
     const has = (value: unknown) => value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0) && value !== "";
-    if (has(input.recurrence) && !/\b(?:repeat\w*|every|daily|weekly|monthly|yearly|each|weekdays?|weekends?|recurring)\b|毎|繰り返/i.test(text)) unsaid.push("repeat");
-    if (has(input.notifications) && !(REMINDER_WORD.test(text) && REMINDER_WHEN.test(text))) unsaid.push("reminder");
+    // Their latest word on it wins: "no reminder" beats a reminder she made up, a later "remind me…" beats an earlier no.
+    if (has(input.recurrence) && latestSay(words, "recurrence", (line) => REPEAT_WORD.test(line)) !== "yes") unsaid.push("repeat");
+    if (has(input.notifications) && latestSay(words, "notifications", remindsWhen) !== "yes") unsaid.push("reminder");
     if (has(input.expenses) && !/\b(?:costs?|price|pay|paid|spend|spent|bucks|rupees?|dollars?|yen|euros?|pounds?|rs\.?)\b|[$₹€£¥]|円|費用/i.test(text)) unsaid.push("cost");
     const timed = input.isAllDay !== true && !/^\d{4}-\d{2}-\d{2}$/.test(input.start ?? "");
     if (timed && (has(input.durationSeconds) || has(input.end)) && !/\b(?:hours?|hrs?|minutes?|mins?|until|till|long|to\s+\d|ends?)\b|\d\s*[-–]\s*\d|時間|分間|まで/i.test(text)) unsaid.push("length");
     return unsaid;
+  }
+  const REPEAT_WORD = /\b(?:repeat\w*|every|daily|weekly|monthly|yearly|each|weekdays?|weekends?|recurring)\b|毎|繰り返/i;
+  /**
+   * Their latest message that speaks to this detail: "no" when it turns it down (saidNo), "yes" when it gives it,
+   * null when none does (16 Dec review: "…at 6pm for an hour, no reminder" read back her made-up reminder).
+   */
+  function latestSay(words: readonly string[], field: "recurrence" | "notifications", gives: (line: string) => boolean): "yes" | "no" | null {
+    for (let index = words.length - 1; index >= 0; index -= 1) {
+      const line = words[index]!.replace(/[’‘]/g, "'");
+      if (saidNo([line]).includes(field)) return "no";
+      if (gives(line)) return "yes";
+    }
+    return null;
+  }
+  /**
+   * A reminder they gave: its word and when it goes off in the same clause (or the one right after it), with no
+   * "no", "don't" or "without" before the word ("for an hour, no reminder" is no reminder at 6pm).
+   */
+  function remindsWhen(line: string): boolean {
+    const clauses = line.split(/[,;.!?\n、。！？]+|\s+(?:and|but)\s+/i);
+    return clauses.some((clause, index) => {
+      const at = clause.search(REMINDER_WORD);
+      if (at < 0) return false;
+      if (/\b(?:no|not|don't|dont|do\s+not|without|never|skip)\b/i.test(clause.slice(0, at))) return false;
+      return REMINDER_WHEN.test(clause) || (!REMINDER_WORD.test(clauses[index + 1] ?? "") && REMINDER_WHEN.test(clauses[index + 1] ?? "") && /\b(?:before|prior|ahead|early|after)\b|前/i.test(clauses[index + 1] ?? ""));
+    });
   }
   /** A word for a reminder ("remind me", "a notification", 「通知」). */
   const REMINDER_WORD = /\b(?:remind\w*|notif\w*|alerts?|alarms?|ping)\b|リマインド|リマインダー|通知|アラーム/i;

@@ -988,3 +988,28 @@ export function reminderView(reminder: Reminder, nowMs: number, timeZone = owner
     messageId: reminder.set_message_id ?? null,
   };
 }
+
+/**
+ * Her words say a reminder is set ("Set the 7:30pm reminder, then.", "Reminder's set.", 「リマインダーをセットしたよ」).
+ * Per sentence: never a question ("Want me to set a reminder?") or a no ("I haven't set it"). 16 Dec, a real-model
+ * run: "Set the 7:30pm reminder" with no call.
+ */
+export function claimsReminderSet(said: string): boolean {
+  const sentences = said.replace(/[’‘]/g, "'").split(/(?<=[.!?。！？])\s*|\n+/);
+  return sentences.some((sentence) => {
+    const text = sentence.trim();
+    if (!text || /[?？]$/.test(text)) return false;
+    if (/リマインダー(?:を)?(?:セット|設定|登録)(?:した|しといた|しておいた|済み)|通知(?:を)?設定した/.test(text)) return true;
+    if (/\b(?:haven't|hasn't|not|can't|cannot|couldn't|didn't|won't|unable|no\s+reminder)\b/i.test(text)) return false;
+    // Advice to them ("Remember to set your alarm tonight"), not her claim.
+    if (/^(?:remember|don't\s+forget|make\s+sure|be\s+sure|you\s+(?:should|could|might|can)|try\s+to|maybe)\b/i.test(text)) return false;
+    return (
+      /\breminder'?s\s+(?:set|in|on|added|done|scheduled)\b/i.test(text) ||
+      /\b(?:reminders?|alarm|alert)\b.{0,40}?\b(?:set|added|scheduled|created)\b/i.test(text) ||
+      /\b(?:set|added|scheduled|created)\b.{0,40}?\b(?:reminders?|alarm|alert)\b/i.test(text)
+    );
+  });
+}
+
+/** The hub's line when she said a reminder was set and none was (after one pass to make the call). */
+export const REMINDER_NOT_SET = { en: "I haven't set that reminder yet.", ja: "まだリマインダーは設定してないよ。" } as const;

@@ -30,7 +30,16 @@ export function ownerAskedToRemember(text: string): boolean {
   // "I hope my preferences are remembered", "make sure that's saved": asking, in the passive.
   if (HOPE_KEPT.test(lower) && !/\b(?:don't|dont|do not|never|not)\b/.test(lower)) return true;
   const polite = POLITE_ASK.test(lower);
-  if (/[?？]\s*$/.test(lower) && !polite) return false;
+  if (/[?？]\s*$/.test(lower) && !polite) {
+    // A question after it ("Remember I'm vegetarian — what should I cook tonight?", 16 Dec review): the part
+    // before the question still asks.
+    const parts = lower.split(/(?<=[.!。！])\s+|\s+[—–]\s*|\s+-\s+|;\s*/).filter((part) => part.trim() && !/[?？]\s*$/.test(part));
+    return parts.some(asksInClause);
+  }
+  return asksInClause(lower);
+}
+
+function asksInClause(lower: string): boolean {
   for (const match of lower.matchAll(/\bremember\b/g)) {
     const before = lower.slice(0, match.index);
     const after = lower.slice(match.index + match[0].length);

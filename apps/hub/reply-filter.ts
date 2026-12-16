@@ -1132,7 +1132,7 @@ const META_SAYS =
 const OWNER_THIRD = /^(?:(?:so|and|but|okay|ok)[,]?\s+)?the\s+(?:owner|user)\s+(?:(?:just|already|clearly)\s+)?(?:said|says|wants|wanted|asked|didn['’]?t|did\s+not|hasn['’]?t|has\s+not|gave|replied|answered|is\s+asking)\b/i;
 /** Her own steps with a change, named the hub's way: "confirm the pending change", "wasn't a clear yes", "so I'm calling it". */
 const CONSENT_STEPS =
-  /\b(?:need\s+to|have\s+to|must|going\s+to|let\s+me|i['’]ll|i\s+will|i['’]m)\s+(?:first\s+)?(?:confirm|cancel)(?:ing)?\s+the\s+pending\b|\bpending\s+id\b|\b(?:was(?:n['’]?t|\s+not)|is(?:n['’]?t|\s+not)|not)\s+a\s+clear\s+(?:yes|no)\b|\bso\s+i['’]m\s+calling\s+it\b/i;
+  /\b(?:need\s+to|have\s+to|must|going\s+to|let\s+me|i['’]ll|i\s+will|i['’]m)\s+(?:first\s+)?(?:confirm|cancel)(?:ing)?\s+the\s+pending\b|\bpending\s+id\b|\b(?:was(?:n['’]?t|\s+not)|is(?:n['’]?t|\s+not)|not)\s+a\s+clear\s+(?:yes|no)\b/i;
 /** The hub, as a doer in her change ("the hub will read it back for your yes"), or her call named as one ("I'm calling it in"). */
 const HUB_STEPS =
   /\bthe\s+hub\s+(?:will|would|'ll|is\s+going\s+to|reads?|asks?|needs?|wants?|handles?|checks?|confirms?|sends?|runs?|holds?|keeps?)\b|\b(?:read|reads|reading)\s+(?:it|this|that|them)\s+back\s+(?:to\s+you\s+)?for\s+your\s+(?:yes|ok|okay|go[- ]ahead)\b|\bcall(?:ing|ed)?\s+it\s+in\b/i;
@@ -1152,13 +1152,19 @@ const JP_META = /コンテキスト|システムプロンプト|保留中の変�
 export function isMachineryTalk(sentence: string, broad = true): boolean {
   const text = sentence.replace(/[’‘]/g, "'").trim();
   if (!text) return false;
-  if (META_SAYS.test(text) || CONSENT_STEPS.test(text) || TOOL_NAMED.test(text) || HUB_STEPS.test(text) || JP_META.test(text)) return true;
+  if (META_SAYS.test(text) || CONSENT_STEPS.test(text) || TOOL_NAMED.test(text) || JP_META.test(text)) return true;
+  // The hub as a doer, or her call named as one, only beside the hub's own words for a change ("The hub will be closed
+  // on Sunday." and "Calling it in sick was smart." are the owner's world, 16 Dec review).
+  if ((HUB_STEPS.test(text) || /\bso\s+i'm\s+calling\s+it\b/i.test(text)) && HUB_WORDS.test(text)) return true;
   if (!broad) return false;
   if (MACHINE_TALK.test(text)) return true;
   // The owner in the third person, about the change and her steps with it (never "The owner just said they took pills.").
   if (OWNER_THIRD.test(text) && HUB_ANCHOR.test(text)) return true;
   return JP_MACHINE.test(text) && JP_TROUBLE.test(text);
 }
+
+/** The hub's words for a change and its consent: what "the hub will…" or "calling it in" must sit beside to be machinery. */
+const HUB_WORDS = /\b(?:read(?:s|ing)?\s+(?:it|this|that|them)\s+back|read[- ]?backs?|your\s+(?:yes|ok|okay|go[- ]?ahead)|go[- ]?ahead|confirm\w*|pending|connectors?|lifeos|calendar|the\s+change|add_event|tool\s+calls?)\b/i;
 
 /** The hub's own words for a change, which "the request", "the user" or "the owner" must sit beside to be machinery. */
 const HUB_ANCHOR = /\b(?:cancel\w*|confirm\w*|calling|call\s+it|pending|connectors?|add_event|go[- ]?ahead|clear\s+yes|not\s+yet|read[- ]?back)\b/i;

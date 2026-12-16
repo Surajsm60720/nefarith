@@ -256,6 +256,7 @@ export function createConnectorToolbox(args: {
   onClipboard?: (action: ClipboardAction) => void;
 }) {
   let count = 0;
+  let failed = 0;
   let settledAt: number | null = null;
   try {
     settledAt = args.connectors.lastChangeAt(args.threadId);
@@ -341,6 +342,8 @@ export function createConnectorToolbox(args: {
     handles: isConnectorTool,
     /** How many connector calls this reply made. */
     calls: () => count,
+    /** How many of them failed or were refused (a question about a missing detail isn't one). */
+    failed: () => failed,
     /**
      * The hub read outside data into this reply (a screen or camera capture): from now on in it, a
      * connector from a file won't send words she chooses. Same as `connectors.flagOutsideData` for this turn.
@@ -426,8 +429,8 @@ export function createConnectorToolbox(args: {
       // A change to it ("remind me 30 min before", "make it 7pm"): not sent, and called again with the change, read
       // back once more (16 Dec, a real-model rerun: told both "call no connector tool" and "call it now", she called none).
       const owner = args.ownerText ?? "";
-      const change = owner.replace(/[’‘]/g, "'").replace(/^(?:\W*(?:no|nope|nah|don't|do\s+not|cancel|stop|never\s*mind|wait|hold\s+on|hang\s+on|actually)\b)+[\s,.!]*/i, "");
-      if ((settled.why === "no" || settled.why === "other") && /\S+\s+\S+/.test(change) && carriesChange(change) && !declines(owner, []) && !isPlainQuestion(owner)) {
+      // Only when it doesn't lead with a no ("no thanks, maybe on Friday" is a soft no: dropped) and names a value.
+      if ((settled.why === "no" || settled.why === "other") && correctsReadBack(owner) && !declines(owner, []) && !isPlainQuestion(owner)) {
         return `[context] They changed what you read back, so ${settled.count > 1 ? "those changes weren't" : "it wasn't"} sent. Call ${it} again now with what they changed, and the hub reads ${it} back once more. Never say any of this note.`;
       }
       switch (settled.why) {
@@ -463,6 +466,26 @@ export function createConnectorToolbox(args: {
      * The hub's read-back of a change waiting from this reply, when her words (`said`) don't already
      * have it word for word: the line to add to her reply, so the yes is to exactly what will run.
      */
+    /**
+     * A sentence of hers that restates a change read back in this reply in her own words, with no quoted title ("I'll
+     * put Firefly rerun on Sunday the 20th with a reminder at 9."): its title's words and a day, time or reminder.
+     */
+    restatesReadBack(sentence: string): boolean {
+      if (!args.replyMessage || !statesChangeDetails(sentence)) return false;
+      let all: string[] = [];
+      try {
+        all = args.connectors.readBacks(args.threadId, args.replyMessage);
+      } catch {
+        return false;
+      }
+      const flat = sentence.toLowerCase().replace(/[’‘]/g, "'");
+      return all.some((summary) => {
+        const title = /[“"]([^”"]{1,240})[”"]/.exec(summary)?.[1] ?? /「([^」]{1,240})」/.exec(summary)?.[1];
+        if (!title) return false;
+        const words = title.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu)?.filter((word) => !TITLE_FILLER.has(word)) ?? [];
+        return words.length ? words.every((word) => flat.includes(word)) : flat.includes(title.toLowerCase());
+      });
+    },
     missingReadBack(said: string, ask?: string | null): string | null {
       if (!args.replyMessage) return null;
       let all: string[] = [];
@@ -483,7 +506,7 @@ export function createConnectorToolbox(args: {
       // in the read-back's language.
       const japanese = all.every(isJapaneseReadBack);
       const own = ask?.trim();
-      if (own && all.length === 1 && japanese === /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(own)) return `${all[0]!} ${own}`;
+      if (own && all.length === 1 && japanese === /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(own) && askFits(own, all[0]!)) return `${all[0]!} ${own}`;
       if (japanese) return all.length > 1 ? `${all.length}件の変更：${all.join(" ")} ${all.length}件とも進めていい？` : `${all[0]!} これで進めていい？`;
       return all.length > 1 ? `${all.length} changes: ${all.join(" ")} Go ahead with all ${all.length}?` : `${all[0]!} Go ahead?`;
     },
@@ -507,6 +530,8 @@ export function createConnectorToolbox(args: {
         }
       }
       const status = statusOf(outcome);
+      // A call that failed or was refused (not the hub's question about a missing detail): her talk about it may follow.
+      if (!outcome.ok && !/Not read back yet\./.test(outcome.content)) failed += 1;
       let change = call.name === "connector_confirm" || call.name === "connector_undo";
       try {
         change ||= args.connectors.isChange(call.input);
@@ -759,6 +784,47 @@ export function dropChangeWords(said: string, drop: { claims: boolean; readBacks
 }
 
 /** A bare "Go ahead?" / "Shall I delete them?" with nothing else in it. */
+const LEADS_NO = /^\W*(?:no|nope|nah|don't|do\s+not|cancel|stop|never\s*mind|forget\s+it|not\s+now|not\s+yet|maybe\s+later|skip|wait|hold\s+on|hang\s+on)\b|^\s*(?:いや|いいえ|やめ|キャンセル|やっぱりいい|今はいい|まだいい)/i;
+const FIELD_VALUE =
+  /\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\b\d{1,2}:\d{2}\b|\b\d+\s*(?:min(?:ute)?s?|hours?|hrs?|days?|weeks?)\b|\b(?:an?|one|half\s+an?)\s+(?:hour|minute|day|week)\b|\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|all\s+day|\d{1,2}(?:st|nd|rd|th))\b|\b(?:remind\w*|reminders?|notif\w*|alerts?|repeat\w*|every|daily|weekly|monthly|one[- ]?off|call\s+it|name\s+it|rename|title|note)\b|\d+\s*(?:時|分|日)|[月火水木金土日]曜|明日|今日|明後日|終日|通知|リマインド|毎|繰り返|一回きり|メモ|タイトル/i;
+
+/**
+ * Their message changes what she read back ("remind me 30 min before", "make it 7pm"): it doesn't lead with a no and
+ * names a value for a field. "no thanks, maybe on Friday" leads with a no: the change is dropped.
+ */
+export function correctsReadBack(text: string): boolean {
+  const flat = text.replace(/[’‘]/g, "'").trim();
+  return !LEADS_NO.test(flat) && FIELD_VALUE.test(flat) && carriesChange(flat);
+}
+
+const TITLE_FILLER = new Set(["the", "and", "for", "with", "event", "from"]);
+/** A sentence of hers that gives a day, a time or a reminder (not a question): it may restate a change in her words. */
+export function statesChangeDetails(sentence: string): boolean {
+  const text = sentence.trim().replace(/[’‘]/g, "'");
+  if (!text || /[?？]$/.test(text)) return false;
+  return /\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|the\s+\d{1,2}(?:st|nd|rd|th)|\d{1,2}(?:st|nd|rd|th)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|at\s+\d{1,2}|all\s+day|remind\w*|reminders?)\b/i.test(text);
+}
+
+/** What a read-back or an ask does: add, change or delete. Null when it names no change ("Go ahead?", 「いい？」). */
+function changeVerb(text: string): "add" | "change" | "delete" | null {
+  if (/\b(?:delete|remove|cancel|drop|clear)\b|削除|消/i.test(text)) return "delete";
+  if (/\b(?:change|edit|move|update|reschedule|rename)\b|変更|移/i.test(text)) return "change";
+  if (/\b(?:add|put|insert|create|schedule|send)\b|追加|入れ|登録/i.test(text)) return "add";
+  return null;
+}
+
+/**
+ * Her held ask may close the hub's read-back only when it fits: neutral ("Go ahead?", "Is that okay?", 「いい？」) or
+ * its verb is the change's (16 Dec review: "Should I delete it?" closing an add).
+ */
+export function askFits(ask: string, summary: string): boolean {
+  const asked = changeVerb(ask);
+  if (!asked) return true;
+  const head = summary.replace(/^\s*(?:\d+\s+changes:\s*)?/, "");
+  const does = /^(?:Delete|Remove)\b/.test(head) || /を削除/.test(head) ? "delete" : /^Change\b/.test(head) || /を変更/.test(head) ? "change" : "add";
+  return asked === does;
+}
+
 const GO_AHEAD = /^(?:(?:okay|ok|so)[,]?\s+)?(?:(?:shall|should|can)\s+i\s+|want\s+me\s+to\s+)?(?:go\s+ahead|do\s+it|proceed|delete\s+(?:it|them|both)|remove\s+(?:it|them|both))(?:\s+with\s+(?:it|them|both|all\s+\d+))?\s*[?？]$/i;
 
 /**
