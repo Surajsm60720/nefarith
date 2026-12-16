@@ -15,6 +15,8 @@
  *   { type: "cameraError", message }  the camera button's "keep the camera on" didn't go through: why (cameraMode.ts)
  *   { type: "stageModel", show, reason, why? }  show her 2D model, or her mark in its place (stageModel.ts)
  *   { type: "nowPlaying", playing, … }  music on the Mac: she sways to it (stageModel.ts)
+ *   { type: "covered", on }          another app's window covers the whole theatre (its corners aside): the stage stops
+ *                                        drawing until it's uncovered (stageCover.ts)
  *   { type: "talkOver", on }         "Talk over her to interrupt" in the app's Settings, sent on load and on each change:
  *                                        whether the page listens over her voice in conversation mode (bargeIn.ts)
  *   { type: "audioOutput", name, kind, headphones }  the Mac's sound moved to headphones or back (AudioOutputWatch.swift),

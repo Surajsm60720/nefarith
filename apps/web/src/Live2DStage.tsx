@@ -8,6 +8,7 @@ import { applyLife, lifeInput, StageLife } from "./live2d/life.ts";
 import { fillPost, rigCaps, rigExtras, rigFor, rigPost, rigValues, touchFrameFor } from "./live2d/rigs.ts";
 import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
+import { coveredByWindow, onCoverChange } from "./stageCover.ts";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
 import { approach, blinkWeight, musicGroove, nextBlinkIn, profileFor } from "./motion.ts";
@@ -697,7 +698,16 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     let refreshMs = 1000 / 60;
     let seenX = NaN;
     let seenY = NaN;
+    // Another app's window covers the whole stage (the Mac app says so; macOS still calls the page
+    // visible while its corners peek out): the loop stops, the last frame stays, and it starts again
+    // when she's uncovered.
+    const onCover = () => {
+      if (coveredByWindow() || disposed) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(tick);
+    };
     const tick = (now: number) => {
+      if (coveredByWindow()) return;
       frame = requestAnimationFrame(tick);
       if (tickAt > -Infinity) refreshMs += (Math.min(Math.max(now - tickAt, 4), 34) - refreshMs) * 0.1;
       tickAt = now;
@@ -916,10 +926,12 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     }
     redrawNow = drawFrame;
     frame = requestAnimationFrame(tick);
+    const stopCoverWatch = onCoverChange(onCover);
 
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      stopCoverWatch();
       observer.disconnect();
       stageEl.removeEventListener("pointermove", onPointerMove);
       stageEl.removeEventListener("pointerenter", onPointerEnter);

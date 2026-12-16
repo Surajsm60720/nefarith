@@ -213,3 +213,19 @@ import Testing
         #expect(SharedSettings.sentAndCurrent(["bridges": "off"], prefs).isEmpty)
     }
 }
+
+@Suite struct TheatreCover {
+    let own = CGRect(x: 0, y: 38, width: 1710, height: 1074)
+
+    @Test func aWindowTheSameSizeCoversIt() {
+        // Its rounded corners let the theatre's corners show; that still counts.
+        #expect(TheatreWindowController.covers(own, own))
+        #expect(TheatreWindowController.covers(own.insetBy(dx: 8, dy: 8), own))
+    }
+
+    @Test func aSmallerOrMovedWindowDoesNot() {
+        #expect(!TheatreWindowController.covers(own.insetBy(dx: 40, dy: 0), own))
+        #expect(!TheatreWindowController.covers(own.offsetBy(dx: 300, dy: 0), own))
+        #expect(!TheatreWindowController.covers(CGRect(x: 0, y: 38, width: 855, height: 1074), own))
+    }
+}

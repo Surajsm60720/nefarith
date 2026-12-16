@@ -58,6 +58,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private let swipes = SwipeTracker()
     /// What a swipe may close now, as the page last said.
     private var pageSwipes = SwipeAllowance()
+    /// Another app's window covers the theatre all but its edges (`watchCover`).
+    private var coveredByWindow = false
+    private var coverTimer: Timer?
 
     init(model: AppModel, actions: AppDelegate) {
         self.model = model
@@ -127,6 +130,11 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         observeReplyBox()
         observeStageModel()
         setUpSwipes()
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.watchCover() }
+            }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -176,11 +184,70 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     /// Visible and the window you're typing in: the page does the talking.
     var isFrontAndKey: Bool { NSApp.isActive && window?.isVisible == true && window?.isKeyWindow == true }
 
-    /// The stage is on screen (even partly, behind another app) and loaded, so a reminder the page
-    /// says is heard and seen. WebKit treats the page as hidden on the same terms.
+    /// The stage is on screen (even partly, behind another app, but not covered all but its edges)
+    /// and loaded, so a reminder the page says is heard and seen.
     var stageVisible: Bool {
         guard model.theatreReady, !model.screenAway, !NSApp.isHidden, let window, window.isVisible, !window.isMiniaturized else { return false }
-        return window.occlusionState.contains(.visible)
+        return window.occlusionState.contains(.visible) && !coveredByWindow
+    }
+
+    /// macOS calls a window visible while any of it shows, so the theatre behind another app's window
+    /// of the same size (rounded corners peek out) kept WebKit drawing her stage at full rate for
+    /// nobody: about 40 % of the CPU across the app and WebKit, under 1 % once stopped (16 Dec). While the app is in the background and the theatre is on screen,
+    /// every 1.5 s: does one ordinary window above cover all but its edges? Then the page stops the
+    /// stage, its last frame staying up (`covered`), and the app says reminders itself.
+    private func watchCover() {
+        let watch = model.theatreReady && !NSApp.isActive && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        if watch {
+            guard coverTimer == nil else { return }
+            let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkCover() }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            coverTimer = timer
+            checkCover()
+        } else {
+            coverTimer?.invalidate()
+            coverTimer = nil
+            setCovered(false)
+        }
+    }
+
+    private func checkCover() {
+        guard let window, window.windowNumber > 0 else { return }
+        setCovered(Self.isCovered(CGWindowID(window.windowNumber)))
+    }
+
+    /// One ordinary, opaque window above this one covers it, edges aside. Bounds only: no screen
+    /// recording, and other apps' titles are never read.
+    nonisolated private static func isCovered(_ id: CGWindowID) -> Bool {
+        func bounds(_ info: [String: Any]) -> CGRect? {
+            (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        }
+        guard let own = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first.flatMap(bounds),
+              let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], id) as? [[String: Any]]
+        else { return false }
+        return above.contains { info in
+            (info[kCGWindowLayer as String] as? Int) == 0
+                && ((info[kCGWindowAlpha as String] as? Double) ?? 1) >= 0.99
+                && bounds(info).map { covers($0, own) } == true
+        }
+    }
+
+    /// How much of the theatre's edges may still show for it to count as covered: rounded corners
+    /// and the gaps between tiled windows.
+    nonisolated static let coverInset: CGFloat = 24
+
+    nonisolated static func covers(_ above: CGRect, _ own: CGRect) -> Bool {
+        above.contains(own.insetBy(dx: coverInset, dy: coverInset))
+    }
+
+    private func setCovered(_ on: Bool) {
+        guard on != coveredByWindow else { return }
+        coveredByWindow = on
+        if model.theatreReady { runScript("window.dispatchEvent(new CustomEvent('nefarith:native', { detail: { type: 'covered', on: \(on) } }))") }
+        syncReminderFlags()
     }
 
     private var sentOffStage: Bool?
@@ -361,6 +428,11 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         case "ready":
             model.theatreReady = true
             refreshAccessibility()
+            // A new page starts uncovered: check again from scratch.
+            coveredByWindow = false
+            coverTimer?.invalidate()
+            coverTimer = nil
+            watchCover()
             syncReminderFlags(force: true)
             let queued = pending
             pending.removeAll()
@@ -523,6 +595,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
+        watchCover()
         syncReminderFlags()
     }
 
