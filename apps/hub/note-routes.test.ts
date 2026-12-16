@@ -90,6 +90,10 @@ describe("notes routes", () => {
     assert.deepEqual(await search("卵 チーズ"), []);
     assert.deepEqual(await search("milk passport"), []);
     assert.deepEqual(await search("tv router"), []);
+    // Short words outside ASCII fold the same way on both sides.
+    await app.inject({ method: "POST", url: "/api/notes", payload: { text: "ÄB Größe" } });
+    assert.deepEqual(await search("äb"), ["ÄB Größe"]);
+    assert.deepEqual(await search("ÄB größe"), ["ÄB Größe"]);
     // A long search is cut to 200 characters, never a raw validation error.
     const long = await app.inject({ method: "GET", url: `/api/notes?q=${"passport ".repeat(40)}` });
     assert.equal(long.statusCode, 200);

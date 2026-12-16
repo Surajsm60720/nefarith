@@ -70,6 +70,10 @@ export function createNoteStore(db: DatabaseSync) {
     END;
   `);
 
+  // SQLite's lower() folds ASCII only: "äb" never found "ÄB". Short words are matched with this instead,
+  // the same JavaScript folding the search words get (searchTerms).
+  db.function("nef_lower", { deterministic: true }, (value) => (typeof value === "string" ? value.toLowerCase() : value));
+
   const listeners = new Set<(change: NoteChange) => void>();
   const changed = (change: NoteChange) => {
     for (const listener of listeners) {
@@ -104,7 +108,7 @@ export function createNoteStore(db: DatabaseSync) {
     search(text: string, limit = 50): Note[] {
       const terms = searchTerms(text);
       if (!terms) return [];
-      const likes = terms.short.map(() => `lower(n.text) LIKE ? ESCAPE '\\'`);
+      const likes = terms.short.map(() => `nef_lower(n.text) LIKE ? ESCAPE '\\'`);
       const patterns = terms.short.map(likePattern);
       if (!terms.fts) {
         return db
@@ -138,7 +142,7 @@ export function createNoteStore(db: DatabaseSync) {
       if (!needle) return [];
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       return db
-        .prepare(`SELECT ${COLUMNS} FROM notes n WHERE lower(n.text) LIKE ? ESCAPE '\\' ORDER BY n.updated_at DESC LIMIT ?`)
+        .prepare(`SELECT ${COLUMNS} FROM notes n WHERE nef_lower(n.text) LIKE ? ESCAPE '\\' ORDER BY n.updated_at DESC LIMIT ?`)
         .all(like, limit) as Note[];
     },
     add(args: { text: string; agentId?: string | null; threadId?: string | null; now: string }): Note {
