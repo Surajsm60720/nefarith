@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { CastAgent } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
 import { PresenceMark } from "./PresenceMark.tsx";
 import { glowFor, type PresencePhase } from "./presenceMark.ts";
 import { StageBoundary } from "./StageBoundary.tsx";
+import { lazyPanel } from "./lazyPanel.tsx";
 import { postNative } from "./nativeBridge.ts";
 import { GROOVE_BEAT_HZ } from "./motion.ts";
 import { hiddenNote, useStageModel } from "./stageModel.ts";
@@ -16,10 +17,8 @@ import type { Visemes } from "./visemes.ts";
 const RELEASE_HIDDEN_MS = 2 * 60_000;
 
 // Each companion's 2D model; the Live2D runtime loads with this chunk.
-const Live2DStage = lazy(async () => {
-  const mod = await import("./Live2DStage.tsx");
-  return { default: mod.Live2DStage };
-});
+// Its import can be tried again (Retry on the stage's note); React keeps a failed lazy() failed for good.
+const Live2DStage = lazyPanel(async () => (await import("./Live2DStage.tsx")).Live2DStage);
 
 /** What changes every frame while she speaks: read by the stage's own loop, never through a re-render. */
 export type VoiceFrame = { amp: number; mouth?: { open: number; shape: Visemes } };
@@ -188,7 +187,7 @@ export function Stage({
     >
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
-        <StageBoundary resetKey={agent?.id}>
+        <StageBoundary resetKey={agent?.id} onRetry={Live2DStage.reload}>
           {agent && modelOff ? (
             <StageSigil agent={agent} />
           ) : agent && figure === "2d" ? (

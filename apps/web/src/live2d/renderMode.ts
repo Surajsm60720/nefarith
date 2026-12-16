@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { keepTrying } from "../retry.ts";
+import { live2dCast } from "./cast.ts";
 
 /** Companions whose 2D model was built (`npm run live2d:rigs`), or null while that's being checked. */
 type Live2DCast = ReadonlySet<string> | null;
@@ -38,12 +39,12 @@ export function resetCastForTests(): void {
   availability = null;
 }
 
-const probe = () => import("./runtime.ts").then((mod) => mod.live2dCast());
 
 /**
- * Which companions have a built 2D model. The check pulls in only a tiny
- * probe, not the Live2D runtime. If the hub can't be reached it tries again
- * (see keepTrying); the stage mounts once it answers.
+ * Which companions have a built 2D model. The check is a plain fetch (cast.ts),
+ * never the runtime's chunk, so trying it again while the hub is down can't trip
+ * over a failed module import that WebKit keeps. The stage mounts once it answers.
+ * A 4xx (this device not linked) ends the tries: the cast stays "wait".
  */
 export function useLive2DCast(): Live2DCast {
   const [cast, setCast] = useState<Live2DCast>(null);
@@ -51,7 +52,7 @@ export function useLive2DCast(): Live2DCast {
   useEffect(() => {
     let live = true;
     const stop = keepTrying(async () => {
-      const ids = await loadCast(probe);
+      const ids = await loadCast(live2dCast);
       if (live) setCast(ids);
     });
     return () => {

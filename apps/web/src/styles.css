@@ -1969,6 +1969,15 @@ html[data-native="macos"] .topbar {
   color: color-mix(in oklab, var(--rec) 45%, white);
 }
 
+.status-link {
+  flex: none;
+  padding: 6px 2px 0;
+  color: var(--moon);
+  font-size: 0.76rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* ---------- Menu drawer: a floating panel, inset from the window edge ---------- */
 
 .scrim {

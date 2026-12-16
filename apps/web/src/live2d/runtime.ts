@@ -12,10 +12,11 @@
 import { zoneForHitArea, type HitArea } from "../stageTouch.ts";
 import type { RigProfile } from "./rigs.ts";
 
-const LIVE2D_ROOT = "/live2d/";
-const CORE_URL = `${LIVE2D_ROOT}vendor/core/live2dcubismcore.min.js`;
+import { CAST_INDEX, CORE_URL, LIVE2D_ROOT, parseCastModels, type CastModel } from "./cast.ts";
+
+export { live2dCast, parseCastIndex, parseCastModels } from "./cast.ts";
+
 const FRAMEWORK_URL = `${LIVE2D_ROOT}vendor/framework/framework.mjs`;
-const CAST_INDEX = `${LIVE2D_ROOT}build/index.json`;
 
 type IdHandle = object;
 
@@ -142,32 +143,6 @@ function loadFramework(): Promise<Framework> {
   return frameworkPromise;
 }
 
-/** Parse the cast index: the companion ids that have a 2D model. Anything malformed means none. */
-export function parseCastIndex(body: unknown): Set<string> {
-  const agents = (body as { agents?: unknown } | null)?.agents;
-  return new Set(Array.isArray(agents) ? agents.filter((id): id is string => typeof id === "string" && /^[a-z0-9_-]+$/.test(id)) : []);
-}
-
-/** One companion's 2D model: where it is and which rig profile drives it. */
-type CastModel = { url: string; rig: string };
-
-/**
- * The per-companion models in the cast index. A companion is listed only with
- * a model URL and a rig id; paths must stay inside the Live2D folder.
- */
-export function parseCastModels(body: unknown): Map<string, CastModel> {
-  const out = new Map<string, CastModel>();
-  const ids = parseCastIndex(body);
-  const models = (body as { models?: Record<string, unknown> } | null)?.models ?? {};
-  for (const id of ids) {
-    const entry = models[id] as Partial<CastModel> | undefined;
-    const url = typeof entry?.url === "string" && /^[^/\\]/.test(entry.url) && !entry.url.split("/").includes("..") ? entry.url : null;
-    if (!url || typeof entry?.rig !== "string") continue;
-    out.set(id, { url: `${LIVE2D_ROOT}${url}`, rig: entry.rig });
-  }
-  return out;
-}
-
 /** The cast's models, read once per page (the index is tiny and cached). */
 export async function castModels(): Promise<Map<string, CastModel>> {
   try {
@@ -175,29 +150,6 @@ export async function castModels(): Promise<Map<string, CastModel>> {
   } catch {
     return new Map();
   }
-}
-
-/**
- * Which companions have a 2D model: reads build/index.json (a missing file may
- * come back as the app's HTML, so it must parse) and checks the Core is served.
- * Throws when the hub can't be reached (no answer, or a 5xx from a proxy in
- * front of it), so the check is tried again rather than taken as "none built".
- */
-export async function live2dCast(): Promise<Set<string>> {
-  const res = await fetch(CAST_INDEX, { cache: "no-store" });
-  if (res.status >= 500) throw new Error(`${res.status} for ${CAST_INDEX}`);
-  if (!res.ok) return new Set();
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch {
-    return new Set();
-  }
-  const ids = new Set(parseCastModels(body).keys());
-  if (!ids.size) return ids;
-  const core = await fetch(CORE_URL, { method: "HEAD", cache: "no-store" });
-  if (core.status >= 500) throw new Error(`${core.status} for ${CORE_URL}`);
-  return core.ok && !/text\/html/.test(core.headers.get("content-type") ?? "") ? ids : new Set();
 }
 
 /**

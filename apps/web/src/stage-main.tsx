@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { agentById, isCastAgentId, loadCastManifest, type CastAgent, type CastManifest } from "./cast.ts";
 import { figureFor, useLive2DCast } from "./live2d/renderMode.ts";
@@ -6,6 +6,7 @@ import { isMood } from "./moods.ts";
 import { glowFor } from "./presenceMark.ts";
 import type { StageStatus, VoiceFrame } from "./Stage.tsx";
 import { StageBoundary } from "./StageBoundary.tsx";
+import { lazyPanel } from "./lazyPanel.tsx";
 import { capFrameRate, decodePcm16, MouthFeed } from "./stageFeed.ts";
 import { setStageMood } from "./stageMood.ts";
 import { StageSigil } from "./StageSigil.tsx";
@@ -40,10 +41,8 @@ import "./stage.css";
  * An older app leaves it to the page (sound unlocked inside the tap).
  */
 
-const Live2DStage = lazy(async () => {
-  const mod = await import("./Live2DStage.tsx");
-  return { default: mod.Live2DStage };
-});
+// Its import can be tried again (Retry on the stage's note); React keeps a failed lazy() failed for good.
+const Live2DStage = lazyPanel(async () => (await import("./Live2DStage.tsx")).Live2DStage);
 
 type Activity = "idle" | "listening" | "thinking" | "speaking";
 
@@ -369,7 +368,7 @@ function StagePage() {
     <main className="stage" data-state={activity} data-emotion={input.emotion} style={style} aria-label="Stage">
       <div className="spotlight" aria-hidden="true" />
       <div className="figure">
-        <StageBoundary resetKey={agent?.id}>
+        <StageBoundary resetKey={agent?.id} onRetry={Live2DStage.reload}>
           {agent && figure === "2d" ? (
             <Suspense fallback={<StageSigil agent={agent} />}>
               <Live2DStage

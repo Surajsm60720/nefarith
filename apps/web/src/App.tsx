@@ -87,8 +87,8 @@ import { createSwipeDriver, overSidewaysScroller, swipeState, type SwipeTarget }
 import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
-import { isUnreachable, keepTrying } from "./retry.ts";
-import { draftKeyAction } from "./composerKeys.ts";
+import { bootThread, isUnreachable, keepTrying } from "./retry.ts";
+import { createCompositionGuard, draftKeyAction } from "./composerKeys.ts";
 
 type Role = "user" | "assistant";
 
@@ -134,6 +134,11 @@ type Thread = ChatSummary;
 /** Shown while the page can't reach the hub; it keeps trying on its own. */
 const HUB_UNREACHABLE = "Can't reach the hub. Trying again…";
 
+/** A failed request for the status line: unreachable (tried again), or the hub's own message. */
+function failureText(error: unknown): string {
+  return isUnreachable(error) ? HUB_UNREACHABLE : error instanceof Error ? error.message : String(error);
+}
+
 async function api(path: string, options?: RequestInit) {
   const res = await fetch(path, {
     headers: { "content-type": "application/json", ...(options?.headers || {}) },
@@ -142,7 +147,7 @@ async function api(path: string, options?: RequestInit) {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     const message = body && typeof body.error === "string" ? body.error : `Request failed (${res.status})`;
-    throw Object.assign(new Error(message), { status: res.status });
+    throw Object.assign(new Error(message), { status: res.status, reason: typeof body?.reason === "string" ? body.reason : undefined });
   }
   if (res.status === 204) return null;
   return res.json();
@@ -190,6 +195,8 @@ export default function App() {
   const [typingPause, setTypingPause] = useState(false);
   const [status, setStatus] = useState("");
   const [statusError, setStatusError] = useState(false);
+  /** The hub says this device isn't linked (401): the status line offers pairing. */
+  const [unpaired, setUnpaired] = useState(false);
   const [health, setHealth] = useState("Checking…");
   const [healthOk, setHealthOk] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -541,9 +548,9 @@ export default function App() {
         }
       } catch (error) {
         if (gone) return;
-        setHealth(isUnreachable(error) ? HUB_UNREACHABLE : error instanceof Error ? error.message : String(error));
+        setHealth(failureText(error));
         setHealthOk(false);
-        // Asked again until the hub answers (see keepTrying).
+        // Asked again while the hub can't be reached (see keepTrying); its own answer (a 4xx) stands.
         throw error;
       }
     }
@@ -557,25 +564,26 @@ export default function App() {
   useEffect(() => {
     let gone = false;
     async function boot() {
+      // A thread picked meanwhile (from the list, or a reminder opening its chat) is kept.
+      const pickedBefore = activeIdRef.current;
+      // Listed on every try, so a chat whose creating answer was lost isn't made twice.
       const data = await api("/api/threads");
       if (gone) return;
       let list = data.threads as Thread[];
-      let id = activeIdRef.current;
       if (!list.length) {
         const created = await api("/api/threads", {
           method: "POST",
           body: JSON.stringify({ title: "New chat" }),
         });
         list = [created.thread];
-        id = created.thread.id;
-      } else if (!id || !list.some((thread) => thread.id === id)) {
-        id = list[0]?.id ?? null;
       }
-      if (id) localStorage.setItem("nef.activeThread", id);
       if (gone) return;
+      const id = bootThread(list, pickedBefore, activeIdRef.current);
       setThreads(list);
-      setActiveId(id);
-      if (id) await openThread(id, gone);
+      if (id.keep) return;
+      if (id.id) localStorage.setItem("nef.activeThread", id.id);
+      setActiveId(id.id);
+      if (id.id) await openThread(id.id, gone);
     }
     // The hub may be down as the page opens: keep trying, and clear the error once it answers.
     let failedText = "";
@@ -583,12 +591,14 @@ export default function App() {
       async () => {
         await boot();
         if (!gone && failedText && statusRef.current === failedText) setStatusText("");
+        if (!gone) setUnpaired(false);
       },
       {
-        onFail: (error) => {
+        onFail: (error, _failures, final) => {
           if (gone) return;
-          failedText = isUnreachable(error) ? HUB_UNREACHABLE : error instanceof Error ? error.message : String(error);
+          failedText = failureText(error);
           setStatusText(failedText, true);
+          if (final && (error as { reason?: unknown }).reason === "unpaired") setUnpaired(true);
         },
       },
     );
@@ -1128,8 +1138,14 @@ export default function App() {
     }
   }
 
+  const [composition] = useState(() => createCompositionGuard());
   function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
-    const action = draftKeyAction({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing }, event.currentTarget.value);
+    const native = event.nativeEvent;
+    const action = draftKeyAction(
+      { key: event.key, shiftKey: event.shiftKey, isComposing: native.isComposing, keyCode: native.keyCode },
+      event.currentTarget.value,
+      composition.active(),
+    );
     if (action === "type") return;
     event.preventDefault();
     if (action === "send") event.currentTarget.form?.requestSubmit();
@@ -1790,7 +1806,7 @@ export default function App() {
     // With the window out of sight the Mac app says it (and it can't be heard from here).
     // The iPhone was used last (or is the one that rings it): it says it, this page only shows it.
     if (plan.speak && event.speakHere && !pageStaysQuiet(event, document.visibilityState === "hidden")) {
-      // Sent again on connect: only the latest recent one is said (and rendered); the rest are shown.
+      // Sent again on connect: only the recent ones (up to 3) are said and rendered; the rest are shown.
       if (event.replay) replayGate.add(event);
       else speakReminder(event);
     }
@@ -2751,6 +2767,8 @@ export default function App() {
                 }
               }}
               onKeyDown={onDraftKey}
+              onCompositionStart={composition.start}
+              onCompositionEnd={composition.end}
             />
             {cameraButton ? (
               <button
@@ -2789,6 +2807,11 @@ export default function App() {
             <p className={`status${statusIsError ? " error" : ""}`} aria-hidden="true">
               {statusText}
             </p>
+            {unpaired ? (
+              <a className="status-link" href="/pair">
+                Pair this device
+              </a>
+            ) : null}
             <p className="sr-only" role="status">
               {talkText && !statusIsError ? talkSaid : statusText}
             </p>
