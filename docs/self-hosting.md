@@ -141,6 +141,7 @@ Only the chat key is required. Everything else has a working default.
 | `NEF_PHONE_ACCESS` | off | `lan`, `tailnet`, or `tailnet,lan`: opens a second listener for devices on your home network or a Tailscale network, and keeps it open. |
 | `NEF_ALLOWED_HOSTS` | none | Extra host names the hub accepts, comma-separated, such as a domain on your reverse proxy. Private addresses, `.local`, `.lan`, `.home.arpa`, `.ts.net` and bare machine names are always accepted. |
 | `NEF_TRUST_LOOPBACK` | on | `0` makes even requests from this machine pair first. Use it when a tunnel or proxy on this machine forwards other people's requests to the hub. The hub then prints a pairing code at start. |
+| `NEF_LOCAL_TOKEN` | none | A secret that requests from this machine must show, in an `x-nef-local-token` header or a `nef_local` cookie. Unset, the hub trusts anything on `127.0.0.1`, including other programs and other people's accounts on the same computer. See [Requests from this machine](#requests-from-this-machine). |
 
 **Data and switches**
 
@@ -154,13 +155,14 @@ Only the chat key is required. Everything else has a working default.
 | `NEF_CONNECTOR_<ID>_<KEY>` | none | A connector's token or setting, such as `NEF_CONNECTOR_GRAFANA_TOKEN`. The browser's Settings tab shows each name under Connections. Connectors you sign in to (Google, GitHub) are set up only in the Mac app. |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`, `ELEVENLABS_BASE_URL` | none | Cloud voices. Not offered in the apps at the moment; leave them empty. |
 
-The Mac app sets `NEF_PARENT_PID` and `NEF_LAUNCHER` itself. Don't set them.
+The Mac app sets `NEF_PARENT_PID`, `NEF_LAUNCHER`, `NEF_LOCAL_TOKEN` and `NEF_VOICE_TOKEN` itself, with fresh secrets each time it opens. Don't set them for a hub the app starts.
 
 ### Voice server variables
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `NEF_KOKORO_PORT` | `8792` | The voice server's port. If you change it, set `NEF_KOKORO_URL` for the hub to match. |
+| `NEF_VOICE_TOKEN` | none | A secret every request but `/health` must carry in an `x-nef-voice-token` header. Set the same value for the hub, which sends it. Unset, any program on the machine can use the voices. |
 | `NEF_KOKORO_HOME` | `tmp/kokoro` | Same as for the hub. |
 | `NEF_STT` | `1` | `0` turns speech recognition off and frees the memory it uses. You can still type. |
 | `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once; a value that isn't a number uses the default. |
@@ -255,6 +257,8 @@ Its setup checks Node, installs packages, builds the web app, creates the voice 
 
 If a hub or voice server is already running in a terminal, the app uses it instead of starting its own.
 
+Each time it opens, the app makes two new secrets and starts the hub and the voice server with them (`NEF_LOCAL_TOKEN`, `NEF_VOICE_TOKEN`). Other programs and other accounts on the Mac then get `401` from both. The hub keeps a copy of each in `data/local-token` and `data/voice-token`, readable only by you, so the repository's check scripts (`tools/checks/`) can still reach them. A second copy of the app, or a hub started in a terminal while the app runs, doesn't know the secrets: quit the app first.
+
 ### Without the Mac app
 
 Build the web app once, then start the two servers in two terminals:
@@ -292,6 +296,26 @@ curl -s http://127.0.0.1:8792/health     # voice server
 
 The hub's health shows whether the chat model and the voice server answer. The voice server's shows which models are ready.
 
+With `NEF_LOCAL_TOKEN` set (always, under the Mac app), the hub's health tells a caller without it only the hub's id. Add the header to see the rest:
+
+```bash
+curl -s -H "x-nef-local-token: $(cat data/local-token)" http://127.0.0.1:8787/api/health
+```
+
+### Requests from this machine
+
+Unless `NEF_LOCAL_TOKEN` is set, the hub treats every request that reaches `127.0.0.1` directly as you: no pairing, full access to chats and memories. That keeps `npm run dev` and the page at `:5173` simple, but it also trusts every other program on the machine, and every other person with an account on it.
+
+To close that on a hub you run without the Mac app, pick a long random secret and start the hub with it:
+
+```bash
+NEF_LOCAL_TOKEN="$(openssl rand -base64 32)" npm start
+```
+
+Your own scripts then send it as `x-nef-local-token`. A browser on the hub's machine without it is treated like any other device: pair it with a code. Leave it unset only on a machine nobody else uses.
+
+The hub also keeps its files to your account: the `data` folder is readable only by you, the database files are `0600`, and it warns at start when `.env` can be read by others (`chmod 600 .env` fixes that).
+
 ## Pairing an iPhone and other devices
 
 Any device other than the hub's own machine pairs once and gets its own token. Nothing is reachable from other devices until you turn on network access.
@@ -328,7 +352,8 @@ Remove a device from Settings › iPhone on the Mac or in a browser on the hub's
 
 ### What other pages and devices can't do
 
-- A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started.
+- A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started. No page can show the hub inside a frame.
+- A paired phone can't quietly send your chats elsewhere. A chat server at a new address chosen on a phone waits until you confirm it in Settings › Chat Model on the Mac. When you remove a phone, the MCP servers and connector files it added are switched off.
 - Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 600 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
 - A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
 
@@ -340,6 +365,7 @@ Everything you'd miss lives in a few places in the repository folder:
 | --- | --- |
 | `data/nefarith.sqlite` (with `-wal` and `-shm` files beside it) | Chats, memories, notes added in the app, reminders, settings, paired devices, logs |
 | `data/speech-cache/` | Saved voice clips (rebuilt on its own; no need to back up) |
+| `data/local-token`, `data/voice-token` | The secrets of the hub and voice server the Mac app started (new each launch; no need to back up) |
 | `data/file-backups/`, `data/mcp/` | Copies of files a companion changed, so they can be undone; the working folder for MCP servers |
 | `tmp/voices/` | Each companion's designed voice |
 | `notes/` | Markdown notes you dropped in for the companions to search |
@@ -418,6 +444,8 @@ If you changed a Live2D model, run `npm run live2d:rigs` and reload the page.
 **The chat model I set in `.env` isn't used.** A choice saved from the Mac app wins. Clear it (see [Choosing the chat model](#choosing-the-chat-model)).
 
 **A phone can't connect.** Check that network access is on (`curl -s http://127.0.0.1:8787/api/devices/access` on the hub's machine shows `"listening": "network"`), that the phone is on the same network or tailnet, and that no firewall blocks port 8787. If the status shows an `error`, something else holds the port on the network addresses.
+
+**`401` from `curl` on the hub's own machine.** The hub was started with `NEF_LOCAL_TOKEN` (the Mac app always does this). Send it: `-H "x-nef-local-token: $(cat data/local-token)"`. The voice server's secret is in `data/voice-token`, sent as `x-nef-voice-token`.
 
 **"Blocked a change from another page."** The hub refuses changes from other web pages open on the same machine. Use the hub's own page, or `curl` without an `Origin` header.
 
