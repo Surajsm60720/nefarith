@@ -88,6 +88,7 @@ import { HeadphonesSign } from "./HeadphonesSign.tsx";
 import { DUCK_LEVEL, guessHeadphones, interruptHeader, interruptPayload, setHostTalkOver, talkOverEnabled, type InterruptPayload } from "./bargeIn.ts";
 import { macMessage, clientHeaders, hostSaysReminder, pageStaysQuiet, levelThrottle, nativePlatform, onNativeCommand, postNative, presenceFrom, viewTarget, windowDragFor, type NativeCommand } from "./nativeBridge.ts";
 import { isUnreachable, keepTrying } from "./retry.ts";
+import { draftKeyAction } from "./composerKeys.ts";
 
 type Role = "user" | "assistant";
 
@@ -1128,10 +1129,10 @@ export default function App() {
   }
 
   function onDraftKey(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      event.currentTarget.form?.requestSubmit();
-    }
+    const action = draftKeyAction({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing }, event.currentTarget.value);
+    if (action === "type") return;
+    event.preventDefault();
+    if (action === "send") event.currentTarget.form?.requestSubmit();
   }
 
   async function unlockAudio() {
@@ -2750,7 +2751,6 @@ export default function App() {
                 }
               }}
               onKeyDown={onDraftKey}
-              required
             />
             {cameraButton ? (
               <button
