@@ -69,10 +69,10 @@ export function touchClipsInOrder(agents: readonly AgentId[], locale: VoiceLocal
 type PassResult = "done" | "busy" | "skipped" | "full" | "stopped";
 
 /**
- * How long one answer from the voice server's /health stands for within a pass. A live render that could load
- * another model ends the pass anyway (it aborts the clip, or the hub isn't idle), and the next pass asks again.
+ * How long one answer from the voice server's /health stands for within a pass. Any live render (which could
+ * load another model) throws it away at once, so a pass never swaps models while the owner is trying a voice.
  */
-const LOADED_FRESH_MS = 30_000;
+const LOADED_FRESH_MS = 5_000;
 
 export function createTouchPrerender(deps: PrerenderDeps & { now?: () => number }) {
   const now = deps.now ?? Date.now;
@@ -100,13 +100,25 @@ export function createTouchPrerender(deps: PrerenderDeps & { now?: () => number 
    */
   async function pass(): Promise<{ result: PassResult; rendered: number }> {
     const locale = deps.houseLocale();
-    let rendered = 0;
-    // The voice server's /health is asked once per pass (again after LOADED_FRESH_MS), not before every clip.
+    // The voice server's /health is asked once per pass (again after LOADED_FRESH_MS, or after any live render),
+    // not before every clip.
     let known: { loaded: string | null | undefined; at: number } | null = null;
     const loadedModel = async () => {
       if (!known || now() - known.at >= LOADED_FRESH_MS) known = { loaded: await deps.loadedModel(), at: now() };
       return known.loaded;
     };
+    const forget = deps.onLive(() => {
+      known = null;
+    });
+    try {
+      return await clipsPass(locale, loadedModel);
+    } finally {
+      forget();
+    }
+  }
+
+  async function clipsPass(locale: VoiceLocale, loadedModel: () => Promise<string | null | undefined>): Promise<{ result: PassResult; rendered: number }> {
+    let rendered = 0;
     for (const clip of touchClipsInOrder(deps.agents, locale)) {
       if (deps.cached(clip)) continue;
       // Listening before the checks: live speech that starts while /health is asked is seen, not missed.

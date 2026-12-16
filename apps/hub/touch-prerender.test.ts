@@ -45,8 +45,33 @@ describe("touch pre-render", () => {
     const result = await prerender.pass();
     expect(result.result).toBe("done");
     expect(result.rendered).toBeGreaterThan(30);
-    // One second per clip: asked again only every 30 s of rendering.
-    expect(asked).toBe(Math.ceil(result.rendered / 30));
+    // One second per clip: asked again only every 5 s of rendering.
+    expect(asked).toBe(Math.ceil(result.rendered / 5));
+  });
+
+  it("asks again after any live render, so a pass never swaps the model the owner is trying", async () => {
+    let asked = 0;
+    let clips = 0;
+    const live = new Set<() => void>();
+    const counted = harness({
+      loadedModel: async () => {
+        asked += 1;
+        return "qwen";
+      },
+      render: async () => {
+        clips += 1;
+        // Live speech elsewhere that finished between two clips (the pass's own clip isn't aborted by it).
+        if (clips === 2) for (const listener of [...live]) listener();
+      },
+      onLive: (listener) => {
+        live.add(listener);
+        return () => live.delete(listener);
+      },
+    });
+    const prerender = createTouchPrerender({ ...counted.deps, now: () => 0 });
+    await prerender.pass();
+    // The clock never moves: without the live render it would ask once.
+    expect(asked).toBe(2);
   });
 
   it("renders every house-language line once, level one first, then has nothing left", async () => {
