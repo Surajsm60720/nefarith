@@ -276,5 +276,24 @@ class StatusShape(CacheTest):
         self.assertIsNone(clone["check"])
 
 
+
+class LaunchSecretTest(unittest.TestCase):
+    def test_the_hubs_token_goes_only_to_this_machine(self):
+        for url in ("http://127.0.0.1:8787", "http://localhost:8787", "http://[::1]:8787"):
+            self.assertTrue(models.is_loopback_url(url), url)
+        for url in ("http://192.168.1.5:8787", "https://studio.tail1234.ts.net", "http://127.0.0.1.evil.example"):
+            self.assertFalse(models.is_loopback_url(url), url)
+
+    def test_status_runs_isolated_as_the_mac_app_runs_it(self):
+        # `python -I` leaves this folder off the import path: nothing here may import a sibling module.
+        import subprocess
+
+        done = subprocess.run(
+            [sys.executable, "-I", str(Path(models.__file__)), "status", "--json", "--hub", "http://127.0.0.1:9"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        self.assertIn("root", json.loads(done.stdout))
+
 if __name__ == "__main__":
     unittest.main()

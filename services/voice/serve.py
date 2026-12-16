@@ -1303,7 +1303,16 @@ if __name__ == "__main__":
     token_file = Path(__file__).resolve().parents[2] / "data" / "voice-token"
     publish_token(token_file, VOICE_TOKEN)
     import atexit
+    import signal
 
     atexit.register(withdraw_token, token_file, VOICE_TOKEN)
+
+    def _stopped(signum: int, _frame: object) -> None:
+        # SIGTERM (the Mac app stopping it) skips atexit: take the token back, then end as SIGTERM always did.
+        withdraw_token(token_file, VOICE_TOKEN)
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(signal.SIGTERM, _stopped)
     print(f"Voice server on http://{HOST}:{PORT}", flush=True)
     server.serve_forever()

@@ -249,10 +249,20 @@ def launch_secret(env_name: str, file_name: str) -> Optional[str]:
         return None
 
 
+def is_loopback_url(url: str) -> bool:
+    """Whether `url` is this machine (127.0.0.1, ::1, localhost). Here, not imported from request_gate.py:
+    the Mac app runs this file with `python -I`, which leaves its folder off the import path."""
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "::1", "localhost")
+
+
 def designs_from_hub(url: str, timeout: float = 1.5) -> Optional[List[Dict[str, Any]]]:
     import urllib.request
-
-    from request_gate import is_loopback_url
 
     # The hub's launch secret goes only to this machine, never to a --hub somewhere else.
     token = launch_secret("NEF_LOCAL_TOKEN", "local-token") if is_loopback_url(url) else None
