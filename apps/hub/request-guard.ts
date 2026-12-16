@@ -17,8 +17,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
  *   refused, reads included, unless it is the owner opening a page by a link.
  *   So is an API request from a page on the same host at another port
  *   (`same-site`: a dev server or a router page on localhost:3000), reads
- *   included, unless its Origin is the development page (Vite on :5173, which
- *   proxies /api, so its own requests arrive same-origin anyway; NEF_DEV_ORIGIN).
+ *   included, unless its Origin is in NEF_DEV_ORIGIN (none by default: Vite on
+ *   :5173 proxies /api, so its own requests arrive same-origin).
  *   Loading the hub into a frame, embed or object is refused from anywhere but
  *   the hub's own pages (`Sec-Fetch-Dest`), and every answer says not to be
  *   framed (registerSecurityHeaders).
@@ -133,10 +133,9 @@ export function registerSecurityHeaders(app: FastifyInstance): void {
   });
 }
 
-/** The development page's origins (Vite), or NEF_DEV_ORIGIN's comma-separated list instead. */
+/** NEF_DEV_ORIGIN's comma-separated origins: pages on another port that may use the API. None by default. */
 export function devOriginsFromEnv(value: string | undefined): string[] {
-  const listed = (value ?? "").split(",").map((origin) => origin.trim().toLowerCase().replace(/\/+$/, "")).filter(Boolean);
-  return listed.length ? listed : ["http://127.0.0.1:5173", "http://localhost:5173"];
+  return (value ?? "").split(",").map((origin) => origin.trim().toLowerCase().replace(/\/+$/, "")).filter(Boolean);
 }
 
 export function registerRequestGuard(app: FastifyInstance, extraHosts: string[] = [], devOrigins: string[] = devOriginsFromEnv(process.env.NEF_DEV_ORIGIN)): void {
@@ -152,7 +151,7 @@ export function registerRequestGuard(app: FastifyInstance, extraHosts: string[] 
       return reply.code(403).send({ error: "Blocked a request from another website." });
     }
     // Another page on this host at another port (same-site): its fetch or <img> could otherwise read
-    // or start work here, since a site is the same whatever the port. The development page may.
+    // or start work here, since a site is the same whatever the port. Only NEF_DEV_ORIGIN's may.
     if (site === "same-site" && isApiPath(request)) {
       const from = typeof request.headers.origin === "string" ? request.headers.origin.trim().toLowerCase() : "";
       if (!dev.has(from)) return reply.code(403).send({ error: "Blocked a request from another page on this machine." });
