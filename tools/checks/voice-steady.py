@@ -48,12 +48,16 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "services" / "voice"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from baselines import LINES  # noqa: E402
-from models import reference_name, voices_dir  # noqa: E402
+from models import launch_secret, reference_name, voices_dir  # noqa: E402
 from pitch_probe import PROBES, moved, triples  # noqa: E402
 from render_guard import IRODORI_PACE, QWEN_PACE, _sentence_cuts, clause_breaks, ramp_pieces, spoken_len  # noqa: E402
 from steady import Band, judge  # noqa: E402
 
 RATE = 24000
+# A voice server the Mac app started wants its launch secret (services/voice/request_gate.py):
+# NEF_VOICE_TOKEN, else the hub's copy in data/voice-token. None for a server started by hand.
+VOICE_TOKEN = launch_secret("NEF_VOICE_TOKEN", "voice-token")
+JSON_HEADERS = {"content-type": "application/json", **({"x-nef-voice-token": VOICE_TOKEN} if VOICE_TOKEN else {})}
 # The server's piece layout for a streamed reply (serve.py PIECE_CHARS, FIRST_PIECE_CHARS[_JA]).
 PIECE_CHARS, FIRST_CHARS = 140, {"en": 40, "ja": 60}
 # serve.py FIRST_SPLIT_CHARS: an English first piece past this may split once at a clause break.
@@ -134,7 +138,7 @@ def baseline(base: str, design: dict, lang: str) -> tuple[float, Band]:
     server can't give one: judging against a guess would pass or fail her for nothing."""
     query = urllib.parse.urlencode({"lang": lang})
     request = urllib.request.Request(f"{base}/v1/voice/baseline?{query}", data=json.dumps({"design": design}).encode(),
-                                     headers={"content-type": "application/json"})
+                                     headers=JSON_HEADERS)
     try:
         with urllib.request.urlopen(request, timeout=400) as res:
             data = json.loads(res.read())
@@ -197,7 +201,7 @@ def speak_once(base: str, text: str, lang: str, design: dict, checked: bool = Tr
     if not checked:
         payload["steady"] = False
     body = json.dumps(payload).encode()
-    request = urllib.request.Request(f"{base}/v1/audio/stream", data=body, headers={"content-type": "application/json"})
+    request = urllib.request.Request(f"{base}/v1/audio/stream", data=body, headers=JSON_HEADERS)
     started = time.perf_counter()
     first = 0.0
     parts: list[bytes] = []

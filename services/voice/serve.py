@@ -35,6 +35,7 @@ CODE_ROOT = Path(__file__).resolve().parent
 if str(CODE_ROOT) not in sys.path:
     sys.path.insert(0, str(CODE_ROOT))
 from dsp import EdgeTrim, Shaper, clamp_delivery, median_f0  # noqa: E402
+from request_gate import refusal  # noqa: E402
 from render_guard import (  # noqa: E402
     TOKENS_PER_S,
     RenderCut,
@@ -111,6 +112,10 @@ _mx.set_cache_limit(int(mlx_cache_mb(os.environ.get("NEF_MLX_CACHE_MB")) * 1024 
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))
+# The Mac app's per-launch secret, shared with the hub (request_gate.py). Unset: no token is asked for.
+VOICE_TOKEN = os.environ.get("NEF_VOICE_TOKEN", "").strip()
+# What a client hears when a render fails inside: the details go to voice.log (log_failure).
+SERVER_ERROR = "The voice server couldn't do that. Details are in the voice log."
 LIMIT = 4096
 
 # Qwen3-TTS speaks at 24 kHz; Irodori is resampled to it.
@@ -1008,9 +1013,9 @@ class Handler(BaseHTTPRequestHandler):
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
-        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
             log_failure("stream", exc)
-            self._json(500, {"error": str(exc)})
+            self._json(500, {"error": SERVER_ERROR})
             return
         self.send_response(200)
         self.send_header("content-type", "audio/pcm")
@@ -1078,8 +1083,19 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status: int, payload: dict) -> None:
         self._send(status, json.dumps(payload).encode(), "application/json")
 
+    def _refused(self, method: str, path: str) -> bool:
+        """Answers a request request_gate.py refuses (wrong Host, a browser, no token, wrong type)."""
+        why = refusal(method, path, self.headers, PORT, VOICE_TOKEN)
+        if why is None:
+            return False
+        self.close_connection = True
+        self._json(why[0], {"error": why[1]})
+        return True
+
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        if self._refused("GET", path):
+            return
         if path in ("/health", "/v1/models"):
             refresh_downloads()
             self._json(
@@ -1148,8 +1164,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             text, heard, ms, wait_ms, detected = transcribe(samples, lang, prefer, names)
-        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
-            self._json(500, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
+            log_failure("transcribe", exc)
+            self._json(500, {"error": SERVER_ERROR})
             return
         self._json(200, {"text": text, "lang": heard, "ms": ms, "wait_ms": wait_ms, "detected": detected})
 
@@ -1192,9 +1209,9 @@ class Handler(BaseHTTPRequestHandler):
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
-        except Exception as exc:  # noqa: BLE001 — surface model errors to the caller
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
             log_failure("baseline", exc)
-            self._json(500, {"error": str(exc)})
+            self._json(500, {"error": SERVER_ERROR})
             return
         if baseline is None:
             self._json(503, {"error": "Her baseline couldn't be measured (see voice.log: voice-steady baseline failed)."})
@@ -1207,6 +1224,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        if self._refused("POST", path):
+            return
         if path == "/v1/voice/baseline":
             # Not counted as activity: it waits for the idle-time measurement it asked for.
             self._baseline()
@@ -1269,9 +1288,9 @@ class Handler(BaseHTTPRequestHandler):
         except SpeechRefused as refused:
             self._json(refused.status, {"error": str(refused)})
             return
-        except Exception as exc:  # noqa: BLE001 — surface model errors to the hub
+        except Exception as exc:  # noqa: BLE001 — the details go to voice.log
             log_failure("speech", exc)
-            self._json(500, {"error": str(exc)})
+            self._json(500, {"error": SERVER_ERROR})
             return
         wall_ms = str(round((time.perf_counter() - started) * 1000))
         self._send(200, body, "audio/wav", {"x-speech-ms": wall_ms, "x-speech-lang": lang, "x-speech-engine": used})

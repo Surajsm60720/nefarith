@@ -5,6 +5,7 @@ import { isLocalRequest } from "./devices.ts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { addressedAgents, SPOKEN_NAMES, spokenNames, wakePhrasesFrom } from "./address.ts";
 import type { Config } from "./config.ts";
+import { voiceAuthHeaders } from "./voice-auth.ts";
 import type { Db, Thread } from "./db.ts";
 import type { RunTurn } from "./run-turn.ts";
 import { lazySse } from "./sse.ts";
@@ -153,7 +154,7 @@ export function createTranscriber(cfg: Pick<Config, "kokoroUrl">, timeoutMs = TR
     try {
       res = await fetch(`${base}/v1/audio/transcribe?${params}`, {
         method: "POST",
-        headers: { "content-type": "audio/wav" },
+        headers: { "content-type": "audio/wav", ...voiceAuthHeaders() },
         body: new Uint8Array(wav),
         signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs),
       });

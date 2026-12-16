@@ -1,4 +1,5 @@
 import type { Config } from "./config.ts";
+import { voiceAuthHeaders } from "./voice-auth.ts";
 import type { SpeechDelivery, SpeechSegment, VoiceDesignRef } from "./delivery.ts";
 
 const TEXT_LIMIT = 4096;
@@ -168,7 +169,7 @@ function createLocalVoice(cfg: Config) {
       try {
         res = await fetch(`${base}/v1/audio/speech`, {
           method: "POST",
-          headers: { "content-type": "application/json", accept: "audio/wav" },
+          headers: { "content-type": "application/json", accept: "audio/wav", ...voiceAuthHeaders() },
           body: JSON.stringify({
             input,
             lang_code: langCode || "en",
@@ -234,7 +235,7 @@ function createLocalVoice(cfg: Config) {
       try {
         res = await fetch(`${base}/v1/audio/stream`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", ...voiceAuthHeaders() },
           body: JSON.stringify({
             input,
             lang_code: langCode || "en",
