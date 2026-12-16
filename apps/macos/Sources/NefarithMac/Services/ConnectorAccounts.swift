@@ -119,10 +119,6 @@ final class ConnectorAccounts {
         phases[connector.id] = .idle
     }
 
-    func dismissFailure(_ connector: HubConnector) {
-        if case .failed = phase(connector) { phases[connector.id] = .idle }
-    }
-
     private func run(_ connector: HubConnector) async throws {
         guard let name = connector.auth.provider, let base = providers[name] else { throw SignInError.notBuilt(connector.name) }
         let provider = base.scoped(connector.auth.scopes)

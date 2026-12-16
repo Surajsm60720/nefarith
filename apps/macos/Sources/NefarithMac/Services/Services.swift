@@ -300,7 +300,6 @@ struct VoiceHealth: Decodable, Equatable, Sendable {
     var qwen: String?
     var stt: String?
 
-    var ttsReady: Bool { ok }
     var qwenReady: Bool { qwen == "ready" }
     var sttReady: Bool { stt == "ready" }
 

@@ -66,7 +66,6 @@ struct VoiceItem: Decodable, Identifiable, Equatable, Sendable {
 
     var id: String { key }
     var isModel: Bool { kind == "model" }
-    var isInstalled: Bool { state == "installed" && check?.ok != false }
 }
 
 struct VoiceReferences: Decodable, Equatable, Sendable {
@@ -294,8 +293,6 @@ final class VoiceInstaller {
     var downloadBytes: Int64 {
         items.filter { !rowState($0).isReady }.reduce(0) { $0 + max(0, $1.bytesTotal - $1.bytesDone) }
     }
-
-    var rootURL: URL? { status.map { URL(fileURLWithPath: $0.root) } }
 
     // MARK: Doing
 

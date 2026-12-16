@@ -465,7 +465,7 @@ final class MediaWatch {
         }
         let others = AudioSources.now().sources
         let steps = talk.voiceEnded(players: players, volumes: volumes, others: others, running: { NSRunningApplication(processIdentifier: $0) != nil })
-        for step in steps { await carryOut(step, after: true) }
+        for step in steps { _ = await carryOut(step, after: true) }
     }
 
     /// Music and Spotify as they say now (the broadcasts may be stale, or not from the player at all).

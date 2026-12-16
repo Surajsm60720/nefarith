@@ -150,6 +150,11 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    /// Runs a script in the page without waiting for it (from async code too, where `await` would hold up the caller).
+    private func runScript(_ js: String) {
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     /// Visible and the window you're typing in: the page does the talking.
     var isFrontAndKey: Bool { NSApp.isActive && window?.isVisible == true && window?.isKeyWindow == true }
 
@@ -229,7 +234,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.installNativeScript()
-                self.webView.evaluateJavaScript(Self.replyBoxScript(self.model.prefs.replyBoxGlass), completionHandler: nil)
+                self.runScript(Self.replyBoxScript(self.model.prefs.replyBoxGlass))
                 self.observeReplyBox()
             }
         }
@@ -252,7 +257,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
                 guard let self else { return }
                 self.installNativeScript()
                 if self.model.theatreReady {
-                    self.webView.evaluateJavaScript(Self.stageModelScript(self.model.stageModel.decision), completionHandler: nil)
+                    self.runScript(Self.stageModelScript(self.model.stageModel.decision))
                 }
                 self.observeStageModel()
             }

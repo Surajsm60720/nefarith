@@ -400,7 +400,6 @@ struct Mcp: Decodable, Sendable, Equatable {
     var running: Bool = false
     /// "phone" when a paired phone last changed it (it's switched off until you save it here).
     var changedBy: String?
-    var changedAt: String?
 
     var onThisMac: Bool { transport == "stdio" }
     var changedOnPhone: Bool { changedBy == "phone" }

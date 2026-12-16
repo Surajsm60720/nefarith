@@ -108,8 +108,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         Task { @MainActor in self.item.menu = nil }
     }
 
-    func closePopover() { popover.close() }
-
     /// After the click that toggled it has finished tracking, or AppKit clears the highlight again.
     private func showPressed(_ open: Bool) {
         Task { @MainActor [weak self] in

@@ -26,7 +26,6 @@ struct SystemCommand: Equatable, Sendable {
         case focusOn = "focus_on", focusOff = "focus_off"
 
         var takesLevel: Bool { self == .volumeSet || self == .brightnessSet || self == .keyboardSet }
-        var isMedia: Bool { [.nowPlaying, .play, .pause, .next, .previous].contains(self) }
     }
 
     let op: Op

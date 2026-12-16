@@ -6,7 +6,6 @@ import SwiftUI
 enum Theme {
     static let night = Color(hex: 0x14121B)
     static let nightRaised = Color(hex: 0x1E1B28)
-    static let nightLine = Color(hex: 0x322E40)
     static let moon = Color(hex: 0xECE9F4)
     static let moonDim = Color(hex: 0xA29DB3)
 

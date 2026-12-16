@@ -85,18 +85,6 @@ enum LLMProvider: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    var keyHelpURL: URL? {
-        switch self {
-        case .anthropic: URL(string: "https://console.anthropic.com/settings/keys")
-        case .openai: URL(string: "https://platform.openai.com/api-keys")
-        case .openrouter: URL(string: "https://openrouter.ai/keys")
-        case .gemini: URL(string: "https://aistudio.google.com/apikey")
-        case .ollama: URL(string: "https://ollama.com/download")
-        case .lmstudio: URL(string: "https://lmstudio.ai")
-        case .custom: nil
-        }
-    }
-
     var keychainAccount: String { "llm.\(rawValue)" }
 }
 

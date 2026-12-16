@@ -638,7 +638,7 @@ final class NativeTalk {
             enabled: Self.prefetch,
             fetch: { index in
                 // Longer than the hub's own wait (90 s), so a held request ends with the hub's answer.
-                var request = URLRequest.hub("api/speech/\(id)/\(index)", timeout: 120)
+                let request = URLRequest.hub("api/speech/\(id)/\(index)", timeout: 120)
                 do {
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     return ClipResponse(bytes, response as? HTTPURLResponse)

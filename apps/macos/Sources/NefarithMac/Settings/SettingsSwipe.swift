@@ -10,7 +10,6 @@ struct PageHistory<Route: Hashable & Sendable>: Hashable, Sendable {
     /// Pages gone back from, the nearest last.
     private(set) var ahead: [Route] = []
 
-    var canGoBack: Bool { !path.isEmpty }
     var canGoForward: Bool { !ahead.isEmpty }
 
     mutating func push(_ route: Route) {
