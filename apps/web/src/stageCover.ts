@@ -28,3 +28,18 @@ export function onCoverChange(listener: () => void): () => void {
 if (typeof window !== "undefined") {
   window.addEventListener("nefarith:native", (event) => takeCoverMessage((event as CustomEvent).detail));
 }
+
+/**
+ * The frame loop loads the wanted companion's model: one isn't shown, loading
+ * or failed already, and the stage is in sight. A model freed while out of
+ * sight stays freed until the stage is seen again.
+ */
+export function shouldLoadModel(s: {
+  wantedId: string;
+  shownId: string | null;
+  loadingId: string | null;
+  failedId: string | null;
+  outOfSight: boolean;
+}): boolean {
+  return !s.outOfSight && s.wantedId !== s.shownId && s.wantedId !== s.loadingId && s.wantedId !== s.failedId;
+}

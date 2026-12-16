@@ -8,7 +8,7 @@ import { applyLife, lifeInput, StageLife } from "./live2d/life.ts";
 import { fillPost, rigCaps, rigExtras, rigFor, rigPost, rigValues, touchFrameFor } from "./live2d/rigs.ts";
 import { castModels, faceMatrix, Live2DModel, portraitMatrix, releaseShaders } from "./live2d/runtime.ts";
 import "./live2d/live2d.css";
-import { coveredByWindow, onCoverChange } from "./stageCover.ts";
+import { coveredByWindow, onCoverChange, shouldLoadModel } from "./stageCover.ts";
 import { MoodPicker, moodPickerEnabled } from "./MoodPicker.tsx";
 import { composeFace, MoodMixer } from "./moods.ts";
 import { approach, blinkWeight, musicGroove, nextBlinkIn, profileFor } from "./motion.ts";
@@ -816,7 +816,9 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       t += dt;
       const wanted = agentRef.current;
       if (failedId && wanted.id !== failedId) failedId = null;
-      if (gl && wanted.id !== shownId && wanted.id !== loadingId && wanted.id !== failedId && !gl.isContextLost()) swapTo(wanted);
+      if (gl && !gl.isContextLost() && shouldLoadModel({ wantedId: wanted.id, shownId, loadingId, failedId, outOfSight: outOfSight() })) {
+        swapTo(wanted);
+      }
       if (!haru || !mvp || !gl) return;
 
       const { emotion: emotionNow, activity: state } = live.current;
