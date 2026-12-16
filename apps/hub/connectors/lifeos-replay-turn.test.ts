@@ -717,6 +717,18 @@ describe("16 Dec, a real-model run, replayed", { timeout: 30_000 }, () => {
     assert.equal(startsLifeosAdd("LifeOSに何が入ってる？"), false);
   });
 
+  it("the second run's 「…をLifeOSに追加して」 with no call: she's sent back to make it", async () => {
+    const { script, hub, db, thread, rounds, pending } = realRun("japanese-nocall", "yuri");
+    const call: ToolCall = { id: "toolu_nocall", name: "lifeos_add_event", input: { title: "3.0予告", category: "game", subCategory: "Wuthering Waves", eventType: "livestream", start: "2026-12-19T20:00", durationSeconds: 3600, recurrence: null, notifications: [] } };
+    script.push({ calls: [], words: "mood calm 0.4\n鳴潮の3.0予告ね、土曜の夜8時から1時間、一回きりで追加するわ。このまま入れていいかしら？", thenCalls: [call] });
+    await hub.runTurn({ thread: db.getThread(thread.id)!, content: "土曜日の夜8時から1時間、鳴潮の生放送「3.0予告」をLifeOSに追加して。一回きり、通知なし", source: "typed", speak: false, emit: () => {} });
+    const asked = hub.endTurns.at(-1) as { note: string; requireTool: boolean };
+    assert.equal(asked.requireTool, true);
+    assert.match(asked.note, /Nothing was sent to LifeOS: you made no call in this reply\. Call lifeos_add_event now/);
+    assert.equal(rounds.at(-1)!.results[0]!.status, "pending");
+    assert.equal(pending().length, 1);
+  });
+
   it("in Japanese, the hub's read-back (when hers is missing) is Japanese and asks once", async () => {
     const { say, sent } = realRun("japanese-hub", "yuri");
     const asked = await say(

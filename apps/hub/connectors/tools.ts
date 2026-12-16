@@ -393,6 +393,11 @@ export function createConnectorToolbox(args: {
      */
     /** Her line while a LifeOS event is being filled in (or they just asked to add one). */
     lifeosLine: () => lifeos.line(args.connectors),
+    /** Her line told her to call lifeos_add_event this turn (they asked to add an event, or answered her question about one). */
+    lifeosCallDue(): boolean {
+      const line = lifeos.line(args.connectors);
+      return Boolean(line && /call lifeos_add_event/i.test(line));
+    },
     /**
      * Their answer to a change she read back, settled by the hub when it isn't a yes it ran (gateway
      * `settleAnswer`): her line says what became of it in plain terms, and that there's nothing to confirm.

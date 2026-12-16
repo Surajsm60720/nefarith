@@ -365,6 +365,9 @@ const LOOKUP_NOTE =
  */
 const CHANGE_NOTE =
   "[context] Nothing was queued or changed: no connector call in this reply did it, so what you said about a change isn't so. Only connector_invoke (or lifeos_add_event) takes a change; the hub reads it back and asks for their yes itself. Call connector_invoke now for what they asked (an event by its title and day; no id needed); don't say anything before the call.";
+/** Asked to add a LifeOS event, she made no call. */
+const LIFEOS_CALL_NOTE =
+  "[context] Nothing was sent to LifeOS: you made no call in this reply. Call lifeos_add_event now with what they've said about the event (leave out anything they didn't say); the hub answers with the one question to ask, or reads it back. Don't say anything before the call.";
 /** Her tool log's name for the hub's own run of a yes. */
 const HUB_CONFIRM = "connector_confirm (hub)";
 /** Said after her words when a change she claimed had nothing behind it. */
@@ -1334,6 +1337,13 @@ export function createSpeakerTurn(deps: SpeakerTurnDeps) {
             emitStep(reader.flush());
             return { note: CHANGE_NOTE, requireTool: true as const };
           }
+        }
+        // 16 Dec, a real-model run: 「…をLifeOSに追加して」, and she wrote her own read-back with no call. Asked to
+        // add a LifeOS event (or answering her question about one) with no call at all: one forced pass to make it.
+        if (!lookupPass && connectorsBox.calls() === 0 && !connectorsBox.hubRan() && connectorsBox.lifeosCallDue()) {
+          lookupPass = true;
+          emitStep(reader.flush());
+          return { note: LIFEOS_CALL_NOTE, requireTool: true as const };
         }
         if (!lookupPass && connectorsLine && connectorsBox.calls() === 0 && (promisesLookup(saidSoFar) || deniesConnectorAbility(saidSoFar))) {
           lookupPass = true;
