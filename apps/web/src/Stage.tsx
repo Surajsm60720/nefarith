@@ -13,6 +13,9 @@ import { isMostlyJapanese } from "./text.ts";
 import type { Visemes } from "./visemes.ts";
 
 // Each companion's 2D model; the Live2D runtime loads with this chunk.
+/** Out of sight this long (the window closed or covered), her model is freed until the stage is seen again. */
+const RELEASE_HIDDEN_MS = 2 * 60_000;
+
 const Live2DStage = lazy(async () => {
   const mod = await import("./Live2DStage.tsx");
   return { default: mod.Live2DStage };
@@ -198,6 +201,7 @@ export function Stage({
                 onStatus={onStageStatus}
                 onTouch={onTouch}
                 onGesture={onGesture}
+                releaseHiddenMs={RELEASE_HIDDEN_MS}
               />
             </Suspense>
           ) : agent && figure === "missing" ? (

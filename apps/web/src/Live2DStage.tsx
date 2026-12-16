@@ -64,6 +64,12 @@ type Props = {
   onTouch?: (touch: StageTouch) => void;
   /** Called inside the press itself (pointerdown and pointerup), so the page can unlock sound there. */
   onGesture?: () => void;
+  /**
+   * Out of sight this long (window closed, hidden or covered), her model and its textures are freed
+   * for the speech engines; she loads again, from memory, when the stage is seen. The last frame
+   * stays up meanwhile. Off when not given.
+   */
+  releaseHiddenMs?: number;
 };
 
 /** Time between frames while she's busy (60 a second) and once she's calm (30), on any display rate. */
@@ -109,7 +115,7 @@ function fakeMouth(t: number): Mouth {
  * the first time), the outgoing one stays drawn until it's ready, then its
  * textures are released, so only one model is ever on the GPU.
  */
-export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture }: Props) {
+export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch, onGesture, releaseHiddenMs }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const live = useRef({ emotion, activity });
   const voiceRef = useRef(voice);
@@ -361,13 +367,19 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
     canvas.addEventListener("webglcontextlost", onLost);
     canvas.addEventListener("webglcontextrestored", onRestored);
 
+    /** Her model was freed while the stage was out of sight (releaseHiddenMs). */
+    let released = false;
+    let releaseTimer = 0;
+
     /** Load whoever holds the stage; the previous model keeps drawing until hers is ready. */
     function swapTo(who: CastAgent) {
       if (!gl || loadingId === who.id) return;
       loadingId = who.id;
       const requested = performance.now();
       const cold = !seen.has(who.id);
-      if (!haru) report("loading", `Loading ${who.displayName} (Live2D)…`);
+      // Back from being freed while out of sight: her last frame is still up, so no loading mark.
+      if (!haru && !released) report("loading", `Loading ${who.displayName} (Live2D)…`);
+      released = false;
       castModels()
         .then((models) => {
           const entry = models.get(who.id);
@@ -419,6 +431,23 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
 
     if (!gl) report("error", "WebGL isn't available for the Live2D stage.");
     else swapTo(agentRef.current);
+
+    // Out of sight for a while: free her model and textures (hundreds of MB on the GPU). Nothing is
+    // drawn while hidden anyway; the frame loop loads her again on the first frame back.
+    const onVisibility = () => {
+      window.clearTimeout(releaseTimer);
+      if (!releaseHiddenMs || !document.hidden) return;
+      releaseTimer = window.setTimeout(() => {
+        if (disposed || !document.hidden || !haru) return;
+        haru.release();
+        haru = null;
+        shownId = null;
+        loadingId = null;
+        released = true;
+      }, releaseHiddenMs);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    onVisibility();
 
     // Smoothed state, so nothing snaps.
     const smoothed: Record<string, number> = { breathRate: 1 };
@@ -885,6 +914,8 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       mount.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("blur", onAway);
       document.removeEventListener("visibilitychange", onAway);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearTimeout(releaseTimer);
       canvas.removeEventListener("webglcontextlost", onLost);
       canvas.removeEventListener("webglcontextrestored", onRestored);
       haru?.release();
@@ -893,7 +924,7 @@ export function Live2DStage({ agent, emotion, voice, activity, onStatus, onTouch
       gl?.getExtension("WEBGL_lose_context")?.loseContext();
       if (canvas.parentElement === mount) mount.removeChild(canvas);
     };
-  }, [picker, attempt]);
+  }, [picker, attempt, releaseHiddenMs]);
 
   return (
     <div className="stage-model" data-status={status} data-renderer="live2d">
