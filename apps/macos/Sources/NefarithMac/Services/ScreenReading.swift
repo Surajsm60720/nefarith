@@ -85,14 +85,33 @@ enum ScreenReading {
 
     /// The screen's text in reading order, or nil when none was read, it failed, or it took over `seconds`
     /// (the request is cancelled then and the picture goes without it).
+    ///
+    /// Vision blocks its thread while it reads, so it runs on a GCD queue, not Swift's small task pool.
     nonisolated static func text(in image: CGImage, seconds: Double = textSeconds) async -> String? {
         let request = RequestBox(textRequest())
-        do {
-            let lines = try await MacCapture.within(seconds) { try recognize(image, request: request.request) }
-            return joined(ordered(lines))
-        } catch {
-            request.request.cancel()
-            return nil
+        let lines: [ReadLine]? = await withCheckedContinuation { continuation in
+            let reply = Reply(continuation)
+            DispatchQueue.global(qos: .userInitiated).async { reply.finish(try? recognize(image, request: request.request)) }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
+                request.request.cancel()
+                reply.finish(nil)
+            }
+        }
+        return lines.flatMap { joined(ordered($0)) }
+    }
+
+    /// Answers once: with the lines, or with nothing when the deadline came first.
+    private final class Reply: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<[ReadLine]?, Never>?
+        init(_ continuation: CheckedContinuation<[ReadLine]?, Never>) { self.continuation = continuation }
+
+        func finish(_ lines: [ReadLine]?) {
+            let waiting = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(returning: lines)
         }
     }
 

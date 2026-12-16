@@ -164,7 +164,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let set = NSSelectorFromString("_setEnabled:forFeature:")
         guard (WKPreferences.self as AnyObject).responds(to: list), preferences.responds(to: set),
               let features = (WKPreferences.self as AnyObject).perform(list)?.takeUnretainedValue() as? [NSObject],
-              let feature = features.first(where: { $0.value(forKey: "key") as? String == "PreferPageRenderingUpdatesNear60FPSEnabled" })
+              // `value(forKey:)` on a missing property raises an exception Swift can't catch: ask first.
+              let feature = features.first(where: { $0.responds(to: NSSelectorFromString("key")) && $0.value(forKey: "key") as? String == "PreferPageRenderingUpdatesNear60FPSEnabled" })
         else { return }
         typealias SetEnabled = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
         unsafeBitCast(preferences.method(for: set), to: SetEnabled.self)(preferences, set, false, feature)
@@ -193,25 +194,35 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
 
     /// macOS calls a window visible while any of it shows, so the theatre behind another app's window
     /// of the same size (rounded corners peek out) kept WebKit drawing her stage at full rate for
-    /// nobody: about 40 % of the CPU across the app and WebKit, under 1 % once stopped (16 Dec). While the app is in the background and the theatre is on screen,
-    /// every 1.5 s: does one ordinary window above cover all but its edges? Then the page stops the
-    /// stage, its last frame staying up (`covered`), and the app says reminders itself.
+    /// nobody: about 40 % of the CPU across the app and WebKit, under 1 % once stopped (16 Dec).
+    /// While the app is in the background and the theatre is on screen, every 1.5 s: does one ordinary
+    /// window above cover all but its edges? Then the page stops the stage, its last frame staying up
+    /// (`covered`), and the app says reminders itself. Once covered it looks every 0.5 s, so she's
+    /// back soon after the window over her moves away. A see-through window (a terminal with a
+    /// transparent background) still counts as covering: macOS doesn't say whether a window's
+    /// content is opaque.
     private func watchCover() {
         let watch = model.theatreReady && !NSApp.isActive && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
         if watch {
             guard coverTimer == nil else { return }
-            let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.checkCover() }
-            }
-            timer.tolerance = 0.5
-            RunLoop.main.add(timer, forMode: .common)
-            coverTimer = timer
+            startCoverTimer()
             checkCover()
         } else {
             coverTimer?.invalidate()
             coverTimer = nil
             setCovered(false)
         }
+    }
+
+    private func startCoverTimer() {
+        coverTimer?.invalidate()
+        let interval = coveredByWindow ? 0.5 : 1.5
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkCover() }
+        }
+        timer.tolerance = interval / 3
+        RunLoop.main.add(timer, forMode: .common)
+        coverTimer = timer
     }
 
     private func checkCover() {
@@ -246,6 +257,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     private func setCovered(_ on: Bool) {
         guard on != coveredByWindow else { return }
         coveredByWindow = on
+        // Look more often while covered, to notice her uncovered quickly.
+        if coverTimer != nil { startCoverTimer() }
         if model.theatreReady { runScript("window.dispatchEvent(new CustomEvent('nefarith:native', { detail: { type: 'covered', on: \(on) } }))") }
         syncReminderFlags()
     }
