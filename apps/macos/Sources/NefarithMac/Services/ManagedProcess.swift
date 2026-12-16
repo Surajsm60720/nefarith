@@ -51,10 +51,8 @@ final class ManagedProcess: @unchecked Sendable {
         }
         let stamp = "\n--- \(Date().formatted(.iso8601)) start \(name) ---\n"
         log?.write(Data(stamp.utf8))
-        // The child starts with umask 077, so what the hub and the voice server write (the database,
-        // saved speech, model caches) is the owner's alone. Set only around the spawn, which copies it.
-        let previous = umask(0o077)
-        defer { umask(previous) }
+        // No umask here: the hub keeps its data folder 0700 and its database 0600 itself (apps/hub/file-modes.ts),
+        // and the voice server its token 0600, while files the owner asked for keep their usual modes.
         try process.run()
     }
 

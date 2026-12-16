@@ -398,6 +398,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
         let url = model.services.theatreURL
         guard loadedURL != url else { return }
         loadedURL = url
+        bridge.theatre = url
         model.theatreReady = false
         pageSwipes = SwipeAllowance()
         syncReminderFlags(force: true)
@@ -630,6 +631,9 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
     /// WebKit delegates; kept separate so the controller isn't retained by WebKit.
     private final class Bridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         weak var owner: TheatreWindowController?
+        /// The page the stage loads (the hub, or Vite in development): the only origin that may use the mic
+        /// and camera or replace the stage in place. Another server on this Mac is just another site.
+        var theatre: URL?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any] else { return }
@@ -648,7 +652,7 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             MainActor.assumeIsolated { owner?.reload() }
         }
 
-        /// The page may use the mic and camera only when it's our own local hub.
+        /// The page may use the mic and camera only when it's the stage's own page (exact scheme, host and port).
         func webView(
             _ webView: WKWebView,
             requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -656,7 +660,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             type: WKMediaCaptureType,
             decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
         ) {
-            decisionHandler(Self.isLocal(origin.host) ? .grant : .deny)
+            let ours = theatre.map { Self.sameOrigin(scheme: origin.protocol, host: origin.host, port: origin.port, as: $0) } ?? false
+            decisionHandler(ours && frame.isMainFrame ? .grant : .deny)
         }
 
         /// Links to anywhere else open in the default browser.
@@ -670,7 +675,8 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
                 decisionHandler(.download)
                 return
             }
-            if let url = action.request.url, let host = url.host(), !Self.isLocal(host), url.scheme?.hasPrefix("http") == true {
+            // Only the stage's own page loads in place; any other http address (another local port included) opens in the browser.
+            if let url = action.request.url, url.scheme?.hasPrefix("http") == true, !(theatre.map { Self.sameOrigin(url, as: $0) } ?? false) {
                 NSWorkspace.shared.open(url)
                 decisionHandler(.cancel)
                 return
@@ -760,7 +766,27 @@ final class TheatreWindowController: NSWindowController, NSWindowDelegate {
             return nil
         }
 
-        static func isLocal(_ host: String) -> Bool { host == "127.0.0.1" || host == "localhost" || host == "::1" }
+        static func sameOrigin(_ url: URL, as theatre: URL) -> Bool { TheatreOrigin.same(url, as: theatre) }
+
+        static func sameOrigin(scheme: String, host: String, port: Int, as theatre: URL) -> Bool {
+            TheatreOrigin.same(scheme: scheme, host: host, port: port, as: theatre)
+        }
+    }
+}
+
+/// The stage's own page, by exact origin: what may use the mic and camera and load in place.
+enum TheatreOrigin {
+    /// Same scheme, host and port as the stage's page (a missing port is the scheme's default).
+    nonisolated static func same(_ url: URL, as theatre: URL) -> Bool {
+        same(scheme: url.scheme ?? "", host: url.host() ?? "", port: url.port ?? 0, as: theatre)
+    }
+
+    nonisolated static func same(scheme: String, host: String, port: Int, as theatre: URL) -> Bool {
+        func normal(_ scheme: String, _ port: Int) -> Int { port != 0 ? port : (scheme == "https" ? 443 : 80) }
+        let wanted = (theatre.scheme ?? "").lowercased()
+        return scheme.lowercased() == wanted
+            && host.lowercased() == (theatre.host() ?? "").lowercased()
+            && normal(scheme.lowercased(), port) == normal(wanted, theatre.port ?? 0)
     }
 }
 

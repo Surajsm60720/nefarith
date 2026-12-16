@@ -272,6 +272,36 @@ struct HubConnector: Decodable, Sendable, Identifiable, Equatable {
     var sync: Sync?
     /// An MCP server you added: how it runs and every tool it listed (nil for every other connector).
     var mcp: Mcp?
+    /// The linked device that added it (from a file or as an MCP server), if one did.
+    var addedByDevice: String?
+    /// What a phone (or a paired browser) asked for and you haven't confirmed: nothing of it applies until then.
+    var held: Held?
+
+    struct Held: Decodable, Sendable, Equatable {
+        var enabled: Bool?
+        var allowChanges: Bool?
+        var config: [String: String]?
+        var device: String?
+        var deviceName: String?
+        let at: String
+    }
+
+    /// "Suraj's iPhone wants to switch GitHub on and set Prometheus data source to prom-main."
+    nonisolated static func heldSummary(_ held: Held, name: String, fields: [Field]) -> String {
+        var parts: [String] = []
+        if held.enabled == true { parts.append("switch \(name) on") }
+        if held.allowChanges == true { parts.append("let her make changes through it") }
+        for (key, value) in (held.config ?? [:]).sorted(by: { $0.key < $1.key }) {
+            let label = fields.first { $0.key == key }?.label ?? key
+            parts.append(value.isEmpty ? "clear \(label)" : "set \(label) to \(value)")
+        }
+        let what: String = switch parts.count {
+        case 0: "change \(name)"
+        case 1: parts[0]
+        default: parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
+        }
+        return "\(HeldSource.who(device: held.device, deviceName: held.deviceName)) wants to \(what)."
+    }
 
     /// An MCP server you added in Settings.
     var isMcp: Bool { mcp != nil }
@@ -350,6 +380,7 @@ extension HubConnector {
     private enum CodingKeys: String, CodingKey {
         case id, name, blurb, enabled, status, statusText, secrets, config, actions, lastUsedAt, lastError
         case category, icon, docs, auth, allowChanges, askFirst, accounts, plugin, folders, sync, mcp
+        case addedByDevice, held
     }
 
     /// An older hub sends none of the newer fields; those read as their defaults.
@@ -377,6 +408,8 @@ extension HubConnector {
         folders = try? c.decodeIfPresent([Folder].self, forKey: .folders)
         sync = try? c.decodeIfPresent(Sync.self, forKey: .sync)
         mcp = try? c.decodeIfPresent(Mcp.self, forKey: .mcp)
+        addedByDevice = try? c.decodeIfPresent(String.self, forKey: .addedByDevice)
+        held = try? c.decodeIfPresent(Held.self, forKey: .held)
     }
 }
 

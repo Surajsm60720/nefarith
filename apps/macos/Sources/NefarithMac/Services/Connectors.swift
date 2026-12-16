@@ -41,6 +41,8 @@ protocol ConnectorHub: Sendable {
     func testMcpServer(_ id: String) async throws -> McpTestResult
     /// `PATCH /api/connectors/mcp/:id/tools`: a tool on or off, or how it asks.
     func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws
+    /// `POST /api/connectors/:id/held`: Confirm or Discard what a phone asked for; `at` is the change shown.
+    func decideHeld(_ id: String, confirm: Bool, at: String) async throws
 }
 
 extension ConnectorHub {
@@ -52,6 +54,8 @@ extension ConnectorHub {
     func editMcpServer(_ id: String, _ draft: McpDraft) async throws -> HubConnector { throw HubClient.Failure(message: "No MCP servers here.") }
     func testMcpServer(_ id: String) async throws -> McpTestResult { throw HubClient.Failure(message: "No MCP servers here.") }
     func setMcpTool(_ id: String, tool: String, enabled: Bool?, ask: String?) async throws { throw HubClient.Failure(message: "No MCP servers here.") }
+    /// Stand-ins that hold nothing for a phone.
+    func decideHeld(_ id: String, confirm: Bool, at: String) async throws { throw HubClient.Failure(message: "Nothing is waiting.") }
 
     /// A built-in's tokens: no install.
     func putSecrets(_ id: String, _ values: [String: String?]) async throws {
@@ -313,6 +317,17 @@ final class ConnectorsModel {
     }
 
     func allowsChanges(_ connector: HubConnector) -> Bool { pendingChanges[connector.id] ?? connector.allowChanges }
+
+    /// Confirm or Discard what a phone asked for (HubConnector.held). Throws the hub's words, for the card.
+    func decideHeld(_ connector: HubConnector, confirm: Bool) async throws {
+        guard let held = connector.held else { return }
+        defer { Task { await refresh() } }
+        do {
+            try await hub.decideHeld(connector.id, confirm: confirm, at: held.at)
+        } catch let refusal as ConnectorHubRefusal {
+            throw HubClient.Failure(message: refusal.message)
+        }
+    }
 
     /// "Allow changes": drafts and writes may run. Only this app can turn it on.
     func setAllowChanges(_ connector: HubConnector, _ on: Bool) async {
@@ -826,6 +841,10 @@ struct LiveConnectorHub: ConnectorHub {
 
     func removeConnector(_ id: String) async throws {
         try await send("DELETE", "api/connectors/\(id)", nil)
+    }
+
+    func decideHeld(_ id: String, confirm: Bool, at: String) async throws {
+        try await send("POST", "api/connectors/\(id)/held", ["confirm": confirm, "at": at])
     }
 
     func addFolder(_ path: String, write: Bool) async throws {

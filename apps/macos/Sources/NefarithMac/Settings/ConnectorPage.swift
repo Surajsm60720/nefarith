@@ -14,6 +14,18 @@ struct ConnectorPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             header
+            if let held = connector.held {
+                HeldChangeCard(
+                    caption: HeldSource.caption(device: held.device),
+                    summary: HubConnector.heldSummary(held, name: connector.name, fields: connector.config),
+                    note: "Nothing of this applies until you confirm. Confirm only if you asked for it yourself."
+                ) {
+                    EmptyView()
+                } decide: { confirm in
+                    try await connectors.decideHeld(connector, confirm: confirm)
+                }
+                .id(held.at)
+            }
             if connector.auth.isOAuth {
                 AccountCard(connectors: connectors, connector: connector)
             }

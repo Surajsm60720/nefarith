@@ -454,6 +454,7 @@ private struct ConnectorRowState: View {
 enum ConnectorSummary {
     /// `calendar`: this Mac's Calendar access, for Apple Calendar (nil for the others).
     nonisolated static func line(_ connector: HubConnector, on: Bool, calendar: CalendarAccess? = nil) -> String {
+        if connector.held != nil { return "Waiting for you to confirm" }
         guard on else { return "Off" }
         if let calendar, !calendar.granted, connector.status != "master_off" { return calendar.line }
         switch connector.status {

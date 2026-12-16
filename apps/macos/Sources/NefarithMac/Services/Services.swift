@@ -85,13 +85,21 @@ final class Services {
         if hubProcess?.isRunning == true || hub == .attached || hub == .starting { return }
         hub = .starting
         if let health = await Self.hubIdentity() {
-            // Ours from a previous run that crashed: replace it so it picks up current keys.
-            if health.launcher == "mac", let pid = health.pid, pid == defaults.integer(forKey: "hub.lastPid") {
-                kill(pid_t(pid), SIGTERM)
-                try? await Task.sleep(for: .seconds(1))
-            } else {
+            if health.launcher == "mac" {
+                // Ours from before (a restart, or a run that crashed): replace it so it has this launch's secrets
+                // and current keys. Another launch's ends with its app (NEF_PARENT_PID) within two seconds.
+                if let pid = health.pid, pid == defaults.integer(forKey: "hub.lastPid") { kill(pid_t(pid), SIGTERM) }
+                guard await Self.gone(pid: health.pid, url: Self.hubURL.appending(path: "api/agents")) else {
+                    hub = .failed("Another copy of Nefarith is running the hub. Quit it, then open Nefarith again.")
+                    return
+                }
+            } else if await Self.hubAccepts() {
+                // Started in Terminal (npm run dev): it has no launch secret, so it takes this app's requests.
                 hub = .attached
                 theatreURL = await Self.reachable(Self.viteURL) ? Self.viteURL : Self.hubURL
+                return
+            } else {
+                hub = .failed("A hub started elsewhere is on port 8787 and doesn't accept this app. Stop it, then open Nefarith again.")
                 return
             }
         }
@@ -137,7 +145,8 @@ final class Services {
         hubProcess = process
         defaults.set(Int(process.pid), forKey: "hub.lastPid")
         for _ in 0..<60 {
-            if await Self.reachable(Self.hubURL.appending(path: "api/agents")) {
+            // Up means it takes this launch's secret: a hub still stopping (or anyone else's) answers 401.
+            if await Self.hubAccepts() {
                 hub = .running
                 theatreURL = Self.hubURL
                 return
@@ -204,9 +213,19 @@ final class Services {
         voice = .starting
         if await Self.reachable(Self.voiceURL.appending(path: "health")) {
             guard attempt == voiceStart else { return }
-            voice = .attached
-            voiceHealth = await VoiceHealth.fetch()
-            return
+            // One started in Terminal asks for no token; one from an earlier launch wants that launch's and
+            // ends with its app within two seconds: wait for it, then start ours.
+            if await Self.voiceAccepts() {
+                voice = .attached
+                voiceHealth = await VoiceHealth.fetch()
+                return
+            }
+            guard await Self.gone(pid: nil, url: Self.voiceURL.appending(path: "health")) else {
+                guard attempt == voiceStart else { return }
+                voice = .failed("A voice server that doesn't accept this app is on port 8792. Stop it, then open Nefarith again.")
+                return
+            }
+            guard attempt == voiceStart else { return }
         }
         let python = repo.appending(path: "tmp/kokoro/venv/bin/python")
         guard FileManager.default.isExecutableFile(atPath: python.path) else {
@@ -290,6 +309,35 @@ final class Services {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return HubIdentity() }
         return (try? JSONDecoder().decode(HubIdentity.self, from: data)) ?? HubIdentity()
+    }
+
+    /// Does the hub on :8787 take this launch's secret? (Ours, or one with none: started in Terminal.)
+    static func hubAccepts() async -> Bool {
+        var request = URLRequest(url: hubURL.appending(path: "api/agents"), timeoutInterval: 1.5)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.addLocalToken()
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// Does the voice server on :8792 take this launch's token? Any path past its gate says (a 404 is fine).
+    static func voiceAccepts() async -> Bool {
+        var request = URLRequest(url: voiceURL.appending(path: "v1/launch-check"), timeoutInterval: 1.5)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(LaunchSecrets.voice, forHTTPHeaderField: LaunchSecrets.voiceHeader)
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return status != 401 && status != 403
+    }
+
+    /// Waits up to 10 s for a process (when its pid is known) to end and `url` to stop answering.
+    static func gone(pid: Int?, url: URL) async -> Bool {
+        for _ in 0..<40 {
+            let exited = pid.map { kill(pid_t($0), 0) != 0 && errno == ESRCH } ?? true
+            if exited, !(await reachable(url)) { return true }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return false
     }
 
     static func reachable(_ url: URL) async -> Bool {

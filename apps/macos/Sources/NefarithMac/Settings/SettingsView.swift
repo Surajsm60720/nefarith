@@ -614,6 +614,7 @@ private struct VoicePane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
+            PendingSpeechCard()
             VoicesPanel()
             SpeechPanel(showsCache: true)
             TalkOverCard()

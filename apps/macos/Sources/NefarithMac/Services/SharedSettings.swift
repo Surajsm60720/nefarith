@@ -34,12 +34,22 @@ struct HubSettings: Decodable, Sendable {
     /// The voice clip cache on disk, in MB. Missing on a hub from before it.
     let voiceCacheMB: ResolvedInt?
     /// A chat server sent from a phone or a page, waiting for Confirm here (PendingChatCard).
+    /// `device` is nil when a page in a browser on this Mac sent it.
     struct PendingChat: Decodable, Equatable, Sendable {
         let value: ChatChoice
+        var device: String? = nil
         let deviceName: String?
-        let at: String?
+        let at: String
     }
     let chatPending: PendingChat?
+    /// Speech through a service outside the Mac (ElevenLabs), sent from a phone or a page (PendingSpeechCard).
+    struct PendingSpeech: Decodable, Equatable, Sendable {
+        let value: String
+        var device: String? = nil
+        let deviceName: String?
+        let at: String
+    }
+    let speechPending: PendingSpeech?
 }
 
 /// Saved speech: touch lines on disk, replies in memory.
@@ -123,13 +133,15 @@ enum SharedSettings {
         try await send(try JSONEncoder().encode(["chat": choice]))
     }
 
-    /// Confirm (or discard) a chat server a phone sent (`POST /api/settings/chat-pending`).
-    static func decidePendingChat(confirm: Bool) async throws {
-        var request = URLRequest.hub("api/settings/chat-pending", timeout: 4, method: "POST")
-        request.json(["confirm": confirm])
+    /// Confirm (or discard) a chat server or speech service a phone or a page sent (`POST /api/settings/pending`).
+    /// `at` is the held change's own stamp: one sent since (409) is refused, so a click never confirms it unseen.
+    static func decidePending(_ setting: String, confirm: Bool, at: String) async throws {
+        var request = URLRequest.hub("api/settings/pending", timeout: 4, method: "POST")
+        request.json(["setting": setting, "confirm": confirm, "at": at])
         let (_, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 404 { return }
+        if status == 409 { throw HubClient.Failure(message: "It changed since you looked. Check it again, then confirm.") }
         guard (200..<300).contains(status) else { throw HubClient.Failure(message: "The hub didn't take that (\(status)).") }
     }
 

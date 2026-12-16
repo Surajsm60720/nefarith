@@ -2,9 +2,12 @@ import Foundation
 import Security
 
 /// Secrets made fresh at every launch and handed to the hub and the voice server this app starts
-/// (Services.swift), so another process or another macOS user on this Mac can't use them by
-/// connecting to 127.0.0.1. Never written to disk by the app and never logged; the hub keeps a 0600
-/// copy in its data folder for the repo's own check scripts (apps/hub/file-modes.ts).
+/// (Services.swift), so connecting to 127.0.0.1 isn't enough: another macOS user on this Mac, a web
+/// page in a browser, and a sandboxed app can't use them. A program running unsandboxed as the owner
+/// can still read the 0600 copies, as it can read the database itself; the secrets don't guard against
+/// that. Never written to disk by the app and never logged; the hub (local-token) and the voice server
+/// (voice-token) keep a 0600 copy in the 0700 data folder for a hub started in Terminal and the repo's
+/// own check scripts.
 ///
 /// - `local`: the hub's NEF_LOCAL_TOKEN. Every native request carries it as `x-nef-local-token`
 ///   (URLRequest.hub and the few requests built by hand); the stage page carries it as the
@@ -17,6 +20,7 @@ enum LaunchSecrets {
 
     nonisolated static let localHeader = "x-nef-local-token"
     nonisolated static let localCookie = "nef_local"
+    nonisolated static let voiceHeader = "x-nef-voice-token"
 
     /// The stage page's cookie for `url` (the hub, or Vite proxying to it): HttpOnly, so the page's
     /// scripts never see it, and SameSite=Strict, so no other site's request carries it.
