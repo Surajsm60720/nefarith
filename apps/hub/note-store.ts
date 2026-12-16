@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { ftsQuery } from "./memory-store.ts";
+import { ftsQuery, likePattern, searchTerms } from "./memory-store.ts";
 
 /**
  * The owner's notes: things they wrote down (or asked a companion to), kept
@@ -97,11 +97,33 @@ export function createNoteStore(db: DatabaseSync) {
       return (db.prepare(`SELECT COUNT(*) AS n FROM notes`).get() as { n: number }).n;
     },
     /**
-     * Best matches first. Words of three letters or more go through the
-     * index; anything shorter ("tv", "pa") or a search made only of small
-     * words falls back to a plain substring match, newest first.
+     * A search box (the Notes tab, her find_notes tool): every word must be in the note. Words of three
+     * characters or more go through the index, best matches first; shorter ones ("tv", 「卵 パン」) are
+     * matched as substrings, since the trigram index never holds them.
      */
     search(text: string, limit = 50): Note[] {
+      const terms = searchTerms(text);
+      if (!terms) return [];
+      const likes = terms.short.map(() => `lower(n.text) LIKE ? ESCAPE '\\'`);
+      const patterns = terms.short.map(likePattern);
+      if (!terms.fts) {
+        return db
+          .prepare(`SELECT ${COLUMNS} FROM notes n WHERE ${likes.join(" AND ")} ORDER BY n.updated_at DESC, n.id DESC LIMIT ?`)
+          .all(...patterns, limit) as Note[];
+      }
+      return db
+        .prepare(
+          `SELECT ${COLUMNS} FROM notes_text_fts f JOIN notes n ON n.id = f.rowid
+           WHERE notes_text_fts MATCH ? ${likes.map((like) => `AND ${like}`).join(" ")}
+           ORDER BY bm25(notes_text_fts), n.updated_at DESC LIMIT ?`,
+        )
+        .all(terms.fts, ...patterns, limit) as Note[];
+    },
+    /**
+     * Notes that may bear on what was said (a turn's recall): any word of three letters or more
+     * through the index, best first; with none, a plain substring match of the whole text.
+     */
+    recall(text: string, limit = 50): Note[] {
       const query = ftsQuery(text);
       if (query) {
         const rows = db

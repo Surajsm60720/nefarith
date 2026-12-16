@@ -489,7 +489,7 @@ export function notesForTurn(
 ): { lines: { note: Note; max: number }[]; talks: boolean; total?: number } {
   const talks = mentionsNotes(args.content) || asksNote(args.previousOwner ?? "");
   if (!talks) {
-    const [best] = db.notes.search(args.recallText, 1);
+    const [best] = db.notes.recall(args.recallText, 1);
     if (!best || best.text.length > 200) return { lines: [], talks };
     const text = best.text.toLowerCase();
     const hits = [...words(args.recallText)].filter((word) => text.includes(word)).length;
@@ -499,11 +499,11 @@ export function notesForTurn(
   if (asksNoteEdit(args.content, args.previousOwner)) {
     // Their words name it ("my shopping note"), else the note this chat just wrote.
     const target =
-      db.notes.search(args.content, 1)[0] ??
+      db.notes.recall(args.content, 1)[0] ??
       db.notes.list(5).find((note) => note.thread_id === args.threadId && Date.now() - Date.parse(note.updated_at) < 15 * 60_000);
     if (target) picked.set(target.id, { note: target, max: NOTE_MAX });
   }
-  for (const note of [...db.notes.search(args.recallText, 4), ...db.notes.list(NOTE_CONTEXT_LIMIT)]) {
+  for (const note of [...db.notes.recall(args.recallText, 4), ...db.notes.list(NOTE_CONTEXT_LIMIT)]) {
     if (!picked.has(note.id)) picked.set(note.id, { note, max: NOTE_PREVIEW_CHARS });
   }
   return { lines: [...picked.values()].slice(0, NOTE_CONTEXT_LIMIT + 4), talks, total: db.notes.count() };

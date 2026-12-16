@@ -72,6 +72,27 @@ export function ftsQuery(text: string, maxTerms = 8): string | null {
   return terms.length ? terms.join(" OR ") : null;
 }
 
+/**
+ * A search box's words, each of which must be found: words of three characters or more as an FTS5
+ * query (the trigram index matches them anywhere, AND-ed), shorter ones ("tv", 「卵」, 「パン」) as
+ * substrings the caller matches with LIKE, since the trigram index never holds them. Small English
+ * words ("the", "and") are skipped while anything else is left. Null when nothing is left to look for.
+ */
+export function searchTerms(text: string, maxTerms = 8): { fts: string | null; short: string[] } | null {
+  const words = [...new Set(text.toLowerCase().split(/[\s,、，。.;:!?！？()[\]{}「」『』"“”]+/u).filter(Boolean))];
+  const kept = words.filter((word) => !STOPWORDS.has(word));
+  const picked = (kept.length ? kept : words).slice(0, maxTerms);
+  if (!picked.length) return null;
+  const long = picked.filter((word) => [...word].length >= 3);
+  const short = picked.filter((word) => [...word].length < 3);
+  return { fts: long.length ? long.map((word) => `"${word.replace(/"/g, '""')}"`).join(" AND ") : null, short };
+}
+
+/** A LIKE pattern for a substring, with `\` as the escape. */
+export function likePattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
 /** Preference keys the prompt suggests. Near misses ("music.like", "Food Avoids") collapse onto these. */
 const SUGGESTED_KEYS = [
   "name",

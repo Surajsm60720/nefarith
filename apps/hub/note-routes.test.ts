@@ -76,6 +76,20 @@ describe("notes routes", () => {
     assert.deepEqual((await search("pass")).sort(), ["Packing list: passport, charger, TV remote", "Wifi password is on the router"]);
     assert.deepEqual(await search("nothing like this"), []);
     assert.deepEqual(await search("100%"), []);
+    // 16 Dec: several words, short ones too, each found anywhere in the note (not the whole text as one substring).
+    await app.inject({ method: "POST", url: "/api/notes", payload: { text: "買い物リスト: 牛乳、卵、パン\nshopping: milk" } });
+    const shopping = "買い物リスト: 牛乳、卵、パン\nshopping: milk";
+    assert.deepEqual(await search("卵 パン"), [shopping]);
+    assert.deepEqual(await search("パン　卵"), [shopping]);
+    assert.deepEqual(await search("牛乳"), [shopping]);
+    assert.deepEqual(await search("milk shopping"), [shopping]);
+    assert.deepEqual(await search("milk 卵"), [shopping]);
+    assert.deepEqual(await search("tv passport"), ["Packing list: passport, charger, TV remote"]);
+    assert.deepEqual(await search("the router"), ["Wifi password is on the router"]);
+    // Every word must be there: one missing finds nothing.
+    assert.deepEqual(await search("卵 チーズ"), []);
+    assert.deepEqual(await search("milk passport"), []);
+    assert.deepEqual(await search("tv router"), []);
     // A long search is cut to 200 characters, never a raw validation error.
     const long = await app.inject({ method: "GET", url: `/api/notes?q=${"passport ".repeat(40)}` });
     assert.equal(long.statusCode, 200);
