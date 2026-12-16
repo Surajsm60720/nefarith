@@ -68,13 +68,26 @@ export function allowedOrigin(origin: string | undefined, extra: string[] = []):
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/** An API route, however the path was spelt: the route it matched, or the path decoded ("/%61pi/…" is "/api/…"). */
+function isApiPath(request: FastifyRequest): boolean {
+  if (request.routeOptions.url?.startsWith("/api/")) return true;
+  const raw = request.url.split("?")[0] ?? "";
+  let path = raw;
+  try {
+    path = decodeURIComponent(raw);
+  } catch {
+    // Malformed escapes: judged as written.
+  }
+  return path.replace(/\/+/g, "/").toLowerCase().startsWith("/api/");
+}
+
 export function registerRequestGuard(app: FastifyInstance, extraHosts: string[] = []): void {
   const extra = extraHosts.map((host) => host.trim().toLowerCase()).filter(Boolean);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!allowedHost(request.headers.host, extra)) {
       return reply.code(403).send({ error: "This hub only answers on this machine, your network or your tailnet." });
     }
-    if (request.headers["sec-fetch-site"] === "cross-site" && (request.headers["sec-fetch-mode"] !== "navigate" || request.url.startsWith("/api/"))) {
+    if (request.headers["sec-fetch-site"] === "cross-site" && (request.headers["sec-fetch-mode"] !== "navigate" || isApiPath(request))) {
       return reply.code(403).send({ error: "Blocked a request from another website." });
     }
     const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;

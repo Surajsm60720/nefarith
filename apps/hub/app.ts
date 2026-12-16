@@ -259,7 +259,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   });
   const turnLock = createTurnLock();
   // How hard anything can drive the model, hub-wide: chats answering at once, turns per minute and hour.
-  registerTurnLimits(app, { isBusy: (threadId) => turnLock.isBusy(threadId), running: () => turnLock.running(), limits: deps.turnLimits });
+  const turnLimits = registerTurnLimits(app, { isBusy: (threadId) => turnLock.isBusy(threadId), running: () => turnLock.running(), limits: deps.turnLimits });
   /**
    * Takes the chat for a new turn. With an interruption, the turn still running in it is called off
    * first, and her reply is cut back to what they heard (interrupt.ts).
@@ -297,11 +297,19 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
   const glosser = createGlosser({
     store: db.glosses,
     getMessage: (id) => db.getMessage(id),
-    translate: deps.translate ?? anthropic.translate ?? createTranslator(cfg),
+    translate: (() => {
+      const translate = deps.translate ?? anthropic.translate ?? createTranslator(cfg);
+      // Each call counts against the gloss ceiling (turn-limit.ts); a cached gloss makes none.
+      return ((args) => {
+        turnLimits.glossCalled();
+        return translate(args);
+      }) as Translate;
+    })(),
     logUsage,
   });
   const transcriber = deps.transcriber ?? createTranscriber(cfg);
   registerListenRoute(app, {
+    onTurnStart: () => turnLimits.turnStarted(),
     db,
     runTurn,
     turnLock,
@@ -864,6 +872,7 @@ export async function createApp(deps: Deps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send({ error: "content required" });
     const taken = await takeThread(thread.id, parsed.data.interrupted ?? null);
     if (!taken) return reply.code(409).send(THREAD_BUSY);
+    turnLimits.turnStarted();
     const release = taken.release;
     const sse = lazySse(reply);
     // The page hung up (Escape, a new message): a screen or camera picture not yet sent goes nowhere.

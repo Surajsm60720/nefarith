@@ -51,8 +51,11 @@ export function recentHistory<T extends { role: "user" | "assistant"; content: s
   while (total > budget && cut < history.length - 1) {
     for (let step = 0; step < HISTORY_STEP && cut < history.length - 1; step += 1) total -= costs[cut++]!;
   }
-  while (cut < history.length - 1 && history[cut]!.role !== "user") cut += 1;
-  return history.slice(cut);
+  // Never start on her side: the first owner message from the cut on, else the last one before it
+  // (a giant reply, or one ending the chat, keeps more than the budget rather than start wrong).
+  let start = history.findIndex((message, index) => index >= cut && message.role === "user");
+  if (start < 0) start = history.findLastIndex((message, index) => index < cut && message.role === "user");
+  return start <= 0 ? history : history.slice(start);
 }
 
 /**

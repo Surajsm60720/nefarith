@@ -189,7 +189,8 @@ async function startHub(tempDir) {
   const agents = loadAgents(cfg.root);
   const db = openDb(cfg);
   const anthropic = createAnthropic(cfg);
-  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents });
+  // A run sends many turns at once: past the hub's per-minute ceiling (turn-limit.ts), which would stop it partway.
+  const app = await createApp({ cfg, db, anthropic, voice: stubVoice(), speechCache: stubSpeechCache(), agents, turnLimits: { perMinute: 100_000, perHour: 100_000 } });
   const address = await app.listen({ port: 0, host: "127.0.0.1" });
   return { cfg, agents, db, app, base: address };
 }

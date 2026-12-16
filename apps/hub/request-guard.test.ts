@@ -42,6 +42,10 @@ describe("request guard", () => {
     const crossSite = { host: "127.0.0.1:8787", "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" };
     assert.equal((await call("GET", crossSite)).statusCode, 403);
     assert.equal((await call("GET", { ...crossSite, "sec-fetch-mode": "navigate" })).statusCode, 403);
+    // However the path is spelt.
+    for (const url of ["/%61pi/x", "/%61%70%69/x", "//api/x", "/API/x"]) {
+      assert.equal((await app.inject({ method: "GET", url, headers: { ...crossSite, "sec-fetch-mode": "navigate" } })).statusCode, 403, url);
+    }
     // The owner following a link to the hub's page is fine; its own requests are same-origin.
     assert.equal((await app.inject({ method: "GET", url: "/", headers: { ...crossSite, "sec-fetch-mode": "navigate" } })).statusCode, 200);
     assert.equal((await call("GET", { host: "127.0.0.1:8787", "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" })).statusCode, 200);

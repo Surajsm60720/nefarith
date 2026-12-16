@@ -98,7 +98,16 @@ import mlx.core as _mx  # noqa: E402
 # MLX keeps freed GPU buffers for reuse. Unbounded, a reply's render lifted the server's footprint
 # from 2.0 to 5.0 GB; held to 256 MB it peaked at 3.8 GB and rendered no slower (16 Dec, Qwen3-TTS,
 # four replies each way). NEF_MLX_CACHE_MB=0 frees every buffer at once.
-_mx.set_cache_limit(int(float(os.environ.get("NEF_MLX_CACHE_MB", "256")) * 1024 * 1024))
+def mlx_cache_mb(raw: str | None, default: float = 256.0) -> float:
+    """NEF_MLX_CACHE_MB as a size in MB: the default when unset, not a number, or negative."""
+    try:
+        value = float(raw) if raw is not None and raw.strip() else default
+    except ValueError:
+        return default
+    return value if value >= 0 and value == value and value != float("inf") else default
+
+
+_mx.set_cache_limit(int(mlx_cache_mb(os.environ.get("NEF_MLX_CACHE_MB")) * 1024 * 1024))
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("NEF_KOKORO_PORT", "8792"))

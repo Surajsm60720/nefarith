@@ -13,35 +13,45 @@ const TURN_ROUTES = new Set(["POST /api/threads/:id/messages", "POST /api/thread
 /** A Japanese line's English gloss: one short call each, cached once made (gloss.ts). */
 const GLOSS_ROUTE = "POST /api/messages/:id/gloss";
 
-export const TURN_LIMITS = { perMinute: 20, perHour: 300, parallel: 3 };
+export const TURN_LIMITS = { perMinute: 20, perHour: 600, parallel: 3 };
 export type TurnLimits = typeof TURN_LIMITS;
 export const GLOSS_LIMITS = { perMinute: 60, perHour: 600 };
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
-/** Counts starts over the last minute and hour. At most `perHour` timestamps are ever held. */
+/** Starts over the last minute and hour. At most `perHour` timestamps are ever held. */
 export function createStartLimit(limits: { perMinute: number; perHour: number }, now: () => number = Date.now) {
   const starts: number[] = [];
   return {
-    /** Counts one start, or says how long to wait (seconds) when a window is full. */
-    hit(): { ok: true } | { ok: false; retryAfterS: number } {
+    /** Room for one more start now, or how long to wait (seconds). Counts nothing. */
+    room(): { ok: true } | { ok: false; retryAfterS: number } {
       const at = now();
       while (starts.length && at - starts[0]! >= HOUR_MS) starts.shift();
-      if (starts.length >= limits.perHour) return { ok: false, retryAfterS: Math.ceil((starts[0]! + HOUR_MS - at) / 1000) };
+      if (starts.length >= limits.perHour) return { ok: false, retryAfterS: Math.max(1, Math.ceil((starts[0]! + HOUR_MS - at) / 1000)) };
       const minuteStart = starts.length - limits.perMinute;
       if (minuteStart >= 0 && at - starts[minuteStart]! < MINUTE_MS) {
         return { ok: false, retryAfterS: Math.max(1, Math.ceil((starts[minuteStart]! + MINUTE_MS - at) / 1000)) };
       }
-      starts.push(at);
       return { ok: true };
+    },
+    /** One start that happened (a turn that took its chat, a gloss that called the model). */
+    count(): void {
+      starts.push(now());
+      if (starts.length > limits.perHour) starts.shift();
     },
   };
 }
 
-const TOO_FAST = { error: "Too many messages in a short time. Wait a moment and try again.", reason: "rate-limited" };
-const TOO_MANY = { error: "Too many chats are answering at once. Wait for one to finish.", reason: "busy" };
+/** The 429 bodies. `reason` tells them apart from a busy chat's 409 (`reason: "busy"`). */
+export const TOO_FAST = { error: "Too many messages in a short time. Wait a moment and try again.", reason: "rate-limited" } as const;
+export const TOO_MANY = { error: "Too many chats are answering at once. Wait for one to finish.", reason: "limit" } as const;
 
+/**
+ * Refuses on arrival when a window is full or too many chats answer, but counts only what really
+ * started: `turnStarted` once a turn has its chat (and, spoken, words were heard), `glossCalled` per
+ * model call. A 404, a busy chat's 409, a silent clip or a cached gloss uses up nothing.
+ */
 export function registerTurnLimits(
   app: FastifyInstance,
   deps: {
@@ -49,7 +59,7 @@ export function registerTurnLimits(
     isBusy: (threadId: string) => boolean;
     /** Chats answering now. */
     running: () => number;
-    /** Tests that drive many turns raise these. */
+    /** Tests and checks that drive many turns raise these. */
     limits?: Partial<TurnLimits>;
     now?: () => number;
   },
@@ -66,7 +76,8 @@ export function registerTurnLimits(
       const threadId = (request.params as { id?: string }).id ?? "";
       if (!deps.isBusy(threadId) && deps.running() >= limits.parallel) return reply.code(429).header("retry-after", "5").send(TOO_MANY);
     }
-    const limited = (isTurn ? turns : glosses).hit();
-    if (!limited.ok) return reply.code(429).header("retry-after", String(limited.retryAfterS)).send(TOO_FAST);
+    const room = (isTurn ? turns : glosses).room();
+    if (!room.ok) return reply.code(429).header("retry-after", String(room.retryAfterS)).send(TOO_FAST);
   });
+  return { turnStarted: () => turns.count(), glossCalled: () => glosses.count() };
 }

@@ -163,7 +163,7 @@ The Mac app sets `NEF_PARENT_PID` and `NEF_LAUNCHER` itself. Don't set them.
 | `NEF_KOKORO_PORT` | `8792` | The voice server's port. If you change it, set `NEF_KOKORO_URL` for the hub to match. |
 | `NEF_KOKORO_HOME` | `tmp/kokoro` | Same as for the hub. |
 | `NEF_STT` | `1` | `0` turns speech recognition off and frees the memory it uses. You can still type. |
-| `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once. |
+| `NEF_MLX_CACHE_MB` | `256` | How much freed GPU memory MLX keeps for reuse. Unlimited, a Japanese reply left the server at 5 GB (10 GB at its peak); at 256 MB it stays at 2 GB (5 GB at its peak) and renders as fast. `0` frees everything at once; a value that isn't a number uses the default. |
 | `NEF_VOICE_ALLOW_DOWNLOAD` | off | `1` lets the server download a missing model when it starts. Normally you download with `npm run voices:download`. |
 | `NEF_QWEN_MODEL`, `NEF_QWEN_CLONE_MODEL`, `NEF_IRODORI_MODEL`, `NEF_STT_MODEL` | pinned | Use a different model. This drops the pinned version unless you also set the matching `…_REVISION`. |
 
@@ -329,7 +329,7 @@ Remove a device from Settings › iPhone on the Mac or in a browser on the hub's
 ### What other pages and devices can't do
 
 - A web page on another site can't use the hub, even one open in a browser on the same machine: changes from other pages are refused, and so is anything a browser says another site started.
-- Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 300 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
+- Nothing can run up your model bill quickly. The hub answers at most 3 chats at once, starts at most 20 replies a minute and 600 an hour, and makes at most 60 Japanese-to-English glosses a minute. Past that it answers `429` with a `retry-after` header. Fired reminders are put in her words at most 20 times an hour; the rest use a plain line.
 - A very long chat doesn't grow more expensive forever: each reply sends at most about 60,000 tokens of it, leaving out the oldest messages. Memories keep what matters across.
 
 ## Your data

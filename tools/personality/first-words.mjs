@@ -36,6 +36,7 @@ const cfg = { ...real, port: 0, dataDir: join(dir, "data"), dbPath: join(dir, "d
 mkdirSync(cfg.notesDir, { recursive: true });
 const db = openDb(cfg);
 const agents = loadAgents(cfg.root);
+// A run sends many turns at once: past the hub's per-minute ceiling (turn-limit.ts), which would stop it partway.
 const app = await createApp({
   cfg,
   db,
@@ -43,6 +44,7 @@ const app = await createApp({
   voice: { health: async () => ({ ok: false, detail: "off" }), speak: off, speakStream: off },
   speechCache: { prepare() {}, status: () => ({ status: "idle" }), getOrSpeak: off },
   agents,
+  turnLimits: { perMinute: 100_000, perHour: 100_000 },
 });
 const base = await app.listen({ port: 0, host: "127.0.0.1" });
 const post = async (path, body) =>

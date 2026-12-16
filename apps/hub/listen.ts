@@ -209,6 +209,8 @@ type ListenDeps = {
   logUsage: LogUsage;
   /** Interruptions; without it a busy chat is 409 as before. */
   takeThread?: TakeThread;
+  /** Words were heard and a turn starts (turn-limit.ts counts it; silence and noise don't). */
+  onTurnStart?: () => void;
 };
 
 /**
@@ -357,6 +359,7 @@ export function registerListenRoute(app: FastifyInstance, deps: ListenDeps) {
         sse.emit("unheard", { reason: "silence" });
         return;
       }
+      deps.onTurnStart?.();
       await runTurn({
         cancel: extra.cancel,
         interrupted: extra.interrupted,
