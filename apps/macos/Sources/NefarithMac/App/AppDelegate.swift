@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     /// Swipes and mouse side buttons going back and forward in Settings.
     private var settingsSwipe: SettingsSwipe?
+    /// Setup and Settings are let go when closed (`releaseOnClose`).
+    private var closeObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     private var hud: ListeningHUDController?
     private let iconSwitcher = AppIconSwitcher()
     private var guide: QuickGuideController?
@@ -216,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.center()
             window.isReleasedWhenClosed = false
             setupWindow = window
+            releaseOnClose(window) { [weak self] in self?.setupWindow = nil }
         }
         applyDockPolicy(windowOpen: true)
         NSApp.activate()
@@ -244,10 +247,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.isReleasedWhenClosed = false
             settingsWindow = window
             settingsSwipe = SettingsSwipe(nav: settingsNavigation, window: window)
+            releaseOnClose(window) { [weak self] in
+                self?.settingsWindow = nil
+                self?.settingsSwipe = nil
+            }
         }
         applyDockPolicy(windowOpen: true)
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// A closed window keeps its SwiftUI views alive: their animations still tick, `.task` loops still
+    /// poll the hub, and `onDisappear` never runs, so a mic or camera test in Settings › Permissions
+    /// stayed on. Closed, the window is let go (where the page was is kept in `settingsNavigation`)
+    /// and made again the next time it opens.
+    private func releaseOnClose(_ window: NSWindow, forget: @escaping @MainActor () -> Void) {
+        let id = ObjectIdentifier(window)
+        closeObservers[id] = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                if let observer = self?.closeObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(observer) }
+                forget()
+                // Once it's off screen: dropping the content runs onDisappear and cancels the views' tasks.
+                DispatchQueue.main.async { window?.contentViewController = nil }
+            }
+        }
     }
 
     func showGuide(after delay: TimeInterval = 0) {
