@@ -25,10 +25,30 @@ function harness(over: Partial<PrerenderDeps> = {}) {
     room: () => ({ used: 0, max: 512 * 1024 * 1024 }),
     ...over,
   };
-  return { prerender: createTouchPrerender(deps), rendered, cached, listeners };
+  return { prerender: createTouchPrerender(deps), rendered, cached, listeners, deps };
 }
 
 describe("touch pre-render", () => {
+  it("asks the voice server which model is loaded once per pass, not before every clip (16 Dec)", async () => {
+    let asked = 0;
+    let clock = 0;
+    const counted = harness({
+      loadedModel: async () => {
+        asked += 1;
+        return "qwen";
+      },
+      render: async () => {
+        clock += 1_000;
+      },
+    });
+    const { prerender } = { prerender: createTouchPrerender({ ...counted.deps, now: () => clock }) };
+    const result = await prerender.pass();
+    expect(result.result).toBe("done");
+    expect(result.rendered).toBeGreaterThan(30);
+    // One second per clip: asked again only every 30 s of rendering.
+    expect(asked).toBe(Math.ceil(result.rendered / 30));
+  });
+
   it("renders every house-language line once, level one first, then has nothing left", async () => {
     const { prerender, rendered } = harness();
     const first = await prerender.pass();

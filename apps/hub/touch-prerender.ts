@@ -68,18 +68,25 @@ export function touchClipsInOrder(agents: readonly AgentId[], locale: VoiceLocal
 
 type PassResult = "done" | "busy" | "skipped" | "full" | "stopped";
 
-export function createTouchPrerender(deps: PrerenderDeps) {
+/**
+ * How long one answer from the voice server's /health stands for within a pass. A live render that could load
+ * another model ends the pass anyway (it aborts the clip, or the hub isn't idle), and the next pass asks again.
+ */
+const LOADED_FRESH_MS = 30_000;
+
+export function createTouchPrerender(deps: PrerenderDeps & { now?: () => number }) {
+  const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms).unref?.()));
   const log = deps.log ?? (() => undefined);
   let stopped = false;
   let running: Promise<void> | null = null;
 
-  /** Why a clip can't be rendered right now, or null when it can. */
-  async function blocked(locale: VoiceLocale): Promise<PassResult | null> {
+  /** Why a clip can't be rendered right now, or null when it can. `loadedModel`: the pass's cached ask. */
+  async function blocked(locale: VoiceLocale, loadedModel: () => Promise<string | null | undefined>): Promise<PassResult | null> {
     if (stopped) return "stopped";
     if (deps.engine() !== "qwen") return "skipped";
     if (!deps.idle()) return "busy";
-    const loaded = await deps.loadedModel();
+    const loaded = await loadedModel();
     if (loaded === undefined) return "busy";
     if (loaded !== null && loaded !== modelFor(locale)) return "busy";
     const { used, max } = deps.room();
@@ -94,12 +101,18 @@ export function createTouchPrerender(deps: PrerenderDeps) {
   async function pass(): Promise<{ result: PassResult; rendered: number }> {
     const locale = deps.houseLocale();
     let rendered = 0;
+    // The voice server's /health is asked once per pass (again after LOADED_FRESH_MS), not before every clip.
+    let known: { loaded: string | null | undefined; at: number } | null = null;
+    const loadedModel = async () => {
+      if (!known || now() - known.at >= LOADED_FRESH_MS) known = { loaded: await deps.loadedModel(), at: now() };
+      return known.loaded;
+    };
     for (const clip of touchClipsInOrder(deps.agents, locale)) {
       if (deps.cached(clip)) continue;
       // Listening before the checks: live speech that starts while /health is asked is seen, not missed.
       const controller = new AbortController();
       const unsubscribe = deps.onLive(() => controller.abort());
-      const why = await blocked(locale);
+      const why = await blocked(locale, loadedModel);
       // House language changed mid-pass: start over with the new one.
       const changed = why ?? (deps.houseLocale() !== locale ? "busy" : null);
       // Checked again right before the voice is asked: anything that started meanwhile wins.
