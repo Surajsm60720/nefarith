@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened runtime resource access: only what the app uses (each still asks through macOS's own prompt).
+  - audio-input: talking to her, the wake phrases and hands-free (NativeTalk, WakeWord, the stage's mic).
+  - camera: "how do I look?" with the camera switch on (MacCapture).
+  - apple-events: playing, pausing and skipping Music or Spotify (MediaPlayers).
+  - calendars: Apple Calendar, once the owner turns it on (AppleCalendar).
+  - location: Use My Location in Weather (MacLocation).
+  The app isn't sandboxed, so it needs no network entitlement for the hub, the voice server or the
+  sign-in listener on 127.0.0.1.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key><true/>
+	<key>com.apple.security.device.camera</key><true/>
+	<key>com.apple.security.automation.apple-events</key><true/>
+	<key>com.apple.security.personal-information.calendars</key><true/>
+	<key>com.apple.security.personal-information.location</key><true/>
+</dict>
+</plist>

@@ -49,11 +49,13 @@ IDENTITY="${NEF_SIGN_IDENTITY:-}"
 if [[ -z "$IDENTITY" ]]; then
   IDENTITY="$(security find-identity -p codesigning -v | awk '/Apple Development/ {print $2; exit}')"
 fi
+# Hardened runtime, with only the resource entitlements the app uses (Support/Nefarith.entitlements).
+ENTITLEMENTS="$PKG/Support/Nefarith.entitlements"
 if [[ -n "$IDENTITY" ]]; then
-  codesign --force --sign "$IDENTITY" --identifier com.nefarith.mac --timestamp=none "$APP"
+  codesign --force --sign "$IDENTITY" --identifier com.nefarith.mac --timestamp=none --options runtime --entitlements "$ENTITLEMENTS" "$APP"
   echo "Signed with $(security find-identity -p codesigning -v | awk -v id="$IDENTITY" '$2==id {$1="";$2=""; print}' | xargs)"
 else
-  codesign --force --sign - --identifier com.nefarith.mac "$APP"
+  codesign --force --sign - --identifier com.nefarith.mac --options runtime --entitlements "$ENTITLEMENTS" "$APP"
   echo "Signed ad hoc (no Apple Development identity found); permissions reset on each rebuild."
 fi
 echo "Built $APP"
